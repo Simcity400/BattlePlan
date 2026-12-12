@@ -1,15 +1,74 @@
 use super::{DiskReader, EpochSnapshot, FileWriter, LogTable, OpenEpoch, RunWriter, StateTable, TableWriter};
-use crate::cell::Cell;
+use crate::cell::{Cell, ColumnKind};
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::Codec;
 use crate::directory::{DirectoryPage, RunDir, RunRef, Shape, TableDir, decode_run_list};
-use crate::epoch::ChangeRun;
+use crate::epoch::{ChangeRun, EpochSink};
 use crate::file::RecordingFile;
 use crate::ids::{Hour, Ordinal};
 use crate::lexicon::LexiconWriter;
 use crate::log::LogBlockWriter;
 use crate::read_at::Sink;
 use crate::refused::Refused;
+
+struct ResumeSink<'a> {
+    writer: &'a mut super::ColumnWriter,
+    through: Hour,
+    applied: u64,
+    track_applied: bool,
+    last_snap_cidx: Option<usize>,
+}
+
+impl EpochSink for ResumeSink<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn snapshot(&mut self, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused> {
+        let cidx = (ordinal as usize) >> super::COL_CHUNK_SHIFT;
+        if let Some(prev) = self.last_snap_cidx
+            && cidx != prev
+        {
+            self.writer.freeze_chunk_if_dense(prev);
+        }
+        self.last_snap_cidx = Some(cidx);
+        if cell != Cell::Absent {
+            self.writer.store(ordinal, cell);
+        }
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _from: Ordinal, _count: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+        if let Some(prev) = self.last_snap_cidx.take() {
+            self.writer.freeze_chunk_if_dense(prev);
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused> {
+        if let Some(prev) = self.last_snap_cidx.take() {
+            self.writer.freeze_chunk_if_dense(prev);
+        }
+        if self.track_applied {
+            self.applied += CloseRule::cost_of(cell);
+        }
+        if hour <= self.through {
+            self.writer.store(ordinal, cell);
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+        if let Some(prev) = self.last_snap_cidx.take() {
+            self.writer.freeze_chunk_if_dense(prev);
+        }
+        Ok(())
+    }
+}
 
 fn first_epoch(file: &RecordingFile, table: &TableDir, column: usize) -> Result<Option<Hour>, Refused> {
     let held = &table.columns[column];
@@ -50,15 +109,15 @@ impl Place<'_> {
                 .file
                 .epoch_entry(self.dir, self.table, column, self.through)?
                 .ok_or_else(|| Refused::damaged("a run directory", format!("has no epoch of column {column} at its last committed hour")))?;
-            let epoch = self.file.epoch(&entry, entry.chunks())?;
-            let values = epoch.column_at(self.through);
             let writer = &mut table.columns[column];
-            for ordinal in 0..values.len() as Ordinal {
-                let cell = values.get(ordinal, &epoch);
-                if cell != Cell::Absent {
-                    writer.store(ordinal, cell);
-                }
+            let mut sink = ResumeSink { writer, through: self.through, applied: 0, track_applied: !entry.closed, last_snap_cidx: None };
+            if entry.closed {
+                self.file.epoch_into_upto(&entry, self.through, &mut sink)?;
+            } else {
+                self.file.epoch_into(&entry, entry.chunks(), &mut sink)?;
             }
+            let applied = sink.applied;
+            let writer = &mut table.columns[column];
             writer.grow(keys);
             for chunk in &mut writer.chunks {
                 if let super::ColumnChunk::Dense(dense) = chunk {
@@ -67,7 +126,6 @@ impl Place<'_> {
             }
             writer.open = (!entry.closed).then(|| {
                 let written = entry.parts.last().map_or(entry.first, |part| part.through);
-                let applied = (0..epoch.changes.len()).map(|at| CloseRule::cost_of(epoch.change(at).2)).sum();
                 OpenEpoch { first: entry.first, keys: entry.keys as usize, snapshot: EpochSnapshot::Committed, run: ChangeRun::new(written), written, committed: entry.changes, applied }
             });
             if column == 0 {

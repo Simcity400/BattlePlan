@@ -678,6 +678,14 @@ pub fn read_database(layers: &ResolvedLayers, database: Database) -> io::Result<
     Ok((definitions, warnings))
 }
 
+pub fn read_static(layers: &ResolvedLayers, database: Database) -> io::Result<StaticFocuses> {
+    let paths = database_paths(layers, Some(database))?;
+    let names = layers.key_names()?;
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 4);
+    let (definitions, _) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
+    Ok(definitions.to_static_lookup(database))
+}
+
 fn focus_database(path: &[u8]) -> Option<Database> {
     let starts = |prefix: &[u8]| path.get(..prefix.len()).is_some_and(|part| part.eq_ignore_ascii_case(prefix));
     if starts(b"common/national_focus/") {

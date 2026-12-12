@@ -3,10 +3,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use content_reader_events::events::LazyEvents;
+use content_reader_key_names::characters::{self, StaticCharacters};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::facts::{Pack, PackSource};
 use content_reader_layers::content::{Loading, ResolveOptions, ResolvedContent, playback_shared};
-use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue, IdeaContent, IdeaTags};
+use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue, IdeaContent, IdeaTags, StaticIdeas};
 use content_reader_politics::names::NameLists;
 use content_reader_localisation::localisation::{self, Localisation};
 use dataset::army::Groups;
@@ -47,13 +48,45 @@ pub struct Scripting {
     pub language: String,
 }
 
-fn cached<T: Clone>(slot: &RwLock<Option<T>>, init: impl FnOnce() -> T) -> T {
-    if let Some(held) = slot.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
-        return held.clone();
+struct CacheSlot<T> {
+    init: Mutex<()>,
+    value: RwLock<Option<T>>,
+}
+
+impl<T> CacheSlot<T> {
+    fn new() -> Self {
+        Self { init: Mutex::new(()), value: RwLock::new(None) }
     }
-    let built = init();
-    let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
-    guard.get_or_insert(built).clone()
+
+    fn clear(&self) {
+        *self.value.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+impl<T: Clone> CacheSlot<T> {
+    fn get_cloned(&self) -> Option<T> {
+        self.value.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set_if_empty(&self, value: T) {
+        let mut guard = self.value.write().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(value);
+        }
+    }
+
+    fn get_or_init(&self, init: impl FnOnce() -> T) -> T {
+        if let Some(held) = self.value.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            return held.clone();
+        }
+        let _guard = self.init.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = self.value.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            return held.clone();
+        }
+        let built = init();
+        let mut guard = self.value.write().unwrap_or_else(PoisonError::into_inner);
+        guard.get_or_insert(built).clone()
+    }
 }
 
 pub(crate) struct Content {
@@ -62,14 +95,16 @@ pub(crate) struct Content {
     identity: Identity,
     cache_hold: Mutex<CacheHold>,
     holding: AtomicBool,
-    opened: RwLock<Option<Result<Arc<Opened>, String>>>,
-    localisation: RwLock<Option<Result<Arc<Localisation>, String>>>,
-    idea_tags: RwLock<Option<Result<Arc<IdeaTags>, String>>>,
-    ideas: RwLock<Option<Result<Arc<IdeaCatalogue>, String>>>,
-    characters: RwLock<Option<Result<Arc<CharacterCatalogue>, String>>>,
-    names: RwLock<Option<Result<Arc<NameLists>, String>>>,
-    stack: RwLock<Option<Result<Arc<crate::RecordedStack>, String>>>,
-    events: RwLock<Option<Arc<LazyEvents>>>,
+    opened: CacheSlot<Result<Arc<Opened>, String>>,
+    localisation: CacheSlot<Result<Arc<Localisation>, String>>,
+    idea_tags: CacheSlot<Result<Arc<IdeaTags>, String>>,
+    ideas: CacheSlot<Result<Arc<IdeaCatalogue>, String>>,
+    characters: CacheSlot<Result<Arc<CharacterCatalogue>, String>>,
+    static_ideas: CacheSlot<Result<Arc<StaticIdeas>, String>>,
+    static_characters: CacheSlot<Result<Arc<StaticCharacters>, String>>,
+    names: CacheSlot<Result<Arc<NameLists>, String>>,
+    stack: CacheSlot<Result<Arc<crate::RecordedStack>, String>>,
+    events: CacheSlot<Arc<LazyEvents>>,
 }
 
 impl Content {
@@ -80,14 +115,16 @@ impl Content {
             identity,
             cache_hold: Mutex::new(CacheHold { hold: false, initialized: false, loading: None }),
             holding: AtomicBool::new(false),
-            opened: RwLock::new(None),
-            localisation: RwLock::new(None),
-            idea_tags: RwLock::new(None),
-            ideas: RwLock::new(None),
-            characters: RwLock::new(None),
-            names: RwLock::new(None),
-            stack: RwLock::new(None),
-            events: RwLock::new(None),
+            opened: CacheSlot::new(),
+            localisation: CacheSlot::new(),
+            idea_tags: CacheSlot::new(),
+            ideas: CacheSlot::new(),
+            characters: CacheSlot::new(),
+            static_ideas: CacheSlot::new(),
+            static_characters: CacheSlot::new(),
+            names: CacheSlot::new(),
+            stack: CacheSlot::new(),
+            events: CacheSlot::new(),
         }
     }
 
@@ -102,37 +139,25 @@ impl Content {
         if let Some(loading) = loading {
             loading.finish();
         }
-        *self.events.write().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.stack.write().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.names.write().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.characters.write().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.ideas.write().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.idea_tags.write().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.localisation.write().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.opened.write().unwrap_or_else(PoisonError::into_inner) = None;
+        self.events.clear();
+        self.stack.clear();
+        self.characters.clear();
+        self.ideas.clear();
+        if let Some(Ok(opened)) = self.opened.get_cloned() {
+            opened.content.layers.release_caches();
+        }
         self.pack.release();
     }
 
     pub(crate) fn shed_heavy_caches(&self) {
-        if self.ideas.read().unwrap_or_else(PoisonError::into_inner).is_some() {
-            *self.ideas.write().unwrap_or_else(PoisonError::into_inner) = None;
+        if let Some(Ok(opened)) = self.opened.get_cloned() {
+            self.release_if_unheld(&opened.content.layers);
         }
-        if self.characters.read().unwrap_or_else(PoisonError::into_inner).is_some() {
-            *self.characters.write().unwrap_or_else(PoisonError::into_inner) = None;
-        }
-        if self.names.read().unwrap_or_else(PoisonError::into_inner).is_some() {
-            *self.names.write().unwrap_or_else(PoisonError::into_inner) = None;
-        }
-        if self.events.read().unwrap_or_else(PoisonError::into_inner).is_some() {
-            *self.events.write().unwrap_or_else(PoisonError::into_inner) = None;
-        }
-        if self.stack.read().unwrap_or_else(PoisonError::into_inner).is_some() {
-            *self.stack.write().unwrap_or_else(PoisonError::into_inner) = None;
-        }
+        self.pack.release();
     }
 
     fn opened(&self) -> Result<Arc<Opened>, String> {
-        let opened = cached(&self.opened, || {
+        let opened = self.opened.get_or_init(|| {
             let key = self.pack.identity_key();
             let length = self.pack.len();
             let source: Arc<dyn PackSource> = Arc::new(SlicePackSource(self.pack.clone()));
@@ -194,10 +219,11 @@ impl Content {
     }
 
     fn localised(&self) -> Result<Arc<Localisation>, String> {
-        cached(&self.localisation, || {
+        self.localisation.get_or_init(|| {
             let opened = self.opened()?;
+            let _heavy = crate::definitions::heavy_parse_lock();
             let result = executable_tables::scope(opened.tables, || {
-                localisation::read_shared(&opened.content.layers, self.language(), |layers, language| localisation::read(layers, language).and_then(Localisation::packed))
+                localisation::read_shared(&opened.content.layers, self.language(), localisation::read_packed)
             })
             .map_err(|error| format!("The recording's localisation is unreadable: {error}"));
             self.release_if_unheld(&opened.content.layers);
@@ -212,7 +238,7 @@ impl Content {
     }
 
     pub(crate) fn stack(&self) -> Result<Arc<crate::RecordedStack>, String> {
-        cached(&self.stack, || {
+        self.stack.get_or_init(|| {
             let opened = self.opened()?;
             let localisation = self.localised()?;
             Ok(Arc::new(crate::RecordedStack::new(Arc::clone(&opened.content), localisation, self.language().to_owned(), opened.tables)))
@@ -248,7 +274,7 @@ impl Content {
         let mut state = self.cache_hold.lock().unwrap_or_else(PoisonError::into_inner);
         state.hold = true;
         if state.loading.is_none()
-            && let Some(Ok(opened)) = self.opened.read().unwrap_or_else(PoisonError::into_inner).as_ref()
+            && let Some(Ok(opened)) = self.opened.get_cloned()
         {
             state.loading = Some(opened.content.layers.loading());
             self.holding.store(true, Ordering::Release);
@@ -270,7 +296,7 @@ impl Content {
         if let Some(loading) = loading {
             loading.finish();
         }
-        if let Some(Ok(opened)) = self.opened.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        if let Some(Ok(opened)) = self.opened.get_cloned() {
             opened.content.layers.release_caches();
         }
         self.pack.release();
@@ -291,10 +317,13 @@ impl Holder for Content {
     }
 
     fn idea_tags(&self) -> Result<HeldTags, String> {
-        if let Some(Ok(ideas)) = self.ideas.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        if let Some(Ok(ideas)) = self.static_ideas.get_cloned() {
+            return Ok(HeldTags::FromStaticIdeas(ideas));
+        }
+        if let Some(Ok(ideas)) = self.ideas.get_cloned() {
             return Ok(HeldTags::FromIdeas(Arc::clone(&ideas.ideas)));
         }
-        let tags = cached(&self.idea_tags, || {
+        let tags = self.idea_tags.get_or_init(|| {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
@@ -308,8 +337,56 @@ impl Holder for Content {
         Ok(HeldTags::Direct(tags))
     }
 
+    fn static_ideas(&self) -> Result<Arc<StaticIdeas>, String> {
+        self.static_ideas.get_or_init(|| {
+            let opened = self.opened()?;
+            let _heavy = crate::definitions::heavy_parse_lock();
+            if let Some(existing) = self.static_ideas.get_cloned() {
+                return existing;
+            }
+            let layers = &opened.content.layers;
+            let result = executable_tables::scope(opened.tables, || {
+                crate::definitions::registries().map_err(std::io::Error::other)?;
+                let defines = content_reader_defines::defines::for_layers(layers)?;
+                let officers = crate::definitions::officers(&defines)?;
+                let (ideas, _, _) = content_reader_politics::ideas::read(layers, &officers)?;
+                Ok::<_, std::io::Error>(Arc::new(ideas.to_static_lookup()))
+            })
+            .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+            self.release_if_unheld(layers);
+            result
+        })
+    }
+
+    fn static_characters(&self) -> Result<Arc<StaticCharacters>, String> {
+        self.static_characters.get_or_init(|| {
+            let opened = self.opened()?;
+            let _heavy = crate::definitions::heavy_parse_lock();
+            if let Some(existing) = self.static_characters.get_cloned() {
+                return existing;
+            }
+            let layers = &opened.content.layers;
+            let result = executable_tables::scope(opened.tables, || {
+                crate::definitions::registries().map_err(std::io::Error::other)?;
+                let defines = content_reader_defines::defines::for_layers(layers)?;
+                let officers = crate::definitions::officers(&defines)?;
+                let (ideas, advisors, _) = content_reader_politics::ideas::read(layers, &officers)?;
+                if self.static_ideas.get_cloned().is_none() {
+                    self.static_ideas.set_if_empty(Ok(Arc::new(ideas.to_static_lookup())));
+                }
+                drop(ideas);
+                let per_file = characters::read_files(layers)?;
+                let (merged, _) = characters::merge_files(advisors, per_file);
+                Ok::<_, std::io::Error>(Arc::new(merged.to_static_lookup()))
+            })
+            .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+            self.release_if_unheld(layers);
+            result
+        })
+    }
+
     fn ideas(&self) -> Result<Arc<IdeaContent>, String> {
-        let ideas = cached(&self.ideas, || {
+        let ideas = self.ideas.get_or_init(|| {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
@@ -326,7 +403,7 @@ impl Holder for Content {
     }
 
     fn characters(&self) -> Result<Arc<content_reader_key_names::characters::Characters>, String> {
-        let characters = cached(&self.characters, || {
+        let characters = self.characters.get_or_init(|| {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
@@ -343,7 +420,7 @@ impl Holder for Content {
     }
 
     fn names(&self) -> Result<Arc<NameLists>, String> {
-        cached(&self.names, || {
+        self.names.get_or_init(|| {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
@@ -358,11 +435,11 @@ impl Holder for Content {
 
     fn events(&self) -> Result<Arc<LazyEvents>, String> {
         let opened = self.opened()?;
-        Ok(cached(&self.events, || Arc::new(LazyEvents::from_content(Arc::clone(&opened.content)))))
+        Ok(self.events.get_or_init(|| Arc::new(LazyEvents::from_content(Arc::clone(&opened.content)))))
     }
 
     fn release_if_unheld(&self) {
-        if let Some(Ok(opened)) = self.opened.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        if let Some(Ok(opened)) = self.opened.get_cloned() {
             Content::release_if_unheld(self, &opened.content.layers);
         }
     }

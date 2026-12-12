@@ -12,7 +12,7 @@ use crate::directory::{
     TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
-use crate::epoch::{CHUNK as SNAPSHOT_CHUNK, ChangeRun, EpochSink, SnapshotBuilder, decode_parts_into, encode_epoch_owned, encode_part};
+use crate::epoch::{CHUNK as SNAPSHOT_CHUNK, ChangeRun, EpochSink, SnapshotBuilder, decode_parts_streaming, encode_epoch_owned, encode_part};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
 use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, StringId, TableId, year_of};
@@ -65,14 +65,13 @@ fn read_key_chunk_from_disk(disk: &dyn ReadAt, blocks: &[KeyBlockEntry], base: O
 #[derive(Clone, Debug)]
 pub(super) struct DiskEpoch {
     pub(super) parts: Box<[Extent]>,
-    pub(super) keys: u32,
     pub(super) through: Hour,
 }
 
 impl DiskEpoch {
     pub(super) fn from_entry(entry: &EpochEntry, through: Hour) -> Self {
         let parts: Box<[Extent]> = entry.parts.iter().map(|p| p.extent).collect();
-        Self { parts, keys: entry.keys, through }
+        Self { parts, through }
     }
 }
 
@@ -153,33 +152,57 @@ impl EpochSink for MultiChunkSink<'_> {
     }
 }
 
+fn keep_frozen_over_disk(entry: &EpochEntry) -> bool {
+    entry.parts.first().is_some_and(|p| p.extent.raw > (8 << 20) && p.extent.stored <= (4 << 20))
+}
+
 fn decode_disk_chunks_from_raws(raws: &[Vec<u8>], kind: ColumnKind, de: &DiskEpoch, wanted: &[usize]) -> Vec<DenseChunk> {
-    let parts: Vec<&[u8]> = raws.iter().map(Vec::as_slice).collect();
     let mut sink = MultiChunkSink::new(kind, de.through, wanted);
-    let total_subs = de.keys.div_ceil(SNAPSHOT_CHUNK as u32);
     let sub_per_chunk = (COL_CHUNK_LEN / SNAPSHOT_CHUNK) as u32;
     let chunks = if let (Some(&first), Some(&last)) = (wanted.first(), wanted.last()) {
-        let lo = (first as u32).saturating_mul(sub_per_chunk).min(total_subs);
-        let hi = ((last as u32).saturating_add(1)).saturating_mul(sub_per_chunk).min(total_subs);
-        lo..hi
+        let lo = (first as u32).saturating_mul(sub_per_chunk);
+        let hi = (last as u32).saturating_add(1).saturating_mul(sub_per_chunk);
+        Some(lo..hi)
     } else {
-        0..0
+        Some(0..0)
     };
-    decode_parts_into(&parts, chunks, &mut sink).expect("disk epoch decodes");
+    decode_parts_streaming(
+        raws.len(),
+        de.through,
+        chunks,
+        |idx, buf| {
+            buf.clear();
+            buf.extend_from_slice(&raws[idx]);
+            Ok(())
+        },
+        &mut sink,
+    )
+    .expect("disk epoch decodes");
     sink.chunks
 }
 
-fn read_disk_raws(disk: &dyn ReadAt, de: &DiskEpoch) -> Vec<Vec<u8>> {
-    let mut raws = Vec::with_capacity(de.parts.len());
-    for extent in &de.parts {
-        raws.push(extent.read_from(disk, u64::MAX).expect("epoch part reads from disk"));
-    }
-    raws
-}
-
 fn decode_disk_chunks(disk: &dyn ReadAt, kind: ColumnKind, de: &DiskEpoch, wanted: &[usize]) -> Vec<DenseChunk> {
-    let raws = read_disk_raws(disk, de);
-    decode_disk_chunks_from_raws(&raws, kind, de, wanted)
+    let mut sink = MultiChunkSink::new(kind, de.through, wanted);
+    let sub_per_chunk = (COL_CHUNK_LEN / SNAPSHOT_CHUNK) as u32;
+    let chunks = if let (Some(&first), Some(&last)) = (wanted.first(), wanted.last()) {
+        let lo = (first as u32).saturating_mul(sub_per_chunk);
+        let hi = (last as u32).saturating_add(1).saturating_mul(sub_per_chunk);
+        Some(lo..hi)
+    } else {
+        Some(0..0)
+    };
+    decode_parts_streaming(
+        de.parts.len(),
+        de.through,
+        chunks,
+        |idx, buf| {
+            de.parts[idx].read_into(disk, u64::MAX, buf).expect("epoch part reads from disk");
+            Ok(())
+        },
+        &mut sink,
+    )
+    .expect("disk epoch decodes");
+    sink.chunks
 }
 
 pub mod cycle;
@@ -275,23 +298,6 @@ fn bloom_probe(key: Key, blocks_mask: usize) -> (usize, [u64; 8]) {
     (block, m)
 }
 
-#[inline]
-fn bloom_probe_16(key: Key, blocks_mask: usize) -> (usize, [u64; 8]) {
-    let h1 = hash_key_u64(key);
-    let block = (h1 as usize) & blocks_mask;
-    let mut h2 = h1.wrapping_mul(0x517c_c1b7_2722_0a95).rotate_left(17);
-    let mut h3 = h1.wrapping_mul(0x94d0_49bb_1331_11eb).rotate_right(23);
-    let mut m = [0u64; 8];
-    let mut i = 0;
-    while i < 8 {
-        m[i] = (1u64 << ((h2 as usize) & 63)) | (1u64 << ((h3 as usize) & 63));
-        h2 = h2.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(13) ^ (h1 >> (i * 7));
-        h3 = h3.wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_right(11) ^ (h1 >> (i * 5));
-        i += 1;
-    }
-    (block, m)
-}
-
 #[derive(Debug, Default)]
 struct ColdBloom {
     words: Box<[u64]>,
@@ -304,7 +310,7 @@ impl ColdBloom {
         if keys == 0 {
             return Self::default();
         }
-        let blocks = keys.div_ceil(21).next_power_of_two().max(1);
+        let blocks = keys.div_ceil(42).next_power_of_two().max(1);
         Self {
             words: vec![0u64; blocks << 3].into_boxed_slice(),
             blocks_mask: blocks - 1,
@@ -317,12 +323,12 @@ impl ColdBloom {
         if extra == 0 {
             return false;
         }
-        self.words.is_empty() || self.inserted.saturating_add(extra) > (self.blocks_mask + 1).saturating_mul(28)
+        self.words.is_empty() || self.inserted.saturating_add(extra) > (self.blocks_mask + 1).saturating_mul(48)
     }
 
     #[inline]
     fn insert(&mut self, key: Key) {
-        let (block, m) = bloom_probe_16(key, self.blocks_mask);
+        let (block, m) = bloom_probe(key, self.blocks_mask);
         let b = block << 3;
         let words = &mut self.words;
         words[b] |= m[0];
@@ -341,7 +347,7 @@ impl ColdBloom {
         if self.words.is_empty() {
             return false;
         }
-        let (block, m) = bloom_probe_16(key, self.blocks_mask);
+        let (block, m) = bloom_probe(key, self.blocks_mask);
         let b = block << 3;
         let words = &self.words;
         (words[b] & m[0]) == m[0]
@@ -1029,22 +1035,26 @@ impl KeyStore {
         self.chunks.get(cidx)?.key_at(local, self.disk.as_ref(), &self.disk_blocks, base)
     }
 
-    fn encode_from(&self, first: Ordinal) -> Vec<u8> {
+    fn encode_range(&self, first: Ordinal, end: Ordinal) -> Vec<u8> {
         let start = first as usize;
-        let mut slice = Vec::with_capacity(self.len.saturating_sub(start));
+        let stop = (end as usize).min(self.len);
+        let mut slice = Vec::with_capacity(stop.saturating_sub(start));
         let mut at = start;
-        while at < self.len {
+        while at < stop {
             let cidx = at >> KEY_CHUNK_SHIFT;
             let local = at & (KEY_CHUNK_LEN - 1);
             let base = (cidx << KEY_CHUNK_SHIFT) as Ordinal;
+            let want = (stop - at).min(KEY_CHUNK_LEN - local);
             match &self.chunks[cidx] {
                 KeyChunk::U64(v) => {
-                    slice.extend(v[local..].iter().map(|&k| u128::from(k)));
-                    at += v.len() - local;
+                    let take = want.min(v.len() - local);
+                    slice.extend(v[local..local + take].iter().map(|&k| u128::from(k)));
+                    at += take;
                 }
                 KeyChunk::U128(v) => {
-                    slice.extend_from_slice(&v[local..]);
-                    at += v.len() - local;
+                    let take = want.min(v.len() - local);
+                    slice.extend_from_slice(&v[local..local + take]);
+                    at += take;
                 }
                 KeyChunk::Cold { count, wide, raw_len, compressed, .. } => {
                     let raw = if compressed.is_empty() {
@@ -1053,16 +1063,17 @@ impl KeyStore {
                         crate::codec::zstd_decompress_exact(compressed, *raw_len as usize).expect("valid cold key chunk")
                     };
                     let n = *count as usize;
+                    let take = want.min(n - local);
                     if *wide {
-                        for chunk in raw[local * 16..n * 16].chunks_exact(16) {
+                        for chunk in raw[local * 16..(local + take) * 16].chunks_exact(16) {
                             slice.push(u128::from_le_bytes(chunk.try_into().expect("u128")));
                         }
                     } else {
-                        for chunk in raw[local * 8..n * 8].chunks_exact(8) {
+                        for chunk in raw[local * 8..(local + take) * 8].chunks_exact(8) {
                             slice.push(u128::from(u64::from_le_bytes(chunk.try_into().expect("u64"))));
                         }
                     }
-                    at += n - local;
+                    at += take;
                 }
             }
         }
@@ -1083,18 +1094,18 @@ impl KeyStore {
                 let end = base.saturating_add(*count);
                 let start_idx = self.disk_blocks.partition_point(|b| b.first.saturating_add(b.count) <= base);
                 let mut span_blocks = 0usize;
-                let mut max_block_keys = 0u32;
+                let mut max_block_raw = 0u32;
                 for block in &self.disk_blocks[start_idx..] {
                     if block.first >= end {
                         break;
                     }
                     span_blocks += 1;
-                    max_block_keys = max_block_keys.max(block.count);
-                    if span_blocks > 8 || max_block_keys > (KEY_CHUNK_LEN as u32) * 2 {
+                    max_block_raw = max_block_raw.max(block.extent.raw);
+                    if span_blocks > 16 || max_block_raw > (4 << 20) {
                         break;
                     }
                 }
-                if span_blocks <= 8 && max_block_keys <= (KEY_CHUNK_LEN as u32) * 2 {
+                if span_blocks <= 16 && max_block_raw <= (4 << 20) {
                     *compressed = Vec::new();
                 }
             }
@@ -1127,7 +1138,7 @@ impl KeyStore {
                 break;
             }
             match chunk {
-                KeyChunk::Cold { compressed, filter, filter_touched, warm, warm_touched, hits, .. } => {
+                KeyChunk::Cold { filter, filter_touched, warm, warm_touched, hits, .. } => {
                     if warm.is_some() {
                         if !drop_warm && *warm_touched && *hits >= 256 {
                             *warm_touched = false;
@@ -1141,7 +1152,7 @@ impl KeyStore {
                     if filter.is_some() {
                         if *filter_touched {
                             *filter_touched = false;
-                        } else if drop_warm && !compressed.is_empty() {
+                        } else if drop_warm {
                             *filter = None;
                         }
                     }
@@ -2529,24 +2540,43 @@ impl ColumnWriter {
         }
     }
 
+    pub(super) fn freeze_chunk_if_dense(&mut self, cidx: usize) {
+        if let Some(chunk) = self.chunks.get_mut(cidx)
+            && let ColumnChunk::Dense(dense) = chunk
+            && dense.raw_memory_bytes() >= 4_096
+            && let Some(frozen) = dense.freeze(1_024, true)
+        {
+            *chunk = ColumnChunk::Frozen(frozen);
+        }
+    }
+
     fn encode_current_snapshot(&self, keys: usize, predecoded: Option<&HashMap<usize, DenseChunk>>) -> Vec<u8> {
-        const DECODE_BATCH: usize = 16;
+        let decode_batch = if self.kind == ColumnKind::Number { 256 } else { 64 };
         let mut builder = SnapshotBuilder::new(keys);
         let total_chunks = keys.div_ceil(COL_CHUNK_LEN);
-        let needs_disk = (0..total_chunks).any(|cidx| {
-            matches!(self.chunks.get(cidx), Some(ColumnChunk::OnDisk))
-                && !predecoded.is_some_and(|m| m.contains_key(&cidx))
+        let has_disk_chunks = (0..total_chunks).any(|idx| {
+            matches!(self.chunks.get(idx), Some(ColumnChunk::OnDisk))
+                && !predecoded.is_some_and(|m| m.contains_key(&idx))
         });
-        let raws = if needs_disk {
+        let cached_raws: Option<Vec<Vec<u8>>> = if has_disk_chunks {
             let disk = self.disk.as_ref().expect("disk reader for OnDisk snapshot");
             let de = self.disk_epoch.as_ref().expect("disk epoch for OnDisk snapshot");
-            Some(read_disk_raws(&*disk.0, de))
+            let total_raw: u64 = de.parts.iter().map(|p| u64::from(p.raw)).sum();
+            if total_raw <= (32 << 20) {
+                let mut raws = Vec::with_capacity(de.parts.len());
+                for part in &de.parts {
+                    raws.push(part.read_from(&*disk.0, u64::MAX).expect("epoch part reads from disk"));
+                }
+                Some(raws)
+            } else {
+                None
+            }
         } else {
             None
         };
         let mut cidx = 0usize;
         while cidx < total_chunks {
-            let batch_end = (cidx + DECODE_BATCH).min(total_chunks);
+            let batch_end = (cidx + decode_batch).min(total_chunks);
             let mut batch_wanted: Vec<usize> = Vec::new();
             for idx in cidx..batch_end {
                 if matches!(self.chunks.get(idx), Some(ColumnChunk::OnDisk))
@@ -2559,7 +2589,12 @@ impl ColumnWriter {
                 Vec::new()
             } else {
                 let de = self.disk_epoch.as_ref().expect("disk epoch for OnDisk snapshot");
-                decode_disk_chunks_from_raws(raws.as_ref().expect("disk raws"), self.kind, de, &batch_wanted)
+                if let Some(raws) = cached_raws.as_deref() {
+                    decode_disk_chunks_from_raws(raws, self.kind, de, &batch_wanted)
+                } else {
+                    let disk = self.disk.as_ref().expect("disk reader for OnDisk snapshot");
+                    decode_disk_chunks(&*disk.0, self.kind, de, &batch_wanted)
+                }
             };
             let mut disk_pos = 0usize;
             for idx in cidx..batch_end {
@@ -2580,11 +2615,10 @@ impl ColumnWriter {
             }
             cidx = batch_end;
         }
-        drop(raws);
         builder.finish()
     }
 
-    fn apply(&mut self, hour: Hour, keys: usize, tight: bool) {
+    fn apply(&mut self, hour: Hour, keys: usize, _tight: bool) {
         if self.pending.is_empty() {
             return;
         }
@@ -2620,11 +2654,6 @@ impl ColumnWriter {
             while chunk_end < pending.len() && ((pending[chunk_end].0 as usize) >> COL_CHUNK_SHIFT) == first_cidx {
                 chunk_end += 1;
             }
-            let prev_hour = match self.chunks.get(first_cidx) {
-                Some(ColumnChunk::Dense(d)) => d.last_hour,
-                Some(ColumnChunk::Frozen(f)) => f.last_hour,
-                _ => Hour::MIN,
-            };
             let (from_disk, maybe_thawed): (bool, Option<Box<DenseChunk>>) = match self.chunks.get(first_cidx) {
                 Some(ColumnChunk::Frozen(frozen)) => (false, Some(DenseChunk::thaw(frozen))),
                 Some(ColumnChunk::OnDisk) => (true, Some(Box::new(disk_decoded.remove(&first_cidx).expect("decoded OnDisk chunk")))),
@@ -2707,18 +2736,6 @@ impl ColumnWriter {
                 && let Some(ColumnChunk::Dense(dense)) = self.chunks.get_mut(first_cidx)
             {
                 dense.last_hour = hour;
-                let (min_bytes, min_gap) = match dense.data {
-                    ColumnValues::Bytes(_) => (4_096, 12),
-                    ColumnValues::Number(_) => (8_192, 12),
-                };
-                if tight
-                    && prev_hour != Hour::MIN
-                    && hour.saturating_sub(prev_hour) >= min_gap
-                    && dense.raw_memory_bytes() >= min_bytes
-                    && let Some(frozen) = dense.freeze(min_bytes, true)
-                {
-                    self.chunks[first_cidx] = ColumnChunk::Frozen(frozen);
-                }
             }
         }
         if any_changed {
@@ -2856,7 +2873,7 @@ impl ColumnWriter {
             last_hour == Hour::MIN || current_hour.is_none_or(|now| now.saturating_sub(last_hour) >= idle_hours)
         };
         let is_bytes = self.kind == ColumnKind::Bytes;
-        let max_parts = if tight && is_bytes { 16 } else { 8 };
+        let max_parts = if tight && is_bytes { 24 } else { 16 };
         let chunk_is_idle = |c: &ColumnChunk, parts: usize| match c {
             ColumnChunk::Frozen(f) => old_enough(f.last_hour) && (parts <= max_parts && (f.idle >= 1 || is_bytes)),
             ColumnChunk::Dense(d) => old_enough(d.last_hour) && ((parts <= 4 && d.idle >= 1) || (parts <= 8 && d.idle >= 2)),
@@ -2880,7 +2897,7 @@ impl ColumnWriter {
         if clean_on_disk && (has_on_disk || will_spill) {
             if self.disk_epoch.is_none() || self.disk_synced != dir_sig {
                 if let Some(entry) = latest_epoch_entry(col_dir, &*disk.0)
-                    && (has_on_disk || entry.parts.len() <= max_parts)
+                    && (has_on_disk || (entry.parts.len() <= max_parts && !keep_frozen_over_disk(&entry)))
                 {
                     self.disk_epoch = Some(DiskEpoch::from_entry(&entry, entry.last));
                     self.disk_synced = dir_sig;
@@ -2921,7 +2938,7 @@ impl ColumnWriter {
     }
 
     pub(super) fn spill_all_on_resume(&mut self, entry: &EpochEntry, through: Hour) {
-        if self.disk.is_none() || entry.parts.len() > 24 {
+        if self.disk.is_none() || entry.parts.len() > 24 || keep_frozen_over_disk(entry) {
             self.trim_chunks(true, true, Some(through));
             return;
         }
@@ -2954,6 +2971,7 @@ impl ColumnWriter {
             && let Some(disk) = self.disk.as_ref()
             && let Some(entry) = latest_epoch_entry(col_dir, &*disk.0)
             && entry.parts.len() <= 24
+            && !keep_frozen_over_disk(&entry)
         {
             let dir_sig = if let Some(e) = col_dir.recent.last() {
                 let head_off = e.parts.first().map_or(0, |p| p.extent.offset);
@@ -2969,17 +2987,11 @@ impl ColumnWriter {
             for chunk in &mut self.chunks {
                 if keep_hot {
                     let is_hot = match chunk {
-                        ColumnChunk::Dense(d) => d.last_hour != Hour::MIN && through.saturating_sub(d.last_hour) <= 48,
-                        ColumnChunk::Frozen(f) => f.last_hour != Hour::MIN && through.saturating_sub(f.last_hour) <= 48,
+                        ColumnChunk::Dense(d) => d.last_hour != Hour::MIN && through.saturating_sub(d.last_hour) <= 720,
+                        ColumnChunk::Frozen(f) => f.last_hour != Hour::MIN && through.saturating_sub(f.last_hour) <= 720,
                         _ => false,
                     };
                     if is_hot {
-                        if let ColumnChunk::Dense(d) = chunk
-                            && d.raw_memory_bytes() >= 4_096
-                            && let Some(frozen) = d.freeze(1_024, true)
-                        {
-                            *chunk = ColumnChunk::Frozen(frozen);
-                        }
                         continue;
                     }
                 }
@@ -3693,16 +3705,6 @@ impl StateTable {
         self.next_settle = next_settle;
     }
 
-    fn clear_scratch_after_flush(&mut self) {
-        if !self.seen.is_empty() {
-            self.seen = Vec::new();
-            self.stamp = 0;
-        }
-        if !self.fate.is_empty() && self.fated.is_empty() {
-            self.fate = Vec::new();
-        }
-    }
-
     fn close_all(&mut self, last: Hour, out: &mut Vec<Pending>) {
         for (at, column) in self.columns.iter_mut().enumerate() {
             if let Some(piece) = column.close(last) {
@@ -3784,11 +3786,15 @@ impl StateTable {
     }
 
     fn flush(&mut self, out: &mut Vec<Pending>) {
-        let count = self.keys.len() as u32 - self.flushed;
-        if count > 0 {
+        let total = self.keys.len() as u32;
+        let chunk = KEY_CHUNK_LEN as u32;
+        while self.flushed < total {
             let first = self.flushed;
-            out.push(Pending::Keys { table: self.index, first, count, raw: self.keys.encode_from(first) });
-            self.flushed = self.keys.len() as u32;
+            let next_boundary = ((first / chunk) + 1).saturating_mul(chunk);
+            let end = next_boundary.min(total);
+            let count = end - first;
+            out.push(Pending::Keys { table: self.index, first, count, raw: self.keys.encode_range(first, end) });
+            self.flushed = end;
         }
     }
 
@@ -4879,16 +4885,12 @@ impl<S: Sink> FileWriter<S> {
                 *pending_raw += pending_raw_len(item);
             }
         } else if was_dirty {
-            let min_run_bytes = if tight { 512 << 10 } else { 1 << 20 };
+            let min_run_bytes = if tight { 2 << 20 } else { 4 << 20 };
             for col in 0..col_count {
                 let piece = {
                     let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_flush"), engine_allocation::labels::Kind::Seal);
                     let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
-                    if tight {
-                        table.columns[col].flush_run_and_scratch(hour, min_run_bytes)
-                    } else {
-                        table.columns[col].flush_run_only(hour, min_run_bytes)
-                    }
+                    table.columns[col].flush_run_only(hour, min_run_bytes)
                 };
                 if let Some(piece) = piece {
                     self.push_pending_batched(at, pending, pending_raw, placed_any, Pending::Epoch { table: table_index, column: col as u32, piece })?;
@@ -4899,9 +4901,6 @@ impl<S: Sink> FileWriter<S> {
                 let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_flush"), engine_allocation::labels::Kind::Seal);
                 let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                 table.flush_full_key_chunks(pending);
-                if tight {
-                    table.clear_scratch_after_flush();
-                }
             }
             for item in &pending[before..] {
                 *pending_raw += pending_raw_len(item);
@@ -5212,6 +5211,7 @@ impl<S: Sink> FileWriter<S> {
         through: Hour,
         mut lane: TableLane,
     ) -> io::Result<()> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_checkin"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
         let mut returned_indices: Vec<u32> = Vec::with_capacity(lane.tables.len());
@@ -5308,6 +5308,7 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn mark_ended(&mut self, run: RunId, through: Hour) -> io::Result<()> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_mark_ended"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
         let first = self.runs[at].dir.start.first;
@@ -5355,6 +5356,7 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn trim_deferred_recorded(&mut self, run: RunId, through: Hour, inline_tables: &[u32]) -> io::Result<()> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_trim"), engine_allocation::labels::Kind::Seal);
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let at = self.at(run)?;
         let table_count = self.runs[at].tables.len();
@@ -5371,7 +5373,7 @@ impl<S: Sink> FileWriter<S> {
             let before = pending.len();
             match &mut self.runs[at].tables[tidx] {
                 TableWriter::State(table) => {
-                    table.flush_runs_and_scratch(through, 256 << 10, &mut pending);
+                    table.flush_runs_and_scratch(through, 2 << 20, &mut pending);
                     if table.keys.len() as u32 - table.flushed >= 64 {
                         table.flush(&mut pending);
                     }
@@ -5432,9 +5434,9 @@ impl<S: Sink> FileWriter<S> {
                     if hour == first {
                         table.trim_after_first_hour(&mut pending);
                     } else if self.tight_memory {
-                        table.flush_runs_and_scratch(hour, 512 << 10, &mut pending);
+                        table.flush_runs_and_scratch(hour, 2 << 20, &mut pending);
                     } else {
-                        table.flush_large_runs_only(hour, 1 << 20, &mut pending);
+                        table.flush_large_runs_only(hour, 4 << 20, &mut pending);
                     }
                 }
                 TableWriter::Log(table) => {
@@ -5502,9 +5504,9 @@ impl<S: Sink> FileWriter<S> {
                         table.trim_after_first_hour(&mut pending);
                     } else if was_dirty {
                         if self.tight_memory {
-                            table.flush_runs_and_scratch(hour, 512 << 10, &mut pending);
+                            table.flush_runs_and_scratch(hour, 2 << 20, &mut pending);
                         } else {
-                            table.flush_large_runs_only(hour, 1 << 20, &mut pending);
+                            table.flush_large_runs_only(hour, 4 << 20, &mut pending);
                         }
                     }
                 }
@@ -5630,7 +5632,7 @@ impl<S: Sink> FileWriter<S> {
             let before = pending.len();
             match &mut self.runs[at].tables[tidx] {
                 TableWriter::State(table) => {
-                    table.flush_runs_and_scratch(last, 256 << 10, &mut pending);
+                    table.flush_runs_and_scratch(last, 2 << 20, &mut pending);
                     if table.keys.len() as u32 - table.flushed >= 64 {
                         table.flush(&mut pending);
                     }
@@ -6254,6 +6256,7 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn finish_run(&mut self, run: RunId) -> io::Result<Revision> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_finish"), engine_allocation::labels::Kind::Seal);
         self.close_run(run)?;
         let mut open = Vec::with_capacity(self.runs.len());
         for at in 0..self.runs.len() {
@@ -6328,7 +6331,7 @@ struct CompressPool {
 fn compress_pool() -> &'static CompressPool {
     static POOL: std::sync::OnceLock<std::sync::Arc<CompressPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        let wanted = std::thread::available_parallelism().map_or(1, usize::from).min(3).saturating_sub(1);
+        let wanted = std::thread::available_parallelism().map_or(1, usize::from).min(6).saturating_sub(1);
         let pool = std::sync::Arc::new(CompressPool {
             workers: std::sync::atomic::AtomicUsize::new(0),
             generation: std::sync::atomic::AtomicU64::new(0),
@@ -6343,6 +6346,7 @@ fn compress_pool() -> &'static CompressPool {
             if std::thread::Builder::new()
                 .name(format!("recording compress {index}"))
                 .spawn(move || {
+                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compress_pool"), engine_allocation::labels::Kind::Seal);
                     let pool = worker_pool;
                     let mut last = 0u64;
                     loop {

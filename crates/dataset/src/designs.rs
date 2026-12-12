@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash as _;
 use std::sync::{Arc, RwLock, Weak};
 
 use game_model::equipment_names::{NamingCountry, naming_country, variant_suffix, with_suffix};

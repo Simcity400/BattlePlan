@@ -679,6 +679,62 @@ fn a_session_of_30_days_and_one_of_3000_days_end_with_the_same_work() {
 }
 
 #[test]
+fn end_with_stale_pending_compaction_does_not_double_compact() {
+    let first = 1_000;
+    let mut steps = Steps::new(5, first);
+    let settings = settings(super::Cadence::RECORDING, RULES[0]);
+    let mut cycles = cycled(Timing::Background, 7 * 24, TAIL_BUDGET);
+    cycles.paced(Arc::new(Shut { held: std::sync::Mutex::new(()), woken: std::sync::Condvar::new() }));
+    let shared = SharedFile(Arc::default());
+    let mut writer = HourWriter::create(shared.clone(), settings, Box::new(NoForms)).expect("a new recording");
+    let mut store = fresh_store();
+    store.begin_run(first);
+    writer.begin_run(RUN, BRANCH, start(first), None).expect("the run begins");
+    let mut at = 0usize;
+    let mut pending_laid = false;
+    while at < 40 * 24 {
+        let hour = first + at as Hour;
+        apply(&mut store, hour, &steps.step()).expect("an hour applied");
+        writer.timed(timings_of(hour));
+        writer.hour(&store, hour).expect("an hour written");
+        at += 1;
+        if writer.due() {
+            writer.commit(Some(&store), b"the caller's own state").expect("a commit");
+            cycles.at_commit(&mut writer, &live_reader).expect("a compaction step");
+            if at >= 20 * 24 && cycles.running() && writer.file().pending().expect("pending").is_some() {
+                pending_laid = true;
+                break;
+            }
+        }
+    }
+    assert!(pending_laid, "a background compaction was laid out before ending");
+    for _ in 0..48 {
+        let hour = first + at as Hour;
+        apply(&mut store, hour, &steps.step()).expect("an hour applied");
+        writer.timed(timings_of(hour));
+        writer.hour(&store, hour).expect("an hour written");
+        at += 1;
+    }
+    drop(store);
+    writer.finish_run(b"the caller's own state").expect("the run finishes");
+    cycles.take_outcomes();
+    let from = writer.file().settled().expect("the settled record").from(true);
+    let laid = tail_raw(&shared.0.lock().expect("the file"), from);
+    let spent = Arc::clone(cycles.spent());
+    let before = spent.decoded.load(Ordering::Acquire) + spent.encoded.load(Ordering::Acquire);
+    cycles.end(&mut writer, &live_reader).expect("the session's end");
+    let work = spent.decoded.load(Ordering::Acquire) + spent.encoded.load(Ordering::Acquire) - before;
+    let outcomes = cycles.take_outcomes();
+    let unsettled = outcomes.iter().filter(|outcome| matches!(outcome, Outcome::Installed { settled: false, .. })).count();
+    assert_eq!(unsettled, 0, "ending over a stale pending compaction settles in one pass without an unsettled install: {outcomes:?}");
+    assert!(work <= 2 * laid + 16_384, "ending re-encoded {work} bytes against {laid} raw bytes after settled.pieces");
+    assert!(writer.file().pending().expect("pending after end").is_none(), "no pending record remains after end");
+    let bytes = writer.into_sink().0.lock().expect("the file").clone();
+    assert_eq!(superseded(&bytes), 0, "the ended recording holds no dead byte");
+    assert!(opened(&bytes).root().open.is_empty(), "the recording is closed when the end returns");
+}
+
+#[test]
 fn a_compaction_holds_at_most_its_tail_at_once_whatever_the_recording_s_length() {
     let budget = 64 << 10;
     let session = long_session(500, budget);

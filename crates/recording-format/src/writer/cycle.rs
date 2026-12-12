@@ -11,7 +11,7 @@ use crate::cell::{Cell, ColumnKind};
 use crate::codec::Codec;
 use crate::directory::{AmendEntry, DirectoryPage, EpochEntry, EpochPart, FactRef, KeyBlockEntry, LogBlockEntry, Revision, RunDir, RunRef, Shape, YearPage};
 use crate::envelope::{Extent, SectionKind, footer, open_section, root_digest, section};
-use crate::epoch::{encode_epoch, encode_part, head_snapshot, stored_run};
+use crate::epoch::{encode_epoch_parts, encode_part, head_snapshot_range, stored_run};
 use crate::file::RecordingFile;
 use crate::header::HEADER_BYTES;
 use crate::ids::{Hour, RunId};
@@ -26,7 +26,7 @@ pub const PENDING: &str = "format.pending";
 
 pub const STOPPED: &str = "a cycle stopped before it was installed";
 
-pub const WINDOW_A_THREAD: usize = 2;
+pub const WINDOW_A_THREAD: usize = 1;
 
 pub const FREEZE_BLOCK: usize = 16 << 10;
 
@@ -293,7 +293,8 @@ impl Image {
                 let offset = staging.append(&stored)?;
                 self.items[at] = Some(Item::Staged { offset, stored: stored_len, raw, codec, check: checksum });
             }
-            Item::Data { stored, raw, codec } => {
+            Item::Data { mut stored, raw, codec } => {
+                stored.shrink_to_fit();
                 self.ram_bytes += stored.len() as u64;
                 self.items[at] = Some(Item::Data { stored, raw, codec });
             }
@@ -411,6 +412,7 @@ fn prepared(input: &RecordingFile, codec: Codec, work: Work, spent: Option<&Spen
             let mut raw = Vec::new();
             let mut joined = None;
             let mut head_raw = None;
+            let mut snap_range = 0..0;
             for (at, extent) in parts.iter().enumerate() {
                 raw.clear();
                 extent.read_into(&**input.reader(), length, &mut raw)?;
@@ -420,6 +422,7 @@ fn prepared(input: &RecordingFile, codec: Codec, work: Work, spent: Option<&Spen
                 let run = stored_run(&raw)?;
                 if at == 0 {
                     if head {
+                        snap_range = head_snapshot_range(&raw)?;
                         head_raw = Some(std::mem::take(&mut raw));
                     }
                     joined = Some(run);
@@ -433,17 +436,29 @@ fn prepared(input: &RecordingFile, codec: Codec, work: Work, spent: Option<&Spen
             }
             drop(raw);
             let joined = joined.ok_or_else(|| io::Error::other("a merge of no parts"))?;
-            let encoded_raw = if head {
-                let first_bytes = head_raw.as_deref().ok_or_else(|| io::Error::other("a merge of no parts"))?;
-                encode_epoch(kind, first, joined.through, keys as usize, head_snapshot(first_bytes)?, &joined.run)
+            if head {
+                let head_bytes = head_raw.take().ok_or_else(|| io::Error::other("a merge of no parts"))?;
+                let (header, run_bytes) = encode_epoch_parts(kind, first, joined.through, keys as usize, snap_range.len(), &joined.run);
+                drop(joined);
+                raw_parts_item(codec, &[&header, &head_bytes[snap_range], &run_bytes], spent)
             } else {
-                encode_part(kind, joined.after, joined.through, &joined.run)
-            };
-            drop(head_raw);
-            raw_item(codec, encoded_raw, spent)
+                let encoded_raw = encode_part(kind, joined.after, joined.through, &joined.run);
+                drop(joined);
+                raw_item(codec, encoded_raw, spent)
+            }
         }
         Work::Raw(raw) => raw_item(codec, raw, spent),
     }
+}
+
+fn raw_parts_item(codec: Codec, parts: &[&[u8]], spent: Option<&Spent>) -> io::Result<Item> {
+    let total: usize = parts.iter().map(|p| p.len()).sum();
+    let length = u32::try_from(total).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+    if let Some(spent) = spent {
+        spent.encoded.fetch_add(u64::from(length), Ordering::Relaxed);
+    }
+    let (codec, stored) = codec.compress_parts(parts);
+    Ok(Item::Data { stored, raw: length, codec })
 }
 
 fn raw_item(codec: Codec, raw: Vec<u8>, spent: Option<&Spent>) -> io::Result<Item> {
@@ -480,6 +495,7 @@ fn pipeline<T: Send, R: Send>(threads: usize, items: Vec<T>, work: impl Fn(T) ->
         for _ in 0..threads {
             let tell = tell.clone();
             scope.spawn(move || {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
                 loop {
                     let at = {
                         let mut held = lock();
@@ -620,51 +636,69 @@ impl Laying<'_, '_> {
                     let at = table.key_blocks.iter().position(|block| block.extent.offset >= from).unwrap_or(table.key_blocks.len());
                     let tail = table.key_blocks.split_off(at);
                     let chunk_len = super::KEY_CHUNK_LEN as u32;
-                    let mut rest_tail = tail.as_slice();
-                    while let Some((first, after)) = rest_tail.split_first() {
-                        if first.count == chunk_len && first.first % chunk_len == 0 {
-                            let extent = self.work(Role::Final, Work::Copy(first.extent));
+                    let mut idx = 0usize;
+                    while idx < tail.len() {
+                        if tail[idx].extent.offset < from {
+                            table.key_blocks.push(tail[idx]);
+                            idx += 1;
+                            continue;
+                        }
+                        let run_start = idx;
+                        while idx < tail.len() && tail[idx].extent.offset >= from {
+                            idx += 1;
+                        }
+                        let has_after = idx < tail.len();
+                        let tail_role = if has_after { Role::Final } else { rest };
+                        let mut rest_tail = &tail[run_start..idx];
+                        while let Some((first, after)) = rest_tail.split_first() {
+                            let aligned_full = first.count == chunk_len && first.first % chunk_len == 0;
+                            let sealed_prefix = (!after.is_empty() || has_after) && first.first.saturating_add(first.count) % chunk_len == 0;
+                            if aligned_full || sealed_prefix {
+                                let extent = self.work(Role::Final, Work::Copy(first.extent));
+                                table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
+                                rest_tail = after;
+                            } else {
+                                break;
+                            }
+                        }
+                        if rest_tail.len() == 1 && rest_tail[0].count <= chunk_len {
+                            let first = rest_tail[0];
+                            let role = if has_after || usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { tail_role };
+                            let extent = self.work(role, Work::Copy(first.extent));
                             table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
-                            rest_tail = after;
-                        } else {
-                            break;
-                        }
-                    }
-                    if rest_tail.len() == 1 && rest_tail[0].count <= chunk_len {
-                        let first = rest_tail[0];
-                        let role = if usize::try_from(first.extent.raw).is_ok_and(|raw| raw >= FREEZE_BLOCK) { Role::Final } else { rest };
-                        let extent = self.work(role, Work::Copy(first.extent));
-                        table.key_blocks.push(KeyBlockEntry { first: first.first, count: first.count, extent });
-                    } else if let Some(first) = rest_tail.first() {
-                        let mut base = first.first;
-                        let mut keys = Vec::new();
-                        for block in rest_tail {
-                            let raw = self.input.section(&block.extent)?;
-                            self.decoded(raw.len() as u64);
-                            let (start, held) = decode_keys(&raw)?;
-                            if start as usize != base as usize + keys.len() {
-                                return Err(Refused::damaged("a key block", format!("starts at ordinal {start}, not where the one before it ends")));
+                        } else if let Some(first) = rest_tail.first() {
+                            let mut base = first.first;
+                            let mut keys = Vec::new();
+                            for block in rest_tail {
+                                let raw = self.input.section(&block.extent)?;
+                                self.decoded(raw.len() as u64);
+                                let (start, held) = decode_keys(&raw)?;
+                                if start as usize != base as usize + keys.len() {
+                                    return Err(Refused::damaged("a key block", format!("starts at ordinal {start}, not where the one before it ends")));
+                                }
+                                keys.extend(held);
+                                loop {
+                                    let take = if base % chunk_len == 0 {
+                                        super::KEY_CHUNK_LEN
+                                    } else {
+                                        (chunk_len - (base % chunk_len)) as usize
+                                    };
+                                    if keys.len() < take {
+                                        break;
+                                    }
+                                    let raw = encode_keys(base, &keys[..take]);
+                                    let extent = self.block(Role::Final, raw)?;
+                                    table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent });
+                                    keys.drain(..take);
+                                    base = base.saturating_add(take as u32);
+                                }
                             }
-                            keys.extend(held);
-                            while keys.len() >= super::KEY_CHUNK_LEN {
-                                let take = if base % chunk_len == 0 {
-                                    super::KEY_CHUNK_LEN
-                                } else {
-                                    (chunk_len - (base % chunk_len)) as usize
-                                };
-                                let raw = encode_keys(base, &keys[..take]);
-                                let role = if take == super::KEY_CHUNK_LEN && base % chunk_len == 0 { Role::Final } else { rest };
-                                let extent = self.block(role, raw)?;
-                                table.key_blocks.push(KeyBlockEntry { first: base, count: take as u32, extent });
-                                keys.drain(..take);
-                                base = base.saturating_add(take as u32);
+                            if !keys.is_empty() {
+                                let count = keys.len() as u32;
+                                let raw = encode_keys(base, &keys);
+                                let extent = self.block(tail_role, raw)?;
+                                table.key_blocks.push(KeyBlockEntry { first: base, count, extent });
                             }
-                        }
-                        if !keys.is_empty() {
-                            let count = keys.len() as u32;
-                            let raw = encode_keys(base, &keys);
-                            let extent = self.block(rest, raw)?;
-                            table.key_blocks.push(KeyBlockEntry { first: base, count, extent });
                         }
                     }
                 }

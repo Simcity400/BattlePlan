@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use dataset::{Facts, Identities, Names, Registration};
 use rayon::prelude::*;
 use recording_format::cell::OPTIONAL_NONE;
+use recording_format::epoch::EpochSink;
+use recording_format::refused::Refused;
 use recording_format::{
-    Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, ReadAt,
+    Cell as FCell, Codec, ColumnKind, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, Ordinal, ReadAt,
     RecordingFile, RunDir, RunId, ShardWriter, Sink, Standing, TableDir, TableId, Value as FValue,
 };
 use recording_writer::{FormTables, HourIn, RunBegin};
@@ -691,11 +693,11 @@ pub(crate) struct SparseKeyCache {
 }
 
 impl SparseKeyCache {
-    pub(crate) fn retain_tables(&self, keep: impl Fn(RecordedTable) -> bool) {
+    pub(crate) fn remove_table(&self, target: RecordedTable) {
         self.blocks
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|&(table, _), _| keep(table));
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|&(table, _), _| table != target);
     }
 
     fn resolve(
@@ -883,6 +885,473 @@ fn extract_standings(tdir: &TableDir, last_standing: &mut Option<Standing>, run_
     standings
 }
 
+#[derive(Clone, Copy)]
+enum SnapMode {
+    Prev,
+    RunFirst,
+    NonOverlapping(u16),
+    Skip,
+}
+
+fn snap_mode_for(
+    entry: &EpochEntry,
+    need_prev: bool,
+    prev_covered: &mut bool,
+    prev_last: Option<Hour>,
+    run_first: Hour,
+    from: Hour,
+    range_first: Hour,
+    through: Hour,
+) -> SnapMode {
+    let prev = from - 1;
+    if need_prev && !*prev_covered && entry.first <= prev && entry.last >= prev {
+        *prev_covered = true;
+        SnapMode::Prev
+    } else if !need_prev && from == run_first && prev_last.is_none() && entry.first <= run_first {
+        SnapMode::RunFirst
+    } else {
+        let pl = prev_last.or_else(|| (need_prev && !*prev_covered).then_some(prev));
+        if pl.is_some_and(|p| p < entry.first) && entry.first >= range_first && entry.first <= through {
+            SnapMode::NonOverlapping((entry.first - from) as u16)
+        } else {
+            SnapMode::Skip
+        }
+    }
+}
+
+struct AliveStreamSink<'a> {
+    from: Hour,
+    range_first: Hour,
+    through: Hour,
+    prev: Hour,
+    mode: SnapMode,
+    prev_bits: &'a mut Vec<bool>,
+    born_ords: &'a mut Vec<u32>,
+    chunk_alive: &'a mut Vec<(u16, u32, bool)>,
+}
+
+impl EpochSink for AliveStreamSink<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, keys: usize, _changes: usize) -> Result<(), Refused> {
+        if matches!(self.mode, SnapMode::Prev) && self.prev_bits.len() < keys {
+            self.prev_bits.resize(keys, false);
+        }
+        Ok(())
+    }
+
+    fn snapshot(&mut self, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        let alive = matches!(cell, FCell::Value(FValue::Number(_)));
+        match self.mode {
+            SnapMode::Prev => {
+                if alive {
+                    let idx = ordinal as usize;
+                    if self.prev_bits.len() <= idx {
+                        self.prev_bits.resize(idx + 1, false);
+                    }
+                    self.prev_bits[idx] = true;
+                }
+            }
+            SnapMode::RunFirst => {
+                if alive {
+                    self.chunk_alive.push((0, ordinal, true));
+                    self.born_ords.push(ordinal);
+                }
+            }
+            SnapMode::NonOverlapping(off) => {
+                self.chunk_alive.push((off, ordinal, alive));
+            }
+            SnapMode::Skip => {}
+        }
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, from_ord: Ordinal, count: usize) -> Result<(), Refused> {
+        if let SnapMode::NonOverlapping(off) = self.mode {
+            self.chunk_alive.reserve(count);
+            for ord in from_ord..from_ord + count as u32 {
+                self.chunk_alive.push((off, ord, false));
+            }
+        }
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        let alive = matches!(cell, FCell::Value(FValue::Number(_)));
+        if matches!(self.mode, SnapMode::Prev) && hour <= self.prev {
+            let idx = ordinal as usize;
+            if alive || idx < self.prev_bits.len() {
+                if self.prev_bits.len() <= idx {
+                    self.prev_bits.resize(idx + 1, false);
+                }
+                self.prev_bits[idx] = alive;
+            }
+        } else if hour >= self.range_first && hour <= self.through {
+            self.chunk_alive.push(((hour - self.from) as u16, ordinal, alive));
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
+struct SlotStreamSink<'a> {
+    from: Hour,
+    range_first: Hour,
+    through: Hour,
+    prev: Hour,
+    mode: SnapMode,
+    born_ords: &'a [u32],
+    born_pos: usize,
+    prev_slots: &'a mut [Option<u32>],
+    chunk_slot: &'a mut Vec<(u16, u32, u32)>,
+}
+
+impl SlotStreamSink<'_> {
+    #[inline]
+    fn match_born(&mut self, ord: u32) -> Option<usize> {
+        while self.born_pos < self.born_ords.len() && self.born_ords[self.born_pos] < ord {
+            self.born_pos += 1;
+        }
+        if self.born_pos < self.born_ords.len() && self.born_ords[self.born_pos] == ord {
+            let idx = self.born_pos;
+            self.born_pos += 1;
+            Some(idx)
+        } else {
+            None
+        }
+    }
+}
+
+impl EpochSink for SlotStreamSink<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), Refused> {
+        self.born_pos = 0;
+        Ok(())
+    }
+
+    fn snapshot(&mut self, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        let slot = match cell {
+            FCell::Value(FValue::Number(v)) => u32::try_from(v).ok(),
+            _ => None,
+        };
+        match self.mode {
+            SnapMode::Prev => {
+                if let Some(bi) = self.match_born(ordinal) {
+                    self.prev_slots[bi] = slot;
+                }
+            }
+            SnapMode::RunFirst => {
+                if let Some(s) = slot
+                    && self.match_born(ordinal).is_some()
+                {
+                    self.chunk_slot.push((0, ordinal, s));
+                }
+            }
+            SnapMode::NonOverlapping(off) => {
+                if let Some(s) = slot {
+                    self.chunk_slot.push((off, ordinal, s));
+                }
+            }
+            SnapMode::Skip => {}
+        }
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _from: Ordinal, _count: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        let slot = match cell {
+            FCell::Value(FValue::Number(v)) => u32::try_from(v).ok(),
+            _ => None,
+        };
+        if matches!(self.mode, SnapMode::Prev) && hour <= self.prev {
+            if let Ok(bi) = self.born_ords.binary_search(&ordinal) {
+                self.prev_slots[bi] = slot;
+            }
+        } else if hour >= self.range_first
+            && hour <= self.through
+            && let Some(s) = slot
+        {
+            self.chunk_slot.push(((hour - self.from) as u16, ordinal, s));
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
+struct ReadStreamSink<'a> {
+    from: Hour,
+    range_first: Hour,
+    through: Hour,
+    prev: Hour,
+    mode: SnapMode,
+    born_ords: &'a [u32],
+    born_pos: usize,
+    prev_reads: &'a mut [bool],
+    chunk_read: &'a mut Vec<(u16, u32, bool)>,
+}
+
+impl ReadStreamSink<'_> {
+    #[inline]
+    fn match_born(&mut self, ord: u32) -> Option<usize> {
+        while self.born_pos < self.born_ords.len() && self.born_ords[self.born_pos] < ord {
+            self.born_pos += 1;
+        }
+        if self.born_pos < self.born_ords.len() && self.born_ords[self.born_pos] == ord {
+            let idx = self.born_pos;
+            self.born_pos += 1;
+            Some(idx)
+        } else {
+            None
+        }
+    }
+}
+
+impl EpochSink for ReadStreamSink<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), Refused> {
+        self.born_pos = 0;
+        Ok(())
+    }
+
+    fn snapshot(&mut self, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        let flag = matches!(cell, FCell::Value(FValue::Number(1)));
+        match self.mode {
+            SnapMode::Prev => {
+                if let Some(bi) = self.match_born(ordinal) {
+                    self.prev_reads[bi] = flag;
+                }
+            }
+            SnapMode::RunFirst => {
+                if flag && self.match_born(ordinal).is_some() {
+                    self.chunk_read.push((0, ordinal, true));
+                }
+            }
+            SnapMode::NonOverlapping(off) => {
+                self.chunk_read.push((off, ordinal, flag));
+            }
+            SnapMode::Skip => {}
+        }
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, from_ord: Ordinal, count: usize) -> Result<(), Refused> {
+        if let SnapMode::NonOverlapping(off) = self.mode {
+            self.chunk_read.reserve(count);
+            for ord in from_ord..from_ord + count as u32 {
+                self.chunk_read.push((off, ord, false));
+            }
+        }
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        let flag = matches!(cell, FCell::Value(FValue::Number(1)));
+        if matches!(self.mode, SnapMode::Prev) && hour <= self.prev {
+            if let Ok(bi) = self.born_ords.binary_search(&ordinal) {
+                self.prev_reads[bi] = flag;
+            }
+        } else if hour >= self.range_first && hour <= self.through {
+            self.chunk_read.push(((hour - self.from) as u16, ordinal, flag));
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
+enum PrevValStore {
+    Numbers(Vec<(u8, i64)>),
+    Bytes(Vec<(u8, Vec<u8>, u32)>),
+}
+
+impl PrevValStore {
+    fn new(kind: ColumnKind, len: usize) -> Self {
+        match kind {
+            ColumnKind::Number => Self::Numbers(vec![(CELL_ABSENT, 0); len]),
+            ColumnKind::Bytes => Self::Bytes(vec![(CELL_ABSENT, Vec::new(), 0); len]),
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, idx: usize, cell: FCell<'_>) {
+        match self {
+            Self::Numbers(slots) => {
+                slots[idx] = match cell {
+                    FCell::Value(FValue::Number(v)) => (CELL_VALUE, v),
+                    FCell::Missing(id) => (CELL_MISSING, i64::from(id.0)),
+                    FCell::Unrecorded => (CELL_UNRECORDED, 0),
+                    FCell::Absent => (CELL_ABSENT, 0),
+                    FCell::Value(FValue::Bytes(_)) => (CELL_UNRECORDED, 0),
+                };
+            }
+            Self::Bytes(slots) => {
+                let slot = &mut slots[idx];
+                match cell {
+                    FCell::Value(FValue::Bytes(b)) => {
+                        slot.0 = CELL_VALUE;
+                        slot.1.clear();
+                        slot.1.extend_from_slice(b);
+                        slot.2 = 0;
+                    }
+                    FCell::Missing(id) => {
+                        slot.0 = CELL_MISSING;
+                        slot.1.clear();
+                        slot.2 = id.0;
+                    }
+                    FCell::Unrecorded => {
+                        slot.0 = CELL_UNRECORDED;
+                        slot.1.clear();
+                        slot.2 = 0;
+                    }
+                    FCell::Absent => {
+                        slot.0 = CELL_ABSENT;
+                        slot.1.clear();
+                        slot.2 = 0;
+                    }
+                    FCell::Value(FValue::Number(_)) => {
+                        slot.0 = CELL_UNRECORDED;
+                        slot.1.clear();
+                        slot.2 = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_into(self, born_ords: &[u32], out: &mut ValChunkData) {
+        match (self, out) {
+            (Self::Numbers(slots), ValChunkData::Numbers(entries)) => {
+                entries.reserve(born_ords.len());
+                for (&ord, (state, val)) in born_ords.iter().zip(slots) {
+                    entries.push((0, ord, state, val));
+                }
+            }
+            (Self::Bytes(slots), ValChunkData::Bytes { entries, arena }) => {
+                entries.reserve(born_ords.len());
+                for (&ord, (state, bytes, missing_id)) in born_ords.iter().zip(slots) {
+                    if state == CELL_VALUE {
+                        let start = arena.len() as u32;
+                        let len = bytes.len() as u32;
+                        arena.extend_from_slice(&bytes);
+                        entries.push((0, ord, CELL_VALUE, start, len));
+                    } else if state == CELL_MISSING {
+                        entries.push((0, ord, CELL_MISSING, missing_id, 0));
+                    } else {
+                        entries.push((0, ord, state, 0, 0));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct ValStreamSink<'a> {
+    from: Hour,
+    range_first: Hour,
+    through: Hour,
+    prev: Hour,
+    mode: SnapMode,
+    born_ords: &'a [u32],
+    born_pos: usize,
+    prev_vals: Option<&'a mut PrevValStore>,
+    chunk_data: &'a mut ValChunkData,
+}
+
+impl ValStreamSink<'_> {
+    #[inline]
+    fn match_born(&mut self, ord: u32) -> Option<usize> {
+        while self.born_pos < self.born_ords.len() && self.born_ords[self.born_pos] < ord {
+            self.born_pos += 1;
+        }
+        if self.born_pos < self.born_ords.len() && self.born_ords[self.born_pos] == ord {
+            let idx = self.born_pos;
+            self.born_pos += 1;
+            Some(idx)
+        } else {
+            None
+        }
+    }
+}
+
+impl EpochSink for ValStreamSink<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, _keys: usize, _changes: usize) -> Result<(), Refused> {
+        self.born_pos = 0;
+        Ok(())
+    }
+
+    fn snapshot(&mut self, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        match self.mode {
+            SnapMode::Prev => {
+                if let Some(bi) = self.match_born(ordinal)
+                    && let Some(store) = self.prev_vals.as_deref_mut()
+                {
+                    store.set(bi, cell);
+                }
+            }
+            SnapMode::RunFirst => {
+                if self.match_born(ordinal).is_some() {
+                    push_val_cell(self.chunk_data, 0, ordinal, cell);
+                }
+            }
+            SnapMode::NonOverlapping(off) => {
+                push_val_cell(self.chunk_data, off, ordinal, cell);
+            }
+            SnapMode::Skip => {}
+        }
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, from_ord: Ordinal, count: usize) -> Result<(), Refused> {
+        if let SnapMode::NonOverlapping(off) = self.mode {
+            for ord in from_ord..from_ord + count as u32 {
+                push_val_cell(self.chunk_data, off, ord, FCell::Absent);
+            }
+        }
+        Ok(())
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: FCell<'_>) -> Result<(), Refused> {
+        if matches!(self.mode, SnapMode::Prev) && hour <= self.prev {
+            if let Ok(bi) = self.born_ords.binary_search(&ordinal)
+                && let Some(store) = self.prev_vals.as_deref_mut()
+            {
+                store.set(bi, cell);
+            }
+        } else if hour >= self.range_first && hour <= self.through {
+            push_val_cell(self.chunk_data, (hour - self.from) as u16, ordinal, cell);
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
 impl TableStream {
     fn open_one(
         src: &RecordingFile,
@@ -1005,7 +1474,7 @@ impl TableStream {
             TableStream::State(st) => {
                 let tdir = &dir.tables[st.tdir_idx];
                 let prev = from - 1;
-                let mut scratch_col = recording_format::Column::default();
+                let min_hour = if need_prev { prev } else { from };
 
                 let prev_standing = if need_prev {
                     let s = tdir.standings.at(prev).unwrap_or(Standing::NotRecorded(recording_format::StringId(0)));
@@ -1021,82 +1490,77 @@ impl TableStream {
                 let mut born_ords: Vec<u32> = Vec::new();
                 let range_first = if !need_prev && from == run_first { from + 1 } else { from };
 
-                if need_prev {
-                    let (has_alive, _) = st.alive.ensure_epoch(file, prev)?;
-                    if has_alive {
-                        let ep = st.alive.epoch.as_ref().expect("alive epoch");
-                        ep.reset(&mut scratch_col, prev);
-                        st.alive.pos = ep.through(prev);
-                        for ord in 0..scratch_col.len() as u32 {
-                            if matches!(scratch_col.get(ord, ep), FCell::Value(FValue::Number(_))) {
+                {
+                    let mut prev_bits: Vec<bool> = Vec::new();
+                    let mut prev_covered = false;
+                    let mut prev_last: Option<Hour> = None;
+                    for entry in &st.alive.entries {
+                        if entry.first > through {
+                            break;
+                        }
+                        if entry.last < min_hour {
+                            continue;
+                        }
+                        let mode = snap_mode_for(entry, need_prev, &mut prev_covered, prev_last, run_first, from, range_first, through);
+                        let mut sink = AliveStreamSink {
+                            from,
+                            range_first,
+                            through,
+                            prev,
+                            mode,
+                            prev_bits: &mut prev_bits,
+                            born_ords: &mut born_ords,
+                            chunk_alive: &mut chunk_alive,
+                        };
+                        file.epoch_into_upto(entry, through, &mut sink).map_err(io::Error::from)?;
+                        prev_last = Some(entry.last);
+                    }
+                    if need_prev && prev_covered {
+                        for (ord, &alive) in prev_bits.iter().enumerate() {
+                            if alive {
+                                let ord = ord as u32;
                                 prev_alive.push((0, ord, true));
                                 born_ords.push(ord);
                             }
                         }
-                    } else {
-                        st.alive.prev_last = Some(prev);
-                    }
-                } else if from == run_first {
-                    let (has_alive, _) = st.alive.ensure_epoch(file, run_first)?;
-                    if has_alive {
-                        let ep = st.alive.epoch.as_ref().expect("alive epoch");
-                        for ord in 0..ep.keys() as u32 {
-                            if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(_))) {
-                                chunk_alive.push((0, ord, true));
-                                born_ords.push(ord);
-                            }
-                        }
                     }
                 }
-                if range_first <= through {
-                    st.alive.drain_range(file, from, range_first, through, |off, ord, cell| {
-                        chunk_alive.push((off, ord, matches!(cell, FCell::Value(FValue::Number(_)))));
-                    })?;
-                }
-                st.alive.epoch = None;
 
                 let mut prev_slot = Vec::new();
                 let mut chunk_slot = Vec::new();
                 if let Some(sc) = st.slot_col.as_mut() {
-                    if need_prev {
-                        let ok = sc.ensure_epoch(file, prev)?.0;
-                        if ok {
-                            let ep = sc.epoch.as_ref().expect("slot epoch");
-                            ep.reset(&mut scratch_col, prev);
-                            sc.pos = ep.through(prev);
-                            for &ord in &born_ords {
-                                if let FCell::Value(FValue::Number(v)) = scratch_col.get(ord, ep)
-                                    && let Ok(slot) = u32::try_from(v)
-                                {
-                                    prev_slot.push((0, ord, slot));
-                                }
-                            }
-                        } else {
-                            sc.prev_last = Some(prev);
+                    let mut prev_slots = if need_prev { vec![None; born_ords.len()] } else { Vec::new() };
+                    let mut prev_covered = false;
+                    let mut prev_last: Option<Hour> = None;
+                    for entry in &sc.entries {
+                        if entry.first > through {
+                            break;
                         }
-                    } else if from == run_first {
-                        let ok = sc.ensure_epoch(file, run_first)?.0;
-                        if ok {
-                            let ep = sc.epoch.as_ref().expect("slot epoch");
-                            for &ord in &born_ords {
-                                if let FCell::Value(FValue::Number(v)) = ep.snapshot_cell(ord)
-                                    && let Ok(slot) = u32::try_from(v)
-                                {
-                                    chunk_slot.push((0, ord, slot));
-                                }
+                        if entry.last < min_hour {
+                            continue;
+                        }
+                        let mode = snap_mode_for(entry, need_prev, &mut prev_covered, prev_last, run_first, from, range_first, through);
+                        let mut sink = SlotStreamSink {
+                            from,
+                            range_first,
+                            through,
+                            prev,
+                            mode,
+                            born_ords: &born_ords,
+                            born_pos: 0,
+                            prev_slots: &mut prev_slots,
+                            chunk_slot: &mut chunk_slot,
+                        };
+                        file.epoch_into_upto(entry, through, &mut sink).map_err(io::Error::from)?;
+                        prev_last = Some(entry.last);
+                    }
+                    if need_prev && prev_covered {
+                        for (&ord, slot) in born_ords.iter().zip(prev_slots) {
+                            if let Some(s) = slot {
+                                prev_slot.push((0, ord, s));
                             }
                         }
                     }
-                    if range_first <= through {
-                        sc.drain_range(file, from, range_first, through, |off, ord, cell| {
-                            if let FCell::Value(FValue::Number(v)) = cell
-                                && let Ok(slot) = u32::try_from(v)
-                            {
-                                chunk_slot.push((off, ord, slot));
-                            }
-                        })?;
-                    }
-                    sc.epoch = None;
                 }
 
                 let mut needed_ords: Vec<u32> = Vec::with_capacity(born_ords.len() + chunk_alive.len() + chunk_slot.len());
@@ -1131,37 +1595,38 @@ impl TableStream {
                 let mut prev_read = Vec::new();
                 let mut chunk_read = Vec::new();
                 if let Some(rc) = st.read_col.as_mut() {
-                    if need_prev {
-                        let ok = rc.ensure_epoch(file, prev)?.0;
-                        if ok {
-                            let ep = rc.epoch.as_ref().expect("read epoch");
-                            ep.reset(&mut scratch_col, prev);
-                            rc.pos = ep.through(prev);
-                            for &ord in &born_ords {
-                                if matches!(scratch_col.get(ord, ep), FCell::Value(FValue::Number(1))) {
-                                    prev_read.push((0, ord, true));
-                                }
-                            }
-                        } else {
-                            rc.prev_last = Some(prev);
+                    let mut prev_reads = if need_prev { vec![false; born_ords.len()] } else { Vec::new() };
+                    let mut prev_covered = false;
+                    let mut prev_last: Option<Hour> = None;
+                    for entry in &rc.entries {
+                        if entry.first > through {
+                            break;
                         }
-                    } else if from == run_first {
-                        let ok = rc.ensure_epoch(file, run_first)?.0;
-                        if ok {
-                            let ep = rc.epoch.as_ref().expect("read epoch");
-                            for &ord in &born_ords {
-                                if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(1))) {
-                                    chunk_read.push((0, ord, true));
-                                }
+                        if entry.last < min_hour {
+                            continue;
+                        }
+                        let mode = snap_mode_for(entry, need_prev, &mut prev_covered, prev_last, run_first, from, range_first, through);
+                        let mut sink = ReadStreamSink {
+                            from,
+                            range_first,
+                            through,
+                            prev,
+                            mode,
+                            born_ords: &born_ords,
+                            born_pos: 0,
+                            prev_reads: &mut prev_reads,
+                            chunk_read: &mut chunk_read,
+                        };
+                        file.epoch_into_upto(entry, through, &mut sink).map_err(io::Error::from)?;
+                        prev_last = Some(entry.last);
+                    }
+                    if need_prev && prev_covered {
+                        for (&ord, flag) in born_ords.iter().zip(prev_reads) {
+                            if flag {
+                                prev_read.push((0, ord, true));
                             }
                         }
                     }
-                    if range_first <= through {
-                        rc.drain_range(file, from, range_first, through, |off, ord, cell| {
-                            chunk_read.push((off, ord, matches!(cell, FCell::Value(FValue::Number(1)))));
-                        })?;
-                    }
-                    rc.epoch = None;
                 }
 
                 let mut prev_val_cols = Vec::with_capacity(if need_prev { st.val_cols.len() } else { 0 });
@@ -1171,34 +1636,43 @@ impl TableStream {
                         ColumnKind::Number => ValChunkData::Numbers(Vec::new()),
                         ColumnKind::Bytes => ValChunkData::Bytes { entries: Vec::new(), arena: Vec::new() },
                     };
+                    let mut prev_store = need_prev.then(|| PrevValStore::new(cs.kind, born_ords.len()));
+                    let mut prev_covered = false;
+                    let mut prev_last: Option<Hour> = None;
+                    for entry in &cs.entries {
+                        if entry.first > through {
+                            break;
+                        }
+                        if entry.last < min_hour {
+                            continue;
+                        }
+                        let mode = snap_mode_for(entry, need_prev, &mut prev_covered, prev_last, run_first, from, range_first, through);
+                        let mut sink = ValStreamSink {
+                            from,
+                            range_first,
+                            through,
+                            prev,
+                            mode,
+                            born_ords: &born_ords,
+                            born_pos: 0,
+                            prev_vals: prev_store.as_mut(),
+                            chunk_data: &mut chunk_data,
+                        };
+                        file.epoch_into_upto(entry, through, &mut sink).map_err(io::Error::from)?;
+                        prev_last = Some(entry.last);
+                    }
                     if need_prev {
                         let mut prev_data = match cs.kind {
                             ColumnKind::Number => ValChunkData::Numbers(Vec::new()),
                             ColumnKind::Bytes => ValChunkData::Bytes { entries: Vec::new(), arena: Vec::new() },
                         };
-                        if cs.ensure_epoch(file, prev)?.0 {
-                            let ep = cs.epoch.as_ref().expect("val epoch");
-                            ep.reset(&mut scratch_col, prev);
-                            cs.pos = ep.through(prev);
-                            for &ord in &born_ords {
-                                push_val_cell(&mut prev_data, 0, ord, scratch_col.get(ord, ep));
-                            }
-                        } else {
-                            cs.prev_last = Some(prev);
+                        if prev_covered
+                            && let Some(store) = prev_store
+                        {
+                            store.emit_into(&born_ords, &mut prev_data);
                         }
                         prev_val_cols.push(ValColChunk { col: *col, data: prev_data });
-                    } else if from == run_first && cs.ensure_epoch(file, run_first)?.0 {
-                        let ep = cs.epoch.as_ref().expect("val epoch");
-                        for &ord in &born_ords {
-                            push_val_cell(&mut chunk_data, 0, ord, ep.snapshot_cell(ord));
-                        }
                     }
-                    if range_first <= through {
-                        cs.drain_range(file, from, range_first, through, |off, ord, cell| {
-                            push_val_cell(&mut chunk_data, off, ord, cell);
-                        })?;
-                    }
-                    cs.epoch = None;
                     chunk_val_cols.push(ValColChunk { col: *col, data: chunk_data });
                 }
 
@@ -1705,11 +2179,11 @@ pub(crate) struct ChunkCursors {
     val_pos: Vec<usize>,
 }
 
-fn init_cursors(tables: &[WorkerTable], chunks: &[TableChunk]) -> (Vec<ChunkCursors>, Vec<Vec<usize>>) {
+fn init_cursors<C: std::borrow::Borrow<TableChunk>>(tables: &[WorkerTable], chunks: &[C]) -> (Vec<ChunkCursors>, Vec<Vec<usize>>) {
     let cursors = tables
         .iter()
         .map(|wt| {
-            let n_vals = match &chunks[wt.stream_idx] {
+            let n_vals = match chunks[wt.stream_idx].borrow() {
                 TableChunk::State(sc) => sc.val_cols.len(),
                 _ => 0,
             };
@@ -1718,7 +2192,7 @@ fn init_cursors(tables: &[WorkerTable], chunks: &[TableChunk]) -> (Vec<ChunkCurs
         .collect();
     let needed_val_cols = tables
         .iter()
-        .map(|wt| match &chunks[wt.stream_idx] {
+        .map(|wt| match chunks[wt.stream_idx].borrow() {
             TableChunk::State(sc) => sc
                 .val_cols
                 .iter()
@@ -2013,10 +2487,10 @@ fn apply_table_hour(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_hour_into_store(
+fn apply_hour_into_store<C: std::borrow::Borrow<TableChunk>>(
     store: &mut Store,
     tables: &mut [WorkerTable],
-    chunks: &[TableChunk],
+    chunks: &[C],
     cursors: &mut [ChunkCursors],
     needed_val_cols: &[Vec<usize>],
     lex: &Lexicon,
@@ -2027,7 +2501,7 @@ fn apply_hour_into_store(
     let off_u16 = offset as u16;
     store.begin_hour(hour, &[])?;
     for ((wt, cur), needed_vc) in tables.iter_mut().zip(cursors.iter_mut()).zip(needed_val_cols) {
-        apply_table_hour(store, wt, &chunks[wt.stream_idx], cur, needed_vc, lex, off_u16, is_first)?;
+        apply_table_hour(store, wt, chunks[wt.stream_idx].borrow(), cur, needed_vc, lex, off_u16, is_first)?;
     }
     store.settle();
     Ok(())
@@ -2083,14 +2557,14 @@ impl BatchStore {
         apply_table_hour(&mut self.store, wt, chunk, &mut cur, &needed_vc, lex, 0, true)
     }
 
-    pub(crate) fn start_chunk(&self, chunks: &[TableChunk]) -> (Vec<ChunkCursors>, Vec<Vec<usize>>) {
+    pub(crate) fn start_chunk(&self, chunks: &[BatchChunk]) -> (Vec<ChunkCursors>, Vec<Vec<usize>>) {
         init_cursors(&self.tables, chunks)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_hour(
         &mut self,
-        chunks: &[TableChunk],
+        chunks: &[BatchChunk],
         cursors: &mut [ChunkCursors],
         needed_vc: &[Vec<usize>],
         lex: &Lexicon,
@@ -2103,6 +2577,94 @@ impl BatchStore {
     }
 }
 
+pub(crate) enum BatchChunk {
+    Owned(TableChunk),
+    Shared(Arc<(Option<TableChunk>, TableChunk)>),
+}
+
+impl std::borrow::Borrow<TableChunk> for BatchChunk {
+    fn borrow(&self) -> &TableChunk {
+        match self {
+            Self::Owned(chunk) => chunk,
+            Self::Shared(pair) => &pair.1,
+        }
+    }
+}
+
+type SharedChunk = Arc<(Option<TableChunk>, TableChunk)>;
+
+#[derive(Default)]
+pub(crate) struct ChunkCache {
+    shared_cols: HashMap<RecordedTable, Vec<usize>>,
+    entries: Mutex<HashMap<(RecordedTable, Vec<usize>), SharedChunk>>,
+    locks: Mutex<HashMap<RecordedTable, Arc<Mutex<()>>>>,
+}
+
+impl ChunkCache {
+    pub(crate) fn with_shared_tables(tables: &[(RecordedTable, Vec<usize>, bool)], shared: &std::collections::HashSet<RecordedTable>) -> Self {
+        let mut shared_cols = HashMap::new();
+        for (table, cols, _) in tables {
+            if shared.contains(table) {
+                shared_cols.insert(*table, cols.clone());
+            }
+        }
+        Self { shared_cols, entries: Mutex::new(HashMap::new()), locks: Mutex::new(HashMap::new()) }
+    }
+
+    pub(crate) fn is_shared(&self, table: RecordedTable) -> bool {
+        self.shared_cols.contains_key(&table)
+    }
+
+    pub(crate) fn remove_table(&self, target: RecordedTable) {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner).retain(|(table, _), _| *table != target);
+    }
+
+    fn get(&self, table: RecordedTable, cols: &[usize]) -> Option<SharedChunk> {
+        let map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        map.iter()
+            .find(|((t, cached_cols), _)| *t == table && cols.iter().all(|c| cached_cols.contains(c)))
+            .map(|(_, entry)| Arc::clone(entry))
+    }
+
+    fn union_cols(&self, table: RecordedTable, cols: &[usize]) -> Vec<usize> {
+        let mut merged = self.shared_cols.get(&table).cloned().unwrap_or_default();
+        if merged.is_empty() {
+            return cols.to_vec();
+        }
+        let mut extended = false;
+        for &col in cols {
+            if !merged.contains(&col) {
+                merged.push(col);
+                extended = true;
+            }
+        }
+        if extended {
+            merged.sort_unstable();
+        }
+        merged
+    }
+
+    fn get_or_extract(&self, table: RecordedTable, cols: &[usize], extract: impl FnOnce(&[usize]) -> io::Result<SharedChunk>) -> io::Result<SharedChunk> {
+        if let Some(hit) = self.get(table, cols) {
+            return Ok(hit);
+        }
+        let lock = {
+            let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(locks.entry(table).or_insert_with(|| Arc::new(Mutex::new(()))))
+        };
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(hit) = self.get(table, cols) {
+            return Ok(hit);
+        }
+        let extract_cols = self.union_cols(table, cols);
+        let pair = extract(&extract_cols)?;
+        let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|(t, _), _| *t != table);
+        map.insert((table, extract_cols), Arc::clone(&pair));
+        Ok(pair)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_batch_with_prev(
     src: &RecordingFile,
@@ -2112,9 +2674,10 @@ pub(crate) fn extract_batch_with_prev(
     from: Hour,
     through: Hour,
     keys_cache: &SparseKeyCache,
+    chunks_cache: &ChunkCache,
     lex: &Lexicon,
     bs: &mut BatchStore,
-) -> io::Result<Vec<TableChunk>> {
+) -> io::Result<Vec<BatchChunk>> {
     let need_prev = from > run_first;
     let min_hour = if need_prev { from - 1 } else { from };
     if need_prev {
@@ -2122,6 +2685,26 @@ pub(crate) fn extract_batch_with_prev(
     }
     let mut chunks = Vec::with_capacity(tables.len());
     for (i, (table, cols, _)) in tables.iter().enumerate() {
+        if chunks_cache.is_shared(*table) {
+            let pair = chunks_cache.get_or_extract(*table, cols, |extract_cols| {
+                let mut stream = TableStream::open_one_sparse(src, dir, *table, extract_cols, min_hour)?;
+                Ok(Arc::new(stream.extract_prev_and_chunk_sparse(
+                    src,
+                    dir,
+                    *table,
+                    run_first,
+                    from,
+                    through,
+                    need_prev,
+                    keys_cache,
+                )?))
+            })?;
+            if let Some(prev_chunk) = &pair.0 {
+                bs.apply_prev_one(i, prev_chunk, lex)?;
+            }
+            chunks.push(BatchChunk::Shared(pair));
+            continue;
+        }
         let mut stream = TableStream::open_one_sparse(src, dir, *table, cols, min_hour)?;
         let (prev_chunk, chunk) = stream.extract_prev_and_chunk_sparse(
             src,
@@ -2136,7 +2719,7 @@ pub(crate) fn extract_batch_with_prev(
         if let Some(prev_chunk) = prev_chunk {
             bs.apply_prev_one(i, &prev_chunk, lex)?;
         }
-        chunks.push(chunk);
+        chunks.push(BatchChunk::Owned(chunk));
     }
     if need_prev {
         bs.store.settle();
@@ -2350,6 +2933,8 @@ fn rebuild_run(
                     idle_hours: 0,
                     slept_hours: 0,
                     freeze_after: 2,
+                    freeze_mode: crate::FreezeMode::Probe,
+                    batches_since_probe: 0,
                     prepared: crate::Prepared::default(),
                 });
             }

@@ -315,10 +315,15 @@ struct Prior {
     states: Vec<u8>,
     heap: Vec<u8>,
     spans: Vec<(u32, u32)>,
+    dead: usize,
     dense: Vec<i64>,
 }
 
 impl Prior {
+    fn new() -> Self {
+        Self { kind: ColumnKind::Number, numbers: Vec::new(), states: Vec::new(), heap: Vec::new(), spans: Vec::new(), dead: 0, dense: Vec::new() }
+    }
+
     fn cell(&self, at: usize) -> Cell<'_> {
         cell_of(self.kind, self.states[at], self.numbers[at], &self.heap, &self.spans)
     }
@@ -330,7 +335,45 @@ impl Prior {
         (self.spans.len() - 1) as i64
     }
 
-    fn decode_snapshot(&mut self, bytes: &mut Bytes<'_>, keys: usize) -> Result<(), Refused> {
+    fn compact(&mut self) {
+        let live = self.heap.len().saturating_sub(self.dead);
+        let mut next_heap = Vec::with_capacity(live);
+        let mut next_spans = Vec::with_capacity(self.states.len());
+        for (ord, &st) in self.states.iter().enumerate() {
+            if st == VALUE {
+                let (start, length) = self.spans.get(self.numbers[ord] as usize).copied().unwrap_or((0, 0));
+                let begin = next_heap.len() as u32;
+                next_heap.extend_from_slice(&self.heap[start as usize..(start + length) as usize]);
+                self.numbers[ord] = next_spans.len() as i64;
+                next_spans.push((begin, length));
+            }
+        }
+        self.heap = next_heap;
+        self.spans = next_spans;
+        self.dead = 0;
+    }
+
+    fn emit_snapshot<S: EpochSink + ?Sized>(&self, keys: usize, sink: &mut S) -> Result<(), Refused> {
+        match self.kind {
+            ColumnKind::Number => sink.snapshot_numbers(&self.states, &self.numbers),
+            ColumnKind::Bytes => {
+                let mut ordinal = 0;
+                while ordinal < keys {
+                    let absent = self.states[ordinal..].iter().take_while(|&&state| state == ABSENT).count();
+                    if absent > 0 {
+                        sink.snapshot_absent(ordinal as Ordinal, absent)?;
+                        ordinal += absent;
+                    } else {
+                        sink.snapshot(ordinal as Ordinal, self.cell(ordinal))?;
+                        ordinal += 1;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn decode_snapshot_chunks(&mut self, bytes: &mut Bytes<'_>, keys: usize, filter: Option<&ChunkRange>) -> Result<(), Refused> {
         let chunks = bytes.count()?;
         if chunks != keys.div_ceil(CHUNK) {
             return Err(Refused::damaged("an epoch's snapshot", "holds another number of chunks than its keys need"));
@@ -346,7 +389,20 @@ impl Prior {
         for chunk in 0..chunks {
             let length = lengths.count()?;
             let held = CHUNK.min(keys - chunk * CHUNK);
-            let mut part = Bytes::new(bytes.raw(length)?);
+            let raw_chunk = bytes.raw(length)?;
+            if let Some(range) = filter
+                && !(range.start as usize..range.end as usize).contains(&chunk)
+            {
+                let start = self.numbers.len();
+                if !planes {
+                    self.states.resize(start, VALUE);
+                    planes = true;
+                }
+                self.states.resize(start + held, ABSENT);
+                self.numbers.resize(start + held, 0);
+                continue;
+            }
+            let mut part = Bytes::new(raw_chunk);
             let flags = part.u8()?;
             let start = self.numbers.len();
             if flags & (PLANE | ALL_ABSENT) != 0 && !planes {
@@ -390,6 +446,10 @@ impl Prior {
             self.states.resize(self.numbers.len(), VALUE);
         }
         Ok(())
+    }
+
+    fn decode_snapshot(&mut self, bytes: &mut Bytes<'_>, keys: usize) -> Result<(), Refused> {
+        self.decode_snapshot_chunks(bytes, keys, None)
     }
 }
 
@@ -511,8 +571,7 @@ pub struct EpochCursor<P> {
 
 impl<P> Default for EpochCursor<P> {
     fn default() -> Self {
-        let prior = Prior { kind: ColumnKind::Number, numbers: Vec::new(), states: Vec::new(), heap: Vec::new(), spans: Vec::new(), dense: Vec::new() };
-        EpochCursor { parts: Vec::new(), heads: Vec::new(), first: 0, keys: 0, snapshot: 0..0, prior, part: 0, run: Run::default(), through: 0, decoded: 0, scratch: Scratch::default() }
+        EpochCursor { parts: Vec::new(), heads: Vec::new(), first: 0, keys: 0, snapshot: 0..0, prior: Prior::new(), part: 0, run: Run::default(), through: 0, decoded: 0, scratch: Scratch::default() }
     }
 }
 
@@ -619,25 +678,11 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         prior.states.clear();
         prior.heap.clear();
         prior.spans.clear();
+        prior.dead = 0;
         let mut snapshot = Bytes::new(&raw[self.snapshot.clone()]);
         prior.decode_snapshot(&mut snapshot, keys)?;
         snapshot.finish("an epoch's snapshot")?;
-        match prior.kind {
-            ColumnKind::Number => sink.snapshot_numbers(&prior.states, &prior.numbers)?,
-            ColumnKind::Bytes => {
-                let mut ordinal = 0;
-                while ordinal < keys {
-                    let absent = prior.states[ordinal..].iter().take_while(|&&state| state == ABSENT).count();
-                    if absent > 0 {
-                        sink.snapshot_absent(ordinal as Ordinal, absent)?;
-                        ordinal += absent;
-                    } else {
-                        sink.snapshot(ordinal as Ordinal, prior.cell(ordinal))?;
-                        ordinal += 1;
-                    }
-                }
-            }
-        }
+        prior.emit_snapshot(keys, sink)?;
         self.part = 0;
         self.through = self.first;
         self.run.parse(raw, head)?;
@@ -668,142 +713,267 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
     }
 
     fn finish_part(&self) -> Result<(), Refused> {
-        if self.run.group < self.run.groups.len() {
-            return Ok(());
-        }
-        let length = self.parts[self.part].as_ref().len();
-        if self.run.edits == length {
-            return Ok(());
-        }
-        let what = if self.part == 0 { "an epoch" } else { "an epoch's part" };
-        Err(Refused::damaged(what, format!("has {} bytes after its end", length.saturating_sub(self.run.edits))))
+        check_part_end(self.parts[self.part].as_ref(), self.part, &self.run)
     }
 
     fn group<S: EpochSink + ?Sized>(&mut self, upto: Hour, sink: &mut S) -> Result<(), Refused> {
-        let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
         let EpochCursor { parts, part, run, prior, scratch, decoded, .. } = self;
-        let raw = parts[*part].as_ref();
-        let (hour, mut held) = run.groups[run.group];
-        let start = run.at;
-        let mut end = run.group + 1;
-        if prior.kind == ColumnKind::Number {
-            while let Some(&(at, more)) = run.groups.get(end) {
-                if at > upto || held >= BATCH {
-                    break;
-                }
-                held += more;
-                end += 1;
-            }
-        }
-        let planed = run.planed;
-        let plane = &raw[run.plane.clone()];
-        let state_at = |at: usize| if planed { (plane[at / 4] >> ((at % 4) * 2)) & 3 } else { VALUE };
-        let key_bytes = &raw[run.keys.clone()];
-        let number_bytes = &raw[run.numbers.clone()];
-        let (key_width, number_width, base) = (run.key_width, run.number_width, run.base);
-        match prior.kind {
-            ColumnKind::Number => {
-                let Scratch { keys, ordinals, states, deltas, values } = scratch;
-                keys.clear();
-                unpack_range(key_bytes, key_width, start..start + held, keys, |delta| delta);
-                let mut top = 0u64;
-                let mut at = 0;
-                for &(_, count) in &run.groups[run.group..end] {
-                    let mut key = 0u64;
-                    for slot in &mut keys[at..at + count] {
-                        key = key.saturating_add(*slot);
-                        *slot = key;
-                    }
-                    top = top.max(key);
-                    at += count;
-                }
-                let top = Ordinal::try_from(top).map_err(|_| bad("names a key out of range"))? as usize;
-                if held > 0 && top >= prior.numbers.len() {
-                    prior.numbers.resize(top + 1, 0);
-                    prior.states.resize(top + 1, ABSENT);
-                }
-                ordinals.clear();
-                ordinals.extend(keys.iter().map(|&key| key as Ordinal));
-                states.clear();
-                if planed {
-                    states.extend((start..start + held).map(state_at));
-                } else {
-                    states.resize(held, VALUE);
-                }
-                let numbered = if planed { states.iter().filter(|&&state| carries(state)).count() } else { held };
-                deltas.clear();
-                unpack_range(number_bytes, number_width, run.numbers_read..run.numbers_read + numbered, deltas, |delta| base.wrapping_add(delta as i64));
-                run.numbers_read += numbered;
-                values.clear();
-                if planed {
-                    let mut delta = deltas.iter();
-                    for (&ordinal, &state) in ordinals.iter().zip(states.iter()) {
-                        let ordinal = ordinal as usize;
-                        let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
-                        let number = if state == VALUE && prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
-                        prior.numbers[ordinal] = number;
-                        prior.states[ordinal] = state;
-                        values.push(number);
-                    }
-                } else {
-                    for (&ordinal, &raw) in ordinals.iter().zip(deltas.iter()) {
-                        let ordinal = ordinal as usize;
-                        let number = if prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
-                        prior.numbers[ordinal] = number;
-                        prior.states[ordinal] = VALUE;
-                        values.push(number);
-                    }
-                }
-                sink.number_run(&run.groups[run.group..end], ordinals, states, values)?;
-            }
-            ColumnKind::Bytes => {
-                let mut edits = Bytes::new(&raw[run.edits..]);
-                let mut key = 0u64;
-                for at in start..start + held {
-                    key = key.saturating_add(packed(key_bytes, key_width, at));
-                    let key = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
-                    if key >= prior.numbers.len() {
-                        prior.numbers.resize(key + 1, 0);
-                        prior.states.resize(key + 1, ABSENT);
-                    }
-                    let state = state_at(at);
-                    let raw = if carries(state) {
-                        run.numbers_read += 1;
-                        base.wrapping_add(packed(number_bytes, number_width, run.numbers_read - 1) as i64)
-                    } else {
-                        0
-                    };
-                    let number = if state != VALUE {
-                        raw
-                    } else {
-                        let keep_front = edits.count()?;
-                        let keep_back = edits.count()?;
-                        let middle = edits.blob()?;
-                        let (start, length) = if prior.states[key] == VALUE { prior.spans.get(prior.numbers[key] as usize).copied().unwrap_or((0, 0)) } else { (0, 0) };
-                        if keep_front + keep_back > length as usize {
-                            return Err(bad("keeps more of a value than it held"));
-                        }
-                        let begin = prior.heap.len();
-                        let start = start as usize;
-                        let end = start + length as usize;
-                        prior.heap.extend_from_within(start..start + keep_front);
-                        prior.heap.extend_from_slice(middle);
-                        prior.heap.extend_from_within(end - keep_back..end);
-                        prior.spans.push((begin as u32, (prior.heap.len() - begin) as u32));
-                        (prior.spans.len() - 1) as i64
-                    };
-                    prior.numbers[key] = number;
-                    prior.states[key] = state;
-                    sink.change(hour, key as Ordinal, prior.cell(key))?;
-                }
-                run.edits += edits.at();
-            }
-        }
-        run.at += held;
-        run.group = end;
-        *decoded += held as u64;
-        self.finish_part()
+        decode_group(parts[*part].as_ref(), *part, run, prior, scratch, decoded, upto, None, sink)
     }
+}
+
+fn check_part_end(raw: &[u8], part: usize, run: &Run) -> Result<(), Refused> {
+    if run.group < run.groups.len() {
+        return Ok(());
+    }
+    let length = raw.len();
+    if run.edits == length {
+        return Ok(());
+    }
+    let what = if part == 0 { "an epoch" } else { "an epoch's part" };
+    Err(Refused::damaged(what, format!("has {} bytes after its end", length.saturating_sub(run.edits))))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_group<S: EpochSink + ?Sized>(
+    raw: &[u8],
+    part: usize,
+    run: &mut Run,
+    prior: &mut Prior,
+    scratch: &mut Scratch,
+    decoded: &mut u64,
+    upto: Hour,
+    ord_range: Option<(usize, usize)>,
+    sink: &mut S,
+) -> Result<(), Refused> {
+    let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
+    let (hour, mut held) = run.groups[run.group];
+    let start = run.at;
+    let mut end = run.group + 1;
+    if prior.kind == ColumnKind::Number {
+        while let Some(&(at, more)) = run.groups.get(end) {
+            if at > upto || held >= BATCH {
+                break;
+            }
+            held += more;
+            end += 1;
+        }
+    }
+    let planed = run.planed;
+    let plane = &raw[run.plane.clone()];
+    let state_at = |at: usize| if planed { (plane[at / 4] >> ((at % 4) * 2)) & 3 } else { VALUE };
+    let key_bytes = &raw[run.keys.clone()];
+    let number_bytes = &raw[run.numbers.clone()];
+    let (key_width, number_width, base) = (run.key_width, run.number_width, run.base);
+    match prior.kind {
+        ColumnKind::Number => {
+            let Scratch { keys, ordinals, states, deltas, values } = scratch;
+            keys.clear();
+            unpack_range(key_bytes, key_width, start..start + held, keys, |delta| delta);
+            let mut top = 0u64;
+            let mut at = 0;
+            for &(_, count) in &run.groups[run.group..end] {
+                let mut key = 0u64;
+                for slot in &mut keys[at..at + count] {
+                    key = key.saturating_add(*slot);
+                    *slot = key;
+                }
+                top = top.max(key);
+                at += count;
+            }
+            let top = Ordinal::try_from(top).map_err(|_| bad("names a key out of range"))? as usize;
+            if held > 0 && top >= prior.numbers.len() {
+                prior.numbers.resize(top + 1, 0);
+                prior.states.resize(top + 1, ABSENT);
+            }
+            ordinals.clear();
+            ordinals.extend(keys.iter().map(|&key| key as Ordinal));
+            states.clear();
+            if planed {
+                states.extend((start..start + held).map(state_at));
+            } else {
+                states.resize(held, VALUE);
+            }
+            let numbered = if planed { states.iter().filter(|&&state| carries(state)).count() } else { held };
+            deltas.clear();
+            unpack_range(number_bytes, number_width, run.numbers_read..run.numbers_read + numbered, deltas, |delta| base.wrapping_add(delta as i64));
+            run.numbers_read += numbered;
+            values.clear();
+            if planed {
+                let mut delta = deltas.iter();
+                for (&ordinal, &state) in ordinals.iter().zip(states.iter()) {
+                    let ordinal = ordinal as usize;
+                    let raw = if carries(state) { delta.next().copied().unwrap_or(0) } else { 0 };
+                    let number = if state == VALUE && prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
+                    prior.numbers[ordinal] = number;
+                    prior.states[ordinal] = state;
+                    values.push(number);
+                }
+            } else {
+                for (&ordinal, &raw) in ordinals.iter().zip(deltas.iter()) {
+                    let ordinal = ordinal as usize;
+                    let number = if prior.states[ordinal] == VALUE { prior.numbers[ordinal].wrapping_add(raw) } else { raw };
+                    prior.numbers[ordinal] = number;
+                    prior.states[ordinal] = VALUE;
+                    values.push(number);
+                }
+            }
+            sink.number_run(&run.groups[run.group..end], ordinals, states, values)?;
+        }
+        ColumnKind::Bytes => {
+            let mut edits = Bytes::new(&raw[run.edits..]);
+            let mut key = 0u64;
+            for at in start..start + held {
+                key = key.saturating_add(packed(key_bytes, key_width, at));
+                let key = Ordinal::try_from(key).map_err(|_| bad("names a key out of range"))? as usize;
+                let state = state_at(at);
+                let raw = if carries(state) {
+                    run.numbers_read += 1;
+                    base.wrapping_add(packed(number_bytes, number_width, run.numbers_read - 1) as i64)
+                } else {
+                    0
+                };
+                if let Some((lo, hi)) = ord_range
+                    && (key < lo || key >= hi)
+                {
+                    if state == VALUE {
+                        let _ = edits.count()?;
+                        let _ = edits.count()?;
+                        let _ = edits.blob()?;
+                    }
+                    continue;
+                }
+                if key >= prior.numbers.len() {
+                    prior.numbers.resize(key + 1, 0);
+                    prior.states.resize(key + 1, ABSENT);
+                }
+                let (old_start, old_len) = if prior.states[key] == VALUE {
+                    prior.spans.get(prior.numbers[key] as usize).copied().unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
+                let number = if state != VALUE {
+                    raw
+                } else {
+                    let keep_front = edits.count()?;
+                    let keep_back = edits.count()?;
+                    let middle = edits.blob()?;
+                    if keep_front + keep_back > old_len as usize {
+                        return Err(bad("keeps more of a value than it held"));
+                    }
+                    let begin = prior.heap.len();
+                    let start = old_start as usize;
+                    let end = start + old_len as usize;
+                    prior.heap.extend_from_within(start..start + keep_front);
+                    prior.heap.extend_from_slice(middle);
+                    prior.heap.extend_from_within(end - keep_back..end);
+                    prior.spans.push((begin as u32, (prior.heap.len() - begin) as u32));
+                    (prior.spans.len() - 1) as i64
+                };
+                if prior.states[key] == VALUE {
+                    prior.dead = prior.dead.saturating_add(old_len as usize);
+                }
+                prior.numbers[key] = number;
+                prior.states[key] = state;
+                sink.change(hour, key as Ordinal, prior.cell(key))?;
+                if prior.dead >= 256 * 1024 && prior.dead.saturating_mul(2) > prior.heap.len() {
+                    prior.compact();
+                }
+            }
+            run.edits += edits.at();
+        }
+    }
+    run.at += held;
+    run.group = end;
+    *decoded += held as u64;
+    check_part_end(raw, part, run)
+}
+
+pub fn decode_parts_streaming<S: EpochSink + ?Sized>(
+    part_count: usize,
+    upto: Hour,
+    chunks: Option<ChunkRange>,
+    mut read_part: impl FnMut(usize, &mut Vec<u8>) -> Result<(), Refused>,
+    sink: &mut S,
+) -> Result<Hour, Refused> {
+    if part_count == 0 {
+        return Err(Refused::damaged("an epoch", "names no parts"));
+    }
+    let ord_range = chunks.as_ref().map(|r| ((r.start as usize).saturating_mul(CHUNK), (r.end as usize).saturating_mul(CHUNK)));
+    let mut raw = Vec::new();
+    read_part(0, &mut raw)?;
+    let (kind, first, through, keys, count, snapshot_range, run_start) = {
+        let mut bytes = open_section(SectionKind::Epoch, &raw)?;
+        let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
+        let first = bytes.hour()?;
+        let span = bytes.varint_u32()?;
+        let through = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
+        let keys = bytes.count()?;
+        let count = bytes.count()?;
+        let snapshot_bytes = bytes.count()?;
+        if keys > snapshot_bytes.saturating_mul(CHUNK).saturating_add(CHUNK) || count > bytes.remaining().saturating_mul(8) {
+            return Err(Refused::damaged("an epoch", "counts more keys or changes than its bytes can hold"));
+        }
+        let snapshot_start = bytes.at();
+        bytes.raw(snapshot_bytes)?;
+        let snapshot_range = snapshot_start..bytes.at();
+        (kind, first, through, keys, count, snapshot_range, bytes.at())
+    };
+    let mut prior = Prior::new();
+    prior.kind = kind;
+    sink.begin(kind, first, through, keys, count)?;
+    {
+        let mut snapshot = Bytes::new(&raw[snapshot_range]);
+        prior.decode_snapshot_chunks(&mut snapshot, keys, chunks.as_ref())?;
+        snapshot.finish("an epoch's snapshot")?;
+    }
+    prior.emit_snapshot(keys, sink)?;
+    let mut run = Run::default();
+    let mut scratch = Scratch::default();
+    let mut decoded = 0u64;
+    run.parse(&raw, PartHead { start: run_start, after: first, through, count })?;
+    check_part_end(&raw, 0, &run)?;
+    while let Some(&(hour, _)) = run.groups.get(run.group) {
+        if hour > upto {
+            break;
+        }
+        decode_group(&raw, 0, &mut run, &mut prior, &mut scratch, &mut decoded, upto, ord_range, sink)?;
+    }
+    let mut last = through;
+    if part_count > 1 && raw.capacity() > (2 << 20) {
+        raw = Vec::new();
+    }
+    for part_idx in 1..part_count {
+        if upto <= last {
+            break;
+        }
+        raw.clear();
+        read_part(part_idx, &mut raw)?;
+        let (after, through, count, run_start) = {
+            let mut bytes = open_section(SectionKind::EpochPart, &raw)?;
+            let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
+            let after = bytes.hour()?;
+            let span = bytes.varint_u32()?;
+            let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
+            let count = bytes.count()?;
+            if part_kind != kind || after != last || count > bytes.remaining().saturating_mul(8) {
+                return Err(Refused::damaged("an epoch's part", format!("does not continue the epoch of hour {first} from hour {last}")));
+            }
+            (after, through, count, bytes.at())
+        };
+        sink.part(after, through, count)?;
+        run.parse(&raw, PartHead { start: run_start, after, through, count })?;
+        check_part_end(&raw, part_idx, &run)?;
+        while let Some(&(hour, _)) = run.groups.get(run.group) {
+            if hour > upto {
+                break;
+            }
+            decode_group(&raw, part_idx, &mut run, &mut prior, &mut scratch, &mut decoded, upto, ord_range, sink)?;
+        }
+        last = through;
+    }
+    sink.end(last)?;
+    Ok(last)
 }
 
 pub fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
@@ -1485,6 +1655,18 @@ pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snap
 }
 
 pub fn encode_epoch_owned(kind: ColumnKind, first: Hour, last: Hour, keys: usize, mut snapshot: Vec<u8>, run: &ChangeRun) -> Vec<u8> {
+    let (header, run_bytes) = encode_epoch_parts(kind, first, last, keys, snapshot.len(), run);
+    let hdr_len = header.len();
+    let snap_len = snapshot.len();
+    snapshot.reserve_exact(hdr_len + run_bytes.len());
+    snapshot.resize(snap_len + hdr_len, 0);
+    snapshot.copy_within(..snap_len, hdr_len);
+    snapshot[..hdr_len].copy_from_slice(&header);
+    snapshot.extend_from_slice(&run_bytes);
+    snapshot
+}
+
+pub(crate) fn encode_epoch_parts(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snapshot_len: usize, run: &ChangeRun) -> (Vec<u8>, Vec<u8>) {
     let mut run_out = Out::new();
     run.encode(last, &mut run_out);
     let mut header = Out::new();
@@ -1494,18 +1676,11 @@ pub fn encode_epoch_owned(kind: ColumnKind, first: Hour, last: Hour, keys: usize
     header.varint((last - first) as u64);
     header.varint(keys as u64);
     header.varint(run.len() as u64);
-    header.varint(snapshot.len() as u64);
-    let hdr_len = header.bytes.len();
-    let snap_len = snapshot.len();
-    snapshot.reserve_exact(hdr_len + run_out.bytes.len());
-    snapshot.resize(snap_len + hdr_len, 0);
-    snapshot.copy_within(..snap_len, hdr_len);
-    snapshot[..hdr_len].copy_from_slice(&header.bytes);
-    snapshot.extend_from_slice(&run_out.bytes);
-    snapshot
+    header.varint(snapshot_len as u64);
+    (header.bytes, run_out.bytes)
 }
 
-pub(crate) fn head_snapshot(raw: &[u8]) -> Result<&[u8], Refused> {
+pub(crate) fn head_snapshot_range(raw: &[u8]) -> Result<Range<usize>, Refused> {
     let mut bytes = open_section(SectionKind::Epoch, raw)?;
     bytes.u8()?;
     bytes.zigzag()?;
@@ -1513,7 +1688,9 @@ pub(crate) fn head_snapshot(raw: &[u8]) -> Result<&[u8], Refused> {
     bytes.varint()?;
     bytes.varint()?;
     let length = bytes.count()?;
-    bytes.raw(length)
+    let start = bytes.at();
+    bytes.raw(length)?;
+    Ok(start..bytes.at())
 }
 
 pub fn encode_part(kind: ColumnKind, after: Hour, through: Hour, run: &ChangeRun) -> Vec<u8> {

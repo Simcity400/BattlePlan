@@ -2,34 +2,36 @@ use super::*;
 use collector_workers::acquisition::lock_unpoisoned;
 use std::{
     ops::{Deref, DerefMut},
-    sync::{
-        Condvar,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
 struct Slot {
     state: Mutex<State>,
-    returned: Condvar,
     generation: AtomicU64,
 }
-enum State {
-    Vacant,
-    Ready(Held),
-    Loaned,
+struct State {
+    store: Option<Held>,
+    latest: u64,
+    spares: Vec<Held>,
 }
 static SLOT: Slot = Slot {
-    state: Mutex::new(State::Vacant),
-    returned: Condvar::new(),
+    state: Mutex::new(State {
+        store: None,
+        latest: 0,
+        spares: Vec::new(),
+    }),
     generation: AtomicU64::new(0),
 };
 
 pub(super) fn forget() {
     let mut state = lock_unpoisoned(&SLOT.state);
     SLOT.generation.fetch_add(1, Relaxed);
-    if let State::Ready(held) = &mut *state {
+    if let Some(held) = &mut state.store {
         held.clear();
     }
+    let spares = std::mem::take(&mut state.spares);
+    drop(state);
+    drop(spares);
 }
 
 #[derive(Default)]
@@ -38,32 +40,33 @@ pub(super) struct Loan {
     owner: Option<&'static Slot>,
     complete: bool,
     generation: u64,
+    id: u64,
 }
 impl Loan {
     pub(super) fn take() -> Result<Self, &'static str> {
-        let mut state = lock_unpoisoned(&SLOT.state);
-        while matches!(*state, State::Loaned) {
-            if collector_memory::terminal::failed()
-                || collector_workers::panic_failure::first().is_some()
-            {
-                return Err("unit speed preceding settlement unavailable");
-            }
-            state = SLOT
-                .returned
-                .wait_timeout(state, std::time::Duration::from_millis(10))
-                .unwrap_or_else(|p| p.into_inner())
-                .0;
+        if collector_memory::terminal::failed()
+            || collector_workers::panic_failure::first().is_some()
+        {
+            return Err("unit speed preceding settlement unavailable");
         }
-        let value = match std::mem::replace(&mut *state, State::Loaned) {
-            State::Vacant => Held::default(),
-            State::Ready(value) => value,
-            State::Loaned => unreachable!("one unit speed store loan"),
+        let (value, id, generation) = {
+            let mut state = lock_unpoisoned(&SLOT.state);
+            state.latest += 1;
+            let id = state.latest;
+            let generation = SLOT.generation.load(Relaxed);
+            let value = state
+                .store
+                .take()
+                .or_else(|| state.spares.pop())
+                .unwrap_or_default();
+            (value, id, generation)
         };
         Ok(Self {
             value,
             owner: Some(&SLOT),
             complete: false,
-            generation: SLOT.generation.load(Relaxed),
+            generation,
+            id,
         })
     }
     pub(super) fn return_complete(&mut self) {
@@ -96,13 +99,25 @@ impl DerefMut for Loan {
 impl Drop for Loan {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
-            let mut state = lock_unpoisoned(&owner.state);
-            if !self.complete || self.generation != owner.generation.load(Relaxed) {
-                self.value.clear();
+            let mut value = std::mem::take(&mut self.value);
+            let valid = self.complete && self.generation == owner.generation.load(Relaxed);
+            if !valid {
+                value.clear();
             }
-            assert!(matches!(*state, State::Loaned), "one unit speed store loan");
-            *state = State::Ready(std::mem::take(&mut self.value));
-            owner.returned.notify_one();
+            let mut state = lock_unpoisoned(&owner.state);
+            if self.id == state.latest {
+                state.store = Some(value);
+                let spares = std::mem::take(&mut state.spares);
+                drop(state);
+                drop(spares);
+            } else {
+                value.clear();
+                if engine_allocation::advisory(|| engine_allocation::reserve(&mut state.spares, 1))
+                    .is_ok()
+                {
+                    state.spares.push(value);
+                }
+            }
         }
     }
 }

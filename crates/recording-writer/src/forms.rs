@@ -46,6 +46,8 @@ pub trait Forms: Send {
 
     fn shed(&mut self, _evict_idle: bool, _collect: &(dyn Fn() + Sync)) {}
 
+    fn set_finalizing(&mut self, _finalizing: bool) {}
+
     fn supports_batch(&self) -> bool {
         false
     }

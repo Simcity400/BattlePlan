@@ -47,8 +47,8 @@ const _: () = assert!(SUBPAGE_START % HEAP_ALIGNMENT == 0);
 const _: () = assert!(COLD_OFFSET + ((GRANULARITY - PAGE) / PAGE) * COLD_STRIDE <= SUBPAGE_START);
 const _: () = assert!(SUBPAGE_START + 2048 <= PAGE);
 const RESERVATIONS: usize = (usize::BITS - GRANULARITY.trailing_zeros()) as usize;
-const KEPT_BYTES: usize = 256 * 1024 * 1024;
-const SMALL_LARGE_LISTS: usize = 5;
+const KEPT_BYTES: usize = 1024 * 1024 * 1024;
+const SMALL_LARGE_LISTS: usize = 7;
 const TRIM_SLACK: usize = 256 * 1024;
 const _: () = assert!(slab_bytes(CLASSES - 1) == GRANULARITY);
 
@@ -1324,13 +1324,13 @@ impl PrivateHeap {
         }
         self.flush_thread_cache();
         const PLAN: [(usize, usize); 7] = [
-            (0, 256),
-            (1, 64),
-            (2, 32),
-            (3, 16),
-            (4, 8),
-            (5, 4),
-            (6, 2),
+            (0, 512),
+            (1, 96),
+            (2, 48),
+            (3, 24),
+            (4, 12),
+            (5, 6),
+            (6, 4),
         ];
         for (list, count) in PLAN {
             let bytes = GRANULARITY << list;

@@ -433,6 +433,7 @@ struct Campaign {
     pace: Option<Arc<dyn live::Pace>>,
     cycle_hours: Option<u64>,
     cadence: Option<(Hour, u64)>,
+    batch_hours: Option<Hour>,
     defer_compactions: bool,
     parallel_compression: bool,
     game_saved: Option<Hour>,
@@ -486,6 +487,18 @@ impl Campaign {
             let admissions = session_admissions(session_dir)?;
             let (capture, writer, journal) = self.writer.as_mut().expect("opened");
             let capture = *capture;
+            writer.set_finalizing(ended);
+            if ended {
+                writer.set_batch_hours(720);
+                writer.set_cadence(1440, 256 << 20);
+            } else {
+                if let Some(hours) = self.batch_hours {
+                    writer.set_batch_hours(hours);
+                }
+                if let Some((hours, bytes)) = self.cadence {
+                    writer.set_cadence(hours, bytes);
+                }
+            }
             writer.defer_compactions(ended || self.defer_compactions);
             writer.set_parallel_compression(ended || self.parallel_compression || self.defer_compactions);
             self.capture_mode = writer.capture_mode().or(self.capture_mode);
@@ -630,7 +643,10 @@ impl Campaign {
         if let Some((hours, bytes)) = self.cadence {
             writer.set_cadence(hours, bytes);
         } else {
-            writer.set_cadence(168, 32 << 20);
+            writer.set_cadence(168, 48 << 20);
+        }
+        if let Some(hours) = self.batch_hours {
+            writer.set_batch_hours(hours);
         }
         if writing.is_none() {
             write_writing(
@@ -673,6 +689,7 @@ pub struct Live {
     pace: Option<Arc<dyn live::Pace>>,
     cycle_hours: Option<u64>,
     cadence: Option<(Hour, u64)>,
+    batch_hours: Option<Hour>,
     defer_compactions: bool,
     parallel_compression: bool,
 }
@@ -692,6 +709,10 @@ impl Live {
 
     pub fn cadence(&mut self, hours: Hour, bytes: u64) {
         self.cadence = Some((hours, bytes));
+    }
+
+    pub fn batch_hours(&mut self, hours: Hour) {
+        self.batch_hours = Some(hours);
     }
 
     pub fn defer_compactions(&mut self, defer: bool) {
@@ -725,6 +746,7 @@ impl Live {
             campaign.pace.clone_from(&self.pace);
             campaign.cycle_hours = self.cycle_hours;
             campaign.cadence = self.cadence;
+            campaign.batch_hours = self.batch_hours;
             campaign.defer_compactions = self.defer_compactions;
             campaign.parallel_compression = self.parallel_compression;
             if campaign

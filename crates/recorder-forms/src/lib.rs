@@ -113,6 +113,7 @@ pub(crate) enum Writer {
     History(HistoryWriter),
     Log(LogWriter),
     Counts(CountsWriter),
+    Frozen { raw_len: u32, blob: crate::drive::FrozenBlob },
     Withheld,
 }
 
@@ -127,6 +128,21 @@ pub(crate) struct Prepared {
     carry_delta: bool,
     carry_full: Option<Option<Vec<(u128, Vec<u8>)>>>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FreezeMode {
+    Probe,
+    KeepWarm,
+    AlwaysFreeze,
+}
+
+const FREEZE_RAW_THRESHOLD: usize = 512 * 1024;
+const TIGHT_FREEZE_RAW_THRESHOLD: usize = 256 * 1024;
+const WRITER_FREEZE_THRESHOLD: usize = 256 * 1024;
+const PRESSURE_MEMORY_BYTES: usize = 520 << 20;
+const DEF_SHED_MEMORY_BYTES: usize = 560 << 20;
+const WAVE_EMERGENCY_MEMORY_BYTES: usize = 640 << 20;
+const FREEZE_REPROBE_BATCHES: u8 = 16;
 
 pub(crate) struct Recorded {
     pub(crate) decl: &'static Decl,
@@ -143,6 +159,8 @@ pub(crate) struct Recorded {
     pub(crate) idle_hours: u16,
     pub(crate) slept_hours: u16,
     pub(crate) freeze_after: u16,
+    pub(crate) freeze_mode: FreezeMode,
+    pub(crate) batches_since_probe: u8,
     pub(crate) prepared: Prepared,
 }
 
@@ -159,6 +177,69 @@ impl Recorded {
         self.idle_hours = 0;
         self.slept_hours = 0;
         self.freeze_after = 2;
+        self.freeze_mode = FreezeMode::Probe;
+        self.batches_since_probe = 0;
+    }
+
+    fn freeze_writer(&mut self, spill: Option<&Arc<SpillStore>>) {
+        if matches!(self.writer, Writer::Charted(_) | Writer::Withheld | Writer::Frozen { .. }) {
+            return;
+        }
+        let mut w = WireWriter::default();
+        match &self.writer {
+            Writer::Chain { chain, series } => {
+                chain.save(&mut w);
+                if let Some(series) = series {
+                    series.save(&mut w);
+                }
+            }
+            Writer::Series(series) => series.save(&mut w),
+            Writer::History(history) => history.save(&mut w),
+            Writer::Log(log) => log.save(&mut w),
+            Writer::Counts(counts) => counts.save(&mut w),
+            Writer::Charted(_) | Writer::Frozen { .. } | Writer::Withheld => return,
+        }
+        if w.bytes.len() < WRITER_FREEZE_THRESHOLD {
+            return;
+        }
+        let Ok(raw_len) = u32::try_from(w.bytes.len()) else {
+            return;
+        };
+        let Some(compressed) = recording_format::codec::zstd_compress_fast(&w.bytes) else {
+            return;
+        };
+        drop(w);
+        let blob = crate::drive::FrozenBlob::store(compressed, spill);
+        self.writer = Writer::Frozen { raw_len, blob };
+    }
+
+    fn thaw_writer(&mut self, committed: Option<&RecordingFile>) -> Result<(), String> {
+        let Writer::Frozen { raw_len, blob } = &self.writer else {
+            return Ok(());
+        };
+        let raw = blob.decompress(*raw_len)?;
+        let mut r = WireReader::new(&raw);
+        let mut writer = RecordedForms::writer(self);
+        match &mut writer {
+            Writer::Chain { chain, series } => {
+                chain.load(&mut r).map_err(|why| format!("frozen chain writer does not read: {why:?}"))?;
+                if let Some(series) = series {
+                    series.load(&mut r).map_err(|why| format!("frozen chain series writer does not read: {why:?}"))?;
+                }
+            }
+            Writer::Series(series) => series.load(&mut r).map_err(|why| format!("frozen series writer does not read: {why:?}"))?,
+            Writer::History(history) => history.load(&mut r).map_err(|why| format!("frozen history writer does not read: {why:?}"))?,
+            Writer::Log(log) => {
+                log.load(&mut r).map_err(|why| format!("frozen log writer does not read: {why:?}"))?;
+                if let Some(file) = committed {
+                    log.reopen(file)?;
+                }
+            }
+            Writer::Counts(counts) => counts.load(&mut r).map_err(|why| format!("frozen counts writer does not read: {why:?}"))?,
+            Writer::Charted(_) | Writer::Frozen { .. } | Writer::Withheld => {}
+        }
+        self.writer = writer;
+        Ok(())
     }
 }
 
@@ -173,6 +254,7 @@ pub struct RecordedForms {
     last_ended: Option<(RunId, Hour)>,
     cached_reader: Option<recording::Reader>,
     spill: Option<Arc<SpillStore>>,
+    finalizing: bool,
 }
 
 fn decl_form(tables: &mut FormTables<'_>, name: String, kind: FormKind, carry: Carry, seed: Seed, version: u32) -> recording_format::FormId {
@@ -214,6 +296,8 @@ impl RecordedForms {
                     idle_hours: 0,
                     slept_hours: 0,
                     freeze_after: 2,
+                    freeze_mode: FreezeMode::Probe,
+                    batches_since_probe: 0,
                     prepared: Prepared::default(),
                 });
             }
@@ -242,6 +326,7 @@ impl RecordedForms {
             last_ended: None,
             cached_reader: None,
             spill: None,
+            finalizing: false,
         }
     }
 
@@ -358,7 +443,7 @@ impl RecordedForms {
         match &dataset.writer {
             Writer::Series(_) => Some(dataset.name.clone()),
             Writer::Chain { series: Some(_), .. } | Writer::Charted(_) => Some(format!("{}{SERIES}", dataset.name)),
-            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => None,
+            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Frozen { .. } | Writer::Withheld => None,
         }
     }
 
@@ -382,7 +467,7 @@ impl RecordedForms {
                     log.inherit(file.read_at(), logs::Inherited { parent: join.parent, read, form, table });
                 }
             }
-            Writer::Series(_) | Writer::Chain { .. } | Writer::Charted(_) | Writer::Counts(_) | Writer::Withheld => {}
+            Writer::Series(_) | Writer::Chain { .. } | Writer::Charted(_) | Writer::Counts(_) | Writer::Frozen { .. } | Writer::Withheld => {}
         }
         Ok(())
     }
@@ -403,7 +488,7 @@ impl RecordedForms {
         let inherited = streams::Inherited { lines: lines.0, dark: lines.1, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
         match &mut dataset.writer {
             Writer::Series(series) | Writer::Chain { series: Some(series), .. } | Writer::Charted(series) => series.inherit(inherited),
-            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => {}
+            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Frozen { .. } | Writer::Withheld => {}
         }
     }
 
@@ -539,7 +624,7 @@ impl RecordedForms {
                                 counts.close(born, id);
                             }
                         }
-                        Writer::Chain { .. } | Writer::Charted(_) | Writer::Withheld => {}
+                        Writer::Chain { .. } | Writer::Charted(_) | Writer::Frozen { .. } | Writer::Withheld => {}
                     }
                     None
                 }
@@ -638,7 +723,7 @@ impl RecordedForms {
                         counts.hour(tables, hour, bytes)?;
                         stream.closed(&mut |born: i32, id: u64| counts.close(born, id));
                     }
-                    Writer::Chain { .. } | Writer::Charted(_) | Writer::Withheld => {}
+                    Writer::Chain { .. } | Writer::Charted(_) | Writer::Frozen { .. } | Writer::Withheld => {}
                 }
                 None
             }
@@ -683,6 +768,9 @@ impl Forms for RecordedForms {
                     && dataset.withheld.is_none()
                     && !matches!(dataset.fold, Folding::Off)
                     && !was_blind;
+                if keep_in_memory {
+                    let _ = dataset.thaw_writer(Some(file));
+                }
                 let series_snap = if keep_in_memory {
                     match &dataset.writer {
                         Writer::Series(series) | Writer::Chain { series: Some(series), .. } | Writer::Charted(series) => Some(series.snapshot()),
@@ -946,6 +1034,11 @@ impl Forms for RecordedForms {
     }
 
     fn hour(&mut self, hour: &HourIn<'_>, tables: &mut FormTables<'_>) -> io::Result<()> {
+        for dataset in &mut self.datasets {
+            if matches!(dataset.writer, Writer::Frozen { .. }) {
+                let _ = dataset.thaw_writer(None);
+            }
+        }
         let engaged = &mut self.engaged;
         let datasets = &mut self.datasets;
         let facts = &self.facts;
@@ -1155,6 +1248,12 @@ impl Forms for RecordedForms {
                 Writer::History(history) => history.save(&mut w),
                 Writer::Log(log) => log.save(&mut w),
                 Writer::Counts(counts) => counts.save(&mut w),
+                Writer::Frozen { raw_len, blob } => {
+                    let raw = blob
+                        .decompress(*raw_len)
+                        .map_err(|why| save::invalid(format!("{} frozen writer does not decompress: {why}", dataset.name)))?;
+                    w.bytes.extend_from_slice(&raw);
+                }
                 Writer::Withheld => {}
             }
             if dataset.carry.as_ref().is_some_and(|carry| !carry.is_blind()) && !matches!(dataset.fold, Folding::Off) {
@@ -1238,8 +1337,9 @@ impl Forms for RecordedForms {
                         log.reopen(committed).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
                     }
                     Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
-                    Writer::Withheld => {}
+                    Writer::Frozen { .. } | Writer::Withheld => {}
                 }
+                dataset.freeze_writer(spill.as_ref());
             }
             let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
             let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
@@ -1362,9 +1462,15 @@ impl Forms for RecordedForms {
             },
             collect,
         );
-        self.facts.definitions.shed_caches(evict_idle);
+        let memory_pressure = engine_allocation::process_memory_bytes()
+            .is_some_and(|(working, _)| working >= DEF_SHED_MEMORY_BYTES);
+        self.facts.definitions.shed_caches(evict_idle || memory_pressure);
         self.cached_reader = None;
         collect();
+    }
+
+    fn set_finalizing(&mut self, finalizing: bool) {
+        self.finalizing = finalizing;
     }
 
     fn supports_batch(&self) -> bool {
@@ -1407,10 +1513,16 @@ impl Forms for RecordedForms {
             result: io::Result<()>,
         }
 
+        let finalizing = self.finalizing || job_priority::is_packing_promoted();
+        let next_spill = if finalizing { None } else { SpillStore::new().ok().map(Arc::new) };
         let run_job = |mut active: Vec<Recorded>,
                        mut lane: recording_format::TableLane,
-                       job_keys: &rebuild::SparseKeyCache|
+                       job_keys: &rebuild::SparseKeyCache,
+                       job_chunks: &rebuild::ChunkCache,
+                       freeze_threshold: usize,
+                       spill: Option<&Arc<SpillStore>>|
          -> JobDone {
+            let _lw = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_worker"), engine_allocation::labels::Kind::Operator);
             let result = (|| -> io::Result<()> {
                 let regs: Vec<Registration> = active.iter().map(|ds| ds.registration).collect();
                 let mut batch_driver = Driver::new_serial(&regs, facts);
@@ -1428,6 +1540,7 @@ impl Forms for RecordedForms {
                         from,
                         through,
                         job_keys,
+                        job_chunks,
                         &lexicon,
                         &mut bs,
                     )?
@@ -1435,6 +1548,13 @@ impl Forms for RecordedForms {
                 let mut thawed_mask = vec![false; active.len()];
                 for (local_idx, ds) in active.iter_mut().enumerate() {
                     if ds.withheld.is_some() {
+                        continue;
+                    }
+                    let ds_owner = engine_allocation::labels::owner(ds.decl.name);
+                    let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
+                    if let Err(why) = ds.thaw_writer(Some(recorded_file)) {
+                        let mut ft = FormTables::from_lane(&mut lane);
+                        Self::withhold(ds, &mut ft, &why);
                         continue;
                     }
                     if matches!(ds.writer, Writer::Charted(_)) {
@@ -1497,6 +1617,8 @@ impl Forms for RecordedForms {
                                 ds.prepared.skipped = true;
                                 return Ok(());
                             }
+                            let ds_owner = engine_allocation::labels::owner(ds.decl.name);
+                            let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
                             let thawed_now = offset == 0 && !first && thawed_mask[local_idx];
                             if offset > 0
                                 && !first
@@ -1538,127 +1660,214 @@ impl Forms for RecordedForms {
                         },
                     )?;
                     {
+                        let _ll = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_lane"), engine_allocation::labels::Kind::Seal);
                         let mut ft = FormTables::from_lane(&mut lane);
                         for ds in active.iter_mut() {
                             Self::commit_prepared(ds, &mut ft, hour, first)?;
                         }
+                        lane.end_hour(hour);
                     }
-                    lane.end_hour(hour);
                 }
-                lane.finish_batch(through);
+                {
+                    let _ll = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_lane"), engine_allocation::labels::Kind::Seal);
+                    lane.finish_batch(through);
+                }
                 drop(bs);
                 drop(batch_chunks);
                 drop(batch_driver);
+                if finalizing {
+                    shrink_active_scratch(&mut active);
+                } else {
+                    freeze_active(&mut active, freeze_threshold, false, spill);
+                }
                 Ok(())
             })();
             JobDone { active, lane, result }
         };
 
         let mut first_err: Option<io::Error> = None;
-        let next_spill = SpillStore::new().ok().map(Arc::new);
-        let held_keys = rebuild::SparseKeyCache::default();
-        let allow_parallel = !job_priority::is_background_thread()
-            && std::thread::available_parallelism().map_or(1, usize::from) >= 2;
-        let mut job_pos = 0usize;
-        while job_pos < jobs.len() {
-            let pair = allow_parallel
-                && job_pos + 1 < jobs.len()
-                && jobs[job_pos].weight <= 2
-                && jobs[job_pos + 1].weight <= 2;
-            if pair {
-                let job_a = &jobs[job_pos];
-                let job_b = &jobs[job_pos + 1];
-                let lane_a = match target.checkout_lane(run, &job_a.tables, Arc::clone(&shared_lex)) {
-                    Ok(lane) => lane,
-                    Err(err) => {
-                        first_err = Some(err);
-                        break;
-                    }
-                };
-                let lane_b = match target.checkout_lane(run, &job_b.tables, Arc::clone(&shared_lex)) {
-                    Ok(lane) => lane,
-                    Err(err) => {
-                        let _ = target.checkin_lane(run, through, lane_a);
-                        first_err = Some(err);
-                        break;
-                    }
-                };
-                let active_a: Vec<Recorded> = job_a
-                    .indices
-                    .iter()
-                    .map(|&idx| slots[idx].take().expect("dataset slot"))
-                    .collect();
-                let active_b: Vec<Recorded> = job_b
-                    .indices
-                    .iter()
-                    .map(|&idx| slots[idx].take().expect("dataset slot"))
-                    .collect();
-                let ctx = job_priority::context();
-                let (mut done_a, mut done_b) = std::thread::scope(|s| {
-                    let h = s.spawn(|| job_priority::with_context(ctx, || run_job(active_b, lane_b, &held_keys)));
-                    let a = run_job(active_a, lane_a, &held_keys);
-                    let b = h.join().expect("fold_batch helper thread");
-                    (a, b)
-                });
-                freeze_active(&mut done_a.active, next_spill.as_ref());
-                freeze_active(&mut done_b.active, next_spill.as_ref());
-                for (&idx, ds) in job_a.indices.iter().zip(done_a.active) {
-                    slots[idx] = Some(ds);
-                }
-                for (&idx, ds) in job_b.indices.iter().zip(done_b.active) {
-                    slots[idx] = Some(ds);
-                }
-                let remaining = &jobs[job_pos + 2..];
-                held_keys.retain_tables(|t| remaining.iter().any(|later| later.raw_tables.contains(&t)));
-                let chk_a = target.checkin_lane(run, through, done_a.lane);
-                let chk_b = target.checkin_lane(run, through, done_b.lane);
-                self.facts.definitions.shed_caches(false);
-                if let Err(err) = done_a.result.and(chk_a).and(done_b.result).and(chk_b) {
-                    first_err = Some(err);
-                    break;
-                }
-                job_pos += 2;
-            } else {
-                let job = &jobs[job_pos];
-                let lane = match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
-                    Ok(lane) => lane,
-                    Err(err) => {
-                        first_err = Some(err);
-                        break;
-                    }
-                };
-                let active: Vec<Recorded> = job
-                    .indices
-                    .iter()
-                    .map(|&idx| slots[idx].take().expect("dataset slot"))
-                    .collect();
-                let mut done = run_job(active, lane, &held_keys);
-                freeze_active(&mut done.active, next_spill.as_ref());
-                for (&idx, ds) in job.indices.iter().zip(done.active) {
-                    slots[idx] = Some(ds);
-                }
-                let remaining = &jobs[job_pos + 1..];
-                held_keys.retain_tables(|t| remaining.iter().any(|later| later.raw_tables.contains(&t)));
-                let chk_res = target.checkin_lane(run, through, done.lane);
-                self.facts.definitions.shed_caches(false);
-                if job.weight >= 3 {
-                    engine_allocation::collect_now();
-                }
-                if let Err(err) = done.result.and(chk_res) {
-                    first_err = Some(err);
-                    break;
-                }
-                job_pos += 1;
+        let mut table_refs: std::collections::HashMap<RecordedTable, usize> = std::collections::HashMap::new();
+        for job in &jobs {
+            for &t in &job.raw_tables {
+                *table_refs.entry(t).or_insert(0) += 1;
             }
         }
+        let shared_tables: std::collections::HashSet<RecordedTable> = table_refs
+            .iter()
+            .filter_map(|(&t, &count)| (count >= 2).then_some(t))
+            .collect();
+        let held_keys = rebuild::SparseKeyCache::default();
+        let held_chunks = rebuild::ChunkCache::with_shared_tables(self.driver.tables(), &shared_tables);
+        if (finalizing || job_priority::is_packing_foreground()) && job_priority::is_background_thread() {
+            let _ = job_priority::worker(false);
+        }
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let max_workers = if finalizing {
+            (cpus / 2).clamp(1, 8)
+        } else if job_priority::is_packing_foreground() {
+            (cpus / 4).clamp(2, 4).min(cpus)
+        } else if !job_priority::is_background_thread() {
+            (cpus / 2).clamp(1, 8)
+        } else {
+            2.min(cpus)
+        };
 
+        let retire_job = |job_idx: usize,
+                          done: JobDone,
+                          slots: &mut [Option<Recorded>],
+                          target: &mut dyn BatchTarget,
+                          table_refs: &mut std::collections::HashMap<RecordedTable, usize>,
+                          first_err: &mut Option<io::Error>| {
+            let job = &jobs[job_idx];
+            for (&idx, ds) in job.indices.iter().zip(done.active) {
+                slots[idx] = Some(ds);
+            }
+            let chk_res = target.checkin_lane(run, through, done.lane);
+            if first_err.is_none()
+                && let Err(err) = done.result.and(chk_res)
+            {
+                *first_err = Some(err);
+            }
+            for &t in &job.raw_tables {
+                if let Some(count) = table_refs.get_mut(&t) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        held_keys.remove_table(t);
+                        held_chunks.remove_table(t);
+                    }
+                }
+            }
+        };
+
+        let freeze_threshold = if !finalizing
+            && engine_allocation::process_memory_bytes().is_some_and(|(working, _)| working >= PRESSURE_MEMORY_BYTES)
+        {
+            TIGHT_FREEZE_RAW_THRESHOLD
+        } else {
+            FREEZE_RAW_THRESHOLD
+        };
+
+        if max_workers <= 1 || jobs.len() <= 1 {
+            for (job_idx, job) in jobs.iter().enumerate() {
+                match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
+                    Ok(lane) => {
+                        let active: Vec<Recorded> = job.indices.iter().map(|&idx| slots[idx].take().expect("dataset slot")).collect();
+                        let done = run_job(active, lane, &held_keys, &held_chunks, freeze_threshold, next_spill.as_ref());
+                        retire_job(job_idx, done, &mut slots, target, &mut table_refs, &mut first_err);
+                    }
+                    Err(err) => {
+                        first_err = Some(err);
+                    }
+                }
+                if first_err.is_some() {
+                    break;
+                }
+            }
+        } else {
+            let worker_count = max_workers.min(jobs.len());
+            let ctx = job_priority::context();
+            let keys_ref = &held_keys;
+            let chunks_ref = &held_chunks;
+            let spill_ref = next_spill.as_ref();
+            let run_job_ref = &run_job;
+            let queue = std::sync::Mutex::new((std::collections::VecDeque::<(usize, Vec<Recorded>, recording_format::TableLane)>::new(), false));
+            let ready = std::sync::Condvar::new();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<(usize, JobDone)>();
+            let queue_ref = &queue;
+            let ready_ref = &ready;
+            std::thread::scope(|s| {
+                for _ in 0..worker_count {
+                    let tx = done_tx.clone();
+                    s.spawn(move || {
+                        job_priority::with_context(ctx, || loop {
+                            let item = {
+                                let mut g = queue_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                loop {
+                                    if let Some(item) = g.0.pop_front() {
+                                        break Some(item);
+                                    }
+                                    if g.1 {
+                                        break None;
+                                    }
+                                    g = ready_ref.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+                                }
+                            };
+                            let Some((job_idx, active, lane)) = item else { break };
+                            if (finalizing || job_priority::is_packing_foreground()) && job_priority::is_background_thread() {
+                                let _ = job_priority::worker(false);
+                            }
+                            let done = run_job_ref(active, lane, keys_ref, chunks_ref, freeze_threshold, spill_ref);
+                            let _ = tx.send((job_idx, done));
+                        });
+                    });
+                }
+                drop(done_tx);
+
+                let mut next_job = 0usize;
+                let mut in_flight = 0usize;
+                let dispatch_one = |next_job: &mut usize,
+                                        in_flight: &mut usize,
+                                        slots: &mut [Option<Recorded>],
+                                        target: &mut dyn BatchTarget,
+                                        first_err: &mut Option<io::Error>| {
+                    if first_err.is_some() || *next_job >= jobs.len() {
+                        return;
+                    }
+                    let job_idx = *next_job;
+                    let job = &jobs[job_idx];
+                    match target.checkout_lane(run, &job.tables, Arc::clone(&shared_lex)) {
+                        Ok(lane) => {
+                            let active: Vec<Recorded> = job.indices.iter().map(|&idx| slots[idx].take().expect("dataset slot")).collect();
+                            *next_job += 1;
+                            *in_flight += 1;
+                            let mut g = queue_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            g.0.push_back((job_idx, active, lane));
+                            ready_ref.notify_one();
+                        }
+                        Err(err) => {
+                            *first_err = Some(err);
+                        }
+                    }
+                };
+
+                while in_flight < worker_count && next_job < jobs.len() && first_err.is_none() {
+                    dispatch_one(&mut next_job, &mut in_flight, &mut slots, target, &mut first_err);
+                }
+
+                let mut emergency_sheds = 0usize;
+                while in_flight > 0 {
+                    let Ok((job_idx, done)) = done_rx.recv() else { break };
+                    in_flight -= 1;
+                    retire_job(job_idx, done, &mut slots, target, &mut table_refs, &mut first_err);
+                    if !finalizing
+                        && emergency_sheds < 2
+                        && engine_allocation::process_memory_bytes().is_some_and(|(working, _)| working >= WAVE_EMERGENCY_MEMORY_BYTES)
+                    {
+                        emergency_sheds += 1;
+                        self.facts.definitions.shed_caches(true);
+                        engine_allocation::collect_now();
+                    }
+                    dispatch_one(&mut next_job, &mut in_flight, &mut slots, target, &mut first_err);
+                }
+
+                {
+                    let mut g = queue_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    g.1 = true;
+                    ready_ref.notify_all();
+                }
+            });
+        }
+
+        drop(held_chunks);
         drop(held_keys);
         let end_res = target.end_lanes(run, shared_lex);
         self.datasets = slots.into_iter().map(|s| s.expect("restored dataset")).collect();
         if first_err.is_none() {
             self.spill = next_spill;
         }
-        engine_allocation::collect_now();
+        if !finalizing {
+            engine_allocation::collect_now();
+        }
         if let Some(err) = first_err {
             return Err(err);
         }
@@ -1666,21 +1875,77 @@ impl Forms for RecordedForms {
 
         let (listings, statuses) = rebuild::build_driver_held(recorded_file, recorded_dir, self.driver.tables(), through, &lexicon)?;
         self.driver.set_held(listings, statuses);
-        self.facts.definitions.shed_caches(true);
-        engine_allocation::collect_now();
+        if !finalizing {
+            engine_allocation::collect_now();
+        }
         self.resumed = false;
         self.last = Some(through);
         Ok(())
     }
 }
 
-fn freeze_active(active: &mut [Recorded], spill: Option<&Arc<SpillStore>>) {
+fn shrink_active_scratch(active: &mut [Recorded]) {
+    for ds in active.iter_mut() {
+        if matches!(ds.writer, Writer::Charted(_)) {
+            ds.fold = Folding::Off;
+            ds.reseed = true;
+        }
+        if ds.bytes.capacity() > 4096 {
+            ds.bytes = Vec::new();
+        }
+        if let Some(carry) = ds.carry.as_mut() {
+            carry.shrink_scratch();
+        }
+        if ds.prepared.rekeyed.capacity() > 64 {
+            ds.prepared.rekeyed = Vec::new();
+        }
+        if ds.prepared.closed.capacity() > 64 {
+            ds.prepared.closed = Vec::new();
+        }
+    }
+}
+
+fn freeze_active(active: &mut [Recorded], threshold: usize, force_reprobe: bool, spill: Option<&Arc<SpillStore>>) {
     for ds in active.iter_mut() {
         if matches!(ds.writer, Writer::Charted(_)) {
             ds.fold = Folding::Off;
             ds.reseed = true;
         } else if ds.withheld.is_none() {
-            ds.fold.force_freeze_into(spill);
+            match ds.freeze_mode {
+                FreezeMode::AlwaysFreeze => {
+                    ds.fold.force_freeze_into(spill);
+                }
+                FreezeMode::Probe => {
+                    if ds.fold.freeze_if_large(threshold, spill) {
+                        if !force_reprobe {
+                            ds.freeze_mode = FreezeMode::AlwaysFreeze;
+                        }
+                    } else {
+                        ds.freeze_mode = FreezeMode::KeepWarm;
+                        ds.batches_since_probe = 0;
+                        ds.fold.shed_caches();
+                        ds.fold.shrink_keys();
+                    }
+                }
+                FreezeMode::KeepWarm => {
+                    ds.batches_since_probe = ds.batches_since_probe.saturating_add(1);
+                    if force_reprobe || ds.batches_since_probe >= FREEZE_REPROBE_BATCHES {
+                        if ds.fold.freeze_if_large(threshold, spill) {
+                            if !force_reprobe {
+                                ds.freeze_mode = FreezeMode::AlwaysFreeze;
+                            }
+                        } else {
+                            ds.batches_since_probe = 0;
+                            ds.fold.shed_caches();
+                            ds.fold.shrink_keys();
+                        }
+                    } else {
+                        ds.fold.shed_caches();
+                        ds.fold.shrink_keys();
+                    }
+                }
+            }
+            ds.freeze_writer(spill);
         }
         if ds.bytes.capacity() > 4096 {
             ds.bytes = Vec::new();
@@ -1732,10 +1997,9 @@ struct BatchJob {
     indices: Vec<usize>,
     tables: Vec<u32>,
     raw_tables: Vec<RecordedTable>,
-    weight: u8,
 }
 
-fn make_batch_job(datasets: &[Recorded], indices: Vec<usize>, weight: u8) -> BatchJob {
+fn make_batch_job(datasets: &[Recorded], indices: Vec<usize>) -> BatchJob {
     let mut tables: Vec<u32> = Vec::new();
     let mut raw_tables: Vec<RecordedTable> = Vec::new();
     for &idx in &indices {
@@ -1754,11 +2018,12 @@ fn make_batch_job(datasets: &[Recorded], indices: Vec<usize>, weight: u8) -> Bat
     tables.dedup();
     raw_tables.sort_unstable();
     raw_tables.dedup();
-    BatchJob { indices, tables, raw_tables, weight }
+    BatchJob { indices, tables, raw_tables }
 }
 
 fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
     const RAM_HEAVY_SINGLETON: &[&str] = &[
+        "land.equipment-losses-months",
         "land.losses-month-totals",
         "land.leader-career",
         "land.service-record",
@@ -1780,7 +2045,7 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
         "wars.territory-transfers",
     ];
     const MODERATE_PAIRED: &[&str] = &[
-        "land.equipment-losses-months",
+        "land.battle-links",
         "politics.idea-names",
         "production.spending",
         "production.spending-month-totals",
@@ -1817,7 +2082,8 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
     }
     let sort_key = |&idx: &usize| {
         let ds = &datasets[idx];
-        (primary_input(ds), ds.decl.name, ds.registration.inputs().len(), ds.name.as_str())
+        let area = ds.decl.name.split('.').next().unwrap_or("");
+        (area, primary_input(ds), ds.decl.name, ds.registration.inputs().len(), ds.name.as_str())
     };
     ram_heavy.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
     mod_single.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
@@ -1827,11 +2093,28 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
     light.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
 
     let mut jobs: Vec<BatchJob> = Vec::new();
-    for idx in ram_heavy {
-        jobs.push(make_batch_job(datasets, vec![idx], 3));
+    let mut r = 0;
+    while r < ram_heavy.len() {
+        let name = datasets[ram_heavy[r]].decl.name;
+        let max_group = if matches!(name, "production.losses" | "land.equipment-losses-months") { 1 } else { 4 };
+        let mut group = vec![ram_heavy[r]];
+        r += 1;
+        while r < ram_heavy.len() && group.len() < max_group && datasets[ram_heavy[r]].decl.name == name {
+            group.push(ram_heavy[r]);
+            r += 1;
+        }
+        jobs.push(make_batch_job(datasets, group));
     }
-    for idx in mod_single {
-        jobs.push(make_batch_job(datasets, vec![idx], 2));
+    let mut m = 0;
+    while m < mod_single.len() {
+        let key = primary_input(&datasets[mod_single[m]]);
+        let mut group = vec![mod_single[m]];
+        m += 1;
+        if m < mod_single.len() && primary_input(&datasets[mod_single[m]]) == key {
+            group.push(mod_single[m]);
+            m += 1;
+        }
+        jobs.push(make_batch_job(datasets, group));
     }
     let mut i = 0;
     while i < mod_paired.len() {
@@ -1839,31 +2122,31 @@ fn batch_jobs(datasets: &[Recorded]) -> Vec<BatchJob> {
         let mut group = vec![mod_paired[i]];
         i += 1;
         let max_group = match name {
-            "land.equipment-losses-months" | "production.spending" => 4,
+            "production.spending" => 4,
             _ => 2,
         };
         while i < mod_paired.len() && group.len() < max_group && datasets[mod_paired[i]].decl.name == name {
             group.push(mod_paired[i]);
             i += 1;
         }
-        jobs.push(make_batch_job(datasets, group, 2));
+        jobs.push(make_batch_job(datasets, group));
     }
     let mut j = 0;
     while j < heavy.len() {
         let key = primary_input(&datasets[heavy[j]]);
         let mut group = vec![heavy[j]];
         j += 1;
-        if j < heavy.len() && primary_input(&datasets[heavy[j]]) == key {
+        while j < heavy.len() && group.len() < 4 && primary_input(&datasets[heavy[j]]) == key {
             group.push(heavy[j]);
             j += 1;
         }
-        jobs.push(make_batch_job(datasets, group, 2));
+        jobs.push(make_batch_job(datasets, group));
     }
     for chunk in medium.chunks(4) {
-        jobs.push(make_batch_job(datasets, chunk.to_vec(), 2));
+        jobs.push(make_batch_job(datasets, chunk.to_vec()));
     }
     for chunk in light.chunks(8) {
-        jobs.push(make_batch_job(datasets, chunk.to_vec(), 1));
+        jobs.push(make_batch_job(datasets, chunk.to_vec()));
     }
     jobs
 }

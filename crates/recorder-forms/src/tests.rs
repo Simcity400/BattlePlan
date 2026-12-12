@@ -2592,6 +2592,7 @@ fn batched_hour_writer_matches_inline_across_runs_and_resume() {
                 let (mut resumed, caller) = HourWriter::resume(FileSink::new(inner)?, &committed, make_settings(), Box::new(RecordedForms::new(facts.clone())))?;
                 assert_eq!(caller, b"caller");
                 resumed.set_batch_hours(3);
+                resumed.set_finalizing(true);
                 let kinds = recording_writer::spec::store_kinds();
                 let count = kinds.len();
                 let mut rebuilt_store = replay_columnar::store::Store::new(kinds, vec![false; count]);
@@ -2618,4 +2619,59 @@ fn batched_hour_writer_matches_inline_across_runs_and_resume() {
     let batched = RecordingFile::open(Arc::new(batched_bytes)).expect("batched opens");
     assert!(crate::cache::stale_forms(&batched).is_empty(), "batched file has 0 stale forms");
     compare_form_tables(&orig, &batched);
+}
+
+#[test]
+fn frozen_writer_spill_round_trips_save_and_thaw() {
+    let spill = Arc::new(crate::drive::SpillStore::new().expect("spill store"));
+    let mut forms = RecordedForms::new(Facts::default());
+    let idx = forms
+        .datasets
+        .iter()
+        .position(|ds| ds.decl.not_live.is_none() && ds.decl.shape == crate::decl::Shape::Total && !ds.registration.chain())
+        .expect("series dataset");
+    let ds = &mut forms.datasets[idx];
+    let mut seed = widget_data::model::Writer::default();
+    let mut enc = dataset::stream::Encoder::default();
+    enc.encode(&mut seed, &dataset::stream::Record::Seed { absent: Arc::from("") });
+    enc.encode(&mut seed, &dataset::stream::Record::Sight { absent: Arc::from("") });
+    for key in 0u64..32_768 {
+        let wide = key | (1u64 << 48);
+        enc.encode(&mut seed, &dataset::stream::Record::Set { key: wide, reading: dataset::stream::Reading::Value((key as i64 + 1) * 100_000) });
+    }
+    let mut writer = recording_format::FileWriter::create(Vec::<u8>::new()).expect("writer");
+    let run = RunId(1);
+    writer.begin_run(run, start(0)).expect("begin run");
+    let (reg, run_w) = writer.run_with_forms(run).expect("run");
+    let mut ft = recording_writer::forms::FormTables::new(reg, run_w);
+    RecordedForms::declare(ds, &mut ft);
+    if let crate::Writer::Series(series) = &mut ds.writer {
+        series.hour(&mut ft, 0, &seed.bytes, &ds.name).expect("series hour");
+    } else {
+        panic!("expected SeriesWriter");
+    }
+
+    let mut before = widget_data::model::Writer::default();
+    if let crate::Writer::Series(s) = &ds.writer {
+        s.save(&mut before);
+    }
+    assert!(before.bytes.len() >= crate::WRITER_FREEZE_THRESHOLD, "writer exceeds freeze threshold");
+
+    ds.freeze_writer(Some(&spill));
+    assert!(matches!(ds.writer, crate::Writer::Frozen { .. }), "writer froze to spill");
+
+    let frozen_raw = match &ds.writer {
+        crate::Writer::Frozen { raw_len, blob } => blob.decompress(*raw_len).expect("decompress frozen"),
+        _ => unreachable!(),
+    };
+    assert_eq!(frozen_raw, before.bytes, "frozen writer bytes match serialized writer");
+
+    ds.thaw_writer(None).expect("thaw frozen writer");
+    let mut after = widget_data::model::Writer::default();
+    if let crate::Writer::Series(s) = &ds.writer {
+        s.save(&mut after);
+    } else {
+        panic!("expected thawed SeriesWriter");
+    }
+    assert_eq!(after.bytes, before.bytes, "thawed writer matches original");
 }

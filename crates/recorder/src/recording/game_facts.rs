@@ -44,6 +44,7 @@ impl GameFacts {
         let thread = std::thread::Builder::new()
             .name("game facts".into())
             .spawn(move || {
+                let _ = job_priority::worker(true);
                 let _packed = packed;
                 if packed_already(&file, &identity) {
                     return Ok("kept as the session packed them".to_owned());

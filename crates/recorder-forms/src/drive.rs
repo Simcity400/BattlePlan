@@ -131,7 +131,7 @@ pub(crate) enum FrozenBlob {
 }
 
 impl FrozenBlob {
-    fn store(compressed: Vec<u8>, spill: Option<&Arc<SpillStore>>) -> Self {
+    pub(crate) fn store(compressed: Vec<u8>, spill: Option<&Arc<SpillStore>>) -> Self {
         if compressed.len() >= SPILL_MIN_BYTES
             && let Some(store) = spill
             && let Ok((offset, len)) = store.append(&compressed)
@@ -203,17 +203,21 @@ impl Folding {
     }
 
     pub(crate) fn force_freeze_into(&mut self, spill: Option<&Arc<SpillStore>>) -> bool {
+        self.freeze_if_large(128, spill)
+    }
+
+    pub(crate) fn freeze_if_large(&mut self, min_bytes: usize, spill: Option<&Arc<SpillStore>>) -> bool {
         if let Folding::Frozen { blob, .. } = self {
             if let Some(store) = spill {
                 blob.spill_if_memory(store);
             }
-            return false;
+            return true;
         }
         if matches!(self, Folding::Off) {
             return false;
         }
         let next_wake = self.next_wake();
-        self.freeze_with_wake(next_wake, 128, spill)
+        self.freeze_with_wake(next_wake, min_bytes, spill)
     }
 
     fn freeze_with_wake(&mut self, next_wake: Option<i32>, min_bytes: usize, spill: Option<&Arc<SpillStore>>) -> bool {

@@ -27,11 +27,11 @@ impl Cadence {
 
 const TIGHT_MEMORY_ENTER_BYTES: usize = 200 << 20;
 const TIGHT_MEMORY_EXIT_BYTES: usize = 160 << 20;
-const TIGHT_CADENCE_HOURS: Hour = 240;
-const TIGHT_CADENCE_BYTES: u64 = 64 << 20;
-const TIGHT_TRIM_HOURS: Hour = 24;
-const TIGHT_TRIM_BYTES: u64 = 12 << 20;
-const DEFAULT_BATCH_HOURS: Hour = 240;
+const TIGHT_CADENCE_HOURS: Hour = 168;
+const TIGHT_CADENCE_BYTES: u64 = 48 << 20;
+const TIGHT_TRIM_HOURS: Hour = 48;
+const TIGHT_TRIM_BYTES: u64 = 24 << 20;
+const DEFAULT_BATCH_HOURS: Hour = 168;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -114,6 +114,7 @@ pub struct HourWriter<S: Sink> {
     trimmed_hour: Hour,
     trimmed_length: u64,
     tight_memory: bool,
+    finalizing: bool,
     batch_hours: Hour,
 }
 
@@ -217,7 +218,7 @@ impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);
         let committed_length = file.sink().len();
-        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, retiring: None, committed_hour: 0, committed_length, trimmed_hour: 0, trimmed_length: committed_length, tight_memory: false, batch_hours: DEFAULT_BATCH_HOURS })
+        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, retiring: None, committed_hour: 0, committed_length, trimmed_hour: 0, trimmed_length: committed_length, tight_memory: false, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS })
     }
 
     pub fn resume(sink: S, file: &RecordingFile, settings: Settings, mut forms: Box<dyn Forms>) -> io::Result<(HourWriter<S>, Vec<u8>)> {
@@ -249,7 +250,7 @@ impl<S: Sink> HourWriter<S> {
             }
         };
         let committed_length = writer.sink().len();
-        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, retiring: None, committed_hour, committed_length, trimmed_hour: committed_hour, trimmed_length: committed_length, tight_memory: false, batch_hours: DEFAULT_BATCH_HOURS }, resume.caller))
+        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, retiring: None, committed_hour, committed_length, trimmed_hour: committed_hour, trimmed_length: committed_length, tight_memory: false, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS }, resume.caller))
     }
 
     pub fn file(&mut self) -> &mut FileWriter<S> {
@@ -352,6 +353,11 @@ impl<S: Sink> HourWriter<S> {
         self.batch_hours = hours.max(1);
     }
 
+    pub fn set_finalizing(&mut self, finalizing: bool) {
+        self.finalizing = finalizing;
+        self.forms.set_finalizing(finalizing);
+    }
+
     fn batched(&self) -> bool {
         self.file.has_disk_reader() && self.forms.supports_batch()
     }
@@ -374,7 +380,9 @@ impl<S: Sink> HourWriter<S> {
         let Some((recorded_dir, recorded_file)) = self.file.flush_recorded_for_read(run, from, through)? else {
             return Ok(());
         };
-        engine_allocation::collect_now();
+        if !self.finalizing {
+            engine_allocation::collect_now();
+        }
         {
             let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_batch"), engine_allocation::labels::Kind::Seal);
             let mut target = FileBatchTarget(&mut self.file);
@@ -386,8 +394,11 @@ impl<S: Sink> HourWriter<S> {
         if let Some(open) = self.open.as_mut() {
             open.forms_through = through;
         }
-        self.forms.shed(true, &engine_allocation::collect_now);
-        engine_allocation::collect_now();
+        if !self.finalizing {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms_shed"), engine_allocation::labels::Kind::Seal);
+            self.forms.shed(false, &engine_allocation::collect_now);
+            engine_allocation::collect_now();
+        }
         Ok(())
     }
 
@@ -426,6 +437,7 @@ impl<S: Sink> HourWriter<S> {
         if batched {
             let inline_tables = self.forms.inline_tables();
             {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("hour_inline"), engine_allocation::labels::Kind::Operator);
                 let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
                 let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
                 self.forms.hour_inline(&input, &mut FormTables::new(registry, run_writer))?;
@@ -486,7 +498,7 @@ impl<S: Sink> HourWriter<S> {
     pub fn due(&self) -> bool {
         let Some(open) = &self.open else { return false };
         let ended = open.at.next - 1;
-        let (hours, bytes) = if self.tight_memory {
+        let (hours, bytes) = if self.tight_memory && !self.finalizing {
             (self.settings.cadence.hours.min(TIGHT_CADENCE_HOURS), self.settings.cadence.bytes.min(TIGHT_CADENCE_BYTES))
         } else {
             (self.settings.cadence.hours, self.settings.cadence.bytes)
@@ -495,7 +507,7 @@ impl<S: Sink> HourWriter<S> {
     }
 
     pub fn due_trim(&self) -> bool {
-        if !self.tight_memory {
+        if !self.tight_memory || self.finalizing {
             return false;
         }
         let Some(open) = &self.open else { return false };
@@ -544,6 +556,7 @@ impl<S: Sink> HourWriter<S> {
     }
 
     fn write_resume_entry(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<()> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("write_resume"), engine_allocation::labels::Kind::Seal);
         if let (None, Some(retiring)) = (&self.open, &self.retiring) {
             let (tables, forms) = (retiring.tables.clone(), retiring.forms.clone());
             self.resume_bytes = ResumeBytes { tables: tables.len() as u64, caller: caller.len() as u64, forms: forms.len() as u64 };

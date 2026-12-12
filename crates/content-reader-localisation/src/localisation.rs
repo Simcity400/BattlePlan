@@ -1279,6 +1279,16 @@ pub fn read(layers: &ResolvedLayers, language: &str) -> io::Result<Localisation>
     read_with(layers, language, &|bytes| parse_file(bytes, language))
 }
 
+pub fn read_packed(layers: &ResolvedLayers, language: &str) -> io::Result<Localisation> {
+    let language = carried(layers, language);
+    let (mut localisation, map) = read_map(layers, language, &|bytes| parse_file(bytes, language))?;
+    let compressed = content_reader_layers::kept::CompressedTable::pack(
+        map.into_iter().map(|(key, (_, value))| (key.into_boxed_bytes(), value.into_boxed_bytes())),
+    )?;
+    localisation.entries = Entries::Compressed(compressed);
+    Ok(localisation)
+}
+
 pub fn read_shared(
     layers: &ResolvedLayers,
     language: &str,
@@ -1382,79 +1392,94 @@ pub fn observe_files(layers: &ResolvedLayers, language: &str) -> io::Result<()> 
     Ok(())
 }
 
-fn read_with(
+fn read_map(
     layers: &ResolvedLayers,
     language: &str,
     parse: &(dyn Fn(&[u8]) -> ParsedFile + Sync),
-) -> io::Result<Localisation> {
+) -> io::Result<(Localisation, BTreeMap<Box<str>, (Option<u32>, Box<str>)>)> {
     let files = localisation_files(layers, language)?;
     let mut localisation = Localisation {
         language: language.to_owned(),
         ..Localisation::default()
     };
-    let read = content_reader_layers::parallel::map(&files, |(_, _, path)| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let bytes = layers.read_path(&normalize_path(path)?)?;
-            let parsed = parse(&bytes);
-            content_reader_layers::content::Generation::release_source(&bytes);
-            io::Result::Ok(parsed)
-        }))
-        .unwrap_or_else(|_| {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Localisation reader worker failed",
-            ))
-        })
-    });
-    let parsed_files: Vec<ParsedFile> = read.into_iter().collect::<io::Result<Vec<_>>>()?;
-    let total_entries: usize = parsed_files.iter().map(|parsed| parsed.entries.len()).sum();
-    let mut map: std::collections::HashMap<String, (Option<usize>, String)> =
-        std::collections::HashMap::with_capacity(total_entries);
-    for (file_idx, ((replace, _, path), parsed)) in files.iter().zip(parsed_files).enumerate() {
-        let current = String::from_utf8_lossy(path);
-        for (key, value) in parsed.entries {
-            if *replace {
-                match map.get_mut(&key) {
-                    Some(slot) => slot.1 = value,
-                    None => {
-                        map.insert(key, (None, value));
+    let mut map: BTreeMap<Box<str>, (Option<u32>, Box<str>)> = BTreeMap::new();
+    for (chunk_idx, chunk) in files.chunks(16).enumerate() {
+        let base_idx = chunk_idx * 16;
+        let read = content_reader_layers::parallel::map(chunk, |(_, _, path)| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let bytes = layers.read_path(&normalize_path(path)?)?;
+                let parsed = parse(&bytes);
+                content_reader_layers::content::Generation::release_source(&bytes);
+                io::Result::Ok(parsed)
+            }))
+            .unwrap_or_else(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Localisation reader worker failed",
+                ))
+            })
+        });
+        for (offset, ((replace, _, path), parsed_res)) in chunk.iter().zip(read).enumerate() {
+            let file_idx = (base_idx + offset) as u32;
+            let parsed = parsed_res?;
+            let current = String::from_utf8_lossy(path);
+            for (key, value) in parsed.entries {
+                let key = key.into_boxed_str();
+                let value = value.into_boxed_str();
+                if *replace {
+                    match map.get_mut(&key) {
+                        Some(slot) => slot.1 = value,
+                        None => {
+                            map.insert(key, (None, value));
+                        }
+                    }
+                    continue;
+                }
+                match map.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(mut slot) => {
+                        if let Some(kept_idx) = slot.get().0 {
+                            let kept = String::from_utf8_lossy(&files[kept_idx as usize].2);
+                            localisation
+                                .duplicates
+                                .push(format!("{} {kept} {current}", slot.key()));
+                        } else {
+                            slot.get_mut().0 = Some(file_idx);
+                            slot.get_mut().1 = value;
+                        }
+                    }
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert((Some(file_idx), value));
                     }
                 }
-                continue;
             }
-            match map.entry(key) {
-                std::collections::hash_map::Entry::Occupied(mut slot) => {
-                    if let Some(kept_idx) = slot.get().0 {
-                        let kept = String::from_utf8_lossy(&files[kept_idx].2);
-                        localisation
-                            .duplicates
-                            .push(format!("{} {kept} {current}", slot.key()));
-                    } else {
-                        slot.get_mut().0 = Some(file_idx);
-                        slot.get_mut().1 = value;
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert((Some(file_idx), value));
-                }
+            if !parsed.logged.is_empty() {
+                localisation
+                    .logged
+                    .extend(parsed.logged.into_iter().map(|log| format!("{current}:{log}")));
             }
-        }
-        if !parsed.logged.is_empty() {
-            localisation
-                .logged
-                .extend(parsed.logged.into_iter().map(|log| format!("{current}:{log}")));
-        }
-        if !parsed.refused.is_empty() {
-            localisation.refused.extend(
-                parsed
-                    .refused
-                    .into_iter()
-                    .map(|refusal| format!("{current}:{refusal}")),
-            );
+            if !parsed.refused.is_empty() {
+                localisation.refused.extend(
+                    parsed
+                        .refused
+                        .into_iter()
+                        .map(|refusal| format!("{current}:{refusal}")),
+                );
+            }
         }
     }
-    let mut sorted: Vec<(String, String)> = map.into_iter().map(|(key, (_, value))| (key, value)).collect();
-    sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok((localisation, map))
+}
+
+fn read_with(
+    layers: &ResolvedLayers,
+    language: &str,
+    parse: &(dyn Fn(&[u8]) -> ParsedFile + Sync),
+) -> io::Result<Localisation> {
+    let (mut localisation, map) = read_map(layers, language, parse)?;
+    let sorted: Vec<(String, String)> = map
+        .into_iter()
+        .map(|(key, (_, value))| (key.into_string(), value.into_string()))
+        .collect();
     localisation.entries = Entries::Sorted(sorted);
     Ok(localisation)
 }

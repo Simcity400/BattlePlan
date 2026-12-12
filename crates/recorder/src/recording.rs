@@ -406,6 +406,10 @@ impl replay::campaign::live::Pace for IdlePace {
         }
     }
 
+    fn promoted(&self) -> bool {
+        self.promoted.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
+    }
+
     fn wait(&self, urgent: &AtomicBool) -> bool {
         if urgent.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) || self.promoted.load(Ordering::Acquire) {
             let _ = job_priority::worker(false);
@@ -516,11 +520,11 @@ impl FinalizingAhead {
                 let mut loc_ready = loc_thread.is_none();
                 let stopped = || stopping.load(Ordering::Acquire);
                 let mut live = replay_io::Live::default();
-                let facts_ready_flag = Arc::clone(&facts_packing);
                 live.wait_for_facts(facts_packing);
                 live.paced(pace);
-                live.cycle_hours(24 * 90);
-                live.cadence(240, 64 << 20);
+                live.cycle_hours(24 * 7);
+                live.cadence(168, 48 << 20);
+                live.batch_hours(168);
                 let mut writing = Duration::ZERO;
                 let mut catch_up = false;
                 let mut defer_compactions = false;
@@ -545,11 +549,18 @@ impl FinalizingAhead {
                         last_backlog_check = Instant::now();
                         let backlog = spool_backlog_segments(&session);
                         let next_catch_up = if catch_up { backlog > 1 } else { backlog >= 2 };
-                        let next_defer = if defer_compactions { backlog > 2 } else { backlog >= 4 };
+                        let next_defer = if defer_compactions { backlog > 3 } else { backlog >= 6 };
                         if next_catch_up != catch_up {
                             catch_up = next_catch_up;
                             packing.catch_up(catch_up);
                             live.parallel_compression(catch_up);
+                            if catch_up {
+                                live.batch_hours(240);
+                                live.cadence(240, 64 << 20);
+                            } else {
+                                live.batch_hours(168);
+                                live.cadence(168, 48 << 20);
+                            }
                         }
                         if next_defer != defer_compactions {
                             defer_compactions = next_defer;
@@ -557,12 +568,7 @@ impl FinalizingAhead {
                         }
                     }
                     if !loc_ready {
-                        let res = if !facts_ready_flag.load(Ordering::Acquire) {
-                            loc_rx.recv().map_err(|_| std::sync::mpsc::TryRecvError::Disconnected)
-                        } else {
-                            loc_rx.try_recv()
-                        };
-                        match res {
+                        match loc_rx.try_recv() {
                             Ok(loc) => {
                                 localisation = loc;
                                 loc_ready = true;

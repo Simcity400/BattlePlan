@@ -6,7 +6,7 @@ use crate::directory::{
     AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
 use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, last_footer, open_section, read_footer, verified_root};
-use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_into};
+use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_streaming};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, Ordinal, RunId, year_of};
 use crate::keys::KeyMap;
@@ -236,12 +236,6 @@ impl RecordingFile {
         Ok(())
     }
 
-    fn parts(&self, entry: &EpochEntry) -> Result<Vec<Vec<u8>>, Refused> {
-        let mut raws = Vec::with_capacity(entry.parts.len());
-        self.parts_into(entry, &mut raws)?;
-        Ok(raws)
-    }
-
     pub fn cursor<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, sink: &mut S) -> Result<EpochCursor<Vec<u8>>, Refused> {
         let mut cursor = EpochCursor::default();
         self.reopen(entry, &mut cursor, sink)?;
@@ -259,17 +253,38 @@ impl RecordingFile {
         Ok(())
     }
 
-    pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
-        let raws = self.parts(entry)?;
-        let parts: Vec<&[u8]> = raws.iter().map(Vec::as_slice).collect();
+    pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, _chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
+        self.epoch_into_upto(entry, Hour::MAX, sink)
+    }
+
+    pub fn epoch_into_upto<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, upto: Hour, sink: &mut S) -> Result<(), Refused> {
+        let mut after = entry.first;
+        for (at, part) in entry.parts.iter().enumerate() {
+            if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
+                return Err(differs(entry));
+            }
+            after = part.through;
+        }
         let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
-        let mut checked = Checked { sink, entry, first: None, keys: 0, changes: 0 };
-        decode_parts_into(&parts, chunks, &mut checked)?;
-        let fits = checked.first == Some(entry.first) && last_part <= entry.last && checked.keys == entry.keys as usize && checked.changes == entry.changes as usize;
+        if last_part > entry.last {
+            return Err(differs(entry));
+        }
+        let full = upto >= last_part;
+        let mut checked = Checked { sink, entry, first: None, keys: 0, changes: 0, full };
+        decode_parts_streaming(
+            entry.parts.len(),
+            upto,
+            None,
+            |idx, buf| self.held(entry.parts[idx].extent.read_into(&*self.read, self.revision.length, buf)),
+            &mut checked,
+        )?;
+        let fits = checked.first == Some(entry.first)
+            && checked.keys == entry.keys as usize
+            && (!full || checked.changes == entry.changes as usize);
         if !fits {
             return Err(differs(entry));
         }
-        checked.sink.end(entry.last)
+        checked.sink.end(if full { entry.last } else { upto.min(entry.last) })
     }
 
     pub fn keys(&self, table: &TableDir) -> Result<KeyMap, Refused> {
@@ -315,6 +330,7 @@ struct Checked<'s, S: EpochSink + ?Sized> {
     first: Option<Hour>,
     keys: usize,
     changes: usize,
+    full: bool,
 }
 
 impl<S: EpochSink + ?Sized> EpochSink for Checked<'_, S> {
@@ -356,9 +372,11 @@ impl<S: EpochSink + ?Sized> EpochSink for Checked<'_, S> {
     }
 
     fn end(&mut self, last: Hour) -> Result<(), Refused> {
-        let last_part = self.entry.parts.last().map_or(self.entry.first, |part| part.through);
-        if last != last_part {
-            return Err(differs(self.entry));
+        if self.full {
+            let last_part = self.entry.parts.last().map_or(self.entry.first, |part| part.through);
+            if last != last_part {
+                return Err(differs(self.entry));
+            }
         }
         Ok(())
     }

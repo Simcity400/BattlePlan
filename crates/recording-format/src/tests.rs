@@ -1288,3 +1288,99 @@ fn sparse_fate_records_births_and_deaths_past_16k_keys() {
         assert_eq!(vals[k], OwnedCell::Number(k as i64));
     }
 }
+
+#[test]
+fn compaction_with_unaligned_key_block_does_not_orphan_settled_key_blocks() {
+    use crate::census::Part;
+    use crate::writer::cycle::{Layout, Settled, layout};
+
+    let mut writer = FileWriter::create(Vec::new()).expect("create").with_codec(Codec::Packed);
+    let idx = {
+        let run = writer.begin_run(RUN, start(0)).expect("begin");
+        run.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]))
+    };
+    let key_of = |k: usize| -> u128 { ((k as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ ((k as u128) << 64) };
+    let mut next_key = 0usize;
+    let mut add_keys = |writer: &mut FileWriter<Vec<u8>>, hour: Hour, count: usize| {
+        {
+            let run = writer.run(RUN).expect("run");
+            let st = run.state(idx).expect("state");
+            st.standing(Standing::Complete);
+            for _ in 0..count {
+                let ord = st.born(key_of(next_key));
+                st.set(ord, 0, Cell::number(next_key as i64));
+                next_key += 1;
+            }
+        }
+        writer.end_hour(RUN, hour).expect("end hour");
+        writer.commit().expect("commit");
+    };
+    let compact = |writer: &mut FileWriter<Vec<u8>>| {
+        writer.named("pad", &vec![0u8; 32 << 10]).expect("pad");
+        writer.commit().expect("pad commit");
+        writer.named("pad", b"").expect("clear pad");
+        writer.commit().expect("clear commit");
+        let settled = writer.settled().expect("settled");
+        let from = settled.from(false);
+        let input = open(writer.sink().clone());
+        let image = layout(&input, from, &Layout { codec: Codec::Packed, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None }).expect("layout");
+        writer.install(image).expect("install").expect("installed");
+        writer.settle(&[]).expect("settle").expect("settled");
+    };
+
+    add_keys(&mut writer, 0, 2_048 + 1_700);
+    compact(&mut writer);
+
+    add_keys(&mut writer, 1, 348 + 4 * 2_048);
+    compact(&mut writer);
+
+    let settled_after_h1 = open(writer.sink().clone());
+    let blocks_after_h1: Vec<_> = settled_after_h1.run_dir(RUN).expect("dir").tables[0]
+        .key_blocks
+        .iter()
+        .map(|b| (b.first, b.count, b.extent.offset))
+        .collect();
+    assert!(
+        blocks_after_h1.iter().any(|&(first, count, _)| first == 3_748 && count == 348),
+        "test fixture must exercise an unaligned prefix key block, got {blocks_after_h1:?}"
+    );
+
+    for hour in 2..=5 {
+        add_keys(&mut writer, hour, 32);
+        compact(&mut writer);
+    }
+
+    let before_end = open(writer.sink().clone());
+    let blocks_before_end: Vec<_> = before_end.run_dir(RUN).expect("dir").tables[0]
+        .key_blocks
+        .iter()
+        .map(|b| (b.first, b.count, b.extent.offset))
+        .collect();
+    assert_eq!(
+        &blocks_before_end[..blocks_after_h1.len()],
+        &blocks_after_h1[..],
+        "settled key blocks must stay in place across later compactions"
+    );
+
+    writer.finish_run(RUN).expect("finish");
+    let settled = writer.settled().expect("settled");
+    let input = open(writer.sink().clone());
+    let image = layout(&input, settled.from(true), &Layout { codec: Codec::Packed, budget: 8 << 20, threads: 1, chains: &[], pace: &|| true, spent: None }).expect("end layout");
+    writer.install(image).expect("end install");
+    let _ = writer.settle(&[]).expect("end settle");
+
+    let file = open(writer.into_sink());
+    let census = file.census().expect("census");
+    let superseded = census.by_part().get(&Part::Superseded).copied().unwrap_or(0);
+    assert!(
+        superseded < 16 << 10,
+        "compaction orphaned {superseded} bytes of settled key blocks"
+    );
+    let dir = file.run_dir(RUN).expect("dir");
+    let keys = file.keys(&dir.tables[0]).expect("keys");
+    assert_eq!(keys.len(), next_key);
+    for k in [0, 2_047, 2_048, 3_547, 3_548, 4_095, 4_096, next_key - 1] {
+        assert_eq!(keys.key(k as u32), Some(key_of(k)));
+    }
+    let _ = Settled::of(&file).expect("settled");
+}

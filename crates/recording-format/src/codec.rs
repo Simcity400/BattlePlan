@@ -24,10 +24,12 @@ fn compress_with(c: &mut Compressor, raw: &[u8]) -> Option<Vec<u8>> {
     if raw.len() > (256 << 10) {
         let mut out = Vec::with_capacity((raw.len() / 8).clamp(64 << 10, 512 << 10));
         c.compress_stream(raw, &mut out).ok()?;
+        out.shrink_to_fit();
         return Some(out);
     }
     let mut out = Vec::with_capacity(engine_allocation::zstd::bound(raw.len()));
     c.compress_append(raw, &mut out).ok()?;
+    out.shrink_to_fit();
     Some(out)
 }
 
@@ -51,17 +53,38 @@ pub fn zstd_decompress_exact(stored: &[u8], raw: usize) -> Result<Vec<u8>, Refus
     sized(out, raw)
 }
 
+fn compress_parts_with(c: &mut Compressor, parts: &[&[u8]], total: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((total / 8).clamp(64 << 10, 512 << 10));
+    c.compress_stream_parts(parts, &mut out).ok()?;
+    out.shrink_to_fit();
+    Some(out)
+}
+
+fn zstd_compress_parts(parts: &[&[u8]], total: usize) -> Option<Vec<u8>> {
+    let kept = ZSTD_ENC.try_with(|held| {
+        let mut held = held.try_borrow_mut().ok()?;
+        if held.is_none() {
+            *held = new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG);
+        }
+        compress_parts_with(held.as_mut()?, parts, total)
+    });
+    match kept.ok().flatten() {
+        Some(done) => Some(done),
+        None => compress_parts_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG)?, parts, total),
+    }
+}
+
 fn zstd_compress(raw: &[u8]) -> Option<Vec<u8>> {
     let kept = ZSTD_ENC.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, 17);
+            *held = new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG);
         }
         compress_with(held.as_mut()?, raw)
     });
     match kept.ok().flatten() {
         Some(done) => Some(done),
-        None => compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, 17)?, raw),
+        None => compress_with(&mut new_compressor(&ZSTD_WRITE, ZSTD_LEVEL, ZSTD_WINDOW_LOG)?, raw),
     }
 }
 
@@ -100,7 +123,9 @@ pub enum Codec {
 
 pub const CHOSEN: Codec = Codec::Zstd;
 
-pub const ZSTD_LEVEL: i32 = 1;
+pub const ZSTD_LEVEL: i32 = 6;
+
+const ZSTD_WINDOW_LOG: u32 = 22;
 
 impl Codec {
     pub fn tag(self) -> u8 {
@@ -135,6 +160,18 @@ impl Codec {
             }
         };
         if stored.len() < raw.len() { (self, stored) } else { (Codec::Packed, raw) }
+    }
+
+    pub fn compress_parts(self, parts: &[&[u8]]) -> (Codec, Vec<u8>) {
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        if self == Codec::Zstd && total > (256 << 10) && let Some(stored) = zstd_compress_parts(parts, total) && stored.len() < total {
+            return (Codec::Zstd, stored);
+        }
+        let mut raw = Vec::with_capacity(total);
+        for part in parts {
+            raw.extend_from_slice(part);
+        }
+        self.compress(raw)
     }
 
     pub fn decompress(self, stored: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused> {
