@@ -194,9 +194,7 @@ jobs:
         run: |
           (rustup toolchain install && rustup target add x86_64-pc-windows-msvc) &
           pid_rust=$!
-          sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
-            clang-19 lld-19 llvm-19 cmake ninja-build pkg-config
+          tools/linux-setup.sh --cross
           python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
           wait "$pid_rust"
           mkdir -p "$RUNNER_TEMP/xwin-bin"
@@ -438,9 +436,7 @@ jobs:
               "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
           ) &
           pid_fetch=$!
-          sudo apt-get update
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
-            libasound2-dev dpkg-dev squashfs-tools mold
+          tools/linux-setup.sh --pack
           wait "$pid_rust"
           wait "$pid_fetch"
 

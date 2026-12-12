@@ -53,7 +53,7 @@ jobs:
         run: |
           rustup toolchain install &
           pid_rust=$!
-          sudo apt-get update && sudo apt-get install --no-install-recommends -y libasound2-dev pkg-config mold
+          tools/linux-setup.sh --build
           wait "$pid_rust"
       - if: runner.os != 'Linux'
         run: rustup toolchain install
