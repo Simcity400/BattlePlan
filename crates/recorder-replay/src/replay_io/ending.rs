@@ -163,6 +163,7 @@ pub fn finalize_session_ahead(
 }
 
 fn report(path: &Path, hours: u64, started: Instant) {
+    let _readback = replay_settings::packing::Packing::phase(replay_settings::packing::Phase::Readback);
     let Ok(replay) = Recorded::open_path(path) else {
         return;
     };

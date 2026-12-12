@@ -124,10 +124,7 @@ impl<'a, T: Default> Sink<'a, T> {
         if !self.values.ensure(end)? {
             return Ok(false);
         }
-        let start = self.len;
-        for (i, &item) in items.iter().enumerate() {
-            self.values[start + i] = item;
-        }
+        self.values[self.len..end].copy_from_slice(items);
         self.len = end;
         Ok(true)
     }
@@ -145,9 +142,8 @@ impl Sink<'_, i64> {
         if !self.values.ensure(end)? {
             return Ok(false);
         }
-        let start = self.len;
-        for stat in 0..count {
-            self.values[start + stat] = word(bytes, definition::STATS + stat * 8) as i64;
+        for (stat, value) in self.values[self.len..end].iter_mut().enumerate() {
+            *value = word(bytes, definition::STATS + stat * 8) as i64;
         }
         self.len = end;
         Ok(true)
@@ -301,6 +297,9 @@ pub struct HeldDesigns<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum DesignSelection<'a> {
     Read,
+    Share {
+        confirm: Option<cdeployment_status::Deployment>,
+    },
     Carry(HeldDesigns<'a>),
     Confirm {
         deployment: cdeployment_status::Deployment,
@@ -487,6 +486,14 @@ pub fn walk_selected<'a>(
             let first = output.rows.len;
             let (current, held) = match select(country) {
                 DesignSelection::Read => (Some(cdeployment_status::deployment(memory, base, country)?), None),
+                DesignSelection::Share { confirm } => {
+                    let current = confirm.map(|_| cdeployment_status::deployment(memory, base, country)).transpose()?;
+                    if current == confirm {
+                        visit(DesignVisit { country, deployment: current, rows: first..first, read: false });
+                        continue;
+                    }
+                    (current, None)
+                }
                 DesignSelection::Carry(held) => (None, Some(held)),
                 DesignSelection::Confirm { deployment, held } => {
                     let current = cdeployment_status::deployment(memory, base, country)?;

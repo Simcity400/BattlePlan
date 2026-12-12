@@ -208,6 +208,10 @@ fn a_live_recording_keeps_its_temporary_name_while_played_and_takes_its_final_na
 
 #[test]
 fn a_session_that_ends_before_any_game_save_leaves_no_temporary_name_behind() {
+    use replay_capture_spool::spool::Record;
+    use replay_data::rows::{PlayerRow, TableRows};
+    use replay_frame::frame::TableUpdate;
+
     let root = Root::new("session-ends-before-game-save");
     let (target, settings) = (root.target(), root.settings());
     let naming = Naming {
@@ -215,13 +219,30 @@ fn a_session_that_ends_before_any_game_save_leaves_no_temporary_name_behind() {
         settings: &settings,
         report: None,
     };
-    let session = root.first_session();
+    let session = root.0.join("sessions").join("1");
+    let mut records = allocation_records();
+    for record in &mut records {
+        if let Record::Frame(frame) = record && frame.hour == 3 {
+            frame.tables[TableId::Players.index()] = TableUpdate::Snapshot(TableRows::Players(vec![
+                PlayerRow { id: 1, ..Default::default() },
+                PlayerRow { id: 2, ordinal: 1.into(), ..Default::default() },
+            ]));
+        }
+    }
+    write_campaign_journal(&session, &records);
     let mut live = Live::default();
     live.advance(&session, &target, &|_| false, naming, &|| false).unwrap();
     let placed = live.save(&session, &target, campaign(), naming).unwrap().expect("a recording");
     assert_eq!(file_stem(&placed), "Campaign (Recording)");
+    let recorded = Recorded::open_path(&placed).unwrap();
+    let observed = &mut live.campaigns.get_mut(campaign()).unwrap().observed;
+    assert_eq!(observed.complete_roster(&recorded), Some(true));
+    observed.roster_lost = true;
+    assert_eq!(observed.complete_roster(&recorded), None);
+    observed.roster_lost = false;
+    drop(recorded);
     let ended = root.end_with(&session, live, Destination::Recording);
-    assert_eq!(ended.replays.iter().map(|path| file_stem(path)).collect::<Vec<_>>(), ["Campaign"]);
+    assert_eq!(ended.replays.iter().map(|path| file_stem(path)).collect::<Vec<_>>(), ["Campaign (Multiplayer)"]);
 }
 
 #[test]

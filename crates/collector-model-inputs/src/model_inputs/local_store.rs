@@ -25,34 +25,72 @@ struct HeldCountry {
 struct DesignStore {
     quiet: Option<(u64, u64)>,
     equipment_quiet: Option<(u64, u64)>,
-    globals: Range<usize>,
     countries: Vec<HeldCountry>,
+    groups: Option<DesignGroups>,
+}
+
+pub(super) type DesignGroups = allocation::SharedBox<Vec<allocation::SharedBox<DesignGroup>>>;
+
+#[derive(Default)]
+pub(super) struct DesignGroup {
     rows: Vec<subunit_designs::Row>,
     values: Vec<i64>,
     requirements: Vec<LocalRequirement>,
     tokens: Vec<u32>,
     grants: Vec<unit_bonuses::Grant>,
     grant_stats: Vec<unit_bonuses::Stat>,
-    next: Vec<HeldCountry>,
 }
 
-impl DesignStore {
-    fn forget(&mut self) {
-        self.quiet = None;
-        self.equipment_quiet = None;
-        self.globals = 0..0;
-        self.countries.clear();
-        self.rows.clear();
-        self.values.clear();
-        self.requirements.clear();
-        self.tokens.clear();
-        self.grants.clear();
-        self.grant_stats.clear();
-        self.next.clear();
+impl DesignGroup {
+    fn capture(source: subunit_designs::HeldDesigns<'_>) -> std::io::Result<allocation::SharedBox<Self>> {
+        let Some((first, last)) = source.rows.first().zip(source.rows.last()) else {
+            return allocation::shared(Self::default());
+        };
+        let mut rows = allocation::copy_vec(source.rows)?;
+        let values = allocation::copy_vec(&source.values[first.stats.start..last.stats.start + last.stats.len])?;
+        let requirements = allocation::copy_vec(
+            &source.requirements[first.requirements.start..last.weights.start + last.weights.len],
+        )?;
+        let tokens = allocation::copy_vec(
+            &source.tokens[first.essentials.start..last.categories.start + last.categories.len],
+        )?;
+        let mut grants = allocation::copy_vec(
+            &source.grants[first.battalion_mults.start..last.battalion_mults.start + last.battalion_mults.len],
+        )?;
+        let grant_stats = if let Some((head, tail)) = grants.first().zip(grants.last()) {
+            let start = head.stats.start;
+            let stats = allocation::copy_vec(&source.grant_stats[start..tail.stats.start + tail.stats.len])?;
+            for grant in &mut grants {
+                grant.stats.start -= start;
+            }
+            stats
+        } else {
+            Vec::new()
+        };
+        for row in &mut rows {
+            row.stats.start -= first.stats.start;
+            row.requirements.start -= first.requirements.start;
+            row.weights.start -= first.requirements.start;
+            row.essentials.start -= first.essentials.start;
+            row.categories.start -= first.essentials.start;
+            row.battalion_mults.start -= first.battalion_mults.start;
+        }
+        allocation::shared(Self { rows, values, requirements, tokens, grants, grant_stats })
+    }
+
+    pub(super) fn view(&self) -> subunit_designs::HeldDesigns<'_> {
+        subunit_designs::HeldDesigns {
+            rows: &self.rows,
+            values: &self.values,
+            requirements: &self.requirements,
+            tokens: &self.tokens,
+            grants: &self.grants,
+            grant_stats: &self.grant_stats,
+        }
     }
 
     fn allocated_bytes(&self) -> usize {
-        (self.countries.capacity() + self.next.capacity()) * size_of::<HeldCountry>()
+        allocation::SharedBox::<Self>::BYTES
             + self.rows.capacity() * size_of::<subunit_designs::Row>()
             + self.values.capacity() * size_of::<i64>()
             + self.requirements.capacity() * size_of::<LocalRequirement>()
@@ -60,48 +98,16 @@ impl DesignStore {
             + self.grants.capacity() * size_of::<unit_bonuses::Grant>()
             + self.grant_stats.capacity() * size_of::<unit_bonuses::Stat>()
     }
+}
 
-    fn hold(
-        &mut self,
-        quiet: (u64, u64),
-        equipment_quiet: (u64, u64),
-        globals: Range<usize>,
-        rows: &[subunit_designs::Row],
-        values: &[i64],
-        requirements: &[LocalRequirement],
-        tokens: &[u32],
-        grants: &[unit_bonuses::Grant],
-        grant_stats: &[unit_bonuses::Stat],
-    ) {
-        let copied = allocation::advisory(|| {
-            self.rows.clear();
-            self.values.clear();
-            self.requirements.clear();
-            self.tokens.clear();
-            self.grants.clear();
-            self.grant_stats.clear();
-            allocation::reserve(&mut self.rows, rows.len())?;
-            allocation::reserve(&mut self.values, values.len())?;
-            allocation::reserve(&mut self.requirements, requirements.len())?;
-            allocation::reserve(&mut self.tokens, tokens.len())?;
-            allocation::reserve(&mut self.grants, grants.len())?;
-            allocation::reserve(&mut self.grant_stats, grant_stats.len())
-        });
-        if copied.is_err() {
-            self.forget();
-            return;
-        }
-        self.rows.extend_from_slice(rows);
-        self.values.extend_from_slice(values);
-        self.requirements.extend_from_slice(requirements);
-        self.tokens.extend_from_slice(tokens);
-        self.grants.extend_from_slice(grants);
-        self.grant_stats.extend_from_slice(grant_stats);
-        std::mem::swap(&mut self.countries, &mut self.next);
-        self.next.clear();
-        self.globals = globals;
-        self.quiet = Some(quiet);
-        self.equipment_quiet = Some(equipment_quiet);
+impl DesignStore {
+    fn allocated_bytes(&self) -> usize {
+        self.countries.capacity() * size_of::<HeldCountry>()
+            + self.groups.as_ref().map_or(0, |groups| {
+                DesignGroups::BYTES
+                    + groups.capacity() * size_of::<allocation::SharedBox<DesignGroup>>()
+                    + groups.iter().map(|group| group.allocated_bytes()).sum::<usize>()
+            })
     }
 }
 
@@ -122,7 +128,7 @@ impl LocalStore {
         self.rows.clear();
         self.requirements.clear();
         self.next.clear();
-        self.designs.forget();
+        self.designs = DesignStore::default();
     }
 
     pub fn allocated_bytes(&self) -> usize {
@@ -280,40 +286,39 @@ pub fn capture(
     walk
 }
 
-pub fn capture_designs(
+pub(super) fn capture_designs(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     game_state: usize,
     force_full: bool,
     store: &mut LocalStore,
     changes: &dyn Changes,
-    rows: &mut Vec<subunit_designs::Row>,
-    values: &mut Vec<i64>,
-    requirements: &mut Vec<LocalRequirement>,
-    tokens: &mut Vec<u32>,
-    grants: &mut Vec<unit_bonuses::Grant>,
-    grant_stats: &mut Vec<unit_bonuses::Stat>,
+    frame: &mut super::Captured,
 ) -> subunit_designs::Walk {
-    let before = changes.quiet();
-    let eq_before = equipment_content_quiet();
-    let eq_same = eq_before.is_some() && eq_before == store.designs.equipment_quiet;
-    let quiet = eq_same && before.is_some() && before == store.designs.quiet;
+    frame.design_groups = None;
+    let held = &mut store.designs;
+    let (Some(before), Some(equipment)) = (changes.quiet(), equipment_content_quiet()) else {
+        *held = DesignStore::default();
+        return subunit_designs::walk(memory, base, game_state, frame.design_buffers());
+    };
+    let same_equipment = held.equipment_quiet == Some(equipment);
+    let quiet = same_equipment && held.quiet == Some(before);
+    let still_valid = || changes.quiet() == Some(before) && equipment_content_quiet() == Some(equipment);
     if !force_full
         && quiet
-        && !store.designs.rows.is_empty()
+        && held.groups.as_ref().is_some_and(|groups| groups.iter().any(|group| !group.rows.is_empty()))
         && subunit_designs::countries_match(
             memory,
             base,
             game_state,
-            store.designs.countries.len(),
+            held.countries.len(),
             |i, country| {
-                let entry = &store.designs.countries[i];
+                let entry = &held.countries[i];
                 (entry.pointer, entry.slot, entry.id)
                     == (country.pointer, country.canonical_slot, country.id)
             },
         )
-        && changes.quiet() == before
-        && equipment_content_quiet() == eq_before
+        && still_valid()
     {
         return subunit_designs::Walk {
             outcome: Outcome::Unavailable {
@@ -323,162 +328,112 @@ pub fn capture_designs(
             required: subunit_designs::Counts::default(),
         };
     }
-    let DesignStore {
-        globals: held_globals_range,
-        countries: held_countries,
-        rows: held_rows,
-        values: held_values,
-        requirements: held_requirements,
-        tokens: held_tokens,
-        grants: held_grants,
-        grant_stats: held_grant_stats,
-        next,
-        ..
-    } = &mut store.designs;
-    let held_globals = (quiet && held_globals_range.start < held_globals_range.end).then(|| subunit_designs::HeldDesigns {
-        rows: &held_rows[held_globals_range.clone()],
-        values: held_values,
-        requirements: held_requirements,
-        tokens: held_tokens,
-        grants: held_grants,
-        grant_stats: held_grant_stats,
-    });
-    let read_globals = held_globals.is_none();
-    let held_countries = &*held_countries;
-    let (held_rows, held_values, held_requirements, held_tokens, held_grants, held_grant_stats) = (
-        &*held_rows,
-        &*held_values,
-        &*held_requirements,
-        &*held_tokens,
-        &*held_grants,
-        &*held_grant_stats,
-    );
-    next.clear();
     let cursor = Cell::new(0);
     let current = Cell::new(None::<usize>);
-    let mut new_globals = 0..0;
-    let mut any_read = false;
+    let mut globals = 0..0;
+    let mut visits = Vec::new();
     let mut stored = Ok(());
-    let walk = subunit_designs::walk_selected(
+    let mut walk = subunit_designs::walk_selected(
         memory,
         base,
         game_state,
-        subunit_designs::Buffers::growing(rows, values, requirements, tokens, grants, grant_stats),
-        held_globals,
-        |range| new_globals = range,
+        frame.design_buffers(),
+        None,
+        |range| globals = range,
         |country| {
-            if !eq_same {
+            current.set(None);
+            if !same_equipment {
                 return subunit_designs::DesignSelection::Read;
             }
             let mut index = cursor.get();
-            while held_countries
-                .get(index)
-                .is_some_and(|entry| entry.slot < country.canonical_slot)
-            {
+            while held.countries.get(index).is_some_and(|entry| entry.slot < country.canonical_slot) {
                 index += 1;
             }
             cursor.set(index);
-            current.set(None);
-            let Some(entry) = held_countries.get(index).filter(|entry| {
+            let Some(entry) = held.countries.get(index).filter(|entry| {
                 (entry.pointer, entry.slot, entry.id)
                     == (country.pointer, country.canonical_slot, country.id)
             }) else {
                 return subunit_designs::DesignSelection::Read;
             };
+            if entry.certificate.is_none()
+                || (!quiet && entry.certificate != changes.sequence(entry.deployment.status))
+            {
+                return subunit_designs::DesignSelection::Read;
+            }
             current.set(Some(index));
-            let certified = entry.certificate.is_some()
-                && (quiet || entry.certificate == changes.sequence(entry.deployment.status));
-            let kept = subunit_designs::HeldDesigns {
-                rows: &held_rows[entry.rows.clone()],
-                values: held_values,
-                requirements: held_requirements,
-                tokens: held_tokens,
-                grants: held_grants,
-                grant_stats: held_grant_stats,
-            };
-            match (certified, quiet) {
-                (false, _) => subunit_designs::DesignSelection::Read,
-                (true, true) => subunit_designs::DesignSelection::Carry(kept),
-                (true, false) => subunit_designs::DesignSelection::Confirm {
-                    deployment: entry.deployment,
-                    held: kept,
-                },
+            subunit_designs::DesignSelection::Share {
+                confirm: (!quiet).then_some(entry.deployment),
             }
         },
         |visit| {
-            let entry = current.get().map(|index| &held_countries[index]);
-            let Some(deployment) = visit.deployment.or(entry.map(|entry| entry.deployment)) else {
-                unreachable!("only a held country is carried");
-            };
-            let certificate = if visit.read {
-                any_read = true;
-                changes.sequence(deployment.status)
-            } else {
-                entry.and_then(|entry| entry.certificate)
-            };
-            if stored.is_ok() {
-                stored = allocation::advisory(|| allocation::reserve(next, 1));
-                if stored.is_ok() {
-                    next.push(HeldCountry {
-                        pointer: visit.country.pointer,
-                        slot: visit.country.canonical_slot,
-                        id: visit.country.id,
-                        deployment,
-                        certificate,
-                        rows: visit.rows,
-                    });
+            if stored.is_err() {
+                return;
+            }
+            let reused = current.get().filter(|_| !visit.read);
+            let (deployment, certificate) = match reused {
+                Some(index) => {
+                    let entry = &held.countries[index];
+                    (entry.deployment, entry.certificate)
                 }
+                None => {
+                    let deployment = visit.deployment.expect("a fresh country has a deployment");
+                    (deployment, changes.sequence(deployment.status))
+                }
+            };
+            stored = allocation::advisory(|| allocation::reserve(&mut visits, 1));
+            if stored.is_ok() {
+                let country = HeldCountry {
+                    pointer: visit.country.pointer,
+                    slot: visit.country.canonical_slot,
+                    id: visit.country.id,
+                    deployment,
+                    certificate,
+                    rows: visit.rows,
+                };
+                visits.push((country, reused));
             }
         },
     );
-    let complete = match walk.outcome {
-        Outcome::Rows { len } => rows
-            .get(..len)
-            .zip(values.get(..walk.written.values))
-            .zip(requirements.get(..walk.written.requirements))
-            .zip(tokens.get(..walk.written.tokens))
-            .zip(grants.get(..walk.written.grants))
-            .zip(grant_stats.get(..walk.written.grant_stats)),
-        _ => None,
-    };
-    match (complete, before, eq_before) {
-        (
-            Some((((((w_rows, w_values), w_reqs), w_tokens), w_grants), w_gstats)),
-            Some(before),
-            Some(eq_before),
-        ) if stored.is_ok()
-            && changes.quiet() == Some(before)
-            && equipment_content_quiet() == Some(eq_before) =>
-        {
-            let unchanged = !read_globals
-                && !any_read
-                && new_globals == store.designs.globals
-                && store.designs.next.len() == store.designs.countries.len()
-                && store.designs.next.iter().zip(&store.designs.countries).all(|(a, b)| {
-                    (a.pointer, a.slot, a.id, a.rows.clone())
-                        == (b.pointer, b.slot, b.id, b.rows.clone())
-                });
-            if unchanged {
-                store.designs.quiet = Some(before);
-                store.designs.equipment_quiet = Some(eq_before);
-                store.designs.next.clear();
-            } else {
-                store.designs.hold(
-                    before,
-                    eq_before,
-                    new_globals,
-                    w_rows,
-                    w_values,
-                    w_reqs,
-                    w_tokens,
-                    w_grants,
-                    w_gstats,
-                );
-            }
-        }
-        _ => store.designs.forget(),
+    if matches!(walk.outcome, Outcome::Unavailable { .. }) {
+        *held = DesignStore::default();
+        return walk;
     }
-    walk
+    if matches!(walk.outcome, Outcome::Rows { .. }) && stored.is_ok() && still_valid() {
+        let snapshot = allocation::advisory(|| -> std::io::Result<DesignGroups> {
+            let capture = |range: Range<usize>| DesignGroup::capture(subunit_designs::HeldDesigns {
+                rows: &frame.designs.rows[range],
+                values: &frame.design_values.first[..walk.written.values],
+                requirements: &frame.design_requirements.first[..walk.written.requirements],
+                tokens: &frame.design_tokens.first[..walk.written.tokens],
+                grants: &frame.design_grants.first[..walk.written.grants],
+                grant_stats: &frame.design_grant_stats.first[..walk.written.grant_stats],
+            });
+            let mut groups = allocation::vec(visits.len() + 1)?;
+            groups.push(capture(globals)?);
+            for (country, reused) in &visits {
+                groups.push(match reused {
+                    Some(index) => held.groups.as_ref().expect("a certified country has a snapshot")[index + 1].clone(),
+                    None => capture(country.rows.clone())?,
+                });
+            }
+            let groups = allocation::shared(groups)?;
+            held.countries.clear();
+            allocation::reserve(&mut held.countries, visits.len())?;
+            held.countries.extend(visits.into_iter().map(|(country, _)| country));
+            Ok(groups)
+        });
+        if let Ok(groups) = snapshot {
+            walk.outcome = Outcome::Rows { len: groups.iter().map(|group| group.rows.len()).sum() };
+            held.quiet = Some(before);
+            held.equipment_quiet = Some(equipment);
+            held.groups = Some(groups.clone());
+            frame.design_groups = Some(groups);
+            return walk;
+        }
+    }
+    *held = DesignStore::default();
+    subunit_designs::walk(memory, base, game_state, frame.design_buffers())
 }
 
 #[cfg(test)]

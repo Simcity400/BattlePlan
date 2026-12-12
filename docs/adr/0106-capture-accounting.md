@@ -19,7 +19,7 @@ Measure a frame whole under exclusive ownership and replace its previous total, 
 [Hourly metrics](../../crates/collector-capture/src/sampling.rs)
 
 ## Keep callback and spool timing separate
-The callback histogram measures recorded hours as entry time plus callback time. An hour that holds the game thread over 50 ms lists its most expensive tables and phases in status, with the count of captures since attach. Variants drain statistics aggregate wall time and counts of designs read, unchanged designs, walked entries and source notes.
+The callback histogram counts every recorded callback, including forced snapshots. For game-thread holds of at least 16 ms including entry time, status counts every occurrence and retains the first and slowest examples with their most expensive tables and phases. Variants drain statistics aggregate wall time and counts of designs read, unchanged designs, walked entries and source notes.
 
 The spool records its own work above 100 ms; inter-frame work (sizing, flush, status) has no hour. QPC deltas name the most expensive steps on the spool and its helpers. The optional cycle sample separates CPU work from blocked wall time; a failed cycle lookup leaves it absent. The conversion breakdown exists only for a frame.
 
