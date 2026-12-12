@@ -126,7 +126,7 @@ pub struct CasualtyPairs {
 impl CasualtyPairs {
     pub fn new(facts: &Facts) -> Self {
         Self {
-            shown: Shown::new(table_columns()),
+            shown: Shown::compact(table_columns()),
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
             lives: BranchLives::new(),
@@ -357,6 +357,10 @@ impl Fold for CasualtyPairs {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

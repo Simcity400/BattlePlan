@@ -234,6 +234,10 @@ impl<C> Table<C> {
         self.reindex();
     }
 
+    pub fn clear_index(&mut self) {
+        self.index = OnceLock::new();
+    }
+
     fn reindex(&mut self) {
         if let Some(index) = self.index.get_mut() {
             index.clear();

@@ -280,6 +280,7 @@ struct Prepared {
 #[derive(PartialEq, Eq)]
 pub struct HourFacts {
     links: HashMap<u32, u32>,
+    countries: HashMap<u32, (u32, Vec<u8>)>,
     models: HashMap<u32, Model>,
     own_handles: HashMap<u32, u32>,
     handle_tags: HashMap<u32, String>,
@@ -405,13 +406,30 @@ impl HourFacts {
             models.insert(slot, Model { ruling, culture: culture.clone() });
         }
         let prepared = prepare(tables, columns, &links, &countries);
-        Ok(Self { links, models, own_handles, handle_tags, boundary, appearance: appearance.map_err(|why| format!("the country appearance table is unavailable: {why}")), prepared })
+        let country_facts = countries.into_iter().map(|(id, slot, tag)| (id, (slot, tag.to_vec()))).collect();
+        Ok(Self { links, countries: country_facts, models, own_handles, handle_tags, boundary, appearance: appearance.map_err(|why| format!("the country appearance table is unavailable: {why}")), prepared })
     }
 
     pub fn relevant_change(&self, tables: &Tables<'_>, columns: &Columns) -> bool {
-        let always = [&tables.links, &tables.countries, &tables.appearance, &tables.reserved, &tables.factions, &tables.members];
+        let always = [&tables.links, &tables.appearance, &tables.reserved, &tables.factions, &tables.members];
         if always.iter().any(|input| input.whole || input.moved || !input.quiet()) {
             return true;
+        }
+        if tables.countries.whole || tables.countries.moved {
+            return true;
+        }
+        if !tables.countries.quiet() {
+            if tables.countries.deleted().iter().any(|&(_, key)| self.countries.contains_key(&(key as u32))) {
+                return true;
+            }
+            for (row, key) in tables.countries.touched() {
+                let id = key as u32;
+                let canonical = tables.countries.number(columns.country_slot, row).and_then(|value| u32::try_from(value).ok()).unwrap_or(u32::MAX);
+                let tag = tables.countries.text(columns.country_tag, row).unwrap_or_default();
+                if self.countries.get(&id).is_none_or(|(prev_slot, prev_tag)| *prev_slot != canonical || prev_tag.as_slice() != tag) {
+                    return true;
+                }
+            }
         }
         if tables.lexical.whole || tables.lexical.moved {
             return true;

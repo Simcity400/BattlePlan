@@ -575,6 +575,10 @@ impl Fold for OccupiedStates {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }

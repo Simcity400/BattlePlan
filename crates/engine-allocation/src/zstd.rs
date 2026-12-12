@@ -208,6 +208,96 @@ impl Compressor {
         }
     }
 
+    pub fn compress_stream(&mut self, src: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
+        const CHUNK: usize = 128 << 10;
+        let start = out.len();
+        checked(unsafe { zstd_sys::ZSTD_CCtx_reset(self.0.as_ptr(), ZSTD_ResetDirective::ZSTD_reset_session_only) })?;
+        checked(unsafe { zstd_sys::ZSTD_CCtx_setPledgedSrcSize(self.0.as_ptr(), src.len() as u64) })?;
+        let mut input = ZSTD_inBuffer {
+            src: src.as_ptr().cast(),
+            size: src.len(),
+            pos: 0,
+        };
+        loop {
+            let at = out.len();
+            if out.capacity() - at < CHUNK {
+                out.reserve(CHUNK);
+            }
+            let cap = out.capacity() - at;
+            let mut output = ZSTD_outBuffer {
+                // SAFETY: `at <= out.capacity()`, and zstd writes only within `cap` bytes.
+                dst: unsafe { out.as_mut_ptr().add(at).cast() },
+                size: cap,
+                pos: 0,
+            };
+            let remaining = checked(unsafe {
+                zstd_sys::ZSTD_compressStream2(
+                    self.0.as_ptr(),
+                    &raw mut output,
+                    &raw mut input,
+                    zstd_sys::ZSTD_EndDirective::ZSTD_e_end,
+                )
+            })?;
+            // SAFETY: zstd initialized `output.pos` bytes starting at `at`.
+            unsafe { out.set_len(at + output.pos) };
+            if remaining == 0 {
+                break;
+            }
+        }
+        Ok(out.len() - start)
+    }
+
+    pub fn compress_stream_parts(&mut self, parts: &[&[u8]], out: &mut Vec<u8>) -> Result<usize, Error> {
+        const CHUNK: usize = 128 << 10;
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let start = out.len();
+        checked(unsafe { zstd_sys::ZSTD_CCtx_reset(self.0.as_ptr(), ZSTD_ResetDirective::ZSTD_reset_session_only) })?;
+        checked(unsafe { zstd_sys::ZSTD_CCtx_setPledgedSrcSize(self.0.as_ptr(), total as u64) })?;
+        let step = |ctx: *mut ZSTD_CCtx, mut input: ZSTD_inBuffer, directive: zstd_sys::ZSTD_EndDirective, out: &mut Vec<u8>| -> Result<(), Error> {
+            let ending = matches!(directive, zstd_sys::ZSTD_EndDirective::ZSTD_e_end);
+            loop {
+                let at = out.len();
+                if out.capacity() - at < CHUNK {
+                    out.reserve(CHUNK);
+                }
+                let cap = out.capacity() - at;
+                let mut output = ZSTD_outBuffer {
+                    // SAFETY: `at <= out.capacity()`, and zstd writes only within `cap` bytes.
+                    dst: unsafe { out.as_mut_ptr().add(at).cast() },
+                    size: cap,
+                    pos: 0,
+                };
+                let remaining = checked(unsafe {
+                    zstd_sys::ZSTD_compressStream2(ctx, &raw mut output, &raw mut input, directive)
+                })?;
+                // SAFETY: zstd initialized `output.pos` bytes starting at `at`.
+                unsafe { out.set_len(at + output.pos) };
+                if ending {
+                    if remaining == 0 {
+                        return Ok(());
+                    }
+                } else if input.pos == input.size {
+                    return Ok(());
+                }
+            }
+        };
+        if parts.is_empty() {
+            let input = ZSTD_inBuffer { src: std::ptr::null(), size: 0, pos: 0 };
+            step(self.0.as_ptr(), input, zstd_sys::ZSTD_EndDirective::ZSTD_e_end, out)?;
+        } else {
+            for (idx, part) in parts.iter().enumerate() {
+                let directive = if idx + 1 == parts.len() {
+                    zstd_sys::ZSTD_EndDirective::ZSTD_e_end
+                } else {
+                    zstd_sys::ZSTD_EndDirective::ZSTD_e_continue
+                };
+                let input = ZSTD_inBuffer { src: part.as_ptr().cast(), size: part.len(), pos: 0 };
+                step(self.0.as_ptr(), input, directive, out)?;
+            }
+        }
+        Ok(out.len() - start)
+    }
+
     pub fn compress_append_prefixed(&mut self, prefix: &[u8], src: &[u8], out: &mut Vec<u8>) -> Result<usize, Error> {
         // SAFETY: a live context; zstd keeps a reference to the prefix for the next frame only,
         // which ends before this call returns.

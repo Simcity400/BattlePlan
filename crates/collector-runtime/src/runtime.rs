@@ -1740,14 +1740,14 @@ fn run(
         installation_error = Some(error);
     }
     if installation_error.is_none() && !collector_memory::terminal::failed() {
-        // SAFETY: Attach has published Shared and is opening admission for this session.
-        unsafe { HOURLY_ADMISSION.open() };
-        // SAFETY: Attach selects the capture mode before hourly hook publication.
+        // SAFETY: Attach selects the capture mode before opening hourly admission.
         unsafe {
             collector_capture::capture_point::set_beside(
                 capture_thread.is_some() && collector_capture::command_batch::enabled(),
             )
         };
+        // SAFETY: Attach has published Shared and hooks and is opening admission for this session.
+        unsafe { HOURLY_ADMISSION.open() };
         progress.step("ready", None);
         // SAFETY: The tick exit owns the session's idle event and sets it after leaving the gate.
         unsafe { ready.set() };
@@ -4877,12 +4877,12 @@ fn spool_loop(
                 &processor,
                 shared,
                 &session,
-                if
-                // SAFETY: The current runtime or its spool owns the session's terminal stop.
-                unsafe { shared.recording() }.load(Ordering::Acquire) {
+                if !unsafe { shared.recording() }.load(Ordering::Acquire) {
+                    "detaching"
+                } else if HOURLY_ADMISSION.has_opened() {
                     "recording"
                 } else {
-                    "detaching"
+                    "attaching"
                 },
                 last_warning,
                 None,
@@ -5514,7 +5514,7 @@ fn handle_id(thread: &std::thread::JoinHandle<()>) -> Option<u32> {
 }
 
 fn frame_builder(shared: &Shared, sizing: &SizingShared) {
-    frame_builder_with_grace(shared, sizing, Duration::from_millis(35), |_| {});
+    frame_builder_with_grace(shared, sizing, Duration::from_millis(150), |_| {});
 }
 
 #[cfg(test)]
@@ -5577,7 +5577,7 @@ fn sizing_loop(shared: &Shared, sizing: &SizingShared) {
     let mut next_pass = Instant::now();
     let mut last_pass = Instant::now() - SIZING_IDLE_WAIT;
     let mut last_reclaim = Instant::now();
-    let mut followup_reclaims: u8 = 2;
+    let mut followup_reclaims: u8 = 1;
     let mut last_freed =
         // SAFETY: This is the runtime's frame pool for the current session.
         unsafe { shared.frames() }.freed_count();

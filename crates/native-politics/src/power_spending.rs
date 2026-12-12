@@ -433,10 +433,14 @@ impl StateKey for RowId {
     }
 }
 
+const CARRY_VERSION: u8 = 2;
 const SCALARS: u8 = handover::OWN;
-const HOLDERS: u8 = handover::OWN + 1;
 const ORDINALS: u8 = handover::OWN + 2;
-const UNCOUNTED: u8 = handover::OWN + 3;
+const HOLDER_META: u8 = handover::OWN + 3;
+const CAT_META: u8 = handover::OWN + 4;
+const KIND_META: u8 = handover::OWN + 5;
+const ITEM_REC: u8 = handover::OWN + 6;
+const UNCOUNTED: u8 = handover::OWN + 7;
 
 fn put_text(text: &str, w: &mut Writer) {
     w.str(text);
@@ -471,67 +475,127 @@ fn gain_of(r: &mut Reader<'_>) -> Result<GainAcc, CodecError> {
     Ok(GainAcc { seen: r.bool()?, sum: r.i128()?, reason: r.opt(Hole::take)? })
 }
 
-fn put_items(items: &BTreeMap<(u64, u64), ItemSpend>, w: &mut Writer) {
-    w.usize(items.len());
-    for (&(a, b), item) in items {
-        w.u64(a);
-        w.u64(b);
-        put_said(&item.name, w);
-        put_acc(&item.acc, w);
-        w.i64(i64::from(item.last));
-        w.opt(&item.note, |w, note| put_text(note, w));
-    }
+fn carry_hash120(feed: impl FnOnce(&mut Hasher128)) -> u128 {
+    let mut h = Hasher128::new();
+    feed(&mut h);
+    let (a, b) = h.finish();
+    ((u128::from(a) << 64) | u128::from(b)) & handover::LOW
 }
 
-fn items_of(r: &mut Reader<'_>) -> Result<BTreeMap<(u64, u64), ItemSpend>, CodecError> {
-    let items = r.list(|r| Ok(((r.u64()?, r.u64()?), ItemSpend { name: said_of(r)?, acc: acc_of(r)?, last: hour_of(r)?, note: r.opt(text_of)? })))?;
-    Ok(items.into_iter().collect())
+fn cat_carry_key(slot: u32, cat_id: &str) -> u128 {
+    handover::key(CAT_META, carry_hash120(|h| {
+        h.word(u64::from(slot));
+        h.str(cat_id);
+    }))
 }
 
-fn put_holder(hs: &HolderSpend, w: &mut Writer) {
+fn kind_carry_key(slot: u32, cat_id: &str, kind_id: &str) -> u128 {
+    handover::key(KIND_META, carry_hash120(|h| {
+        h.word(u64::from(slot));
+        h.str(cat_id);
+        h.str(kind_id);
+    }))
+}
+
+fn item_carry_key(slot: u32, cat_id: &str, kind_id: Option<&str>, item_key: (u64, u64)) -> u128 {
+    handover::key(ITEM_REC, carry_hash120(|h| {
+        h.word(u64::from(slot));
+        h.str(cat_id);
+        match kind_id {
+            Some(k) => {
+                h.word(1);
+                h.str(k);
+            }
+            None => h.word(0),
+        }
+        h.word(item_key.0);
+        h.word(item_key.1);
+    }))
+}
+
+fn put_holder_meta(slot: u32, hs: &HolderSpend, w: &mut Writer) {
+    slot.put(w);
     w.bool(hs.seen_covered);
     w.opt(&hs.pending_reason, |w, why| put_text(why, w));
     w.opt(&hs.short, |w, hole| hole.put(w));
     put_acc(&hs.total, w);
-    w.usize(hs.categories.len());
-    for (cat_id, cat) in &hs.categories {
-        w.str(cat_id);
-        put_said(&cat.name, w);
-        w.opt(&cat.paint, |w, paint| paint.encode(w));
-        put_acc(&cat.acc, w);
-        w.i64(i64::from(cat.last));
-        w.opt(&cat.note, |w, note| put_text(note, w));
-        w.usize(cat.kinds.len());
-        for (kind_id, kind) in &cat.kinds {
-            w.str(kind_id);
-            put_said(&kind.name, w);
-            put_acc(&kind.acc, w);
-            w.i64(i64::from(kind.last));
-            put_items(&kind.items, w);
-        }
-        put_items(&cat.items, w);
-    }
     put_gain(&hs.gained, w);
     put_gain(&hs.lost_at_cap, w);
 }
 
-fn holder_of(r: &mut Reader<'_>) -> Result<HolderSpend, CodecError> {
+fn holder_meta_of(r: &mut Reader<'_>) -> Result<(u32, HolderSpend), CodecError> {
+    let slot = u32::take(r)?;
     let seen_covered = r.bool()?;
     let pending_reason = r.opt(text_of)?;
     let short = r.opt(Hole::take)?;
     let total = acc_of(r)?;
-    let categories = r.list(|r| {
-        let cat_id = text_of(r)?;
-        let name = said_of(r)?;
-        let paint = r.opt(Paint::decode)?;
-        let acc = acc_of(r)?;
-        let last = hour_of(r)?;
-        let note = r.opt(text_of)?;
-        let kinds = r.list(|r| Ok((text_of(r)?, KindSpend { name: said_of(r)?, acc: acc_of(r)?, last: hour_of(r)?, items: items_of(r)? })))?;
-        let items = items_of(r)?;
-        Ok((cat_id, CategorySpend { name, paint, acc, last, note, kinds: kinds.into_iter().collect(), items }))
-    })?;
-    Ok(HolderSpend { seen_covered, pending_reason, short, total, categories: categories.into_iter().collect(), gained: gain_of(r)?, lost_at_cap: gain_of(r)? })
+    let gained = gain_of(r)?;
+    let lost_at_cap = gain_of(r)?;
+    Ok((slot, HolderSpend { seen_covered, pending_reason, short, total, categories: BTreeMap::new(), gained, lost_at_cap }))
+}
+
+fn put_cat_meta(slot: u32, cat_id: &str, cat: &CategorySpend, w: &mut Writer) {
+    slot.put(w);
+    w.str(cat_id);
+    put_said(&cat.name, w);
+    w.opt(&cat.paint, |w, paint| paint.encode(w));
+    put_acc(&cat.acc, w);
+    w.i64(i64::from(cat.last));
+    w.opt(&cat.note, |w, note| put_text(note, w));
+}
+
+fn cat_meta_of(r: &mut Reader<'_>) -> Result<(u32, String, CategorySpend), CodecError> {
+    let slot = u32::take(r)?;
+    let cat_id = text_of(r)?;
+    let name = said_of(r)?;
+    let paint = r.opt(Paint::decode)?;
+    let acc = acc_of(r)?;
+    let last = hour_of(r)?;
+    let note = r.opt(text_of)?;
+    Ok((slot, cat_id, CategorySpend { name, paint, acc, last, note, kinds: BTreeMap::new(), items: BTreeMap::new() }))
+}
+
+fn put_kind_meta(slot: u32, cat_id: &str, kind_id: &str, kind: &KindSpend, w: &mut Writer) {
+    slot.put(w);
+    w.str(cat_id);
+    w.str(kind_id);
+    put_said(&kind.name, w);
+    put_acc(&kind.acc, w);
+    w.i64(i64::from(kind.last));
+}
+
+fn kind_meta_of(r: &mut Reader<'_>) -> Result<(u32, String, String, KindSpend), CodecError> {
+    let slot = u32::take(r)?;
+    let cat_id = text_of(r)?;
+    let kind_id = text_of(r)?;
+    let name = said_of(r)?;
+    let acc = acc_of(r)?;
+    let last = hour_of(r)?;
+    Ok((slot, cat_id, kind_id, KindSpend { name, acc, last, items: BTreeMap::new() }))
+}
+
+fn put_item_rec(slot: u32, cat_id: &str, kind_id: Option<&str>, item_key: (u64, u64), item: &ItemSpend, w: &mut Writer) {
+    slot.put(w);
+    w.str(cat_id);
+    w.opt(&kind_id, |w, k| w.str(k));
+    w.u64(item_key.0);
+    w.u64(item_key.1);
+    put_said(&item.name, w);
+    put_acc(&item.acc, w);
+    w.i64(i64::from(item.last));
+    w.opt(&item.note, |w, note| put_text(note, w));
+}
+
+fn item_rec_of(r: &mut Reader<'_>) -> Result<(u32, String, Option<String>, (u64, u64), ItemSpend), CodecError> {
+    let slot = u32::take(r)?;
+    let cat_id = text_of(r)?;
+    let kind_id = r.opt(text_of)?;
+    let item_key = (r.u64()?, r.u64()?);
+    let name = said_of(r)?;
+    let acc = acc_of(r)?;
+    let last = hour_of(r)?;
+    let note = r.opt(text_of)?;
+    Ok((slot, cat_id, kind_id, item_key, ItemSpend { name, acc, last, note }))
 }
 
 fn put_resolved(item: &ResolvedItem, w: &mut Writer) {
@@ -909,10 +973,14 @@ pub struct PowerSpending {
     definitions: Arc<Definitions>,
     fields: Fields,
     shown: Shown<RowId>,
-    holders: Kept<u32, HolderSpend>,
+    holders: BTreeMap<u32, HolderSpend>,
+    dirty_meta: BTreeSet<u32>,
+    dirty_cats: BTreeSet<(u32, String)>,
+    dirty_kinds: BTreeSet<(u32, String, String)>,
+    dirty_items: BTreeSet<(u32, String, Option<String>, (u64, u64))>,
+    holders_tracking: bool,
     ordinal_meta: Kept<(u32, u32), ResolvedItem>,
     ruling_parties: HashMap<u32, BTreeMap<u32, String>>,
-    emitted: HashMap<u32, HashSet<RowId>>,
     dirty: BTreeSet<u32>,
     dirty_whole: BTreeSet<u32>,
     dirty_parts: HashMap<u32, Vec<(String, Option<String>, Option<(u64, u64)>)>>,
@@ -938,11 +1006,15 @@ impl PowerSpending {
             scripted,
             definitions,
             fields: Fields::new(),
-            shown: Shown::new(state_columns()),
-            holders: Kept::new(),
+            shown: Shown::compact(state_columns()),
+            holders: BTreeMap::new(),
+            dirty_meta: BTreeSet::new(),
+            dirty_cats: BTreeSet::new(),
+            dirty_kinds: BTreeSet::new(),
+            dirty_items: BTreeSet::new(),
+            holders_tracking: false,
             ordinal_meta: Kept::new(),
             ruling_parties: HashMap::new(),
-            emitted: HashMap::new(),
             dirty: BTreeSet::new(),
             dirty_whole: BTreeSet::new(),
             dirty_parts: HashMap::new(),
@@ -972,21 +1044,200 @@ impl PowerSpending {
     }
 
     fn scalars(&self) -> Vec<u8> {
-        handover::bytes(|w| w.bool(self.refused))
+        handover::bytes(|w| {
+            w.u8(CARRY_VERSION);
+            w.bool(self.refused);
+        })
+    }
+
+    fn read_scalars(bytes: &[u8]) -> Result<bool, String> {
+        let Some(&version) = bytes.first() else {
+            return Err("power spending's fields are empty".to_owned());
+        };
+        if version != CARRY_VERSION {
+            return Err(format!("The power spending carried state is version {version}; this build reads version {CARRY_VERSION}"));
+        }
+        handover::read("power spending's fields", &bytes[1..], |r| r.bool())
     }
 
     fn touch_coverage(&mut self, slot: u32, change: impl FnOnce(&mut HolderSpend) -> bool) -> bool {
         let mut probe = self.holders.get(&slot).map_or_else(HolderSpend::default, HolderSpend::coverage);
         let changed = change(&mut probe);
         if !self.holders.get(&slot).is_some_and(|held| held.covers(&probe)) {
-            let held = self.holders.get_or_insert_with(slot, HolderSpend::default);
+            let held = self.holders.entry(slot).or_default();
             held.seen_covered = probe.seen_covered;
             held.pending_reason = probe.pending_reason;
             held.short = probe.short;
             held.gained = probe.gained;
             held.lost_at_cap = probe.lost_at_cap;
+            if self.holders_tracking {
+                self.dirty_meta.insert(slot);
+            }
         }
         changed
+    }
+
+    fn mark_spend_dirty(&mut self, slot: u32, resolved: &ResolvedItem) {
+        if !self.holders_tracking {
+            return;
+        }
+        self.dirty_meta.insert(slot);
+        self.dirty_cats.insert((slot, resolved.category_id.clone()));
+        let kind_id = resolved.kind.as_ref().filter(|_| resolved.item_key.is_some()).map(|(k, _)| k.clone());
+        if let Some(ref k) = kind_id {
+            self.dirty_kinds.insert((slot, resolved.category_id.clone(), k.clone()));
+        }
+        if let Some(ik) = resolved.item_key {
+            self.dirty_items.insert((slot, resolved.category_id.clone(), kind_id, ik));
+        }
+    }
+
+    fn export_holders(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let mut w = Writer::default();
+        for (&slot, holder) in &self.holders {
+            w.bytes.clear();
+            put_holder_meta(slot, holder, &mut w);
+            out(handover::key(HOLDER_META, u128::from(slot)), w.bytes.as_slice());
+            for (cat_id, cat) in &holder.categories {
+                w.bytes.clear();
+                put_cat_meta(slot, cat_id, cat, &mut w);
+                out(cat_carry_key(slot, cat_id), w.bytes.as_slice());
+                for (kind_id, kind) in &cat.kinds {
+                    w.bytes.clear();
+                    put_kind_meta(slot, cat_id, kind_id, kind, &mut w);
+                    out(kind_carry_key(slot, cat_id, kind_id), w.bytes.as_slice());
+                    for (&ik, item) in &kind.items {
+                        w.bytes.clear();
+                        put_item_rec(slot, cat_id, Some(kind_id), ik, item, &mut w);
+                        out(item_carry_key(slot, cat_id, Some(kind_id), ik), w.bytes.as_slice());
+                    }
+                }
+                for (&ik, item) in &cat.items {
+                    w.bytes.clear();
+                    put_item_rec(slot, cat_id, None, ik, item, &mut w);
+                    out(item_carry_key(slot, cat_id, None, ik), w.bytes.as_slice());
+                }
+            }
+        }
+        true
+    }
+
+    fn import_holders(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        if !self.holders.is_empty() {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        for (_, record) in handover::of(records, HOLDER_META) {
+            let (slot, value) = handover::read("power spending holder meta", record, holder_meta_of)?;
+            if self.holders.contains_key(&slot) {
+                return Err(format!("the handed-over power spending holds holder {slot:?} twice"));
+            }
+            self.holders.insert(slot, value);
+        }
+        for (_, record) in handover::of(records, CAT_META) {
+            let (slot, cat_id, cat) = handover::read("power spending category meta", record, cat_meta_of)?;
+            let holder = self.holders.entry(slot).or_default();
+            if holder.categories.contains_key(&cat_id) {
+                return Err(format!("the handed-over power spending holds category {cat_id} for holder {slot} twice"));
+            }
+            holder.categories.insert(cat_id, cat);
+        }
+        for (_, record) in handover::of(records, KIND_META) {
+            let (slot, cat_id, kind_id, kind) = handover::read("power spending kind meta", record, kind_meta_of)?;
+            let Some(cat) = self.holders.get_mut(&slot).and_then(|h| h.categories.get_mut(&cat_id)) else {
+                return Err(format!("the handed-over power spending holds kind {kind_id} without category {cat_id} on holder {slot}"));
+            };
+            if cat.kinds.contains_key(&kind_id) {
+                return Err(format!("the handed-over power spending holds kind {kind_id} for category {cat_id} on holder {slot} twice"));
+            }
+            cat.kinds.insert(kind_id, kind);
+        }
+        for (_, record) in handover::of(records, ITEM_REC) {
+            let (slot, cat_id, kind_id, ik, item) = handover::read("power spending item record", record, item_rec_of)?;
+            let Some(cat) = self.holders.get_mut(&slot).and_then(|h| h.categories.get_mut(&cat_id)) else {
+                return Err(format!("the handed-over power spending holds item without category {cat_id} on holder {slot}"));
+            };
+            let target = match kind_id {
+                Some(ref k) => match cat.kinds.get_mut(k) {
+                    Some(kind) => &mut kind.items,
+                    None => return Err(format!("the handed-over power spending holds item without kind {k} on holder {slot}")),
+                },
+                None => &mut cat.items,
+            };
+            if target.contains_key(&ik) {
+                return Err(format!("the handed-over power spending holds item {ik:?} twice on holder {slot}"));
+            }
+            target.insert(ik, item);
+        }
+        self.dirty_meta.clear();
+        self.dirty_cats.clear();
+        self.dirty_kinds.clear();
+        self.dirty_items.clear();
+        self.holders_tracking = false;
+        Ok(())
+    }
+
+    fn changed_holders(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        if !self.holders_tracking {
+            self.holders_tracking = true;
+            self.dirty_meta.clear();
+            self.dirty_cats.clear();
+            self.dirty_kinds.clear();
+            self.dirty_items.clear();
+            return false;
+        }
+        if self.dirty_meta.is_empty() && self.dirty_cats.is_empty() && self.dirty_kinds.is_empty() && self.dirty_items.is_empty() {
+            return true;
+        }
+        let mut w = Writer::default();
+        for slot in std::mem::take(&mut self.dirty_meta) {
+            let key = handover::key(HOLDER_META, u128::from(slot));
+            match self.holders.get(&slot) {
+                Some(holder) => {
+                    w.bytes.clear();
+                    put_holder_meta(slot, holder, &mut w);
+                    out(key, Some(w.bytes.as_slice()));
+                }
+                None => out(key, None),
+            }
+        }
+        for (slot, cat_id) in std::mem::take(&mut self.dirty_cats) {
+            let key = cat_carry_key(slot, &cat_id);
+            match self.holders.get(&slot).and_then(|h| h.categories.get(&cat_id)) {
+                Some(cat) => {
+                    w.bytes.clear();
+                    put_cat_meta(slot, &cat_id, cat, &mut w);
+                    out(key, Some(w.bytes.as_slice()));
+                }
+                None => out(key, None),
+            }
+        }
+        for (slot, cat_id, kind_id) in std::mem::take(&mut self.dirty_kinds) {
+            let key = kind_carry_key(slot, &cat_id, &kind_id);
+            match self.holders.get(&slot).and_then(|h| h.categories.get(&cat_id)).and_then(|c| c.kinds.get(&kind_id)) {
+                Some(kind) => {
+                    w.bytes.clear();
+                    put_kind_meta(slot, &cat_id, &kind_id, kind, &mut w);
+                    out(key, Some(w.bytes.as_slice()));
+                }
+                None => out(key, None),
+            }
+        }
+        for (slot, cat_id, kind_id, ik) in std::mem::take(&mut self.dirty_items) {
+            let key = item_carry_key(slot, &cat_id, kind_id.as_deref(), ik);
+            let found = self.holders.get(&slot).and_then(|h| h.categories.get(&cat_id)).and_then(|c| match kind_id.as_deref() {
+                Some(k) => c.kinds.get(k).and_then(|kind| kind.items.get(&ik)),
+                None => c.items.get(&ik),
+            });
+            match found {
+                Some(item) => {
+                    w.bytes.clear();
+                    put_item_rec(slot, &cat_id, kind_id.as_deref(), ik, item, &mut w);
+                    out(key, Some(w.bytes.as_slice()));
+                }
+                None => out(key, None),
+            }
+        }
+        true
     }
 
     fn miss(&mut self, from: Option<i32>) {
@@ -999,6 +1250,9 @@ impl PowerSpending {
     fn follow_parties(&mut self, parties: &In<'_>) {
         if !parties.complete() {
             self.ruling_parties.clear();
+            return;
+        }
+        if !parties.whole && !parties.moved && parties.quiet() {
             return;
         }
         let put = |map: &mut HashMap<u32, BTreeMap<u32, String>>, key: u128, token: Option<String>| {
@@ -1076,7 +1330,11 @@ impl PowerSpending {
 
     fn prune(&mut self) {
         if std::mem::take(&mut self.removed) {
-            let shown: HashSet<&str> = self.shown.shown().table.rows().iter().map(|row| row.key.as_str()).collect();
+            let view = self.shown.view();
+            let mut shown: HashSet<String> = HashSet::with_capacity(view.len());
+            view.for_each_key(|k| {
+                shown.insert(k.to_owned());
+            });
             self.keyed.retain(|row| shown.contains(row));
         }
         self.keyed.settle();
@@ -1084,7 +1342,6 @@ impl PowerSpending {
 
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
-        self.emitted.clear();
         self.dirty.clear();
         self.dirty_whole.clear();
         self.dirty_parts.clear();
@@ -1645,30 +1902,34 @@ impl PowerSpending {
             self.sync_slot(slot, holders);
             return;
         };
-        if !hs.seen_covered || !self.emitted.contains_key(&slot) {
+        let has_emitted = {
+            let all = self.shown.ids_slice();
+            let lo = all.partition_point(|id| id.0 < slot);
+            lo < all.len() && all[lo].0 == slot
+        };
+        if !hs.seen_covered || !has_emitted {
             self.sync_slot(slot, holders);
             return;
         }
         let owner = country.key.as_str();
         let short = hs.short.as_ref().map(|hole| hole.text(&self.uncounted, MISSED));
         let short = short.as_deref();
-        let emitted = self.emitted.get_mut(&slot).expect("emitted slot checked");
-        emitted.insert(Self::emit_whole(&mut self.shown, slot, country, hs, short, &self.uncounted));
+        Self::emit_whole(&mut self.shown, slot, country, hs, short, &self.uncounted);
         for (cat_id, kind_id, item_key) in parts {
             let Some(cat) = hs.categories.get(cat_id) else { continue };
-            emitted.insert(Self::emit_category(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, cat));
+            Self::emit_category(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, cat);
             match (kind_id.as_deref(), *item_key) {
                 (Some(kind_id), Some(key)) => {
                     if let Some(kind) = cat.kinds.get(kind_id) {
-                        emitted.insert(Self::emit_kind(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, kind_id, kind));
+                        Self::emit_kind(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, kind_id, kind);
                         if let Some(item) = kind.items.get(&key) {
-                            emitted.insert(Self::emit_item(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, kind_id, key, item));
+                            Self::emit_item(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, kind_id, key, item);
                         }
                     }
                 }
                 (_, Some(key)) => {
                     if let Some(item) = cat.items.get(&key) {
-                        emitted.insert(Self::emit_item(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, cat_id, key, item));
+                        Self::emit_item(&mut self.shown, &mut self.keyed, slot, owner, short, cat_id, cat_id, key, item);
                     }
                 }
                 _ => {}
@@ -1677,21 +1938,23 @@ impl PowerSpending {
     }
 
     fn sync_slot(&mut self, slot: u32, holders: &Holders) {
+        let old = {
+            let all = self.shown.ids_slice();
+            let lo = all.partition_point(|id| id.0 < slot);
+            let hi = all.partition_point(|id| id.0 <= slot);
+            all[lo..hi].to_vec()
+        };
         let Some(country) = holders.country(slot) else {
-            if let Some(old) = self.emitted.remove(&slot) {
-                for id in old {
-                    self.shown.remove(id);
-                    self.removed = true;
-                }
+            for id in old {
+                self.shown.remove(id);
+                self.removed = true;
             }
             return;
         };
         let Some(hs) = self.holders.get(&slot) else {
-            if let Some(old) = self.emitted.remove(&slot) {
-                for id in old {
-                    self.shown.remove(id);
-                    self.removed = true;
-                }
+            for id in old {
+                self.shown.remove(id);
+                self.removed = true;
             }
             return;
         };
@@ -1715,15 +1978,12 @@ impl PowerSpending {
             }
         }
 
-        if let Some(old) = self.emitted.get(&slot) {
-            for &id in old {
-                if !next_ids.contains(&id) {
-                    self.shown.remove(id);
-                    self.removed = true;
-                }
+        for id in old {
+            if !next_ids.contains(&id) {
+                self.shown.remove(id);
+                self.removed = true;
             }
         }
-        self.emitted.insert(slot, next_ids);
     }
 }
 
@@ -2002,8 +2262,8 @@ impl Fold for PowerSpending {
                 let charge = payments.number(self.fields.pay[1], row_slot);
                 let unknown = payments.number(self.fields.pay[3], row_slot).unwrap_or(0) > 0;
                 let uncovered = payments.number(self.fields.pay[4], row_slot).unwrap_or(0) > 0;
-                let resolved = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)).cloned() {
-                    cached
+                let resolved_owned = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)) {
+                    cached.clone()
                 } else {
                     let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
                     if cacheable {
@@ -2011,11 +2271,12 @@ impl Fold for PowerSpending {
                     }
                     fresh
                 };
-                self.holders.get_or_insert_with(holder, HolderSpend::default).apply_spend(&resolved, charge, unknown, uncovered, at.hour);
+                self.holders.entry(holder).or_default().apply_spend(&resolved_owned, charge, unknown, uncovered, at.hour);
+                self.mark_spend_dirty(holder, &resolved_owned);
                 self.dirty_parts.entry(holder).or_default().push((
-                    resolved.category_id,
-                    resolved.kind.map(|(k, _)| k),
-                    resolved.item_key,
+                    resolved_owned.category_id,
+                    resolved_owned.kind.map(|(k, _)| k),
+                    resolved_owned.item_key,
                 ));
             }
         }
@@ -2057,8 +2318,8 @@ impl Fold for PowerSpending {
                 let charge = days.number(self.fields.day[4], row_slot);
                 let unknown = days.number(self.fields.day[5], row_slot).unwrap_or(0) > 0;
                 let uncovered = days.number(self.fields.day[6], row_slot).unwrap_or(0) > 0;
-                let resolved = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)).cloned() {
-                    cached
+                let resolved_owned = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)) {
+                    cached.clone()
                 } else {
                     let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
                     if cacheable {
@@ -2066,11 +2327,12 @@ impl Fold for PowerSpending {
                     }
                     fresh
                 };
-                self.holders.get_or_insert_with(holder, HolderSpend::default).apply_spend(&resolved, charge, unknown, uncovered, at.hour);
+                self.holders.entry(holder).or_default().apply_spend(&resolved_owned, charge, unknown, uncovered, at.hour);
+                self.mark_spend_dirty(holder, &resolved_owned);
                 self.dirty_parts.entry(holder).or_default().push((
-                    resolved.category_id,
-                    resolved.kind.map(|(k, _)| k),
-                    resolved.item_key,
+                    resolved_owned.category_id,
+                    resolved_owned.kind.map(|(k, _)| k),
+                    resolved_owned.item_key,
                 ));
             }
         }
@@ -2119,7 +2381,13 @@ impl Fold for PowerSpending {
             self.refused = false;
             self.shown.refuse(None);
             self.dirty.extend(self.holders.keys().copied());
-            self.dirty.extend(self.emitted.keys().copied());
+            let mut prev = None;
+            for id in self.shown.ids_slice() {
+                if prev != Some(id.0) {
+                    self.dirty.insert(id.0);
+                    prev = Some(id.0);
+                }
+            }
         } else {
             self.dirty.extend(holders.changed().iter().copied());
         }
@@ -2131,11 +2399,11 @@ impl Fold for PowerSpending {
             dirty_parts.remove(&slot);
             self.sync_slot(slot, holders);
         }
-        for (slot, parts) in dirty_parts {
-            self.sync_slot_partial(slot, &parts, holders);
+        for (slot, parts) in &dirty_parts {
+            self.sync_slot_partial(*slot, parts, holders);
         }
         for slot in dirty_whole {
-            if !dirty.contains(&slot) {
+            if !dirty.contains(&slot) && !dirty_parts.contains_key(&slot) {
                 self.sync_slot_partial(slot, &[], holders);
             }
         }
@@ -2197,7 +2465,6 @@ impl Fold for PowerSpending {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        self.holders.settle();
         self.ordinal_meta.settle();
         self.uncounted.settle();
         let taken = self.shown.take(out);
@@ -2206,7 +2473,6 @@ impl Fold for PowerSpending {
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        self.holders.settle();
         self.ordinal_meta.settle();
         self.uncounted.settle();
         let taken = self.shown.take_changed(out);
@@ -2215,7 +2481,6 @@ impl Fold for PowerSpending {
     }
 
     fn settle(&mut self) -> bool {
-        self.holders.settle();
         self.ordinal_meta.settle();
         self.uncounted.settle();
         let settled = self.shown.settle();
@@ -2239,6 +2504,10 @@ impl Fold for PowerSpending {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -2246,26 +2515,23 @@ impl Fold for PowerSpending {
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out)
-            && self.holders.export(HOLDERS, out, put_holder)
+            && self.export_holders(out)
             && self.ordinal_meta.export(ORDINALS, out, put_resolved)
             && self.uncounted.export(UNCOUNTED, out)
             && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDERS, ORDINALS, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the power spending's loose fields are not one record".to_owned());
         };
-        self.refused = handover::read("power spending's fields", bytes, |r| r.bool())?;
+        self.refused = Self::read_scalars(bytes)?;
         self.cov_ready = false;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        for id in self.shown.ids() {
-            self.emitted.entry(id.0).or_default().insert(id);
-        }
-        self.holders.import(HOLDERS, records, holder_of)?;
+        self.import_holders(records)?;
         self.ordinal_meta.import(ORDINALS, records, resolved_of)?;
         self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)
@@ -2274,7 +2540,7 @@ impl Fold for PowerSpending {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
-        let holders = self.holders.changed(HOLDERS, out, put_holder);
+        let holders = self.changed_holders(out);
         let ordinals = self.ordinal_meta.changed(ORDINALS, out, put_resolved);
         let uncounted = self.uncounted.changed(UNCOUNTED, out);
         let keyed = self.keyed.changed(out);
@@ -2287,19 +2553,19 @@ impl Fold for PowerSpending {
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.holders.export_by_key(HOLDERS, out, put_holder) && self.ordinal_meta.export_by_key(ORDINALS, out, put_resolved) && self.uncounted.export_packed(UNCOUNTED, out)
+        self.export_holders(out) && self.ordinal_meta.export_by_key(ORDINALS, out, put_resolved) && self.uncounted.export_packed(UNCOUNTED, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, HOLDERS, ORDINALS, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[SCALARS, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the power spending's loose fields are not one record".to_owned());
         };
-        self.refused = handover::read("power spending's fields", bytes, |r| r.bool())?;
+        self.refused = Self::read_scalars(bytes)?;
         self.cov_ready = false;
         self.told.import();
-        self.holders.import_by_key(HOLDERS, records, holder_of)?;
+        self.import_holders(records)?;
         self.ordinal_meta.import_by_key(ORDINALS, records, resolved_of)?;
         self.uncounted.import_packed(UNCOUNTED, records)?;
         self.rebuilding = true;
@@ -2308,7 +2574,7 @@ impl Fold for PowerSpending {
 
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
-        let holders = self.holders.changed_by_key(HOLDERS, out, put_holder);
+        let holders = self.changed_holders(out);
         let ordinals = self.ordinal_meta.changed_by_key(ORDINALS, out, put_resolved);
         let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         scalars && holders && ordinals && uncounted
@@ -2320,5 +2586,13 @@ impl Fold for PowerSpending {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+
+    fn shed(&mut self) {
+        self.shown.shrink_excess();
+        self.dirty_parts.shrink_to_fit();
+        self.ruling_parties.shrink_to_fit();
+        self.cov_slots.shrink_to_fit();
+        self.covered_now.shrink_to_fit();
     }
 }

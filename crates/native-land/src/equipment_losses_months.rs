@@ -6,7 +6,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In
 use dataset::keyed::{Keyed, SharedKey};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape, State};
-use game_model::calendar::month_index;
+use game_model::calendar::{month_index, month_last_hour};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use widget_data::{Fixed, Value};
 
@@ -278,6 +278,7 @@ pub struct EquipmentMonths {
     read_bounds: HashMap<u32, ReadBound>,
     type_cache: HashMap<u64, (u64, Arc<str>, Arc<SharedKey>)>,
     stale: bool,
+    last_hour: Option<i32>,
     refused: bool,
     header_date: usize,
     listed_cols: [usize; 2],
@@ -340,6 +341,7 @@ impl EquipmentMonths {
             read_bounds: HashMap::new(),
             type_cache: HashMap::new(),
             stale: true,
+            last_hour: None,
             refused: false,
             header_date: fold::column(TableId::CombatLogMonths, "date"),
             listed_cols: ["date", "amount_raw"].map(|c| fold::column(TableId::CombatLogEquipment, c)),
@@ -529,6 +531,7 @@ impl EquipmentMonths {
 
 impl Fold for EquipmentMonths {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.last_hour = Some(at.hour);
         let held = at.holders();
         let (links, orders, groups, headers) = (at.input(2), at.input(3), at.input(4), at.input(5));
         let own = self.ledger != Ledger::Enemy;
@@ -728,6 +731,29 @@ impl Fold for EquipmentMonths {
         self.carried.shown()
     }
 
+    fn shed(&mut self) {
+        self.carried.shrink_excess();
+        self.type_cache.clear();
+        self.type_cache.shrink_to_fit();
+        self.read_bounds.shrink_to_fit();
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.stale || self.refused {
+            return Some(i32::MIN);
+        }
+        let Some(hour) = self.last_hour else {
+            return Some(i32::MIN);
+        };
+        let month = month_index(hour);
+        let last = month_last_hour(month);
+        Some(if hour < last { last } else { game_model::calendar::month_first_hour(month + 1) })
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.carried.shown_view()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         self.carried.export(out) && self.armies.export(out)
     }
@@ -737,7 +763,7 @@ impl Fold for EquipmentMonths {
         self.armies.import(records)?;
         self.read_bounds.clear();
         self.type_cache.clear();
-        self.refused = self.carried.shown().missing.is_some();
+        self.refused = self.carried.shown_view().missing().is_some();
         self.stale = true;
         Ok(())
     }

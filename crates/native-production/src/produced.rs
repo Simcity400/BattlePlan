@@ -192,7 +192,73 @@ enum Point {
     Held(Reading),
 }
 
-type Points = Vec<(i32, Point)>;
+const PT_ABSENT: u8 = 0;
+const PT_VALUE: u8 = 1;
+const PT_AT_LEAST: u8 = 2;
+const PT_MISSING: u8 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CompactPoint {
+    hour: i32,
+    kind: u8,
+    reason: u16,
+    value: i64,
+}
+
+const _: () = assert!(std::mem::size_of::<CompactPoint>() == 16);
+
+fn reason_table() -> &'static std::sync::RwLock<Vec<Arc<str>>> {
+    static REASONS: std::sync::OnceLock<std::sync::RwLock<Vec<Arc<str>>>> = std::sync::OnceLock::new();
+    REASONS.get_or_init(|| std::sync::RwLock::new(Vec::new()))
+}
+
+fn intern_point_reason(text: &Arc<str>) -> u16 {
+    let table = reason_table();
+    {
+        let guard = table.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pos) = guard.iter().position(|existing| existing.as_ref() == text.as_ref()) {
+            return pos as u16;
+        }
+    }
+    let mut guard = table.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pos) = guard.iter().position(|existing| existing.as_ref() == text.as_ref()) {
+        return pos as u16;
+    }
+    let idx = u16::try_from(guard.len()).expect("distinct production reasons fit u16");
+    guard.push(Arc::clone(text));
+    idx
+}
+
+fn point_reason(idx: u16) -> Arc<str> {
+    let guard = reason_table().read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(&guard[usize::from(idx)])
+}
+
+impl CompactPoint {
+    fn pack(hour: i32, point: &Point) -> Self {
+        match point {
+            Point::Absent => Self { hour, kind: PT_ABSENT, reason: 0, value: 0 },
+            Point::Held(Reading::Value(v)) => Self { hour, kind: PT_VALUE, reason: 0, value: *v },
+            Point::Held(Reading::AtLeast(v, why)) => Self { hour, kind: PT_AT_LEAST, reason: intern_point_reason(why), value: *v },
+            Point::Held(Reading::Missing(why)) => Self { hour, kind: PT_MISSING, reason: intern_point_reason(why), value: 0 },
+        }
+    }
+
+    fn unpack(self) -> Point {
+        match self.kind {
+            PT_ABSENT => Point::Absent,
+            PT_VALUE => Point::Held(Reading::Value(self.value)),
+            PT_AT_LEAST => Point::Held(Reading::AtLeast(self.value, point_reason(self.reason))),
+            _ => Point::Held(Reading::Missing(point_reason(self.reason))),
+        }
+    }
+
+    fn same_point(self, other: Self) -> bool {
+        self.kind == other.kind && self.reason == other.reason && self.value == other.value
+    }
+}
+
+type Points = Vec<CompactPoint>;
 
 const READS: u8 = handover::OWN;
 const POINTS: u8 = handover::OWN + 1;
@@ -221,13 +287,13 @@ fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
 
 fn put_points(points: &Points, w: &mut Writer) {
     w.usize(points.len());
-    for (hour, point) in points {
-        w.i64(i64::from(*hour));
-        match point {
+    for &cp in points {
+        w.i64(i64::from(cp.hour));
+        match cp.unpack() {
             Point::Absent => w.u8(0),
             Point::Held(reading) => {
                 w.u8(1);
-                handover::reading(w, reading);
+                handover::reading(w, &reading);
             }
         }
     }
@@ -235,7 +301,7 @@ fn put_points(points: &Points, w: &mut Writer) {
 
 fn points_of(r: &mut Reader<'_>) -> Result<Points, CodecError> {
     let n = r.usize()?;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(n);
     for _ in 0..n {
         let hour = hour_of(r)?;
         let point = match r.u8()? {
@@ -243,7 +309,7 @@ fn points_of(r: &mut Reader<'_>) -> Result<Points, CodecError> {
             1 => Point::Held(handover::reading_of(r)?),
             tag => return Err(CodecError::BadTag(tag)),
         };
-        out.push((hour, point));
+        out.push(CompactPoint::pack(hour, &point));
     }
     Ok(out)
 }
@@ -278,7 +344,7 @@ pub struct Produced {
     reason_col: usize,
     since_col: usize,
     as_of_col: usize,
-    readings: BTreeMap<(u32, u32), Reading>,
+    readings: BTreeMap<(u32, u32), CompactPoint>,
     reads: Kept<i32, ()>,
     points: Kept<u64, Points>,
     holders: Kept<u32, (i32, Vec<u32>)>,
@@ -361,14 +427,14 @@ impl Produced {
         self.point_last.clear();
         self.point_second.clear();
         for (&key, points) in self.points.iter() {
-            if let Some(&(hour, _)) = points.first() {
-                self.point_first.insert((hour, key));
+            if let Some(first) = points.first() {
+                self.point_first.insert((first.hour, key));
             }
-            if let Some(&(hour, _)) = points.last() {
-                self.point_last.insert((hour, key));
+            if let Some(last) = points.last() {
+                self.point_last.insert((last.hour, key));
             }
             if points.len() > 1 {
-                self.point_second.insert((points[1].0, key));
+                self.point_second.insert((points[1].hour, key));
             }
         }
         self.holder_from.clear();
@@ -419,8 +485,8 @@ impl Produced {
                 sum = Some(sum.unwrap_or(0) + i128::from(before));
             }
             match self.readings.get(&(id, token)) {
-                Some(Reading::Value(v)) => sum = Some(sum.unwrap_or(0) + i128::from(*v)),
-                Some(missing @ (Reading::Missing(_) | Reading::AtLeast(..))) => return Point::Held(missing.clone()),
+                Some(cp) if cp.kind == PT_VALUE => sum = Some(sum.unwrap_or(0) + i128::from(cp.value)),
+                Some(cp) => return cp.unpack(),
                 None => {}
             }
         }
@@ -487,21 +553,22 @@ impl Produced {
     }
 
     fn note(&mut self, key: u64, point: Point, hour: i32) {
-        let prev_last = self.points.get(&key).and_then(|points| points.last()).cloned();
-        if prev_last.as_ref().map(|(_, p)| p) == Some(&point) || prev_last.is_none() && point == Point::Absent {
+        let packed = CompactPoint::pack(hour, &point);
+        let prev_last = self.points.get(&key).and_then(|points| points.last()).copied();
+        if prev_last.is_some_and(|p| p.same_point(packed)) || prev_last.is_none() && packed.kind == PT_ABSENT {
             return;
         }
-        let old_first = self.points.get(&key).and_then(|points| points.first()).map(|&(h, _)| h);
-        let old_second = self.points.get(&key).filter(|points| points.len() > 1).map(|points| points[1].0);
-        if let Some((was_hour, _)) = prev_last {
-            self.point_last.remove(&(was_hour, key));
+        let old_first = self.points.get(&key).and_then(|points| points.first()).map(|point| point.hour);
+        let old_second = self.points.get(&key).filter(|points| points.len() > 1).map(|points| points[1].hour);
+        if let Some(was) = prev_last {
+            self.point_last.remove(&(was.hour, key));
         }
         let points = self.points.get_or_insert_with(key, Vec::new);
-        if points.last().is_some_and(|(at, _)| *at == hour) {
+        if points.last().is_some_and(|p| p.hour == hour) {
             points.pop();
         }
-        points.push((hour, point));
-        let new_first = points.first().map(|&(h, _)| h);
+        points.push(packed);
+        let new_first = points.first().map(|point| point.hour);
         if old_first != new_first {
             if let Some(old) = old_first {
                 self.point_first.remove(&(old, key));
@@ -510,7 +577,7 @@ impl Produced {
                 self.point_first.insert((new, key));
             }
         }
-        let new_second = (points.len() > 1).then(|| points[1].0);
+        let new_second = (points.len() > 1).then(|| points[1].hour);
         if old_second != new_second {
             if let Some(old) = old_second {
                 self.point_second.remove(&(old, key));
@@ -530,23 +597,26 @@ impl Produced {
         let keys: Vec<u64> = self.point_second.range(..=(keep_from, u64::MAX)).map(|&(_, key)| key).collect();
         for &key in &keys {
             let Some(points) = self.points.get_mut(&key) else { continue };
-            let old_first = points.first().map(|&(h, _)| h);
+            let old_first = points.first().map(|point| point.hour);
             if points.len() > 1 {
-                self.point_second.remove(&(points[1].0, key));
+                self.point_second.remove(&(points[1].hour, key));
             }
-            let cut = points.partition_point(|(at, _)| *at <= keep_from).saturating_sub(1);
+            let cut = points.partition_point(|p| p.hour <= keep_from).saturating_sub(1);
             points.drain(..cut);
-            if matches!(points.as_slice(), [(_, Point::Absent)]) {
+            if points.capacity() > points.len().saturating_mul(2).max(4) {
+                points.shrink_to_fit();
+            }
+            if matches!(points.as_slice(), [p] if p.kind == PT_ABSENT) {
                 if let Some(old) = old_first {
                     self.point_first.remove(&(old, key));
                 }
                 if let Some(removed) = self.points.remove(&key)
-                    && let Some(&(was_hour, _)) = removed.last()
+                    && let Some(&was) = removed.last()
                 {
-                    self.point_last.remove(&(was_hour, key));
+                    self.point_last.remove(&(was.hour, key));
                 }
             } else {
-                let new_first = points.first().map(|&(h, _)| h);
+                let new_first = points.first().map(|point| point.hour);
                 if old_first != new_first {
                     if let Some(old) = old_first {
                         self.point_first.remove(&(old, key));
@@ -556,7 +626,7 @@ impl Produced {
                     }
                 }
                 if points.len() > 1 {
-                    self.point_second.insert((points[1].0, key));
+                    self.point_second.insert((points[1].hour, key));
                 }
             }
         }
@@ -565,8 +635,8 @@ impl Produced {
 
     fn at(&self, key: u64, hour: i32) -> Point {
         let Some(points) = self.points.get(&key) else { return Point::Absent };
-        match points.partition_point(|(at, _)| *at <= hour).checked_sub(1) {
-            Some(at) => points[at].1.clone(),
+        match points.partition_point(|p| p.hour <= hour).checked_sub(1) {
+            Some(at) => points[at].unpack(),
             None => Point::Absent,
         }
     }
@@ -633,7 +703,7 @@ impl Stream for Produced {
                 if let Some(part) = Self::country_part(key) {
                     let reading = self.read_row(&rows, slot);
                     self.bank.hold(part, counts(&reading));
-                    self.readings.insert(part, reading);
+                    self.readings.insert(part, CompactPoint::pack(0, &Point::Held(reading)));
                 }
             }
         } else {
@@ -648,7 +718,7 @@ impl Stream for Produced {
                 if let Some(part) = Self::country_part(key) {
                     let reading = self.read_row(&rows, slot);
                     self.bank.hold(part, counts(&reading));
-                    self.readings.insert(part, reading);
+                    self.readings.insert(part, CompactPoint::pack(0, &Point::Held(reading)));
                     touched_parts.insert(part);
                 }
             }
@@ -870,7 +940,7 @@ impl Stream for Produced {
         out(handover::key(RUN_FIRST, 0), &self.first_bytes());
         self.bank.export_kept(BANK, out)
             && self.uncounted.export_packed(UNCOUNTED, out)
-            && self.points.export_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|&(hour, _)| self.inherited(hour)))
+            && self.points.export_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|p| self.inherited(p.hour)))
             && self.holders.export_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| self.inherited(from))
     }
 
@@ -891,7 +961,7 @@ impl Stream for Produced {
         let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
         let next = self.cutoff();
         let prev = std::mem::replace(&mut self.kept_cutoff, next);
-        let points = self.points.changed_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|&(hour, _)| next.is_some_and(|c| hour < c)));
+        let points = self.points.changed_by_key_where(POINTS, out, put_points, |_, points| points.last().is_some_and(|p| next.is_some_and(|c| p.hour < c)));
         let holders = self.holders.changed_by_key_where(HOLDERS, out, put_holder, |_, &(from, _)| next.is_some_and(|c| from < c));
         if !(first && bank && uncounted && points && holders) {
             return false;
@@ -925,6 +995,18 @@ impl Stream for Produced {
             (None, None) => true,
             _ => false,
         }
+    }
+
+    fn shed(&mut self) {
+        self.points.rewrite_values_in_place(|pts| {
+            if pts.capacity() > pts.len().saturating_add(4) {
+                pts.shrink_to_fit();
+            }
+        });
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        None
     }
 }
 

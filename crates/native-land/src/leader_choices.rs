@@ -291,7 +291,7 @@ impl LeaderChoices {
             .collect();
         Self {
             names,
-            shown: Shown::new(columns),
+            shown: Shown::compact(columns),
             active: HashMap::new(),
             by_character: HashMap::new(),
             remembered: Kept::new(),
@@ -316,18 +316,18 @@ impl LeaderChoices {
     }
 
     fn alive_blob(&self) -> Vec<u8> {
-        let alive: Vec<(u64, &Remembered, Option<&NameKey>)> = self
+        let alive: Vec<(u64, &Remembered, Option<std::borrow::Cow<'_, [u8]>>)> = self
             .remembered
             .iter()
             .filter(|(_, r)| r.serving != 0)
-            .map(|(&id, r)| (id, r, self.keyed.get(&RowKey::new(id.to_string()))))
+            .map(|(&id, r)| (id, r, self.keyed.get_bytes(&RowKey::new(id.to_string()))))
             .collect();
         handover::bytes(|w| {
             w.usize(alive.len());
             for (id, r, key) in alive {
                 w.u64(id);
                 put_remembered(r, w);
-                w.opt(&key, |w, k| k.put(w));
+                w.opt(&key, |w, k| w.bytes.extend_from_slice(k.as_ref()));
             }
         })
     }
@@ -374,7 +374,7 @@ impl LeaderChoices {
                 prev.skill = not_serving;
             }
             let row = RowKey::new(handle.to_string());
-            if let Some(key) = self.keyed.get(&row).cloned()
+            if let Some(key) = self.keyed.get(&row)
                 && self.dead_keyed.get(&handle) != Some(&key)
             {
                 self.dead_keyed.insert(handle, key);
@@ -577,6 +577,10 @@ impl Fold for LeaderChoices {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -602,12 +606,13 @@ impl Fold for LeaderChoices {
         self.dead_keyed.clear();
         for (&id, r) in self.remembered.iter() {
             if r.serving == 0
-                && let Some(key) = self.keyed.get(&RowKey::new(id.to_string())).cloned()
+                && let Some(key) = self.keyed.get(&RowKey::new(id.to_string()))
             {
                 self.dead_keyed.insert(id, key);
             }
         }
         self.dead_keyed.settle();
+        self.kept_alive = self.refused || self.unread_look;
         Ok(())
     }
 

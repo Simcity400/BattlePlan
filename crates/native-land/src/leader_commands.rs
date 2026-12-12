@@ -396,7 +396,7 @@ impl LeaderCommandNamesFold {
         let columns = NAME_COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect();
         Self {
             names,
-            shown: Shown::new(columns),
+            shown: Shown::compact(columns),
             remembered: Kept::new(),
             kind_col: fold::column(TableId::LeaderCommandSpans, "kind"),
             name_col: fold::column(TableId::LeaderCommandSpans, "name"),
@@ -514,6 +514,10 @@ impl Fold for LeaderCommandNamesFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

@@ -2578,7 +2578,7 @@ fn divisions_seeded_worker_preserves_primary_trace_and_never_repeats_core() {
     }
     let bytes = kit::fixture();
     let capture = read_accounting::Capture::new();
-    let memory = CountedMemory::new(Traced {
+    let memory = engine_native_memory::memory::CountedMemory::new(Traced {
         bytes: &bytes,
         calls: Default::default(),
     });
@@ -2711,7 +2711,7 @@ fn inactive_division_details_skip_capacity_reads_and_decode_installation() {
         }
     }
     let bytes = kit::fixture();
-    let memory = CountedMemory::new(Traced {
+    let memory = engine_native_memory::memory::CountedMemory::new(Traced {
         bytes: &bytes,
         calls: Default::default(),
     });

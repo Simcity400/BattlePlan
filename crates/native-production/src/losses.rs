@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::banked::Banked;
@@ -621,6 +621,7 @@ pub struct Losses {
     convoys: BTreeSet<u32>,
     convoy_types: Option<BTreeSet<u32>>,
     imported: bool,
+    clear_shown: bool,
     convoy_part_cache: Option<Arc<Part>>,
     type_parts: HashMap<u32, Arc<Part>>,
     no_type_part: Arc<Part>,
@@ -631,6 +632,7 @@ pub struct Losses {
     unread_combat_log_part: Arc<Part>,
     unread_destruction_part: Arc<Part>,
     ledgers: HashMap<u32, Ledger>,
+    ledger_touched: HashSet<u32>,
     pruned: bool,
     value_at: usize,
     ic_at: usize,
@@ -664,7 +666,7 @@ impl Losses {
             retention: retention_refusal(mode, &definitions),
             definitions,
             fields: Fields::new(),
-            shown: Shown::new(table_columns()),
+            shown: Shown::compact(table_columns()),
             refused: true,
             whole: true,
             ships: BTreeMap::new(),
@@ -692,6 +694,7 @@ impl Losses {
             convoys: BTreeSet::new(),
             convoy_types: None,
             imported: false,
+            clear_shown: true,
             convoy_part_cache: None,
             type_parts: HashMap::new(),
             no_type_part: Arc::new(Part::named(2 << 40, "~type", TYPE_PART, None)),
@@ -702,6 +705,7 @@ impl Losses {
             unread_combat_log_part: Arc::new(Part::named(901, "~combat-log-unread", "Unread Land Losses", None)),
             unread_destruction_part: Arc::new(Part::named(900, "~destruction-unread", "Unread Destruction Losses", None)),
             ledgers: HashMap::new(),
+            ledger_touched: HashSet::new(),
             pruned: false,
             value_at: COLUMNS.iter().position(|column| column.key == parts::VALUE).expect("production.losses has a value column"),
             ic_at: COLUMNS.iter().position(|column| column.key == IC.key).expect("production.losses has an IC column"),
@@ -822,7 +826,9 @@ impl Losses {
         self.wakes.clear();
         self.designs.forget();
         self.ledgers.clear();
+        self.ledger_touched.clear();
         self.whole = true;
+        self.clear_shown = true;
         self.records = Records { reset: true, dirty: BTreeSet::new() };
     }
 
@@ -836,6 +842,7 @@ impl Losses {
         self.emitted.clear();
         self.unplaced.clear();
         self.ledgers.clear();
+        self.ledger_touched.clear();
         self.refused = true;
         self.keyed.clear();
     }
@@ -1196,6 +1203,7 @@ impl Losses {
                 failed.push(slot);
                 continue;
             };
+            self.ledger_touched.insert(slot);
             ledger.begin_batch();
             touched.clear();
             let updated = leaves.iter().all(|at| {
@@ -1326,7 +1334,7 @@ impl Losses {
             {
                 Arc::clone(prev_part)
             } else {
-                let part = Arc::new(Part::designed(u64::from(variant) + 1, format!("v{variant}"), (design, shared.key().clone())));
+                let part = Arc::new(Part::designed(u64::from(variant) + 1, format!("v{variant}"), (design, shared.key())));
                 self.design_part_memo.insert(variant, (shared, Arc::clone(&part)));
                 part
             }
@@ -1341,7 +1349,7 @@ impl Losses {
         if let Some(part) = self.cause_parts.get(&cause) {
             return Arc::clone(part);
         }
-        let part = Arc::new(Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(SharedKey::new(cause.name_key())), category: None });
+        let part = Arc::new(Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(SharedKey::new(cause.name_key())), category: None, reworks: None });
         self.cause_parts.insert(cause, Arc::clone(&part));
         part
     }
@@ -1414,6 +1422,7 @@ impl Losses {
         };
         let path_refs: Vec<&Arc<Part>> = path_parts.iter().collect();
         let (Some(ledger), Some(emitted)) = (self.ledgers.get_mut(&slot), self.emitted.get_mut(&slot)) else { return false };
+        self.ledger_touched.insert(slot);
         let ok = ledger.insert_leaf(slot, owner, &path_refs, val, ic, price, entry, &mut self.shown, &mut self.keyed, &self.palette, emitted, touched, self.value_at, self.ic_at);
         if ok {
             if cause == Cause::SunkConvoys {
@@ -1466,6 +1475,7 @@ impl Losses {
         }
         self.unplaced.clear();
         self.ledgers.clear();
+        self.ledger_touched.clear();
         self.uses.clear();
         self.used.clear();
         self.token_uses.clear();
@@ -1478,7 +1488,8 @@ impl Losses {
         }
         let banked = self.banked_pairs();
         let slots: BTreeSet<u32> = self.ships.keys().chain(self.country_cov.keys()).chain(self.totals.keys()).chain(&banked).map(|&(slot, _)| slot).collect();
-        if reindex_ships {
+        let clear_shown = std::mem::take(&mut self.clear_shown);
+        if clear_shown {
             self.shown.clear();
             self.emitted.clear();
             self.pruned = true;
@@ -1530,6 +1541,7 @@ impl Losses {
             tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut shown_ids, Some(&mut self.keyed));
             shown_ids.sort_unstable();
             self.ledgers.insert(slot, Ledger::new(slot, tree, leaves, inert, has_placeholder));
+            self.ledger_touched.insert(slot);
         }
         for id in old {
             if shown_ids.binary_search(&id).is_err() {
@@ -1847,7 +1859,7 @@ impl Fold for Losses {
             self.mirror_ships();
         }
         self.ingest_coverage(at, &mut dirty);
-        let cost_changes = self.costs.read(at, PRODUCTION, PRODUCTION_COVERAGE, BUILD_COSTS);
+        let cost_changes = self.costs.read(at, PRODUCTION, PRODUCTION_COVERAGE, BUILD_COSTS, &self.convoys);
         dirty.all |= cost_changes.all;
         self.wake(at.hour, &mut dirty);
         if let Some(why) = holders.holding().refused() {
@@ -2038,6 +2050,10 @@ impl Fold for Losses {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -2064,6 +2080,11 @@ impl Fold for Losses {
         handover::claimed(records, &[&[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS][..], &banks[..]].concat())?;
         self.reset();
         self.shown.import(handover::SHOWN, records)?;
+        self.refused = self.shown.is_missing();
+        self.clear_shown = false;
+        for id in self.shown.ids() {
+            self.emitted.entry(id.0).or_default().push(id);
+        }
         self.keyed.import(records)?;
         self.loss_bank.import(LOSS_BANK, records)?;
         self.ship_bank.import(SHIP_BANK, records)?;
@@ -2142,5 +2163,33 @@ impl Fold for Losses {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+
+    fn shed(&mut self) {
+        self.shown.shrink_excess();
+        let touched = std::mem::take(&mut self.ledger_touched);
+        self.ledgers.retain(|slot, _| touched.contains(slot));
+        self.ledgers.shrink_to_fit();
+        self.design_parts.clear();
+        self.design_parts.shrink_to_fit();
+        self.design_part_memo.clear();
+        self.design_part_memo.shrink_to_fit();
+        self.type_parts.clear();
+        self.type_parts.shrink_to_fit();
+        self.cause_parts.clear();
+        self.cause_parts.shrink_to_fit();
+        self.convoy_part_cache = None;
+        for ids in self.emitted.values_mut() {
+            if ids.capacity() > ids.len().saturating_add(16) {
+                ids.shrink_to_fit();
+            }
+        }
+        self.emitted.shrink_to_fit();
+        self.ship_records.shrink_to_fit();
+        self.variant_meta.shrink_to_fit();
+        self.uses.shrink_to_fit();
+        self.used.shrink_to_fit();
+        self.token_uses.shrink_to_fit();
+        self.token_used.shrink_to_fit();
     }
 }

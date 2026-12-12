@@ -555,6 +555,7 @@ enum Cold {
 
 pub struct PrivateHeap {
     domain_id: AtomicUsize,
+    detached: AtomicBool,
     heap: OnceLock<Domain>,
     depot: Depot,
     pages: Pages,
@@ -571,6 +572,7 @@ impl PrivateHeap {
     pub const fn new() -> Self {
         Self {
             domain_id: AtomicUsize::new(0),
+            detached: AtomicBool::new(false),
             heap: OnceLock::new(),
             depot: Depot::new(),
             pages: Pages::new(),
@@ -1887,6 +1889,7 @@ impl PrivateHeap {
         let Some(domain) = self.heap.get() else {
             return false;
         };
+        self.detached.store(true, Ordering::Release);
         self.domain_id.store(0, Ordering::Release);
         let heap = domain.handle.swap(0, Ordering::Relaxed) as HANDLE;
         self.depot.clear();
@@ -1927,14 +1930,23 @@ impl PrivateHeap {
 // unwinding or calling capture accounting: engine_allocation retains that path.
 unsafe impl GlobalAlloc for PrivateHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if self.detached.load(Ordering::Acquire) {
+            return ptr::null_mut();
+        }
         unsafe { self.allocate(layout.size(), layout.align(), false) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if self.detached.load(Ordering::Acquire) {
+            return ptr::null_mut();
+        }
         unsafe { self.allocate(layout.size(), layout.align(), true) }
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        if self.detached.load(Ordering::Acquire) {
+            return;
+        }
         if layout.size() > SMALL_LIMIT {
             return unsafe { self.free_large(pointer) };
         }
@@ -1965,6 +1977,9 @@ unsafe impl GlobalAlloc for PrivateHeap {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if self.detached.load(Ordering::Acquire) {
+            return ptr::null_mut();
+        }
         #[cfg(test)]
         if layout.align() <= HEAP_ALIGNMENT && self.refuse(tests::REALLOCATE) {
             return ptr::null_mut();

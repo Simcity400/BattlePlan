@@ -664,6 +664,19 @@ pub struct ModuleConditions {
 }
 
 impl Database {
+    pub fn strip_module_and_upgrade_details(&mut self) {
+        self.upgrade_names.clear();
+        self.upgrade_stats.clear();
+        self.upgrade_designs.clear();
+        self.module_stats.clear();
+        self.module_designs.clear();
+        self.modules = Vec::new();
+        self.module_names.clear();
+        self.module_conditions.clear();
+        self.misreads = Vec::new();
+        self.slot_trace = Vec::new();
+    }
+
     pub fn upgrade_design(&self, name: impl AsRef<[u8]>) -> Option<&UpgradeDesign> {
         let Token::Name(key) = Token::c_str(name.as_ref()) else {
             return None;

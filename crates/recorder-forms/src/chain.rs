@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 
 use dataset::keyed::{Keyed, NameKey};
-use dataset::{Changed, Descriptor, State};
+use dataset::{Changed, Descriptor, ShownView};
 use recording_format::forms::{total_number, total_status};
 use recording_format::{Cell as FileCell, Key, Standing, StateTable};
 use recording_writer::FormTables;
@@ -62,15 +62,12 @@ pub const ATTR_POPULATION: u16 = 2;
 pub const ATTR_LABELS: u16 = 3;
 pub const ATTR_KEY: Key = 0;
 
-const COLUMN_BITS: u32 = 32;
-
 fn hashed(text: &str) -> [u8; 32] {
     *blake3::hash(text.as_bytes()).as_bytes()
 }
 
 pub fn row_id(key: &str) -> Key {
-    let hash = hashed(key);
-    Key::from_le_bytes(hash[..16].try_into().expect("sixteen bytes")) << COLUMN_BITS
+    dataset::chain_row_id(key)
 }
 
 pub fn column_id(key: &str) -> u32 {
@@ -94,13 +91,6 @@ pub fn rank_status() -> [u8; 2] {
     [cells::NUMBER, 1]
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Row {
-    pub(crate) key: RowKey,
-    pub(crate) id: Key,
-    pub(crate) rank: u64,
-}
-
 fn invalid(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
@@ -119,7 +109,9 @@ struct Hour<'t> {
 impl Hour<'_> {
     fn cell(&mut self, row: Key, column: u32, cell: &Cell) {
         let key = cell_key(row, column);
-        self.written.insert(key);
+        if !self.doomed.is_empty() {
+            self.written.insert(key);
+        }
         let ordinal = self.table.born(key);
         match cells::split(cell) {
             Some((number, status)) => {
@@ -130,30 +122,34 @@ impl Hour<'_> {
         }
     }
 
-    fn name(&mut self, row: &Row) {
-        self.cell(row.id, NAME, &Cell::Key(row.key.clone()));
+    fn name(&mut self, id: Key, key: &str) {
+        self.cell(id, NAME, &Cell::Key(RowKey::new(key)));
     }
 
     fn name_key_bytes(&mut self, row: Key, column: u32, bytes: &[u8]) {
         let key_cell = cell_key(row, column);
-        self.written.insert(key_cell);
+        if !self.doomed.is_empty() {
+            self.written.insert(key_cell);
+        }
         let ordinal = self.table.born(key_cell);
         self.table.set(ordinal, total_status(0), FileCell::bytes(bytes));
     }
 
-    fn rank(&mut self, row: &Row) {
-        let key = cell_key(row.id, ROW);
-        self.written.insert(key);
+    fn rank(&mut self, id: Key, rank: u64) {
+        let key = cell_key(id, ROW);
+        if !self.doomed.is_empty() {
+            self.written.insert(key);
+        }
         let ordinal = self.table.born(key);
-        let rank = row.rank as i64;
+        let rank = rank as i64;
         self.table.set(ordinal, total_number(0), FileCell::number(rank));
         self.table.set(ordinal, total_status(0), FileCell::bytes(&rank_status()));
     }
 
-    fn kill_row(&mut self, row: &Row, columns: &[Option<u32>], key: Option<u32>) {
-        self.doomed.push(cell_key(row.id, ROW));
-        self.doomed.push(cell_key(row.id, NAME));
-        self.doomed.extend(columns.iter().flatten().chain(&key).map(|&column| cell_key(row.id, column)));
+    fn kill_row(&mut self, id: Key, columns: &[Option<u32>], key: Option<u32>) {
+        self.doomed.push(cell_key(id, ROW));
+        self.doomed.push(cell_key(id, NAME));
+        self.doomed.extend(columns.iter().flatten().chain(&key).map(|&column| cell_key(id, column)));
     }
 
     fn settle(self) {
@@ -168,11 +164,11 @@ impl Hour<'_> {
     }
 }
 
-pub(crate) fn pack_row_with(out: &mut Vec<u8>, key: &RowKey, name_key_bytes: Option<&[u8]>, columns: &[Option<u32>], cells: &[Cell]) {
+pub(crate) fn pack_row_with(out: &mut Vec<u8>, key: &str, name_key_bytes: Option<&[u8]>, columns: &[Option<u32>], cells: &[Cell]) {
     use widget_data::Codec as _;
     out.clear();
     let mut w = widget_data::model::Writer { bytes: std::mem::take(out) };
-    w.str(key.as_str());
+    w.str(key);
     w.opt(&name_key_bytes, |w, raw| {
         w.usize(raw.len());
         w.bytes.extend_from_slice(raw);
@@ -218,11 +214,12 @@ pub(crate) struct ChainWriter {
     decl: &'static Decl,
     columns: Vec<Option<u32>>,
     key: Option<u32>,
-    rows: Vec<Row>,
-    ids: HashSet<Key, FastHash>,
+    row_ranks: Vec<u64>,
+    row_ids: Vec<Key>,
     fault: Option<String>,
     delta: Changed,
     pack_buf: Vec<u8>,
+    cell_buf: Vec<Cell>,
 }
 
 pub(crate) type Labels<'f> = dyn Fn() -> Vec<(Arc<str>, NameKey)> + 'f;
@@ -235,21 +232,31 @@ pub(crate) struct Keys<'k> {
 impl ChainWriter {
     pub(crate) fn new(cells: u32, attrs: u32, totals: bool, descriptor: &'static Descriptor, decl: &'static Decl) -> ChainWriter {
         let key = crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).map(column_id);
-        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::with_hasher(FastHash), fault: None, delta: Changed::default(), pack_buf: Vec::new() }
+        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, row_ranks: Vec::new(), row_ids: Vec::new(), fault: None, delta: Changed::default(), pack_buf: Vec::new(), cell_buf: Vec::new() }
     }
 
-    fn rekey(&self, hour: &mut Hour<'_>, keys: Option<&Keys<'_>>, born: &[usize]) {
+    fn cached_row_id(&self, state: &ShownView<'_>, at: usize) -> Option<Key> {
+        if let Some(&id) = self.row_ids.get(at)
+            && id != 0
+        {
+            return Some(id);
+        }
+        state.row_key_str(at).map(|rkey| row_id(&rkey))
+    }
+
+    fn rekey(&self, hour: &mut Hour<'_>, state: &ShownView<'_>, keys: Option<&Keys<'_>>, born: &[usize]) {
         let (Some(column), Some(keys)) = (self.key, keys) else { return };
         for &at in born {
-            let row = &self.rows[at];
-            if let Some(bytes) = keys.keyed.get_bytes(&row.key) {
-                hour.name_key_bytes(row.id, column, bytes);
+            let Some(rkey) = state.row_key_str(at) else { continue };
+            if let Some(bytes) = keys.keyed.get_bytes_str(&rkey) {
+                hour.name_key_bytes(row_id(&rkey), column, bytes.as_ref());
             }
         }
         for row in keys.changed {
             let id = row_id(row.as_str());
-            if let (true, Some(bytes)) = (self.ids.contains(&id), keys.keyed.get_bytes(row)) {
-                hour.name_key_bytes(id, column, bytes);
+            let alive = hour.table.ordinal(cell_key(id, ROW)).is_some_and(|o| hour.table.is_alive(o));
+            if let (true, Some(bytes)) = (alive, keys.keyed.get_bytes(row)) {
+                hour.name_key_bytes(id, column, bytes.as_ref());
             }
         }
     }
@@ -266,8 +273,8 @@ impl ChainWriter {
         self.fault.get_or_insert_with(|| format!("{what} and another share key {id:#x} in the recording, so neither can be told apart"));
     }
 
-    fn column_ids(&mut self, state: &State) -> Vec<Option<u32>> {
-        let columns = state.table.columns();
+    fn column_ids(&mut self, state: &ShownView<'_>) -> Vec<Option<u32>> {
+        let columns = state.columns();
         let ids: Vec<Option<u32>> = columns
             .iter()
             .map(|column| self.descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec)).then(|| column_id(&column.key)))
@@ -283,13 +290,13 @@ impl ChainWriter {
         ids
     }
 
-    fn write_attrs(&self, tables: &mut FormTables<'_>, state: &State, columns: Option<&Labels<'_>>, missing: bool, population: bool) {
-        let reason = state.missing.as_ref().map(|why| tables.lexicon().id(why));
+    fn write_attrs(&self, tables: &mut FormTables<'_>, state: &ShownView<'_>, columns: Option<&Labels<'_>>, missing: bool, population: bool) {
+        let reason = state.missing().map(|why| tables.intern(why));
         let table = tables.state(self.attrs);
         let ordinal = table.born(ATTR_KEY);
         if let Some(labels) = columns {
             let labels = labels();
-            let stored: Vec<Column> = state.table.columns().iter().map(|column| if labels.iter().any(|(key, _)| *key == column.key) { Column { label: Arc::from(""), ..column.clone() } } else { column.clone() }).collect();
+            let stored: Vec<Column> = state.columns().iter().map(|column| if labels.iter().any(|(key, _)| *key == column.key) { Column { label: Arc::from(""), ..column.clone() } } else { column.clone() }).collect();
             table.set(ordinal, ATTR_COLUMNS, FileCell::bytes(&cells::columns(&stored)));
             table.set(ordinal, ATTR_LABELS, FileCell::bytes(&crate::named::labels_bytes(&labels)));
         }
@@ -300,147 +307,211 @@ impl ChainWriter {
             }
         }
         if population {
-            table.set(ordinal, ATTR_POPULATION, FileCell::bytes(&cells::population(&state.population)));
+            table.set(ordinal, ATTR_POPULATION, FileCell::bytes(&cells::population(state.population())));
         }
     }
 
-    fn stand(&self, tables: &mut FormTables<'_>, state: &State) {
-        let standing = match &state.missing {
-            Some(why) if state.table.rows().is_empty() => Standing::NotRecorded(tables.lexicon().id(why)),
+    fn stand(&self, tables: &mut FormTables<'_>, state: &ShownView<'_>) {
+        let standing = match state.missing() {
+            Some(why) if state.is_empty() => Standing::NotRecorded(tables.intern(why)),
             _ => Standing::Complete,
         };
         tables.state(self.cells).standing(standing);
     }
 
-    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<Keys<'_>>, labels: &Labels<'_>, changed: bool, first: bool) -> io::Result<()> {
+    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: ShownView<'_>, keys: Option<Keys<'_>>, labels: &Labels<'_>, changed: bool, first: bool) -> io::Result<()> {
         if first {
-            self.whole(tables, state, keys.as_ref(), labels, true)?;
+            self.whole(tables, &state, keys.as_ref(), labels, true)?;
         } else if changed {
             if self.delta.reset {
-                self.whole(tables, state, keys.as_ref(), labels, false)?;
+                self.whole(tables, &state, keys.as_ref(), labels, false)?;
             } else {
                 let delta = std::mem::take(&mut self.delta);
-                self.write_attrs(tables, state, None, delta.missing, delta.population);
-                let result = self.apply(tables, state, &delta, keys.as_ref());
+                self.write_attrs(tables, &state, None, delta.missing, delta.population);
+                let result = self.apply(tables, &state, &delta, keys.as_ref());
                 self.delta = delta;
                 result?;
             }
         } else {
             if self.fault.is_none() && keys.as_ref().is_some_and(|keys| !keys.changed.is_empty()) {
                 if !self.totals {
-                    self.rekey_packed(tables, state, keys.as_ref());
+                    self.rekey_packed(tables, &state, keys.as_ref());
                 } else {
                     let mut hour = Hour { table: tables.state(self.cells), written: HashSet::with_hasher(FastHash), doomed: Vec::new() };
-                    self.rekey(&mut hour, keys.as_ref(), &[]);
+                    self.rekey(&mut hour, &state, keys.as_ref(), &[]);
                     hour.settle();
                 }
             }
             return Ok(());
         }
-        self.stand(tables, state);
+        self.stand(tables, &state);
         Ok(())
     }
 
-    fn rekey_packed(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<&Keys<'_>>) {
+    fn rekey_packed(&mut self, tables: &mut FormTables<'_>, state: &ShownView<'_>, keys: Option<&Keys<'_>>) {
         let (Some(_), Some(keys)) = (self.key, keys) else { return };
-        let shown = state.table.rows();
-        let any_hit = keys.changed.iter().any(|rk| self.ids.contains(&row_id(rk.as_str())));
+        let table = tables.state(self.cells);
+        let any_hit = keys.changed.iter().any(|rk| table.ordinal(row_id(rk.as_str())).is_some_and(|o| table.is_alive(o)));
         if !any_hit {
             return;
         }
-        let table = tables.state(self.cells);
         let mut changed: HashSet<&str, FastHash> = HashSet::with_capacity_and_hasher(keys.changed.len(), FastHash);
         changed.extend(keys.changed.iter().map(RowKey::as_str));
-        for (at, row) in self.rows.iter().enumerate() {
-            if changed.contains(row.key.as_str()) {
-                let name_key = keys.keyed.get_bytes(&row.key);
-                pack_row_with(&mut self.pack_buf, &row.key, name_key, &self.columns, &shown[at].cells);
-                let ordinal = table.born(row.id);
+        state.for_each_row(|_at, rkey, cells| {
+            if changed.contains(rkey) {
+                let id = row_id(rkey);
+                let name_key = keys.keyed.get_bytes_str(rkey);
+                pack_row_with(&mut self.pack_buf, rkey, name_key.as_deref(), &self.columns, cells);
+                let ordinal = table.born(id);
                 table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
             }
-        }
+        });
     }
 
-    fn update_rows(&mut self, shown: &[widget_data::model::Row], delta: &Changed, ids: &[Key], mut on_remove: impl FnMut(Row)) -> io::Result<Option<bool>> {
+    fn update_rows(
+        &mut self,
+        state: &ShownView<'_>,
+        delta: &Changed,
+        ids: &[Key],
+        mut is_live: impl FnMut(Key) -> bool,
+        mut on_remove: impl FnMut(Key),
+    ) -> io::Result<Option<(bool, HashSet<Key, FastHash>)>> {
+        if delta.removed.len() != delta.removed_row_ids.len() {
+            return Err(invalid(format!("{}: removed row ids count differs from removed rows", self.decl.name)));
+        }
+        let mut removed_set: HashSet<Key, FastHash> = if !delta.removed.is_empty() && !delta.inserted.is_empty() {
+            HashSet::with_capacity_and_hasher(delta.removed.len(), FastHash)
+        } else {
+            HashSet::with_hasher(FastHash)
+        };
+        let mut inserted_set: HashSet<Key, FastHash> = if !delta.inserted.is_empty() {
+            HashSet::with_capacity_and_hasher(delta.inserted.len(), FastHash)
+        } else {
+            HashSet::with_hasher(FastHash)
+        };
+        let track_ids = self.row_ids.len() == self.row_ranks.len();
         if delta.removed.len() + delta.inserted.len() > 16 && is_strictly_sorted(&delta.removed) && is_strictly_sorted(&delta.inserted) {
             if let Some(&at) = delta.removed.last()
-                && at >= self.rows.len()
+                && at >= self.row_ranks.len()
             {
                 return Err(invalid(format!("{}: a removed row {at} is past the rows written", self.decl.name)));
             }
-            let mut rem = delta.removed.iter().copied().peekable();
-            let mut at = 0;
-            for row in self.rows.extract_if(.., |_| {
-                let remove = rem.next_if_eq(&at).is_some();
-                at += 1;
-                remove
-            }) {
-                self.ids.remove(&row.id);
-                on_remove(row);
+            let keep_cap = self.row_ranks.len() - delta.removed.len();
+            let mut kept_ranks = Vec::with_capacity(keep_cap);
+            let mut kept_ids = if track_ids { Vec::with_capacity(keep_cap) } else { Vec::new() };
+            let mut old_ids = std::mem::take(&mut self.row_ids).into_iter();
+            let mut rem = delta.removed.iter().copied().zip(delta.removed_row_ids.iter().copied()).peekable();
+            for (i, rank) in self.row_ranks.drain(..).enumerate() {
+                let old_id = old_ids.next();
+                if let Some((_, id)) = rem.next_if(|&(r, _)| r == i) {
+                    if !delta.inserted.is_empty() {
+                        removed_set.insert(id);
+                    }
+                    on_remove(id);
+                } else {
+                    kept_ranks.push(rank);
+                    if track_ids {
+                        kept_ids.push(old_id.unwrap_or(0));
+                    }
+                }
             }
-            let mut merged = Vec::with_capacity(self.rows.len() + delta.inserted.len());
-            let mut kept_iter = std::mem::take(&mut self.rows).into_iter().peekable();
+            let merged_cap = kept_ranks.len() + delta.inserted.len();
+            let mut merged_ranks = Vec::with_capacity(merged_cap);
+            let mut merged_ids = if track_ids { Vec::with_capacity(merged_cap) } else { Vec::new() };
+            let mut kept_iter = kept_ranks.into_iter().peekable();
+            let mut kept_id_iter = kept_ids.into_iter();
             let mut relabel = false;
             for (&at, &id) in delta.inserted.iter().zip(ids) {
-                while merged.len() < at {
-                    let Some(row) = kept_iter.next() else {
+                while merged_ranks.len() < at {
+                    let Some(krank) = kept_iter.next() else {
                         return Err(invalid(format!("{}: an inserted row {at} is past the rows written", self.decl.name)));
                     };
-                    merged.push(row);
+                    merged_ranks.push(krank);
+                    if track_ids {
+                        merged_ids.push(kept_id_iter.next().unwrap_or(0));
+                    }
                 }
-                if !self.ids.insert(id) {
-                    merged.extend(kept_iter);
-                    self.rows = merged;
-                    self.shared(&format!("row {}", shown[at].key.as_str()), id);
+                let rkey = state.row_key_str(at).expect("inserted row key");
+                if (is_live(id) && !removed_set.contains(&id)) || !inserted_set.insert(id) {
+                    merged_ranks.extend(kept_iter);
+                    self.row_ranks = merged_ranks;
+                    if track_ids {
+                        merged_ids.extend(kept_id_iter);
+                        self.row_ids = merged_ids;
+                    }
+                    self.shared(&format!("row {rkey}"), id);
                     return Ok(None);
                 }
-                let low = merged.last().map_or(0, |before| before.rank);
-                let high = kept_iter.peek().map_or(u64::MAX, |after| after.rank);
+                let low = merged_ranks.last().copied().unwrap_or(0);
+                let high = kept_iter.peek().copied().unwrap_or(u64::MAX);
                 let rank = low + (high - low) / 2;
                 relabel |= rank == low || rank == high;
-                merged.push(Row { key: shown[at].key.clone(), id, rank });
+                merged_ranks.push(rank);
+                if track_ids {
+                    merged_ids.push(id);
+                }
             }
-            merged.extend(kept_iter);
-            self.rows = merged;
-            return Ok(Some(relabel));
+            merged_ranks.extend(kept_iter);
+            self.row_ranks = merged_ranks;
+            if track_ids {
+                merged_ids.extend(kept_id_iter);
+                self.row_ids = merged_ids;
+            }
+            return Ok(Some((relabel, inserted_set)));
         }
-        for &at in delta.removed.iter().rev() {
-            if at >= self.rows.len() {
+        if !track_ids {
+            self.row_ids.clear();
+        }
+        for (&at, &id) in delta.removed.iter().rev().zip(delta.removed_row_ids.iter().rev()) {
+            if at >= self.row_ranks.len() {
                 return Err(invalid(format!("{}: a removed row {at} is past the rows written", self.decl.name)));
             }
-            let row = self.rows.remove(at);
-            self.ids.remove(&row.id);
-            on_remove(row);
+            self.row_ranks.remove(at);
+            if track_ids {
+                self.row_ids.remove(at);
+            }
+            if !delta.inserted.is_empty() {
+                removed_set.insert(id);
+            }
+            on_remove(id);
         }
         let mut relabel = false;
         for (&at, &id) in delta.inserted.iter().zip(ids) {
-            if at > self.rows.len() {
+            if at > self.row_ranks.len() {
                 return Err(invalid(format!("{}: an inserted row {at} is past the rows written", self.decl.name)));
             }
-            if !self.ids.insert(id) {
-                self.shared(&format!("row {}", shown[at].key.as_str()), id);
+            let rkey = state.row_key_str(at).expect("inserted row key");
+            if (is_live(id) && !removed_set.contains(&id)) || !inserted_set.insert(id) {
+                self.shared(&format!("row {rkey}"), id);
                 return Ok(None);
             }
-            let low = at.checked_sub(1).map_or(0, |before| self.rows[before].rank);
-            let high = self.rows.get(at).map_or(u64::MAX, |after| after.rank);
+            let low = at.checked_sub(1).map_or(0, |before| self.row_ranks[before]);
+            let high = self.row_ranks.get(at).copied().unwrap_or(u64::MAX);
             let rank = low + (high - low) / 2;
             relabel |= rank == low || rank == high;
-            self.rows.insert(at, Row { key: shown[at].key.clone(), id, rank });
+            self.row_ranks.insert(at, rank);
+            if track_ids {
+                self.row_ids.insert(at, id);
+            }
         }
-        Ok(Some(relabel))
+        Ok(Some((relabel, inserted_set)))
     }
 
-    fn apply_packed(&mut self, tables: &mut FormTables<'_>, state: &State, delta: &Changed, keys: Option<&Keys<'_>>) -> io::Result<()> {
-        let shown = state.table.rows();
+    fn apply_packed(&mut self, tables: &mut FormTables<'_>, state: &ShownView<'_>, delta: &Changed, keys: Option<&Keys<'_>>) -> io::Result<()> {
         let mut ids = Vec::with_capacity(delta.inserted.len());
         for &at in &delta.inserted {
-            let row = shown.get(at).ok_or_else(|| invalid(format!("{}: an inserted row {at} is past the table", self.decl.name)))?;
-            ids.push(row_id(row.key.as_str()));
+            let rkey = state.row_key_str(at).ok_or_else(|| invalid(format!("{}: an inserted row {at} is past the table", self.decl.name)))?;
+            ids.push(row_id(&rkey));
         }
-        let rekey = keys.filter(|keys| self.key.is_some() && keys.changed.iter().any(|rk| self.ids.contains(&row_id(rk.as_str()))));
+        let table = tables.state(self.cells);
         let mut doomed = Vec::with_capacity(delta.removed.len());
-        let Some(relabel) = self.update_rows(shown, delta, &ids, |row| doomed.push(row.id))? else {
-            let table = tables.state(self.cells);
+        let Some((relabel, inserted_set)) = self.update_rows(
+            state,
+            delta,
+            &ids,
+            |id| table.ordinal(id).is_some_and(|o| table.is_alive(o)),
+            |id| doomed.push(id),
+        )? else {
             for key in doomed {
                 if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                     table.died(ordinal);
@@ -448,53 +519,61 @@ impl ChainWriter {
             }
             return Ok(());
         };
-        if self.rows.len() != shown.len() {
-            return Err(invalid(format!("{}: {} rows written, {} shown", self.decl.name, self.rows.len(), shown.len())));
+        if self.row_ranks.len() != state.len() {
+            return Err(invalid(format!("{}: {} rows written, {} shown", self.decl.name, self.row_ranks.len(), state.len())));
         }
-        let table = tables.state(self.cells);
         if relabel {
-            for (row, rank) in self.rows.iter_mut().zip(spread(shown.len())) {
-                row.rank = rank;
-            }
-            for row in &self.rows {
-                let ordinal = table.born(row.id);
-                table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
+            for (at, (rank_slot, rank)) in self.row_ranks.iter_mut().zip(spread(state.len())).enumerate() {
+                *rank_slot = rank;
+                let rkey = state.row_key_str(at).expect("relabel row key");
+                let id = row_id(&rkey);
+                let ordinal = table.born(id);
+                table.set(ordinal, PACKED_RANK, FileCell::number(rank as i64));
             }
         }
         let mut dirty: Vec<usize> = Vec::with_capacity(delta.inserted.len() + delta.cells.len());
-        for &at in &delta.inserted {
-            let row = &self.rows[at];
-            let ordinal = table.born(row.id);
+        for (&at, &id) in delta.inserted.iter().zip(&ids) {
+            let rank = self.row_ranks[at];
+            let ordinal = table.born(id);
             if !relabel {
-                table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
+                table.set(ordinal, PACKED_RANK, FileCell::number(rank as i64));
             }
             dirty.push(at);
         }
         for &(at, column) in &delta.cells {
-            if self.columns.get(column).is_some_and(Option::is_some) && at < self.rows.len() {
+            if self.columns.get(column).is_some_and(Option::is_some) && at < self.row_ranks.len() {
                 dirty.push(at);
             }
         }
-        if let Some(keys) = rekey {
+        if let (Some(_), Some(keys)) = (self.key, keys)
+            && !keys.changed.is_empty()
+            && keys.changed.iter().any(|rk| {
+                let id = row_id(rk.as_str());
+                inserted_set.contains(&id) || table.ordinal(id).is_some_and(|o| table.is_alive(o))
+            })
+        {
             let mut changed: HashSet<&str, FastHash> = HashSet::with_capacity_and_hasher(keys.changed.len(), FastHash);
             changed.extend(keys.changed.iter().map(RowKey::as_str));
-            for (at, row) in self.rows.iter().enumerate() {
-                if changed.contains(row.key.as_str()) {
+            state.for_each_row(|at, rkey, _| {
+                if at < self.row_ranks.len() && changed.contains(rkey) {
                     dirty.push(at);
                 }
-            }
+            });
         }
         dirty.sort_unstable();
         dirty.dedup();
         for at in dirty {
-            let row = &self.rows[at];
-            let name_key = self.key.and_then(|_| keys.and_then(|k| k.keyed.get_bytes(&row.key)));
-            pack_row_with(&mut self.pack_buf, &row.key, name_key, &self.columns, &shown[at].cells);
-            let ordinal = table.born(row.id);
+            let rkey = state.row_key_str(at).expect("dirty row key");
+            let id = self.row_ids.get(at).copied().filter(|&id| id != 0).unwrap_or_else(|| row_id(&rkey));
+            let name_key = self.key.and_then(|_| keys.and_then(|k| k.keyed.get_bytes_str(&rkey)));
+            state.with_cells(at, &mut self.cell_buf, |cells| {
+                pack_row_with(&mut self.pack_buf, &rkey, name_key.as_deref(), &self.columns, cells);
+            });
+            let ordinal = table.born(id);
             table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
         }
         for key in doomed {
-            if !self.ids.contains(&key)
+            if !inserted_set.contains(&key)
                 && let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal))
             {
                 table.died(ordinal);
@@ -503,79 +582,113 @@ impl ChainWriter {
         Ok(())
     }
 
-    fn apply(&mut self, tables: &mut FormTables<'_>, state: &State, delta: &Changed, keys: Option<&Keys<'_>>) -> io::Result<()> {
+    fn apply(&mut self, tables: &mut FormTables<'_>, state: &ShownView<'_>, delta: &Changed, keys: Option<&Keys<'_>>) -> io::Result<()> {
         if !self.totals {
             return self.apply_packed(tables, state, delta, keys);
         }
-        let shown = state.table.rows();
         let mut ids = Vec::with_capacity(delta.inserted.len());
         for &at in &delta.inserted {
-            let row = shown.get(at).ok_or_else(|| invalid(format!("{}: an inserted row {at} is past the table", self.decl.name)))?;
-            ids.push(row_id(row.key.as_str()));
+            let rkey = state.row_key_str(at).ok_or_else(|| invalid(format!("{}: an inserted row {at} is past the table", self.decl.name)))?;
+            ids.push(row_id(&rkey));
         }
-        let mut removed_rows = Vec::with_capacity(delta.removed.len());
-        let relabel = self.update_rows(shown, delta, &ids, |row| removed_rows.push(row))?;
-        let mut hour = Hour { table: tables.state(self.cells), written: HashSet::with_hasher(FastHash), doomed: Vec::new() };
-        for row in &removed_rows {
-            hour.kill_row(row, &self.columns, self.key);
+        let table = tables.state(self.cells);
+        let mut removed_ids = Vec::with_capacity(delta.removed.len());
+        let updated = self.update_rows(
+            state,
+            delta,
+            &ids,
+            |id| table.ordinal(cell_key(id, ROW)).is_some_and(|o| table.is_alive(o)),
+            |id| removed_ids.push(id),
+        )?;
+        let mut hour = Hour { table, written: HashSet::with_hasher(FastHash), doomed: Vec::new() };
+        for &id in &removed_ids {
+            hour.kill_row(id, &self.columns, self.key);
         }
-        let Some(relabel) = relabel else {
+        let Some((relabel, _)) = updated else {
             hour.settle();
             return Ok(());
         };
-        if self.rows.len() != shown.len() {
-            return Err(invalid(format!("{}: {} rows written, {} shown", self.decl.name, self.rows.len(), shown.len())));
+        if self.row_ranks.len() != state.len() {
+            return Err(invalid(format!("{}: {} rows written, {} shown", self.decl.name, self.row_ranks.len(), state.len())));
         }
         if relabel {
-            for (row, rank) in self.rows.iter_mut().zip(spread(shown.len())) {
-                row.rank = rank;
-            }
-            for row in &self.rows {
-                hour.rank(row);
+            for (at, (rank_slot, rank)) in self.row_ranks.iter_mut().zip(spread(state.len())).enumerate() {
+                *rank_slot = rank;
+                let rkey = state.row_key_str(at).expect("relabel row key");
+                let id = row_id(&rkey);
+                hour.rank(id, rank);
             }
         }
-        for &at in &delta.inserted {
-            let row = &self.rows[at];
+        for (&at, &id) in delta.inserted.iter().zip(&ids) {
+            let rank = self.row_ranks[at];
             if !relabel {
-                hour.rank(row);
+                hour.rank(id, rank);
             }
-            hour.name(row);
-            for (column, id) in self.columns.iter().enumerate() {
-                if let Some(id) = id {
-                    hour.cell(row.id, *id, &shown[at].cells[column]);
+            let rkey = state.row_key_str(at).expect("inserted row key");
+            hour.name(id, &rkey);
+            state.with_cells(at, &mut self.cell_buf, |cells| {
+                for (column, col_id) in self.columns.iter().enumerate() {
+                    if let Some(col_id) = col_id {
+                        hour.cell(id, *col_id, &cells[column]);
+                    }
                 }
+            });
+        }
+        let mut decoded_at: Option<usize> = None;
+        let mut cached_id: Option<(usize, Key)> = None;
+        for &(at, column) in &delta.cells {
+            if at >= self.row_ranks.len() {
+                continue;
+            }
+            let Some(Some(col_id)) = self.columns.get(column) else { continue };
+            let id = match cached_id {
+                Some((prev, id)) if prev == at => id,
+                _ => {
+                    let Some(id) = self.cached_row_id(state, at) else { continue };
+                    cached_id = Some((at, id));
+                    id
+                }
+            };
+            if let Some(cell) = state.direct_cell(at, column) {
+                hour.cell(id, *col_id, cell);
+            } else {
+                if decoded_at != Some(at) {
+                    state.row_cells_cloned(at, &mut self.cell_buf);
+                    decoded_at = Some(at);
+                }
+                hour.cell(id, *col_id, &self.cell_buf[column]);
             }
         }
-        for &(at, column) in &delta.cells {
-            let (Some(row), Some(Some(id))) = (self.rows.get(at), self.columns.get(column)) else { continue };
-            hour.cell(row.id, *id, &shown[at].cells[column]);
-        }
-        self.rekey(&mut hour, keys, &delta.inserted);
+        self.rekey(&mut hour, state, keys, &delta.inserted);
         hour.settle();
         Ok(())
     }
 
-    fn ranks(&self, shown: &[widget_data::model::Row], fresh: bool) -> Vec<u64> {
+    fn ranks(&self, state: &ShownView<'_>, fresh: bool) -> Vec<u64> {
+        let n = state.len();
         if fresh {
-            return spread(shown.len()).collect();
+            return spread(n).collect();
         }
-        let held: std::collections::HashMap<Key, u64, FastHash> = self.rows.iter().map(|row| (row.id, row.rank)).collect();
-        let kept: Vec<Option<u64>> = shown.iter().map(|row| held.get(&row_id(row.key.as_str())).copied()).collect();
-        let mut next = vec![u64::MAX; shown.len() + 1];
-        for at in (0..shown.len()).rev() {
+        let held: std::collections::HashMap<Key, u64, FastHash> = self.row_ids.iter().copied().zip(self.row_ranks.iter().copied()).collect();
+        let mut kept = Vec::with_capacity(n);
+        state.for_each_key(|rkey| {
+            kept.push(held.get(&row_id(rkey)).copied());
+        });
+        let mut next = vec![u64::MAX; n + 1];
+        for at in (0..n).rev() {
             next[at] = kept[at].unwrap_or(next[at + 1]);
         }
-        let mut ranks = Vec::with_capacity(shown.len());
+        let mut ranks = Vec::with_capacity(n);
         let mut low = 0;
         for (at, rank) in kept.iter().enumerate() {
             let rank = match *rank {
                 Some(rank) if rank > low => rank,
-                Some(_) => return spread(shown.len()).collect(),
+                Some(_) => return spread(n).collect(),
                 None => {
                     let high = next[at + 1];
                     let rank = low + high.saturating_sub(low) / 2;
                     if rank == low {
-                        return spread(shown.len()).collect();
+                        return spread(n).collect();
                     }
                     rank
                 }
@@ -586,84 +699,107 @@ impl ChainWriter {
         ranks
     }
 
-    pub(crate) fn whole(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<&Keys<'_>>, labels: &Labels<'_>, fresh: bool) -> io::Result<()> {
+    pub(crate) fn whole(&mut self, tables: &mut FormTables<'_>, state: &ShownView<'_>, keys: Option<&Keys<'_>>, labels: &Labels<'_>, fresh: bool) -> io::Result<()> {
         let columns = self.column_ids(state);
-        let shown = state.table.rows();
-        let ranks = self.ranks(shown, fresh);
+        let row_count = state.len();
+        let ranks = self.ranks(state, fresh);
         self.write_attrs(tables, state, Some(labels), true, true);
         if !self.totals {
-            let old_ids: Vec<Key> = self.rows.iter().map(|row| row.id).collect();
             self.columns = columns;
-            self.ids.clear();
-            let mut rows = Vec::with_capacity(shown.len());
-            for (row, &rank) in shown.iter().zip(&ranks) {
-                let id = row_id(row.key.as_str());
-                if !self.ids.insert(id) {
-                    self.shared(&format!("row {}", row.key.as_str()), id);
+            let mut seen: HashSet<Key, FastHash> = HashSet::with_capacity_and_hasher(row_count, FastHash);
+            let mut row_ids = Vec::with_capacity(row_count);
+            let mut row_ranks = Vec::with_capacity(row_count);
+            state.for_each_row(|at, rkey, _cells| {
+                let rank = ranks[at];
+                let id = row_id(rkey);
+                if !seen.insert(id) {
+                    self.shared(&format!("row {rkey}"), id);
                 }
-                rows.push(Row { key: row.key.clone(), id, rank });
-            }
-            self.rows = rows;
+                row_ids.push(id);
+                row_ranks.push(rank);
+            });
+            self.row_ranks = row_ranks;
+            self.row_ids = row_ids;
             let table = tables.state(self.cells);
-            for id in old_ids {
-                if (self.fault.is_some() || !self.ids.contains(&id))
-                    && let Some(ordinal) = table.ordinal(id).filter(|&ordinal| table.is_alive(ordinal))
+            let existing = table.keys() as u32;
+            for ordinal in 0..existing {
+                if table.is_alive(ordinal)
+                    && let Some(id) = table.key(ordinal)
+                    && (self.fault.is_some() || !seen.contains(&id))
                 {
                     table.died(ordinal);
                 }
             }
+            drop(seen);
             if self.fault.is_none() {
-                for (row, cells) in self.rows.iter().zip(shown) {
-                    let name_key = self.key.and_then(|_| keys.and_then(|k| k.keyed.get_bytes(&row.key)));
-                    pack_row_with(&mut self.pack_buf, &row.key, name_key, &self.columns, &cells.cells);
-                    let ordinal = table.born(row.id);
-                    table.set(ordinal, PACKED_RANK, FileCell::number(row.rank as i64));
+                state.for_each_row(|at, rkey, cells| {
+                    let id = self.row_ids[at];
+                    let rank = self.row_ranks[at];
+                    let name_key = self.key.and_then(|_| keys.and_then(|k| k.keyed.get_bytes_str(rkey)));
+                    pack_row_with(&mut self.pack_buf, rkey, name_key.as_deref(), &self.columns, cells);
+                    let ordinal = table.born(id);
+                    table.set(ordinal, PACKED_RANK, FileCell::number(rank as i64));
                     table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
-                }
+                });
             }
             return Ok(());
         }
         let mut hour = Hour { table: tables.state(self.cells), written: HashSet::with_hasher(FastHash), doomed: Vec::new() };
-        for row in &self.rows {
-            hour.kill_row(row, &self.columns, self.key);
+        let existing = hour.table.keys() as u32;
+        for ordinal in 0..existing {
+            if hour.table.is_alive(ordinal)
+                && let Some(key) = hour.table.key(ordinal)
+            {
+                hour.doomed.push(key);
+            }
         }
         self.columns = columns;
-        self.ids.clear();
-        let mut rows = Vec::with_capacity(shown.len());
-        for (row, &rank) in shown.iter().zip(&ranks) {
-            let id = row_id(row.key.as_str());
-            if !self.ids.insert(id) {
-                self.shared(&format!("row {}", row.key.as_str()), id);
+        let mut seen: HashSet<Key, FastHash> = HashSet::with_capacity_and_hasher(row_count, FastHash);
+        let mut row_ids = Vec::with_capacity(row_count);
+        let mut row_ranks = Vec::with_capacity(row_count);
+        state.for_each_row(|at, rkey, _cells| {
+            let rank = ranks[at];
+            let id = row_id(rkey);
+            if !seen.insert(id) {
+                self.shared(&format!("row {rkey}"), id);
             }
-            rows.push(Row { key: row.key.clone(), id, rank });
-        }
-        self.rows = rows;
+            row_ids.push(id);
+            row_ranks.push(rank);
+        });
+        drop(seen);
+        self.row_ranks = row_ranks;
+        self.row_ids = row_ids;
         if self.fault.is_none() {
-            for (row, cells) in self.rows.iter().zip(shown) {
-                hour.rank(row);
-                hour.name(row);
-                for (column, id) in self.columns.iter().enumerate() {
-                    if let Some(id) = id {
-                        hour.cell(row.id, *id, &cells.cells[column]);
+            state.for_each_row(|at, rkey, cells| {
+                let id = self.row_ids[at];
+                let rank = self.row_ranks[at];
+                hour.rank(id, rank);
+                hour.name(id, rkey);
+                for (column, col_id) in self.columns.iter().enumerate() {
+                    if let Some(col_id) = col_id {
+                        hour.cell(id, *col_id, &cells[column]);
                     }
                 }
-            }
-            let born: Vec<usize> = (0..self.rows.len()).collect();
-            self.rekey(&mut hour, keys.map(|keys| Keys { keyed: keys.keyed, changed: &[] }).as_ref(), &born);
+                if let (Some(column), Some(keys)) = (self.key, keys)
+                    && let Some(bytes) = keys.keyed.get_bytes_str(rkey)
+                {
+                    hour.name_key_bytes(id, column, bytes.as_ref());
+                }
+            });
         }
         hour.settle();
         Ok(())
     }
 
     pub(crate) fn save(&self, w: &mut widget_data::model::Writer) {
-        crate::save::chain(w, &self.columns, &self.rows);
+        crate::save::chain(w, &self.columns, &self.row_ids, &self.row_ranks);
     }
 
     pub(crate) fn load(&mut self, r: &mut widget_data::model::Reader<'_>) -> Result<(), widget_data::model::CodecError> {
-        let (columns, rows) = crate::save::chain_of(r)?;
+        let (columns, row_ids, row_ranks) = crate::save::chain_of(r)?;
         self.columns = columns;
-        self.ids = rows.iter().map(|row| row.id).collect();
-        self.rows = rows;
+        self.row_ids = row_ids;
+        self.row_ranks = row_ranks;
         Ok(())
     }
 }

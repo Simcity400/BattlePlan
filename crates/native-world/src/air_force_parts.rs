@@ -164,7 +164,6 @@ struct Lookups<'a> {
     tokens: In<'a>,
     signatures: In<'a>,
     deployed: In<'a>,
-    stats: In<'a>,
 }
 
 fn design_id(variant: u64) -> u64 {
@@ -222,6 +221,8 @@ pub struct AirForceParts {
     variants: HashMap<Option<u64>, Arc<Part>>,
     used_variants: HashSet<u64>,
     used_tokens: HashSet<u32>,
+    prices: HashMap<u64, i64>,
+    prices_loaded: bool,
     parts: Vec<Arc<Part>>,
     index: HashMap<String, usize>,
     total: usize,
@@ -257,13 +258,15 @@ impl AirForceParts {
             names,
             definitions,
             seen: u64::MAX,
-            shown: Shown::new(columns(&AIR_FORCE_PARTS)),
+            shown: Shown::compact(columns(&AIR_FORCE_PARTS)),
             totals: HashMap::new(),
             mix: HashMap::new(),
             resolved: HashMap::new(),
             variants: HashMap::new(),
             used_variants: HashSet::new(),
             used_tokens: HashSet::new(),
+            prices: HashMap::new(),
+            prices_loaded: false,
             parts: Vec::new(),
             index: HashMap::new(),
             total: fold::column(TableId::AirForceTotals, counted(if wings { "wings" } else { "planes" }, if effective { "effective" } else { "roster" }).field),
@@ -302,7 +305,7 @@ impl AirForceParts {
         deployed.number(self.manpower, row).map(i128::from).ok_or_else(|| Arc::from(NO_MANPOWER))
     }
 
-    fn priced(&self, slot: u32, stats: &In<'_>) -> Result<Vec<(Option<u64>, i128)>, Arc<str>> {
+    fn priced(&self, slot: u32) -> Result<Vec<(Option<u64>, i128)>, Arc<str>> {
         if let Some(why) = &self.mix_refused {
             return Err(Arc::from(why.as_str()));
         }
@@ -324,7 +327,7 @@ impl AirForceParts {
         let mut out = Vec::with_capacity(entries.len());
         for (variant, planes) in entries {
             let id = variant.ok_or_else(|| Arc::from(UNIDENTIFIED_DESIGN))?;
-            let price = stats.find(u128::from(id)).and_then(|at| stats.number(self.cost, at)).ok_or_else(|| Arc::from(format!("The IC cost of design {} is not recorded at this hour", design_id(id))))?;
+            let price = self.prices.get(&id).copied().ok_or_else(|| Arc::from(format!("The IC cost of design {} is not recorded at this hour", design_id(id))))?;
             let value = i128::from(planes.unwrap_or(0)).checked_mul(i128::from(price)).ok_or_else(|| Arc::from(TOO_LARGE))?;
             out.push((variant, value));
         }
@@ -335,14 +338,14 @@ impl AirForceParts {
         match self.measured {
             Measured::Planes | Measured::Wings => self.totals.get(&slot).copied().flatten().map(i128::from).ok_or_else(|| Arc::from(NO_TOTAL)),
             Measured::Manpower => self.manpower_of(slot, &lookups.deployed),
-            Measured::Value => self.priced(slot, &lookups.stats).map(|values| values.iter().map(|(_, value)| value).sum()),
+            Measured::Value => self.priced(slot).map(|values| values.iter().map(|(_, value)| value).sum()),
         }
     }
 
     fn counted_parts(&mut self, slot: u32, lookups: &Lookups<'_>) -> Result<BTreeMap<String, Result<i128, Arc<str>>>, Arc<str>> {
         let mut out: BTreeMap<String, Result<i128, Arc<str>>> = BTreeMap::new();
         if self.measured == Measured::Value {
-            for (variant, value) in self.priced(slot, &lookups.stats)? {
+            for (variant, value) in self.priced(slot)? {
                 let part = self.part(variant, lookups);
                 let sum = out.entry(part.key.clone()).or_insert(Ok(0));
                 *sum = sum.clone().and_then(|sum| sum.checked_add(value).ok_or_else(|| Arc::from(TOO_LARGE)));
@@ -555,7 +558,7 @@ impl AirForceParts {
             let value = self.manpower_of(slot, &inputs.deployed);
             return (cell(&value), Vec::new(), Some(Arc::from(MANPOWER_PARTS)));
         }
-        match self.priced(slot, &inputs.stats) {
+        match self.priced(slot) {
             Err(why) => (cell(&Err(Arc::clone(&why))), vec![None; groups], Some(why)),
             Ok(priced) => {
                 let mut values = vec![Some(0_i128); groups];
@@ -744,8 +747,41 @@ impl Fold for AirForceParts {
                 touched.extend(deployed.deleted().iter().copied().chain(deployed.touched()).map(|(_, key)| key as u32));
             }
         }
-        if self.measured == Measured::Value && (stats.whole || stats.moved || !stats.quiet()) {
-            all = true;
+        if self.measured == Measured::Value {
+            if !stats.complete() {
+                self.prices.clear();
+                self.prices_loaded = false;
+            } else if !self.prices_loaded || stats.whole || stats.moved {
+                self.prices.clear();
+                for (row, key) in stats.rows() {
+                    if let (Ok(id), Some(price)) = (u64::try_from(key), stats.number(self.cost, row)) {
+                        self.prices.insert(id, price);
+                    }
+                }
+                self.prices_loaded = true;
+                all = true;
+            } else if !stats.quiet() {
+                for &(_, key) in stats.deleted() {
+                    if let Ok(id) = u64::try_from(key)
+                        && self.prices.remove(&id).is_some()
+                        && self.mix.values().any(|m| m.contains_key(&Some(id)))
+                    {
+                        all = true;
+                    }
+                }
+                for (row, key) in stats.touched() {
+                    if let Ok(id) = u64::try_from(key) {
+                        let next = stats.number(self.cost, row);
+                        let changed = match next {
+                            Some(price) => self.prices.insert(id, price) != Some(price),
+                            None => self.prices.remove(&id).is_some(),
+                        };
+                        if changed && self.mix.values().any(|m| m.contains_key(&Some(id))) {
+                            all = true;
+                        }
+                    }
+                }
+            }
         }
         let deployed_refused = (self.measured == Measured::Manpower && !deployed.complete()).then(|| Arc::from(deployed.refused("Air force manpower is")));
         let stats_refused = (self.measured == Measured::Value && !stats.complete()).then(|| Arc::from(stats.refused("Design costs were")));
@@ -759,7 +795,7 @@ impl Fold for AirForceParts {
             .or_else(|| (self.wings && !signatures.complete()).then(|| signatures.refusal()))
             .or_else(|| (!definitions.complete()).then(|| definitions.refusal()))
             .or_else(|| (!tokens.complete()).then(|| tokens.refusal()));
-        let lookups = Lookups { definitions, tokens, signatures, deployed, stats };
+        let lookups = Lookups { definitions, tokens, signatures, deployed };
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;
@@ -769,7 +805,7 @@ impl Fold for AirForceParts {
         self.series_hour(&totals, &lookups, &touched, all);
         let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refused("Air force totals are")));
         if let Some(why) = why {
-            if !self.refused || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
+            if !self.refused || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
                 self.shown.reset(columns(&AIR_FORCE_PARTS));
                 self.shown.populate(Population::default());
@@ -865,6 +901,10 @@ impl Fold for AirForceParts {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

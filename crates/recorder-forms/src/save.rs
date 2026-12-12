@@ -6,12 +6,9 @@ use dataset::history::{Declared, Presence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
 use dataset::stream_replay::SeriesReplay;
-use widget_data::Codec;
-use widget_data::model::{Cell, CodecError, Reader, RowKey, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 
-use crate::chain::Row;
-
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 pub fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
@@ -129,28 +126,50 @@ pub fn declared_of(r: &mut Reader<'_>) -> Result<Declared, CodecError> {
     Ok(Declared { light, open })
 }
 
-pub fn chain(w: &mut Writer, columns: &[Option<u32>], rows: &[Row]) {
+pub fn chain(w: &mut Writer, columns: &[Option<u32>], row_ids: &[u128], row_ranks: &[u64]) {
     w.list(columns, |w, column| w.opt(column, |w, id| w.u64(u64::from(*id))));
-    w.list(rows, |w, row| {
-        w.str(row.key.as_str());
-        w.uv(row.id);
-        w.u64(row.rank);
-    });
+    w.usize(row_ranks.len());
+    let has_ids = row_ids.len() == row_ranks.len();
+    w.bool(has_ids);
+    for &rank in row_ranks {
+        w.u64(rank);
+    }
+    if has_ids {
+        for &id in row_ids {
+            w.bytes.extend_from_slice(&id.to_le_bytes());
+        }
+    }
 }
 
-pub fn chain_of(r: &mut Reader<'_>) -> Result<(Vec<Option<u32>>, Vec<Row>), CodecError> {
+pub fn chain_of(r: &mut Reader<'_>) -> Result<(Vec<Option<u32>>, Vec<u128>, Vec<u64>), CodecError> {
     let id = |r: &mut Reader<'_>| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber);
     let columns = r.list(|r| r.opt(id))?;
-    let rows = r.list(|r| Ok(Row { key: RowKey::new(r.str()?), id: r.uv()?, rank: r.u64()? }))?;
-    Ok((columns, rows))
+    let count = r.usize()?;
+    let has_ids = r.bool()?;
+    let mut row_ranks = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        row_ranks.push(r.u64()?);
+    }
+    let mut row_ids = Vec::new();
+    if has_ids {
+        row_ids.reserve(count.min(4096));
+        for _ in 0..count {
+            let bytes = r.raw(16)?;
+            row_ids.push(u128::from_le_bytes(bytes.try_into().expect("sixteen bytes")));
+        }
+    }
+    Ok((columns, row_ids, row_ranks))
 }
 
-pub fn cells(w: &mut Writer, cells: &[Cell]) {
-    w.list(cells, |w, cell| cell.encode(w));
+pub fn hashes(w: &mut Writer, hashes: &[u64]) {
+    w.list(hashes, |w, &hash| w.bytes.extend_from_slice(&hash.to_le_bytes()));
 }
 
-pub fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
-    r.list(Cell::decode)
+pub fn hashes_of(r: &mut Reader<'_>) -> Result<Vec<u64>, CodecError> {
+    r.list(|r| {
+        let bytes = r.raw(8)?;
+        Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes")))
+    })
 }
 
 pub fn records(w: &mut Writer, records: &[(u128, Vec<u8>)]) {

@@ -57,7 +57,7 @@ macro_rules! spool_inputs {
         $captured.table_inputs($conversion.projection.as_deref_mut())
     };
     (combat_log, $captured:expr, $conversion:expr) => {
-        $captured.table_inputs()
+        $captured.table_inputs($conversion.projection.as_deref_mut())
     };
     (group_counters, $captured:expr, $conversion:expr, $owner:expr, $hour:expr) => {
         $captured.table_inputs($conversion.projection.as_deref_mut())
@@ -847,6 +847,7 @@ impl Captured {
             }
             pub fn release_transient(&mut self) {
                 self.air_histories.release_transient();
+                self.combat_log.release_transient();
                 self.economy.release_daily();
                 self.governance.release_transient();
                 self.industrial_organisations.release_daily();
@@ -1811,6 +1812,14 @@ impl Captured {
         &self,
     ) -> Option<Result<replay_data::rows::ReservedCountryIntelSample, &'static str>> {
         self.intel.country_intel_sample()
+    }
+
+    pub fn intel_retry_blocked(&self, table: TableId) -> bool {
+        match table {
+            TableId::OperativeMemberships => !self.intel.operative_storage_truncated(),
+            TableId::AgencyUpgradeLevels => !self.intel.agency_upgrade_storage_truncated(),
+            _ => false,
+        }
     }
 
     pub(crate) fn take_combat_progress(&mut self) -> combat_progress::Captured {

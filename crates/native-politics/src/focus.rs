@@ -119,10 +119,14 @@ pub struct Focuses {
     rows: HashMap<u32, Row>,
     done: BTreeMap<u128, String>,
     dated: Kept<u32, Dated>,
+    dated_rev: HashMap<u32, u64>,
+    next_dated_rev: u64,
     track: Kept<u32, ProgressTrack>,
     emitted: BTreeMap<u32, BTreeSet<u32>>,
+    emitted_done: HashMap<u32, (String, u32, bool, u64, bool)>,
     looked: HashMap<(String, bool, Option<String>), FocusLook>,
     stale: bool,
+    from_import: bool,
     rebuilding: bool,
     refused: Option<String>,
     seen: u64,
@@ -296,15 +300,19 @@ impl Focuses {
             definitions: Arc::clone(&facts.definitions),
             scripted: Arc::clone(&facts.scripted),
             hour: 0,
-            shown: Shown::new(columns()),
+            shown: Shown::compact(columns()),
             fields: [focus("current"), focus("continuous"), focus("progress"), focus("paused"), focus("completed_count"), fold::column(TableId::CompletedFocuses, "token")],
             rows: HashMap::new(),
             done: BTreeMap::new(),
             dated: Kept::new(),
+            dated_rev: HashMap::new(),
+            next_dated_rev: 0,
             track: Kept::new(),
             emitted: BTreeMap::new(),
+            emitted_done: HashMap::new(),
             looked: HashMap::new(),
             stale: true,
+            from_import: false,
             rebuilding: false,
             refused: None,
             seen: u64::MAX,
@@ -319,8 +327,9 @@ impl Focuses {
     }
 
     fn unseen(&mut self) {
-        for id in self.dated.keys().copied().collect::<Vec<_>>() {
-            if let Some(dated) = self.dated.get_mut(&id).filter(|dated| dated.contiguous) {
+        let ids: Vec<u32> = self.dated.iter().filter(|(_, dated)| dated.contiguous).map(|(&id, _)| id).collect();
+        for id in ids {
+            if let Some(dated) = self.dated.get_mut(&id) {
                 dated.contiguous = false;
             }
         }
@@ -346,6 +355,7 @@ impl Focuses {
         }
         self.shown.clear();
         self.emitted.clear();
+        self.emitted_done.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why.as_str())));
         self.refused = Some(why);
@@ -414,11 +424,20 @@ impl Focuses {
         Row { current: text_of(rows, current, slot), continuous: text_of(rows, continuous, slot), progress: rows.number(progress, slot), paused: rows.number(paused, slot), count: rows.number(count, slot) }
     }
 
-    fn read(&mut self, focus: &In<'_>, done: &In<'_>) -> (bool, BTreeSet<u32>) {
+    fn read(&mut self, focus: &In<'_>, done: &In<'_>, from_import: bool) -> (bool, BTreeSet<u32>) {
         let mut dirty = BTreeSet::new();
-        let all = self.stale || focus.whole || done.whole;
+        let resumed_import = from_import && focus.resumed && done.resumed && !focus.moved && !done.moved;
+        let all = !resumed_import && (self.stale || focus.whole || done.whole);
         if self.stale || focus.whole {
             self.rows = focus.rows().into_iter().map(|(at, key)| (key as u32, self.read_row(focus, at))).collect();
+            if resumed_import {
+                for &(_, key) in focus.deleted() {
+                    dirty.insert(key as u32);
+                }
+                for (_, key) in focus.touched() {
+                    dirty.insert(key as u32);
+                }
+            }
         } else {
             for &(_, key) in focus.deleted() {
                 if self.rows.remove(&(key as u32)).is_some() {
@@ -436,6 +455,14 @@ impl Focuses {
         let read = |at: u32| done.text(token, at).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
         if self.stale || done.whole {
             self.done = done.rows().into_iter().filter_map(|(at, key)| Some((key, read(at)?))).collect();
+            if resumed_import {
+                for &(_, key) in done.deleted() {
+                    dirty.insert((key >> 32) as u32);
+                }
+                for (_, key) in done.touched() {
+                    dirty.insert((key >> 32) as u32);
+                }
+            }
         } else {
             for &(_, key) in done.deleted() {
                 if self.done.remove(&key).is_some() {
@@ -463,13 +490,30 @@ impl Focuses {
         let range = (u128::from(id) << 32)..(u128::from(id) + 1) << 32;
         let listed: Vec<(u32, &String)> = self.done.range(range).map(|(&key, token)| (key as u32, token)).collect();
         let whole = row.and_then(|row| row.count).is_some_and(|count| usize::try_from(count).ok() == Some(listed.len())) && listed.iter().enumerate().all(|(at, (ordinal, token))| *ordinal as usize == at && !token.is_empty());
-        let dated = self.dated.get_or_insert_with(id, Dated::default);
         if !whole {
+            if self.dated.get(&id).is_some_and(|d| !d.whole && !d.contiguous) {
+                return;
+            }
+            let dated = self.dated.get_or_insert_with(id, Dated::default);
+            let was_whole = dated.whole;
             dated.whole = false;
             dated.contiguous = false;
+            if was_whole {
+                self.next_dated_rev += 1;
+                self.dated_rev.insert(id, self.next_dated_rev);
+            }
+            return;
+        }
+        if self.dated.get(&id).is_some_and(|d| {
+            d.whole
+                && d.contiguous
+                && d.list.len() == listed.len()
+                && d.list.iter().zip(&listed).all(|((was, _), (_, now))| was == *now)
+        }) {
             return;
         }
         let tokens: Vec<String> = listed.into_iter().map(|(_, token)| token.clone()).collect();
+        let dated = self.dated.get_or_insert_with(id, Dated::default);
         let extends = dated.contiguous && dated.list.len() <= tokens.len() && dated.list.iter().zip(&tokens).all(|((was, _), now)| was == now);
         let list = if extends {
             let mut list = std::mem::take(&mut dated.list);
@@ -484,20 +528,25 @@ impl Focuses {
             let first_read = dated.list.is_empty() && game_began;
             tokens.iter().map(|token| (token.clone(), if count.get(token.as_str()) == Some(&2) { before.get(token.as_str()).copied().flatten() } else { first_read.then_some(BEGAN_COMPLETE) })).collect()
         };
+        let list_changed = !dated.whole || dated.list != list;
         dated.list = list;
         dated.whole = true;
         dated.contiguous = true;
+        if list_changed {
+            self.next_dated_rev += 1;
+            self.dated_rev.insert(id, self.next_dated_rev);
+        }
     }
 
     fn emit(&mut self, holders: &Holders, slot: u32) {
         let holding = holders.holding();
-        let mut next: BTreeSet<u32> = BTreeSet::new();
         let country = holders.country(slot).filter(|_| holding.held(slot)).map(|c| c.key.as_str().to_owned());
         let id = holding.ids_of_slot(slot).find(|id| self.rows.contains_key(id));
         if let (Some(country), Some(id)) = (country, id) {
             let tag = country.split('#').next().filter(|t| !t.is_empty());
             let row = self.rows[&id].clone();
-            let (whole, list) = self.dated.get(&id).map_or((false, Vec::new()), |dated| (dated.whole, dated.list.clone()));
+            let (whole, done_len) = self.dated.get(&id).map_or((false, 0), |dated| (dated.whole, dated.list.len()));
+            let dated_rev = self.dated_rev.get(&id).copied().unwrap_or(0);
             let gain = self.track.get(&id).and_then(|track| track.gain);
             let (name, role, duration, gain_cell, art, name_key) = match (&row.current, &row.continuous) {
                 (Some(Some(token)), _) => {
@@ -517,7 +566,7 @@ impl Focuses {
                 if role == CURRENT { fixed5(row.progress, UNREAD) } else { Cell::Empty },
                 value(row.paused.map(|p| i64::from(p != 0)), UNREAD),
                 Cell::Empty,
-                if whole { Cell::Value(Value::known(Fixed::from(i64::try_from(list.len()).unwrap_or(i64::MAX)))) } else { Cell::Value(Value::NotRecorded(reason(INCOMPLETE))) },
+                if whole { Cell::Value(Value::known(Fixed::from(i64::try_from(done_len).unwrap_or(i64::MAX)))) } else { Cell::Value(Value::NotRecorded(reason(INCOMPLETE))) },
                 duration,
                 gain_cell,
                 art,
@@ -525,11 +574,19 @@ impl Focuses {
             let current = RowKey::new(format!("{country}/current"));
             self.keyed.set(&current, name_key);
             self.shown.set((slot, u32::MAX), current, cells);
+            if self.emitted_done.get(&slot).is_some_and(|(c, i, w, r, scripted)| !*scripted && *c == country && *i == id && *w == whole && *r == dated_rev) {
+                self.emitted.entry(slot).or_default().insert(u32::MAX);
+                return;
+            }
+            let mut next: BTreeSet<u32> = BTreeSet::new();
             next.insert(u32::MAX);
+            let mut any_scripted = false;
             if whole {
+                let list = self.dated.get(&id).map_or_else(Vec::new, |dated| dated.list.clone());
                 for (ordinal, (token, completed)) in list.iter().enumerate() {
                     let ordinal = u32::try_from(ordinal).unwrap_or(u32::MAX - 1);
                     let look = self.details(token, false, tag);
+                    any_scripted |= look.scripted;
                     let cells = vec![
                         Cell::Text(look.name),
                         Cell::Value(Value::known(Fixed::from(COMPLETED))),
@@ -547,14 +604,18 @@ impl Focuses {
                     next.insert(ordinal);
                 }
             }
-        }
-        for gone in self.emitted.get(&slot).map(|before| before.difference(&next).copied().collect::<Vec<_>>()).unwrap_or_default() {
-            self.shown.remove((slot, gone));
-        }
-        if next.is_empty() {
-            self.emitted.remove(&slot);
-        } else {
+            for gone in self.emitted.get(&slot).map(|before| before.difference(&next).copied().collect::<Vec<_>>()).unwrap_or_default() {
+                self.shown.remove((slot, gone));
+            }
             self.emitted.insert(slot, next);
+            self.emitted_done.insert(slot, (country, id, whole, dated_rev, any_scripted));
+            return;
+        }
+        self.emitted_done.remove(&slot);
+        if let Some(before) = self.emitted.remove(&slot) {
+            for gone in before {
+                self.shown.remove((slot, gone));
+            }
         }
     }
 }
@@ -562,6 +623,7 @@ impl Focuses {
 impl Fold for Focuses {
     fn hour(&mut self, at: &Hour<'_>) {
         let rebuilding = std::mem::take(&mut self.rebuilding);
+        let from_import = std::mem::take(&mut self.from_import) && !rebuilding && !at.fresh;
         if rebuilding {
             self.refused = None;
         }
@@ -585,12 +647,16 @@ impl Fold for Focuses {
             self.refuse(done.refused("Completed national focuses are"));
             return;
         }
-        let (all, dirty) = self.read(&focus, &done);
         let was_refused = self.refused.take().is_some();
+        let (all, dirty) = self.read(&focus, &done, from_import && !was_refused);
         if was_refused {
             self.shown.refuse(None);
         }
-        let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole();
+        let holders_changed = if from_import && !was_refused {
+            holders.renamed() || holders.whole()
+        } else {
+            holding.version() != self.seen || holders.renamed() || holders.whole()
+        };
         self.seen = holding.version();
         let ids: Vec<u32> = if all { self.rows.keys().copied().chain(self.done.keys().map(|key| (key >> 32) as u32)).collect::<BTreeSet<_>>().into_iter().collect() } else { dirty.iter().copied().collect() };
         let ids: Vec<u32> = if rebuilding {
@@ -674,6 +740,10 @@ impl Fold for Focuses {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -697,6 +767,10 @@ impl Fold for Focuses {
         }
         self.dated.import(DATED, records, dated_of)?;
         self.track.import(TRACK, records, track_of)?;
+        self.emitted_done.clear();
+        self.dated_rev.clear();
+        self.stale = true;
+        self.from_import = true;
         self.keyed.import(records)
     }
 
@@ -728,7 +802,10 @@ impl Fold for Focuses {
         self.told.import();
         self.dated.import_by_key(DATED, records, dated_of)?;
         self.track.import_by_key(TRACK, records, track_of)?;
+        self.emitted_done.clear();
+        self.dated_rev.clear();
         self.stale = true;
+        self.from_import = false;
         self.rebuilding = true;
         Ok(())
     }

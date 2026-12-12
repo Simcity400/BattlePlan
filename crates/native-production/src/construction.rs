@@ -208,7 +208,7 @@ impl Construction {
 
     fn building(&self, lexical: &In<'_>, railway: bool, token: u32) -> Part {
         if railway {
-            return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: railway_text(&self.names, &self.definitions), paint: None, art: None, named: Some(SharedKey::new(NameKey::List(vec![NameKey::Code(RAILWAY_NAME)]))), category: None };
+            return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: railway_text(&self.names, &self.definitions), paint: None, art: None, named: Some(SharedKey::new(NameKey::List(vec![NameKey::Code(RAILWAY_NAME)]))), category: None, reworks: None };
         }
         if token == TagHolderRow::NONE {
             return Part::named(MID_NONE, "~building", "Building Type Not Recorded", None);
@@ -226,6 +226,7 @@ impl Construction {
                 art: None,
                 named: Some(SharedKey::new(NameKey::List(vec![NameKey::Code(BUILDING_NAME), NameKey::Spelling(Arc::from(spelling))]))),
                 category: None,
+                reworks: None,
             },
             Some(Err(_)) => Part::missing(code, key, "This building's name could not be read from the recording"),
             None => Part::missing(code, key, "This building's name was not recorded"),
@@ -497,7 +498,8 @@ impl Fold for Construction {
         self.missed.import(MISSED, records, missed_of)?;
         self.uncounted.import(UNCOUNTED, records)?;
         self.keyed.import(records)?;
-        self.refused = self.shown.shown().missing.is_some();
+        self.refused = self.shown.is_missing();
+        self.kept_held = self.missed.contains_key(&STALE);
         self.reread = true;
         Ok(())
     }
@@ -574,7 +576,15 @@ impl Fold for Construction {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.refused { Some(i32::MIN) } else { None }
     }
 }

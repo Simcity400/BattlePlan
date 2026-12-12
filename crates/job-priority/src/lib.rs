@@ -455,6 +455,25 @@ pub fn foreground_thread() {
     let _ = worker(false);
 }
 
+static PACKING_FOREGROUND: AtomicBool = AtomicBool::new(false);
+static PACKING_PROMOTED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_packing_foreground(foreground: bool) {
+    PACKING_FOREGROUND.store(foreground, Ordering::Release);
+}
+
+pub fn is_packing_foreground() -> bool {
+    PACKING_FOREGROUND.load(Ordering::Acquire)
+}
+
+pub fn set_packing_promoted(promoted: bool) {
+    PACKING_PROMOTED.store(promoted, Ordering::Release);
+}
+
+pub fn is_packing_promoted() -> bool {
+    PACKING_PROMOTED.load(Ordering::Acquire)
+}
+
 pub fn is_background_thread() -> bool {
     BACKGROUND.get()
 }

@@ -2420,3 +2420,62 @@ fn table_changes_matches_batch_changed_and_rows_since_matches_rows() {
         prev = next;
     }
 }
+
+#[test]
+fn reopen_with_reuses_unchanged_runs_and_reads_appended_run() {
+    use recording_format::{Class, ColumnKind, Evidence as Written, FileWriter, Join, Refresh, RunStart, StartReason, TableSpec};
+
+    let mut writer = FileWriter::create(Vec::new()).expect("writer");
+    let spec = || TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]);
+
+    let idx0 = {
+        let run = writer.begin_run(RunId(0), RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None }).expect("run 0");
+        run.declare(spec())
+    };
+    for hour in 0..=4 {
+        {
+            let st = writer.run(RunId(0)).expect("open 0").state(idx0).expect("state 0");
+            st.standing(recording_format::Standing::Complete);
+            let o = if hour == 0 { st.born(10) } else { st.ordinal(10).unwrap() };
+            st.set(o, 0, recording_format::Cell::number(100 + hour as i64));
+        }
+        writer.end_hour(RunId(0), hour).expect("end hour 0");
+    }
+    writer.finish_run(RunId(0)).expect("finish 0");
+    let snap0 = writer.sink().clone();
+    let reader0 = Reader::open_with(Arc::new(snap0), Limits::ASSIGNED, Threads::Inline).expect("open run 0");
+
+    let idx1 = {
+        let join = Some(Join { parent: RunId(0), hour: 5, evidence: Written::Only, carried: false });
+        let run = writer.begin_run(RunId(1), RunStart { first: 5, reason: StartReason::Load, join, candidates: Vec::new(), branch: Some(1), loaded: Some(5) }).expect("run 1");
+        run.declare(spec())
+    };
+    for hour in 5..=8 {
+        {
+            let st = writer.run(RunId(1)).expect("open 1").state(idx1).expect("state 1");
+            st.standing(recording_format::Standing::Complete);
+            let o = if hour == 5 { st.born(10) } else { st.ordinal(10).unwrap() };
+            st.set(o, 0, recording_format::Cell::number(200 + hour as i64));
+        }
+        writer.end_hour(RunId(1), hour).expect("end hour 1");
+    }
+    writer.finish_run(RunId(1)).expect("finish 1");
+    let bytes1: Arc<dyn crate::ReadAt + Send + Sync> = Arc::new(writer.into_sink());
+
+    let reopened = reader0.reopen_with(Arc::clone(&bytes1), Threads::Inline).expect("reopen_with");
+    let fresh = Reader::open_with(bytes1, Limits::ASSIGNED, Threads::Inline).expect("fresh open");
+    assert_eq!(reopened.branches(), fresh.branches());
+
+    let line_re = reopened.line(1, &Choices::default()).expect("reopened line");
+    let line_fr = fresh.line(1, &Choices::default()).expect("fresh line");
+    let generation = Generation::new(0);
+    for hour in [0, 4, 5, 8] {
+        let mut b1 = reopened.batch(&generation);
+        let s1 = b1.column(&reader_at(&reopened, &line_re, hour), column(STATE, Field::Value(0)), Keys::All);
+        let v1 = b1.run(None).take(s1).expect("reopened value");
+        let mut b2 = fresh.batch(&generation);
+        let s2 = b2.column(&reader_at(&fresh, &line_fr, hour), column(STATE, Field::Value(0)), Keys::All);
+        let v2 = b2.run(None).take(s2).expect("fresh value");
+        assert_eq!(v1.values.get(10), v2.values.get(10), "hour {hour}");
+    }
+}

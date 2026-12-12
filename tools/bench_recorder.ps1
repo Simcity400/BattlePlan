@@ -599,6 +599,7 @@ function Get-ProcCpuSeconds([int]$ProcessId) {
             KernelSec = $p.PrivilegedProcessorTime.TotalSeconds
             WsMb = [math]::Round($p.WorkingSet64 / 1MB, 2)
             PeakWsMb = [math]::Round($p.PeakWorkingSet64 / 1MB, 2)
+            PrivateMb = [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
         }
     } catch {
         return $null
@@ -801,16 +802,26 @@ function Read-JsonSafe([string]$Path) {
     }
     $endAt = [DateTime]::UtcNow.AddSeconds($Seconds)
     $recPeakMb = 0.0
+    $recPeakPrivateMb = 0.0
+    $recOsPeakWsMb = 0.0
     $gamePeakMb = 0.0
+    $gamePeakPrivateMb = 0.0
+    $gameOsPeakWsMb = 0.0
     while ([DateTime]::UtcNow -lt $endAt) {
         Start-Sleep -Milliseconds 1000
         $gp = Get-ProcCpuSeconds $gamePid
         if (-not $gp) { throw "Game process $gamePid exited during measurement!" }
         if ($gp.WsMb -gt $gamePeakMb) { $gamePeakMb = $gp.WsMb }
+        if ($gp.PrivateMb -gt $gamePeakPrivateMb) { $gamePeakPrivateMb = $gp.PrivateMb }
+        if ($gp.PeakWsMb -gt $gameOsPeakWsMb) { $gameOsPeakWsMb = $gp.PeakWsMb }
         if ($recProc) {
             if ($recProc.HasExited) { throw 'battleplan-cli.exe dev record exited during measurement!' }
             $rp = Get-ProcCpuSeconds $recProc.Id
-            if ($rp -and $rp.WsMb -gt $recPeakMb) { $recPeakMb = $rp.WsMb }
+            if ($rp) {
+                if ($rp.WsMb -gt $recPeakMb) { $recPeakMb = $rp.WsMb }
+                if ($rp.PrivateMb -gt $recPeakPrivateMb) { $recPeakPrivateMb = $rp.PrivateMb }
+                if ($rp.PeakWsMb -gt $recOsPeakWsMb) { $recOsPeakWsMb = $rp.PeakWsMb }
+            }
         }
     }
 
@@ -863,12 +874,27 @@ function Read-JsonSafe([string]$Path) {
 
     $finalizeSec = $null
     $bpSizeMb = $null
+    $recFinalizePeakWsMb = 0.0
+    $recFinalizePeakPrivateMb = 0.0
     if ($Mode -eq 'record' -and $recProc) {
         Write-Host "[$Tag] Detaching recorder..."
         $detWatch = [Diagnostics.Stopwatch]::StartNew()
         $detachOut = & $recorderExe dev detach --out $recOutDir 2>&1
         $detachExit = $LASTEXITCODE
-        $recTimedOut = -not $recProc.WaitForExit(120000)
+        $recTimedOut = $true
+        $waitEnd = [DateTime]::UtcNow.AddMilliseconds(120000)
+        while ([DateTime]::UtcNow -lt $waitEnd) {
+            $rpFin = Get-ProcCpuSeconds $recProc.Id
+            if ($rpFin) {
+                if ($rpFin.WsMb -gt $recFinalizePeakWsMb) { $recFinalizePeakWsMb = $rpFin.WsMb }
+                if ($rpFin.PrivateMb -gt $recFinalizePeakPrivateMb) { $recFinalizePeakPrivateMb = $rpFin.PrivateMb }
+                if ($rpFin.PeakWsMb -gt $recOsPeakWsMb) { $recOsPeakWsMb = $rpFin.PeakWsMb }
+            }
+            if ($recProc.WaitForExit(200)) {
+                $recTimedOut = $false
+                break
+            }
+        }
         if ($recTimedOut) {
             Write-Warning "battleplan-cli.exe dev record did not exit within 120s after detach; killing PID $($recProc.Id)"
             try { $recProc.Kill(); $recProc.WaitForExit(5000) | Out-Null } catch {}
@@ -930,10 +956,16 @@ function Read-JsonSafe([string]$Path) {
         game_cores = [math]::Round($gameCores, 3)
         game_ms_per_hour = [math]::Round($gameMsPerHour, 3)
         game_peak_ws_mb = $gamePeakMb
+        game_peak_private_mb = $gamePeakPrivateMb
+        game_os_peak_ws_mb = $gameOsPeakWsMb
         rec_cpu_sec = [math]::Round($recCpuDelta, 3)
         rec_cores = [math]::Round($recCores, 3)
         rec_ms_per_hour = [math]::Round($recMsPerHour, 3)
         rec_peak_ws_mb = $recPeakMb
+        rec_peak_private_mb = $recPeakPrivateMb
+        rec_os_peak_ws_mb = $recOsPeakWsMb
+        rec_finalize_peak_ws_mb = if ($recFinalizePeakWsMb -gt 0) { $recFinalizePeakWsMb } else { $null }
+        rec_finalize_peak_private_mb = if ($recFinalizePeakPrivateMb -gt 0) { $recFinalizePeakPrivateMb } else { $null }
         sys_busy_cores = [math]::Round($sysBusyCores, 3)
         other_sys_cores = [math]::Round($otherCores, 3)
         finalize_sec = $finalizeSec

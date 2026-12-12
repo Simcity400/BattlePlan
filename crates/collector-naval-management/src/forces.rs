@@ -7,7 +7,7 @@ use replay_data::rows::*;
 use std::{
     collections::HashMap,
     hash::Hash,
-    sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 pub const TABLES: [TableId; 7] = [
@@ -44,7 +44,6 @@ enum Entry {
 }
 #[derive(Default)]
 struct Store {
-    loaned: bool,
     epoch: Option<u64>,
     entries: HashMap<usize, Entry>,
     countries: HashMap<u32, NavalRepairCountryRow>,
@@ -64,11 +63,37 @@ struct Store {
     failures: [Option<&'static str>; 7],
     snapshots: Captured,
 }
-static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| Mutex::new(Store::default()));
-static RETURNED: Condvar = Condvar::new();
+#[derive(Default)]
+struct Slot {
+    store: Option<Store>,
+    latest: u64,
+    spares: Vec<Store>,
+}
+static SLOT: LazyLock<Mutex<Slot>> = LazyLock::new(|| Mutex::new(Slot::default()));
+
+fn give_back(id: u64, mut held: Store, complete: bool) {
+    if !complete {
+        held.epoch = None;
+    }
+    let mut slot = SLOT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if id == slot.latest {
+        slot.store = Some(held);
+        let spares = std::mem::take(&mut slot.spares);
+        drop(slot);
+        drop(spares);
+    } else {
+        held.epoch = None;
+        if engine_allocation::advisory(|| engine_allocation::reserve(&mut slot.spares, 1)).is_ok() {
+            slot.spares.push(held);
+        }
+    }
+}
 
 pub struct Owned {
     store: Option<Store>,
+    id: u64,
     complete: bool,
 }
 impl Owned {
@@ -80,16 +105,9 @@ impl Owned {
 }
 impl Drop for Owned {
     fn drop(&mut self) {
-        let mut held = self.store.take().unwrap();
-        if !self.complete {
-            held.epoch = None;
+        if let Some(held) = self.store.take() {
+            give_back(self.id, held, self.complete);
         }
-        let mut store = STORE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(store.loaned, "one naval management publication loan");
-        *store = held;
-        RETURNED.notify_one();
     }
 }
 
@@ -144,9 +162,20 @@ pub struct Session<'a, M: Memory> {
     memory: &'a M,
     base: usize,
     state: usize,
-    store: MutexGuard<'static, Store>,
+    store: Store,
     observed: bool,
     navies: Option<Result<engine_native_memory::cpdx_array::Array, &'static str>>,
+    id: u64,
+    loaned: bool,
+    complete: bool,
+}
+impl<M: Memory> Drop for Session<'_, M> {
+    fn drop(&mut self) {
+        if !self.loaned && self.id != 0 {
+            let held = std::mem::take(&mut self.store);
+            give_back(self.id, held, self.complete);
+        }
+    }
 }
 impl<'a, M: Memory> Session<'a, M> {
     #[cfg(test)]
@@ -173,25 +202,32 @@ impl<'a, M: Memory> Session<'a, M> {
         state: usize,
         stopped: Option<fn() -> bool>,
     ) -> Self {
-        let mut store = STORE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while store.loaned {
-            if stopped.is_some_and(|stopped| stopped()) {
-                return Self {
-                    memory,
-                    base,
-                    state,
-                    store,
-                    observed: false,
-                    navies: None,
-                };
-            }
-            store = RETURNED
-                .wait_timeout(store, std::time::Duration::from_millis(10))
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+        if stopped.is_some_and(|stopped| stopped()) {
+            return Self {
+                memory,
+                base,
+                state,
+                store: Store::default(),
+                observed: false,
+                navies: None,
+                id: 0,
+                loaned: false,
+                complete: false,
+            };
         }
+        let (mut store, id) = {
+            let mut slot = SLOT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.latest += 1;
+            let id = slot.latest;
+            let store = slot
+                .store
+                .take()
+                .or_else(|| slot.spares.pop())
+                .unwrap_or_default();
+            (store, id)
+        };
         store.dirty.clear();
         let mut dirty = std::mem::take(&mut store.dirty);
         let mut shortage = false;
@@ -205,7 +241,7 @@ impl<'a, M: Memory> Session<'a, M> {
         let observed = epoch.is_some() && !shortage;
         if epoch != store.epoch {
             let scratch = std::mem::take(&mut store.composition_scratch);
-            *store = Store {
+            store = Store {
                 epoch,
                 changed: [true; 7],
                 composition_scratch: scratch,
@@ -224,6 +260,9 @@ impl<'a, M: Memory> Session<'a, M> {
             store,
             observed,
             navies: None,
+            id,
+            loaned: false,
+            complete: false,
         };
         if observed {
             for index in 0..session.store.dirty.len() {
@@ -729,7 +768,9 @@ impl<'a, M: Memory> Session<'a, M> {
             };
         }
         changes::force_demand(self.store.entries.len());
-        self.store.publish()
+        let out = self.store.publish();
+        self.complete = true;
+        out
     }
 
     pub fn finish_owned(
@@ -748,14 +789,16 @@ impl<'a, M: Memory> Session<'a, M> {
         if !self.store.changed.iter().any(|changed| *changed)
             && self.store.failures.iter().all(Option::is_none)
         {
+            self.complete = true;
             return (self.store.snapshots.clone(), None);
         }
-        let held = std::mem::take(&mut *self.store);
-        self.store.loaned = true;
+        let held = std::mem::take(&mut self.store);
+        self.loaned = true;
         (
             Captured::default(),
             Some(Owned {
                 store: Some(held),
+                id: self.id,
                 complete: false,
             }),
         )
@@ -1349,5 +1392,50 @@ mod tests {
             .finish(engine_native_memory::walk::Outcome::Rows { len: 0 });
         assert_eq!(memory.reads.get(), 0);
         assert_eq!(gone.tables[0].as_ref().unwrap().len(), 0);
+        memory.fleet(0x10000, 90_000, 11);
+        changes::fixture::mark(0x10000, false, false);
+        // SAFETY: test holds `changes::fixture::SERIAL` and settles all returned loans before returning.
+        let mut first_owned = unsafe { Session::begin_owned(&memory, 0, 0, || false) };
+        first_owned.visit(engine_native::cfleet::CensusVisit::Fleet {
+            pointer: 0x10000,
+            handle: 90_000,
+        });
+        let (_, loan_a) = first_owned.finish_owned(complete());
+        let loan_a = loan_a.expect("changed forces loan");
+        // SAFETY: overlapping capture must not block while `loan_a` is still awaiting decode.
+        let mut second_owned = unsafe { Session::begin_owned(&memory, 0, 0, || false) };
+        second_owned.visit(engine_native::cfleet::CensusVisit::Fleet {
+            pointer: 0x10000,
+            handle: 90_000,
+        });
+        let (_, loan_b) = second_owned.finish_owned(complete());
+        let loan_b = loan_b.expect("fresh forces loan");
+        assert_eq!(loan_a.decode().tables[1].as_ref().unwrap().len(), 1);
+        assert_eq!(loan_b.decode().tables[1].as_ref().unwrap().len(), 1);
+        memory.put(BASE + native::BASE_REPAIR_DOCKYARDS, &4_i32.to_le_bytes());
+        // SAFETY: test holds `changes::fixture::SERIAL` as the sole naval-base census caller.
+        let mut base_a = unsafe { crate::bases::Session::begin_owned(&memory, 0, || false) };
+        base_a.visit(
+            BASE,
+            &engine_native_naval::cnaval_base::Row {
+                province: 17,
+                ..Default::default()
+            },
+        );
+        let (_, base_loan_a) = base_a.finish_owned(engine_native_memory::walk::Outcome::Rows { len: 1 });
+        let base_loan_a = base_loan_a.expect("changed base loan");
+        // SAFETY: overlapping base capture must not block while `base_loan_a` is still awaiting decode.
+        let mut base_b = unsafe { crate::bases::Session::begin_owned(&memory, 0, || false) };
+        base_b.visit(
+            BASE,
+            &engine_native_naval::cnaval_base::Row {
+                province: 17,
+                ..Default::default()
+            },
+        );
+        let (_, base_loan_b) = base_b.finish_owned(engine_native_memory::walk::Outcome::Rows { len: 1 });
+        let base_loan_b = base_loan_b.expect("fresh base loan");
+        assert_eq!(base_loan_a.decode().tables[0].as_ref().unwrap().len(), 1);
+        assert_eq!(base_loan_b.decode().tables[0].as_ref().unwrap().len(), 1);
     }
 }

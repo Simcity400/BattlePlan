@@ -758,6 +758,8 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn shed_caches(&self, _evict_idle: bool) {}
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -773,6 +775,7 @@ pub type ChoosePicture = dyn Fn(&VariantIconQuery) -> Result<Option<Picture>, St
 pub struct Definitions {
     backing: Backing,
     pictures: Option<Arc<ChoosePicture>>,
+    design_cache: Arc<crate::designs::SharedDesignCache>,
 }
 
 pub const NOT_OPENED: &str = "The recording's game content was not read";
@@ -794,11 +797,11 @@ impl fmt::Debug for Definitions {
 
 impl Definitions {
     pub fn unavailable(reason: impl Into<Arc<str>>) -> Self {
-        Self { backing: Backing::Unavailable(reason.into()), pictures: None }
+        Self { backing: Backing::Unavailable(reason.into()), pictures: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
     }
 
     pub fn with_source(source: Arc<dyn DefinitionSource>) -> Self {
-        Self { backing: Backing::Source(source), pictures: None }
+        Self { backing: Backing::Source(source), pictures: None, design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
     }
 
     pub fn has_source(&self) -> bool {
@@ -806,7 +809,20 @@ impl Definitions {
     }
 
     pub fn choosing_pictures(&self, pictures: Arc<ChoosePicture>) -> Self {
-        Self { backing: self.backing.clone(), pictures: Some(pictures) }
+        Self { backing: self.backing.clone(), pictures: Some(pictures), design_cache: Arc::new(crate::designs::SharedDesignCache::default()) }
+    }
+
+    pub(crate) fn design_cache(&self) -> &crate::designs::SharedDesignCache {
+        &self.design_cache
+    }
+
+    pub fn shed_caches(&self, evict_idle: bool) {
+        if evict_idle {
+            self.design_cache.clear();
+        }
+        if let Backing::Source(source) = &self.backing {
+            source.shed_caches(evict_idle);
+        }
     }
 
     fn source(&self) -> Result<&dyn DefinitionSource, String> {

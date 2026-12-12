@@ -27,7 +27,7 @@ impl<T: Send> Later<T> {
 }
 
 fn apart<T: Send>(make: Make<T>) -> Option<T> {
-    let threads = rayon::current_num_threads();
+    let threads = rayon::current_num_threads().min(2);
     let made = std::thread::scope(|scope| {
         let maker = std::thread::Builder::new().name("later".into()).spawn_scoped(scope, move || {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|at| format!("later {at}")).build().ok()?;

@@ -223,6 +223,7 @@ pub(crate) struct Part {
     pub art: Option<Art>,
     pub named: Option<Arc<SharedKey>>,
     pub category: Option<Result<Option<Category>, String>>,
+    pub reworks: Option<Cell>,
 }
 
 const FIXED: u8 = 0;
@@ -245,22 +246,22 @@ fn paint_cell(key: &NameKey) -> Cell {
 impl Part {
     pub(crate) fn named(code: u64, key: &str, name: &str, paint: Option<Paint>) -> Part {
         let named = SharedKey::new(NameKey::List(vec![NameKey::Code(FIXED), NameKey::Recorded(Arc::from(name)), paint_key(paint)]));
-        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None, named: Some(named), category: None }
+        Part { code, key: key.to_owned(), name: known_text(name), paint, art: None, named: Some(named), category: None, reworks: Some(Cell::Empty) }
     }
 
     pub(crate) fn looked(code: u64, key: String, names: &Names, definitions: &Definitions, spelling: &str) -> Part {
         let named = SharedKey::new(NameKey::List(vec![NameKey::Code(LOOKED), NameKey::Spelling(Arc::from(spelling))]));
-        Part { code, key, name: names.text(spelling), paint: None, art: None, named: Some(named), category: Some(type_category(definitions, spelling)) }
+        Part { code, key, name: names.text(spelling), paint: None, art: None, named: Some(named), category: Some(type_category(definitions, spelling)), reworks: None }
     }
 
     pub(crate) fn missing(code: u64, key: String, why: &str) -> Part {
         let named = SharedKey::new(NameKey::List(vec![NameKey::Code(MISSING), NameKey::Recorded(Arc::from(why))]));
-        Part { code, key, name: TextValue::NotRecorded(reason(why)), paint: None, art: None, named: Some(named), category: None }
+        Part { code, key, name: TextValue::NotRecorded(reason(why)), paint: None, art: None, named: Some(named), category: None, reworks: Some(Cell::Empty) }
     }
 
     pub(crate) fn designed(code: u64, key: String, (design, query): (Design, NameKey)) -> Part {
         let named = SharedKey::new(NameKey::List(vec![NameKey::Code(DESIGNED), query]));
-        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named), category: Some(design.category) }
+        Part { code, key, name: design.name, paint: None, art: Some(design.art), named: Some(named), category: Some(design.category), reworks: Some(Cell::Empty) }
     }
 
 }
@@ -321,9 +322,11 @@ impl CategoryPalette {
 }
 
 pub(crate) fn kept_to_shown(keyed: &mut Keyed, shown: &Shown<Id>) {
-    let shown_rows = shown.shown().table.rows();
-    let mut rows: HashSet<&str, FastHash> = HashSet::with_capacity_and_hasher(shown_rows.len(), FastHash);
-    rows.extend(shown_rows.iter().map(|row| row.key.as_str()));
+    let view = shown.view();
+    let mut rows: HashSet<String, FastHash> = HashSet::with_capacity_and_hasher(view.len(), FastHash);
+    view.for_each_key(|key| {
+        rows.insert(key.to_owned());
+    });
     keyed.retain(|row| rows.contains(row));
 }
 
@@ -464,8 +467,11 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
     let built_palette = if tree.palette.is_none() { tree.names.as_deref().map(CategoryPalette::new) } else { None };
     let palette = tree.palette.as_deref().or(built_palette.as_ref());
     let moves = tree.moves.as_deref();
-    let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &Arc<SharedKey>)>, category: Option<&Result<Option<Category>, String>>, ic: Option<Value>| {
-        let moved = moves.map(|definitions| named.as_ref().map_or(Cell::Empty, |(_, key)| reworks_cell(definitions, key.key())));
+    let put = |shown: &mut Shown<Id>, ids: &mut Vec<Id>, id: Id, row: Row<'_>, named: Option<(&mut Keyed, &Arc<SharedKey>)>, category: Option<&Result<Option<Category>, String>>, reworks: Option<&Cell>, ic: Option<Value>| {
+        let moved = moves.map(|definitions| match reworks {
+            Some(cell) => cell.clone(),
+            None => named.as_ref().map_or(Cell::Empty, |(_, key)| reworks_cell(definitions, &key.key())),
+        });
         put(shown, ids, id, row, named, palette.map(|palette| palette.cells(category)), moved, ic);
     };
     let owner = country.key.as_str();
@@ -482,18 +488,18 @@ pub(crate) fn emit(shown: &mut Shown<Id>, slot: u32, country: &Country, whole: W
         _ => None,
     };
     let row = Row { owner, parent: None, part: None, name: text(&country.cells[0]), paint, art, value: whole.value, composition: whole.composition.as_deref().map(known_text) };
-    put(shown, ids, (slot, 0, 0, 0), row, None, None, tree.whole_ic.as_ref().map(Sum::value));
+    put(shown, ids, (slot, 0, 0, 0), row, None, None, Some(&Cell::Empty), tree.whole_ic.as_ref().map(Sum::value));
     for top in tree.tops.values() {
         let row = Row { owner, parent: None, part: Some(&top.part.key), name: top.part.name.clone(), paint: top.part.paint, art: top.part.art.clone(), value: top.sum.value(), composition: None };
-        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()), top.part.category.as_ref(), ic_of(tree, &top.ic));
+        put(shown, ids, (slot, top.part.code, 0, 0), row, keyed.as_deref_mut().zip(top.part.named.as_ref()), top.part.category.as_ref(), top.part.reworks.as_ref(), ic_of(tree, &top.ic));
         for mid in top.kids.values() {
             let row = Row { owner, parent: Some(&top.part.key), part: Some(&mid.part.key), name: mid.part.name.clone(), paint: mid.part.paint, art: mid.part.art.clone(), value: mid.sum.value(), composition: None };
-            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()), mid.part.category.as_ref(), ic_of(tree, &mid.ic));
+            put(shown, ids, (slot, top.part.code, mid.part.code, 0), row, keyed.as_deref_mut().zip(mid.part.named.as_ref()), mid.part.category.as_ref(), mid.part.reworks.as_ref(), ic_of(tree, &mid.ic));
             if !mid.kids.is_empty() {
                 let parent = format!("{}/{}", top.part.key, mid.part.key);
                 for leaf in mid.kids.values() {
                     let row = Row { owner, parent: Some(&parent), part: Some(&leaf.part.key), name: leaf.part.name.clone(), paint: leaf.part.paint, art: leaf.part.art.clone(), value: leaf.sum.value(), composition: None };
-                    put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()), leaf.part.category.as_ref(), ic_of(tree, &leaf.ic));
+                    put(shown, ids, (slot, top.part.code, mid.part.code, leaf.part.code), row, keyed.as_deref_mut().zip(leaf.part.named.as_ref()), leaf.part.category.as_ref(), leaf.part.reworks.as_ref(), ic_of(tree, &leaf.ic));
                 }
             }
         }
@@ -511,7 +517,7 @@ pub(crate) fn emit_part(shown: &mut Shown<Id>, keyed: &mut Keyed, palette: &Cate
     row.write_cells(&mut cells);
     cells.extend(palette.cells(part.category.as_ref()));
     if let Some(definitions) = moves {
-        cells.push(part.named.as_ref().map_or(Cell::Empty, |named| reworks_cell(definitions, named.key())));
+        cells.push(part.named.as_ref().map_or(Cell::Empty, |named| reworks_cell(definitions, &named.key())));
     }
     cells.push(Cell::Value(ic));
     shown.set(id, key, cells);

@@ -85,7 +85,7 @@ fn runs(reader: &Reader, line: &Line) -> Result<HashMap<u32, Arc<RunLooks>>, Str
 
 fn identities(reader: &Reader, line: &Line, localised: &Localised) -> Identities {
     let localisation = localised.get().map_err(|error| format!("Country names show tags: {error}"));
-    let localisation = localisation.as_ref().map(|held| *held).map_err(String::as_str);
+    let localisation = localisation.as_deref().map_err(String::as_str);
     let read = || -> Result<Identities, String> {
         let runs = runs(reader, line)?;
         let stretches: Vec<Stretch> = line.stretches.iter().map(|stretch| Stretch { run: stretch.run.0, first: stretch.first, last: stretch.last }).collect();

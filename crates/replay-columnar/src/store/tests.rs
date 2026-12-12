@@ -1070,3 +1070,31 @@ fn put_rows_rejects_duplicate_live_keys_by_name() {
     assert_eq!(unindexed.slot(0x88), Some(2));
     unindexed.try_index_keys().unwrap();
 }
+
+#[test]
+fn given_compacts_out_of_order_and_round_trips() {
+    let mut given = Given::default();
+    for i in 0..10_000u128 {
+        given.add((i << 32) | 7);
+    }
+    for i in (0..5_000u128).rev() {
+        given.add((i << 32) | 8);
+    }
+    for i in 0..10_000u128 {
+        assert!(given.holds((i << 32) | 7));
+        assert_eq!(given.holds((i << 32) | 8), i < 5_000);
+        assert!(!given.holds((i << 32) | 9));
+    }
+    let mut encoded = Vec::new();
+    given.encode(&mut encoded);
+    assert!(encoded.len() < 40_000, "compact given should be far smaller than 320 KB raw, got {}", encoded.len());
+    let mut at = 0;
+    let decoded = Given::decode(&encoded, &mut at).expect("decode given");
+    assert_eq!(at, encoded.len());
+    assert_eq!(decoded, given);
+    for i in [0u128, 4_999, 5_000, 9_999] {
+        assert!(decoded.holds((i << 32) | 7));
+        assert_eq!(decoded.holds((i << 32) | 8), i < 5_000);
+        assert!(!decoded.holds((i << 32) | 9));
+    }
+}

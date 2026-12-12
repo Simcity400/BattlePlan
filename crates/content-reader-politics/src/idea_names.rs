@@ -1,7 +1,18 @@
 use content_reader_localisation::localisation::{Argument, Localisation, View, localised_with};
 
-use crate::ideas::{Idea, IdeaContent};
+use crate::ideas::{IdeaContent, IdeaTags, StaticIdeas};
 use crate::names::NameLists;
+
+#[derive(Clone, Copy)]
+struct IdeaRef<'a> {
+    token: &'a str,
+    group: &'a str,
+    name: Option<&'a str>,
+    law: bool,
+    designer: bool,
+    level: i32,
+    position: i32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IdeaCountry<'a> {
@@ -36,7 +47,58 @@ pub fn idea_name(
     let Some(idea) = ideas.idea(token).map_err(|gap| gap.to_string())? else {
         return Ok(IdeaName::Key(token.to_owned()));
     };
-    if let Some(name) = idea.name.as_deref().filter(|name| !name.is_empty()) {
+    idea_name_for(
+        &ideas.tags,
+        names,
+        localisation,
+        IdeaRef {
+            token: &idea.token,
+            group: &idea.group,
+            name: idea.name.as_deref(),
+            law: idea.law,
+            designer: idea.designer,
+            level: idea.level,
+            position: idea.position,
+        },
+        country,
+    )
+}
+
+pub fn idea_name_static(
+    ideas: &StaticIdeas,
+    names: &NameLists,
+    localisation: &Localisation,
+    token: &str,
+    country: IdeaCountry<'_>,
+) -> Result<IdeaName, String> {
+    let Some(idea) = ideas.idea(token).map_err(|gap| gap.to_string())? else {
+        return Ok(IdeaName::Key(token.to_owned()));
+    };
+    idea_name_for(
+        &ideas.tags,
+        names,
+        localisation,
+        IdeaRef {
+            token: &idea.token,
+            group: ideas.group_of(idea),
+            name: idea.name.as_deref(),
+            law: idea.law,
+            designer: idea.designer,
+            level: idea.level,
+            position: idea.position,
+        },
+        country,
+    )
+}
+
+fn idea_name_for(
+    tags: &IdeaTags,
+    names: &NameLists,
+    localisation: &Localisation,
+    idea: IdeaRef<'_>,
+    country: IdeaCountry<'_>,
+) -> Result<IdeaName, String> {
+    if let Some(name) = idea.name.filter(|name| !name.is_empty()) {
         return Ok(IdeaName::Key(name.to_owned()));
     }
     let Some(look) = country.look else {
@@ -46,11 +108,11 @@ pub fn idea_name(
         ));
     };
     match (look.name_tag.is_empty(), look.civil_war) {
-        (true, _) => named(ideas, names, localisation, idea, country, look, false),
-        (false, Ok(civil_war)) => named(ideas, names, localisation, idea, country, look, civil_war),
+        (true, _) => named(tags, names, localisation, idea, country, look, false),
+        (false, Ok(civil_war)) => named(tags, names, localisation, idea, country, look, civil_war),
         (false, Err(reason)) => {
-            let at_peace = named(ideas, names, localisation, idea, country, look, false);
-            match named(ideas, names, localisation, idea, country, look, true) {
+            let at_peace = named(tags, names, localisation, idea, country, look, false);
+            match named(tags, names, localisation, idea, country, look, true) {
                 Ok(in_war) if at_peace.as_ref() == Ok(&in_war) => Ok(in_war),
                 _ => Err(format!(
                     "{} is a dynamic country, and whether it is in civil war is not known: {reason}",
@@ -62,15 +124,15 @@ pub fn idea_name(
 }
 
 fn named(
-    ideas: &IdeaContent,
+    tags: &IdeaTags,
     names: &NameLists,
     localisation: &Localisation,
-    idea: &Idea,
+    idea: IdeaRef<'_>,
     country: IdeaCountry<'_>,
     look: CountryLook<'_>,
     civil_war: bool,
 ) -> Result<IdeaName, String> {
-    let token = idea.token.as_str();
+    let token = idea.token;
     if !civil_war {
         let own = format!("{}_{token}", country.tag);
         if localisation.get(&own).is_some() {
@@ -81,7 +143,7 @@ fn named(
         }
     }
     if !idea.law && !idea.designer {
-        let kind = match ideas.tags.resolve(&idea.group) {
+        let kind = match tags.resolve(idea.group) {
             Ok(Some(category)) => category.kind.as_deref(),
             Ok(None) => {
                 return Err(format!(
@@ -102,7 +164,7 @@ fn named(
 fn generated_idea_name(
     names: &NameLists,
     localisation: &Localisation,
-    idea: &Idea,
+    idea: IdeaRef<'_>,
     country: IdeaCountry<'_>,
     look: CountryLook<'_>,
 ) -> Result<String, String> {

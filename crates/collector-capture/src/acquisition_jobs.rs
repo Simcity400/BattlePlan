@@ -2888,7 +2888,7 @@ fn run_with_memory(
             let slot = request.hour.rem_euclid(24);
             let fanout = lanes > 1
                 && (request.force_full
-                    || matches!(slot, 0 | 6 | 13 | 14 | 18)
+                    || matches!(slot, 0 | 6 | 13 | 14 | 18 | 22)
                     || LAST_SLOW_US.load(Ordering::Relaxed) >= 1_200);
             let prepared_slow = if fanout {
                 engine_allocation::advisory(|| {

@@ -155,6 +155,30 @@ pub struct Database {
 }
 
 impl Database {
+    pub fn strip_scripts(&mut self) {
+        self.categories.clear();
+        self.power_balance_categories.clear();
+        self.notes = Vec::new();
+        for decision in self.entries.values_mut() {
+            decision.cost = Vec::new();
+            decision.days_remove = Vec::new();
+            decision.highlight_conditions = Vec::new();
+            decision.target_root_trigger = Vec::new();
+            decision.target_trigger = Vec::new();
+            decision.target_arrays = Vec::new();
+            decision.target_states = Vec::new();
+            decision.complete_effect = Vec::new();
+            decision.remove_effect = Vec::new();
+            decision.cancel_effect = Vec::new();
+            decision.timeout_effect = Vec::new();
+            decision.modifier = Vec::new();
+            decision.targeted_modifier = Vec::new();
+            for icon in &mut decision.icons {
+                icon.trigger = Vec::new();
+            }
+        }
+    }
+
     pub fn roster(&self) -> Result<impl Iterator<Item = &Decision>, String> {
         if let Some(why) = self.unread.as_ref().or_else(|| self.cuts.first().map(|cut| &cut.why)) {
             return Err(why.clone());

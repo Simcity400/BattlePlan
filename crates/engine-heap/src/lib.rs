@@ -7,8 +7,13 @@ mod windows_heap;
 mod tests;
 
 use std::alloc::{GlobalAlloc, Layout};
+use std::cell::Cell;
 use std::ffi::{c_int, c_long, c_void};
 use libmimalloc_sys as _;
+
+thread_local! {
+    static CURRENT_HEAP: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+}
 
 pub struct Heap;
 #[cfg(windows)]
@@ -24,8 +29,14 @@ unsafe impl GlobalAlloc for Heap {
             // SAFETY: the nonzero layout fits the page backend's size and alignment.
             unsafe { pages::alloc(layout.size(), false) }
         } else {
-            // SAFETY: the caller supplied a valid nonzero layout to allocate.
-            unsafe { mi_malloc_aligned(layout.size(), layout.align()).cast() }
+            let heap = CURRENT_HEAP.with(Cell::get);
+            if heap.is_null() {
+                // SAFETY: the caller supplied a valid nonzero layout to allocate.
+                unsafe { mi_malloc_aligned(layout.size(), layout.align()).cast() }
+            } else {
+                // SAFETY: heap is a live mi_heap_t from Arena::enter and layout is nonzero.
+                unsafe { mi_heap_malloc_aligned(heap, layout.size(), layout.align()).cast() }
+            }
         }
     }
 
@@ -35,8 +46,14 @@ unsafe impl GlobalAlloc for Heap {
             // SAFETY: the nonzero layout fits the page backend's size and alignment.
             unsafe { pages::alloc(layout.size(), true) }
         } else {
-            // SAFETY: the caller supplied a valid nonzero layout to allocate.
-            unsafe { mi_zalloc_aligned(layout.size(), layout.align()).cast() }
+            let heap = CURRENT_HEAP.with(Cell::get);
+            if heap.is_null() {
+                // SAFETY: the caller supplied a valid nonzero layout to allocate.
+                unsafe { mi_zalloc_aligned(layout.size(), layout.align()).cast() }
+            } else {
+                // SAFETY: heap is a live mi_heap_t from Arena::enter and layout is nonzero.
+                unsafe { mi_heap_zalloc_aligned(heap, layout.size(), layout.align()).cast() }
+            }
         }
     }
 
@@ -191,6 +208,11 @@ const COMMITTED: usize = 10;
 unsafe extern "C" {
     fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void;
     fn mi_zalloc_aligned(size: usize, alignment: usize) -> *mut c_void;
+    fn mi_heap_new() -> *mut c_void;
+    fn mi_heap_delete(heap: *mut c_void);
+    fn mi_heap_collect(heap: *mut c_void, force: bool);
+    fn mi_heap_malloc_aligned(heap: *mut c_void, size: usize, alignment: usize) -> *mut c_void;
+    fn mi_heap_zalloc_aligned(heap: *mut c_void, size: usize, alignment: usize) -> *mut c_void;
     fn mi_usable_size(pointer: *const c_void) -> usize;
     fn mi_free(pointer: *mut c_void);
     fn mi_option_set(option: c_int, value: c_long);
@@ -201,12 +223,54 @@ unsafe extern "C" {
     fn mi_good_size(size: usize) -> usize;
 }
 
+fn arena_create() -> *mut () {
+    // SAFETY: mi_heap_new takes no arguments and returns an owned mi_heap_t or null.
+    unsafe { mi_heap_new() }.cast()
+}
+
+fn arena_enter(ptr: *mut ()) -> *mut () {
+    CURRENT_HEAP.with(|cell| cell.replace(ptr.cast())).cast()
+}
+
+fn arena_leave(prev: *mut ()) {
+    CURRENT_HEAP.with(|cell| cell.set(prev.cast()));
+}
+
+fn arena_collect(ptr: *mut ()) {
+    if !ptr.is_null() {
+        // SAFETY: ptr is a live mi_heap_t owned by Arena.
+        unsafe { mi_heap_collect(ptr.cast(), true) };
+    }
+    pages::release_all();
+}
+
+fn arena_delete(ptr: *mut ()) {
+    if !ptr.is_null() {
+        // SAFETY: ptr is a live mi_heap_t owned by Arena being dropped with no active guards.
+        unsafe {
+            mi_heap_collect(ptr.cast(), true);
+            mi_heap_delete(ptr.cast());
+        }
+        pages::release_all();
+    }
+}
+
+static ARENA_OPS: engine_allocation::ArenaOps = engine_allocation::ArenaOps {
+    create: arena_create,
+    enter: arena_enter,
+    leave: arena_leave,
+    collect: arena_collect,
+    delete: arena_delete,
+};
+
 pub fn return_freed_memory_promptly() {
     for (option, value) in SET {
         // SAFETY: SET carries option IDs and values for the pinned mimalloc version.
         unsafe { mi_option_set(option, value) };
     }
     engine_allocation::set_collect(Some(collect_gentle));
+    engine_allocation::set_collect_now(Some(return_freed));
+    engine_allocation::set_arena_ops(Some(&ARENA_OPS));
 }
 
 pub fn retention() -> (i32, Vec<(&'static str, i64)>) {
@@ -280,7 +344,9 @@ pub fn collect_gentle() {
 pub fn return_freed() {
     // SAFETY: mimalloc allows its collection routine to be called on the current thread.
     unsafe { mi_collect(true) };
-    pages::release_expired();
+    pages::release_all();
+    #[cfg(windows)]
+    windows_heap::compact();
 }
 
 pub fn collect_periodic() {

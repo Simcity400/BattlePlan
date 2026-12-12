@@ -871,11 +871,19 @@ impl LandBattleDetailsFold {
         self.last_lit_hour = None;
     }
 
-    fn publish(&mut self, key: LandBattleKey) {
+    fn publish(&mut self, key: LandBattleKey, close: bool) {
         let tracked = tracked_key(key);
         let Some(state) = self.tracked.get(&tracked) else { return };
         let cells = state.cells();
-        if state.last_cells.as_ref() == Some(&cells) && state.last_named == state.named && state.pending_children.is_empty() {
+        let unchanged = state.last_cells.as_ref() == Some(&cells) && state.last_named == state.named && state.pending_children.is_empty();
+        if unchanged {
+            if close {
+                let (born, id) = (state.born, state.id);
+                if state.last_cells.is_some() {
+                    self.out.close(born, id);
+                }
+                self.tracked.remove(&tracked);
+            }
             return;
         }
         let Some(state) = self.tracked.get_mut(&tracked) else { return };
@@ -884,16 +892,23 @@ impl LandBattleDetailsFold {
         state.last_cells = Some(cells.clone());
         state.last_named.clone_from(&state.named);
         let (born, id) = (state.born, state.id);
+        let closed = close || key.result_only_hour.is_some();
         if is_new {
             let index = vec![(COL_COMBAT as u8, key.combat)];
             let birth = Birth { id, index, cells, children };
-            if key.result_only_hour.is_some() {
+            if closed {
                 self.out.born_closed(birth);
             } else {
                 self.out.born(birth);
             }
         } else {
             self.out.amend(Amendment { index: Vec::new(), born, id, cells, children });
+            if closed {
+                self.out.close(born, id);
+            }
+        }
+        if closed {
+            self.tracked.remove(&tracked);
         }
     }
 }
@@ -993,9 +1008,10 @@ impl Stream for LandBattleDetailsFold {
             .collect();
 
         let mut touched: BTreeSet<LandBattleKey> = BTreeSet::new();
+        let mut to_close: HashSet<LandBattleKey> = HashSet::new();
 
         for (&(combat, start), &row) in &current_live {
-            if ended_live_this_hour.contains(&(combat, start)) {
+            if ended_live_this_hour.contains(&(combat, start)) || self.seen_ends.contains_key(&(combat, start)) {
                 continue;
             }
             let key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
@@ -1376,6 +1392,7 @@ impl Stream for LandBattleDetailsFold {
             }
 
             touched.insert(key);
+            to_close.insert(key);
         }
 
         let prev_live: Vec<(u64, i32)> = self.live_keys.keys().copied().collect();
@@ -1408,7 +1425,8 @@ impl Stream for LandBattleDetailsFold {
         }
 
         for key in touched {
-            self.publish(key);
+            let close = to_close.contains(&key);
+            self.publish(key, close);
         }
         self.last_lit_hour = Some(at.hour);
     }

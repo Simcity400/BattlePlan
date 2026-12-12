@@ -44,6 +44,7 @@ impl GameFacts {
         let thread = std::thread::Builder::new()
             .name("game facts".into())
             .spawn(move || {
+                let _ = job_priority::worker(true);
                 let _packed = packed;
                 if packed_already(&file, &identity) {
                     return Ok("kept as the session packed them".to_owned());
@@ -199,6 +200,7 @@ fn pack(
     .map_err(|error| error.to_string())?;
     let bytes =
         replay::campaign::encode_session_facts(identity, &pack).map_err(|e| e.to_string())?;
+    drop(pack);
     let staged = file.with_extension("bin.tmp");
     std::fs::write(&staged, &bytes)
         .and_then(|()| std::fs::rename(&staged, file))
@@ -211,6 +213,8 @@ fn pack(
             let _ = std::fs::remove_file(&cache_tmp);
         }
     }
+    drop(bytes);
+    engine_allocation::collect();
     Ok(format!(
         "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",
         stats.files,

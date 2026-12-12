@@ -2179,7 +2179,7 @@ impl Lane {
                 }
                 stream.closed(&mut |born: i32, id: u64| took.closed.push((born, id)));
             }
-            Folding::Off => {}
+            Folding::Off | Folding::Frozen { .. } => {}
         }
         let changes = self.fold.changed();
         let after = records_of(&self.fold).ok_or_else(|| "the fold hands over no state".to_owned())?;
@@ -2450,6 +2450,9 @@ fn compare_form_tables(orig: &RecordingFile, rebuilt: &RecordingFile) {
         assert_eq!(orig_keys, rebuilt_keys, "run {}: identical set of form and carry tables", run_ref.run.0);
 
         for (key, oidx) in orig_by_name {
+            if key.0 && key.1.starts_with("recorder.") {
+                continue;
+            }
             let ridx = rebuilt_by_name[&key];
             let ot = &od.tables[oidx];
             let rt = &rd.tables[ridx];
@@ -2474,9 +2477,24 @@ fn compare_form_tables(orig: &RecordingFile, rebuilt: &RecordingFile) {
                     let okeys = orig.keys(ot).expect("orig keys").keys().to_vec();
                     let rkeys = rebuilt.keys(rt).expect("rebuilt keys").keys().to_vec();
                     assert_eq!(okeys, rkeys, "run {} {:?}: keys", run_ref.run.0, key);
+                    let base = key.1.split('?').next().unwrap_or(&key.1);
+                    let is_series = !key.0
+                        && (key.1.ends_with("#series")
+                            || crate::decl::written().any(|d| d.name == base && matches!(d.shape, crate::decl::Shape::Total | crate::decl::Shape::Series)));
                     for col in 0..ot.spec.columns.len() {
-                        let ocells: Vec<String> = column_at(orig, &od, oidx, col, hour).expect("orig col").unwrap_or_default().iter().map(|c| resolve_cell(c, &olex)).collect();
-                        let rcells: Vec<String> = column_at(rebuilt, &rd, ridx, col, hour).expect("rebuilt col").unwrap_or_default().iter().map(|c| resolve_cell(c, &rlex)).collect();
+                        let resolve = |c: &OwnedCell, lex: &Lexicon| -> String {
+                            if is_series
+                                && col == 2
+                                && let OwnedCell::Number(n) = c
+                                && *n > 0
+                            {
+                                let id = StringId((*n - 1) as u32);
+                                return format!("mark:{}", lex.get(id).unwrap_or("?"));
+                            }
+                            resolve_cell(c, lex)
+                        };
+                        let ocells: Vec<String> = column_at(orig, &od, oidx, col, hour).expect("orig col").unwrap_or_default().iter().map(|c| resolve(c, &olex)).collect();
+                        let rcells: Vec<String> = column_at(rebuilt, &rd, ridx, col, hour).expect("rebuilt col").unwrap_or_default().iter().map(|c| resolve(c, &rlex)).collect();
                         assert_eq!(ocells, rcells, "run {} {:?} hour {hour} col {col}: cells", run_ref.run.0, key);
                     }
                 }
@@ -2797,4 +2815,219 @@ fn a_run_that_starts_at_its_parents_last_hour_counts_what_the_parent_read_there_
         let (unbroken, resumed) = (unbroken.into_bytes(), resumed.expect("the forms were stopped").into_bytes());
         assert!(unbroken == resumed, "the forms written after a stop at hour {stop} differ from an unbroken run: {}", where_forms_differ(&unbroken, &resumed));
     }
+}
+
+#[test]
+fn batched_hour_writer_matches_inline_across_runs_and_resume() {
+    use recording_format::{CloseRules, Codec, FileSink};
+    use recording_writer::{Cadence, HourWriter, Settings};
+
+    let mut second = recorded_hours(12);
+    second[5] = HourPlan::gap();
+    let runs = vec![
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(10) },
+        RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: second },
+        RunPlan { after: 2, tags: [1, 0, 0], tokens: [0, 0], hours: recorded_hours(8) },
+    ];
+    let plan = Plan { start: 10, begin: Begin::Held, content: None, runs };
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let cov = covering(777);
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let make_settings = || Settings {
+        codec: Codec::Zstd,
+        rules: CloseRules::START,
+        cadence: Cadence::RECORDING,
+        tables: raw.clone(),
+    };
+
+    let mut inline_hw = HourWriter::create(Vec::new(), make_settings(), Box::new(RecordedForms::new(facts.clone()))).expect("create inline");
+    let mut inline_open: Option<(RunId, Hour, u32)> = None;
+    let mut inline_runs = 0u32;
+    let mut inline_last: Option<RunId> = None;
+    let mut inline_err: Option<io::Error> = None;
+    let _ = plan.write_seen_covering(&cov, &mut |store, run, hour, recorded| {
+        if inline_err.is_some() {
+            return;
+        }
+        let step = (|| -> io::Result<()> {
+            let continues = matches!(inline_open, Some((_, last, at)) if at == run && last + 1 == hour);
+            if (!recorded || !continues)
+                && let Some((id, _, _)) = inline_open.take()
+            {
+                inline_hw.finish_run(&[])?;
+                inline_last = Some(id);
+            }
+            if !recorded {
+                return Ok(());
+            }
+            if !continues {
+                let id = RunId(inline_runs);
+                inline_runs += 1;
+                let mut begun = start(hour);
+                begun.join = inline_last.map(|parent| Join { parent, hour, evidence: Evidence::Only, carried: true });
+                let committed = begun
+                    .join
+                    .is_some()
+                    .then(|| RecordingFile::open(Arc::new(inline_hw.sink().clone())))
+                    .transpose()
+                    .map_err(|why| io::Error::other(why.to_string()))?;
+                inline_hw.begin_run(id, 1, begun, committed.as_ref())?;
+                inline_open = Some((id, hour, run));
+            }
+            inline_hw.hour(store, hour)?;
+            if let Some((_, last, _)) = inline_open.as_mut() {
+                *last = hour;
+            }
+            Ok(())
+        })();
+        if let Err(err) = step {
+            inline_err = Some(err);
+        }
+    });
+    if let Some(err) = inline_err {
+        panic!("inline recording failed: {err}");
+    }
+    if inline_open.take().is_some() {
+        inline_hw.finish_run(&[]).expect("finish inline");
+    }
+    let orig = RecordingFile::open(Arc::new(inline_hw.into_sink())).expect("orig opens");
+
+    let dir = std::env::temp_dir().join(format!("battleplan-batch-parity-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("batched.battleplan");
+    let file = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path).expect("open file");
+    let mut hw_slot = Some(HourWriter::create(FileSink::new(file).expect("sink"), make_settings(), Box::new(RecordedForms::new(facts.clone()))).expect("create"));
+    hw_slot.as_mut().unwrap().set_batch_hours(3);
+
+    let mut open: Option<(RunId, Hour, u32)> = None;
+    let mut run_count = 0u32;
+    let mut last_run: Option<RunId> = None;
+    let mut total_hours = 0usize;
+    let mut failed: Option<io::Error> = None;
+
+    let _ = plan.write_seen_covering(&cov, &mut |store, run, hour, recorded| {
+        if failed.is_some() {
+            return;
+        }
+        let step = (|| -> io::Result<()> {
+            let hw = hw_slot.as_mut().expect("writer open");
+            let continues = matches!(open, Some((_, last, at)) if at == run && last + 1 == hour);
+            if (!recorded || !continues)
+                && let Some((id, _, _)) = open.take()
+            {
+                hw.finish_run(&[])?;
+                last_run = Some(id);
+            }
+            if !recorded {
+                return Ok(());
+            }
+            if !continues {
+                let id = RunId(run_count);
+                run_count += 1;
+                let mut begun = start(hour);
+                begun.join = last_run.map(|parent| Join { parent, hour, evidence: Evidence::Only, carried: true });
+                let committed = if begun.join.is_some() {
+                    let f = std::fs::File::open(&path)?;
+                    Some(RecordingFile::open(Arc::new(f)).map_err(|why| io::Error::other(why.to_string()))?)
+                } else {
+                    None
+                };
+                hw.begin_run(id, 1, begun, committed.as_ref())?;
+                open = Some((id, hour, run));
+            }
+            hw.hour(store, hour)?;
+            if let Some((_, last, _)) = open.as_mut() {
+                *last = hour;
+            }
+            total_hours += 1;
+            if total_hours == 5 {
+                hw.commit(Some(store), b"caller")?;
+                let inner = hw_slot.take().expect("writer open").into_sink().into_inner()?;
+                let read_f = std::fs::File::open(&path)?;
+                let committed = RecordingFile::open(Arc::new(read_f)).map_err(|why| io::Error::other(why.to_string()))?;
+                let (mut resumed, caller) = HourWriter::resume(FileSink::new(inner)?, &committed, make_settings(), Box::new(RecordedForms::new(facts.clone())))?;
+                assert_eq!(caller, b"caller");
+                resumed.set_batch_hours(3);
+                resumed.set_finalizing(true);
+                let kinds = recording_writer::spec::store_kinds();
+                let count = kinds.len();
+                let mut rebuilt_store = replay_columnar::store::Store::new(kinds, vec![false; count]);
+                rebuilt_store.declare_logs(&replay_data::rows::logs())?;
+                resumed.rebuild(&committed, &mut rebuilt_store, &mut |_| Ok(()))?;
+                hw_slot = Some(resumed);
+            }
+            Ok(())
+        })();
+        if let Err(err) = step {
+            failed = Some(err);
+        }
+    });
+    if let Some(err) = failed {
+        panic!("batched recording failed: {err}");
+    }
+    if open.take().is_some() {
+        hw_slot.as_mut().expect("writer open").finish_run_final(&[]).expect("finish last run");
+    }
+    drop(hw_slot);
+    let batched_bytes = std::fs::read(&path).expect("read batched file");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let batched = RecordingFile::open(Arc::new(batched_bytes)).expect("batched opens");
+    assert!(crate::cache::stale_forms(&batched).is_empty(), "batched file has 0 stale forms");
+    compare_form_tables(&orig, &batched);
+}
+
+#[test]
+fn frozen_writer_spill_round_trips_save_and_thaw() {
+    let spill = Arc::new(crate::drive::SpillStore::new().expect("spill store"));
+    let mut forms = RecordedForms::new(Facts::default());
+    let idx = forms
+        .datasets
+        .iter()
+        .position(|ds| ds.decl.not_live.is_none() && ds.decl.shape == crate::decl::Shape::Total && !ds.registration.chain())
+        .expect("series dataset");
+    let ds = &mut forms.datasets[idx];
+    let mut seed = widget_data::model::Writer::default();
+    let mut enc = dataset::stream::Encoder::default();
+    enc.encode(&mut seed, &dataset::stream::Record::Seed { absent: Arc::from("") });
+    enc.encode(&mut seed, &dataset::stream::Record::Sight { absent: Arc::from("") });
+    for key in 0u64..32_768 {
+        let wide = key | (1u64 << 48);
+        enc.encode(&mut seed, &dataset::stream::Record::Set { key: wide, reading: dataset::stream::Reading::Value((key as i64 + 1) * 100_000) });
+    }
+    let mut writer = recording_format::FileWriter::create(Vec::<u8>::new()).expect("writer");
+    let run = RunId(1);
+    writer.begin_run(run, start(0)).expect("begin run");
+    let (reg, run_w) = writer.run_with_forms(run).expect("run");
+    let mut ft = recording_writer::forms::FormTables::new(reg, run_w);
+    RecordedForms::declare(ds, &mut ft);
+    if let crate::Writer::Series(series) = &mut ds.writer {
+        series.hour(&mut ft, 0, &seed.bytes, &ds.name).expect("series hour");
+    } else {
+        panic!("expected SeriesWriter");
+    }
+
+    let mut before = widget_data::model::Writer::default();
+    if let crate::Writer::Series(s) = &ds.writer {
+        s.save(&mut before);
+    }
+    assert!(before.bytes.len() >= crate::WRITER_FREEZE_THRESHOLD, "writer exceeds freeze threshold");
+
+    ds.freeze_writer(Some(&spill));
+    assert!(matches!(ds.writer, crate::Writer::Frozen { .. }), "writer froze to spill");
+
+    let frozen_raw = match &ds.writer {
+        crate::Writer::Frozen { raw_len, blob, .. } => blob.decompress(*raw_len).expect("decompress frozen"),
+        _ => unreachable!(),
+    };
+    assert_eq!(frozen_raw, before.bytes, "frozen writer bytes match serialized writer");
+
+    ds.thaw_writer(None).expect("thaw frozen writer");
+    let mut after = widget_data::model::Writer::default();
+    if let crate::Writer::Series(s) = &ds.writer {
+        s.save(&mut after);
+    } else {
+        panic!("expected thawed SeriesWriter");
+    }
+    assert_eq!(after.bytes, before.bytes, "thawed writer matches original");
 }

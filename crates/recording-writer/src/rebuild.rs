@@ -187,30 +187,35 @@ impl Place<'_> {
         let kinds: Vec<Held> = store.kinds(table).to_vec();
         let alive_cells = column(self.file, self.dir, at, Field::Alive, hour)?;
         let slots = column(self.file, self.dir, at, Field::Slot, hour)?;
-        let values: Vec<Vec<OwnedCell>> = (0..kinds.len()).map(|field| column(self.file, self.dir, at, Field::Value(field as u16), hour)).collect::<io::Result<_>>()?;
-        let reads = match (status, held.spec.column(Field::Read)) {
-            (Status::Truncated { .. }, Some(_)) => column(self.file, self.dir, at, Field::Read, hour)?,
-            _ => Vec::new(),
-        };
-        let mut read = Vec::new();
-        let mut changes = store.table(table)?;
-        for (ordinal, &key) in keys.keys().iter().enumerate() {
-            if !alive(&alive_cells, ordinal) {
-                continue;
+        let mut live_rows: Vec<(usize, u32)> = Vec::new();
+        {
+            let mut changes = store.table(table)?;
+            for (ordinal, &key) in keys.keys().iter().enumerate() {
+                if !alive(&alive_cells, ordinal) {
+                    continue;
+                }
+                let slot = match slots.get(ordinal) {
+                    Some(&OwnedCell::Number(slot)) => u32::try_from(slot).map_err(|_| invalid(format!("table {table} holds a row slot past 32 bits")))?,
+                    _ => return Err(invalid(format!("table {table} holds a live row without its slot"))),
+                };
+                changes.insert_given_at(slot, key)?;
+                live_rows.push((ordinal, slot));
             }
-            let slot = match slots.get(ordinal) {
-                Some(&OwnedCell::Number(slot)) => u32::try_from(slot).map_err(|_| invalid(format!("table {table} holds a row slot past 32 bits")))?,
-                _ => return Err(invalid(format!("table {table} holds a live row without its slot"))),
-            };
-            changes.insert_given_at(slot, key)?;
-            for (field, &kind) in kinds.iter().enumerate() {
-                let cell = values[field].get(ordinal).cloned().unwrap_or(OwnedCell::Unrecorded);
+        }
+        drop(keys);
+        drop(alive_cells);
+        drop(slots);
+        for (field, &kind) in kinds.iter().enumerate() {
+            let col = column(self.file, self.dir, at, Field::Value(field as u16), hour)?;
+            let mut changes = store.table(table)?;
+            for &(ordinal, slot) in &live_rows {
+                let cell = col.get(ordinal).unwrap_or(&OwnedCell::Unrecorded);
                 match cell {
                     OwnedCell::Unrecorded | OwnedCell::Absent => changes.unrecord(slot, field)?,
                     OwnedCell::Missing(_) if kind == Held::OptionalI64 => changes.write(slot, field, Put::OptionalI64(None))?,
                     OwnedCell::Missing(_) if kind == Held::OptionalU64 => changes.write(slot, field, Put::OptionalU64(None))?,
                     OwnedCell::Missing(_) => return Err(invalid(format!("table {table} holds a missing cell the recorder never writes"))),
-                    OwnedCell::Number(number) => {
+                    &OwnedCell::Number(number) => {
                         let put = match kind {
                             Held::U8 => Put::U8(number as u8),
                             Held::I8 => Put::I8(number as i8),
@@ -233,11 +238,11 @@ impl Place<'_> {
                         Held::Bytes => {
                             let id = match ids.texts.get(&text_key(table, field as u16, ordinal as u32)) {
                                 Some(&id) => id,
-                                None => self.id(&bytes)?,
+                                None => self.id(bytes)?,
                             };
                             changes.write(slot, field, Put::Bytes(id))?;
                         }
-                        Held::Opaque => changes.write(slot, field, Put::Opaque(&bytes))?,
+                        Held::Opaque => changes.write(slot, field, Put::Opaque(bytes))?,
                         Held::U32List => {
                             let items: Vec<u32> = bytes.chunks_exact(4).map(|item| u32::from_le_bytes(item.try_into().expect("four bytes"))).collect();
                             changes.write(slot, field, Put::U32List(&items))?;
@@ -259,13 +264,20 @@ impl Place<'_> {
                     },
                 }
             }
-            if matches!(reads.get(ordinal), Some(OwnedCell::Number(1))) {
-                read.push(slot);
-            }
         }
         if matches!(status, Status::Truncated { .. }) {
+            let reads = match held.spec.column(Field::Read) {
+                Some(_) => column(self.file, self.dir, at, Field::Read, hour)?,
+                None => Vec::new(),
+            };
+            let mut read = Vec::new();
+            for &(ordinal, slot) in &live_rows {
+                if matches!(reads.get(ordinal), Some(OwnedCell::Number(1))) {
+                    read.push(slot);
+                }
+            }
             read.sort_unstable();
-            changes.read_rows(&read)?;
+            store.table(table)?.read_rows(&read)?;
         }
         Ok(())
     }

@@ -967,3 +967,24 @@ fn reclaim_empty_slabs_decommits_subpage_4k_pages_and_zeroes_reused_allocations(
         });
     }
 }
+
+#[test]
+fn dealloc_and_alloc_after_detach_do_not_touch_freed_memory() {
+    let heap = PrivateHeap::new();
+    let small = Layout::from_size_align(64, 16).unwrap();
+    let large = Layout::from_size_align(32 * 1024, 16).unwrap();
+    let overaligned = Layout::from_size_align(64, 64).unwrap();
+    let p_small = unsafe { heap.alloc(small) };
+    let p_large = unsafe { heap.alloc(large) };
+    let p_over = unsafe { heap.alloc(overaligned) };
+    assert!(!p_small.is_null() && !p_large.is_null() && !p_over.is_null());
+    assert!(unsafe { heap.detach(DLL_PROCESS_DETACH, ptr::null_mut()) });
+    unsafe {
+        heap.dealloc(p_small, small);
+        heap.dealloc(p_large, large);
+        heap.dealloc(p_over, overaligned);
+        assert!(heap.alloc(small).is_null());
+        assert!(heap.alloc_zeroed(small).is_null());
+        assert!(heap.realloc(p_small, small, 128).is_null());
+    }
+}

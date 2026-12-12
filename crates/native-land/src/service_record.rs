@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, KeptSet};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Birth, LogOut};
 use dataset::rows::reason;
@@ -183,7 +183,7 @@ pub struct ServiceRecord {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     fields: Fields,
-    participated: Kept<(u64, i32, u64), ()>,
+    participated: KeptSet<(u64, i32, u64)>,
     emitted_history: Kept<u128, i32>,
     was_dark: bool,
     told: handover::Scalars,
@@ -360,7 +360,7 @@ impl ServiceRecord {
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
             fields: Fields::new(),
-            participated: Kept::new(),
+            participated: KeptSet::new(),
             emitted_history: Kept::new(),
             was_dark: true,
             told: handover::Scalars::default(),
@@ -519,6 +519,19 @@ impl Stream for ServiceRecord {
                 continue;
             };
             let combat_id = combat_key as u64;
+            let new_att: Vec<u64> = combats
+                .u64s(self.fields.combat[1], combat_slot)
+                .and_then(Result::ok)
+                .map(|list| list.into_iter().filter(|&div_id| !self.participated.contains_key(&(combat_id, start_hour, div_id))).collect())
+                .unwrap_or_default();
+            let new_def: Vec<u64> = combats
+                .u64s(self.fields.combat[2], combat_slot)
+                .and_then(Result::ok)
+                .map(|list| list.into_iter().filter(|&div_id| !self.participated.contains_key(&(combat_id, start_hour, div_id))).collect())
+                .unwrap_or_default();
+            if new_att.is_empty() && new_def.is_empty() {
+                continue;
+            }
             let province = combats.number(self.fields.combat[0], combat_slot).and_then(|v| u32::try_from(v).ok()).filter(|&p| p != 0);
             let (att_other, def_other) = if sides.complete()
                 && let Some(side_slot) = sides.find(combat_key)
@@ -549,8 +562,7 @@ impl Stream for ServiceRecord {
             let entry_key = NameKey::List(vec![NameKey::Code(BATTLE_ENTRY), place_key(place_query(province, &place_tables).as_ref())]);
             let [art, title, place] = named_cells(&entry_key);
             let battle_key = LandBattleKey { combat: combat_id, start_hour, result_only_hour: None }.encode();
-            for (col, other_slot) in [(self.fields.combat[1], att_other), (self.fields.combat[2], def_other)] {
-                let Some(Ok(participants)) = combats.u64s(col, combat_slot) else { continue };
+            for (participants, other_slot) in [(new_att, att_other), (new_def, def_other)] {
                 for div_id in participants {
                     if self.participated.contains_key(&(combat_id, start_hour, div_id)) {
                         continue;
@@ -576,16 +588,33 @@ impl Stream for ServiceRecord {
         }
 
         if !rescan && (!history.whole || history.resumed) && !history.moved && !history.deleted().is_empty() {
-            let available_summaries: BTreeSet<u64> = history
-                .rows()
-                .into_iter()
-                .filter(|&(slot, key)| history_list(key) == HISTORY_SUMMARY && history.number(self.fields.hist[0], slot).unwrap_or(0) != 0)
-                .map(|(_, key)| history_division(key))
+            let live_deleted: Vec<(u128, u64)> = history
+                .deleted()
+                .iter()
+                .filter_map(|&(_, key)| {
+                    if history_list(key) == HISTORY_SUMMARY || !self.emitted_history.contains_key(&key) {
+                        return None;
+                    }
+                    let div = history_division(key);
+                    divisions.find(u128::from(div)).map(|_| (key, div))
+                })
                 .collect();
-            for &(_, key) in history.deleted() {
-                let div = history_division(key);
-                if history_list(key) != HISTORY_SUMMARY && divisions.find(u128::from(div)).is_some() && available_summaries.contains(&div) {
-                    self.emitted_history.remove(&key);
+            if !live_deleted.is_empty() {
+                let target_divs: BTreeSet<u64> = live_deleted.iter().map(|&(_, div)| div).collect();
+                let available_summaries: BTreeSet<u64> = history
+                    .rows()
+                    .into_iter()
+                    .filter(|&(slot, key)| {
+                        history_list(key) == HISTORY_SUMMARY
+                            && target_divs.contains(&history_division(key))
+                            && history.number(self.fields.hist[0], slot).unwrap_or(0) != 0
+                    })
+                    .map(|(_, key)| history_division(key))
+                    .collect();
+                for (key, div) in live_deleted {
+                    if available_summaries.contains(&div) {
+                        self.emitted_history.remove(&key);
+                    }
                 }
             }
         }
@@ -789,5 +818,9 @@ impl Stream for ServiceRecord {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn shed(&mut self) {
+        self.participated.freeze_cold();
     }
 }

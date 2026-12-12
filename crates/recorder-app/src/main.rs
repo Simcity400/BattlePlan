@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[global_allocator]
+static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
+
 mod agent;
 mod commands;
 mod fault;
@@ -577,6 +580,8 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 fn main() {
+    engine_heap::return_freed_memory_promptly();
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(2).build_global();
     let first = std::env::args_os().nth(1);
     if first.as_ref().is_some_and(|arg| arg == replay_settings::recorder_settings::STARTED_WITH_REPLAY) && startup::held_by_a_job() {
         return;

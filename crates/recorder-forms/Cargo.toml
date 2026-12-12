@@ -13,6 +13,7 @@ doctest = false
 blake3.workspace = true
 branch-links.workspace = true
 dataset.workspace = true
+engine-allocation.workspace = true
 engagement-fold.workspace = true
 job-priority.workspace = true
 rayon.workspace = true

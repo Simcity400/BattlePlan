@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, Scalars};
+use dataset::handover::{self, Kept, KeptSet, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::reason;
@@ -731,6 +731,8 @@ pub(crate) struct DecodedHistory {
     read_hour: i32,
     coverage: EventFeedCoverage,
     script_refusals: u8,
+    refused_actors: HashSet<(u64, u32)>,
+    by_seq: HashMap<(u64, u64), Option<usize>>,
     events: Vec<EventFeedEvent>,
 }
 
@@ -769,7 +771,22 @@ impl HistoryReader {
         let mut decoder = Decoder::new(bytes);
         let events = history_columns::decode(&stub, &mut decoder).map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
         decoder.finish().map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
-        Ok(DecodedHistory { generation, read_hour, coverage, script_refusals, events })
+        let mut refused_actors = HashSet::new();
+        let mut by_seq: HashMap<(u64, u64), Option<usize>> = HashMap::with_capacity(events.len());
+        for (idx, ev) in events.iter().enumerate() {
+            if matches!(
+                ev.script.and_then(|script| script.change),
+                Some(EventFeedScriptChange::Decision(change))
+                    if matches!(change.operation, Operation::Refused | Operation::Invalidate)
+            ) {
+                refused_actors.insert((ev.generation, ev.actor.id));
+            }
+            by_seq
+                .entry((ev.generation, ev.sequence))
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(idx));
+        }
+        Ok(DecodedHistory { generation, read_hour, coverage, script_refusals, refused_actors, by_seq, events })
     }
 
     #[expect(clippy::too_many_arguments, reason = "Decision lifecycle lookup checks the event's generation, sequence, read hour, actor, instance and lifecycle against the history pack")]
@@ -799,22 +816,13 @@ impl HistoryReader {
         {
             return Lifecycle::NotRecorded { reason: decisions::EVENT_FEED_HISTORY_INCOMPLETE };
         }
-        let owner_refused = pack.events.iter().any(|ev| {
-            ev.generation == generation
-                && ev.actor.id == actor_id
-                && matches!(
-                    ev.script.and_then(|script| script.change),
-                    Some(EventFeedScriptChange::Decision(change))
-                        if matches!(change.operation, Operation::Refused | Operation::Invalidate)
-                )
-        });
-        if owner_refused {
+        if pack.refused_actors.contains(&(generation, actor_id)) {
             return Lifecycle::NotRecorded { reason: decisions::COUNTRY_DECISION_STATE_REFUSED };
         }
-        let mut matched = pack.events.iter().filter(|ev| ev.generation == generation && ev.sequence == sequence);
-        let (Some(ev), None) = (matched.next(), matched.next()) else {
+        let Some(&Some(idx)) = pack.by_seq.get(&(generation, sequence)) else {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         };
+        let ev = &pack.events[idx];
         if ev.source as u8 != kind || ev.actor.id != actor_id {
             return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
         }
@@ -1056,7 +1064,7 @@ pub struct FeedLog {
     look: LookTracker,
     history: HistoryReader,
     fields: [usize; 21],
-    seen: Kept<u128, ()>,
+    seen: KeptSet<u128>,
     partial_reads: Kept<i32, ()>,
     open: Kept<(u64, u64), u64>,
     occurrences: Kept<u64, Occurrence>,
@@ -1386,7 +1394,7 @@ impl FeedLog {
             look: LookTracker::new(),
             history: HistoryReader::new(),
             fields: FEED_FIELDS.map(|name| fold::column(TableId::FeedEvents, name)),
-            seen: Kept::new(),
+            seen: KeptSet::new(),
             partial_reads: Kept::new(),
             open: Kept::new(),
             occurrences: Kept::new(),
@@ -1837,7 +1845,7 @@ impl FeedLog {
         let which = self.which;
         let touched: Vec<u64> = self.occurrences.iter().filter(|(_, o)| o.touched).map(|(&id, _)| id).collect();
         let mut ended_any = false;
-        let held: std::collections::HashSet<u64> = if which == Which::Choices { self.open.iter().map(|(_, &id)| id).collect() } else { std::collections::HashSet::new() };
+        let held: HashSet<u64> = if which == Which::Choices { self.open.iter().map(|(_, &id)| id).collect() } else { HashSet::new() };
         for id in touched {
             let Some(occurrence) = self.occurrences.get_mut(&id) else { continue };
             occurrence.touched = false;
@@ -1870,7 +1878,10 @@ impl FeedLog {
             self.keyed.set(&RowKey::new(id.to_string()), named);
             let children = std::mem::take(&mut occurrence.children);
             let born = occurrence.born;
-            let ended = which == Which::Choices && (matches!(occurrence.card_status, Some(CardStatus::Completed | CardStatus::TimedOut)) || (occurrence.card_status == Some(CardStatus::Active) && !held.contains(&id)));
+            let ended = match which {
+                Which::Decisions => occurrence.latest_end.is_some(),
+                Which::Choices => matches!(occurrence.card_status, Some(CardStatus::Completed | CardStatus::TimedOut)) || (occurrence.card_status == Some(CardStatus::Active) && !held.contains(&id)),
+            };
             match occurrence.index.take() {
                 Some(index) => self.out.born(Birth { id, index, cells, children }),
                 None => self.out.amend(Amendment { index: Vec::new(), born, id, cells, children }),
@@ -1947,7 +1958,7 @@ impl FeedLog {
             Ok(pack) => pack.coverage != EventFeedCoverage::Complete || pack.script_refusals != 0,
             Err(_) => true,
         };
-        let mut answered = std::collections::HashSet::new();
+        let mut answered = HashSet::new();
         for event in pack.iter().flat_map(|pack| &pack.events) {
             let Some(script) = event.script else { continue };
             let Some(instance) = script.instance else { continue };
@@ -2079,7 +2090,16 @@ impl Stream for FeedLog {
         }
         self.light(at.hour);
         let first = self.first.unwrap_or(at.hour);
+        if !events.whole {
+            for &(_, key) in events.deleted() {
+                self.seen.remove(&key);
+            }
+        }
         let mut rows = if events.whole && !events.resumed { events.rows() } else { events.touched() };
+        if events.whole && !events.resumed && !self.seen.is_empty() {
+            let live: HashSet<u128> = rows.iter().map(|&(_, key)| key).collect();
+            self.seen.retain(|key, _| live.contains(key));
+        }
         rows.sort_unstable_by_key(|&(_, key)| key);
         let [_, read_col, kind_col, .., coverage_col, _, _, _, _] = self.fields;
         let complete_code = i64::from(EventFeedCoverage::Complete as u32);
@@ -2176,6 +2196,27 @@ impl Stream for FeedLog {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn shed(&mut self) {
+        self.seen.freeze_cold();
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.first.is_none() || self.joined.is_some() {
+            return Some(i32::MIN);
+        }
+        if self.which != Which::Choices {
+            return None;
+        }
+        self.occurrences
+            .iter()
+            .filter(|(_, o)| o.card_status == Some(CardStatus::Active) && o.unread.is_none())
+            .filter_map(|(_, o)| match o.cells[choice::EXPIRES] {
+                Cell::Int(due) => (due.div_euclid(24) + 1).checked_mul(24).and_then(|hour| i32::try_from(hour).ok()),
+                _ => None,
+            })
+            .min()
     }
 
     fn ended(&mut self, hour: i32) -> bool {

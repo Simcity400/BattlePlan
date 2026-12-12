@@ -235,6 +235,16 @@ fn deferred_unit_speed_loan_forgets_dropped_unwound_and_invalidated_baselines() 
     capture.settle_pending = false;
     capture.reset();
     assert_eq!(owned::Loan::take().unwrap().epoch, None);
+    let mut older = owned::Loan::take().unwrap();
+    older.epoch = Some(11);
+    let mut newer = owned::Loan::take().unwrap();
+    assert_eq!(newer.epoch, None);
+    newer.epoch = Some(12);
+    older.return_complete();
+    newer.return_complete();
+    let carried = owned::Loan::take().unwrap();
+    assert_eq!(carried.epoch, Some(12));
+    drop(carried);
 }
 
 #[test]
