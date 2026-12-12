@@ -127,7 +127,6 @@ pub struct Overrides {
     pub user: Option<PathBuf>,
     pub library: Option<PathBuf>,
     pub launch: Option<app_state::app::Launch>,
-    pub diagnostics: bool,
     pub set_aside: app_state::settings::Folders,
     pub dev_styles: Option<PathBuf>,
     pub dev_theme: Option<PathBuf>,
@@ -954,7 +953,6 @@ pub struct Shell {
     map_framed: f64,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
-    run_diagnostics: bool,
     keybinds: Option<((Option<std::path::PathBuf>, Option<std::path::PathBuf>, bool), crate::input::GameKeybinds)>,
     game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
     campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
@@ -1186,7 +1184,6 @@ pub struct PreparedShell {
     resumed_location: Option<Location>,
     dev: Option<crate::dev_styles::DevStyles>,
     dev_session: Option<crate::dev_session::DevSession>,
-    run_diagnostics: bool,
     grid: app_state::layout::GridMetrics,
     unavailable: BTreeMap<app_state::layout::ViewRef, String>,
     system_reduced: bool,
@@ -1420,7 +1417,6 @@ impl Shell {
             resumed_location,
             dev,
             dev_session,
-            run_diagnostics: overrides.diagnostics,
             grid,
             unavailable: crate::catalogue::unavailable(),
             system_reduced,
@@ -1458,7 +1454,6 @@ impl Shell {
             resumed_location,
             dev,
             dev_session,
-            run_diagnostics,
             grid,
             unavailable,
             system_reduced,
@@ -1656,7 +1651,6 @@ impl Shell {
             cache: None,
             diagnostics_shown: false,
             diagnostics_visit: 0,
-            run_diagnostics,
             keybinds: None,
             game_buttons: crate::input::CampaignRead::default(),
             campaign_keybinds: crate::input::CampaignRead::default(),
@@ -3681,7 +3675,7 @@ impl Shell {
 
     pub(crate) fn map_host(&self) -> crate::map::Host {
         let map = &self.app.settings().value().map;
-        crate::map::Host { muted: map.muted, diagnostics: map.diagnostics || self.run_diagnostics }
+        crate::map::Host { muted: map.muted, diagnostics: map.diagnostics }
     }
 
     fn follow_resources(&mut self) {

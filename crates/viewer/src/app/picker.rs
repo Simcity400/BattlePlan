@@ -1149,18 +1149,24 @@ mod tests {
     }
 
     #[test]
-    fn a_hosted_map_shows_its_technical_overlay_when_the_host_says_so() {
-        let mut standalone = viewer();
-        standalone.diagnostics = true;
-        assert!(standalone.diagnostics_shown());
-        let mut hosted = viewer();
-        hosted.dashboard_map = true;
-        hosted.diagnostics = true;
-        assert!(!hosted.diagnostics_shown(), "a hosted map's own Ctrl+F3 does not decide");
-        hosted.host_diagnostics(true);
-        assert!(hosted.diagnostics_shown());
-        hosted.host_diagnostics(false);
-        assert!(!hosted.diagnostics_shown());
+    fn every_map_shows_its_diagnostics_exactly_when_the_host_says_so() {
+        for dashboard_map in [false, true] {
+            let mut map = viewer();
+            map.dashboard_map = dashboard_map;
+            assert!(!map.diagnostics_shown(), "a map starts without them unless launched with --diagnostics");
+            map.set_diagnostics(true);
+            assert!(map.diagnostics_shown(), "the setting shows them on the page map, the widget and the pop-out alike (dashboard map: {dashboard_map})");
+            map.set_diagnostics(false);
+            assert!(!map.diagnostics_shown(), "and turning it off hides them (dashboard map: {dashboard_map})");
+        }
+        let launched = Viewer::create(
+            crate::Config::default(),
+            crate::Options { diagnostics: true, ..Default::default() },
+            None,
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            None,
+        );
+        assert!(launched.diagnostics_shown(), "--diagnostics is the starting value");
     }
 
     #[test]

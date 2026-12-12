@@ -73,7 +73,7 @@ pub(crate) fn overrides(args: &Args, set_aside: app_state::settings::Folders) ->
         hour: args.hour,
         camera: args.camera.map(|[x, z, height]| app_state::map::Place { x, z, height }),
     });
-    Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch, diagnostics: args.diagnostics, set_aside, dev_styles: args.dev_styles.clone(), dev_theme: args.dev_theme.clone(), dev_session: args.dev_session.clone() }
+    Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch, set_aside, dev_styles: args.dev_styles.clone(), dev_theme: args.dev_theme.clone(), dev_session: args.dev_session.clone() }
 }
 
 pub fn launch_request(args: &Args) -> Result<Option<serde_json::Value>, String> {

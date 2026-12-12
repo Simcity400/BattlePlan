@@ -2,14 +2,13 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] [--library DIR] [--game DIR] [--user DIR] [--size WxH] [--scale S]
-                  [--branch N] [--hour H] [--camera X,Z,HEIGHT] [--diagnostics]
+                  [--branch N] [--hour H] [--camera X,Z,HEIGHT]
                   [--dev-styles DESIGN_DIR] [--dev-theme THEME_FILE] [--dev-session FILE]
                   [--headless --script FILE [--shot PNG] [--snapshot JSON]]
 battleplan data ...
 battleplan render ... | battleplan export-video ... (battleplan render --help for their options)
 
 --branch, --hour and --camera open the recording in that history, at that game hour and with the map's camera there.
---diagnostics shows the map's technical overlay for this run without saving it.
 --dev-styles restyles the running app whenever design/tokens.json or design/family-styles.json in that folder changes, and --dev-theme whenever that theme file changes; neither is saved.
 --dev-session keeps where this run is (recording, page, scroll, playhead, playing, open widget menu) in that file and, without a recording given, opens there.
 --data names the folder that holds this run's settings, pages and caches; without it BattlePlan uses the user's own folder.
@@ -31,7 +30,6 @@ pub struct Args {
     pub branch: Option<u64>,
     pub hour: Option<i32>,
     pub camera: Option<[f32; 3]>,
-    pub diagnostics: bool,
     pub dev_styles: Option<PathBuf>,
     pub dev_theme: Option<PathBuf>,
     pub dev_session: Option<PathBuf>,
@@ -83,7 +81,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
             }
             "--scale" => out.scale = Some(text(&flag, value()?)?.parse().map_err(|_| "--scale takes a number")?),
             "--headless" => out.headless = true,
-            "--diagnostics" => out.diagnostics = true,
             "--branch" => out.branch = Some(text(&flag, value()?)?.parse().map_err(|_| "--branch takes a history number")?),
             "--hour" => {
                 let hour = text(&flag, value()?)?;
@@ -508,9 +505,9 @@ mod tests {
     fn launch_options_open_the_recording_at_a_history_hour_and_camera_and_name_what_they_cannot() {
         let recording = root("/campaigns/one.battleplan");
         let run = |args: &[&str]| parse(std::iter::once(recording.clone().into_os_string()).chain(args.iter().map(OsString::from)));
-        let Ok(Asked::Run(asked)) = run(&["--branch", "3", "--hour", "1200", "--camera", "2100.5,900,450", "--diagnostics"]) else { panic!("the map options parse") };
-        assert_eq!((asked.branch, asked.hour, asked.camera, asked.diagnostics), (Some(3), Some(1200), Some([2100.5, 900.0, 450.0]), true));
-        assert_eq!(run(&[]).map(|asked| matches!(asked, Asked::Run(args) if args.branch.is_none() && args.hour.is_none() && args.camera.is_none() && !args.diagnostics)), Ok(true), "none is on unless given");
+        let Ok(Asked::Run(asked)) = run(&["--branch", "3", "--hour", "1200", "--camera", "2100.5,900,450"]) else { panic!("the map options parse") };
+        assert_eq!((asked.branch, asked.hour, asked.camera), (Some(3), Some(1200), Some([2100.5, 900.0, 450.0])));
+        assert_eq!(run(&[]).map(|asked| matches!(asked, Asked::Run(args) if args.branch.is_none() && args.hour.is_none() && args.camera.is_none())), Ok(true), "none is on unless given");
         for (args, said) in [
             (&["--hour", "12.5"][..], NO_FRACTION),
             (&["--hour-fraction", "0.5"][..], NO_FRACTION),

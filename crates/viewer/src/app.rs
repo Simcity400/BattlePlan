@@ -586,7 +586,6 @@ pub struct Viewer {
     map_warnings: Vec<String>,
     pub(crate) diagnostics: bool,
     diagnostics_open: bool,
-    host_diagnostics: bool,
     pub(crate) keys: crate::keys::Keys,
     pub(crate) game_buttons: Option<Result<Vec<(String, String)>, String>>,
     pub(crate) game_buttons_for: Option<(usize, bool)>,
@@ -1267,7 +1266,6 @@ impl Viewer {
             map_warnings: Vec::new(),
             diagnostics: options.diagnostics,
             diagnostics_open: false,
-            host_diagnostics: false,
             keys: crate::keys::Keys::default(),
             game_buttons: None,
             game_buttons_for: None,
@@ -2016,12 +2014,12 @@ impl Viewer {
         self.picker.find.focus_battle(battle);
     }
 
-    pub(crate) fn host_diagnostics(&mut self, shown: bool) {
-        self.host_diagnostics = shown;
+    pub(crate) fn set_diagnostics(&mut self, shown: bool) {
+        self.diagnostics = shown;
     }
 
     fn diagnostics_shown(&self) -> bool {
-        if self.dashboard_map { self.host_diagnostics } else { self.diagnostics }
+        self.diagnostics
     }
 
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {

@@ -511,7 +511,7 @@ impl Map {
 
     pub fn diagnostics(&mut self, shown: bool) {
         let held = self.held();
-        held.viewer.host_diagnostics(shown);
+        held.viewer.set_diagnostics(shown);
         held.ctx.request_repaint();
     }
 
