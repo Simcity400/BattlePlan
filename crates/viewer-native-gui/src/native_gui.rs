@@ -4160,12 +4160,11 @@ impl Assets {
     pub fn from_localisation(localisation: &Localisation) -> Self {
         let mut assets = Self::default();
         localisation.for_each_uncached(|key, value| {
-            if !value.contains('\u{00a3}') {
-                return;
-            }
             if value.contains('$') {
                 assets.add_localised(localisation, key.as_bytes());
-            } else if let Some(chars) = native_text::decode(value.as_bytes()) {
+            } else if value.contains(native_text::ICON)
+                && let Some(chars) = native_text::decode(value.as_bytes())
+            {
                 assets.add_chars(&chars);
             }
         });

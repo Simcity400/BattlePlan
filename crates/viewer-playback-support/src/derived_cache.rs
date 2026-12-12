@@ -31,7 +31,7 @@ const VERSION_NAMES: u32 = 2;
 const VERSION_ASSET_BITMAPS: u32 = 8;
 const VERSION_INTEL_CELLS: u32 = 2;
 const VERSION_SNOW_CELLS: u32 = 3;
-const VERSION_LOC_ASSETS: u32 = 2;
+const VERSION_LOC_ASSETS: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub struct MapCache {
