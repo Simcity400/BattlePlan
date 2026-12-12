@@ -4160,7 +4160,7 @@ impl Assets {
     pub fn from_localisation(localisation: &Localisation) -> Self {
         let mut assets = Self::default();
         localisation.for_each_uncached(|key, value| {
-            if !value.contains('\u{00a3}') {
+            if !value.contains(native_text::ICON) {
                 return;
             }
             if value.contains('$') {
