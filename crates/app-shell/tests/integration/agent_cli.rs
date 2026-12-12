@@ -157,6 +157,7 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     assert_eq!(read["ok"], true);
     let listed = ok(&root, &["session", "list"]);
     assert!(listed["sessions"].as_array().unwrap().iter().any(|session| session["id"] == "test-1" && session["state"] == "running"));
+    assert!(listed["sessions"].as_array().unwrap().iter().all(|session| session["id"] != "tset-1"));
     let stopped = ok(&root, &["session", "stop", "test-1"]);
     assert_eq!(stopped["stopped"], json!(["test-1"]));
     assert!(!folder.exists(), "a stopped session removes its folder");

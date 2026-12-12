@@ -71,7 +71,11 @@ pub struct Held {
 
 pub fn hold(folder: &Path) -> io::Result<Option<Held>> {
     std::fs::create_dir_all(folder)?;
-    let file = File::options().create(true).truncate(false).read(true).write(true).open(folder.join(LOCK))?;
+    lock(folder, true)
+}
+
+fn lock(folder: &Path, create: bool) -> io::Result<Option<Held>> {
+    let file = File::options().create(create).truncate(false).read(true).write(true).open(folder.join(LOCK))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(Held { _lock: file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
@@ -91,7 +95,7 @@ pub fn write(folder: &Path, record: &Record) -> io::Result<()> {
 
 pub fn standing(folder: &Path) -> Standing {
     let record = read(folder);
-    match hold(folder) {
+    match lock(folder, false) {
         Ok(Some(_released)) => Standing::Gone(record),
         Ok(None) => record.map_or(Standing::Starting, Standing::Live),
         Err(_) => Standing::Gone(record),
@@ -149,6 +153,8 @@ mod tests {
     fn a_held_lock_is_live_a_released_one_is_gone_and_ids_are_checked() {
         let root = Scratch(std::env::temp_dir().join(format!("battleplan-agent-sessions-{}", std::process::id())));
         let folder = folder(&root.0, "one");
+        assert_eq!(standing(&folder), Standing::Gone(None));
+        assert!(!folder.exists(), "probing an unknown session must not add it to the session list");
         let held = hold(&folder).unwrap().expect("the first holder takes the lock");
         assert_eq!(standing(&folder), Standing::Starting, "a held lock without a record is a session starting");
         let record = Record { id: "one".into(), pid: 1, pipe: "p".into(), build: "b".into(), schema_version: 1, started: now(), idle_minutes: 15, keep: false, size: [1500, 950], scale: 1.0, gpu: serde_json::Value::Null, started_by: None };
