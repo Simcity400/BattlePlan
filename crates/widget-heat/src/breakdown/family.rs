@@ -236,7 +236,7 @@ impl Family for Breakdown {
     }
 
     fn drawn_view(_: &BreakdownModel, layout: &BreakdownLayout) -> Option<widget_core::ViewDrawn> {
-        Some(widget_core::ViewDrawn { view: layout.form.view(), refused: layout.refused.iter().map(|&form| refusal(form)).collect() })
+        Some(widget_core::ViewDrawn { view: Some(layout.form.view()), refused: layout.refused.iter().map(|&form| refusal(form)).collect(), shown: None })
     }
 
     fn other_views_refused(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> Vec<(&'static str, &'static str)> {

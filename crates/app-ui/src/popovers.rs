@@ -387,7 +387,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         match popover {
             Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
             Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
-            Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, acts, &set),
+            Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, spot.drawn_view.as_ref(), acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
             Popover::Measure if crate::catalogue::measure(&placement.view).is_none() => header_rows_menu(m, placement, chooser, acts, &set),
             Popover::Measure => measure_menu(m, placement, acts, &set),
@@ -677,7 +677,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
 }
 
 fn view_rows<'a>(views: &'a [(ViewRef, String, Icon)], placement: &Placement, drawn: Option<&widget_core::ViewDrawn>) -> Vec<(&'a ViewRef, MenuItem<'a>)> {
-    let shown = drawn.map(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
+    let shown = drawn.and_then(|d| d.view).filter(|id| views.iter().any(|(view, ..)| &*view.view == *id)).unwrap_or(&placement.view.view);
     views
         .iter()
         .map(|(view, label, icon)| {
@@ -827,7 +827,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
             Popover::Measure => (crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| measured.map(str::to_owned)), Icon::Sliders),
             Popover::View => {
                 let views = own_views(&placement.view.kind);
-                let drawn = drawn.and_then(|d| views.iter().position(|(view, ..)| &*view.view == d.view));
+                let drawn = drawn.and_then(|d| views.iter().position(|(view, ..)| Some(&*view.view) == d.view));
                 drawn.or_else(|| views.iter().position(|(view, ..)| *view == placement.view)).map_or((None, Icon::Layers), |at| (Some(views[at].1.clone()), views[at].2))
             }
             Popover::Time => (None, Icon::Clock),
@@ -1417,7 +1417,7 @@ fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool
 
 pub const NO_COUNTRIES_HERE: &str = "No Countries At This Date";
 
-fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let resolved = catalogue.resolved(placement);
     match entry.options.iter().find(|option| option.name == views::common::TOP.name) {
         Some(option) => {
@@ -1443,6 +1443,9 @@ fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, pla
                 if next != current {
                     acts.push(set(Change::Option(option.name.clone(), OptionValue::Count(next))));
                 }
+            }
+            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more > chosen))) {
+                padded(m, |m| m.note(&widget_core::frame::shown_more(chosen, more)));
             }
         }
         None => padded(m, |m| m.note(EVERY_COUNTRY)),
@@ -1529,7 +1532,7 @@ const USE_DEFAULT_KEY: &str = "__default__";
 pub const NONE: &str = "None";
 
 #[expect(clippy::too_many_arguments, reason = "multi-country picker draws mode tabs, chosen chips and inline country list")]
-fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, max_height: f32, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, (max_height, drawn): (f32, Option<&widget_core::ViewDrawn>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry};
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -1559,7 +1562,7 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
     ctx.data_mut(|data| data.insert_temp(mode_key, mode));
     match mode {
         MultiMode::Groups => return group_choice(m, placement, chooser, max_height, acts, set),
-        MultiMode::Top => return top_countries(m, catalogue, placement, entry, chooser, acts, set),
+        MultiMode::Top => return top_countries(m, catalogue, placement, entry, chooser, drawn, acts, set),
         MultiMode::Choose => {}
     }
     let adding_key = Id::new(("adding a country", placement.id.0, option.name.as_str()));
@@ -1689,7 +1692,7 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
     }
 }
 
-fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, drawn: Option<&widget_core::ViewDrawn>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry, PickerConfig, PickerEntry};
     let c = m.kit.c;
     let ctx = m.ctx();
@@ -1709,7 +1712,7 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
             m.caption(&option.label);
         }
         match option.kind {
-            OptionKind::Countries => multi_countries(m, catalogue, placement, entry, option, chooser, per_height, acts, set),
+            OptionKind::Countries => multi_countries(m, catalogue, placement, entry, option, chooser, (per_height, drawn), acts, set),
             OptionKind::Country => {
                 let chosen: Vec<&str> = match placement.options.get(&option.name) {
                     Some(OptionValue::Country(Some(tag))) => vec![tag.as_str()],
@@ -2144,7 +2147,7 @@ pub(crate) mod tests {
         let saved = rows(None);
         assert_eq!((state(&saved, "ring"), state(&saved, "parts")), ((true, None), (false, None)), "with nothing said of the drawing, the saved choice is ticked");
         let why = "Too many small parts to show as a ring at this size.";
-        let fell = widget_core::ViewDrawn { view: "parts", refused: vec![("ring", why)] };
+        let fell = widget_core::ViewDrawn { view: Some("parts"), refused: vec![("ring", why)], shown: None };
         let fell = rows(Some(&fell));
         assert_eq!(state(&fell, "parts"), (true, None), "the form drawn is ticked");
         assert_eq!(state(&fell, "ring"), (false, Some(why)), "the saved form that cannot be drawn is held, its reason kept for the hover and a screen reader");

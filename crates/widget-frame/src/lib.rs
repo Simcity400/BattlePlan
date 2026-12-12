@@ -772,7 +772,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             out.hit_frame(p.control, p.hit);
             let mut node = Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone());
             if let (FrameControl::Country, Some(c)) = (p.control, &content.country) {
-                node = node.value(c.label.clone(), c.label.clone());
+                node = node.value(c.label.clone(), c.spoken());
             }
             if let Some(label) = &p.label {
                 node = node.label(label.clone());

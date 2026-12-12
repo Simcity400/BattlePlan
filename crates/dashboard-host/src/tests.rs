@@ -1170,7 +1170,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     let presentation = dashboard_engine::Presentation {
         title: Some("Frontline Force".into()),
         icon: None,
-        country: Some(CountryChip { label: "Following".into(), art: None, count: None }),
+        country: Some(CountryChip { label: "Following".into(), art: None, count: None, shown: None }),
         folded: Vec::new(),
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], ids: Vec::new(), current: 0 }),
         measure: None,
@@ -1484,7 +1484,7 @@ fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_bo
     widget_frame::install();
     let kit = Kit::new();
     let cx = kit.cx();
-    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None };
+    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None, shown: None };
     let mut drawn: std::collections::BTreeMap<(u32, Vec<u32>), Vec<String>> = std::collections::BTreeMap::new();
     for view in ::catalogue::views() {
         for country in [None, Some(chip.clone())] {

@@ -283,7 +283,7 @@ pub fn presented<'f, 'g>(
         };
         effective_options.insert(placement.id, effective);
         let display_title = placement.title.as_deref().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title)).unwrap_or(&placement.view.kind);
-        let chip = |label: String, art| Some(widget_core::CountryChip { label, art, count: None });
+        let chip = |label: String, art| Some(widget_core::CountryChip { label, art, count: None, shown: None });
         let country = match catalogue.resolve_country(placement, followed(placement), player).map(|resolved| resolved.bound) {
             Some(app_state::layout::BoundCountry::Following(tag)) => {
                 let (name, art, present) = lookup(&tag);

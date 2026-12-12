@@ -307,6 +307,24 @@ pub struct CountryChip {
     pub label: String,
     pub art: Option<Art>,
     pub count: Option<u32>,
+    pub shown: Option<u32>,
+}
+
+impl CountryChip {
+    pub fn drawing(&self, shown: u32) -> Self {
+        Self { label: format!("Top {shown}"), shown: Some(shown), ..self.clone() }
+    }
+
+    pub fn spoken(&self) -> String {
+        match (self.count, self.shown) {
+            (Some(chosen), Some(shown)) => format!("{} \u{b7} {}", self.label, shown_more(chosen, shown)),
+            _ => self.label.clone(),
+        }
+    }
+}
+
+pub fn shown_more(chosen: u32, shown: u32) -> String {
+    format!("Top {chosen} chosen, and {shown} are shown while there is room")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,15 +338,16 @@ pub struct ViewSwitch {
 
 impl ViewSwitch {
     pub fn drawing(&self, drawn: &ViewDrawn) -> Self {
-        let current = self.ids.iter().position(|id| *id == drawn.view).and_then(|at| u16::try_from(at).ok()).unwrap_or(self.current);
+        let current = self.ids.iter().position(|id| Some(*id) == drawn.view).and_then(|at| u16::try_from(at).ok()).unwrap_or(self.current);
         Self { current, ..self.clone() }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewDrawn {
-    pub view: &'static str,
+    pub view: Option<&'static str>,
     pub refused: Vec<(&'static str, &'static str)>,
+    pub shown: Option<u32>,
 }
 
 impl ViewDrawn {

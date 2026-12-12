@@ -65,6 +65,10 @@ impl Family for TableFamily {
         layout::not_recorded(model)
     }
 
+    fn drawn_view(_: &TableModel, layout: &TableLayout) -> Option<widget_core::ViewDrawn> {
+        (layout.top != layout.chosen).then(|| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: layout.top })
+    }
+
     fn in_view(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<widget_core::frame::Foot> {
         let view = layout::in_view(model, layout);
         let grown = layout.top != state.top.or(model.spec().top);

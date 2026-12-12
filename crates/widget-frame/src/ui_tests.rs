@@ -33,7 +33,7 @@ fn content() -> FrameContent {
         title: "Army size".into(),
         icon: Some(Art::new("icon:army", "A")),
         summary: Some("Ranked by divisions".into()),
-        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None }),
+        country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")), count: None, shown: None }),
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], ids: Vec::new(), current: 0 }),
         time: Some(TimeChip::Live { playing: true }),
         editing: false,
@@ -286,7 +286,7 @@ fn below_the_compact_width_every_header_chip_is_an_icon() {
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
     let held = FrameContent { time: Some(TimeChip::Held { hour: 24 * 365 * 4 }), ..content() };
-    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
+    let absent = FrameContent { country: Some(CountryChip { label: "Arvenia · Not at this date".into(), art: None, count: None, shown: None }), time: Some(TimeChip::Reading { hour: 24 * 365 * 4, spinner: false }), ..content() };
     for c in [content(), held, absent] {
         let wide = frame::layout(&c, 900.0, 300.0, true, &cx);
         assert!(wide.controls.iter().any(|p| matches!(&p.look, frame::Look::Chip { text: Some(_), .. })), "wide, the chips are named");
@@ -315,7 +315,7 @@ fn a_compact_country_chip_whose_flag_is_missing_keeps_the_country_name() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0).with_art(&Withheld);
-    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None }), ..content() };
+    let chip = |art: Art| FrameContent { measure: Some("Land".into()), country: Some(CountryChip { label: "Arvenia · Pinned".into(), art: Some(art), count: None, shown: None }), ..content() };
     let country = |c: &FrameContent, width: f32| frame::layout(c, width, 300.0, true, &cx).controls.into_iter().find(|p| p.control == FrameControl::Country).expect("a country chip").look;
     let flagged = chip(Art::new("flag:ARV", "ARV"));
     let compacted = (k.styles.frame.compact_width as i32..=900).rev().step_by(10).map(|w| w as f32).find(|w| frame::layout(&flagged, *w, 300.0, true, &cx).stage >= 2).expect("a width where the header compacts");

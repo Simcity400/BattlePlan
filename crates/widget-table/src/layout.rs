@@ -583,6 +583,7 @@ pub struct TableLayout {
     pub natural: Natural,
     pub stacked: bool,
     pub top: Option<u32>,
+    pub chosen: Option<u32>,
 }
 
 impl Placed {
@@ -953,7 +954,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let side_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
     let side_w = if feed.is_some() { side_w.min(cx.styles.card.row_max_width) } else { side_w };
     let same_model = before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model));
-    let mut top_n = state.top.or(spec.top);
+    let chosen = state.top.or(spec.top);
+    let mut top_n = chosen;
     let kept_panes: Vec<(std::ops::Range<usize>, order::Retained)> = (0..pane_count)
         .map(|p| {
             let range = order.panes.get(p).map_or(0..0, |r| r.start as usize..r.end as usize);
@@ -1292,6 +1294,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         natural,
         stacked,
         top: top_n,
+        chosen,
     }
 }
 

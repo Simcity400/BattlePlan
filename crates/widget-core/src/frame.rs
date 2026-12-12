@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, NOT_RECORDED_KEY, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope};
+pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, NOT_RECORDED_KEY, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope, shown_more};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";

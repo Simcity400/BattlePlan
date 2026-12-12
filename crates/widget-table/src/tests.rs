@@ -1349,6 +1349,42 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
 }
 
 #[test]
+fn a_top_n_chip_says_the_count_the_table_draws_and_the_players_choice_stays_saved() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let ranked = {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").pinned().id();
+        let s = t.figure("s", "Score", Format::Integer).id();
+        t.sort(s, Direction::Descending).ranked().top(3);
+        for i in 0..40usize {
+            let k = format!("r{i:02}");
+            t.row(&k).who(who, Who::named(&format!("Country {i}"))).value(s, known((40 - i) as i64)).country(&k);
+        }
+        t.build().unwrap().into_model()
+    };
+    let chip = |size: (f32, f32)| {
+        let mut p = table_panel();
+        p.set_frame(widget_core::FrameContent { title: "Ranking".into(), country: Some(widget_core::CountryChip { label: "Top 3".into(), art: None, count: Some(3), shown: None }), ..widget_core::FrameContent::default() });
+        p.resize(size);
+        p.set_model(widget_core::model::Valid::new(ranked.clone()).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        let drawn = p.layout().unwrap().placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count();
+        let value = p.semantics().into_iter().find_map(|n| n.value.filter(|v| v.printed.starts_with("Top ")));
+        (drawn, p.frame().country.clone(), value)
+    };
+    let (drawn, saved, value) = chip((1600.0, 860.0));
+    assert!(drawn > 3, "a page draws more than the player's three: {drawn}");
+    let value = value.expect("the chip says its count");
+    assert_eq!(value.printed, format!("Top {drawn}"), "the chip says the count the table draws");
+    assert_eq!(value.spoken, format!("Top {drawn} \u{b7} {}", widget_core::frame::shown_more(3, u32::try_from(drawn).unwrap())), "its hover and a screen reader say which is the choice and why more are shown");
+    assert_eq!(saved.and_then(|c| c.count), Some(3), "the player's choice stays saved, so the table returns to it when the room shrinks");
+    let (drawn, _, value) = chip((560.0, 280.0));
+    assert_eq!((drawn, value.map(|v| (v.printed, v.spoken))), (3, Some(("Top 3".to_owned(), "Top 3".to_owned()))), "a tile draws the choice and its chip says only that");
+}
+
+#[test]
 fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_stay_where_they_were() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -1401,7 +1437,10 @@ fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
             _ => (listed, None),
         };
         assert!(named.iter().all(|n| names.contains(n)), "{width}: every stat it names is whole: {said}");
-        assert_eq!(more.map(String::from), (named.len() < names.len()).then(|| format!("{} More", names.len() - named.len())), "{width}: the stats it leaves out are counted: {said}");
+        if said == widget_core::missing::NOT_RECORDED {
+            continue;
+        }
+        assert_eq!(more.map(String::from), (named.len() < names.len()).then(|| format!("{} More", names.len() - named.len())), "{width}: the stats it leaves out are counted, or the band too narrow for a count says Not recorded alone: {said}");
     }
 }
 

@@ -1556,15 +1556,16 @@ fn lay_frame<'a>(
 
 fn presented<'a>(frame: &'a FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook, drawn: Option<&frame::ViewDrawn>) -> std::borrow::Cow<'a, FrameContent> {
     let views = frame.views.as_ref().zip(drawn).map(|(views, drawn)| views.drawing(drawn)).filter(|views| Some(views) != frame.views.as_ref());
+    let country = frame.country.as_ref().zip(drawn.and_then(|drawn| drawn.shown)).filter(|(chip, shown)| chip.count.is_some_and(|chosen| chosen < *shown)).map(|(chip, shown)| chip.drawing(shown));
     let time = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })).map(|chip| {
         let steady = steady.unwrap_or(TimeChip::Live { playing });
         if chip.is_static() { steady.as_static() } else { steady }
     });
-    if views.is_none() && time.is_none() {
+    if views.is_none() && time.is_none() && country.is_none() {
         return std::borrow::Cow::Borrowed(frame);
     }
     let busy = if time.is_some() { held.spinner } else { frame.busy };
-    std::borrow::Cow::Owned(FrameContent { time: time.or(frame.time), busy, views: views.or_else(|| frame.views.clone()), ..frame.clone() })
+    std::borrow::Cow::Owned(FrameContent { time: time.or(frame.time), busy, views: views.or_else(|| frame.views.clone()), country: country.or_else(|| frame.country.clone()), ..frame.clone() })
 }
 
 fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Option<&'a str>, shows: bool, cx: &Ctx<'_>) -> frame::FootContent<'a> {

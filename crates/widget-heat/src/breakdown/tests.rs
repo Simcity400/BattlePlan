@@ -1046,7 +1046,7 @@ fn other_never_outweighs_the_smallest_part_named_beside_it_and_a_form_that_canno
                 assert_eq!((l.form, named.len()), (Form::Parts, 10), "{form:?} at {w}x{h}: a form that cannot name enough parts falls back to the list of every part");
             }
             let mut drawn = <crate::breakdown::Breakdown as widget_core::Family>::drawn_view(&m, &l).expect("a breakdown says the form it draws");
-            assert_eq!(drawn.view, l.form.view(), "{form:?} at {w}x{h}: the chip says the form drawn");
+            assert_eq!(drawn.view, Some(l.form.view()), "{form:?} at {w}x{h}: the chip says the form drawn");
             drawn.refused.extend(<crate::breakdown::Breakdown as widget_core::Family>::other_views_refused(&m, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx));
             for other in [Form::Ring, Form::Mosaic] {
                 let falls = other == l.form || crate::breakdown::layout::layout(&spent_on(other), None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, h), &cx).form != other;
