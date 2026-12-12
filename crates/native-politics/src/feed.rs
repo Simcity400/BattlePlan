@@ -179,7 +179,7 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 11,
+    version: 12,
     title: "Event feed",
     shape: Shape::Log,
     key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
@@ -735,11 +735,22 @@ struct Occurrence {
     parties: [Party; 2],
     involved: Vec<u32>,
     details: Vec<Detail>,
+    pending: Option<(PendingEvent, u8)>,
 }
 
 impl Occurrence {
     fn new(date: i32, kind: &str, category: &'static str, event: NameKey, parties: [Party; 2], involved: Vec<u32>) -> Self {
-        Self { date, dated: NameKey::Hour(date), kind: words(kind), category, event, parties, involved, details: Vec::new() }
+        Self { date, dated: NameKey::Hour(date), kind: words(kind), category, event, parties, involved, details: Vec::new(), pending: None }
+    }
+
+    fn answer(&mut self, option: &mut Occurrence, ordinal: Option<i64>) {
+        let [NameKey::Code(words::EVENT), token, fired] = self.event.list() else { return };
+        let token = token.text().or_else(|| option.event.list().get(1)?.text());
+        let key = code(words::OPTION, [feed_logs::option_key(token, ordinal), fired.clone()]);
+        self.details.push(Detail::named(option.date, "Chosen option", key.clone()));
+        self.pending = None;
+        option.details = vec![Detail::named(option.date, "Chosen option", key)];
+        option.event = code(words::EVENT, [optional(token), fired.clone()]);
     }
 }
 
@@ -787,6 +798,41 @@ struct AmendEntry {
     id: u64,
     prior_index: Vec<u64>,
     occurrence: Occurrence,
+}
+
+type PendingEvent = (u64, u32);
+
+#[derive(Clone, PartialEq)]
+struct Firing {
+    born: i32,
+    id: u64,
+    date: i32,
+    kind: u8,
+    receiver: Party,
+    event: NameKey,
+}
+
+impl Firing {
+    fn put(&self, w: &mut Writer) {
+        w.i64(i64::from(self.born));
+        w.u64(self.id);
+        w.i64(i64::from(self.date));
+        w.u8(self.kind);
+        self.receiver.put(w);
+        self.event.put(w);
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Self { born: i32_of(r)?, id: r.u64()?, date: i32_of(r)?, kind: r.u8()?, receiver: Party::take(r)?, event: NameKey::take(r)? })
+    }
+
+    fn answered(self, option: &mut Occurrence, ordinal: Option<i64>) -> AmendEntry {
+        let slots: Vec<_> = self.receiver.slot().into_iter().collect();
+        let prior_index = slots.iter().copied().map(u64::from).collect();
+        let mut occurrence = Occurrence::new(self.date, label(self.kind).unwrap_or("Recorded event"), POLITICS, self.event, [self.receiver, Party::Nobody], slots);
+        occurrence.answer(option, ordinal);
+        AmendEntry { born: self.born, id: self.id, prior_index, occurrence }
+    }
 }
 
 struct InferredPeace {
@@ -1078,6 +1124,7 @@ pub struct Feed {
     strike: StrikeFields,
     derived: DerivedFields,
     seen: Kept<u128, ()>,
+    pending: Kept<PendingEvent, Firing>,
     partial_reads: Kept<i32, ()>,
     struck: Kept<u128, ()>,
     seen_war_starts: HashSet<(u32, u32, i32)>,
@@ -1113,6 +1160,7 @@ const HOLDERS: u8 = handover::OWN + 4;
 const WAR_STATE: u8 = handover::OWN + 5;
 const FACTION_STATE: u8 = handover::OWN + 6;
 const PROJECT_STATE: u8 = handover::OWN + 7;
+const PENDING: u8 = handover::OWN + 8;
 const BLOBS: [u8; 5] = [SCALARS, HOLDERS, WAR_STATE, FACTION_STATE, PROJECT_STATE];
 
 fn put_unit(_: &(), _: &mut Writer) {}
@@ -1179,6 +1227,7 @@ impl Feed {
             strike: StrikeFields::new(),
             derived: DerivedFields::new(),
             seen: Kept::new(),
+            pending: Kept::new(),
             partial_reads: Kept::new(),
             struck: Kept::new(),
             seen_war_starts: HashSet::new(),
@@ -1352,6 +1401,10 @@ impl Feed {
         self.look.reset();
         self.lexicon.forget();
         self.seen.clear();
+        for (_, firing) in self.pending.iter() {
+            self.out.close(firing.born, firing.id);
+        }
+        self.pending.clear();
         self.partial_reads.clear();
         self.struck.clear();
         self.seen_war_starts.clear();
@@ -1867,10 +1920,12 @@ impl Feed {
                 presented.entry(shown.instance).or_insert(shown);
             }
         }
+        let mut just_fired = HashMap::<PendingEvent, usize>::new();
+        let mut immediate = HashMap::<_, Option<usize>>::new();
         for (at, key, kind, read) in fresh {
             let f = &self.feed;
             let date = events.number(f.hour, at).and_then(|hour| i32::try_from(hour).ok()).map_or(at_hour, |hour| hour.min(at_hour));
-            let occurrence = match kind {
+            let mut occurrence = match kind {
                 FeedEventRow::WINDOWS_UNRECORDED => {
                     dark.push("Event windows were not recorded from this hour on".to_owned());
                     continue;
@@ -1893,6 +1948,32 @@ impl Feed {
                 FeedEventRow::WINDOW_PRESENTED => self.window(events, at, date),
                 _ => continue,
             };
+            if matches!(kind, code::SCRIPT_EVENT | code::NEWS_EVENT | code::EVENT_OPTION) {
+                let generation = (key >> 64) as u64;
+                let instance = events.number(f.instance, at).and_then(|n| u32::try_from(n).ok()).map(|n| (generation, n));
+                let direct = || {
+                    let receiver = occurrence.parties[0].slot()?;
+                    let token = events.text(f.token, at).filter(|token| !token.is_empty())?;
+                    Some((generation, date, receiver, token))
+                };
+                if kind == code::EVENT_OPTION {
+                    let ordinal = events.number(f.option, at);
+                    let current = match instance {
+                        Some(key) => just_fired.remove(&key),
+                        None => direct().and_then(|key| immediate.remove(&key)).flatten(),
+                    };
+                    if let Some(index) = current {
+                        born[index].occurrence.answer(&mut occurrence, ordinal);
+                    } else if let Some(firing) = instance.and_then(|key| self.pending.remove(&key)) {
+                        amended.push(firing.answered(&mut occurrence, ordinal));
+                    }
+                } else if let Some(key) = instance {
+                    just_fired.insert(key, born.len());
+                    occurrence.pending = Some((key, kind));
+                } else if let Some(key) = direct() {
+                    immediate.entry(key).and_modify(|slot| *slot = None).or_insert(Some(born.len()));
+                }
+            }
             born.push(BornEntry { order: (source_order::FEED, key), occurrence, inferred_peace: None });
         }
     }
@@ -2429,6 +2510,16 @@ impl Feed {
     fn emit(&mut self, at_hour: i32, entry: BornEntry) {
         let id = self.next;
         self.next += 1;
+        let pending = entry.occurrence.pending;
+        if let Some((key, kind)) = pending {
+            let firing = Firing {
+                born: at_hour, id, kind, date: entry.occurrence.date,
+                receiver: entry.occurrence.parties[0].clone(), event: entry.occurrence.event.clone(),
+            };
+            if let Some(old) = self.pending.insert(key, firing) {
+                self.out.close(old.born, old.id);
+            }
+        }
         let (cells, children, slots, named) = self.build_cells(entry.occurrence);
         self.keep(id, named);
         let index = slots.iter().map(|&slot| (column::COUNTRY as u8, slot)).collect();
@@ -2438,6 +2529,7 @@ impl Feed {
                 self.inferred_peaces.push(InferredPeace { born: at_hour, id, end, prior_index: slots, superseded: false });
                 self.out.born(birth);
             }
+            None if pending.is_some() => self.out.born(birth),
             None => self.out.born_closed(birth),
         }
     }
@@ -2534,6 +2626,7 @@ impl Stream for Feed {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.seen.settle();
+        self.pending.settle();
         self.struck.settle();
         self.partial_reads.settle();
         self.out.take(out)
@@ -2552,10 +2645,11 @@ impl Stream for Feed {
             out(handover::key(part, 0), self.blob(part).as_slice());
         }
         self.out.export(handover::LOG, out) && self.seen.export(SEEN, out, put_unit) && self.struck.export(STRUCK, out, put_unit) && self.partial_reads.export(PARTIAL_READS, out, put_unit)
+            && self.pending.export(PENDING, out, Firing::put)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::LOG, SCALARS, SEEN, STRUCK, PARTIAL_READS, HOLDERS, WAR_STATE, FACTION_STATE, PROJECT_STATE])?;
+        handover::claimed(records, &[handover::LOG, SCALARS, SEEN, STRUCK, PARTIAL_READS, HOLDERS, WAR_STATE, FACTION_STATE, PROJECT_STATE, PENDING])?;
         for part in BLOBS {
             let mut held = handover::of(records, part);
             let (Some((0, bytes)), None) = (held.next(), held.next()) else {
@@ -2569,6 +2663,7 @@ impl Stream for Feed {
         self.rescan = true;
         self.out.import(handover::LOG, records)?;
         self.seen.import(SEEN, records, unit_of)?;
+        self.pending.import(PENDING, records, Firing::take)?;
         self.struck.import(STRUCK, records, unit_of)?;
         self.partial_reads.import(PARTIAL_READS, records, unit_of)
     }
@@ -2581,9 +2676,10 @@ impl Stream for Feed {
         }
         let log = self.out.changed(handover::LOG, out);
         let seen = self.seen.changed(SEEN, out, put_unit);
+        let pending = self.pending.changed(PENDING, out, Firing::put);
         let struck = self.struck.changed(STRUCK, out, put_unit);
         let partial_reads = self.partial_reads.changed(PARTIAL_READS, out, put_unit);
-        said && log && seen && struck && partial_reads
+        said && log && seen && pending && struck && partial_reads
     }
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {

@@ -9,6 +9,7 @@ use dataset::source::{Listings, StoreInputs};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::keyed::{NameKey, Named};
 use dataset::{Arg, Facts, Holds, Identities, Identity, NameSource, Names, Registration, Scope, ScriptedSource, State, StreamDataset};
+use native_politics::{feed, feed_view};
 use native_politics::feed_log_views::{CHOICES_VIEW, DECISIONS_VIEW, choices_table, decisions_table};
 use native_politics::feed_logs::{self, CHOICES, CHOICES_DATASET, DECISIONS, DECISIONS_DATASET, choice, decision};
 use replay_data::event_feed_rows::{
@@ -667,6 +668,7 @@ fn envoys(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { numeric_target: Some(-1), ..edge(7, h, feed_logs::SELECTED, KRR, 0, "synth_dec_rally") },
         ],
         2 => vec![FeedEventRow { opener: Some(1), option: Some(0), instance: Some(80), ..edge(4, h, feed_logs::EVENT_OPTION, MNN, KRR, "synth_event_envoy") }],
+        4 => vec![FeedEventRow { option: Some(0), instance: Some(81), ..edge(10, h, feed_logs::EVENT_OPTION, MNN, KRR, "synth_event_envoy") }],
         _ => Vec::new(),
     }
 }
@@ -682,7 +684,7 @@ fn envoy_campaign() -> Campaign {
     });
     Campaign {
         recording: rec,
-        stretches: vec![(0, 0, 4)],
+        stretches: vec![(0, 0, 2), (0, 4, 4)],
         span: Span::new(0, 4).unwrap(),
         facts: Facts {
             identities: Arc::new(identities()),
@@ -715,6 +717,24 @@ fn event_and_decision_text_is_named_in_the_scopes_its_occurrence_recorded() {
     let unscoped = &chosen.rows.iter().find(|row| row.occurrence.cells[choice::RESOLVED] != Cell::Int(2) && words(&row.occurrence.cells[choice::TOKEN]).as_deref() == Some("synth_event_envoy")).unwrap().occurrence;
     assert_eq!(partial(&unscoped.cells[choice::NAME]).as_deref(), Some("\u{2039}name\u{203a} Sends an Envoy"), "an event whose scopes were not recorded keeps its expressions elided");
     assert!(matches!(&unscoped.cells[choice::OPTION], Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == feed_logs::UNSEEN), "an event the recording never saw the game hold for a choice says so");
+    let mut events = dataset_fixtures::log(&campaign, Registration::Stream(&feed::DATASET), &feed::FEED_LOG.instance(feed::FEED_LOG.defaults()));
+    let options = feed_view::DEFAULT.options([]).unwrap();
+    let country = Ask { filter: Some(Filter::one(feed::column::COUNTRY as u8, 0)), ..all() };
+    for page in [events.page(1, all()), events.page(2, all()), events.page(2, Ask { offset: 1, ..country }), events.page(4, all())] {
+        let model = feed_view::feed_table(&options, &page, &Beside::NONE, page.hour).unwrap();
+        let opened = |key: &str| {
+            let row = model.rows().position(&RowKey::from(key)).unwrap();
+            feed_view::EventShown::of(&model.rows().info(row).detail.as_ref().unwrap().subject).unwrap()
+        };
+        let envoy = opened("1-0");
+        assert_eq!(envoy.title.as_deref(), Ok("the Menn Directorate Sends an Envoy"));
+        if page.hour == 1 {
+            assert!(envoy.options.is_empty(), "the answer has not been recorded yet");
+        } else {
+            assert_eq!(envoy.options, vec![(Ok("Welcome the Mennish envoy".to_owned()), true)], "the choice follows the firing even on a page without the option row");
+        }
+        assert!(opened("1-1").options.is_empty(), "a choice after a recording break does not answer the other envoy");
+    }
     let titled = |token: &str| chosen.rows.iter().find(|row| words(&row.occurrence.cells[choice::TOKEN]).as_deref() == Some(token)).unwrap().occurrence.cells[choice::NAME].clone();
     assert_eq!(words(&titled("synth_event_agent")).as_deref(), Some("character 7 at hour 1 Reports"), "a scope that holds only a character is that character");
     assert_eq!(partial(&titled("synth_event_double")).as_deref(), Some("\u{2039}name\u{203a} Reports"), "a scope that holds a country and a character stays a part not recorded");

@@ -74,6 +74,7 @@ const READS: &[Read] = &[Read { dataset: &FEED_LOG, params: &[] }, LABELS];
 
 const COUNTRY_EVENT: &str = "Country event";
 const NEWS_EVENT: &str = "News event";
+#[cfg(test)]
 const OPTION_CHOSEN: &str = "Option chosen";
 const EVENT_WINDOW: &str = "Event window";
 const WAR_DECLARED: &str = "War declared";
@@ -192,35 +193,31 @@ fn moments(page: &Page) -> Vec<Moment<'_>> {
     let mut out: Vec<Moment<'_>> = Vec::new();
     let mut grouped: HashMap<(i32, &str, Option<u64>), usize> = HashMap::new();
     let mut news: HashMap<(i32, String), usize> = HashMap::new();
-    let mut options = Vec::new();
     let mut windows: Vec<Window<'_>> = Vec::new();
     for o in page.rows.iter().map(|row| &row.occurrence) {
         let hour = hour_of(&o.cells[column::DATE], o.born);
         let Some(kind) = words(&o.cells[column::KIND]) else { continue };
-        match kind {
-            OPTION_CHOSEN => {
-                options.push((hour, o));
-                continue;
-            }
-            EVENT_WINDOW => {
-                windows.push(Window { hour, actor: slot(&o.cells[column::ACTOR]), title: text(&o.cells[column::EVENT]), art: picture(&o.cells[column::ART]), children: &o.children });
-                continue;
-            }
-            _ => {}
+        if kind == EVENT_WINDOW {
+            windows.push(Window { hour, actor: slot(&o.cells[column::ACTOR]), title: text(&o.cells[column::EVENT]), art: picture(&o.cells[column::ART]), children: &o.children });
+            continue;
         }
         let Some(kind) = KINDS.iter().map(|(_, k)| *k).find(|k| *k == kind) else { continue };
         let class = class_of(kind);
         let (actor, target) = (slot(&o.cells[column::ACTOR]), slot(&o.cells[column::TARGET]));
+        let choices = || o.children.iter().filter(|c| words(&c.cells[column::KIND]) == Some(CHOSEN_OPTION)).map(|c| text(&c.cells[column::EVENT]));
         let fresh = |side: Option<u64>| {
             let description = o.children.iter().find(|c| words(&c.cells[column::KIND]) == Some(DESCRIPTION)).map(|c| text(&c.cells[column::EVENT]));
-            Moment { key: format!("{}-{}", o.born, o.id), hour, class, kind, item: text(&o.cells[column::EVENT]), art: picture(&o.cells[column::ART]), side, others: Vec::new(), seen: Vec::new(), description, chosen: Vec::new(), offered: Vec::new() }
+            Moment { key: format!("{}-{}", o.born, o.id), hour, class, kind, item: text(&o.cells[column::EVENT]), art: picture(&o.cells[column::ART]), side, others: Vec::new(), seen: Vec::new(), description, chosen: choices().collect(), offered: Vec::new() }
         };
         match class {
             Class::Country => out.push(fresh(actor)),
             Class::News => {
                 let named = words(&o.cells[column::EVENT]).unwrap_or_default().to_owned();
                 match news.get(&(hour, named.clone())) {
-                    Some(&at) => push(&mut out[at].seen, actor),
+                    Some(&at) => {
+                        push(&mut out[at].seen, actor);
+                        out[at].chosen.extend(choices());
+                    }
                     None => {
                         let mut m = fresh(None);
                         push(&mut m.seen, actor);
@@ -238,13 +235,6 @@ fn moments(page: &Page) -> Vec<Moment<'_>> {
                     out.push(m);
                 }
             },
-        }
-    }
-    for (hour, o) in options {
-        let (actor, item) = (slot(&o.cells[column::ACTOR]), words(&o.cells[column::EVENT]));
-        let chose = |m: &Moment<'_>| m.hour <= hour && words_of(&m.item) == item && sees(m, actor);
-        if let Some(m) = out.iter_mut().rev().find(|m| chose(m)) {
-            m.chosen.extend(o.children.iter().filter(|c| words(&c.cells[column::KIND]) == Some(CHOSEN_OPTION)).map(|c| text(&c.cells[column::EVENT])));
         }
     }
     for m in out.iter_mut().filter(|m| m.class != Class::War) {

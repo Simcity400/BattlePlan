@@ -29,7 +29,7 @@ const POINTS: u8 = 5;
 
 pub static WAR_GOALS: Descriptor = Descriptor {
     name: "diplomacy.war-goals",
-    version: 1,
+    version: 2,
     title: "War goals",
     shape: Shape::Table,
     key: "The owning country's TAG#slot, then justify/ordinal for a war goal it is justifying or goal/ordinal for one it holds, the ordinal as the recording lists it",
@@ -41,7 +41,7 @@ pub static WAR_GOALS: Descriptor = Descriptor {
         ColumnSpec::new(PLACE, CellKind::Text, "The states the goal claims, then the countries it would liberate or puppet, joined with a dot; a state by its recorded custom or owner name, else by its name in the recording's own content or that name's key where the localisation has no entry for it, else State and its id, partial; empty where the goal lists none").label("Targets"),
         ColumnSpec::new(EXPIRES, CellKind::Value, "A held goal's expiry as a game hour; not applicable, never expiring, where the goal has no expiry date, as the game expires only a goal with one; empty for a justification").label("Expires"),
         ColumnSpec::new(AVAILABLE, CellKind::Value, "1 where the held goal is listed among the country's unused war goals, else 0; empty for a justification").label("Unused"),
-        ColumnSpec::new(AT_WAR, CellKind::Value, "1 where the goal's actor owns a live war relation with its target, else 0; not recorded naming why while WarOwnedRelations is not complete; empty for a justification").label("At War"),
+        ColumnSpec::new(AT_WAR, CellKind::Value, "1 where the goal's actor owns a live war relation with its target, else 0; not recorded where either country is unknown or WarOwnedRelations is incomplete; empty for a justification").label("At War"),
         ColumnSpec::new(PROGRESS, CellKind::Value, "A justification's progress in political power points as recorded; empty for a held goal").label("Progress").unit("Points").decimals(5),
         ColumnSpec::new(COST, CellKind::Value, "A justification's total cost in political power points as recorded; empty for a held goal").label("Cost").unit("Points").decimals(5),
         ColumnSpec::new(COMPLETION, CellKind::Value, "A justification's completion as a game hour: its end date, or where the game holds none (its end of time) the hour its remaining cost at its daily cost would complete; not applicable where it holds neither; empty for a held goal").label("Completes"),
@@ -301,13 +301,13 @@ impl Hourly<'_> {
     }
 
     fn at_war(&self, actor: u32, recipient: u32) -> Cell {
-        match &self.wars {
-            Ok(live) => {
-                let answer = self.slot(actor).zip(self.slot(recipient)).is_some_and(|(actor, recipient)| live.contains(&(actor, actor, recipient)) || live.contains(&(actor, recipient, actor)));
-                flag(answer)
-            }
-            Err(why) => Cell::Value(Value::NotRecorded(reason(why))),
-        }
+        let live = match &self.wars {
+            Ok(live) => live,
+            Err(why) => return Cell::Value(Value::NotRecorded(reason(why))),
+        };
+        let Some(actor) = self.slot(actor) else { return Cell::Value(Value::NotRecorded(reason("The war goal's actor is not known at this hour"))) };
+        let Some(recipient) = self.slot(recipient) else { return Cell::Value(Value::NotRecorded(reason(TARGET_UNHELD))) };
+        flag(live.contains(&(actor, actor, recipient)) || live.contains(&(actor, recipient, actor)))
     }
 
     fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, String> {
@@ -382,12 +382,12 @@ impl WarGoals {
             .collect()
     }
 
-    fn wars(&self, rows: &In<'_>, holders: &Holders) -> Result<HashSet<(u32, u32, u32)>, String> {
+    fn wars(&self, rows: &In<'_>, holders: &Holders, links: &In<'_>) -> Result<HashSet<(u32, u32, u32)>, String> {
         if !rows.complete() {
             return Err(rows.refused("Whether the two countries are at war is"));
         }
         let [first, second, retired] = self.fields.war;
-        let slot = |raw: Option<i64>| id(raw).and_then(|id| holders.holding().slots_of_id(id).find(|&slot| holders.country(slot).is_some()));
+        let slot = |raw: Option<i64>| id(raw).and_then(|id| holders.country_of(links, id));
         let mut live = HashSet::new();
         for (at, key) in rows.rows() {
             if rows.number(retired, at) != Some(0) {
@@ -446,7 +446,7 @@ impl Fold for WarGoals {
             names: &self.names,
             definitions: &self.definitions,
             targets: self.targets(&inputs[TARGETS - GOALS]),
-            wars: self.wars(&inputs[WARS - GOALS], holders),
+            wars: self.wars(&inputs[WARS - GOALS], holders, &inputs[LINKS - GOALS]),
             countries: inputs[COUNTRIES - GOALS],
             tokens: inputs[TOKENS - GOALS],
             states: inputs[STATES - GOALS],
@@ -657,7 +657,10 @@ pub(crate) mod tests {
             let power = if h == 0 { 50_000 } else { 200_000 };
             snapshot(s, TableId::Countries, &[CountryRow { id: 101, canonical_slot: 1, tag: b"KQB".to_vec(), political_power_raw: Some(power), ..CountryRow::default() }]);
             if h != 4 {
-                snapshot(s, TableId::WarOwnedRelations, &[WarOwnedRelationRow { owner: 100, ordinal: 0, first_country: 100, second_country: 102, retired: 0, ..WarOwnedRelationRow::default() }]);
+                snapshot(s, TableId::WarOwnedRelations, &[
+                    WarOwnedRelationRow { owner: 100, ordinal: 0, first_country: 100, second_country: 102, retired: 0, ..WarOwnedRelationRow::default() },
+                    WarOwnedRelationRow { owner: 100, ordinal: 1, first_country: 345, second_country: 100, retired: u8::from(h == 0), ..WarOwnedRelationRow::default() },
+                ]);
             }
         })
     }
@@ -694,6 +697,7 @@ pub(crate) mod tests {
         assert_eq!(first.population.unplaced, 1, "a goal whose owner no slot holds is counted");
         assert_eq!(first.population.refused.as_ref().map(Reason::as_str), Some(UNPLACED));
 
+        assert_eq!(number(&states[1], "KQA#0/goal/2", AT_WAR), Some(1), "the live relation resolves that same earlier country object");
         assert_eq!(number(&states[1], "KQB#1/justify/0", PAUSED), Some(0));
         assert_eq!(number(&states[1], "KQB#1/justify/0", COMPLETION), Some(1 + 40 * 24), "a completion without a recorded end follows the hour");
         assert!(states[2].missing.as_deref().is_some_and(|m| m.starts_with("War goals are")), "got {:?}", states[2].missing);
@@ -703,6 +707,7 @@ pub(crate) mod tests {
         assert!(states[5].missing.is_some(), "a gap hour is refused");
         assert_eq!(states[6].missing, None);
         assert_eq!(why(&states[6], "KQA#0/goal/1", TARGET), TARGET_UNHELD);
+        assert_eq!(why(&states[6], "KQA#0/goal/1", AT_WAR), TARGET_UNHELD);
         assert_eq!((shown(&states[6], "KQA#0/goal/1", NAME).as_deref(), why(&states[6], "KQA#0/goal/1", NAME)), (Some("syn_bind"), TARGET_UNNAMED.to_owned()), "a kind that takes a target no slot holds is shown by its key, naming why");
         assert_eq!(cell(&states[6], "KQA#0/goal/1", TARGET_ART), &Cell::Empty);
 
