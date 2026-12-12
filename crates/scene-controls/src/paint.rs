@@ -89,7 +89,7 @@ pub fn ring_bands(tokens: &Tokens, rect: Rect, radius: f32, scale: f32, inset: b
 }
 
 pub fn ring(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, radius: f32, inset: bool) {
-    for (n, band) in ring_bands(p.tokens, rect, radius, p.scale, inset).into_iter().enumerate() {
+    for (n, band) in ring_bands(p.tokens, rect, radius, 1.0, inset).into_iter().enumerate() {
         b.rect(key.child(("focus", n)), band.rect, &RectStyle::fill(Color::TRANSPARENT).radius(band.radius).stroke(band.width, p.ink(band.colour)));
     }
 }
