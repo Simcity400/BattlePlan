@@ -213,15 +213,29 @@ mod memory {
             steps.push(app(json!({ "Pages": { "Show": page.id.0 } })));
             steps.push(pictured(&page.id.0));
         }
-        if std::env::var_os("BATTLEPLAN_SHELL_RECORDING").is_some() {
-            steps.extend([app(json!({ "Go": "Map" })), pictured("campaign_map"), app(json!({ "Go": "Analytics" })), pictured("returned")]);
+        let mut args = vec!["--recording", &recording];
+        let game = std::env::var("BATTLEPLAN_SHELL_GAME");
+        let user = std::env::var("BATTLEPLAN_SHELL_USER");
+        if let (Some(_), Ok(game), Ok(user)) = (std::env::var_os("BATTLEPLAN_SHELL_RECORDING"), &game, &user) {
+            args.extend(["--game", game.as_str(), "--user", user.as_str()]);
+            steps.extend([
+                app(json!({ "Go": "Map" })),
+                pictured("campaign_map"),
+                json!({ "play": { "name": "playing", "speeds": [5], "from": 0.5, "seconds": 2 } }),
+                app(json!({ "Go": "Analytics" })),
+                pictured("returned"),
+            ]);
         }
-        let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--recording", &recording]);
+        let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &args);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let stdout = String::from_utf8(out.stdout).unwrap();
         let report: Value = serde_json::from_str(stdout.lines().rev().find(|line| line.starts_with('{')).unwrap()).unwrap();
         for (name, step) in report["steps"].as_object().unwrap() {
-            assert_eq!(step["done"], true, "{name}: {}", step["failed"]);
+            if name == "playing" {
+                assert!(step["runs"][0]["frames"].as_u64().is_some_and(|frames| frames > 0));
+            } else {
+                assert_eq!(step["done"], true, "{name}: {}", step["failed"]);
+            }
             let bytes = step["memory"]["peakPrivateWorkingSetBytes"].as_u64().unwrap();
             assert!((1..1_000_000_000).contains(&bytes), "{name} used {bytes} bytes");
         }

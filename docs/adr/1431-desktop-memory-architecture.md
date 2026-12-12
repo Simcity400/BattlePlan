@@ -1,6 +1,16 @@
 # 1431. Desktop memory architecture and bounds
 
-Release runs of `battleplan.exe` previously held `499 MB` Private Working Set (`690 MB` Commit) on an idle Analytics page, grew to `5,160 MB` Private Working Set (`5,398 MB` Commit) during fast playback, and retained `5,400 MB` Private Working Set (`5,986 MB` Commit) after opening and closing the Campaign Map. This ADR records the data-structure, cache, allocator, thread-pool, and GPU residency architecture that brings non-map memory under `300 MB` (and cuts map-open memory by ~84%) without slowing playback, scrubbing, or hover, while preserving exact recorded facts, honest `"not recorded"` states, first-class mod support, and 1,500-country scaling with no made-up caps.
+Release runs of `battleplan.exe` previously held `499 MB` Private Working Set (`690 MB` Commit) on an idle Analytics page, grew to `5,160 MB` Private Working Set (`5,398 MB` Commit) during fast playback, and retained `5,400 MB` Private Working Set (`5,986 MB` Commit) after opening and closing the Campaign Map. This ADR records the data-structure, cache, allocator, thread-pool, and GPU residency architecture used to reduce these costs without slowing playback, scrubbing, or hover, while preserving exact recorded facts, honest `"not recorded"` states, first-class mod support, and 1,500-country scaling with no made-up caps.
+
+## Desktop budget and ownership
+
+The desktop budget is under 1,000,000,000 bytes of private working set, including peaks. Measure private bytes separately. Windows includes GPU backing in private bytes even while those pages have no physical working set. Section 6 describes that cost. The earlier per-scenario figures below are historical targets for their benchmark.
+
+Opening the recording installs a reader. The embedded viewer requests its document on the first frame or export. A full-page map replaces the dashboard's widget models, branch readers and group computations. The saved layout, selection, position and shared recording survive. A map tile can still use the live dashboard alongside it. An art batch shares one catalogue until its last request finishes.
+
+The map reads interface definitions first, releases their parser inputs, then builds geometry and textures in parallel. The bitmap cache and scene share one palette index per pixel. During upload the renderer expands adjacent indices into the same four-channel texture one strip at a time. The camera cover owns its terrain stream and reuses common patches when panning. After the loading graph releases its sources, the playhead reads the columns declared by the active layers. A paused look-ahead worker releases its mirrors.
+
+The shell registers a stale recording immediately so progress and cancellation are available. It starts background work after the map loading pass, allowing the rebuild scheduler to see the resident scene when assigning work. Only one recording rebuild runs in the shell at a time. Closing the recording cancels queued work or joins the active worker.
 
 ## Top baseline consumers
 
@@ -19,7 +29,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `dataset::closed::ClosedChunk` stores up to `64` buckets per chunk in CSR + run-length form (`keys`, `offsets`, `runs`, `full_sums`, `extras`), delta-encoding `keys` and SoA-encoding `body` separately with zstd level 1 (`windowLog <= 17`) routed through `engine_allocation::zstd`.
 - `DECOMPRESSED_CACHE` is bounded to `2` chunks / `2 MiB` LRU. `keys_in_range` decodes only the tiny delta-encoded key list without decoding or caching the chunk body.
 - `views::series::Kept` deletes `Kept::present` and bounds `Kept::lines` to `48` LRU entries with chunk-major `Closed::prime_keys` so multi-line charts avoid chunk thrashing.
-- `dashboard-live` bounds window stocks (`WINDOWS_KEPT = 16`, `WINDOWS_BYTES_CAP = 12 MiB`), spans (`16`), logs (`16`), followed states (`FOLLOWED_BYTES = 3 MiB`), and formed tables (`FORMED_KEPT = 16`, `FORMED_BYTES = 2 MiB`). Switching shifts calls `Stock::drop_active_state()`, and leaving the Map calls `Live::release_inactive_caches()`.
+- `dashboard-live` bounds window stocks (`WINDOWS_KEPT = 16`, `WINDOWS_BYTES_CAP = 12 MiB`), spans (`16`), logs (`16`), followed states (`FOLLOWED_BYTES = 3 MiB`), and formed tables (`FORMED_KEPT = 16`, `FORMED_BYTES = 2 MiB`). Switching shifts calls `Stock::drop_active_state()`, and moving to a full-page map releases the live branch owners.
 - Designed for `1,500` countries with no country caps: a `1,500`-country × `512`-bucket stress test verifies `< 1 MiB` total storage and exact key/sum recovery across every country.
 
 ### 2. Bounded recording reader and compact directory
@@ -53,7 +63,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `shader_pipeline::artwork::share_device` shares the main `wgpu::Device` and `wgpu::Queue` instead of creating a second device.
 - `viewer-gpu` configures `wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 4 MiB..8 MiB }` and bounds texture/terrain/coastline upload batches to `4 MiB`.
 - `viewer_runtime::device_shared::drop_device()` clears cached per-device map handles when the Map closes (fixing a `120 MB` VRAM leak where the old `wgpu::Device` stayed alive).
-- On `MapEffect::Destroy`, `Shell` drops the Map and releases map and inactive caches immediately. A Map that pictured an hour then opens a fresh replacement `Gpu` (reusing the Vulkan ICD startup cache and `scene-pipeline-cache.bin`) on a background thread while Analytics continues rendering without stalling. Once ready, the UI thread performs a single-frame `replace_gpu` swap (skipped if the user already reopened the Map) and retires the old `wgpu::Device`, `wgpu::Instance`, and heap purges on a background teardown thread so `GPU_Ded` returns to `~60 MB` without stalling leave-map transitions. A Map left before its first picture built no scene, so its teardown alone frees what its load made; a fresh `Gpu` there would only add another device's driver-pinned `0x404` Commit (`~55 MB` on NVIDIA, see §6) to an idle Analytics page.
+- Map teardown retires pending uploads and per-device resources even if the first picture was interrupted. The shell creates a replacement GPU on its background teardown thread and swaps it into service only if the map is still closed. Dropping the old device releases its GPU allocations and the outstanding driver work.
 
 ### 6. NVIDIA Windows WDDM `0x404` Commit floor after Map close
 
