@@ -323,6 +323,9 @@
                     }
                   ]
                 },
+                "failed": {
+                  "type": "string"
+                },
                 "open": {
                   "type": "boolean"
                 }
@@ -450,6 +453,9 @@
           },
           "type": "array"
         },
+        "path": {
+          "type": "string"
+        },
         "playhead": {
           "anyOf": [
             {
@@ -551,28 +557,12 @@
             "hoursPerSecond"
           ],
           "type": "object"
+        },
+        "unstable": {
+          "type": "boolean"
         }
       },
-      "required": [
-        "session",
-        "kind",
-        "location",
-        "settingsSection",
-        "recording",
-        "playhead",
-        "playing",
-        "speed",
-        "page",
-        "pages",
-        "expanded",
-        "menu",
-        "details",
-        "map",
-        "notices",
-        "dialog",
-        "loading",
-        "agent"
-      ],
+      "required": [],
       "type": "object"
     },
     "Time": {
@@ -851,6 +841,11 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "unavailable",
@@ -1134,6 +1129,11 @@
           "class": "usage",
           "code": "join.invalid",
           "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "unavailable",
@@ -1705,11 +1705,6 @@
         },
         {
           "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
-        },
-        {
-          "class": "failed",
           "code": "session.replyTooLarge",
           "meaning": "the session reply exceeds 256 MiB; use smaller pages or data export"
         },
@@ -1737,6 +1732,11 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "unavailable",
@@ -2109,11 +2109,6 @@
           "meaning": "the file could not be written"
         },
         {
-          "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
-        },
-        {
           "class": "usage",
           "code": "recording.notFound",
           "meaning": "no file is at that path"
@@ -2137,6 +2132,11 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "unavailable",
@@ -2393,11 +2393,6 @@
           "meaning": "the file could not be written"
         },
         {
-          "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
-        },
-        {
           "class": "usage",
           "code": "recording.notFound",
           "meaning": "no file is at that path"
@@ -2421,6 +2416,11 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "unavailable",
@@ -2738,11 +2738,6 @@
           "meaning": "the file could not be written"
         },
         {
-          "class": "failed",
-          "code": "request.cancelled",
-          "meaning": "the caller cancelled the request"
-        },
-        {
           "class": "usage",
           "code": "recording.notFound",
           "meaning": "no file is at that path"
@@ -2766,6 +2761,11 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "unavailable",
@@ -3263,6 +3263,11 @@
           "meaning": "the recording could not be read"
         },
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -3296,6 +3301,11 @@
           "class": "refused",
           "code": "confirm.required",
           "meaning": "the command needs --confirm; ask the user first"
+        },
+        {
+          "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join requires a valid CHILD:PARENT history choice"
         },
         {
           "class": "usage",
@@ -3469,6 +3479,11 @@
       "confirm": "when an action flag is given and --session is window",
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
         {
           "class": "unavailable",
           "code": "session.unknown",
@@ -3694,6 +3709,11 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -3878,7 +3898,7 @@
             "type": "boolean"
           },
           "widget": {
-            "description": "a placement number on the shown page, PAGE/N, or an exact title",
+            "description": "a placement number, PAGE/N, or an exact title. Window reads require the page to be showing",
             "type": "string"
           },
           "zoom": {
@@ -3894,6 +3914,11 @@
       "confirm": "when an action flag is given and --session is window",
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
         {
           "class": "unavailable",
           "code": "session.unknown",
@@ -4155,6 +4180,11 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -4359,6 +4389,11 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
         },
         {
           "class": "unavailable",
@@ -4576,6 +4611,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -4721,6 +4761,11 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -4865,6 +4910,11 @@
       "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
         {
           "class": "unavailable",
           "code": "session.unknown",
@@ -5052,6 +5102,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -5225,6 +5280,11 @@
           "meaning": "the user used the window in the last 2 seconds"
         },
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -5352,6 +5412,11 @@
       "effect": "read",
       "errors": [
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -5447,6 +5512,11 @@
       "confirm": "when --session is window",
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
         {
           "class": "unavailable",
           "code": "session.unknown",
@@ -5545,6 +5615,11 @@
       "effect": "read",
       "errors": [
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -5638,6 +5713,11 @@
       "effect": "read",
       "errors": [
         {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
+        {
           "class": "unavailable",
           "code": "session.unknown",
           "meaning": "no session with that id is running"
@@ -5705,7 +5785,7 @@
             "type": "integer"
           },
           "popout": {
-            "description": "the popped-out map instead",
+            "description": "the popped-out map in a headless session",
             "type": "boolean"
           },
           "region": {
@@ -5731,6 +5811,11 @@
       "confirm": "never",
       "effect": "read",
       "errors": [
+        {
+          "class": "failed",
+          "code": "request.cancelled",
+          "meaning": "the caller cancelled the request"
+        },
         {
           "class": "unavailable",
           "code": "session.unknown",
@@ -5773,6 +5858,11 @@
         },
         {
           "class": "usage",
+          "code": "ui.stale",
+          "meaning": "the ref is from an older UI generation; run `app ui` again"
+        },
+        {
+          "class": "usage",
           "code": "widget.unknown",
           "meaning": "no widget matches"
         },
@@ -5785,6 +5875,11 @@
           "class": "usage",
           "code": "popout.none",
           "meaning": "no pop-out map is open"
+        },
+        {
+          "class": "refused",
+          "code": "window.popoutUnsupported",
+          "meaning": "only headless sessions can capture a pop-out"
         }
       ],
       "example": [

@@ -320,15 +320,15 @@ pub fn ask(name: &str, request: &Value, within: Duration) -> io::Result<Value> {
 
 pub fn ask_cancellable(name: &str, request: &Value, within: Duration, progress: &(dyn Fn(Value) + Sync), cancel: &AtomicBool) -> io::Result<Value> {
     if cancel.load(Ordering::Acquire) {
-        return Ok(cancelled(request));
+        return Ok(cancelled(request["command"].as_str().unwrap_or("session")));
     }
     let mut wire = request.clone();
     wire["cancellable"] = json!(true);
     exchange(name, &wire, within, progress, Some(cancel))
 }
 
-fn cancelled(request: &Value) -> Value {
-    crate::Reply::failed(crate::Failure::failed("request.cancelled", "The request was cancelled.")).into_envelope(request["command"].as_str().unwrap_or("session"))
+fn cancelled(command: &str) -> Value {
+    crate::Reply::failed(crate::Failure::failed("request.cancelled", "The request was cancelled.")).into_envelope(command)
 }
 
 fn exchange(name: &str, request: &Value, within: Duration, progress: &dyn Fn(Value), cancel: Option<&AtomicBool>) -> io::Result<Value> {
@@ -398,13 +398,15 @@ fn check_cancel(stream: &mut Stream, progress: Option<Value>, cancel: &AtomicBoo
 
 pub fn relay(stream: &mut Stream, request: Value, enqueue: impl FnOnce(Call), unavailable: impl FnOnce() -> Value) -> io::Result<()> {
     let cancellable = request["cancellable"] == true;
+    let command = request["command"].as_str().unwrap_or("session");
     let cancel = Arc::new(AtomicBool::new(false));
     if cancellable {
         check_cancel(stream, None, &cancel)?;
         if cancel.load(Ordering::Acquire) {
-            return write_frame(stream, &cancelled(&request));
+            return write_frame(stream, &cancelled(command));
         }
     }
+    let app = crate::registry::find(command).filter(|command| command.runs == crate::registry::Runs::App);
     let (back, answers) = mpsc::channel();
     enqueue(Call { request, at: Instant::now(), cancel: Arc::clone(&cancel), cancellable, back });
     loop {
@@ -414,6 +416,9 @@ pub fn relay(stream: &mut Stream, request: Value, enqueue: impl FnOnce(Call), un
                 Err(RecvTimeoutError::Disconnected) => None,
                 Err(RecvTimeoutError::Timeout) => {
                     check_cancel(stream, None, &cancel).inspect_err(|_| cancel.store(true, Ordering::Release))?;
+                    if let Some(command) = app && cancel.load(Ordering::Acquire) {
+                        return write_frame(stream, &cancelled(command.name));
+                    }
                     continue;
                 }
             }
@@ -499,6 +504,36 @@ mod tests {
         worker.join().unwrap();
         let stopped = ask_cancellable(&name, &request, Duration::ZERO, &progress, &cancel).unwrap();
         assert_eq!(stopped["error"]["code"], "request.cancelled");
+    }
+
+    #[test]
+    fn a_cancelled_app_request_replies_while_still_in_the_queue() {
+        let name = endpoint("test", &[format!("queued-app-{}", std::process::id()).as_bytes()]).unwrap();
+        let mut listener = Listener::bind(&name).unwrap();
+        let (send, queued) = mpsc::channel();
+        let (answer, replies) = mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut stream = listener.accept().unwrap();
+                let request = read_frame(&mut stream).unwrap().unwrap();
+                relay(&mut stream, request, |call| send.send(call).unwrap(), || unreachable!()).unwrap();
+            });
+            scope.spawn(|| {
+                let request = json!({ "command": "app show" });
+                let reply = ask_cancellable(&name, &request, Duration::from_secs(5), &|_| {}, &cancel).unwrap();
+                answer.send(reply).unwrap();
+            });
+            let call = queued.recv_timeout(Duration::from_secs(5)).unwrap();
+            cancel.store(true, Ordering::Release);
+            let reply = replies.recv_timeout(Duration::from_secs(5));
+            let flag = Arc::clone(&call.cancel);
+            call.finish(json!({ "late": true }));
+            let reply = reply.expect("a queued app command must not wait for admission after cancellation");
+            assert_eq!(reply["command"], "app show");
+            assert_eq!(reply["error"]["code"], "request.cancelled");
+            assert!(flag.load(Ordering::Acquire));
+        });
     }
 
     #[test]

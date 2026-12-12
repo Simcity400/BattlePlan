@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,9 +82,9 @@ pub fn result(command: &Command, reply: &Reply) -> Value {
     json!({ "content": content, "isError": reply.result.is_err() })
 }
 
-struct Out(Mutex<io::Stdout>);
+struct Out<W>(Mutex<W>);
 
-impl Out {
+impl<W: Write> Out<W> {
     fn send(&self, message: &Value) {
         let mut out = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(out, "{message}");
@@ -115,11 +114,27 @@ pub fn call(params: &Value, groups: &[String], cwd: &Path) -> Result<(&'static C
 }
 
 pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd: PathBuf) -> io::Result<()> {
-    let out = Arc::new(Out(Mutex::new(io::stdout())));
-    let running: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::default();
+    serve_io(io::stdin().lock(), io::stdout(), groups, executor, build, cwd)
+}
+
+fn serve_io(input: impl BufRead, output: impl Write + Send + 'static, groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd: PathBuf) -> io::Result<()> {
+    struct Worker {
+        id: Value,
+        cancel: Arc<AtomicBool>,
+        handle: std::thread::JoinHandle<()>,
+    }
+
+    let out = Arc::new(Out(Mutex::new(output)));
+    let mut status = Ok(());
     let mut workers = Vec::new();
-    for line in io::stdin().lock().lines() {
-        let line = line?;
+    for line in input.lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                status = Err(error);
+                break;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -142,10 +157,10 @@ pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd:
                 }
                 Ok((command, request)) => {
                     let cancel = Arc::new(AtomicBool::new(false));
-                    running.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_string(), Arc::clone(&cancel));
-                    let (out, running, executor) = (Arc::clone(&out), Arc::clone(&running), Arc::clone(&executor));
+                    let (out, executor) = (Arc::clone(&out), Arc::clone(&executor));
+                    let (request_id, cancelled) = (id.clone(), Arc::clone(&cancel));
                     let token = params["_meta"]["progressToken"].clone();
-                    workers.push(std::thread::spawn(move || {
+                    let handle = std::thread::spawn(move || {
                         let progress = |value: Value| {
                             if !token.is_null() {
                                 let mut note = Map::new();
@@ -160,33 +175,75 @@ pub fn serve(groups: Vec<String>, executor: Arc<dyn Executor>, build: &str, cwd:
                                 out.send(&json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": note }));
                             }
                         };
-                        let done = executor.execute(request, &progress, &cancel);
-                        running.lock().unwrap_or_else(PoisonError::into_inner).remove(&id.to_string());
-                        out.send(&reply(&id, result(command, &done)));
-                    }));
+                        let done = executor.execute(request, &progress, &cancelled);
+                        out.send(&reply(&request_id, result(command, &done)));
+                    });
+                    workers.push(Worker { id, cancel, handle });
                 }
             },
             ("notifications/cancelled", None) => {
-                if let Some(cancel) = running.lock().unwrap_or_else(PoisonError::into_inner).get(&params["requestId"].to_string()) {
-                    cancel.store(true, Ordering::Release);
+                for worker in workers.iter().filter(|worker| worker.id == params["requestId"]) {
+                    worker.cancel.store(true, Ordering::Release);
                 }
             }
             (_, None) => {}
             (method, Some(id)) => out.send(&error(&id, -32601, &format!("BattlePlan's MCP server has no method {method}."))),
         }
-        workers.retain(|worker| !worker.is_finished());
+        workers.retain(|worker| !worker.handle.is_finished());
+    }
+    for worker in &workers {
+        worker.cancel.store(true, Ordering::Release);
     }
     for worker in workers {
-        let _ = worker.join();
+        let _ = worker.handle.join();
     }
     executor.finish();
-    Ok(())
+    status
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::envelope::Warning;
+
+    #[test]
+    fn a_closed_or_broken_input_cancels_tools_before_stopping_their_sessions() {
+        use std::time::{Duration, Instant};
+
+        #[derive(Default)]
+        struct Waiting {
+            cancelled: AtomicBool,
+            finished: AtomicBool,
+        }
+
+        impl Executor for Waiting {
+            fn execute(&self, _: Request, _: &(dyn Fn(Value) + Sync), cancel: &Arc<AtomicBool>) -> Reply {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !cancel.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                self.cancelled.store(cancel.load(Ordering::Acquire), Ordering::Release);
+                Reply::ok(json!({}))
+            }
+
+            fn finish(&self) {
+                self.finished.store(self.cancelled.load(Ordering::Acquire), Ordering::Release);
+            }
+        }
+
+        for broken in [false, true] {
+            let request = json!({ "id": 1, "method": "tools/call", "params": { "name": "app_wait", "arguments": { "seconds": 1 } } });
+            let mut input = serde_json::to_vec(&request).unwrap();
+            input.push(b'\n');
+            if broken {
+                input.push(0xff);
+            }
+            let executor = Arc::new(Waiting::default());
+            let result = serve_io(&input[..], io::sink(), Vec::new(), executor.clone(), "test", PathBuf::new());
+            assert_eq!(result.is_err(), broken);
+            assert!(executor.finished.load(Ordering::Acquire), "finish follows cancellation and worker exit, broken={broken}");
+        }
+    }
 
     #[test]
     fn every_shown_command_is_one_tool_within_the_budget() {

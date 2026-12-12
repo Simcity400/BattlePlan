@@ -390,17 +390,18 @@ pub fn defs() -> Value {
         "Ui": obj(&[("generation", int()), ("size", arr(num())), ("nodes", arr(reference("Node"))), ("truncated", boolean()), ("next?", s())]),
         "Shot": obj(&[("path", s()), ("size", arr(int())), ("bytes", int()), ("generation", int()), ("png?", s())]),
         "State": obj(&[
-            ("session", s()), ("kind", s()), ("location", s()), ("settingsSection", opt(s())),
-            ("recording", opt(obj(&[("path", s()), ("name", s()), ("branch", int()), ("first", time()), ("last", time())]))),
-            ("playhead", opt(obj(&[("hour", int()), ("date", opt(s())), ("shownDate?", any())]))),
-            ("playing", boolean()), ("speed", obj(&[("level", opt(int())), ("hoursPerSecond", num())])),
-            ("page", opt(obj(&[("id", s()), ("title", s()), ("widgets", arr(obj(&[("n", int()), ("title", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s())])))]))),
-            ("pages", arr(obj(&[("id", s()), ("title", s())]))),
-            ("expanded", opt(int())), ("menu", opt(obj(&[("widget", int()), ("menu", s())]))),
-            ("details", arr(obj(&[("id", int()), ("subject", s()), ("title", s())]))),
-            ("map", opt(obj(&[("open", boolean()), ("camera", opt(obj(&[("x", num()), ("z", num()), ("height", num())])))]))),
-            ("notices", arr(obj(&[("kind", s()), ("text", s())]))),
-            ("dialog", opt(any())), ("loading", strings()), ("agent", obj(&[("lease", boolean())])),
+            ("session?", s()), ("kind?", s()), ("location?", s()), ("settingsSection?", opt(s())),
+            ("recording?", opt(obj(&[("path", s()), ("name", s()), ("branch", int()), ("first", time()), ("last", time())]))),
+            ("playhead?", opt(obj(&[("hour", int()), ("date", opt(s())), ("shownDate?", any())]))),
+            ("playing?", boolean()), ("speed?", obj(&[("level", opt(int())), ("hoursPerSecond", num())])),
+            ("page?", opt(obj(&[("id", s()), ("title", s()), ("widgets", arr(obj(&[("n", int()), ("title", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s())])))]))),
+            ("pages?", arr(obj(&[("id", s()), ("title", s())]))),
+            ("expanded?", opt(int())), ("menu?", opt(obj(&[("widget", int()), ("menu", s())]))),
+            ("details?", arr(obj(&[("id", int()), ("subject", s()), ("title", s())]))),
+            ("map?", opt(obj(&[("open", boolean()), ("camera", opt(obj(&[("x", num()), ("z", num()), ("height", num())]))), ("failed?", s())]))),
+            ("notices?", arr(obj(&[("kind", s()), ("text", s())]))),
+            ("dialog?", opt(any())), ("loading?", strings()), ("agent?", obj(&[("lease", boolean())])),
+            ("path?", s()), ("unstable?", boolean()),
         ]),
         "Envelope": obj(&[("schemaVersion", int()), ("ok", boolean()), ("command", s()), ("result?", any()), ("error?", reference("Error")), ("warnings?", arr(obj(&[("code", s()), ("message", s())]))), ("session?", s())]),
         "Error": obj(&[("code", s()), ("class", json!({ "enum": Class::ALL.iter().map(|class| class.name()).collect::<Vec<_>>() })), ("message", s()), ("hint?", s()), ("details?", any())]),
@@ -415,7 +416,8 @@ const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.unreadable", Class::Failed, "the recording could not be read"),
 ];
 
-const SESSION_ERRORS: [(&str, Class, &str); 7] = [
+const SESSION_ERRORS: [(&str, Class, &str); 8] = [
+    ("request.cancelled", Class::Failed, "the caller cancelled the request"),
     ("session.unknown", Class::Unavailable, "no session with that id is running"),
     ("session.stale", Class::Unavailable, "the session runs another BattlePlan build; stop it"),
     ("session.busy", Class::Busy, "the session's queue didn't reach this request in time"),
@@ -436,16 +438,13 @@ macro_rules! errors {
     }};
 }
 
-const CANCELLED: (&str, Class, &str) = ("request.cancelled", Class::Failed, "the caller cancelled the request");
-
-const PATH_ERRORS: [(&str, Class, &str); 7] = [
+const PATH_ERRORS: [(&str, Class, &str); 6] = [
     ("confirm.required", Class::Refused, "writing --out needs --confirm; ask the user first"),
     ("path.exists", Class::Refused, "--out exists; add --overwrite to replace it"),
     ("path.protected", Class::Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"),
     ("path.extension", Class::Refused, "--out has the wrong extension for this command"),
     ("path.isRecording", Class::Refused, "--out is a recording; BattlePlan never writes into one"),
     ("write.failed", Class::Failed, "the file could not be written"),
-    CANCELLED,
 ];
 
 const UI_ERRORS: [(&str, Class, &str); 4] = [
@@ -652,7 +651,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ]),
                 obj(&[("format", s()), ("csv", s())]),
             ]}),
-            errors: errors!(DATA_ERRORS, [CANCELLED, ("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
+            errors: errors!(DATA_ERRORS, [("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
             notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last. Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
             example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
         },
@@ -806,7 +805,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![RECORDING, BRANCH, Arg::flag("hour", Kind::When, "open at this game hour or date"), Arg::flag("camera", Kind::Text, "X,Z,HEIGHT map camera"), JOIN, Arg::switch("launch", "with --session window: start battleplan.exe when no window is open")]),
             actions: &[],
             result: || settled(vec![("recording", obj(&[("path", s()), ("name", s()), ("branch", int()), ("first", time()), ("last", time())])), ("playhead", opt(time()))]),
-            errors: errors!(RECORDING_ERRORS, SESSION_ERRORS, [("branch.unknown", Class::Usage, "no such history"), ("hour.outside", Class::Usage, "the hour is outside the history")]),
+            errors: errors!(RECORDING_ERRORS, SESSION_ERRORS, [("join.invalid", Class::Usage, "--join requires a valid CHILD:PARENT history choice"), ("branch.unknown", Class::Usage, "no such history"), ("hour.outside", Class::Usage, "the hour is outside the history")]),
             notes: "",
             example: "app open spain.battleplan --hour 1939.9.1",
         },
@@ -853,7 +852,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             confirm: Confirm::OnWindow,
             runs: Runs::App,
             args: act(vec![
-                Arg::spot("widget", Kind::Text, "a placement number on the shown page, PAGE/N, or an exact title"),
+                Arg::spot("widget", Kind::Text, "a placement number, PAGE/N, or an exact title. Window reads require the page to be showing"),
                 Arg::flag("option", Kind::Pairs, "NAME=VALUE: set a widget option to one of its choices").repeated(),
                 Arg::flag("title", Kind::Text, "rename the widget"),
                 Arg::switch("no-title", "go back to the widget's own title"),
@@ -1043,14 +1042,14 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::flag("widget", Kind::Text, "only this widget"),
                 Arg::flag("target", Kind::Text, "only this node"),
                 Arg::flag("region", Kind::Text, "only X,Y,W,H in logical pixels"),
-                Arg::switch("popout", "the popped-out map instead"),
+                Arg::switch("popout", "the popped-out map in a headless session"),
                 Arg::flag("max-edge", Kind::Int, "scale down so the longer edge is at most this many pixels"),
                 Arg::switch("inline", "add the PNG as base64 (for MCP, which shows it as an image)"),
                 SESSION,
             ],
             actions: &[],
             result: || reference("Shot"),
-            errors: errors!(SESSION_ERRORS, [("ui.notFound", Class::Usage, "nothing has that name"), ("widget.unknown", Class::Usage, "no widget matches"), ("region.invalid", Class::Usage, "the region isn't inside the frame"), ("popout.none", Class::Usage, "no pop-out map is open")]),
+            errors: errors!(SESSION_ERRORS, [("ui.notFound", Class::Usage, "nothing has that name"), ("ui.stale", Class::Usage, "the ref is from an older UI generation; run `app ui` again"), ("widget.unknown", Class::Usage, "no widget matches"), ("region.invalid", Class::Usage, "the region isn't inside the frame"), ("popout.none", Class::Usage, "no pop-out map is open"), ("window.popoutUnsupported", Class::Refused, "only headless sessions can capture a pop-out")]),
             notes: "It draws the app's own frame offscreen: never a screen capture.",
             example: "app shot --max-edge 1024",
         },
