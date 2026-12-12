@@ -574,17 +574,19 @@ fn a_discard_whose_collector_never_detached_is_recorded_at_once_and_finished_whe
     assert!(noted_discards(&session).unwrap().is_empty());
 }
 
-#[test]
-fn stop_s_discard_keeps_what_the_user_s_save_made_of_the_recording_in_the_session() {
-    let root = Root::new("session-discard-after-save");
+fn recording_after_explicit_save(root: &Root, continued: bool) -> (PathBuf, Live, PathBuf, Vec<u8>) {
     let (target, settings) = (root.target(), root.settings());
     let naming = Naming {
         localisation: None,
         settings: &settings,
         report: None,
     };
-    root.saved_first();
-    let session = root.later_session("2");
+    let session = if continued {
+        root.saved_first();
+        root.later_session("2")
+    } else {
+        root.first_session()
+    };
     let mut live = Live::default();
     live.advance(&session, &target, &|_| false, naming, &|| false)
         .unwrap();
@@ -602,10 +604,68 @@ fn stop_s_discard_keeps_what_the_user_s_save_made_of_the_recording_in_the_sessio
     live.advance(&session, &target, &|_| false, naming, &|| false)
         .unwrap();
     assert_ne!(fs::read(&saved).unwrap(), kept);
-    live.discard(&session, &target, campaign(), Discarded::Session)
+    (session, live, saved, kept)
+}
+
+#[test]
+fn stop_s_discard_keeps_what_the_user_s_save_made_of_the_recording_in_the_session() {
+    let root = Root::new("session-discard-after-save");
+    let (session, mut live, saved, kept) = recording_after_explicit_save(&root, true);
+    live.discard(&session, &root.target(), campaign(), Discarded::Session)
         .unwrap();
     assert_eq!(fs::read(&saved).unwrap(), kept);
     assert_eq!(recorded_frames(&saved), BOTH);
+}
+
+#[test]
+fn recorder_oracle_discard_requires_the_exact_saved_checkpoint() {
+    for continued in [true, false] {
+        let root = Root::new("session-discard-mismatched-save");
+        let (session, mut live, path, saved) = recording_after_explicit_save(&root, continued);
+        let campaign_dir = session.join(campaign());
+        let original = fs::read(&path).unwrap();
+        let mut writing = read_writing(&campaign_dir).unwrap().unwrap();
+        let checkpoint = writing.saved.unwrap();
+        writing.saved.as_mut().unwrap().root[0] ^= 1;
+        write_writing(&campaign_dir, writing).unwrap();
+        let result = live.discard(&session, &root.target(), campaign(), Discarded::Session);
+        assert!(fs::read(&path).is_ok_and(|bytes| bytes == original), "a missing checkpoint must leave every byte intact");
+        assert!(result.is_err());
+        assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
+        assert!(reconcile_session(&session, &root.target()).is_err());
+        assert!(fs::read(&path).unwrap() == original);
+        let mut noted = read_writing(&campaign_dir).unwrap().unwrap();
+        noted.saved = Some(checkpoint);
+        write_writing(&campaign_dir, noted).unwrap();
+        reconcile_session(&session, &root.target()).unwrap();
+        assert_discarded(&root, &session, &path, &saved);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn recorder_oracle_discard_retries_a_failed_read_of_the_saved_checkpoint() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::LockFile;
+
+    let root = Root::new("session-discard-unreadable-save");
+    let (session, mut live, path, saved) = recording_after_explicit_save(&root, true);
+    let original = fs::read(&path).unwrap();
+    let checkpoint = read_writing(&session.join(campaign())).unwrap().unwrap().saved.unwrap();
+    let locked = fs::File::open(&path).unwrap();
+    let footer_byte = u32::try_from(checkpoint.length - 1).unwrap();
+    // SAFETY: the handle stays open until after the byte-range lock is exercised.
+    assert_ne!(unsafe { LockFile(locked.as_raw_handle(), footer_byte, 0, 1, 0) }, 0);
+    live::newest(&path).expect("only the saved checkpoint should be unreadable");
+    let read = live::holds_revision(&path, checkpoint);
+    let result = live.discard(&session, &root.target(), campaign(), Discarded::Session);
+    drop(locked);
+    assert!(fs::read(&path).unwrap() == original, "a failed checkpoint read must leave every byte intact");
+    assert!(read.is_err(), "propagate the read error");
+    assert!(result.is_err());
+    assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
+    reconcile_session(&session, &root.target()).unwrap();
+    assert_discarded(&root, &session, &path, &saved);
 }
 
 #[test]
@@ -640,6 +700,11 @@ fn a_discard_a_crash_interrupted_is_finished_before_the_recording_is_written_aga
     )
     .unwrap();
     assert_eq!(newest_frames(&recording), BOTH);
+    let unavailable = recording.with_extension("unavailable");
+    fs::rename(&recording, &unavailable).unwrap();
+    assert!(reconcile_session(&session, &target).is_err());
+    assert_eq!(noted_discards(&session).unwrap(), [campaign()]);
+    fs::rename(&unavailable, &recording).unwrap();
     reconcile_session(&session, &target).unwrap();
     assert_eq!(fs::read(&recording).unwrap(), saved);
     assert!(!campaign_dir.join(WRITING_FILE).exists());

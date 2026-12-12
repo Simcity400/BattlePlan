@@ -231,12 +231,15 @@ impl ReadAt for Prefix {
 }
 
 pub fn holds_revision(path: &Path, revision: Revision) -> io::Result<bool> {
-    let file = reading(path)?;
+    holds_prefix(reading(path)?, revision)
+}
+
+pub(super) fn holds_prefix(file: File, revision: Revision) -> io::Result<bool> {
     if file.metadata()?.len() < revision.length {
         return Ok(false);
     }
     let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(Prefix { file, length: revision.length });
-    Ok(RecordingFile::open(read).is_ok_and(|held| held.revision() == revision))
+    Ok(RecordingFile::open(read)?.revision() == revision)
 }
 
 pub struct Newest {

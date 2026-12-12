@@ -378,10 +378,10 @@ pub fn attach_facts(path: &Path, session_facts: &[u8]) -> io::Result<bool> {
 }
 
 pub fn cut_back(path: &Path, revision: Revision) -> io::Result<()> {
-    if !holds_revision(path, revision)? {
+    let file = open_for_writing(&held(), path)?;
+    if !super::file::holds_prefix(file.try_clone()?, revision)? {
         return Err(invalid(format!("{} does not hold revision {}", path.display(), revision.number)));
     }
-    let file = open_for_writing(&held(), path)?;
     file.set_len(revision.length)?;
     file.sync_all()
 }
