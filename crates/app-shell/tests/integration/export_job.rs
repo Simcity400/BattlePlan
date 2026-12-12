@@ -431,8 +431,34 @@ fn held_cancel(gpu: &app_shell::shell::Gpu, target: Target, stage: Stage, frame:
 
 #[test]
 fn a_job_cancelled_during_a_held_read_capture_or_encode_publishes_nothing_and_touches_no_existing_bytes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct CancelAtPublish(Arc<AtomicBool>);
+    impl Watch for CancelAtPublish {
+        fn progress(&mut self, progress: app_state::export::Progress) {
+            if progress.phase == app_state::export::Phase::Finalising {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+    }
+
     let _serial = serial();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+    let dir = Scratch::new("request-cancel");
+    let path = dir.recording();
+    let data = dir.0.join("data");
+    saved_profile(&data, &document());
+    let out = dir.0.join("frame.png");
+    std::fs::write(&out, b"previous picture").unwrap();
+    let args = command(&["render", "--recording", path.to_str().unwrap(), "--target", "page:alpha", "--hour", "20", "--size", "320x180",
+        "--data", data.to_str().unwrap(), "--out", out.to_str().unwrap(), "--overwrite"]);
+    let mut lab = Lab { device: Some(device(&gpu)), worker: None, devices: 0, workers: 0 };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = app_shell::export::command_with_cancel(&args, &mut lab, &mut CancelAtPublish(Arc::clone(&cancel)), cancel);
+    assert_eq!(result.unwrap_err(), app_shell::export::CANCELLED);
+    assert_eq!(std::fs::read(&out).unwrap(), b"previous picture");
+    assert_eq!(dir.names(), ["campaign.battleplan", "frame.png"]);
+
     let alpha = || Target::Page(PageId(ALPHA.into()));
     held_cancel(&gpu, alpha(), Stage::Read, 0, picture(20.0), "held-read");
     held_cancel(&gpu, alpha(), Stage::Capture, 0, picture(20.0), "held-capture");

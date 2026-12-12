@@ -909,6 +909,7 @@ pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, Stri
 }
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+    run.control.check()?;
     match limit::planned(run, watch)? {
         Some(recipe) => drawn(&Run { recipe: &recipe, reader: run.reader, device: run.device, text: Arc::clone(&run.text), art: run.art.clone(), published: run.published, worker: run.worker.clone(), control: run.control, work: run.work }, watch),
         None => drawn(run, watch),
@@ -919,6 +920,7 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let plan = plan(run.recipe, run.reader).map_err(Stopped::failed)?;
     let frames = u32::try_from(plan.summary().schedule.total_frames).unwrap_or(u32::MAX);
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
+    run.control.check()?;
     let mut painter = Painter::new(run).map_err(Stopped::failed)?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
@@ -1319,6 +1321,29 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
 }
 
 pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch) -> Result<Finished, String> {
+    command_with_control(args, setup, watch, &Control::default())
+}
+
+pub fn command_with_cancel(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>) -> Result<Finished, String> {
+    let control = Control { stop: cancel, ..Control::default() };
+    std::thread::scope(|scope| {
+        let (_done, finished) = std::sync::mpsc::channel::<()>();
+        let control = &control;
+        scope.spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = finished.recv_timeout(POLL) {
+                if control.cancelled() {
+                    control.cancel();
+                    break;
+                }
+            }
+        });
+        command_with_control(args, setup, watch, control).map_err(|why| control.stopped(why).why())
+    })
+}
+
+fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, control: &Control) -> Result<Finished, String> {
+    let active = || control.check().map_err(|stopped| stopped.why());
+    active()?;
     if let Some(why) = app_state::export::size_refusal(args.size[0], args.size[1]) {
         return Err(why.to_owned());
     }
@@ -1333,7 +1358,9 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
     settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
     let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
-    let (recording, reader) = crate::io::open(&args.recording, &args.joins)?;
+    let opening = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&control.stop)), progress: None };
+    let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;
+    active()?;
     let mut job = job_of(args, &recording)?;
     let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
     job.framed.map.fog = settings.map.fog;
@@ -1368,6 +1395,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     }
     let published = Published::default();
     published.set(crate::publish::Protection::of(vec![args.recording.clone()], &settings.folders, &app_state::settings::Folders::default()));
+    active()?;
     let device = setup.device()?;
     let theme = app_state::look::chosen(&settings);
     let unshown = match &theme.style.backdrop {
@@ -1386,8 +1414,7 @@ pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dy
     };
     let text = setup.text();
     let art = setup.art(&reader, &settings, &cache);
-    let control = Control::default();
-    let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control: &control, work: Work { job: 1, generation: 1 } };
+    let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control, work: Work { job: 1, generation: 1 } };
     let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
     finished.warnings.extend(unshown);
     Ok(finished)
