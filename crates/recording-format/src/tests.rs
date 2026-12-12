@@ -602,6 +602,8 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
 
 #[test]
 fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_committed() {
+    use crate::envelope::{FOOTER_BYTES, FOOTER_MAGIC};
+
     let hourly = |key: usize, hour: Hour| i64::from(hour / (key as Hour + 1));
     let rare = |hour: Hour| i64::from(hour / 37);
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(Codec::Zstd);
@@ -624,6 +626,7 @@ fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_com
     }
     let full = writer.into_sink();
     let mut cuts: Vec<usize> = (0..HEADER_BYTES).chain((HEADER_BYTES..full.len()).step_by(97)).collect();
+    cuts.extend(full.len() - FOOTER_BYTES..full.len());
     for (revision, _) in &revisions {
         let length = revision.length as usize;
         cuts.extend([length - 1, length, (length + 1).min(full.len())]);
@@ -653,17 +656,25 @@ fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_com
             Err(other) => panic!("a file cut at {cut} is refused: {other}"),
         }
     }
-    let mut damaged = full[..revisions[0].0.length as usize].to_vec();
-    let root = damaged.len() - crate::envelope::FOOTER_BYTES - 2;
-    damaged[root] ^= 0x5a;
-    assert!(matches!(RecordingFile::open(Arc::new(damaged)), Err(Refused::Damaged { .. })), "a complete but damaged revision must not be mistaken for an unfinished first write");
-    let mut damaged = full;
-    let (last, _) = revisions[revisions.len() - 1];
-    let root = last.length as usize - crate::envelope::FOOTER_BYTES - 2;
-    damaged[root] ^= 0x5a;
-    let file = open(damaged);
-    assert_eq!(file.revision(), revisions[revisions.len() - 2].0, "a damaged last root falls back to the revision before it");
-    assert_eq!(file.damaged_roots(), 1);
+    for from_end in [FOOTER_BYTES + 2, FOOTER_BYTES, FOOTER_BYTES - 7, FOOTER_BYTES - 8, FOOTER_BYTES - 15, FOOTER_BYTES - 16, FOOTER_MAGIC.len(), 1] {
+        let first = revisions[0].0.length as usize;
+        let mut damaged = full[..first].to_vec();
+        damaged[first - from_end] ^= 1;
+        assert!(matches!(RecordingFile::open(Arc::new(damaged)), Err(Refused::Damaged { .. })), "completed first revision damaged {from_end} bytes from the end");
+        let mut damaged = full.clone();
+        damaged[full.len() - from_end] ^= 1;
+        damaged.resize(full.len() + (1 << 16) - 1, 0);
+        let file = open(damaged);
+        assert_eq!(file.revision(), revisions[revisions.len() - 2].0, "a damaged last revision falls back to the revision before it");
+        assert_eq!(file.damaged_roots(), 1, "corruption {from_end} bytes from the end");
+    }
+    let mut interrupted = full;
+    let start = interrupted.len();
+    interrupted.extend_from_slice(b"\x01payload with footer magic");
+    interrupted.extend_from_slice(&crate::envelope::footer(start as u64, u64::MAX, &[0; 16]));
+    let file = open(interrupted);
+    assert_eq!(file.revision(), revisions.last().unwrap().0);
+    assert_eq!(file.damaged_roots(), 0);
 }
 
 #[derive(Clone, Debug, PartialEq)]

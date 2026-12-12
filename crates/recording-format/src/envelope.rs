@@ -183,15 +183,24 @@ pub struct Footer {
     pub end: u64,
 }
 
-pub fn read_footer(bytes: &[u8; FOOTER_BYTES], end: u64) -> Option<Footer> {
-    if bytes[32..] != *FOOTER_MAGIC {
-        return None;
+impl Footer {
+    fn fields(bytes: &[u8; FOOTER_BYTES], end: u64) -> Self {
+        Self {
+            root: u64::from_le_bytes(bytes[..8].try_into().expect("eight offset bytes")),
+            stored: u64::from_le_bytes(bytes[8..16].try_into().expect("eight length bytes")),
+            digest: bytes[16..32].try_into().expect("sixteen digest bytes"),
+            end,
+        }
     }
-    let root = u64::from_le_bytes(bytes[..8].try_into().ok()?);
-    let stored = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
-    let digest = bytes[16..32].try_into().ok()?;
-    let fits = root >= HEADER_BYTES as u64 && root.checked_add(stored)?.checked_add(FOOTER_BYTES as u64)? == end;
-    fits.then_some(Footer { root, stored, digest, end })
+
+    fn fits(&self) -> bool {
+        self.root >= HEADER_BYTES as u64 && self.root.checked_add(self.stored).and_then(|end| end.checked_add(FOOTER_BYTES as u64)) == Some(self.end)
+    }
+}
+
+pub fn read_footer(bytes: &[u8; FOOTER_BYTES], end: u64) -> Option<Footer> {
+    let footer = Footer::fields(bytes, end);
+    (bytes[32..] == *FOOTER_MAGIC && footer.fits()).then_some(footer)
 }
 
 pub fn last_footer<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refused> {
@@ -220,20 +229,19 @@ fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>, usize)
         let start = end.saturating_sub(WINDOW).max(HEADER_BYTES as u64);
         window.resize((end - start) as usize, 0);
         file.read_at(start, &mut window)?;
-        let mut at = window.len();
-        while at >= FOOTER_BYTES {
-            let candidate = &window[at - FOOTER_BYTES..at];
-            if candidate[32..] == *FOOTER_MAGIC {
-                let footer_end = start + at as u64;
-                let bytes: &[u8; FOOTER_BYTES] = candidate.try_into().map_err(|_| Refused::NoRevision)?;
-                if let Some(footer) = read_footer(bytes, footer_end) {
-                    if let Some(root) = verified_root(file, &footer)? {
-                        return Ok((footer, root, damaged_roots));
-                    }
-                    damaged_roots += 1;
+        for (at, bytes) in window.array_windows::<FOOTER_BYTES>().enumerate().rev() {
+            let offset = start + at as u64;
+            let footer = Footer::fields(bytes, offset + FOOTER_BYTES as u64);
+            let marker = bytes[32..] == *FOOTER_MAGIC;
+            let fits = footer.fits();
+            if marker && fits {
+                if let Some(root) = verified_root(file, &footer)? {
+                    return Ok((footer, root, damaged_roots));
                 }
+                damaged_roots += 1;
+            } else if (marker || fits) && intact_root(file, offset, &footer)? {
+                damaged_roots += 1;
             }
-            at -= 1;
         }
         if start == HEADER_BYTES as u64 {
             break;
@@ -244,6 +252,29 @@ fn scan_footers<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>, usize)
         return Err(Refused::damaged("every completed revision", "failed its integrity check"));
     }
     Err(Refused::NoRevision)
+}
+
+fn intact_root<R: ReadAt + ?Sized>(file: &R, end: u64, footer: &Footer) -> Result<bool, Refused> {
+    let by_length = end.saturating_sub(footer.stored);
+    let matches = |start: u64| -> Result<bool, Refused> {
+        if start < HEADER_BYTES as u64 || start >= end {
+            return Ok(false);
+        }
+        let mut hash = blake3::Hasher::new();
+        let mut buffer = vec![0; (end - start).min(1 << 16) as usize];
+        let mut at = start;
+        while at < end {
+            let count = (end - at).min(buffer.len() as u64) as usize;
+            file.read_at(at, &mut buffer[..count])?;
+            if at == start && buffer[0] != SectionKind::Root.tag() {
+                return Ok(false);
+            }
+            hash.update(&buffer[..count]);
+            at += count as u64;
+        }
+        Ok(hash.finalize().as_bytes()[..16] == footer.digest)
+    };
+    Ok(matches(footer.root.max(by_length))? || (footer.root != by_length && matches(footer.root.min(by_length))?))
 }
 
 pub(crate) fn verified_root<R: ReadAt + ?Sized>(file: &R, footer: &Footer) -> Result<Option<Vec<u8>>, Refused> {
