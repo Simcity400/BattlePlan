@@ -1468,7 +1468,7 @@ mod tests {
             layers: &layers,
             withheld: BTreeMap::from([(1, "mod withheld".to_owned())]),
         };
-        let (_, withheld_stats) = write(
+        let (withheld, withheld_stats) = write(
             &withheld_source,
             &identity,
             Err("none".to_owned()),
@@ -1478,6 +1478,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(withheld_stats.files, 3);
+        let withheld = Arc::new(Pack::open(Arc::new(withheld), 0, withheld_stats.pack_bytes).unwrap());
+        let partial = super::super::playback(&identity, Ok(withheld), &options).unwrap();
+        let cached_mod = |layers: &ResolvedLayers| {
+            layers.set_cache_dir(&cache);
+            layers.cached_content("test", "overridden", 1, |layers| {
+                layers.read("common/overridden.txt").map(|bytes| bytes.to_vec())
+            })
+        };
+        assert_eq!(cached_mod(&playback.layers).unwrap(), b"mod override");
+        crate::disk_cache::flush_async();
+        let error = cached_mod(&partial.layers).unwrap_err();
+        assert!(error.to_string().contains("mod withheld"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

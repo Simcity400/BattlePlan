@@ -1,5 +1,5 @@
 
-use content_reader_layers::{LayerRole, content::{GatheredContent, facts}};
+use content_reader_layers::{LayerRole, content::{GatheredContent, facts}, disk_cache};
 use replay_data::identity::Identity;
 use std::{
     collections::BTreeMap,
@@ -143,14 +143,14 @@ fn changed_layers(
     Ok(withheld)
 }
 
+const FACTS_CACHE_VERSION: u32 = 3;
+
 fn facts_cache_path(
     cache: &Path,
     identity: &Identity,
-    withheld: &BTreeMap<usize, String>,
     executable: &Result<Vec<u8>, String>,
 ) -> PathBuf {
     use std::hash::{Hash, Hasher};
-    const FACTS_CACHE_VERSION: u32 = 2;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     FACTS_CACHE_VERSION.hash(&mut hasher);
     replay::campaign::live::SESSION_FACTS_FORMAT.hash(&mut hasher);
@@ -163,10 +163,6 @@ fn facts_cache_path(
     for m in &identity.mods {
         m.id.hash(&mut hasher);
         m.hash.hash(&mut hasher);
-    }
-    for (k, v) in withheld {
-        k.hash(&mut hasher);
-        v.hash(&mut hasher);
     }
     executable.hash(&mut hasher);
     cache.join(format!("session-facts-{:016x}.bin", hasher.finish()))
@@ -181,35 +177,32 @@ fn pack(
     cancelled: &AtomicBool,
 ) -> Result<String, String> {
     let executable = engine_executable::executable_tables::recorded_facts();
-    let cached = facts_cache_path(cache, identity, &withheld, &executable);
-    if withheld.is_empty() && packed_already(&cached, identity) {
-        let staged = file.with_extension("bin.tmp");
-        if std::fs::copy(&cached, &staged)
-            .and_then(|_| std::fs::rename(&staged, file))
-            .is_ok()
-        {
-            let bytes = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-            return Ok(format!("reused packed facts ({:.1} MB)", bytes as f64 / 1e6));
-        }
+    let cached = facts_cache_path(cache, identity, &executable);
+    let key = disk_cache::Digest(layers.context_digest());
+    let staged = file.with_extension("bin.tmp");
+    let publish = |bytes: &[u8]| {
+        std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, file))
+    };
+    if withheld.is_empty()
+        && let Some(size) = disk_cache::read_verified_with(&cached, FACTS_CACHE_VERSION, key, |bytes| {
+            replay::campaign::session_facts_for(bytes, identity)?;
+            publish(bytes).ok()?;
+            Some(bytes.len())
+        })
+    {
+        return Ok(format!("reused packed facts ({:.1} MB)", size as f64 / 1e6));
     }
-    let source = facts::Source { layers, withheld: withheld.clone() };
+    let source = facts::Source { layers, withheld };
     let (pack, stats) = facts::write(&source, identity, executable, cache, &|| {
         cancelled.load(Ordering::Acquire)
     }, content_reader_key_names::equipment_facts::gather)
     .map_err(|error| error.to_string())?;
     let bytes =
         replay::campaign::encode_session_facts(identity, &pack).map_err(|e| e.to_string())?;
-    let staged = file.with_extension("bin.tmp");
-    std::fs::write(&staged, &bytes)
-        .and_then(|()| std::fs::rename(&staged, file))
-        .map_err(|error| format!("{}: {error}", file.display()))?;
-    if withheld.is_empty() && stats.withheld_layers == 0 {
-        let _ = std::fs::create_dir_all(cache);
-        let cache_tmp = cached.with_extension(format!("bin.{}.tmp", std::process::id()));
-        if std::fs::write(&cache_tmp, &bytes).is_ok() {
-            let _ = std::fs::rename(&cache_tmp, &cached);
-            let _ = std::fs::remove_file(&cache_tmp);
-        }
+    drop(pack);
+    publish(&bytes).map_err(|error| format!("{}: {error}", file.display()))?;
+    if source.withheld.is_empty() && stats.withheld_layers == 0 {
+        let _ = disk_cache::write_verified(&cached, FACTS_CACHE_VERSION, key, &bytes);
     }
     Ok(format!(
         "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",
@@ -227,9 +220,7 @@ mod tests {
     use content_reader_layers::{GatherOptions, gather};
     use std::{fs, sync::Arc};
 
-    #[test]
-    fn a_take_over_withholds_a_changed_mod_and_keeps_facts_already_packed() {
-        let root = crate::test_support::allocation_test_directory("take-over-changed-mod-facts");
+    fn mod_stack(root: &Path) -> GatherOptions {
         let write = |path: &str, text: &str| {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -253,20 +244,75 @@ mod tests {
         let user = root.join("user");
         let capture = super::super::cli_capture(&parsed, &user);
         assert_eq!(capture.cache, cache);
-        let options = GatherOptions {
+        GatherOptions {
             game_dir: root.join("game"),
             user_dir: capture.user.to_owned(),
             cache_dir: capture.cache.to_owned(),
             dlc_order: None,
-        };
+        }
+    }
+
+    fn new_session(options: &GatherOptions, name: &str) -> (Vec<u8>, String) {
+        let content = gather(options).unwrap();
+        let identity = content.identity("build".into(), [1; 32], 20, "test".into(), [2; 32]).unwrap();
+        let session = options.cache_dir.join(name);
+        fs::create_dir_all(&session).unwrap();
+        let report = GameFacts::start(&content, &identity, &session, &options.cache_dir).finish().unwrap();
+        let bytes = fs::read(session.join(replay::campaign::SESSION_FACTS_FILE)).unwrap();
+        let pack = replay::campaign::session_facts_for(&bytes, &identity).unwrap().to_vec();
+        (pack, report)
+    }
+
+    #[test]
+    fn recorder_oracle_session_rebuilds_a_damaged_facts_cache() {
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-session-facts");
+        let options = mod_stack(&root);
+        let (original, _) = new_session(&options, "first");
+        let (reused, report) = new_session(&options, "intact");
+        assert!(report.starts_with("reused packed facts"), "{report}");
+        assert_eq!(reused, original);
+        let cached = fs::read_dir(&options.cache_dir).unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("session-facts-"))
+            .unwrap();
+        let mut bytes = fs::read(&cached).unwrap();
+        fs::write(&cached, &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(new_session(&options, "truncated").0, original);
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&cached, bytes).unwrap();
+        assert_eq!(new_session(&options, "corrupt").0, original);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recorder_oracle_session_facts_follow_a_mod_repacked_as_an_archive() {
+        let root = crate::test_support::allocation_test_directory("recorder-oracle-session-archive");
+        let options = mod_stack(&root);
+        new_session(&options, "folder");
+        let zip = content_reader_layers::content::fixtures::raw_zip(&[
+            (b"common/ideas/mod.txt", 0, b"ideas = { first = {} }"),
+        ]);
+        fs::write(options.user_dir.join("changed.zip"), zip).unwrap();
+        fs::write(options.user_dir.join("mod/changed.mod"), r#"name="Changed" archive="changed.zip""#).unwrap();
+        let (bytes, _) = new_session(&options, "archive");
+        let length = bytes.len() as u64;
+        let pack = facts::Pack::open(Arc::new(bytes), 0, length).unwrap();
+        assert!(pack.layers.iter().find(|layer| layer.role == LayerRole::Mod).unwrap().archive);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_take_over_withholds_a_changed_mod_and_keeps_facts_already_packed() {
+        let root = crate::test_support::allocation_test_directory("take-over-changed-mod-facts");
+        let options = mod_stack(&root);
         let began = gather(&options).unwrap();
         let identity = began
             .identity("build".into(), [1; 32], 20, "test".into(), [2; 32])
             .unwrap();
-        write(
-            "user/changed/common/ideas/mod.txt",
+        fs::write(
+            root.join("user/changed/common/ideas/mod.txt"),
             "ideas = { second = {} }",
-        );
+        ).unwrap();
         let now = gather(&options).unwrap();
         let session = root.join("session");
         fs::create_dir_all(&session).unwrap();

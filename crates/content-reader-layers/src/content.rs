@@ -3346,8 +3346,13 @@ impl ResolvedLayers {
             field(&mut hash, format!("{:?}", layer.source).as_bytes());
             hash.update(&[u8::from(layer.verifies())]);
             if let Some(facts) = &layer.facts {
-                hash.update(&facts.layer().hash);
-                if let Some(dlc_name) = &facts.layer().dlc_name {
+                let recorded = facts.layer();
+                hash.update(&recorded.hash);
+                hash.update(&[u8::from(recorded.archive), u8::from(recorded.withheld().is_some())]);
+                if let Some(reason) = recorded.withheld() {
+                    field(&mut hash, reason.as_bytes());
+                }
+                if let Some(dlc_name) = &recorded.dlc_name {
                     field(&mut hash, dlc_name.as_bytes());
                 }
             }

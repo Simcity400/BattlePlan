@@ -157,6 +157,10 @@ pub fn read_verified(path: &Path, version: u32, key: Digest) -> Option<Vec<u8>> 
     read_verified_with(path, version, key, |payload| Some(payload.to_vec()))
 }
 
+pub fn write_verified(path: &Path, version: u32, key: Digest, payload: &[u8]) -> io::Result<()> {
+    write_atomic(path, &encode_frame(version, key, payload))
+}
+
 pub fn read_verified_with<T>(
     path: &Path,
     version: u32,
@@ -314,8 +318,7 @@ pub fn write_verified_serde<T: Serialize>(
     value: &T,
 ) -> io::Result<()> {
     let payload = rmp_serde::to_vec(value).map_err(|error| io::Error::other(error.to_string()))?;
-    let frame = encode_frame(version, key, &payload);
-    write_atomic(path, &frame)
+    write_verified(path, version, key, &payload)
 }
 
 pub fn load_or_build_serde<T>(
