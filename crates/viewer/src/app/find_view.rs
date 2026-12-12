@@ -383,7 +383,7 @@ impl Viewer {
 
     pub(super) fn find_view_keys(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         extent: [f32; 2],
         now: f32,
@@ -397,7 +397,7 @@ impl Viewer {
             .into_iter()
             .filter_map(|(control, text)| Some((control, super::picker::parse_shortcut(&text)?)))
             .collect();
-        let events = ui.input(|input| input.events.clone());
+        let events = ctx.input(|input| input.events.clone());
         let find = &mut self.picker.find;
         let typing = find.field.focused;
         for event in events {

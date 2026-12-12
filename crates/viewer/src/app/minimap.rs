@@ -87,7 +87,7 @@ impl Viewer {
     )]
     pub(super) fn map_windows_pointer(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         camera: &mut Camera,
         floor: Floor<'_>,
@@ -108,7 +108,7 @@ impl Viewer {
         }) {
             self.picker.minimap.dlc = Some(mask);
         }
-        let modifiers = ui.input(|input| input.modifiers);
+        let modifiers = ctx.input(|input| input.modifiers);
         let state = &mut self.picker.minimap;
         let ping_with = |armed: Armed, modifiers: egui::Modifiers| minimap::ping_mode(armed, modifiers.ctrl, modifiers.alt, modifiers.shift);
         state.ping = ping_with(state.armed, modifiers);
@@ -148,7 +148,7 @@ impl Viewer {
             self.zoom.place(camera, at, None, floor);
         }
         let over = point.and_then(|at| topmost(controls, at).cloned());
-        let lines: Vec<f32> = ui.input(|input| {
+        let lines: Vec<f32> = ctx.input(|input| {
             input
                 .raw
                 .events

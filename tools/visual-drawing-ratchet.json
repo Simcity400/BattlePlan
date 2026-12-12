@@ -18,22 +18,10 @@
     "ui.allocate_exact_size(": 1,
     "ui.horizontal(": 1
   },
-  "crates/viewer/src/app/air_orders.rs": {
-    "egui::Ui": 1
-  },
-  "crates/viewer/src/app/find_view.rs": {
-    "egui::Ui": 1
-  },
   "crates/viewer/src/app/hud.rs": {
     ".circle_filled(": 2,
     ".painter(": 1,
     "egui::Painter": 4,
-    "egui::Ui": 1
-  },
-  "crates/viewer/src/app/minimap.rs": {
-    "egui::Ui": 1
-  },
-  "crates/viewer/src/app/picker.rs": {
     "egui::Ui": 1
   },
   "crates/viewer/src/video_export.rs": {

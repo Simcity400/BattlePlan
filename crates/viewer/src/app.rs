@@ -5198,8 +5198,8 @@ impl Viewer {
             } else {
                 CameraKeyFilter::of(&self.keys, &crate::keys::FLY_FREE_IDS)
             };
-            self.confirmation_keys(ui, document, extent, &filter);
-            self.picker_keys(ui, document, extent, &filter);
+            self.confirmation_keys(ui.ctx(), document, extent, &filter);
+            self.picker_keys(ui.ctx(), document, extent, &filter);
         }
         let picker_controls = match &self.picker_controls {
             Some((drawn_at, controls)) if !self.picker.hidden && *drawn_at == extent => {
@@ -5477,7 +5477,7 @@ impl Viewer {
             .map(|&(order, pos, pressed)| (interface_at(pos), pressed, modifiers_at(order)))
             .collect();
         let map_pinged = self.map_windows_pointer(
-            ui,
+            ui.ctx(),
             document,
             camera,
             &floor,

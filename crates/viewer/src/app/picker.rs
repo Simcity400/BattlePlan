@@ -952,20 +952,20 @@ impl Viewer {
 
     pub(crate) fn picker_keys(
         &mut self,
-        ui: &egui::Ui,
+        ctx: &egui::Context,
         document: &Document,
         extent: [f32; 2],
         filter: &super::CameraKeyFilter,
     ) {
         if !self.picker.hidden
-            && self.find_view_keys(ui, document, extent, self.picker_now(), filter)
+            && self.find_view_keys(ctx, document, extent, self.picker_now(), filter)
         {
             return;
         }
         let minimap_text = viewer_combat::minimap::handle_shortcut(&document.combat, extent).ok().flatten();
         let minimap = minimap_text.as_deref().and_then(authored_chord);
         let keys = &self.keys;
-        let toggles = ui.input(|input| {
+        let toggles = ctx.input(|input| {
             input.events.iter().any(|event| {
                 matches!(event, egui::Event::Key { key, physical_key, .. } if !filter.blocks(physical_key.unwrap_or(*key)))
                     && keys.pressed_or_authored(crate::keys::MINIMAP, minimap.as_ref(), event)
@@ -981,7 +981,7 @@ impl Viewer {
         };
         let authored: Vec<(Control, Option<String>, Option<crate::keys::Chord>)> = shortcuts.iter().map(|(control, text)| (control.clone(), control_id(control), authored_chord(text))).collect();
         let keys = &self.keys;
-        let pressed: Vec<Control> = ui.input(|input| {
+        let pressed: Vec<Control> = ctx.input(|input| {
             input
                 .events
                 .iter()
