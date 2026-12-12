@@ -90,17 +90,20 @@ fn journaled_controls(folder: &Path, capture: u32) -> Vec<Vec<u8>> {
     controls
 }
 
-fn recorded_capture(folder: &Path, capture: u32) -> Recorded {
-    let controls = journaled_controls(folder, capture);
-    let path = folder.join(format!("recorded.{capture}.battleplan"));
-    let mut writer = LiveWriter::open_with(&path, "session", capture, recorder_derive::writers()).unwrap();
+fn record_into(folder: &Path, capture: u32, path: &Path) {
+    let mut writer = LiveWriter::open_with(path, "session", capture, recorder_derive::writers()).unwrap();
     let mut journal = Journal::open(folder, capture);
     journal.start(writer.segments()).unwrap();
     assert_eq!(
         writer.advance(&mut journal, &mut Every, &|| false).unwrap(),
         Progress::Finished
     );
-    drop(writer);
+}
+
+fn recorded_capture(folder: &Path, capture: u32) -> Recorded {
+    let controls = journaled_controls(folder, capture);
+    let path = folder.join(format!("recorded.{capture}.battleplan"));
+    record_into(folder, capture, &path);
     Recorded {
         controls,
         replay: Recording::open_path(&path).unwrap(),
@@ -690,7 +693,7 @@ fn a_held_journal_never_holds_the_spool_and_stays_a_whole_record_prefix() {
 }
 
 #[test]
-fn a_stop_the_journal_queue_refused_still_ends_the_capture_and_the_next_one_records() {
+fn recorder_oracle_recovery_after_a_refused_stop_and_retired_capture_keeps_the_next_hours() {
     let folder = Folder::new("refused-end");
     let thread = journal_thread();
     let mut columnar = Columnar::open(&folder.0, "campaign", &session(), &thread);
@@ -701,6 +704,10 @@ fn a_stop_the_journal_queue_refused_still_ends_the_capture_and_the_next_one_reco
     write(&mut columnar, 1, 4..=4);
     assert!(columnar.prepare(&frame(1, 5), row(), &OneThread).is_err());
     assert_eq!(columnar.status().unwrap()["lost_hours"], 1);
+    let path = folder.0.join("recorded.battleplan");
+    assert_eq!(journaled_hours(&folder.0, 0), [1, 2, 3]);
+    record_into(&folder.0, 0, &path);
+    assert!(Journal::captures(&folder.0).unwrap().is_empty());
     let mut given = Vec::new();
     for hour in 6..=12 {
         if columnar.halted().is_none() {
@@ -722,7 +729,12 @@ fn a_stop_the_journal_queue_refused_still_ends_the_capture_and_the_next_one_reco
         1,
         "no later hour is refused"
     );
-    assert_eq!(journaled_hours(&folder.0, 0), [1, 2, 3]);
-    assert_eq!(journaled_hours(&folder.0, 1), given);
     columnar.finish();
+    let captures = Journal::captures(&folder.0).unwrap();
+    assert_eq!(captures.len(), 1);
+    assert_eq!(journaled_hours(&folder.0, captures[0]), given);
+    record_into(&folder.0, captures[0], &path);
+    let replay = Recording::open_path(&path).unwrap();
+    let expected: Vec<_> = (1..=3).chain(given).collect();
+    assert_eq!(replay.recorded_hours(1).unwrap(), expected);
 }

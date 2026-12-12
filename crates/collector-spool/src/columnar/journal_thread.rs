@@ -84,8 +84,14 @@ pub(super) struct Failure {
     pub(crate) controls: Vec<Vec<u8>>,
 }
 
+#[derive(Default)]
+pub(super) struct Writer {
+    journal: Option<JournalWriter>,
+    last_capture: Option<u32>,
+}
+
 pub(super) struct Lane {
-    writer: Mutex<Option<JournalWriter>>,
+    writer: Mutex<Writer>,
     failure: Mutex<Failure>,
     refusing: AtomicBool,
     last: Mutex<Option<(u64, i32)>>,
@@ -169,7 +175,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Lane {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
-            writer: Mutex::new(None),
+            writer: Mutex::default(),
             failure: Mutex::new(Failure::default()),
             refusing: AtomicBool::new(false),
             last: Mutex::new(None),
@@ -199,7 +205,7 @@ impl Lane {
     }
 
     #[cfg(test)]
-    pub(super) fn hold_writer(&self) -> MutexGuard<'_, Option<JournalWriter>> {
+    pub(super) fn hold_writer(&self) -> MutexGuard<'_, Writer> {
         lock(&self.writer)
     }
 
@@ -229,7 +235,7 @@ impl Lane {
     fn run(self: &Arc<Self>, op: Op, shared: &Shared) {
         let mut writer = lock(&self.writer);
         if let Op::End(ending) = op {
-            let journal = writer.take();
+            let journal = writer.journal.take();
             drop(writer);
             let stop = match ending {
                 Ending::Finished => None,
@@ -283,15 +289,8 @@ impl Lane {
         }
         match op {
             Op::Open(opening) => {
-                let controls = match open(&opening) {
-                    Ok(journal) => {
-                        *writer = Some(journal);
-                        #[cfg(feature = "columnar-fault-injection")]
-                        {
-                            *lock(&self.directory) = Some(opening.directory.clone());
-                        }
-                        opening.controls
-                    }
+                let journal = match writer.open(&opening) {
+                    Ok(journal) => journal,
                     Err(error) => {
                         self.fail(OPENING, error);
                         drop(writer);
@@ -299,14 +298,16 @@ impl Lane {
                         return;
                     }
                 };
-                if let Some(journal) = writer.as_mut()
-                    && let Err(error) = journal.controls(&controls)
+                #[cfg(feature = "columnar-fault-injection")]
                 {
+                    *lock(&self.directory) = Some(opening.directory.clone());
+                }
+                if let Err(error) = journal.controls(&opening.controls) {
                     self.fail(CONTROLS, error);
-                    lock(&self.failure).controls.extend(controls);
+                    lock(&self.failure).controls.extend(opening.controls);
                 }
             }
-            Op::Controls(controls) => match writer.as_mut() {
+            Op::Controls(controls) => match writer.journal.as_mut() {
                 Some(journal) => {
                     if let Err(error) = journal.controls(&controls) {
                         self.fail(CONTROLS, error);
@@ -327,7 +328,7 @@ impl Lane {
                 });
                 #[cfg(not(feature = "columnar-fault-injection"))]
                 let injected = false;
-                let written = match writer.as_mut() {
+                let written = match writer.journal.as_mut() {
                     _ if injected => Err((
                         APPEND,
                         io::Error::other("a fault injected by columnar.fail"),
@@ -351,18 +352,26 @@ impl Lane {
     }
 }
 
-fn open(opening: &Opening) -> io::Result<JournalWriter> {
-    fs::create_dir_all(&opening.directory)?;
-    let mut n = 0_u32;
-    for entry in fs::read_dir(&opening.directory)? {
-        let name = entry?.file_name();
-        let taken = segment_of(&name).map(|(taken, _)| taken);
-        if let Some(taken) = taken {
-            let next = taken.checked_add(1);
-            n = n.max(next.ok_or_else(|| io::Error::from(io::ErrorKind::StorageFull))?);
+impl Writer {
+    fn open(&mut self, opening: &Opening) -> io::Result<&mut JournalWriter> {
+        fs::create_dir_all(&opening.directory)?;
+        for entry in fs::read_dir(&opening.directory)? {
+            let taken = segment_of(&entry?.file_name()).map(|(capture, _)| capture);
+            self.last_capture = self.last_capture.max(taken);
         }
+        let capture = match self.last_capture {
+            None => 0,
+            Some(last) => last.checked_add(1).ok_or(io::ErrorKind::StorageFull)?,
+        };
+        self.last_capture = Some(capture);
+        let journal = JournalWriter::create(
+            &opening.directory,
+            capture,
+            &opening.identity,
+            &opening.capture,
+        )?;
+        Ok(self.journal.insert(journal))
     }
-    JournalWriter::create(&opening.directory, n, &opening.identity, &opening.capture)
 }
 
 fn write(
