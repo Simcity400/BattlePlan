@@ -599,7 +599,7 @@ impl ColumnWriter {
 
     fn maybe_flush_part(&mut self, hour: Hour) -> Option<Piece> {
         let open = self.open.as_ref()?;
-        let snap_bytes = open.snapshot.as_ref().map_or(0, Vec::len);
+        let snap_bytes = open.snapshot.as_ref().map_or(0, Vec::capacity);
         let run_bytes = open.run.buffered_bytes();
         if snap_bytes >= SNAPSHOT_FLUSH_BYTES || (snap_bytes + run_bytes >= PART_FLUSH_BYTES && (snap_bytes > 0 || !open.run.is_empty())) {
             self.commit(hour)

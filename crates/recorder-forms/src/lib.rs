@@ -403,10 +403,7 @@ impl RecordedForms {
         log.hour(tables, last, bytes, stream.keys_mut().map(|keys| &*keys))?;
         stream.closed(&mut |born: i32, id: u64| log.close(born, id));
         if let Some(carry) = carry {
-            let kept = carry.kept();
-            if !carry.apply_changed(tables, |put| if kept { fold.changed_kept_with(put) } else { fold.changed_with(put) }) {
-                carry.hour(tables, if kept { fold.kept() } else { fold.records() });
-            }
+            carry.write(tables, fold, false);
         }
         Ok(())
     }
@@ -651,14 +648,7 @@ impl Forms for RecordedForms {
             if let Some(carry) = &mut dataset.carry
                 && !matches!(dataset.fold, Folding::Off)
             {
-                let kept = carry.kept();
-                let applied = !hour.first && !self.resumed && carry.apply_changed(tables, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
-                if !applied {
-                    if hour.first || self.resumed {
-                        let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
-                    }
-                    carry.hour(tables, if kept { dataset.fold.kept() } else { dataset.fold.records() });
-                }
+                carry.write(tables, &mut dataset.fold, hour.first || self.resumed);
             }
         }
         self.engaged.apply(hour.first, engaged_rows, tables);
