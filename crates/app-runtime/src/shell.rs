@@ -223,11 +223,13 @@ struct GpuRecycle {
 }
 
 impl GpuRecycle {
-    fn start(&mut self, teardown: Box<dyn FnOnce() + Send>, format: wgpu::TextureFormat, cache_path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
+    fn start(&mut self, teardown: Box<dyn FnOnce() + Send>, gpu: &Gpu, cache_path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
         if self.pending.is_some() {
             self.run_teardown(teardown);
             return;
         }
+        let instance = gpu.instance().clone();
+        let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
         if std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
@@ -240,7 +242,7 @@ impl GpuRecycle {
                 recording::release_scratch();
                 engine_heap::purge_all();
                 let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
-                let result = Gpu::open_recycled(format).map(|gpu| (gpu, pipeline_cache_bytes));
+                let result = Gpu::new(&instance, None, Some(format)).map(|gpu| (gpu, pipeline_cache_bytes));
                 let _ = tx.send(result);
                 wake();
                 engine_heap::purge_all();
@@ -8105,7 +8107,7 @@ impl Shell {
                 shader_pipeline::artwork::release_caches();
                 if !self.map.is_open() {
                     let cache_path = pipeline_cache_dir(&self.folders.data).join(crate::gpu_startup::PIPELINE_CACHE_FILE);
-                    self.gpu_recycle.start(teardown, self.gpu.format, cache_path, Arc::clone(&self.wake));
+                    self.gpu_recycle.start(teardown, &self.gpu, cache_path, Arc::clone(&self.wake));
                 } else {
                     self.gpu_recycle.run_teardown(teardown);
                 }
