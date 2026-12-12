@@ -17,7 +17,6 @@ use viewer_gpu::{
 };
 use viewer_scene_base::post::PostAssets;
 
-#[derive(Clone)]
 pub struct AssetBitmaps {
     pub heightmap: Arc<IndexedImage>,
     pub rivers: Arc<IndexedImage>,
@@ -111,25 +110,6 @@ pub fn load_with_products(
         quality,
         decode,
     )
-}
-
-pub fn read_terrain_sources_from_bitmaps(
-    layers: &ResolvedLayers,
-    default_map: &DefaultMap,
-    bitmaps: &AssetBitmaps,
-    quality: u8,
-    decode: Decode,
-) -> io::Result<(TerrainSources, Vec<String>)> {
-    let reader = TerrainReader {
-        layers: Arc::new(layers.clone()),
-        terrain: format!("map/{}", default_map.terrain),
-        heightmap_is_default: default_map.heightmap.eq_ignore_ascii_case("heightmap.bmp"),
-        atlas_of_palette: bitmaps.atlas_of_palette,
-        terrain_indices: Some(bitmaps.terrain_indices.clone()),
-        quality,
-        decode,
-    };
-    reader.read(&bitmaps.heightmap)
 }
 
 #[expect(clippy::too_many_arguments, reason = "The loader needs recorded geometry, presentation artwork, pre-decoded bitmaps, and decode settings together.")]
