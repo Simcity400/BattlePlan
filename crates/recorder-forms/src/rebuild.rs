@@ -31,10 +31,10 @@ use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration}
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const MEMORY_BUDGET_MB: usize = 290;
-const MAX_LIGHT_BUCKET_MEM: usize = 56;
-const MAX_LIGHT_BUCKET_CPU: usize = 48;
-const GROUP_BASE_MEM_MB: usize = 14;
-const LEXICAL_BASE_MEM_MB: usize = 24;
+const MAX_LIGHT_BUCKET_MEM: usize = 36;
+const MAX_LIGHT_BUCKET_CPU: usize = 26;
+const GROUP_BASE_MEM_MB: usize = 12;
+const LEXICAL_BASE_MEM_MB: usize = 14;
 const ENGAGED_MEM_MB: usize = 125;
 const PROGRESS_STEP_HOURS: usize = 256;
 
@@ -46,17 +46,7 @@ fn rebuild_threads() -> usize {
 
 fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
     match spec.decl.name {
-        "land.equipment-losses-months" => {
-            let enemy = spec.instance.params.get("ledger") == Some("enemy");
-            let by_group = spec.instance.params.get("stack") == Some("army-group");
-            Some(match (enemy, by_group) {
-                (true, _) => "land.equipment-losses-months:enemy",
-                (false, false) => "land.equipment-losses-months:own-type",
-                (false, true) => "land.equipment-losses-months:own-group",
-            })
-        }
-        "land.losses-month-totals" => Some("land.losses-month-totals"),
-        "production.spending-month-totals" => Some("production.spending-month-totals"),
+        "production.spending-month-totals" if spec.instance.params.get("scope") != Some("dockyards") => Some("production.spending-month-totals:land-air"),
         "production.spending" => Some(if spec.instance.params.get("refits") == Some("without") {
             "production.spending:without"
         } else {
@@ -70,13 +60,9 @@ fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
 fn paired_bucket_cost(key: &str, count: usize) -> (usize, usize) {
     let extra = count.saturating_sub(1);
     match key {
-        "land.equipment-losses-months:own-type" => (115 + 15 * extra, 98),
-        "land.equipment-losses-months:enemy" => (115 + 20 * extra, 94),
-        "land.equipment-losses-months:own-group" => (85 + 15 * extra, 92),
-        "politics.power-spending" => (95 + 20 * extra, 88),
-        "production.spending-month-totals" => (65 + 25 * extra, 86),
-        "land.losses-month-totals" => (80 + 25 * extra, 82),
-        "production.spending:with" | "production.spending:without" => (45 + 8 * extra, 80),
+        "politics.power-spending" => (95 + 5 * extra, 88),
+        "production.spending-month-totals:land-air" => (55 + 25 * extra, 86),
+        "production.spending:with" | "production.spending:without" => (45 + 4 * extra, 80),
         _ => (60 + 15 * extra, 70),
     }
 }
@@ -85,10 +71,13 @@ fn is_dedicated_singleton(decl: &decl::Decl) -> bool {
     matches!(
         decl.name,
         "land.leader-career"
+            | "land.equipment-losses-months"
+            | "land.losses-month-totals"
             | "politics.feed"
             | "production.losses"
             | "land.battle-details"
             | "production.produced-models"
+            | "production.spending-month-totals"
             | "land.division-choices"
             | "production.lines"
             | "wars.casualty-breakdown"
@@ -98,12 +87,15 @@ fn is_dedicated_singleton(decl: &decl::Decl) -> bool {
 fn dedicated_priority(name: &str) -> usize {
     match name {
         "production.losses" => 100,
-        "politics.feed" => 96,
+        "land.equipment-losses-months" => 96,
+        "politics.feed" => 94,
         "production.produced-models" => 90,
         "land.battle-details" => 88,
         "production.lines" => 86,
         "wars.casualty-breakdown" => 82,
-        "land.leader-career" => 78,
+        "land.leader-career" => 80,
+        "production.spending-month-totals" => 78,
+        "land.losses-month-totals" => 76,
         "land.division-choices" => 74,
         _ => 60,
     }
@@ -121,19 +113,29 @@ fn dataset_weight(name: &str) -> usize {
 fn memory_cost_mb(spec: &FormSpec, dedicated: bool, same_decl_as_prev: bool) -> usize {
     if dedicated {
         return match spec.decl.name {
-            "land.leader-career" => 125,
-            "politics.feed" => 120,
-            "production.losses" => {
-                if spec.instance.params.get("source") == Some("combat-log") {
-                    60
+            "land.leader-career" => 105,
+            "land.equipment-losses-months" => {
+                if spec.instance.params.get("stack") == Some("army-group") {
+                    70
                 } else {
-                    85
+                    95
                 }
             }
-            "land.battle-details" | "production.produced-models" => 85,
-            "land.division-choices" => 70,
-            "production.lines" => 60,
-            "wars.casualty-breakdown" => 50,
+            "politics.feed" => 90,
+            "production.losses" => {
+                if spec.instance.params.get("source") == Some("combat-log") {
+                    55
+                } else {
+                    75
+                }
+            }
+            "land.battle-details" => 80,
+            "production.produced-models" => 75,
+            "land.losses-month-totals" => 65,
+            "production.spending-month-totals" => 60,
+            "land.division-choices" => 65,
+            "production.lines" => 55,
+            "wars.casualty-breakdown" => 45,
             _ => 60,
         };
     }
@@ -144,8 +146,8 @@ fn memory_cost_mb(spec: &FormSpec, dedicated: bool, same_decl_as_prev: bool) -> 
         };
     }
     match spec.decl.name {
-        "land.service-record" => 30,
-        "land.battles-log" => 18,
+        "land.service-record" => 28,
+        "land.battles-log" => 16,
         "economy.trade-totals" | "economy.licence-totals" => 10,
         "production.produced" => 8,
         _ => 4,
@@ -1068,7 +1070,7 @@ impl ColStream {
     }
 
     fn finish_first(&mut self, hour: Hour) {
-        if self.cursor.is_some() && self.cursor_last == hour {
+        if self.cursor.as_ref().is_some_and(|cur| self.cursor_last == hour || cur.done()) {
             self.cursor = None;
             self.prev_last = Some(self.cursor_last);
         }
@@ -1090,7 +1092,7 @@ impl ColStream {
             if let Some(err) = sink.io_err {
                 return Err(err);
             }
-            self.cursor_last == hour
+            self.cursor_last == hour || cur.done()
         } else {
             false
         };
@@ -2037,7 +2039,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     for spec in rest {
         let same_decl = cur.last().is_some_and(|prev| prev.decl.name == spec.decl.name);
         let mem = memory_cost_mb(&spec, false, same_decl);
-        let cpu = if same_decl && spec.decl.name == "wars.faction-strength" { 0 } else { dataset_weight(spec.decl.name) };
+        let cpu = dataset_weight(spec.decl.name);
         let spec_lexical = reads_lexical(&spec);
         let lexical_add = if spec_lexical && !cur_lexical { LEXICAL_BASE_MEM_MB } else { 0 };
         if !cur.is_empty() && (cur_mem + mem + lexical_add > MAX_LIGHT_BUCKET_MEM || cur_cpu + cpu > MAX_LIGHT_BUCKET_CPU) {

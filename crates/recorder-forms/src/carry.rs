@@ -22,7 +22,6 @@ fn write_record(table: &mut StateTable, key: u128, record: &[u8]) {
 
 pub(crate) struct CarryWriter {
     table: u32,
-    held: HashSet<u128, FastHash>,
     blind: bool,
     reach: Option<u32>,
     scratch_bytes: Vec<u8>,
@@ -31,7 +30,7 @@ pub(crate) struct CarryWriter {
 
 impl CarryWriter {
     pub(crate) fn new(table: u32) -> CarryWriter {
-        CarryWriter { table, held: HashSet::with_hasher(FastHash), blind: false, reach: None, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
+        CarryWriter { table, blind: false, reach: None, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
     }
 
     pub(crate) fn reaches(&mut self, reach: Option<u32>) {
@@ -69,12 +68,18 @@ impl CarryWriter {
             now.insert(*key);
             write_record(table, *key, record);
         }
-        for key in self.held.iter().filter(|key| !now.contains(key)) {
-            if let Some(ordinal) = table.ordinal(*key).filter(|&ordinal| table.is_alive(ordinal)) {
-                table.died(ordinal);
+        let mut dead = Vec::new();
+        for ordinal in 0..table.keys() as u32 {
+            if table.is_alive(ordinal)
+                && let Some(key) = table.key(ordinal)
+                && !now.contains(&key)
+            {
+                dead.push(ordinal);
             }
         }
-        self.held = now;
+        for ordinal in dead {
+            table.died(ordinal);
+        }
     }
 
     pub(crate) fn apply_changed(&mut self, tables: &mut FormTables<'_>, feed: impl FnOnce(&mut dyn FnMut(u128, Option<&[u8]>)) -> bool) -> bool {
@@ -100,11 +105,9 @@ impl CarryWriter {
         for &(key, span) in &self.scratch_entries {
             match span {
                 Some((start, end)) => {
-                    self.held.insert(key);
                     write_record(table, key, &self.scratch_bytes[start..end]);
                 }
                 None => {
-                    self.held.remove(&key);
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
                     }
@@ -115,7 +118,6 @@ impl CarryWriter {
     }
 
     pub(crate) fn resume(&mut self, records: Option<&[(u128, Vec<u8>)]>) {
-        self.held = records.into_iter().flatten().map(|&(key, _)| key).collect();
         self.blind = records.is_none();
     }
 

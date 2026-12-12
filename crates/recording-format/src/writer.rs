@@ -241,7 +241,7 @@ impl BytesArena {
             self.spans[at] = (0, 0);
             return (u64::from(old_len), 0);
         }
-        if self.heap.len().saturating_add(value.len()) > u32::MAX as usize || (self.dead > 65_536 && self.dead * 2 > self.heap.len()) {
+        if self.heap.len().saturating_add(value.len()) > u32::MAX as usize || (self.dead > 65_536 && self.dead * 3 > self.heap.len()) {
             self.spans[at] = (0, 0);
             self.compact(states);
         }
@@ -256,7 +256,7 @@ impl BytesArena {
         if old_len > 0 {
             self.dead += old_len as usize;
             self.spans[at] = (0, 0);
-            if self.dead > 65_536 && self.dead * 2 > self.heap.len() {
+            if self.dead > 65_536 && self.dead * 3 > self.heap.len() {
                 self.compact(states);
             }
         }
@@ -338,7 +338,7 @@ impl PendingValue {
 
 const KEPT_PENDING_CELLS: usize = 64;
 const KEPT_PENDING_BYTES: usize = 4096;
-const PART_FLUSH_BYTES: usize = 2 << 20;
+const PART_FLUSH_BYTES: usize = 1 << 20;
 const SNAPSHOT_FLUSH_BYTES: usize = 512 << 10;
 
 #[derive(Debug)]
