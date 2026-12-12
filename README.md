@@ -26,23 +26,23 @@ BattlePlan records your Hearts of Iron IV campaign while you play, then replays 
 - **Open.** Completely free and Open Source. Always 
 
 ## Important to Know
-- **You Must Own the Game** You must have an official copy of Hearts of Iron IV otherwise this app will not work. BattlePlan contains no game assets and you must use your owned version of the game. It will check for the assets on your computer and that you have a supported HOI4 EXE.
-- **Performance** When the recorder is running, your game will be slowed down by around 20% when on 5 speed - almost none at all when playing on lower speeds. Weaker PC may not be able to handle this.
-- **Storage Space** Typical 1936 - 1948 campaigns are around 1.2GB.
-- **Your Content** The replayer relies on content being on your computer. That includes mods, if the content changes ie an update to the game or a mod, you may not be able to playback your recording. Downgrade to a previous version to fix this.
-- **This is an Alpha** I am solo developing this so be nice and expect lots of bugs. Please also note that **I cannot guarentee your old replay files will always be playable in the future**. At least until I get things into a more stable state.
+- **Game and artwork.** Use your own copy of Hearts of Iron IV. BattlePlan reads artwork from your installed game, DLC and mods. Missing artwork appears as a labelled placeholder.
+- **Performance and storage.** Recording adds work at high game speeds. The slowdown and recording size depend on your hardware, campaign length and mods.
+- **Recording compatibility.** Format 1 is the first released format. Later releases open these recordings using their recorded facts, even after a game or mod update. BattlePlan may refresh the analytics the first time you open a recording after an update. Campaigns from earlier development formats need a new recording.
 - **Multiplayer Compatibility** The recorder does work in multiplayer games. Please note that it cannot be played back while recording.
-- **Windows Only**  
+- **Platforms.** Record on Windows. Watch replays on Windows or Linux.
 
 
 ## Install
 
-[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows. Installers appear there once the first build is published; until then, [build from source](#build-from-source). One installer gives you two apps:
+[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows or Linux. Linux packages include the replay app and command line. The Windows installer adds `battleplan-cli` to your PATH and installs two apps.
 
 - **BattlePlan**: the replay app, with the campaign map and the dashboard.
 - **BattlePlan Recorder**: a small tray app that records while you play.
 
 Updates arrive in the app. Choose the **stable** or **nightly** channel in **Settings**, and a badge shows when a new version is ready to download.
+
+**Upgrading from a November nightly.** Set up your pages, layouts and appearance again in the new app. The installer keeps your old profile on disk. Campaigns saved in the earlier H4COLUMN and H4RP development formats need to be recorded again.
 
 ## How it works
 
@@ -120,7 +120,7 @@ Damaged recordings open up to their last intact save point, with a notice about 
 - Watch from the recording player's point of view or any other country, with fog of war and day and night.
 - See units, orders and routes, battle plans, land and naval battles, raids, buildings, resources and weather. Hover for game-style detail windows.
 - Map modes include political, terrain, states, factions, players, ideology, resistance, compliance, manpower, infrastructure, diplomacy, operatives, resources, air, navy and raids, plus scripted modes from the recorded mods.
-- Use the normal camera or the free **Fly** and **Walk** cameras (F12 switches), with controller support. **Pop out map** opens a second window.
+- Use F12 to switch between the normal camera and the free **Fly** and **Walk** cameras. **Pop out map** opens a second window.
 - Game sounds, ambience and music play, with volume controls.
 - Export map images from the app.
 
@@ -159,7 +159,7 @@ battleplan-cli dev derived <replay> --game-dir <game> --user-dir <user> # check 
 ## Build from source
 
 ```powershell
-cargo build --release -p app-shell -p recorder-app -p collector   # battleplan.exe, battleplan-cli.exe, the tray app and collector.dll
+python tools/cargo.py build -p app-shell -p battleplan-cli -p recorder-app -p collector
 ```
 
 ## License
