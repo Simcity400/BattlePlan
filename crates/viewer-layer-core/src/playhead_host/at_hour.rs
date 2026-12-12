@@ -23,104 +23,6 @@ pub enum Moved {
 
 const MAX_WALK_HOURS: Hour = 48;
 
-static INITIAL_DECLARED: std::sync::Mutex<Option<BTreeMap<usize, Read>>> = std::sync::Mutex::new(None);
-
-const DEFAULT_PREWARM_TABLES: &[TableId] = &[
-    TableId::Clock,
-    TableId::Countries,
-    TableId::CountryLinks,
-    TableId::Provinces,
-    TableId::States,
-    TableId::Divisions,
-    TableId::WarRelations,
-    TableId::Factions,
-    TableId::FactionMembers,
-    TableId::LandCombats,
-    TableId::Fleets,
-    TableId::TaskForces,
-    TableId::Ships,
-    TableId::NavalCombats,
-    TableId::AirWings,
-    TableId::ArmyOrders,
-    TableId::Politics,
-    TableId::StateBuildings,
-    TableId::ProvinceBuildings,
-    TableId::AirBases,
-    TableId::RailEdges,
-    TableId::WeatherRegions,
-    TableId::WeatherProvinces,
-    TableId::StationedUnits,
-    TableId::OrdersGroups,
-    TableId::OrdersGroupMembers,
-    TableId::DivisionTemplates,
-    TableId::DivisionMovement,
-    TableId::DivisionStatus,
-    TableId::Fronts,
-    TableId::CountryAppearance,
-    TableId::SupplyNodes,
-    TableId::NavalBases,
-    TableId::CountryVisibility,
-    TableId::StateVisibility,
-    TableId::CountryWars,
-    TableId::LocalPlayer,
-    TableId::Players,
-    TableId::HumanControllers,
-    TableId::SimulationFeatures,
-];
-
-fn record_initial_declared(declared: &[Declared]) {
-    if declared.is_empty() {
-        return;
-    }
-    let mut slot = INITIAL_DECLARED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot.as_ref().is_none_or(|prev| declared.len() > prev.len()) {
-        *slot = Some(
-            declared
-                .iter()
-                .map(|item| (item.table.index(), item.read.clone()))
-                .collect(),
-        );
-    }
-}
-
-pub fn prebuild_tables(reading: &Reading, hour: Hour, generation: &Generation) -> Option<HourTables> {
-    let _stage = viewer_runtime::load_record::stage("document.prebuild_tables");
-    let mut tables = reading.tables().with_follow(recording::Follow::Capped);
-    let reads = INITIAL_DECLARED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .unwrap_or_else(|| {
-            let mut map = BTreeMap::new();
-            for &table in DEFAULT_PREWARM_TABLES {
-                if !tables.reader().holds(recorded(table)) {
-                    continue;
-                }
-                let index = table.index();
-                let width = tables.kinds().get(index).map_or(0, Vec::len);
-                map.insert(
-                    index,
-                    Read {
-                        columns: (0..width).collect(),
-                        watched: Vec::new(),
-                        keyed: true,
-                        hourly: false,
-                    },
-                );
-            }
-            map
-        });
-    if reads.is_empty() {
-        return None;
-    }
-    tables.declare(&reads);
-    tables.advance(hour, generation, None, &mut ()).ok()?;
-    tables.keep_preloaded = true;
-    Some(tables)
-}
-
 fn same_stretch(line: &Line, a: Hour, b: Hour) -> bool {
     let at = |hour| line.stretches.iter().position(|stretch| stretch.first <= hour && hour <= stretch.last);
     matches!((at(a), at(b)), (Some(x), Some(y)) if x == y)
@@ -239,8 +141,6 @@ pub struct HourTables {
     seek: u64,
     marks: Marks,
     visited: Visited,
-    keep_preloaded: bool,
-    preloaded: HashMap<usize, (Declared, Box<Mirror>)>,
     #[cfg(test)]
     log_reads: u64,
 }
@@ -417,8 +317,6 @@ impl HourTables {
             seek: 0,
             marks: Marks::default(),
             visited: Visited::default(),
-            keep_preloaded: false,
-            preloaded: HashMap::new(),
             #[cfg(test)]
             log_reads: 0,
         }
@@ -427,35 +325,11 @@ impl HourTables {
     pub(super) fn clear_for_pause(&mut self) {
         self.declared.clear();
         self.interest.clear();
-        self.preloaded.clear();
         self.mirrors = Arc::default();
         self.marks = Marks::default();
         self.shown = None;
         self.standing_in.clear();
         self.declare_interest();
-    }
-
-    pub(crate) fn finish_preloaded(&mut self) {
-        if self.keep_preloaded {
-            self.keep_preloaded = false;
-            self.follow = recording::Follow::Own;
-            self.preloaded.clear();
-            let mirrors = Arc::make_mut(&mut self.mirrors);
-            for decl in &self.declared {
-                let index = decl.table.index();
-                let kinds = self.kinds.get(index).map_or(&[][..], Vec::as_slice);
-                if let Some(mirror) = mirrors.get_mut(decl.table)
-                    && !(mirror
-                        .held_columns()
-                        .eq(decl.read.columns.iter().copied().filter(|&column| column < kinds.len()))
-                        && mirror.keyed() == decl.read.keyed)
-                {
-                    mirror.shrink_to(kinds, &decl.read.columns, &decl.read.watched, decl.read.keyed);
-                }
-            }
-            self.declare_interest();
-        }
-        record_initial_declared(&self.declared);
     }
 
     #[cfg(test)]
@@ -552,8 +426,8 @@ impl HourTables {
 
     pub fn declare(&mut self, reads: &BTreeMap<usize, Read>) {
         let kept: BTreeSet<usize> = reads.keys().copied().collect();
-        let mut stepping: BTreeSet<usize> = self.declared.iter().filter(|declared| declared.steps).map(|declared| declared.table.index()).collect();
-        let mut stood: BTreeMap<usize, (Option<At>, Option<At>, Option<(recording::RunId, u64, Standing)>)> = self
+        let stepping: BTreeSet<usize> = self.declared.iter().filter(|declared| declared.steps).map(|declared| declared.table.index()).collect();
+        let stood: BTreeMap<usize, (Option<At>, Option<At>, Option<(recording::RunId, u64, Standing)>)> = self
             .declared
             .iter()
             .filter_map(|declared| {
@@ -562,28 +436,10 @@ impl HourTables {
             })
             .collect();
         let mirrors = Arc::make_mut(&mut self.mirrors);
-        let old_declared = std::mem::take(&mut self.declared);
-        for decl in old_declared {
-            let gone = decl.table.index();
-            if !kept.contains(&gone) {
-                if let Some(mirror) = mirrors.remove(gone) {
-                    if self.keep_preloaded && decl.at.is_some() {
-                        self.preloaded.insert(gone, (decl, mirror));
-                    }
-                }
-            }
-        }
-        if !self.preloaded.is_empty() {
-            for &index in reads.keys() {
-                if let Some((decl, mirror)) = self.preloaded.remove(&index) {
-                    if decl.steps {
-                        stepping.insert(index);
-                    }
-                    if let Some(any) = decl.at.or(decl.widened_from) {
-                        stood.insert(index, (decl.at, Some(any), decl.log_state));
-                    }
-                    let _ = mirrors.insert(mirror);
-                }
+        for decl in self.declared.drain(..) {
+            let index = decl.table.index();
+            if !kept.contains(&index) {
+                mirrors.remove(index);
             }
         }
         self.interest.clear();
@@ -598,7 +454,6 @@ impl HourTables {
                 && stood.get(&index).is_some_and(|(at, _, _)| at.is_some())
                 && mirrors.get(table).is_some_and(|mirror| mirror.covers_columns(kinds, &read.columns, read.keyed));
             if covered_fit
-                && !self.keep_preloaded
                 && let Some(mirror) = mirrors.get_mut(table)
             {
                 mirror.shrink_to(kinds, &read.columns, &read.watched, read.keyed);

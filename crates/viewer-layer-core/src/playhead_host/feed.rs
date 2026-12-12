@@ -556,9 +556,6 @@ impl ReaderFeed {
         }
         let only = scope.as_ref().map(|scope| scope.essential);
         self.tables.lend(mirrors);
-        if shown.is_none() {
-            self.tables.finish_preloaded();
-        }
         let moved = self.tables.advance_with(head, &self.generation, deadline, notes, only, &moving_list, sought);
         self.tables.lend(mirrors);
         #[cfg(test)]

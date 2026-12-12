@@ -88,45 +88,11 @@ pub struct InitialHour {
     pub hour_fraction: f32,
 }
 
-pub(crate) struct PreloadedTables {
-    branch: replay_data::BranchId,
-    hour: replay_data::Hour,
-    generation: recording::Generation,
-    handle: Option<std::thread::JoinHandle<Option<viewer_layer_core::playhead_host::at_hour::HourTables>>>,
-}
-
-impl Drop for PreloadedTables {
-    fn drop(&mut self) {
-        if self.handle.is_some() {
-            self.generation.move_to(1);
-        }
-    }
-}
-
 pub struct Document {
     pub content: Arc<Content>,
     pub playback: Playback,
     pub hour_fraction: f32,
     pub demilitarized_override: BTreeSet<u32>,
-    preloaded_tables: std::sync::Mutex<Option<PreloadedTables>>,
-}
-
-impl Document {
-    pub(crate) fn take_preloaded_tables(
-        &self,
-        branch: replay_data::BranchId,
-        hour: replay_data::Hour,
-    ) -> Option<viewer_layer_core::playhead_host::at_hour::HourTables> {
-        let mut pre = self
-            .preloaded_tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()?;
-        if pre.branch != branch || pre.hour != hour {
-            return None;
-        }
-        pre.handle.take()?.join().ok().flatten()
-    }
 }
 
 impl std::ops::Deref for Document {
@@ -1797,31 +1763,6 @@ impl Document {
         mut prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let _startup = crate::perf_log::StartupSpan::new("document").with_loaders(path);
-        let preloaded_tables = {
-            let branch = initial.branch.unwrap_or_else(|| opening.main());
-            let hour = initial.hour.or_else(|| opening.range(branch).map(|(first, _)| first));
-            hour.and_then(|hour| {
-                let reading = crate::map_open::reading_of(opening, branch).ok()?;
-                let generation = recording::Generation::new(0);
-                let worker_gen = generation.clone();
-                let handle = std::thread::Builder::new()
-                    .name("recording hour prebuild".into())
-                    .spawn(move || {
-                        viewer_layer_core::playhead_host::at_hour::prebuild_tables(
-                            &reading,
-                            hour,
-                            &worker_gen,
-                        )
-                    })
-                    .ok()?;
-                Some(PreloadedTables {
-                    branch,
-                    hour,
-                    generation,
-                    handle: Some(handle),
-                })
-            })
-        };
         let resolved = std::cell::RefCell::new({
             let _admission = crate::perf_log::StartupSpan::new("source_admission");
             let _stage = viewer_runtime::load_record::stage("document.admission");
@@ -1887,19 +1828,10 @@ impl Document {
                 visual_revision_now(options, &opening.recorded().identity, visual_mods)
             },
         )?;
-        *document
-            .preloaded_tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = preloaded_tables;
         {
-            let content = Arc::clone(&document.content);
-            let _ = std::thread::Builder::new()
-                .name("map source release".into())
-                .spawn(move || {
-                    let _sources = crate::perf_log::StartupSpan::new("source_release");
-                    content.loading.release_sources();
-                    content.release_loading();
-                });
+            let _sources = crate::perf_log::StartupSpan::new("source_release");
+            document.content.loading.release_sources();
+            document.content.release_loading();
         }
         Ok(document)
     }
@@ -4038,7 +3970,6 @@ impl Document {
                 playback,
                 hour_fraction: initial.hour_fraction,
                 demilitarized_override: BTreeSet::new(),
-                preloaded_tables: std::sync::Mutex::new(None),
             })
         }
     }
@@ -4049,7 +3980,6 @@ impl Document {
             playback: Playback::reading(reader)?,
             hour_fraction: 0.0,
             demilitarized_override: BTreeSet::new(),
-            preloaded_tables: std::sync::Mutex::new(None),
         })
     }
 
@@ -4063,7 +3993,6 @@ impl Document {
             playback: Self::initial_playback(reader, initial)?,
             hour_fraction: initial.hour_fraction,
             demilitarized_override: BTreeSet::new(),
-            preloaded_tables: std::sync::Mutex::new(None),
         })
     }
 
