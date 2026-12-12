@@ -855,7 +855,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let mut instance = gpu.instance().clone();
     dashboard_base::stamps::mark("device ready");
     let mut state = window_state(&window, false);
-    let mut scale = window.scale_factor() as f32;
+    let scale = window.scale_factor() as f32;
     let mut shell = build(gpu, prepared_gpu, state.size, scale)?;
     dashboard_base::stamps::mark("shell ready");
     shell.bind_close_coordinator(Arc::clone(&close));
@@ -869,23 +869,94 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     configure(&surface, shell.gpu(), state.size, shell.vsync())?;
     let mut configured = (state.size, shell.vsync());
     let mut lost = SurfaceState::default();
-    let (mut events, mut focused, mut last) = (Vec::new(), true, Instant::now());
-    let mut app = Vec::new();
+    let mut last = Instant::now();
+    let mut pending = FrameInput { dt: 0.0, redraw: false, pixels_per_point: scale, events: Vec::new(), app: Vec::new(), focused: true };
     let mut popped: Option<Popped> = None;
     let mut controls = std::collections::VecDeque::new();
-    let mut stash: Vec<Message> = Vec::new();
     let last_user = std::cell::Cell::new(Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now));
     let mut agents = crate::agent::window::Agents::default();
     let mut turns = || -> Result<(), String> {
     loop {
-        let zoom = shell.interface_zoom();
-        let carried = !events.is_empty();
-        let mut redraw = false;
-        let popout_visible = popped.as_ref().is_some_and(|held| held.state.visible());
+        let receive = |message: Message, shell: &mut Shell, state: &mut Window, popped: &mut Option<Popped>, controls: &mut std::collections::VecDeque<crate::instance::Control>, pending: &mut FrameInput| match message {
+            Message::Events(more) => {
+                if more.iter().any(crate::agent::window::user_input) {
+                    last_user.set(Instant::now());
+                }
+                let zoom = shell.interface_zoom();
+                pending.events.extend(more.into_iter().map(|event| unzoomed(event, zoom)));
+            }
+            Message::Control(control) => controls.push_back(control),
+            Message::Window(next) => {
+                *state = next;
+                shell.display_rate(refresh_rate(&window));
+            }
+            Message::Scale(next) => {
+                pending.pixels_per_point = next;
+                shell.display_rate(refresh_rate(&window));
+            }
+            Message::Focused(on) => pending.focused = on,
+            Message::Theme(dark) => shell.system_theme(dark),
+            Message::Close => pending.app.push(AppEvent::Leave(Leave::Close)),
+            Message::Maximised(on) => shell.window_maximised(on),
+            Message::FullScreen(at) => shell.set_full_screen(at),
+            Message::Redraw | Message::Wake => pending.redraw = true,
+            Message::Open(path) => pending.app.push(AppEvent::Open(path)),
+            Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
+            Message::PopOutMade(token, drawable) => {
+                let window = Arc::clone(&drawable.window);
+                let made = instance.create_surface(drawable.clone()).map_err(|error| error.to_string()).and_then(|surface| {
+                    let size = window_state(&window, false);
+                    configure_popout(&surface, shell.gpu(), size.size).map(|()| (surface, size))
+                });
+                match made {
+                    Ok((surface, made_state)) => {
+                        let scale = window.scale_factor() as f32;
+                        *popped = Some(Popped { token, window, drawable, surface, configured: made_state.size, state: made_state, scale, focused: true, events: Vec::new(), lost: SurfaceState::default() });
+                        pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
+                    }
+                    Err(why) => {
+                        let _ = proxy.send_event(Back::PopOutDrop);
+                        pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMade { token, why }));
+                    }
+                }
+                pending.redraw = true;
+            }
+            Message::PopOutNotMade(token, why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMade { token, why })),
+            Message::PopOutMoved(token, Ok(())) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Moved { token })),
+            Message::PopOutMoved(token, Err(why)) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMoved { token, why })),
+            Message::PopOutClose => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Close)),
+            Message::PopOutEvents(more) => {
+                if more.iter().any(crate::agent::window::user_input) {
+                    last_user.set(Instant::now());
+                }
+                if let Some(held) = popped.as_mut() {
+                    held.events.extend(more);
+                }
+                pending.redraw = true;
+            }
+            Message::PopOutWindow(next) => {
+                if let Some(held) = popped.as_mut() {
+                    held.state = next;
+                }
+                pending.redraw = true;
+            }
+            Message::PopOutScale(next) => {
+                if let Some(held) = popped.as_mut() {
+                    held.scale = next;
+                }
+                pending.redraw = true;
+            }
+            Message::PopOutFocused(on) => {
+                if let Some(held) = popped.as_mut() {
+                    held.focused = on;
+                }
+            }
+        };
+        let carried = !pending.events.is_empty();
         if !carried {
-            let waiting = (!state.visible() && !popout_visible) || turned == Turn::Idle;
+            let waiting = (!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle;
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
-            let timeout = if !waiting || !stash.is_empty() {
+            let timeout = if !waiting {
                 Duration::ZERO
             } else if agents.busy() {
                 Duration::from_secs_f64(longest.min(0.05))
@@ -894,124 +965,37 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             } else {
                 Duration::from_secs_f64(longest)
             };
-            let first = inputs.recv_timeout(timeout);
-            let mut take = |message: Message, events: &mut Vec<egui::Event>, app: &mut Vec<AppEvent>, redraw: &mut bool| match message {
-                Message::Events(more) => {
-                    if more.iter().any(crate::agent::window::user_input) {
-                        last_user.set(Instant::now());
-                    }
-                    events.extend(more.into_iter().map(|event| unzoomed(event, zoom)));
-                }
-                Message::Control(control) => controls.push_back(control),
-                Message::Window(next) => {
-                    state = next;
-                    shell.display_rate(refresh_rate(&window));
-                }
-                Message::Scale(next) => {
-                    scale = next;
-                    shell.display_rate(refresh_rate(&window));
-                }
-                Message::Focused(on) => focused = on,
-                Message::Theme(dark) => shell.system_theme(dark),
-                Message::Close => app.push(AppEvent::Leave(Leave::Close)),
-                Message::Maximised(on) => shell.window_maximised(on),
-                Message::FullScreen(at) => shell.set_full_screen(at),
-                Message::Redraw | Message::Wake => *redraw = true,
-                Message::Open(path) => app.push(AppEvent::Open(path)),
-                Message::PopOutMade(token, _) if !shell.popout_awaits(token) => {}
-                Message::PopOutMade(token, drawable) => {
-                    let window = Arc::clone(&drawable.window);
-                    let made = instance.create_surface(drawable.clone()).map_err(|error| error.to_string()).and_then(|surface| {
-                        let size = window_state(&window, false);
-                        configure_popout(&surface, shell.gpu(), size.size).map(|()| (surface, size))
-                    });
-                    match made {
-                        Ok((surface, made_state)) => {
-                            let scale = window.scale_factor() as f32;
-                            popped = Some(Popped { token, window, drawable, surface, configured: made_state.size, state: made_state, scale, focused: true, events: Vec::new(), lost: SurfaceState::default() });
-                            app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
-                        }
-                        Err(why) => {
-                            let _ = proxy.send_event(Back::PopOutDrop);
-                            app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMade { token, why }));
-                        }
-                    }
-                    *redraw = true;
-                }
-                Message::PopOutNotMade(token, why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMade { token, why })),
-                Message::PopOutMoved(token, Ok(())) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Moved { token })),
-                Message::PopOutMoved(token, Err(why)) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::NotMoved { token, why })),
-                Message::PopOutClose => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Close)),
-                Message::PopOutEvents(more) => {
-                    if let Some(held) = popped.as_mut() {
-                        held.events.extend(more);
-                    }
-                    *redraw = true;
-                }
-                Message::PopOutWindow(next) => {
-                    if let Some(held) = popped.as_mut() {
-                        held.state = next;
-                    }
-                    *redraw = true;
-                }
-                Message::PopOutScale(next) => {
-                    if let Some(held) = popped.as_mut() {
-                        held.scale = next;
-                    }
-                    *redraw = true;
-                }
-                Message::PopOutFocused(on) => {
-                    if let Some(held) = popped.as_mut() {
-                        held.focused = on;
-                    }
-                }
-            };
-            for message in std::mem::take(&mut stash) {
-                take(message, &mut events, &mut app, &mut redraw);
-            }
-            match first {
-                Ok(message) => take(message, &mut events, &mut app, &mut redraw),
+            let mut take = |message| receive(message, &mut shell, &mut state, &mut popped, &mut controls, &mut pending);
+            match inputs.recv_timeout(timeout) {
+                Ok(message) => take(message),
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             for message in inputs.try_iter() {
-                take(message, &mut events, &mut app, &mut redraw);
+                take(message);
             }
         }
-        driver.before(&mut shell, &mut app, &mut events, carried)?;
-        if app.iter().any(|event| matches!(event, AppEvent::Leave(Leave::Close))) {
+        driver.before(&mut shell, &mut pending.app, &mut pending.events, carried)?;
+        if pending.app.iter().any(|event| matches!(event, AppEvent::Leave(Leave::Close))) {
             agents.cancel_job();
             controls.clear();
         }
-        if !agents.busy() && events.is_empty() && app.is_empty() && let Some(control) = controls.pop_front() {
-            let (size, ppp, held_focus) = (state.size, scale, focused);
+        if !agents.busy() && pending.events.is_empty() && pending.app.is_empty() && let Some(control) = controls.pop_front() {
+            let (size, ppp, held_focus) = (state.size, pending.pixels_per_point, pending.focused);
             let user_active = last_user.get().elapsed() < crate::agent::window::USER_QUIET;
             let cancel = Arc::clone(&control.cancel);
             let mut step = |shell: &mut Shell, _: f64, actions: Vec<AppEvent>, events: Vec<egui::Event>| -> Result<(), String> {
-                let zoom = shell.interface_zoom();
-                let mut more = Vec::new();
                 for message in inputs.try_iter() {
-                    match message {
-                        Message::Events(user) => {
-                            if user.iter().any(crate::agent::window::user_input) {
-                                last_user.set(Instant::now());
-                            }
-                            more.extend(user.into_iter().map(|event| unzoomed(event, zoom)));
-                        }
-                        Message::Window(next) => state = next,
-                        Message::Scale(next) => scale = next,
-                        Message::Focused(on) => focused = on,
-                        Message::Redraw | Message::Wake => {}
-                        Message::Close => {
-                            controls.clear();
-                            app.push(AppEvent::Leave(Leave::Close));
-                            cancel.store(true, std::sync::atomic::Ordering::Release);
-                            return Ok(());
-                        }
-                        other => stash.push(other),
+                    let closing = matches!(message, Message::Close);
+                    receive(message, shell, &mut state, &mut popped, &mut controls, &mut pending);
+                    if closing {
+                        controls.clear();
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                        return Ok(());
                     }
                 }
-                more.extend(events);
+                pending.events.extend(events);
+                pending.app.extend(actions);
                 let since = last.elapsed();
                 if since < crate::measure::FRAME {
                     std::thread::sleep(crate::measure::FRAME - since);
@@ -1023,26 +1007,25 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                     configured = (state.size, shell.vsync());
                 }
                 let visible = state.visible();
-                let shown = Window { minimised: state.minimised, occluded: state.occluded, size: state.size };
-                let input = FrameInput { dt, redraw: true, pixels_per_point: scale, events: more, app: actions, focused };
-                let (stepped, output, texture) = shell.turn(input, &shown, |_| match surface.get_current_texture() {
-                    _ if !visible => None,
-                    wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Some(texture),
-                    _ => None,
+                let shown = drawing_state(&state, popped.as_ref());
+                let input = pending_frame(&mut pending, dt, true);
+                let (stepped, output, texture) = shell.turn(input, &shown, |_| {
+                    if !visible {
+                        return None;
+                    }
+                    match surface.get_current_texture() {
+                        wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Some(texture),
+                        _ => None,
+                    }
                 });
                 if let Some(texture) = texture {
                     window.pre_present_notify();
                     shell.gpu().queue().present(texture);
                 }
-                if let Some(platform) = output.platform {
-                    let _ = proxy.send_event(Back::Platform(Box::new(platform)));
-                }
-                for ask in shell.take_window_asks() {
-                    let _ = proxy.send_event(Back::Window(ask));
-                }
                 if stepped == Turn::DeviceLost {
                     return Err("the graphics device was lost".to_owned());
                 }
+                after_frame(shell, output.platform, &mut popped, &instance, proxy, &mut pending.app)?;
                 if output.exit {
                     cancel.store(true, std::sync::atomic::Ordering::Release);
                 }
@@ -1067,29 +1050,31 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         shell.agent = agents.active().map(str::to_owned);
         let dt = if carried { 0.0 } else { frame_elapsed(&mut last, Instant::now()) };
         driver.wait -= dt;
-        let end = crate::input::turn_end(&events);
-        let input = FrameInput { dt, redraw, pixels_per_point: scale, events: events.drain(..end).collect(), app: std::mem::take(&mut app), focused };
+        let input = pending_frame(&mut pending, dt, false);
         if state.visible() && configured != (state.size, shell.vsync()) {
             configure(&surface, shell.gpu(), state.size, shell.vsync())?;
             configured = (state.size, shell.vsync());
         }
         let mut action = SurfaceAction::Draw;
         let main_visible = state.visible();
-        let shown = Window { minimised: state.minimised && !popout_visible, occluded: state.occluded && !popout_visible, size: state.size };
+        let shown = drawing_state(&state, popped.as_ref());
         let mut acquired: Option<Acquired> = None;
-        let (now_turned, output, texture) = shell.turn(input, &shown, |gpu| match surface.get_current_texture() {
-            _ if !main_visible => None,
-            wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
-            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                action = SurfaceAction::DrawThenReconfigure;
-                Some(texture)
+        let (now_turned, output, texture) = shell.turn(input, &shown, |_| {
+            if !main_visible {
+                return None;
             }
-            other => {
-                let got = Acquired::of(&other);
-                acquired = Some(got);
-                action = lost.after(got);
-                let _ = gpu;
-                None
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(texture) => Some(texture),
+                wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                    action = SurfaceAction::DrawThenReconfigure;
+                    Some(texture)
+                }
+                other => {
+                    let got = Acquired::of(&other);
+                    acquired = Some(got);
+                    action = lost.after(got);
+                    None
+                }
             }
         });
         turned = now_turned;
@@ -1127,7 +1112,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                             held.surface = remade;
                             held.configured = held.state.size;
                         }
-                        Err(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
+                        Err(why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
                     }
                 }
                 let old_instance = std::mem::replace(&mut instance, next_instance);
@@ -1147,7 +1132,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                                 held.surface = remade;
                                 held.configured = held.state.size;
                             }
-                            Err(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
+                            Err(why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
                         }
                     }
                     let old_instance = std::mem::replace(&mut instance, next_instance);
@@ -1164,36 +1149,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 SurfaceAction::End(why) => return Err(format!("The window can’t be drawn any more: {why}")),
             },
         }
-        if let Some(platform) = output.platform {
-            let _ = proxy.send_event(Back::Platform(Box::new(platform)));
-        }
-        for ask in shell.take_window_asks() {
-            let _ = proxy.send_event(Back::Window(ask));
-        }
-        for ask in shell.take_popout_window_asks() {
-            let _ = proxy.send_event(Back::PopOutAsk(ask));
-        }
-        if let Some(pixels) = shell.take_overlay() {
-            let _ = proxy.send_event(Back::OverlayPixels(pixels));
-        }
-        for ask in shell.take_popout() {
-            match ask {
-                app_state::map::PopOutEffect::Make { token } => drop(proxy.send_event(Back::PopOutMake(token))),
-                app_state::map::PopOutEffect::NextMonitor { token } => drop(proxy.send_event(Back::PopOutNext(token))),
-                app_state::map::PopOutEffect::Drop { token } => {
-                    if popped.as_ref().is_some_and(|held| held.token == token) {
-                        popped = None;
-                    }
-                    let _ = proxy.send_event(Back::PopOutDrop);
-                }
-            }
-        }
-        if let Some(held) = popped.as_mut() {
-            popout_turn(&mut shell, held, &instance, proxy, &mut app)?;
-        }
-        if let Some(on) = shell.take_grab() {
-            let _ = proxy.send_event(Back::Grab(on, shell.grab_in_popout()));
-        }
+        after_frame(&mut shell, output.platform, &mut popped, &instance, proxy, &mut pending.app)?;
         if output.exit {
             return Ok(());
         }
@@ -1201,10 +1157,61 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     };
     let turned = turns();
     drop(agents);
-    let ended = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
+    let ended = shell.end(pending.app, pending.events);
     shell.shutdown();
     let failures: Vec<String> = [turned, ended].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
+}
+
+fn pending_frame(pending: &mut FrameInput, dt: f64, stepped: bool) -> FrameInput {
+    let end = if stepped { pending.events.len() } else { crate::input::turn_end(&pending.events) };
+    FrameInput {
+        dt,
+        redraw: std::mem::take(&mut pending.redraw) || stepped,
+        pixels_per_point: pending.pixels_per_point,
+        events: pending.events.drain(..end).collect(),
+        app: std::mem::take(&mut pending.app),
+        focused: pending.focused,
+    }
+}
+
+fn drawing_state(main: &Window, popped: Option<&Popped>) -> Window {
+    let popout_visible = popped.is_some_and(|held| held.state.visible());
+    Window { minimised: main.minimised && !popout_visible, occluded: main.occluded && !popout_visible, size: main.size }
+}
+
+fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped: &mut Option<Popped>, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {
+    if let Some(platform) = platform {
+        let _ = proxy.send_event(Back::Platform(Box::new(platform)));
+    }
+    for ask in shell.take_window_asks() {
+        let _ = proxy.send_event(Back::Window(ask));
+    }
+    for ask in shell.take_popout_window_asks() {
+        let _ = proxy.send_event(Back::PopOutAsk(ask));
+    }
+    if let Some(pixels) = shell.take_overlay() {
+        let _ = proxy.send_event(Back::OverlayPixels(pixels));
+    }
+    for ask in shell.take_popout() {
+        match ask {
+            app_state::map::PopOutEffect::Make { token } => drop(proxy.send_event(Back::PopOutMake(token))),
+            app_state::map::PopOutEffect::NextMonitor { token } => drop(proxy.send_event(Back::PopOutNext(token))),
+            app_state::map::PopOutEffect::Drop { token } => {
+                if popped.as_ref().is_some_and(|held| held.token == token) {
+                    *popped = None;
+                }
+                let _ = proxy.send_event(Back::PopOutDrop);
+            }
+        }
+    }
+    if let Some(held) = popped.as_mut() {
+        popout_turn(shell, held, instance, proxy, app)?;
+    }
+    if let Some(on) = shell.take_grab() {
+        let _ = proxy.send_event(Back::Grab(on, shell.grab_in_popout()));
+    }
+    Ok(())
 }
 
 fn frame_elapsed(last: &mut Instant, now: Instant) -> f64 {
