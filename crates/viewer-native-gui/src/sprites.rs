@@ -928,6 +928,7 @@ struct DynamicPage {
 }
 
 pub const NO_TEXTURE: usize = usize::MAX;
+pub const SOLID_TEXTURE: usize = usize::MAX - 1;
 
 pub struct SpritePass {
     uploads: Option<shader_pipeline::gpu::Arena>,
@@ -955,6 +956,7 @@ pub struct SpritePass {
     sampler: wgpu::BindGroup,
     textures: IconTextures,
     empty: Bound,
+    solid: Bound,
     lazy: Arc<LazyTextures>,
     synced: Option<u64>,
     dynamic: HashMap<usize, DynamicPage>,
@@ -1161,6 +1163,17 @@ impl SpritePass {
             }),
             ColorSpace::Linear,
         )?;
+        let solid = upload(
+            device,
+            queue,
+            "solid sprite slot",
+            &dds::Texture::from_rgba8(content_reader_image::Rgba8Image {
+                width: 1,
+                height: 1,
+                pixels: vec![255; 4],
+            }),
+            ColorSpace::Linear,
+        )?;
         Ok(Self {
             native: shader_pipeline::stream::Stream::gui(),
             uploads: Some(shader_pipeline::gpu::Arena::new(device)),
@@ -1187,6 +1200,7 @@ impl SpritePass {
             sampler,
             textures: textures.clone(),
             empty,
+            solid,
             lazy: Arc::clone(lazy),
             synced: None,
             dynamic: HashMap::new(),
@@ -1428,10 +1442,15 @@ impl SpritePass {
     }
 
     fn view(&self, texture: usize) -> Option<shader_pipeline::gpu::TextureBinding> {
-        if texture == NO_TEXTURE {
+        let fixed = match texture {
+            NO_TEXTURE => Some(&self.empty),
+            SOLID_TEXTURE => Some(&self.solid),
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
             return Some(shader_pipeline::gpu::TextureBinding {
-                view: self.empty.view.clone(),
-                format: self.empty.view_format,
+                view: fixed.view.clone(),
+                format: fixed.view_format,
                 array: None,
             });
         }

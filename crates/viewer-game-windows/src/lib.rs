@@ -1361,6 +1361,23 @@ fn uniform_list_overflow(
     }
 }
 
+pub fn unrecorded_tooltip(text: &str) -> Option<GameWindowTooltip> {
+    let mut said: Vec<String> = Vec::new();
+    for part in scene_marks::parts(text) {
+        if let scene_marks::Part::Unrecorded(kind) = part {
+            let row = format!("{} \u{b7} {}", kind.word(), scene_marks::NOT_RECORDED);
+            if !said.contains(&row) {
+                said.extend([row, kind.reason().to_owned()]);
+            }
+        }
+    }
+    let mut said = said.into_iter();
+    let title = said.next()?;
+    let body = said.next();
+    let rest: Vec<String> = said.collect();
+    Some(GameWindowTooltip { title, body, detail: (!rest.is_empty()).then(|| rest.join(" \u{2014} ")), missing: Vec::new() })
+}
+
 pub fn blank(layout: &mut Layout, path: &str) -> Option<Region> {
     let region = layout.regions.iter().find(|region| region.path == path)?.clone();
     layout.parts.retain(|part| part.path != path);
