@@ -3109,7 +3109,7 @@ impl Viewer {
         lines
     }
 
-    fn open(
+    pub(crate) fn open(
         &mut self,
         path: PathBuf,
         ctx: &egui::Context,

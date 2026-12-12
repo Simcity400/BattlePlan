@@ -266,11 +266,10 @@ struct Geometry {
     count: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PatchSlot {
-    patch: Patch,
+    index: usize,
     capped: bool,
-    used: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,7 +297,7 @@ type BlockRim = Option<(Arc<[u8]>, Option<Arc<[u8]>>)>;
 struct Cut {
     cover: Cover,
     views: Vec<(u32, Arc<[Drawn]>)>,
-    patches: BTreeMap<Patch, usize>,
+    patches: BTreeMap<Patch, PatchSlot>,
     patch_stream: Option<wgpu::Buffer>,
     rims: Vec<Rim>,
     stream: Option<wgpu::Buffer>,
@@ -308,7 +307,7 @@ fn kept_view(
     before: &Cut,
     offset: u32,
     drawn: &[Drawn],
-    patches: &BTreeMap<Patch, usize>,
+    patches: &BTreeMap<Patch, PatchSlot>,
     patch_stream: &Option<wgpu::Buffer>,
     slots: &[Rim],
     stream: &Option<wgpu::Buffer>,
@@ -335,7 +334,7 @@ fn stream(cut: &Cut, patch_slab: Option<usize>, rim_slab: Option<usize>, drawn: 
     match drawn.heights {
         Heights::Sampled | Heights::Coast => (
             patch_slab.expect("a block draws patch heights the cut did not make"),
-            (cut.patches[&drawn.patch] * PATCH_BYTES) as u64,
+            (cut.patches[&drawn.patch].index * PATCH_BYTES) as u64,
         ),
         Heights::Rim(index) => (
             rim_slab.expect("a block draws rim heights the cut did not make"),
@@ -534,10 +533,6 @@ pub struct Terrain {
     positions_cpu: Vec<[i16; 4]>,
     bytes: content_reader_image::Bytes,
     map: [u32; 2],
-    patch_stream: Option<wgpu::Buffer>,
-    patch_slots: Vec<PatchSlot>,
-    patch_index: BTreeMap<Patch, usize>,
-    patch_epoch: u64,
     coasts: Coasts,
     geometry: BTreeMap<Patch, Geometry>,
     retained_heights: Vec<(u32, Patch, bool, Arc<[u8]>)>,
@@ -775,10 +770,6 @@ impl Terrain {
             positions_cpu,
             bytes: bytes.clone(),
             map,
-            patch_stream: None,
-            patch_slots: Vec::new(),
-            patch_index: BTreeMap::new(),
-            patch_epoch: 0,
             coasts,
             geometry,
             retained_heights: Vec::new(),
@@ -878,9 +869,6 @@ impl Terrain {
             return;
         }
         self.coasts = Coasts::new(&self.effect, &self.bytes, self.map);
-        self.patch_stream = None;
-        self.patch_slots.clear();
-        self.patch_index.clear();
         self.cut = None;
         self.rim_cache.clear();
         self.last_rims = None;
@@ -900,127 +888,65 @@ impl Terrain {
     }
 
     fn place_patches(
-        &mut self,
+        &self,
         device: &wgpu::Device,
         arena: Option<&gpu::Arena>,
         needed: &[Patch],
-    ) -> io::Result<BTreeMap<Patch, usize>> {
+        before: Option<&Cut>,
+    ) -> io::Result<(BTreeMap<Patch, PatchSlot>, Option<wgpu::Buffer>)> {
         if needed.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok((BTreeMap::new(), None));
         }
-        let max_slots = (device
-            .limits()
-            .max_buffer_size
-            .min(u64::from(device.limits().max_storage_buffer_binding_size))
-            / PATCH_BYTES as u64) as usize;
+        let limits = device.limits();
+        let largest = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
+        let max_slots = (largest / PATCH_BYTES as u64) as usize;
         if needed.len() > max_slots {
             return Err(refuse(format!(
                 "the cover needs {} terrain patches, exceeding the device's {max_slots}-patch buffer limit",
                 needed.len()
             )));
         }
-        self.patch_epoch = self.patch_epoch.wrapping_add(1);
-        let epoch = self.patch_epoch;
-        let mut missing = Vec::new();
-        for &patch in needed {
-            if let Some(&slot) = self.patch_index.get(&patch) {
-                self.patch_slots[slot].used = epoch;
-            } else {
-                missing.push(patch);
-            }
-        }
-        let capacity = self
-            .patch_stream
-            .as_ref()
-            .map_or(0, |stream| stream.size() as usize / PATCH_BYTES);
-        let mut heights_buf = Vec::with_capacity(self.positions_cpu.len());
-        if let Some(stream) = self.patch_stream.clone().filter(|_| needed.len() <= capacity) {
-            for patch in missing {
-                heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights_buf);
-                let capped = patch.step >= 2
-                    && self
-                        .coasts
-                        .coast
-                        .as_ref()
-                        .is_ok_and(|coast| coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights_buf));
-                let slot = if self.patch_slots.len() < capacity {
-                    self.patch_slots.push(PatchSlot {
-                        patch,
-                        capped,
-                        used: epoch,
-                    });
-                    self.patch_slots.len() - 1
-                } else {
-                    let victim = self
-                        .patch_slots
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, held)| held.used != epoch)
-                        .min_by_key(|(_, held)| held.used)
-                        .map(|(index, _)| index)
-                        .expect("needed patches fit in the terrain stream");
-                    let evicted = self.patch_slots[victim].patch;
-                    self.patch_index.remove(&evicted);
-                    self.patch_slots[victim] = PatchSlot {
-                        patch,
-                        capped,
-                        used: epoch,
-                    };
-                    victim
-                };
-                self.patch_index.insert(patch, slot);
-                let data = bytemuck::cast_slice(&heights_buf);
-                let offset = (slot * PATCH_BYTES) as u64;
-                match arena {
-                    Some(arena) => arena.write(&stream, offset, data),
-                    None => self.queue.write_buffer(&stream, offset, data),
+
+        let capacity = needed.len().next_power_of_two().min(max_slots);
+        let size = (capacity * PATCH_BYTES) as u64;
+        let mut slots = BTreeMap::new();
+        let mut occupied = vec![false; capacity];
+        let stream = match before.and_then(|cut| cut.patch_stream.as_ref().map(|buffer| (cut, buffer))) {
+            Some((cut, buffer)) if buffer.size() == size => {
+                for patch in needed {
+                    if let Some(&slot) = cut.patches.get(patch) {
+                        occupied[slot.index] = true;
+                        slots.insert(*patch, slot);
+                    }
                 }
+                buffer.clone()
             }
-        } else {
-            let initial = self.geometry.len().clamp(16, 128);
-            let new_capacity = needed
-                .len()
-                .max(initial)
-                .next_power_of_two()
-                .min(max_slots)
-                .max(needed.len());
-            let stream = device.create_buffer(&wgpu::BufferDescriptor {
+            _ => device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("native terrain heights"),
-                size: (new_capacity * PATCH_BYTES) as u64,
-                usage: wgpu::BufferUsages::VERTEX
-                    | wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST,
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            });
-            self.patch_slots.clear();
-            self.patch_index.clear();
-            for (slot, &patch) in needed.iter().enumerate() {
-                heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights_buf);
-                let capped = patch.step >= 2
-                    && self
-                        .coasts
-                        .coast
-                        .as_ref()
-                        .is_ok_and(|coast| coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights_buf));
-                self.patch_slots.push(PatchSlot {
-                    patch,
-                    capped,
-                    used: epoch,
+            }),
+        };
+        let mut free = occupied.iter().enumerate().filter_map(|(index, used)| (!used).then_some(index));
+        let mut heights = Vec::new();
+        for &patch in needed {
+            let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(patch) else { continue };
+            let index = free.next().expect("the stream fits the visible patches");
+            heights_into(&self.positions_cpu, &self.bytes, self.map, patch, &mut heights);
+            let capped = patch.step >= 2
+                && self.coasts.coast.as_ref().is_ok_and(|coast| {
+                    coast.cap(&self.positions_cpu, patch.origin, patch.step, &mut heights)
                 });
-                self.patch_index.insert(patch, slot);
-                let data = bytemuck::cast_slice(&heights_buf);
-                let offset = (slot * PATCH_BYTES) as u64;
-                match arena {
-                    Some(arena) => arena.write(&stream, offset, data),
-                    None => self.queue.write_buffer(&stream, offset, data),
-                }
+            entry.insert(PatchSlot { index, capped });
+            let data = bytemuck::cast_slice(&heights);
+            let offset = (index * PATCH_BYTES) as u64;
+            match arena {
+                Some(arena) => arena.write(&stream, offset, data),
+                None => self.queue.write_buffer(&stream, offset, data),
             }
-            self.patch_stream = Some(stream);
         }
-        Ok(needed
-            .iter()
-            .map(|&patch| (patch, self.patch_index[&patch]))
-            .collect())
+        Ok((slots, Some(stream)))
     }
 
     fn cut_cover(
@@ -1066,8 +992,7 @@ impl Terrain {
             .collect();
         unique_patches.sort_unstable();
         unique_patches.dedup();
-        let cut_patches = self.place_patches(device, arena, &unique_patches)?;
-        let patch_stream = self.patch_stream.clone().filter(|_| !cut_patches.is_empty());
+        let (cut_patches, patch_stream) = self.place_patches(device, arena, &unique_patches, before)?;
         let columns = i64::from(self.map[0] / SIDE);
         let copy = |offset: f32| (offset / self.map[0] as f32).round() as i64;
         let steps = self.coasts.coast.is_ok().then(|| {
@@ -1097,7 +1022,7 @@ impl Terrain {
                     origin: block.origin,
                     step: block.step,
                 };
-                let is_capped = self.patch_slots[cut_patches[&patch]].capped;
+                let is_capped = cut_patches[&patch].capped;
                 let own = if is_capped {
                     Heights::Coast
                 } else {
@@ -2313,7 +2238,10 @@ mod tests {
         let near: Arc<[Drawn]> = Arc::from([block(0, Heights::Rim(0)), block(2, Heights::Sampled)]);
         let far: Arc<[Drawn]> = Arc::from([block(4, Heights::Coast)]);
         let slots = vec![rim(7), rim(9)];
-        let patches = BTreeMap::from([(block(2, Heights::Sampled).patch, 0), (block(4, Heights::Coast).patch, 1)]);
+        let patches = BTreeMap::from([
+            (near[1].patch, PatchSlot { index: 0, capped: false }),
+            (far[0].patch, PatchSlot { index: 1, capped: true }),
+        ]);
         let before = Cut {
             cover: Cover::Blocks(Vec::new()),
             views: vec![(0, Arc::clone(&near)), (1, Arc::clone(&far))],
@@ -2331,7 +2259,8 @@ mod tests {
         assert!(kept_view(&before, 0, &near, &patches, &None, &refilled, &None).is_none(), "another rim in the slot");
         assert!(kept_view(&before, 1, &far, &patches, &None, &refilled, &None).is_some(), "a view without rims ignores them");
         assert!(kept_view(&before, 2, &far, &patches, &None, &slots, &None).is_none(), "a view the cut before had not");
-        let shifted = BTreeMap::from([(block(2, Heights::Sampled).patch, 2), (block(4, Heights::Coast).patch, 1)]);
+        let mut shifted = patches.clone();
+        shifted.get_mut(&near[1].patch).unwrap().index = 2;
         assert!(kept_view(&before, 0, &near, &shifted, &None, &slots, &None).is_none(), "a patch moved to another slot");
         assert!(kept_view(&before, 1, &far, &shifted, &None, &slots, &None).is_some(), "unchanged patch slot keeps its list");
     }
