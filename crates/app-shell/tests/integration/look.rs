@@ -141,8 +141,8 @@ fn read_beside(shot: &Path) -> PathBuf {
 
 fn showing(shot: &Path, shows: impl Fn(&str) -> bool) -> Vec<[f32; 4]> {
     let read: Value = serde_json::from_slice(&std::fs::read(read_beside(shot)).unwrap()).unwrap();
-    let matches = |node: &Value| ["label", "value"].iter().any(|key| node[key].as_str().is_some_and(&shows));
-    read["accessibility"].as_array().unwrap().iter().filter(|node| matches(node)).filter_map(|node| serde_json::from_value(node["bounds"].clone()).ok()).collect()
+    let matching_control = |node: &Value| node["role"] != "TextRun" && ["label", "value"].iter().any(|key| node[key].as_str().is_some_and(&shows));
+    read["accessibility"].as_array().unwrap().iter().filter(|node| matching_control(node)).filter_map(|node| serde_json::from_value(node["bounds"].clone()).ok()).collect()
 }
 
 fn naming(run: &Run, shot: &Path) -> Vec<[f32; 4]> {
@@ -170,6 +170,7 @@ fn blanked(shot: &app_harness::Shot, rects: &[[f32; 4]]) -> app_harness::Shot {
 
 fn golden(name: &str, path: &Path, run: &Run, failures: &mut Vec<String>) {
     let shot = app_harness::Shot::read_png(path).unwrap_or_else(|e| panic!("read capture {}: {e}", path.display()));
+    let shot = blanked(&shot, &naming(run, path));
     if let Some(dir) = std::env::var_os("BATTLEPLAN_CAPTURES").map(PathBuf::from) {
         std::fs::create_dir_all(&dir).unwrap();
         shot.write_png(&dir.join(format!("{name}.png"))).expect("write capture");
@@ -227,7 +228,9 @@ fn first_run_dashboard_settings_and_the_widget_picker_match_their_goldens_in_bot
                 shot_step(&first_wide),
             ],
         );
-        assert!(!naming(&run, &first_narrow).is_empty(), "the first run shows its default recordings folder, under this run's own folder");
+        for shot in [&first_narrow, &first_wide] {
+            assert!(!naming(&run, shot).is_empty(), "the first run shows its default recordings folder, under this run's own folder");
+        }
         golden(&format!("first_run_narrow_{mode}"), &first_narrow, &run, &mut failures);
         golden(&format!("first_run_wide_{mode}"), &first_wide, &run, &mut failures);
 
