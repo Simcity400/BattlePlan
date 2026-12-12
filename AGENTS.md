@@ -72,6 +72,7 @@ The most common defect here is a change that works on the tested path and is mis
 - Titles are plain language led by the area, as in the log: `Columnar writer: PATCH keeps list runs behind a changed count`. The body gives the problem in a sentence or two, then the fix, and ends with the model and harness that did the work.
 - UI changes need before/after images, and motion or timing a short video. Upload them to the PR; never commit PR-only assets.
 - Review every PR with the Astra Loop (GPT-6.3 Astra, xhigh, never on a priority tier) before merging. Verify findings against the source: fix real ones, explain dismissals, push back on scope creep.
+- For each finding, describe how a user could encounter it and assess the likelihood with evidence. If there's no realistic way for a user to encounter it, classify it as a non-blocking nit.
 - To babysit, call `watch_pull_request` and end your turn. Don't poll or sleep. Stop when checks and reviews are green on the latest commit.
 
 ## Documentation
