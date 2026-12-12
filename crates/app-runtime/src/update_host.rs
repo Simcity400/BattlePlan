@@ -2,12 +2,13 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
-use app_state::app::{App, AppEvent};
+use app_state::app::{App, AppEffect, AppEvent};
+use app_state::document::{Persisted, Save};
 use app_state::leaving::{Leave, Leaving, LeavingEvent};
-use app_state::settings::Channel as SettingsChannel;
+use app_state::settings::{Channel as SettingsChannel, Settings};
 use app_state::update::{Found, Offer, UpdateEffect, UpdateEvent};
 use replay_settings::exit::{Exit, What};
 
@@ -26,7 +27,7 @@ pub enum DraftStatus {
 
 enum CloseRequest {
     Query(mpsc::Sender<Option<String>>),
-    CloseForUpdate(mpsc::Sender<Result<(), String>>),
+    CloseForUpdate { decision: Arc<OnceLock<Result<(), String>>>, ready: mpsc::Sender<()> },
     CheckDrafts { id: u64, answer: Box<dyn FnOnce(DraftStatus) + Send> },
     ForceExit,
 }
@@ -153,16 +154,20 @@ impl CloseCoordinator {
     }
 
     pub fn close_for_update(&self) -> Result<(), String> {
+        self.close_for_update_within(CLOSE_TIMEOUT)
+    }
+
+    pub fn close_for_update_within(&self, timeout: Duration) -> Result<(), String> {
         if self.committed.load(Ordering::Acquire) && self.exit.sealed() {
             return Ok(());
         }
-        let (tx, rx) = mpsc::channel();
-        self.push(CloseRequest::CloseForUpdate(tx));
-        match rx.recv_timeout(CLOSE_TIMEOUT) {
-            Ok(result) => result,
-            Err(_) if self.committed.load(Ordering::Acquire) && self.exit.sealed() => Ok(()),
-            Err(_) => Err(UNRESPONSIVE.to_owned()),
-        }
+        let decision = Arc::new(OnceLock::new());
+        let (ready, wait) = mpsc::channel();
+        self.push(CloseRequest::CloseForUpdate { decision: Arc::clone(&decision), ready });
+        let _ = wait.recv_timeout(timeout);
+        decision.get_or_init(|| {
+            if self.committed() && self.exit.sealed() { Ok(()) } else { Err(UNRESPONSIVE.to_owned()) }
+        }).clone()
     }
 
     pub fn install(&self, launch: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -197,7 +202,9 @@ impl CloseCoordinator {
         self.push(CloseRequest::ForceExit);
     }
 
-    pub fn poll(&self, app: &mut App, shell_exit: &mut bool) {
+    #[must_use = "a refused close can still request a campaign notes save"]
+    pub fn poll(&self, app: &mut App, shell_exit: &mut bool) -> Vec<AppEffect> {
+        let mut effects = Vec::new();
         loop {
             let next = self.requests.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
             let Some(request) = next else { break };
@@ -211,9 +218,9 @@ impl CloseCoordinator {
                     let busy = busy_reason(app, self.exit, *shell_exit || self.committed.load(Ordering::Acquire));
                     let _ = tx.send(busy);
                 }
-                CloseRequest::CloseForUpdate(tx) => {
-                    let answer = evaluate_close(app, self.exit, &self.committed, shell_exit);
-                    let _ = tx.send(answer);
+                CloseRequest::CloseForUpdate { decision, ready } => {
+                    let _ = decision.get_or_init(|| evaluate_close(app, self.exit, &self.committed, shell_exit, &mut effects));
+                    let _ = ready.send(());
                 }
                 CloseRequest::CheckDrafts { id, answer } => {
                     if id == self.draft_query.load(Ordering::Acquire) {
@@ -227,6 +234,7 @@ impl CloseCoordinator {
                 }
             }
         }
+        effects
     }
 
     pub fn finish_shutdown(&self) {
@@ -293,7 +301,7 @@ fn busy_reason(app: &App, exit: &Exit, committed: bool) -> Option<String> {
     None
 }
 
-fn evaluate_close(app: &mut App, exit: &'static Exit, committed: &AtomicBool, shell_exit: &mut bool) -> Result<(), String> {
+fn evaluate_close(app: &mut App, exit: &'static Exit, committed: &AtomicBool, shell_exit: &mut bool, effects: &mut Vec<AppEffect>) -> Result<(), String> {
     if (*shell_exit || matches!(app.leaving(), Leaving::Going { kind: Leave::Close, .. })) && exit.sealed() {
         committed.store(true, Ordering::Release);
         *shell_exit = true;
@@ -311,7 +319,7 @@ fn evaluate_close(app: &mut App, exit: &'static Exit, committed: &AtomicBool, sh
         return Err(format!("{} Save or discard them in BattlePlan, then run setup again.", unsaved.detail()));
     }
     let receipt = exit.admit(What::Install).map_err(|error| error.to_string())?;
-    let _ = app.step(AppEvent::Leave(Leave::Close));
+    effects.extend(app.step(AppEvent::Leave(Leave::Close)).effects());
     if matches!(app.leaving(), Leaving::Going { kind: Leave::Close, .. }) {
         exit.seal();
         drop(receipt);
@@ -328,7 +336,7 @@ fn evaluate_close(app: &mut App, exit: &'static Exit, committed: &AtomicBool, sh
                 format!("{} Save or discard them in BattlePlan, then run setup again.", unsaved.detail())
             }
         });
-        let _ = app.step(AppEvent::Leaving(LeavingEvent::Stay));
+        effects.extend(app.step(AppEvent::Leaving(LeavingEvent::Stay)).effects());
         Err(reason)
     }
 }
@@ -402,9 +410,8 @@ pub fn follow_window(_window: &winit::window::Window, _coordinator: Arc<CloseCoo
 
 pub trait UpdateBackend: Send + Sync + 'static {
     fn disabled(&self) -> Option<String>;
-    fn load_channel(&self) -> Result<Option<SettingsChannel>, String>;
     fn save_channel(&self, channel: SettingsChannel) -> Result<Option<String>, String>;
-    fn check(&self, channel: SettingsChannel) -> Result<Found, String>;
+    fn check(&self) -> Result<Found, String>;
     fn download(&self, progress: Box<dyn Fn(u8) + Send + Sync>) -> Result<Option<String>, String>;
     fn install(&self) -> Result<(), String>;
 }
@@ -474,10 +481,6 @@ impl UpdateBackend for ServiceBackend {
         self.disabled_reason.clone()
     }
 
-    fn load_channel(&self) -> Result<Option<SettingsChannel>, String> {
-        app_update::load_in(&self.data_dir).map(|found| found.map(from_update_channel))
-    }
-
     fn save_channel(&self, channel: SettingsChannel) -> Result<Option<String>, String> {
         if let Some(updates) = &self.updates
             && updates.state().enabled
@@ -489,16 +492,11 @@ impl UpdateBackend for ServiceBackend {
         })
     }
 
-    fn check(&self, channel: SettingsChannel) -> Result<Found, String> {
+    fn check(&self) -> Result<Found, String> {
         if let Some(why) = &self.disabled_reason {
             return Ok(Found::Disabled { why: why.clone() });
         }
-        let updates = self.running()?;
-        let target = to_update_channel(channel);
-        if updates.state().channel != target {
-            updates.set_channel(target)?;
-        }
-        let state = updates.check()?;
+        let state = self.running()?.check()?;
         match state.status {
             app_update::Status::Disabled => Ok(Found::Disabled {
                 why: state.message.unwrap_or_else(|| "Updates are disabled in this build.".to_owned()),
@@ -529,8 +527,12 @@ pub fn initial_disabled() -> Option<String> {
     app_update::disabled()
 }
 
-pub fn load_shared_channel(data_dir: &Path) -> Option<SettingsChannel> {
-    app_update::load_in(data_dir).ok().flatten().map(from_update_channel)
+pub fn initial_channel(data_dir: &Path, build: app_update::Build) -> SettingsChannel {
+    let saved = app_update::load_in(data_dir).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        None
+    });
+    from_update_channel(saved.unwrap_or_else(|| build.channel()))
 }
 
 pub struct UpdateHost {
@@ -539,14 +541,14 @@ pub struct UpdateHost {
     coordinator: Arc<CloseCoordinator>,
     backend: Arc<dyn UpdateBackend>,
     events: Arc<Mutex<VecDeque<UpdateEvent>>>,
+    deferred_check: Option<app_state::Token>,
 }
 
 impl UpdateHost {
     pub fn headless(data_dir: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let coordinator = Arc::new(CloseCoordinator::headless());
-        coordinator.set_wake(Arc::clone(&wake));
         let backend: Arc<dyn UpdateBackend> = Arc::new(ServiceBackend::new(data_dir.clone(), Arc::clone(&coordinator), false));
-        Self { data_dir, wake, coordinator, backend, events: Arc::new(Mutex::new(VecDeque::new())) }
+        Self::with_backend(data_dir, wake, coordinator, backend)
     }
 
     pub fn with_backend(
@@ -556,7 +558,7 @@ impl UpdateHost {
         backend: Arc<dyn UpdateBackend>,
     ) -> Self {
         coordinator.set_wake(Arc::clone(&wake));
-        Self { data_dir, wake, coordinator, backend, events: Arc::new(Mutex::new(VecDeque::new())) }
+        Self { data_dir, wake, coordinator, backend, events: Arc::new(Mutex::new(VecDeque::new())), deferred_check: None }
     }
 
     pub fn bind_interactive(&mut self, coordinator: Arc<CloseCoordinator>) {
@@ -581,16 +583,32 @@ impl UpdateHost {
         self.events.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect()
     }
 
-    pub fn sync_channel(&self, channel: SettingsChannel) {
+    pub(crate) fn channel_write(&self, channel: SettingsChannel) -> impl FnOnce() -> Result<Option<String>, String> + use<> {
         let backend = Arc::clone(&self.backend);
-        let _ = std::thread::Builder::new().name("update channel".into()).spawn(move || {
-            if let Err(error) = backend.save_channel(channel) {
-                eprintln!("The shared update channel couldn’t be saved: {error}");
-            }
-        });
+        move || backend.save_channel(channel)
     }
 
-    pub fn handle(&self, effect: UpdateEffect, channel: SettingsChannel) {
+    pub(crate) fn settings_written(&mut self, settings: &Persisted<Settings>) {
+        if let Some(token) = self.deferred_check.take() {
+            self.handle(UpdateEffect::Check { token }, settings);
+        }
+    }
+
+    pub fn handle(&mut self, effect: UpdateEffect, settings: &Persisted<Settings>) {
+        if let UpdateEffect::Check { token } = effect {
+            match settings.state() {
+                Save::Saving { writing, newest, disk, .. } if writing.channel != disk.channel || newest.channel != disk.channel => {
+                    self.deferred_check = Some(token);
+                    return;
+                }
+                Save::Failed { value, disk, why } if value.channel != disk.channel => {
+                    self.events.lock().unwrap_or_else(PoisonError::into_inner).push_back(UpdateEvent::NotChecked { token, why: why.clone() });
+                    (self.wake)();
+                    return;
+                }
+                _ => {}
+            }
+        }
         let backend = Arc::clone(&self.backend);
         let events = Arc::clone(&self.events);
         let wake = Arc::clone(&self.wake);
@@ -602,8 +620,7 @@ impl UpdateHost {
         };
         let spawned = std::thread::Builder::new().name("update worker".into()).spawn(move || match effect {
             UpdateEffect::Check { token } => {
-                let effective = backend.load_channel().ok().flatten().unwrap_or(channel);
-                let reply = match backend.check(effective) {
+                let reply = match backend.check() {
                     Ok(found) => UpdateEvent::Checked { token, found },
                     Err(why) => UpdateEvent::NotChecked { token, why },
                 };
@@ -639,8 +656,9 @@ impl UpdateHost {
         }
     }
 
-    pub fn poll_close_requests(&self, app: &mut App, shell_exit: &mut bool) {
-        self.coordinator.poll(app, shell_exit);
+    #[must_use = "a refused close can still request a campaign notes save"]
+    pub fn poll_close_requests(&self, app: &mut App, shell_exit: &mut bool) -> Vec<AppEffect> {
+        self.coordinator.poll(app, shell_exit)
     }
 
     pub fn shutdown(&self) {

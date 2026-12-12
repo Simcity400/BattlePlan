@@ -83,11 +83,16 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> Re
 }
 
 pub fn pick(endpoint: &str, facts: &Tooltip, row: usize) -> Option<widget_data::family::Open> {
+    let (tag, hour) = choice(endpoint, facts, row)?;
+    Some(widget_data::family::Open::new(STABILITY, tag).at(hour))
+}
+
+pub(super) fn choice<'a>(endpoint: &str, facts: &'a Tooltip, row: usize) -> Option<(&'a str, i32)> {
     if endpoint != STABILITY || facts.title != STABILITY_TITLE || facts.rows.first().map(|first| first.label.as_str()) != Some(CHOOSE_PROMPT) || row == 0 {
         return None;
     }
     match &facts.rows.get(row)?.value {
-        TipValue::Text(tag) if !tag.is_empty() => Some(widget_data::family::Open::new(STABILITY, tag.as_str()).at(facts.hour?)),
+        TipValue::Text(tag) if !tag.is_empty() => Some((tag.as_str(), facts.hour?)),
         _ => None,
     }
 }

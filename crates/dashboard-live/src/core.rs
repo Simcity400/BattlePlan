@@ -547,6 +547,17 @@ impl Engine {
         self.get(source).scope.clone()
     }
 
+    pub fn independent_hour(&self, source: SourceId, widget_time: TimeBind) -> Option<i32> {
+        let source = self.get(source);
+        if source.bind == widget_time {
+            return None;
+        }
+        match source.bind {
+            TimeBind::Range { from, .. } => Some(from),
+            _ => source.fixed_target(self.extent),
+        }
+    }
+
     pub fn sources(&self) -> usize {
         self.sources.len()
     }
@@ -677,8 +688,7 @@ impl Engine {
                 if source.quiet {
                     continue;
                 }
-                let wanted = !source.presentable(at, 0);
-                if source.needs(at, wanted) {
+                if source.needs(at, true) {
                     self.serials += 1;
                     source.asked.push(Asked { hour: at, serial: self.serials, shown });
                     out.requests.push(Request { source: id, hour: at, generation: 0, serial: self.serials, window: source.scope.clone() });
@@ -852,7 +862,7 @@ impl Engine {
     pub fn retry_not_up_to_date(&mut self, source: SourceId) -> bool {
         let at = self.index(source).unwrap_or_else(|| panic!("source {source} is not live"));
         let source = &mut self.sources[at];
-        let mut cleared = false;
+        let mut cleared = !source.asked.is_empty() || !source.stale.is_empty();
         for a in source.answers.iter_mut() {
             if matches!(a.answer, Answer::NotUpToDate(_)) {
                 a.answer = Answer::Retried;

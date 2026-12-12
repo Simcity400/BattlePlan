@@ -65,10 +65,9 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
     let cross = text.shape("×", &title_style, None);
     b.text(key(Part::Close), Point::new(close.x0 + f32::midpoint(close.width() - cross.width, 0.0), widget_core::ctx::baseline(0.0, header, &cross)), &cross, ink(ColourRole::TextSecondary));
     let mut nodes = vec![
-        Node { key: key(Part::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title.to_owned(), value: dated(facts), bounds: Rect::new(0.0, 0.0, close.x0, header) },
-        Node { key: key(Part::Close), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: CLOSE.to_owned(), value: None, bounds: close },
+        (Part::Title, Node { key: key(Part::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title.to_owned(), value: dated(facts), bounds: Rect::new(0.0, 0.0, close.x0, header) }),
+        (Part::Close, Node { key: key(Part::Close), parent: None, role: egui::accesskit::Role::Button, actionable: true, name: CLOSE.to_owned(), value: None, bounds: close }),
     ];
-    let mut hits = vec![(close, Part::Close), (Rect::new(0.0, 0.0, close.x0, header), Part::Title)];
     let mut top = header;
     if let Some(date) = dated(facts) {
         let style = tokens.type_scale.get(TypeRole::Label);
@@ -77,7 +76,6 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
         top += c.detail_row_height;
     }
     let body = Rect::new(0.0, top, w, (h - pad).max(top));
-    hits.push((body, Part::Body));
     let clip = b.clip(body);
     b.set_clip(clip);
     let label_style = tokens.type_scale.get(TypeRole::Body);
@@ -90,7 +88,8 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
         let line = Rect::new(0.0, y, w, y + rh);
         let (value, missing) = value_text(&row.value);
         app_base::missing::met_value(&row.label, &row.value, row.hour.or(facts.hour));
-        if line.y1 > body.y0 && line.y0 < body.y1 {
+        let bounds = Rect::new(line.x0, line.y0.max(body.y0), line.x1, line.y1.min(body.y1));
+        if !bounds.is_empty() {
             let left = pad + if row.indent { indent } else { 0.0 };
             let value_ink = ink(if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
             let first = c.detail_row_height;
@@ -115,12 +114,12 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
             if row.divider {
                 b.rect(Key::of(("detail divider", at)), Rect::new(pad, line.y1 - ppp, w - pad, line.y1), &RectStyle::fill(ink(ColourRole::Hairline)));
             }
-            hits.push((line, Part::Row(at)));
+            let part = Part::Row(at);
+            nodes.push((part, Node { key: key(part), parent: None, role: egui::accesskit::Role::ListItem, actionable: false, name: row.label.clone(), value: Some(value), bounds }));
         }
-        nodes.push(Node { key: key(Part::Row(at)), parent: None, role: egui::accesskit::Role::ListItem, actionable: false, name: row.label.clone(), value: Some(value), bounds: line });
         y += rh;
     }
     b.set_clip(scene_marks::ClipId::WIDGET);
-    Laid { build: b.finish(), hits, nodes, body, content: content_height(facts, w, tokens, styles, text) }
+    Laid { build: b.finish(), nodes }
 }
 

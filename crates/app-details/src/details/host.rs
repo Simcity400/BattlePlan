@@ -129,8 +129,8 @@ impl Host {
             if !(px[0] >= r.x0 && px[0] < r.x1 && px[1] >= r.y0 && px[1] < r.y1) {
                 return None;
             }
-            let local = [px[0] - shown.rect.x0, px[1] - shown.rect.y0];
-            let part = shown.laid.as_ref().and_then(|laid| laid.hits.iter().rev().find(|(hit, _)| local[0] >= hit.x0 && local[0] < hit.x1 && local[1] >= hit.y0 && local[1] < hit.y1).map(|(_, part)| *part));
+            let local = scene_marks::Point::new(px[0] - shown.rect.x0, px[1] - shown.rect.y0);
+            let part = shown.laid.as_ref().and_then(|laid| laid.nodes.iter().find_map(|(part, node)| node.bounds.contains(local).then_some(*part)));
             Some((window.id, part.unwrap_or(Part::Body)))
         })
     }
@@ -159,22 +159,39 @@ impl Host {
 
     pub fn part_of(&self, id: DetailId, key: scene_marks::Key) -> Option<Part> {
         let laid = self.shown.get(&id)?.laid.as_ref()?;
-        [Part::Title, Part::Close].into_iter().chain((0..laid.nodes.len()).map(Part::Row)).find(|part| layout::key(*part) == key)
+        laid.nodes.iter().find_map(|(part, node)| (node.key == key).then_some(*part))
     }
 
-    pub fn access(&self, details: &Details, ppp: f32) -> Vec<crate::access::Window> {
+    pub fn access(&self, details: &Details, ppp: f32, readers: &super::reader::Readers, menu_enabled: impl Fn(DetailId, usize) -> bool) -> Vec<crate::access::Window> {
+        use egui::accesskit::Role;
         details
             .windows()
             .iter()
             .filter_map(|window| {
                 let shown = self.shown.get(&window.id)?;
                 let laid = shown.laid.as_ref()?;
+                let facts = self.facts.get(&window.id)?;
                 let rect = egui::Rect::from_min_max(egui::pos2(shown.rect.x0 / ppp, shown.rect.y0 / ppp), egui::pos2(shown.rect.x1 / ppp, shown.rect.y1 / ppp));
                 let nodes = laid
                     .nodes
                     .iter()
-                    .filter(|node| node.bounds.y1 <= laid.body.y0 || (node.bounds.y1 > laid.body.y0 && node.bounds.y0 < laid.body.y1))
-                    .map(|node| crate::access::Node { key: node.key, parent: None, role: node.role, actionable: node.actionable, name: node.name.clone(), value: node.value.clone(), bounds: node.bounds })
+                    .map(|(part, source)| {
+                        let mut node = source.clone();
+                        if let Part::Row(row) = *part {
+                            let role = if menu_enabled(window.id, row) {
+                                Some(Role::MenuItem)
+                            } else if readers.link(window.id, row).is_some() {
+                                Some(Role::Link)
+                            } else {
+                                super::drill::choice(&window.endpoint, facts, row).map(|_| Role::Button)
+                            };
+                            if let Some(role) = role {
+                                node.role = role;
+                                node.actionable = true;
+                            }
+                        }
+                        node
+                    })
                     .collect();
                 Some(crate::access::Window { id: window.id, stamp: window.stamp, title: self.titles.get(&window.id).cloned().unwrap_or_else(|| window.title.clone()), rect, nodes, controls: Vec::new() })
             })

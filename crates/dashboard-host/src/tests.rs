@@ -1384,6 +1384,11 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
     let mut page = stamped_page();
     let pinned_hour = 100;
     page.set_time(0, dashboard_engine::TimeBind::Pin(pinned_hour));
+    let paused = clock(200.0, 0.0, false, 1);
+    let old = page.requests(&paused);
+    assert!(!old.is_empty());
+    page.retry_not_up_to_date();
+    assert!(old.iter().all(|request| !page.wanted().wants(request)), "a superseded reader can drop every unanswered pin");
     let (first, second) = (army_parts(pinned_hour), army_parts(200));
     let (alpha, renamed) = (labels("Alpha"), labels("Renamed"));
 
@@ -1406,6 +1411,9 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
     };
 
     let settled = step_playing(&mut page, 100, &first, &alpha);
+    assert!(old.iter().all(|request| !page.deliver(exact(request))), "the superseded replies cannot replace the new reader's");
+    page.retry_not_up_to_date();
+    assert!(page.requests(&paused).is_empty(), "the pin already has its answer");
     assert_eq!(settled.rebuilt, 1);
     assert_eq!(page.hosted(0).frame().time, Some(TimeChip::Pinned { hour: Some(pinned_hour) }));
 
@@ -1476,6 +1484,71 @@ fn a_date_range_binds_an_instant_view_to_its_last_hour_clamped_to_the_recording_
         assert!(frame.requests.iter().filter(|request| request.source == source).all(|request| request.window.is_none()), "an instant view asks one hour, never a window");
         engine.release(source);
     }
+
+    let campaign = engine.source_bound(army(), None, dashboard_engine::TimeBind::Campaign);
+    let range = engine.source_bound(army(), None, dashboard_engine::TimeBind::Range { from: 4_000, to: 6_000 });
+    let pin = engine.source_bound(army(), None, dashboard_engine::TimeBind::Pin(5_000));
+    let paused = clock(200.0, 0.0, false, 1);
+    for request in engine.frame(&paused).requests {
+        engine.deliver(exact(&request));
+    }
+    engine.set_extent(timeline::Span::new(0, 7_000).unwrap());
+    let refreshed = engine.frame(&paused).requests;
+    assert_eq!(asks(&refreshed), [(campaign, 7_000, 0), (range, 6_000, 0)], "only the two cutoffs that moved need new readings");
+    for request in refreshed {
+        engine.deliver(exact(&request));
+    }
+    for (source, hour) in [(campaign, 7_000), (range, 6_000), (pin, 5_000)] {
+        let decision = engine.decide(source, false);
+        assert_eq!((decision.body, decision.hour), (Body::Picture, hour));
+    }
+}
+
+#[test]
+fn exported_trade_ranges_read_their_shared_start_and_each_end_on_the_planned_line() {
+    use dashboard_engine::live::{At, LineId, Revision};
+    use dashboard_engine::{ExactState, Missing, Outstanding, Participant, TimeBind};
+
+    crate::install();
+    widget_frame::install();
+    let view = ::catalogue::view("trade-flows", "flow").unwrap();
+    let placement = |key| Placement {
+        key,
+        view,
+        options: view.options([("measure".to_owned(), views::OptionValue::Choice("ic".into()))]).unwrap(),
+        rect: Rect::new(0.0, 0.0, 640.0, 360.0),
+    };
+    let mut page = Page::new(vec![placement(1), placement(2), placement(3), placement(4)], timeline::Span::new(0, 36).unwrap()).unwrap();
+    page.set_time(0, TimeBind::Range { from: 10, to: 24 });
+    page.set_time(1, TimeBind::Range { from: 10, to: 48 });
+    page.set_time(2, TimeBind::Range { from: 10, to: 60 });
+    page.set_time(3, TimeBind::Pin(10));
+    let mut live = Vec::new();
+    for request in page.requests(&clock(0.0, 0.0, false, 1)) {
+        if page.engine().instance(request.source).descriptor.name == "economy.trade-totals" {
+            live.push(request.hour);
+        }
+    }
+    live.sort_unstable();
+    live.dedup();
+    page.set_extent(timeline::Span::new(0, 72).unwrap());
+    let at = |hour| At { revision: Revision { number: 3, length: 123, root: [7; 16] }, line: LineId(2), hour };
+    let end = |hour| Participant::Read { at: at(hour), next: None, fraction: 0.0 };
+    let gap = Participant::Absent { hour: 60, missing: Missing::Gap { first: 59, last: 61 } };
+    let following_pin = end(30);
+    page.exact(5, false, vec![(1, end(24)), (2, end(48)), (3, gap), (4, following_pin)]);
+    let mut totals = Vec::new();
+    for question in page.exact_questions() {
+        assert_eq!(question.at, at(question.request.hour));
+        if question.instance.descriptor.name == "economy.trade-totals" {
+            totals.push(question.at.hour);
+        }
+    }
+    totals.sort_unstable();
+    assert_eq!(live, [10, 24, 36], "ranges crossing the recording's end read the last recorded hour");
+    assert_eq!(totals, [10, 24, 30, 48], "Follow Pinned moves the pin to hour 30 while the two recorded ranges share their start at 10");
+    let ExactState::Outstanding(missing) = page.exact_state() else { panic!("the answers are still due") };
+    assert!(!missing.iter().any(|(_, item)| matches!(item, Outstanding::Failed(_))), "{missing:?}");
 }
 
 #[test]

@@ -85,6 +85,15 @@ pub enum Participant {
     Absent { hour: i32, missing: Missing },
 }
 
+impl Participant {
+    fn sides(self, widget: &dyn Hosted) -> &[SourceId] {
+        match self {
+            Self::Read { .. } => widget.sides(),
+            Self::Absent { .. } => &[],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outstanding {
     Answer(i32),
@@ -194,30 +203,14 @@ fn bound_scope(scope: Scope, time: TimeBind, zoom: Option<(i32, i32)>, rows: Opt
     kept_scope(Scope { trailing, ..scope }, effective_zoom(time, zoom), rows, held)
 }
 
-fn side_bind(time: TimeBind) -> TimeBind {
-    match time {
-        TimeBind::Follow => TimeBind::Follow,
-        TimeBind::Campaign => TimeBind::Campaign,
-        TimeBind::Pin(h) => TimeBind::Pin(h),
-        TimeBind::Range { to, .. } => TimeBind::Pin(to),
-    }
-}
-
-fn start_bind(time: TimeBind) -> TimeBind {
-    match time {
-        TimeBind::Range { from, .. } => TimeBind::Pin(from),
-        other => side_bind(other),
-    }
-}
-
 fn sides_bound<'a>(time: TimeBind, starts: &'a [bool], campaigns: &'a [bool]) -> impl Fn(usize) -> TimeBind + 'a {
     move |at| {
         if campaigns.get(at).copied().unwrap_or(false) {
             TimeBind::Campaign
-        } else if starts.get(at).copied().unwrap_or(false) {
-            start_bind(time)
+        } else if let TimeBind::Range { from, .. } = time && starts.get(at).copied().unwrap_or(false) {
+            TimeBind::Range { from, to: from }
         } else {
-            side_bind(time)
+            time
         }
     }
 }
@@ -972,17 +965,18 @@ impl Page {
         let Some(frame) = self.exactly.as_mut() else { return Vec::new() };
         let mut posed: Vec<(SourceId, Posed, Option<(At, Option<At>)>)> = Vec::new();
         frame.conflict.clear();
-        for widget in &self.widgets {
+        for (widget, &time) in self.widgets.iter().zip(&self.times) {
             let key = widget.placement().key;
             let Some((_, participant)) = frame.participants.iter().find(|(at, _)| *at == key) else {
                 frame.conflict.push((key, crate::core::UNPOSED.to_owned()));
                 continue;
             };
-            let (pose, ats) = match *participant {
-                Participant::Read { at, next, fraction } => (Posed::At(Pose { hour: at.hour, next: next.map(|n| n.hour), fraction }), Some((at, next))),
-                Participant::Absent { hour, missing } => (Posed::Absent { hour, missing }, None),
-            };
-            for source in std::iter::once(widget.source()).chain(widget.sides().iter().copied()) {
+            for source in std::iter::once(widget.source()).chain(participant.sides(widget.as_ref()).iter().copied()) {
+                let (pose, ats) = match (*participant, self.engine.independent_hour(source, time)) {
+                    (Participant::Read { at, .. }, Some(hour)) => (Posed::At(Pose { hour, next: None, fraction: 0.0 }), Some((At { hour, ..at }, None))),
+                    (Participant::Read { at, next, fraction }, None) => (Posed::At(Pose { hour: at.hour, next: next.map(|n| n.hour), fraction }), Some((at, next))),
+                    (Participant::Absent { hour, missing }, _) => (Posed::Absent { hour, missing }, None),
+                };
                 match posed.iter().find(|(held, _, _)| *held == source) {
                     Some((_, held, held_ats)) if *held != pose || *held_ats != ats => frame.conflict.push((key, ONE_SOURCE_TWO_HOURS.to_owned())),
                     Some(_) => {}
@@ -1083,7 +1077,7 @@ impl Page {
                 Exact::Settled { next } => next,
             };
             let mut sided = true;
-            for &side in widget.sides() {
+            for &side in participant.sides(widget.as_ref()) {
                 match self.engine.exactly(side) {
                     Exact::Waiting(hour) => out.push((key, Outstanding::Side(hour))),
                     Exact::Failed(why) => out.push((key, Outstanding::Failed(why))),
@@ -1407,8 +1401,9 @@ mod side_tests {
     #[test]
     fn a_range_start_side_reads_at_the_ranges_first_hour_a_campaign_side_reads_the_whole_recording_and_every_other_side_reads_with_the_widget() {
         let (starts, campaigns) = ([false, true, false], [false, false, true]);
-        let range = sides_bound(TimeBind::Range { from: 10, to: 40 }, &starts, &campaigns);
-        assert_eq!((range(0), range(1)), (TimeBind::Pin(40), TimeBind::Pin(10)), "the range's end for its own sides, its start for a start side");
+        let time = TimeBind::Range { from: 10, to: 40 };
+        let range = sides_bound(time, &starts, &campaigns);
+        assert_eq!((range(0), range(1)), (time, TimeBind::Range { from: 10, to: 10 }), "the range's cutoff for its own sides, its start for a start side");
         let campaign = sides_bound(TimeBind::Campaign, &starts, &campaigns);
         assert_eq!((campaign(0), campaign(1)), (TimeBind::Campaign, TimeBind::Campaign), "outside a range a start side reads with the widget, so it costs no other read");
         let follow = sides_bound(TimeBind::Follow, &starts, &campaigns);

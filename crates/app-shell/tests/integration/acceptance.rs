@@ -4513,6 +4513,32 @@ fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice(
 }
 
 #[test]
+fn the_shared_update_channel_wins_over_local_settings_and_changes_only_when_chosen() {
+    use app_state::document::Stored;
+    use app_state::settings::{Channel, Settings};
+
+    app_shell::install();
+    let run = Run::new("shared-update-channel");
+    let profile = config(&run);
+    let shared = app_update::path_in(&profile);
+    let local = profile.join("settings.json");
+    std::fs::write(&local, serde_json::to_vec(&Stored(Settings::default())).unwrap()).unwrap();
+    let nightly = br#"{"channel":"nightly"}"#;
+    std::fs::write(&shared, nightly).unwrap();
+    let end = run.play(json!([app(json!({ "MapChoice": { "Fog": false } })), frames(1), "settle", frames(1)]), &[]);
+    assert_eq!(end["documents"]["settings"]["channel"], "Nightly");
+    assert_eq!(end["documents"]["settings"]["map"]["fog"], false);
+    assert_eq!(std::fs::read(&shared).unwrap(), nightly, "an unrelated settings save leaves the shared file alone");
+
+    let shown: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
+    let choose = |channel| app(json!({ "Settings": Settings { channel, ..shown.clone() } }));
+    run.play(json!([choose(Channel::Stable), choose(Channel::Nightly), frames(1), "settle", frames(1)]), &[]);
+    assert_eq!(app_update::load_in(&profile).unwrap(), Some(app_update::Channel::Nightly));
+    run.play(json!([choose(Channel::Stable), frames(1), "settle", frames(1)]), &[]);
+    assert_eq!(app_update::load_in(&profile).unwrap(), Some(app_update::Channel::Stable));
+}
+
+#[test]
 fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section() {
     app_shell::install();
     use app_shell::settings_page::{SECTIONS, SEARCH_SETTINGS};

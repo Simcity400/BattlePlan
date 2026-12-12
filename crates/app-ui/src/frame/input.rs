@@ -605,11 +605,16 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     if let Some(Ctl::Close(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
     }
-    if kit_ui::popover_is_open(&ctx, page_menu_id())
-        && let Some((page, _)) = ctx.data(|data| data.get_temp::<(app_state::layout::PageId, egui::Rect)>(page_menu_id().with("page")))
-        && let Some(at) = model.side.as_ref().and_then(|side| side.pages.iter().position(|row| row.id == page))
+    let menu = page_menu_id();
+    if kit_ui::popover_is_open(&ctx, menu)
+        && let Some((page, anchor)) = ctx.data(|data| data.get_temp::<(app_state::layout::PageId, egui::Rect)>(menu.with("page")))
     {
-        look.hovered = Some(Ctl::Page(at));
+        crate::popovers::page_actions(&ctx, kit, shown.app, &page, menu, AnchorRect::of(anchor), acts);
+        if kit_ui::popover_is_open(&ctx, menu)
+            && let Some(at) = model.side.as_ref().and_then(|side| side.pages.iter().position(|row| row.id == page))
+        {
+            look.hovered = Some(Ctl::Page(at));
+        }
     }
     sidebar_over_keys(ui, model, &laid);
     body_stops(ui, kit, shown, &laid, acts);
@@ -959,7 +964,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             ctx.data_mut(|data| data.insert_persisted(analytics_open_id(), !open));
         }
         Ctl::AddPage if clicked => app(acts, AppEvent::Pages(PagesEvent::AddPage)),
-        Ctl::Page(at) => page(ui, frame, laid, (model, app_ref), kit, at, response, acts),
+        Ctl::Page(at) => page(ui, frame, laid, model, kit, at, response, acts),
         Ctl::AddRecording if clicked => acts.push(Act::PickRecording),
         Ctl::Search if clicked => ctx.memory_mut(|memory| memory.request_focus(crate::chrome::search_id())),
         Ctl::Line(at) => library_line(ui, model, at, response, acts, app_ref),
@@ -1203,7 +1208,7 @@ fn map_settings(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, acts: &mut Ve
 }
 
 #[expect(clippy::too_many_arguments, reason = "a page row reads the frame, layout and model, and writes acts")]
-fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, (model, app_ref): (&Model, &app_state::app::App), kit: &Kit, at: usize, row: &egui::Response, acts: &mut Vec<Act>) {
+fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, at: usize, row: &egui::Response, acts: &mut Vec<Act>) {
     let Some(side) = &model.side else { return };
     let Some(page) = side.pages.get(at) else { return };
     let ctx = ui.ctx().clone();
@@ -1267,12 +1272,6 @@ fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, (model, app_ref): (&M
             let y = region.y0 + kit.c.nav_children_pad_top + gap as f32 * step - offset - super::half(kit.c.side_nav_gap);
             ui.painter().hline(egui::Rangef::new(region.x0 + kit.c.nav_child_indent, region.x1), y, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)));
         }
-    }
-    if at + 1 == side.pages.len()
-        && kit_ui::popover_is_open(&ctx, menu)
-        && let Some((shown, anchor)) = ctx.data(|data| data.get_temp::<(app_state::layout::PageId, egui::Rect)>(menu.with("page")))
-    {
-        crate::popovers::page_actions(&ctx, kit, app_ref, &shown, menu, AnchorRect::of(anchor), acts);
     }
 }
 

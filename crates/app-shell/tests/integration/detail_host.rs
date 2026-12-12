@@ -100,6 +100,10 @@ impl Bench {
     fn at(&self, x: f32, y: f32) -> Option<(DetailId, Part)> {
         self.host.at(&self.details, [x * self.ppp, y * self.ppp])
     }
+
+    fn access(&self) -> Vec<Window> {
+        self.host.access(&self.details, self.ppp, &Default::default(), |_, _| false)
+    }
 }
 
 fn two_overlapping_windows_hit_test_in_the_order_they_draw_and_raising_one_changes_both(bench: &mut Bench) {
@@ -143,13 +147,14 @@ fn a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(ben
     bench.reset(Area::new(0.0, 0.0, 1280.0, 800.0), 1.0);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 40);
     bench.sync();
-    let first = bench.host.access(&bench.details, 1.0);
+    let first = bench.access();
     let names = |windows: &[Window]| windows[0].nodes.iter().map(|node| node.name.clone()).collect::<Vec<_>>();
     assert!(names(&first).contains(&"Country 0".to_owned()));
     assert!(!names(&first).contains(&"Country 39".to_owned()), "rows below the window are not published");
     bench.host.scroll_by(a, 10_000.0);
     bench.sync();
-    let last = bench.host.access(&bench.details, 1.0);
+    let last = bench.access();
+    assert!(!names(&last).contains(&"Country 0".to_owned()), "rows above the visible area leave the tree");
     assert!(names(&last).contains(&"Country 39".to_owned()) && names(&last).contains(&"Unknown partner".to_owned()), "scrolled to the end: {:?}", names(&last));
     let unknown = last[0].nodes.iter().find(|node| node.name == "Unknown partner").unwrap();
     assert_eq!(unknown.value.as_deref(), Some(app_shell::missing::DASH), "a missing figure is read as a dash, with no reason");
@@ -202,7 +207,7 @@ fn a_window_is_a_dialog_whose_close_button_activates_only_from_the_stamp_the_rea
     bench.reset(Area::new(0.0, 0.0, 800.0, 600.0), 1.0);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 3);
     bench.sync();
-    let mut windows = bench.host.access(&bench.details, 1.0);
+    let mut windows = bench.access();
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let (first, _) = pass(&ctx, &windows, Vec::new());
@@ -216,6 +221,66 @@ fn a_window_is_a_dialog_whose_close_button_activates_only_from_the_stamp_the_rea
     windows[0].stamp += 1;
     let (_, acts) = pass(&ctx, &windows, click(close));
     assert_eq!(acts, [Act::StaleActivation], "a late activation from a window replaced since is refused");
+}
+
+fn the_stability_chooser_offers_each_country_as_an_action(bench: &mut Bench) {
+    use app_shell::details::drill;
+    bench.reset(Area::new(0.0, 0.0, 800.0, 600.0), 1.0);
+    let mut chooser = opening("ZZA,ZZB", Area::new(100.0, 100.0, 40.0, 20.0));
+    chooser.endpoint = drill::STABILITY.into();
+    bench.details.step(DetailsEvent::Open(chooser));
+    let id = bench.details.top().unwrap().id;
+    let rows = vec![
+        TipRow::new(drill::CHOOSE_PROMPT, TipValue::Text(String::new())),
+        TipRow::new("Zedland", TipValue::Text("ZZA".into())),
+        TipRow::new("Bexmark", TipValue::Text("ZZB".into())),
+    ];
+    bench.host.replace(id, Arc::new(Tooltip::new(drill::STABILITY_TITLE, Some(48), rows, Rect::new(0.0, 0.0, 0.0, 0.0))));
+    bench.sync();
+    let windows = bench.access();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (tree, _) = pass(&ctx, &windows, Vec::new());
+    let click = |label| {
+        let (target_node, _) = find(&tree, label).expect("published row");
+        let request = ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None };
+        pass(&ctx, &windows, vec![egui::Event::AccessKitActionRequest(request)]).1
+    };
+    assert!(click(drill::CHOOSE_PROMPT).is_empty());
+    for (label, row) in [("Zedland", 1), ("Bexmark", 2)] {
+        let key = app_shell::details::layout::key(Part::Row(row));
+        assert_eq!(find(&tree, label).unwrap().1, egui::accesskit::Role::Button);
+        assert_eq!(click(label), [Act::ActivateDetail { id, key }]);
+        assert_eq!(bench.host.part_of(id, key), Some(Part::Row(row)));
+    }
+}
+
+fn only_loaded_links_and_enabled_menu_rows_are_actions(bench: &mut Bench) {
+    use app_shell::details::{projects, reader::Readers};
+    use egui::accesskit::Role;
+    bench.reset(Area::new(0.0, 0.0, 800.0, 600.0), 1.0);
+    let mut project = opening("Project", Area::new(100.0, 100.0, 40.0, 20.0));
+    project.endpoint = projects::PROJECT.into();
+    bench.details.step(DetailsEvent::Open(project));
+    let mut readers = Readers::default();
+    let job = readers.follow(&bench.details).pop().unwrap();
+    let link = projects::Link { endpoint: projects::TECHNOLOGY, subject: "tech".into(), title: "Technology".into(), hour: job.hour };
+    bench.host.adopt(job.id, facts(1));
+    let menu = bench.open("Menu", Area::new(500.0, 100.0, 40.0, 20.0), 1);
+    bench.sync();
+    let access = |readers: &Readers| bench.host.access(&bench.details, bench.ppp, readers, |id, row| id == menu && row == 1);
+    let row = |windows: &[Window], id, at| {
+        let window = windows.iter().find(|window| window.id == id).unwrap();
+        let node = window.nodes.iter().find(|node| node.key == app_shell::details::layout::key(Part::Row(at))).unwrap();
+        (node.role, node.actionable)
+    };
+    assert_eq!(row(&access(&readers), job.id, 1), (Role::ListItem, false));
+    assert!(readers.loaded(job.id, job.ticket, None, vec![(1, link)]));
+    let windows = access(&readers);
+    assert_eq!(row(&windows, job.id, 1), (Role::Link, true));
+    assert_eq!(row(&windows, job.id, 0), (Role::ListItem, false));
+    assert_eq!(row(&windows, menu, 0), (Role::ListItem, false));
+    assert_eq!(row(&windows, menu, 1), (Role::MenuItem, true));
 }
 
 fn the_folded_list_endpoint_is_registered_under_the_name_the_flow_family_opens() {
@@ -233,5 +298,7 @@ fn detail_host_windows_hit_test_scroll_clip_report_cost_and_activate() {
     a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(&mut bench);
     the_host_retains_no_colour_target_and_reports_what_each_window_costs(&mut bench);
     a_window_is_a_dialog_whose_close_button_activates_only_from_the_stamp_the_reader_saw(&mut bench);
+    the_stability_chooser_offers_each_country_as_an_action(&mut bench);
+    only_loaded_links_and_enabled_menu_rows_are_actions(&mut bench);
     the_folded_list_endpoint_is_registered_under_the_name_the_flow_family_opens();
 }

@@ -2586,7 +2586,7 @@ pub(crate) mod tests {
                 })
                 .expect("an open request");
             let branch = Branch { id: 0, extent: playback_clock::Extent { first: 0, last: 10 }, gaps: Vec::new(), fork: None, joins: Vec::new(), main: true };
-            let recording = Recording { id: RecordingId(format!("id-{name}")), revision: String::new(), path: at(name), name: (*name).to_owned(), player_slot: None, branches: vec![branch], notices: Vec::new(), map_levels: Default::default() };
+            let recording = Recording { id: RecordingId(format!("id-{name}")), origin: (*name).into(), revision: String::new(), path: at(name), name: (*name).to_owned(), player_slot: None, branches: vec![branch], notices: Vec::new(), map_levels: Default::default() };
             assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).applied());
         }
         app
@@ -3069,6 +3069,30 @@ pub(crate) mod tests {
         drive.settle(&shown);
         assert!(drive.search.is_empty(), "and Clear Search empties it");
         assert!(has(&drive.settle(&shown), &shown_campaign("charlie")), "bringing the list back");
+    }
+
+    #[test]
+    fn page_actions_open_when_the_last_page_is_out_of_view() {
+        use crate::frame::{Ctl, input::id_of};
+        use app_state::pages::PagesEvent;
+        let mut app = listed_app(&["alpha"], &["alpha"]);
+        app.step(AppEvent::Go(Location::Analytics));
+        for _ in 0..20 {
+            app.step(AppEvent::Pages(PagesEvent::AddPage));
+            app.step(AppEvent::Pages(PagesEvent::Back));
+        }
+        shown_for!(&app, shown);
+        let mut drive = Drive::new((1200.0, 720.0));
+        drive.settle(&shown);
+        let pages = &app.pages().document().pages;
+        assert!(drive.ctx.read_response(id_of(Ctl::Page(pages.len() - 1))).is_none());
+        let pos = drive.ctx.read_response(id_of(Ctl::Page(0))).expect("first page").rect.center();
+        let secondary = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        drive.run(&shown, vec![egui::Event::PointerMoved(pos), secondary(true)]);
+        drive.run(&shown, vec![secondary(false)]);
+        let rename = centre_of(&drive.settle(&shown), crate::arrange::RENAME).expect("the visible page offers Rename");
+        let acts = drive.click(&shown, rename);
+        assert!(acts.contains(&Act::app(AppEvent::Pages(PagesEvent::BeginRename(pages[0].id.clone())))));
     }
 
     #[test]

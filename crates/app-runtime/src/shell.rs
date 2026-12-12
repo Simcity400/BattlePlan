@@ -426,7 +426,7 @@ fn prewarm_analytics(
     art_folders: &mut Option<(PathBuf, PathBuf, PathBuf, io::Guard)>,
 ) -> Option<Prewarmed> {
     let saved = prewarm.notes.of(&recording.id);
-    if saved.is_some_and(|s| s.joins != prewarm.joins) {
+    if saved.is_some_and(|s| s.joins_for(recording).0 != prewarm.joins) {
         return None;
     }
     let branch = prewarm
@@ -652,6 +652,18 @@ struct OpeningProgress {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<replay::campaign::recorded::UpdateProgress>,
     latest: Option<app_base::ui_types::UpdatingRecording>,
+}
+
+fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<RefreshSignal> {
+    use std::sync::mpsc::TryRecvError;
+    match rx.try_recv() {
+        Ok(signal) => Some(signal),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => {
+            let error = std::io::Error::other("The analytics update stopped before it finished");
+            Some(RefreshSignal::Done(Box::new(Err(error))))
+        }
+    }
 }
 
 enum RefreshSignal {
@@ -1214,6 +1226,7 @@ impl Shell {
         let settings_began = dashboard_base::stamps::began();
         let documents = &folders.documents;
         let update_data = platform::data_dir().unwrap_or_else(|_| folders.data.clone());
+        let channel = crate::update_host::initial_channel(&update_data, app_update::Build::current());
         let updates = crate::update_host::UpdateHost::headless(update_data, Arc::clone(&wake));
         let session_folders = app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() };
         let shared_read = folders.shared.read();
@@ -1282,7 +1295,7 @@ impl Shell {
             grid: unit_grid()?,
         };
         let grid = start.grid;
-        let (app, effects) = App::new(start);
+        let (app, effects) = App::new_with_channel(start, Some(channel));
         dashboard_base::stamps::ended("startup: settings & pages", settings_began);
         let settings = app.settings().value();
         let system_reduced = crate::style::system_reduced_motion();
@@ -2784,7 +2797,9 @@ impl Shell {
         let aircraft_status = self.app.map().feedback().aircraft.as_ref();
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
         let windows = if self.details_shown() {
-            let mut windows = self.details.access(self.app.details(), self.pixels_per_point);
+            let mut windows = self.details.access(self.app.details(), self.pixels_per_point, &self.reader_windows, |id, row| {
+                self.menus.get(&id).and_then(|items| items.get(row)).is_some_and(|item| *item != MenuItem::Disabled)
+            });
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.games.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.leaders.access(self.app.details(), self.pixels_per_point));
@@ -7592,6 +7607,10 @@ impl Shell {
             Some(Campaign::Open { recording, following: None, .. }) if recording.revision == from_revision => recording.clone(),
             _ => return,
         };
+        let result = match result {
+            Ok(Ok((updated, _))) if updated.origin != current.origin => Ok(Err(replay::campaign::recorded::Views::NotUpdated(io::CHANGED_WHILE_OPENING.to_owned()))),
+            result => result,
+        };
         match result {
             Ok(Ok((new_recording, new_reader))) => {
                 dashboard_base::stamps::first("analytics: current");
@@ -7896,7 +7915,23 @@ impl Shell {
         let failed = destination.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = Arc::clone(&stopped);
-        self.lane.push(crate::lane::Job { destination: path.clone(), request, token, label, run: Box::new(move || Done::Written { doc, token, destination, result: io::write(&published, &path, &document, &stop) }), failed: Box::new(move |why| Done::Written { doc, token, destination: failed, result: Err(why) }), stopped });
+        let channel_write = match self.app.settings().state() {
+            app_state::document::Save::Saving { disk, writing, .. } if doc == Doc::Settings && writing.channel != disk.channel => Some(self.updates.channel_write(writing.channel)),
+            _ => None,
+        };
+        let lane_path = path.clone();
+        let run = move || {
+            let result = io::write(&published, &path, &document, &stop).and_then(|warning| match channel_write {
+                Some(write) => write().map(|shared_warning| warning.or(shared_warning)),
+                None => Ok(warning),
+            });
+            Done::Written { doc, token, destination, result }
+        };
+        self.lane.push(crate::lane::Job {
+            destination: lane_path, request, token, label, run: Box::new(run),
+            failed: Box::new(move |why| Done::Written { doc, token, destination: failed, result: Err(why) }),
+            stopped,
+        });
         self.pump();
     }
 
@@ -8105,7 +8140,6 @@ impl Shell {
             }
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
-                self.updates.sync_channel(document.0.channel);
                 self.share_folders(&document.0.folders);
                 self.write(Doc::Settings, token, *document);
             }
@@ -8120,7 +8154,7 @@ impl Shell {
             }
             AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, *document),
             AppEffect::Export(effect) => self.export_effect(effect, queue),
-            AppEffect::Update(effect) => self.updates.handle(effect, self.app.settings().value().channel),
+            AppEffect::Update(effect) => self.updates.handle(effect, self.app.settings()),
             AppEffect::Input(InputEffect::Deliver { to, .. }) => {
                 if let Some(event) = self.routing.event.clone() {
                     self.deliver(to, event);
@@ -8195,7 +8229,7 @@ impl Shell {
         for (&role, entry) in &mut self.analytics_refreshes {
             let mut changed = false;
             let mut done = None;
-            while let Ok(signal) = entry.rx.try_recv() {
+            while let Some(signal) = next_refresh_signal(&entry.rx) {
                 match signal {
                     RefreshSignal::Waiting => {
                         entry.latest = app_base::ui_types::UpdatingRecording {
@@ -8253,7 +8287,14 @@ impl Shell {
         if !update_events.is_empty() {
             self.drain(update_events);
         }
-        self.updates.poll_close_requests(&mut self.app, &mut self.exit);
+        let effects = self.updates.poll_close_requests(&mut self.app, &mut self.exit);
+        if !effects.is_empty() {
+            let mut queue = VecDeque::new();
+            for effect in effects {
+                self.execute(effect, &mut queue);
+            }
+            self.drain(queue);
+        }
     }
 
     fn follow_rewritten(&mut self) {
@@ -8289,6 +8330,7 @@ impl Shell {
                     self.counts.readers_opened += 1;
                     if followed && previous.is_some() {
                         self.counts.readers_released += 1;
+                        self.dashboard.refresh_not_up_to_date(role);
                     }
                     self.prewarmed.remove(&role);
                     if let Some(warmed) = prewarmed {
@@ -8432,6 +8474,9 @@ impl Shell {
                     Doc::Notes => AppEvent::NotesWrite(saved(token, result)),
                 };
                 self.step(event, &mut queue);
+                if doc == Doc::Settings {
+                    self.updates.settings_written(self.app.settings());
+                }
                 self.pump();
             }
             Done::Delivered { generation, deliveries, .. } => {
@@ -9358,6 +9403,16 @@ mod tests {
         assert_eq!(map_zoom(&settings, 1.25), 1.5, "a chosen scale is the map's");
         settings.map.map_scale = None;
         assert_eq!(map_zoom(&settings, 1.25), 1.25, "Match game takes the game's own scale on this desktop");
+    }
+
+    #[test]
+    fn analytics_refresh_rejects_a_worker_disconnect_after_reporting_progress() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(super::next_refresh_signal(&rx).is_none());
+        tx.send(super::RefreshSignal::Waiting).unwrap();
+        drop(tx);
+        assert!(matches!(super::next_refresh_signal(&rx), Some(super::RefreshSignal::Waiting)));
+        assert!(matches!(super::next_refresh_signal(&rx), Some(super::RefreshSignal::Done(result)) if result.is_err()), "the UI must leave its updating state when the worker exits");
     }
 
     #[test]

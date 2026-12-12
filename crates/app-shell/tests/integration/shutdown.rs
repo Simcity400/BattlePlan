@@ -179,7 +179,7 @@ fn dirty_state_prompt_queued_event_and_uncommitted_write_never_produce_y_on_cont
                 let Some(event) = next else { break };
                 let _ = app.step(event);
             }
-            frame_coord.poll(&mut app, &mut shell_exit);
+            assert!(frame_coord.poll(&mut app, &mut shell_exit).is_empty());
             if shell_exit {
                 break;
             }
@@ -239,6 +239,79 @@ fn dirty_state_prompt_queued_event_and_uncommitted_write_never_produce_y_on_cont
 }
 
 #[test]
+fn a_timed_out_setup_close_leaves_the_app_running_when_the_frame_resumes() {
+    app_shell::install();
+    let exit = fresh_exit();
+    let coordinator = CloseCoordinator::with_exit(exit, false);
+    let mut app = test_app(initial_disabled());
+    let mut shell_exit = false;
+
+    assert!(coordinator.close_for_update_within(std::time::Duration::ZERO).is_err());
+    assert!(coordinator.poll(&mut app, &mut shell_exit).is_empty());
+    assert!(!shell_exit && !coordinator.committed() && !exit.sealed());
+    assert_eq!(app.leaving(), &Leaving::Staying);
+    coordinator.finish_shutdown();
+}
+
+#[test]
+fn setup_close_saves_the_playhead_and_can_be_retried_when_it_is_saved() {
+    use app_state::document::{SaveEffect, SaveEvent};
+    use app_state::playback::PlaybackEvent;
+    use app_state::session::{Branch, CampaignEffect, CampaignEvent, Recording, RecordingId};
+    use playback_clock::Extent;
+
+    app_shell::install();
+    let exit = fresh_exit();
+    let coordinator = CloseCoordinator::with_exit(exit, false);
+    let gate = WakeGate::new();
+    let wake = Arc::clone(&gate);
+    coordinator.set_wake(Arc::new(move || wake.wake()));
+    let mut app = test_app(initial_disabled());
+    let mut shell_exit = false;
+    let path = std::env::temp_dir().join("campaign.battleplan");
+    let opened = app.step(AppEvent::Open(path.clone())).effects();
+    let (role, token) = opened.iter().find_map(|effect| match effect {
+        AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => Some((*role, *token)),
+        _ => None,
+    }).unwrap();
+    let id = RecordingId("campaign".into());
+    let recording = Recording {
+        id: id.clone(),
+        origin: "capture".into(),
+        revision: "first".into(),
+        path,
+        name: "Campaign".into(),
+        player_slot: None,
+        branches: vec![Branch { id: 1, extent: Extent { first: 0, last: 100 }, main: true, fork: None, gaps: vec![], joins: vec![] }],
+        notices: vec![],
+        map_levels: Default::default(),
+    };
+    assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).applied());
+    assert!(app.step(AppEvent::Playback(PlaybackEvent::Seek(42))).applied());
+    assert!(app.unsaved().is_empty());
+
+    let close = |app: &mut App, shell_exit: &mut bool| std::thread::scope(|scope| {
+        let request = scope.spawn(|| coordinator.close_for_update());
+        gate.wait();
+        for effect in coordinator.poll(app, shell_exit) {
+            if let AppEffect::Notes(SaveEffect::Write { token, .. }) = effect {
+                assert!(app.step(AppEvent::NotesWrite(SaveEvent::Written(token))).applied());
+            }
+        }
+        request.join().unwrap()
+    });
+    let refused = close(&mut app, &mut shell_exit).unwrap_err();
+    assert!(refused.contains("campaign notes"), "{refused}");
+    assert!(!shell_exit && !exit.sealed());
+    assert_eq!(app.leaving(), &Leaving::Staying);
+    assert!(app.unsaved().is_empty(), "the frame must receive and complete the save requested by close");
+    assert_eq!(app.notes().disk().of(&id).unwrap().place.as_ref().unwrap().hour, 42);
+    close(&mut app, &mut shell_exit).unwrap();
+    assert!(shell_exit && exit.sealed());
+    coordinator.finish_shutdown();
+}
+
+#[test]
 fn clean_state_returns_idle_then_commits_exit_on_close_and_acknowledges_repeat_close() {
     app_shell::install();
     let exit = fresh_exit();
@@ -257,7 +330,7 @@ fn clean_state_returns_idle_then_commits_exit_on_close_and_acknowledges_repeat_c
         let mut app = test_app(initial_disabled());
         let mut shell_exit = false;
         while frame_gate.wait() {
-            frame_coord.poll(&mut app, &mut shell_exit);
+            let _ = frame_coord.poll(&mut app, &mut shell_exit);
             if shell_exit {
                 break;
             }
@@ -293,16 +366,12 @@ impl UpdateBackend for ScriptedBackend {
         None
     }
 
-    fn load_channel(&self) -> Result<Option<SettingsChannel>, String> {
-        Ok(None)
-    }
-
     fn save_channel(&self, channel: SettingsChannel) -> Result<Option<String>, String> {
         self.channel_saved.lock().unwrap().push(channel);
         Ok(None)
     }
 
-    fn check(&self, _channel: SettingsChannel) -> Result<Found, String> {
+    fn check(&self) -> Result<Found, String> {
         self.check_calls.fetch_add(1, Ordering::SeqCst);
         Ok(Found::Available { version: "0.2.0".into(), offer: Offer::Update })
     }
@@ -342,7 +411,7 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
     let dir = std::env::temp_dir().join(format!("battleplan-update-host-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let host = UpdateHost::with_backend(
+    let mut host = UpdateHost::with_backend(
         dir.clone(),
         Arc::new(move || wake_gate.wake()),
         Arc::clone(&coordinator),
@@ -351,13 +420,13 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
 
     let mut app = test_app(None);
     let mut shell_exit = false;
-    let drive = |app: &mut App, host: &UpdateHost, gate: &WakeGate, shell_exit: &mut bool, start: AppEvent| {
+    let drive = |app: &mut App, host: &mut UpdateHost, gate: &WakeGate, shell_exit: &mut bool, start: AppEvent| {
         let mut queue = VecDeque::from([start]);
         while let Some(event) = queue.pop_front() {
             let outcome = app.step(event);
             for effect in outcome.effects() {
                 match effect {
-                    AppEffect::Update(u) => host.handle(u, app.settings().value().channel),
+                    AppEffect::Update(u) => host.handle(u, app.settings()),
                     AppEffect::Exit => *shell_exit = true,
                     _ => {}
                 }
@@ -369,16 +438,16 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
         for event in host.take_events() {
             let _ = app.step(AppEvent::Update(event));
         }
-        host.poll_close_requests(app, shell_exit);
+        assert!(host.poll_close_requests(app, shell_exit).is_empty());
     };
 
-    drive(&mut app, &host, &gate, &mut shell_exit, AppEvent::Update(app_state::update::UpdateEvent::Check));
+    drive(&mut app, &mut host, &gate, &mut shell_exit, AppEvent::Update(app_state::update::UpdateEvent::Check));
     assert!(matches!(app.update().state(), Updating::Available { version, offer: Offer::Update } if version == "0.2.0"));
 
     let outcome = app.step(AppEvent::Update(app_state::update::UpdateEvent::Download));
     for effect in outcome.effects() {
         if let AppEffect::Update(u) = effect {
-            host.handle(u, app.settings().value().channel);
+            host.handle(u, app.settings());
         }
     }
     let mut saw_progress = Vec::new();
@@ -396,7 +465,7 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
     assert_eq!(saw_progress, vec![25, 100]);
 
     assert!(app.step(AppEvent::Leave(Leave::Restart)).effects().is_empty(), "the restart asks first");
-    drive(&mut app, &host, &gate, &mut shell_exit, AppEvent::Leaving(LeavingEvent::Discard));
+    drive(&mut app, &mut host, &gate, &mut shell_exit, AppEvent::Leaving(LeavingEvent::Discard));
     assert!(!shell_exit, "failed launch does not exit");
     assert!(!exit.sealed(), "failed launch leaves exit unsealed");
     assert_eq!(*app.leaving(), Leaving::Staying, "Leaving returns to Staying after RestartFailed");
@@ -404,7 +473,7 @@ fn update_host_runs_off_thread_delivers_token_matched_progress_and_rolls_back_on
     assert!(coordinator.write_preference(&dir.join("probe.json"), b"{}").is_ok(), "writes still admitted after failed restart");
 
     assert!(app.step(AppEvent::Leave(Leave::Restart)).effects().is_empty(), "the restart asks first");
-    drive(&mut app, &host, &gate, &mut shell_exit, AppEvent::Leaving(LeavingEvent::Discard));
+    drive(&mut app, &mut host, &gate, &mut shell_exit, AppEvent::Leaving(LeavingEvent::Discard));
     assert!(shell_exit, "successful launch commits exit");
     assert!(exit.sealed());
     assert!(coordinator.committed());
@@ -431,7 +500,7 @@ fn dirty_restart_prompts_user_and_only_installs_after_explicit_discard() {
     let dir = std::env::temp_dir().join(format!("battleplan-dirty-restart-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let host = UpdateHost::with_backend(
+    let mut host = UpdateHost::with_backend(
         dir.clone(),
         Arc::new(move || wake_gate.wake()),
         Arc::clone(&coordinator),
@@ -444,7 +513,7 @@ fn dirty_restart_prompts_user_and_only_installs_after_explicit_discard() {
         let outcome = app.step(AppEvent::Update(event));
         for effect in outcome.effects() {
             if let AppEffect::Update(u) = effect {
-                host.handle(u, app.settings().value().channel);
+                host.handle(u, app.settings());
             }
         }
         loop {
@@ -469,13 +538,13 @@ fn dirty_restart_prompts_user_and_only_installs_after_explicit_discard() {
     let outcome = app.step(AppEvent::Leaving(LeavingEvent::Discard));
     for effect in outcome.effects() {
         if let AppEffect::Update(u) = effect {
-            host.handle(u, app.settings().value().channel);
+            host.handle(u, app.settings());
         }
     }
     while !coordinator.has_pending() {
         gate.wait();
     }
-    host.poll_close_requests(&mut app, &mut shell_exit);
+    assert!(host.poll_close_requests(&mut app, &mut shell_exit).is_empty());
     assert!(shell_exit);
     assert_eq!(backend.install_attempts.load(Ordering::SeqCst), 1);
 
@@ -492,11 +561,14 @@ fn shared_channel_preference_writes_through_admitted_exit_and_refuses_after_seal
     let _ = std::fs::remove_dir_all(&profile);
     std::fs::create_dir_all(&profile).unwrap();
 
+    assert_eq!(app_shell::update_host::initial_channel(&profile, app_update::Build::Nightly), SettingsChannel::Nightly);
+
     app_update::save_in(&profile, app_update::Channel::Nightly, |path, bytes| {
         coordinator.write_preference(path, bytes)
     })
     .unwrap();
     assert_eq!(app_update::load_in(&profile).unwrap(), Some(app_update::Channel::Nightly));
+    assert_eq!(app_shell::update_host::initial_channel(&profile, app_update::Build::Stable), SettingsChannel::Nightly);
 
     exit.seal();
     let refused = app_update::save_in(&profile, app_update::Channel::Stable, |path, bytes| {
@@ -527,7 +599,7 @@ fn windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession(
     coordinator.request_draft_check(Box::new(move |status| {
         let _ = dirty_tx.send(status);
     }));
-    coordinator.poll(&mut app, &mut shell_exit);
+    assert!(coordinator.poll(&mut app, &mut shell_exit).is_empty());
     assert_eq!(dirty_rx.recv().unwrap(), DraftStatus::Unsaved);
 
     let _ = app.step(AppEvent::Theme(ThemeEvent::Cancel));
@@ -535,7 +607,7 @@ fn windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession(
     coordinator.request_draft_check(Box::new(move |status| {
         let _ = clean_tx.send(status);
     }));
-    coordinator.poll(&mut app, &mut shell_exit);
+    assert!(coordinator.poll(&mut app, &mut shell_exit).is_empty());
     assert_eq!(clean_rx.recv().unwrap(), DraftStatus::Clean);
 
     let hwnd = app_update::session::watch(Arc::new(SessionEnding(Arc::clone(&coordinator))), "BattlePlan (test)").unwrap();
@@ -546,7 +618,7 @@ fn windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession(
             while !worker_coord.committed() {
                 worker_gate.wait();
             }
-            worker_coord.poll(&mut app, &mut shell_exit);
+            assert!(worker_coord.poll(&mut app, &mut shell_exit).is_empty());
             assert!(shell_exit);
             worker_coord.finish_shutdown();
         });

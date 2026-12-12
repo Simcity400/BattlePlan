@@ -1,4 +1,4 @@
-use scene_marks::{Build, Key, Rect, TextMeasure};
+use scene_marks::{Build, Key, TextMeasure};
 use scene_style::{FamilyStyles, Tokens};
 use widget_data::tooltip::{TipValue, Tooltip};
 
@@ -24,10 +24,7 @@ pub fn key(part: Part) -> Key {
 
 pub struct Laid {
     pub build: Build,
-    pub hits: Vec<(Rect, Part)>,
-    pub nodes: Vec<crate::access::Node>,
-    pub body: Rect,
-    pub content: f32,
+    pub nodes: Vec<(Part, crate::access::Node)>,
 }
 
 pub fn value_text(value: &TipValue) -> (String, bool) {
