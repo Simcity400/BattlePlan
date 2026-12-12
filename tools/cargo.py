@@ -114,7 +114,6 @@ def spillable(args, root, portable):
     return True
 
 
-RELEASE_PROFILES = frozenset({"release", "release-lto"})
 HEAVY_PROFILES = frozenset({"release", "release-lto", "dev-app"})
 DEV_APP_PATIENCE = 60
 BOAT_DID_NOT_BUILD = frozenset({2, 75})
@@ -145,17 +144,12 @@ def is_heavy_build(args):
     return profile(args) in HEAVY_PROFILES
 
 
-def is_release_profile(args):
-    """Whether a Cargo command targets a release profile rather than dev or dev-app."""
-    return profile(args) in RELEASE_PROFILES
-
-
 def local_env(args, environ=None):
-    """Lower mbx scheduler priority on release builds so dev checks and tests keep a fast lane."""
+    """Lower mbx scheduler priority on heavy builds so dev checks and tests keep a fast lane."""
     base = os.environ if environ is None else environ
-    if not is_release_profile(args) or "MBX_SCHED_PRIORITY" in base:
+    if not is_heavy_build(args) or "MBX_SCHEDULER_PRIORITY" in base:
         return None
-    return {**base, "MBX_SCHED_PRIORITY": "low"}
+    return {**base, "MBX_SCHEDULER_PRIORITY": "low"}
 
 
 def run_local(args, slot):
