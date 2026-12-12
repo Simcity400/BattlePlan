@@ -167,8 +167,8 @@ fn whole_string(text: &TextSystem, s: &str, data: &TypeStyle) -> (Vec<scene_mark
     use harfrust::BufferFlags;
     let st = crate::Style::of(data);
     let mut inner = text.lock();
-    let mut laid = crate::Laid { glyphs: Vec::new(), pen: 0.0 };
-    inner.shape_run(0, s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, crate::Segment { rtl: false, script: None }, &st, &mut laid);
+    let mut laid = crate::Laid::default();
+    inner.shape_run(0, s, BufferFlags::BEGINNING_OF_TEXT | BufferFlags::END_OF_TEXT, crate::Segment { rtl: false, script: None, measure_from: None }, &st, &mut laid);
     (laid.glyphs, laid.pen)
 }
 
@@ -286,6 +286,22 @@ fn truncation_keeps_extended_grapheme_clusters_whole() {
     let ell = text.shape("\u{2026}", &body, None);
     let cut = text.shape("\u{915}\u{93e}ZZZZ", &body, Some(ka.width + 0.01));
     assert_eq!((cut.glyphs, cut.width), (ell.glyphs, ell.width), "a vowel sign was cut from its consonant");
+}
+
+#[test]
+fn truncation_of_long_labels_avoids_reshaping_the_discarded_tail_for_each_cut() {
+    let text = TextSystem::new();
+    let body = style(12.5, 400, false);
+    for (prefix, tail) in [("WWW", "W"), ("\u{645}\u{631}\u{62d}\u{628}\u{627} 12", "W"), ("A\u{915}\u{93e}", "W"), ("\u{628}\u{628}", "\u{628}")] {
+        let expected = text.shape(&format!("{prefix}\u{2026}"), &body, None);
+        let label = format!("{prefix}{}", tail.repeat(512));
+        let before = text.lock().laid_bytes;
+        let cut = text.shape(&label, &body, Some(expected.width + 0.01));
+        let work = text.lock().laid_bytes - before;
+        assert!(cut.truncated);
+        assert_eq!((&cut.glyphs, cut.width), (&expected.glyphs, expected.width));
+        assert!(work <= label.len() * 8, "laid out {work} bytes to fit {} bytes", label.len());
+    }
 }
 
 #[test]

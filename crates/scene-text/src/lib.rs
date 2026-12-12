@@ -137,6 +137,8 @@ struct Inner {
     tabular: HashMap<(char, u16), Option<(u32, f32)>>,
     tick: AtomicU64,
     buffer: Option<UnicodeBuffer>,
+    #[cfg(test)]
+    laid_bytes: usize,
 }
 
 struct AtomicStats {
@@ -196,6 +198,8 @@ impl TextSystem {
                 tabular: HashMap::new(),
                 tick: AtomicU64::new(0),
                 buffer: Some(UnicodeBuffer::new()),
+                #[cfg(test)]
+                laid_bytes: 0,
             }),
             stats: AtomicStats::new(),
             darkening: STEM_DARKENING,
@@ -369,6 +373,7 @@ struct FaceRun {
 pub(crate) struct Segment {
     pub rtl: bool,
     pub script: Option<Script>,
+    measure_from: Option<usize>,
 }
 
 fn extend_run(runs: &mut Vec<FaceRun>, first: usize, run: FaceRun) {
@@ -404,9 +409,26 @@ impl OutlinePen for Pen<'_> {
     }
 }
 
+#[derive(Default)]
 struct Laid {
     glyphs: Vec<PlacedGlyph>,
     pen: f32,
+    advances: Vec<(usize, f32)>,
+}
+
+impl Laid {
+    fn last_cut(&mut self, max: f32, len: usize) -> usize {
+        self.advances.sort_unstable_by_key(|&(byte, _)| byte);
+        let mut pen = 0.0;
+        let mut after_boundary_cluster = 0;
+        for (i, &(_, advance)) in self.advances.iter().enumerate() {
+            if pen <= max {
+                after_boundary_cluster = i + 1;
+            }
+            pen += advance;
+        }
+        self.advances.get(after_boundary_cluster).map_or(len, |&(byte, _)| byte)
+    }
 }
 
 impl Inner {
@@ -600,28 +622,29 @@ impl Inner {
         let px = size_dev / self.fonts.faces[usize::from(face)].upem;
         let tracking = style.tracking;
         let mut last_cluster = None;
-        let infos: Vec<(u32, u32, i32, i32, i32)> = out
-            .glyph_infos()
-            .iter()
-            .zip(out.glyph_positions())
-            .map(|(i, p)| (i.glyph_id, i.cluster, p.x_offset, p.y_offset, p.x_advance))
-            .collect();
-        self.buffer = Some(out.clear());
-        for (gid, cluster, x_off, y_off, adv) in infos {
-            if last_cluster != Some(cluster) {
+        for (info, pos) in out.glyph_infos().iter().zip(out.glyph_positions()) {
+            let advance = pos.x_advance as f32 * px;
+            if last_cluster != Some(info.cluster) {
                 if last_cluster.is_some() || !laid.glyphs.is_empty() {
                     laid.pen += tracking;
                 }
-                last_cluster = Some(cluster);
+                last_cluster = Some(info.cluster);
+                if let Some(start) = segment.measure_from {
+                    laid.advances.push((start + info.cluster as usize, tracking));
+                }
             }
-            let id = self.intern(face, gid, size_dev, style.weight);
+            if let Some((_, width)) = laid.advances.last_mut() {
+                *width += advance;
+            }
+            let id = self.intern(face, info.glyph_id, size_dev, style.weight);
             laid.glyphs.push(PlacedGlyph {
                 id,
-                x: (laid.pen + x_off as f32 * px).round() as i32,
-                y: (-(y_off as f32) * px).round() as i32,
+                x: (laid.pen + pos.x_offset as f32 * px).round() as i32,
+                y: (-(pos.y_offset as f32) * px).round() as i32,
             });
-            laid.pen += adv as f32 * px;
+            laid.pen += advance;
         }
+        self.buffer = Some(out.clear());
     }
 
     fn tabular_glyph(&mut self, c: char, weight: f32) -> Option<(u32, f32)> {
@@ -629,11 +652,11 @@ impl Inner {
         if let Some(&hit) = self.tabular.get(&(c, wq)) {
             return hit;
         }
-        let mut probe = Laid { glyphs: Vec::new(), pen: 0.0 };
+        let mut probe = Laid::default();
         let mut s = [0u8; 4];
         let upem = self.fonts.primary().upem;
         let found = if self.fonts.faces[0].covers(c) {
-            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), Segment { rtl: false, script: None }, &Style { size: upem, weight, tabular: true, tracking: 0.0, family: TypeFamily::Interface }, &mut probe);
+            self.shape_run(0, c.encode_utf8(&mut s), BufferFlags::empty(), Segment { rtl: false, script: None, measure_from: None }, &Style { size: upem, weight, tabular: true, tracking: 0.0, family: TypeFamily::Interface }, &mut probe);
             (probe.glyphs.len() == 1).then(|| (self.keys[&probe.glyphs[0].id.0].glyph, probe.pen / upem))
         } else {
             None
@@ -644,10 +667,11 @@ impl Inner {
 
     fn shape(&mut self, text: &str, style: &Style, max_width: Option<f32>, first: Option<u16>) -> ShapedText {
         let levels: Vec<Level> = BidiInfo::new(text, None).paragraphs.iter().map(|p| p.level).collect();
-        let mut laid = self.lay(text, style, &levels, first);
+        let mut laid = self.lay(text, style, &levels, first, max_width.is_some());
         let truncated = max_width.is_some_and(|max| laid.pen > max + 0.01);
         if let Some(max) = max_width.filter(|_| truncated) {
-            laid = self.truncate(text, style, max, &levels, first);
+            let last = laid.last_cut(max, text.len());
+            laid = self.truncate(text, style, max, &levels, first, last);
         }
         let primary = self.fonts.face(first);
         let ascent = primary.ascent * style.size / primary.upem;
@@ -655,19 +679,19 @@ impl Inner {
         ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated, pills: Vec::new() }
     }
 
-    fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level], first: Option<u16>) -> Laid {
-        let mut kept = String::with_capacity(text.len() + 3);
-        let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+    fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level], first: Option<u16>, last: usize) -> Laid {
+        let mut kept = String::with_capacity(last + 3);
+        let ends: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).take_while(|&i| i <= last).collect();
         for &end in ends.iter().rev() {
             kept.clear();
             kept.push_str(&text[..end]);
             kept.push('\u{2026}');
-            let l = self.lay(&kept, style, levels, first);
+            let l = self.lay(&kept, style, levels, first, false);
             if l.pen <= max {
                 return l;
             }
         }
-        Laid { glyphs: Vec::new(), pen: 0.0 }
+        Laid::default()
     }
 
     fn face_runs(&mut self, text: &str, (offset, rtl, chosen): (usize, bool, Option<u16>), runs: &mut Vec<FaceRun>) {
@@ -724,8 +748,12 @@ impl Inner {
         }
     }
 
-    fn lay(&mut self, text: &str, style: &Style, levels: &[Level], first: Option<u16>) -> Laid {
-        let mut laid = Laid { glyphs: Vec::new(), pen: 0.0 };
+    fn lay(&mut self, text: &str, style: &Style, levels: &[Level], first: Option<u16>, measure: bool) -> Laid {
+        #[cfg(test)]
+        {
+            self.laid_bytes += text.len();
+        }
+        let mut laid = Laid::default();
         let mut runs: Vec<(FaceRun, bool)> = Vec::new();
         let mut faces: Vec<FaceRun> = Vec::new();
         for (i, outer) in BidiInfo::new(text, None).paragraphs.iter().enumerate() {
@@ -753,7 +781,8 @@ impl Inner {
             if run.end == text.len() {
                 flags |= BufferFlags::END_OF_TEXT;
             }
-            self.shape_run(run.face, &text[run.start..run.end], flags, Segment { rtl, script: run.script }, style, &mut laid);
+            let segment = Segment { rtl, script: run.script, measure_from: measure.then_some(run.start) };
+            self.shape_run(run.face, &text[run.start..run.end], flags, segment, style, &mut laid);
         }
         laid
     }
