@@ -829,6 +829,7 @@ impl Forms for RecordedForms {
         let direct_parent = match (&begin.start.join, begin.committed) {
             (Some(join), Some(file)) if join.carried => prev_ended
                 .filter(|&(prev, read)| prev == join.parent && read + 1 == join.hour)
+                .filter(|_| self.datasets.iter().filter_map(|dataset| dataset.carry.as_ref()).all(CarryWriter::was_seeded))
                 .map(|(_, read)| (join, file, read)),
             _ => None,
         };
@@ -917,7 +918,7 @@ impl Forms for RecordedForms {
                         dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
                         dataset.reseed = false;
                     }
-                    if let Some(carry) = &dataset.carry {
+                    if let Some(carry) = &mut dataset.carry {
                         carry.seeded(tables, outcome);
                     }
                 } else {
@@ -957,7 +958,7 @@ impl Forms for RecordedForms {
         match (&begin.start.join, begin.committed) {
             (None, _) => {
                 for idx in carried_indices {
-                    if let Some(carry) = &self.datasets[idx].carry {
+                    if let Some(carry) = &mut self.datasets[idx].carry {
                         carry.seeded(tables, Ok(()));
                     }
                 }
@@ -965,7 +966,7 @@ impl Forms for RecordedForms {
             (Some(join), Some(file)) if join.carried => match Replayer::open_cached(self.cached_reader.as_ref(), file, join.parent) {
                 Err(why) => {
                     for idx in carried_indices {
-                        if let Some(carry) = &self.datasets[idx].carry {
+                        if let Some(carry) = &mut self.datasets[idx].carry {
                             carry.seeded(tables, Err(why.clone()));
                         }
                     }
@@ -1032,7 +1033,7 @@ impl Forms for RecordedForms {
                             }
                             None => Ok(()),
                         };
-                        if let Some(carry) = &self.datasets[idx].carry {
+                        if let Some(carry) = &mut self.datasets[idx].carry {
                             carry.seeded(tables, outcome);
                         }
                     }
@@ -1046,7 +1047,7 @@ impl Forms for RecordedForms {
             },
             (Some(_), _) => {
                 for idx in carried_indices {
-                    if let Some(carry) = &self.datasets[idx].carry {
+                    if let Some(carry) = &mut self.datasets[idx].carry {
                         carry.seeded(tables, Err(carry::NOT_CARRIED.to_owned()));
                     }
                 }

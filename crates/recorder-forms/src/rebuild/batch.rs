@@ -11,7 +11,7 @@ use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
 use replay_columnar::store::{Store, Value as SValue};
 use replay_data::rows::{LOGS, TableId as RecordedTable};
 
-use super::{SavedVal, UNPLACED, make_store, standing_to_status};
+use super::{SavedVal, UNPLACED, apply_partial_read, make_store, standing_to_status};
 
 const CELL_VALUE: u8 = 0;
 const CELL_MISSING: u8 = 1;
@@ -1864,15 +1864,8 @@ fn apply_table_hour(
                         }
                     }
                 }
-                if sc.has_read && matches!(wt.current_status, Status::Truncated { .. }) && (read_dirty || is_first) {
-                    let mut read_slots: Vec<u32> = wt
-                        .ord_to_slot
-                        .iter()
-                        .zip(&wt.read_flags)
-                        .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
-                        .collect();
-                    read_slots.sort_unstable();
-                    store.table(tidx)?.read_rows(&read_slots)?;
+                if sc.has_read && matches!(wt.current_status, Status::Truncated { .. }) && (is_first || read_dirty || store.log().tables[tidx].present) {
+                    apply_partial_read(store, tidx, wt.current_status, &wt.ord_to_slot, &wt.read_flags, is_first)?;
                 }
             }
             TableChunk::Log(lc) => {
@@ -2279,6 +2272,34 @@ pub(crate) fn build_driver_held(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorder_oracle_consecutive_truncated_reads_report_which_rows_changed_witness() {
+        let table = RecordedTable::CountryFactories;
+        let mut worker = BatchStore::new(&[(table, Vec::new(), false)], 0);
+        let chunk = TableChunk::State(StateChunk {
+            keys: KeyLookup::Dense(Arc::new(vec![7, 8])),
+            ord_range: None,
+            standings: vec![(0, Standing::Complete), (1, Standing::Truncated { missing: 1 })],
+            alive_events: vec![(0, 0, true), (0, 1, true)],
+            slot_events: vec![(0, 0, 3), (0, 1, 4)],
+            read_events: vec![(1, 0, true), (2, 0, false), (2, 1, true)],
+            has_slot: true,
+            has_read: true,
+            val_cols: Vec::new(),
+        });
+        let chunks = [BatchChunk::Owned(chunk)];
+        let (mut cursors, needed) = worker.start_chunk(&chunks);
+        for offset in 0..4 {
+            worker.apply_hour(&chunks, &mut cursors, &needed, &Lexicon::default(), 0, 0, offset).unwrap();
+            let witnessed = &worker.store.log().tables[table.index()].witnessed;
+            if offset == 2 {
+                assert_eq!(witnessed, &[3, 4]);
+            } else {
+                assert!(witnessed.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn a_row_born_in_a_live_batch_reads_a_column_the_file_does_not_hold_as_not_recorded() {

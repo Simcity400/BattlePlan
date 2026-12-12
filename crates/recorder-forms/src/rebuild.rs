@@ -1297,6 +1297,20 @@ fn apply_standing(
     Ok(())
 }
 
+fn apply_partial_read(store: &mut Store, tidx: usize, status: Status, slots: &[u32], flags: &[bool], first: bool) -> io::Result<()> {
+    if store.read_this_hour(tidx).is_none() {
+        store.status(tidx, status, true, None, false)?;
+    }
+    let mut read: Vec<u32> = slots.iter().zip(flags).filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot)).collect();
+    read.sort_unstable();
+    let mut table = store.table(tidx)?;
+    table.read_rows(&read)?;
+    if !first {
+        table.read_done();
+    }
+    Ok(())
+}
+
 fn birth_state_row(store: &mut Store, tidx: usize, ord_to_slot: &mut [u32], missing_cols: &[usize], ord: u32, key: u128, target: Option<u32>) -> io::Result<u32> {
     let placed = match target {
         Some(s) => {
@@ -1393,14 +1407,7 @@ impl TableStream {
                         rc.finish_first(hour);
                     }
                     if st.read_col.is_some() && matches!(st.current_status, Status::Truncated { .. }) {
-                        let mut read_slots: Vec<u32> = st
-                            .ord_to_slot
-                            .iter()
-                            .zip(&st.read_flags)
-                            .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
-                            .collect();
-                        read_slots.sort_unstable();
-                        store.table(tidx)?.read_rows(&read_slots)?;
+                        apply_partial_read(store, tidx, st.current_status, &st.ord_to_slot, &st.read_flags, true)?;
                     }
                     st.schedule(tdir);
                     return Ok(());
@@ -1502,15 +1509,8 @@ impl TableStream {
                     })?;
                 }
 
-                if has_read && matches!(st.current_status, Status::Truncated { .. }) && read_dirty {
-                    let mut read_slots: Vec<u32> = st
-                        .ord_to_slot
-                        .iter()
-                        .zip(&st.read_flags)
-                        .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
-                        .collect();
-                    read_slots.sort_unstable();
-                    store.table(tidx)?.read_rows(&read_slots)?;
+                if has_read && matches!(st.current_status, Status::Truncated { .. }) && (read_dirty || store.log().tables[tidx].present) {
+                    apply_partial_read(store, tidx, st.current_status, &st.ord_to_slot, &st.read_flags, false)?;
                 }
                 st.schedule(tdir);
                 Ok(())
@@ -2255,7 +2255,7 @@ fn rebuild_bucket_run<'a>(
                 let (reg, rw) = sw.run_with_forms();
                 let mut ft = FormTables::new(reg, rw);
                 for &d_idx in &carried_locs {
-                    if let Some(carry_writer) = &group[d_idx].carry {
+                    if let Some(carry_writer) = &mut group[d_idx].carry {
                         carry_writer.seeded(&mut ft, Ok(()));
                     }
                     seeded_ok.insert(group[d_idx].name.clone(), true);
@@ -2451,7 +2451,7 @@ fn rebuild_bucket_run<'a>(
                     }
                     let (reg, rw) = sw.run_with_forms();
                     let mut ft = FormTables::new(reg, rw);
-                    if let Some(carry_writer) = &dataset.carry {
+                    if let Some(carry_writer) = &mut dataset.carry {
                         carry_writer.seeded(&mut ft, outcome);
                     }
                     seeded_ok.insert(name, ok);
@@ -2466,7 +2466,7 @@ fn rebuild_bucket_run<'a>(
                 let (reg, rw) = sw.run_with_forms();
                 let mut ft = FormTables::new(reg, rw);
                 for &d_idx in &carried_locs {
-                    if let Some(carry_writer) = &group[d_idx].carry {
+                    if let Some(carry_writer) = &mut group[d_idx].carry {
                         carry_writer.seeded(&mut ft, Err(carry::NOT_CARRIED.to_owned()));
                     }
                     seeded_ok.insert(group[d_idx].name.clone(), false);
@@ -2643,6 +2643,46 @@ mod tests {
         assert_eq!(slot, 3);
         assert_eq!(view.value(trailing, slot), SValue::Unrecorded, "a column the file does not hold reads as not recorded");
         assert!(held.iter().all(|&col| view.value(col, slot) != SValue::Unrecorded), "a column the file holds reads as it holds it");
+    }
+
+    #[test]
+    fn recorder_oracle_streamed_rebuild_tracks_changes_between_partial_reads() {
+        use recording_format::{Refresh, RunStart, StartReason, TableSpec};
+
+        let table = RecordedTable::CountryFactories;
+        let run = RunId(0);
+        let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None };
+        let mut file = FileWriter::create(Vec::new()).unwrap();
+        let writer = file.begin_run(run, start).unwrap();
+        let index = writer.declare(TableSpec::state(TableId::from(table), Refresh::Hourly, true, &[]).slotted());
+        for hour in 0..3 {
+            let state = file.run(run).unwrap().state(index).unwrap();
+            state.standing(if hour == 0 { Standing::Complete } else { Standing::Truncated { missing: 1 } });
+            for key in [1, 2] {
+                let ord = state.born(key);
+                state.slot(ord, ord + 3);
+                state.read(ord, key == hour as u128);
+            }
+            file.end_hour(run, hour).unwrap();
+        }
+        file.finish_run(run).unwrap();
+        let src = RecordingFile::open(Arc::new(file.into_sink())).unwrap();
+        let dir = src.run_dir(run).unwrap();
+        let tdir = &dir.tables[index as usize];
+        let column = |field| ColStream::open(&src, tdir, tdir.spec.column(field).unwrap()).unwrap();
+        let mut stream = TableStream::State(Box::new(StateStream {
+            table, tdir_idx: index as usize, key_map: src.keys(tdir).unwrap(), keep_ord: None, needed_cols: Vec::new(), missing_cols: Vec::new(),
+            alive: column(Field::Alive), slot_col: Some(column(Field::Slot)), read_col: Some(column(Field::Read)), val_cols: Vec::new(),
+            ord_to_slot: vec![UNPLACED; 2], read_flags: vec![false; 2], standing_pos: 0, last_standing: None, current_status: Status::NotRecorded,
+            next_hour: 0, born_scratch: Vec::new(), slot_scratch: Vec::new(),
+        }));
+        let mut store = make_store(&[(table, Vec::new(), false)], 0);
+        for hour in 0..3 {
+            store.begin_hour(hour, &[]).unwrap();
+            stream.apply_hour(&src, &dir, &Lexicon::default(), &mut store, hour == 0, hour).unwrap();
+            store.settle();
+        }
+        assert_eq!(store.log().tables[table.index()].witnessed, [3, 4]);
     }
 
     #[test]

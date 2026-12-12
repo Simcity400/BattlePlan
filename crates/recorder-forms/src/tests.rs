@@ -1500,6 +1500,78 @@ fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_t
     assert!(never.is_empty(), "in no generated case did these carried folds hold anything at the first hour of a seeded run, so their seeding was compared on empty state only: {never:?}");
 }
 
+#[test]
+fn recorder_oracle_continuing_an_unconfirmed_load_does_not_certify_its_totals() {
+    let plan = Plan::new((0..3).map(|_| RunPlan::new(recorded_hours(1))).collect());
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let forms = RecordedForms::keeping(facts.clone(), crate::carried);
+    let mut writing = Writing::new(&facts, &raw, None, (None, forms));
+    plan.write_seen_covering(&covering(777), &mut |store, run, hour, recorded| {
+        writing.carried = Some(writing.hours == 2);
+        writing.seen(store, run, hour, recorded);
+    });
+    let file = RecordingFile::open(Arc::new(writing.into_bytes())).unwrap();
+    let parent = file.run_dir(RunId(1)).unwrap();
+    let child = file.run_dir(RunId(2)).unwrap();
+    assert_eq!(child.start.first, parent.through + 1);
+    let mut checked = 0;
+    for table in &parent.tables {
+        if matches!(table.spec.table, TableId::Carry(_)) && matches!(table.standings.at(parent.through), Some(Standing::NotRecorded(_))) {
+            let inherited = child.tables.iter().find(|held| held.spec.table == table.spec.table).unwrap();
+            assert!(matches!(inherited.standings.at(child.through), Some(Standing::NotRecorded(_))), "{:?}", table.spec.table);
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn recorder_oracle_a_continuation_refuses_an_unreadable_series_baseline() {
+    let plan = Plan::new(vec![RunPlan::new(recorded_hours(1)), RunPlan::new(recorded_hours(1))]);
+    let facts = Facts { groups: Arc::new(plan.groups()), ..Facts::default() };
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let forms = RecordedForms::keeping(facts.clone(), crate::carried);
+    let mut writing = Writing::new(&facts, &raw, None, (Some(true), forms));
+    plan.write_seen_covering(&covering(777), &mut |store, run, hour, recorded| {
+        if writing.hours == 1 {
+            let dataset = writing.forms.datasets.iter_mut().find(|ds| {
+                ds.withheld.is_none() && matches!(ds.writer, Writer::Series(_) | Writer::Chain { series: Some(_), .. })
+            }).expect("a carried series");
+            dataset.writer = Writer::Frozen { raw_len: 32, blob: crate::drive::FrozenBlob::Memory(Box::default()), source: None };
+        }
+        writing.seen(store, run, hour, recorded);
+    });
+    assert!(writing.failed.expect("the baseline failed to thaw").to_string().contains("decompress"));
+}
+
+#[test]
+fn recorder_oracle_keyed_chain_resume_data_is_identified_before_decoding_the_rows() {
+    let mut file = FileWriter::create(Vec::new()).unwrap();
+    file.commit().unwrap();
+    let committed = RecordingFile::open(Arc::new(file.into_sink())).unwrap();
+    let mut forms = RecordedForms::new(Facts::default());
+    let error = forms.load(&[1], &committed).unwrap_err();
+    assert!(error.to_string().contains("saved in version 1"), "{error}");
+}
+
+#[test]
+fn recorder_oracle_separate_batch_drivers_do_not_share_an_hourly_design_observation() {
+    let facts = Facts::default();
+    let registration = registration("production.produced-models").unwrap();
+    let plan = Plan::new(vec![RunPlan::new(recorded_hours(1)), RunPlan::new(recorded_hours(1))]);
+    let mut ticks = Vec::new();
+    plan.write_seen_covering(&covering(777), &mut |store, _, hour, _| {
+        let mut driver = Driver::new_serial(&[registration], &facts);
+        driver.drive_batch_hour(hour, true, false, store, |_, at| {
+            ticks.push(at.tick);
+            Ok(())
+        }).unwrap();
+    });
+    assert_eq!(ticks.len(), 2);
+    assert_ne!(ticks[0], ticks[1]);
+}
+
 const BANKING: [&str; 6] = [
     "production.produced",
     "production.produced-types",
