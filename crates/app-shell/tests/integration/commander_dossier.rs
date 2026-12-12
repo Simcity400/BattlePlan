@@ -40,6 +40,7 @@ fn shown() -> Shown {
 fn recording_with_gap() -> Recording {
     Recording {
         id: RecordingId("campaign-1".into()),
+        origin: "capture-1".into(),
         revision: "rev-1".into(),
         path: PathBuf::from("/recordings/campaign-1.battleplan"),
         name: "Synthetic Campaign".into(),

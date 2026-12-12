@@ -6,8 +6,9 @@ use playback_clock::Extent;
 use crate::app::{App, AppEffect, AppEvent};
 use crate::compare::{Alignment, Compare, Place};
 use crate::frame::FramesEvent;
-use crate::layout::{Change, Layout, LayoutId, Reads, TimeMode};
+use crate::layout::{Change, Layout, LayoutId, PageId, Reads, TimeMode};
 use crate::machine::Token;
+use crate::pages::PagesEvent;
 use crate::session::{Branch, CampaignEffect, CampaignEvent, Role};
 
 use super::app::start;
@@ -178,8 +179,13 @@ fn choosing_a_library_recording_opens_it_without_showing_it_and_assigns_the_widg
     assert_eq!(app.pages().placements()[1].reads, Reads::Role(b));
     assert_eq!(app.campaigns().shown_role(), Some(a));
     let other = app.pages().placements()[0].id;
-    let failing = PathBuf::from("campaign-2.battleplan");
-    let (c, token) = token_of(&app.step(AppEvent::Assign(other, failing)).effects()).unwrap();
+    let another = PathBuf::from("campaign-2.battleplan");
+    let (c, token) = token_of(&app.step(AppEvent::Assign(other, another.clone())).effects()).unwrap();
+    let mut moved = app.clone();
+    assert!(moved.step(AppEvent::Pages(PagesEvent::Show(PageId("land".into())))).applied());
+    assert_eq!(moved.pages().placements()[0].id, other);
+    reply(&mut moved, c, token, &another, 150, 400);
+    assert_eq!(moved.pages().placements()[0].reads, Reads::Shown, "the widget with the same id on another page keeps its campaign");
     app.step(AppEvent::Campaign(c, CampaignEvent::NotOpened { token, why: "broken".into(), gone: false }));
     assert_eq!(app.pages().placements()[0].reads, Reads::Shown, "a recording that did not open assigns nothing");
     assert!(app.step(AppEvent::Assign(other, path)).applied(), "a loaded recording is assigned at once");

@@ -94,7 +94,7 @@ fn parting(own: &[Stretch], main: &[Stretch]) -> Option<i32> {
     shared.checked_sub(1).map(|at| own[at].last + 1)
 }
 
-fn branches(reader: &Reader, choices: &Choices) -> Result<Vec<Branch>, String> {
+fn branches(reader: &Reader, choices: &Choices) -> Result<(Vec<Branch>, Option<Stretch>), String> {
     let runs = &reader.branches().runs;
     let mut lines: Vec<(u64, Line)> = Vec::new();
     for branch in &reader.branches().tips(choices) {
@@ -105,7 +105,7 @@ fn branches(reader: &Reader, choices: &Choices) -> Result<Vec<Branch>, String> {
     }
     let latest = runs.iter().filter(|run| run.last >= run.first).map(|run| run.id).max();
     let main = lines.iter().find(|(_, line)| line.stretches.iter().any(|stretch| Some(stretch.run) == latest)).or(lines.first()).map(|(id, _)| *id);
-    let main_stretches = lines.iter().find(|(id, _)| Some(*id) == main).map(|(_, line)| Arc::clone(&line.stretches));
+    let main_stretches = lines.iter().find(|(id, _)| Some(*id) == main).map(|(_, line)| line.stretches.as_ref());
     let extent_of = |run: RunId| runs.iter().find(|held| held.id == run).map(|held| Extent { first: held.first, last: held.last });
     let mut out = Vec::with_capacity(lines.len());
     for (id, line) in &lines {
@@ -128,21 +128,20 @@ fn branches(reader: &Reader, choices: &Choices) -> Result<Vec<Branch>, String> {
             })
             .collect();
         let is_main = Some(*id) == main;
-        let fork = match (&main_stretches, is_main) {
+        let fork = match (main_stretches, is_main) {
             (Some(main), false) => parting(&line.stretches, main),
             _ => None,
         };
         out.push(Branch { id: *id, extent: Extent { first, last }, gaps, fork, joins, main: is_main });
     }
     out.sort_by_key(|branch| (!branch.main, branch.id));
-    Ok(out)
+    Ok((out, main_stretches.and_then(|stretches| stretches.first()).copied()))
 }
 
-fn player_slot(recorded: &Recorded, branch: Option<&Branch>) -> Option<u32> {
+fn player_slot(recorded: &Recorded, stretch: Stretch) -> Option<u32> {
     use replay_data::rows::{TableId, tables};
-    let branch = branch?;
-    let span = recorded.index.iter().filter(|span| span.first_hour <= branch.extent.first && branch.extent.first <= span.last_hour).max_by_key(|span| span.run.0)?;
-    let frame = recorded.frame(span, branch.extent.first, &[TableId::LocalPlayer, TableId::CountryLinks]).ok()?;
+    let span = recorded.index.iter().find(|span| span.run == stretch.run)?;
+    let frame = recorded.frame(span, stretch.first, &[TableId::LocalPlayer, TableId::CountryLinks]).ok()?;
     let links = frame.complete::<tables::CountryLinks>().ok()?;
     let [player] = frame.complete::<tables::LocalPlayer>().ok()? else { return None };
     player.viewing_country().and_then(|country| dashboard_base::metadata::link_slot(links, country))
@@ -225,14 +224,28 @@ impl Native {
     }
 
     fn from_recorded(path: &Path, campaign: RecordingId, joins: &Joins, recorded: Recorded) -> Result<Opened, String> {
+        if hex(&recorded.campaign_id) != campaign {
+            return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
+        }
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
         let identity = dataset::revision_identity(recorded.reader().revision());
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
-        let branches = branches(recorded.reader(), &choices)?;
-        let player_slot = player_slot(&recorded, app_state::session::default_branch(&branches));
+        let (branches, first) = branches(recorded.reader(), &choices)?;
+        let player_slot = first.and_then(|stretch| player_slot(&recorded, stretch));
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let main = branches.iter().find(|branch| branch.main).map(|branch| branch.id);
-        let recording = Recording { id: campaign, revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded), map_levels: Box::default() };
+        let revision = blake3::hash(&identity).to_hex().to_string();
+        let origin = match recorded.cursors.first() {
+            Some(cursor) => {
+                let mut hash = blake3::Hasher::new();
+                hash.update(&cursor.session.to_le_bytes());
+                hash.update(&cursor.capture.to_le_bytes());
+                hash.update(cursor.source.as_bytes());
+                hash.finalize().to_hex().to_string()
+            }
+            None => revision.clone(),
+        };
+        let recording = Recording { id: campaign, origin: origin.into_boxed_str(), revision, path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded), map_levels: Box::default() };
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
@@ -381,6 +394,44 @@ mod map_branch_tests {
 
     struct Folder(PathBuf);
     impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn analytics_refresh_rejects_another_campaign_at_the_open_path() {
+        let folder = Folder(std::env::temp_dir().join(format!("bp-refresh-replacement-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("campaign.battleplan");
+        let replacement = folder.0.join("replacement.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"first", 8);
+        let joins = app_state::session::Joins::new();
+        let opened = super::Native::open_immediate(&path, super::campaign(&path).unwrap(), &joins).unwrap();
+        dashboard_base::test_fixtures::fixture_recording(&replacement, b"second", 8);
+        std::fs::rename(replacement, &path).unwrap();
+        let result = super::Native::refresh_analytics(&path, opened.recording.id, &joins, &Default::default(), || {}).unwrap();
+        assert!(matches!(result, Err(replay::campaign::recorded::Views::NotUpdated(_))), "the dashboard must keep its original campaign");
+    }
+
+    #[test]
+    fn player_slot_uses_the_chosen_history_when_two_runs_start_at_the_same_hour() {
+        use replay_data::rows::{LocalPlayerRow, TableId, TableRows};
+        use replay_frame::frame::TableView;
+
+        let folder = Folder(std::env::temp_dir().join(format!("bp-player-slot-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("chosen.battleplan");
+        let first_run = std::cell::Cell::new(true);
+        dashboard_base::test_fixtures::fixture_loads_with(&path, dashboard_core::test_fixtures::CAMPAIGN, &[(0..21, 0), (0..16, 1), (40..51, 2)], &|hour, frame| {
+            if hour == 0 {
+                let country = if first_run.replace(false) { 701 } else { 801 };
+                frame.tables[TableId::LocalPlayer.index()] = TableView::Complete(TableRows::LocalPlayer(vec![LocalPlayerRow { country, observer_country: 0 }])).into();
+            }
+        });
+        let campaign = super::campaign(&path).unwrap();
+        for (parent, expected) in [("0", 7), ("1", 8)] {
+            let joins = app_state::session::Joins::from([("2".to_owned(), parent.to_owned())]);
+            let opened = super::Native::open(&path, campaign.clone(), &joins).unwrap();
+            assert_eq!(opened.recording.player_slot, Some(expected), "chosen parent {parent}");
+        }
+    }
 
     #[test]
     fn the_maps_reader_offers_and_opens_exactly_the_branches_the_apps_list_offers_when_the_user_chose_a_parent() {

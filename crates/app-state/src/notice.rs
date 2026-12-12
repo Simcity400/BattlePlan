@@ -21,6 +21,17 @@ pub enum Restored<T> {
     Unreadable(Unreadable),
 }
 
+impl<T: Document> Restored<T> {
+    fn checked(self) -> Self {
+        if let Self::Read(document) = &self
+            && let Err(refusal) = document.check()
+        {
+            return Self::Unreadable(Unreadable::Damaged(refusal.0));
+        }
+        self
+    }
+}
+
 pub fn restored<T: Document>(version: Result<Version, String>, stored: impl FnOnce() -> Result<Stored<T>, String>) -> Restored<T> {
     let version = match version {
         Ok(found) => found.version,
@@ -30,7 +41,7 @@ pub fn restored<T: Document>(version: Result<Version, String>, stored: impl FnOn
         return Restored::Unreadable(Unreadable::UnknownVersion(version));
     }
     match stored() {
-        Ok(Stored(document)) => Restored::Read(document),
+        Ok(Stored(document)) => Restored::Read(document).checked(),
         Err(why) => Restored::Unreadable(Unreadable::Damaged(why)),
     }
 }
@@ -44,12 +55,9 @@ pub fn unreadable(document: &str, problem: &Unreadable) -> String {
 }
 
 pub fn restore<T: Document>(restored: Restored<T>, notices: &mut Vec<Notice>) -> Option<T> {
-    let problem = match restored {
+    let problem = match restored.checked() {
         Restored::Missing => return None,
-        Restored::Read(document) => match document.check() {
-            Ok(()) => return Some(document),
-            Err(refusal) => Unreadable::Damaged(refusal.0),
-        },
+        Restored::Read(document) => return Some(document),
         Restored::Unreadable(problem) => problem,
     };
     notices.push(Notice { about: About::Document(T::NAME.into()), text: unreadable(T::NAME, &problem), dismissal: Dismissal::ByUser });

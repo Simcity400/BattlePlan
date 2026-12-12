@@ -235,6 +235,7 @@ pub struct App {
     library: Library,
     edits: Edits,
     notes: Persisted<CampaignNotes>,
+    notes_refused: bool,
     playback: Playback,
     speeds: SurfaceSpeeds,
     pages: Pages,
@@ -294,8 +295,15 @@ type Shown = Option<(RecordingId, String, u64)>;
 
 impl App {
     pub fn new(start: Start) -> (App, Vec<AppEffect>) {
+        Self::new_with_channel(start, None)
+    }
+
+    pub fn new_with_channel(start: Start, channel: Option<crate::settings::Channel>) -> (App, Vec<AppEffect>) {
         let mut notices = Vec::new();
         let mut settings: Settings = restore(start.settings, &mut notices).unwrap_or_default();
+        if let Some(channel) = channel {
+            settings.channel = channel;
+        }
         let catalogue = crate::layout::Catalogue { widgets: settings.widgets.clone(), ..start.catalogue };
         let pages = Pages::new(catalogue, restore(start.pages, &mut notices));
         let (folders, mut dropped) = settings.folders.kept(start.paths);
@@ -310,14 +318,18 @@ impl App {
                 notices.push(Notice::refusal("settings", format!("The saved {what} {} {SET_ASIDE} it was not changed.", path.display())));
             }
         }
-        let notes = restore(start.notes, &mut notices).unwrap_or_default();
+        let notes = match start.notes {
+            Restored::Missing => Some(CampaignNotes::default()),
+            saved => restore(saved, &mut notices),
+        };
         let on = pages.place();
         let mut app = App {
             location: if start.content_ready { Location::Map } else { Location::Settings(Section::Folders) },
             campaigns: Campaigns::default(),
             library: Library::default(),
             edits: Edits::default(),
-            notes: Persisted::loaded(notes),
+            notes_refused: notes.is_none(),
+            notes: Persisted::loaded(notes.unwrap_or_default()),
             playback: Playback::default(),
             speeds: SurfaceSpeeds::default(),
             layouts: Persisted::loaded(pages.document().clone()),
@@ -930,7 +942,7 @@ impl App {
             let Some(id) = self.campaigns.slot(role).and_then(Slot::selection).map(|selection| selection.recording) else { return outcome };
             let next = self.notes.value().edited(NoteEdit::Branch(id, Some(branch)));
             let mut effects = outcome.effects();
-            effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+            effects.extend(self.change_notes(next).effects());
             return Outcome::Applied(effects);
         }
         if !(opened && outcome.applied()) {
@@ -997,14 +1009,14 @@ impl App {
             AppEvent::Assign(id, path) => self.assign(id, path),
             AppEvent::ChooseJoin { role, segment, parent } => {
                 let Some((recording, _)) = self.campaigns.slot(role).and_then(Slot::shown) else { return Outcome::refuse(crate::session::NO_CAMPAIGN) };
-                let next = self.notes.value().edited(NoteEdit::Join(recording.id.clone(), segment.clone(), parent.clone()));
+                let next = self.notes.value().edited(NoteEdit::Join(recording.id.clone(), recording.join_key(&segment), parent.clone()));
                 if let Err(refusal) = Document::check(&next) {
                     return Outcome::Refused(refusal);
                 }
                 let outcome = self.campaigns.step(role, CampaignEvent::ChooseJoin { segment, parent });
                 let Outcome::Applied(effects) = outcome else { return outcome.map(|effect| AppEffect::Campaign(role, effect)) };
                 let mut out: Vec<AppEffect> = effects.into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect();
-                out.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                out.extend(self.change_notes(next).effects());
                 Outcome::Applied(out)
             }
             AppEvent::Header(_, HeaderEvent::At { .. } | HeaderEvent::Reset | HeaderEvent::Choose { .. }) => Outcome::Ignored(Ignored::NotNow),
@@ -1063,7 +1075,7 @@ impl App {
                 }
                 let outcome = match (outcome, notes) {
                     (Outcome::Applied(mut effects), Some(next)) => {
-                        effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                        effects.extend(self.change_notes(next).effects());
                         Outcome::Applied(effects)
                     }
                     (outcome, _) => outcome,
@@ -1186,7 +1198,7 @@ impl App {
             AppEvent::Note(NoteEdit::Branch(..) | NoteEdit::Place(..) | NoteEdit::Last(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Note(edit) => {
                 let next = self.notes.value().edited(edit);
-                self.notes.step(SaveEvent::Change(next)).map(AppEffect::Notes)
+                self.change_notes(next)
             }
             AppEvent::NotesWrite(SaveEvent::Change(_)) | AppEvent::LayoutsWrite(SaveEvent::Change(_)) | AppEvent::SettingsWrite(SaveEvent::Change(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::NotesWrite(event) => self.notes.step(event).map(AppEffect::Notes),
@@ -1599,7 +1611,15 @@ impl App {
         let Some(Campaign::Open { recording, branch, joins, .. }) = self.campaigns.slot(role).map(Slot::state) else { return Vec::new() };
         let Some(saved) = self.notes.value().of(&recording.id).cloned() else { return Vec::new() };
         let chosen = saved.branch.filter(|chosen| chosen != branch && recording.branch(*chosen).is_some());
-        let rejoin = (saved.joins != *joins).then(|| saved.joins.clone());
+        let (applicable, skipped) = saved.joins_for(recording);
+        let rejoin = (applicable != *joins).then_some(applicable);
+        if skipped {
+            self.notices.step(NoticeEvent::Raise(Notice {
+                about: crate::notice::About::Fact(format!("history choices {}", recording.origin)),
+                text: format!("Some saved history choices don’t match {}. BattlePlan used the recorded history for those joins.", recording.name),
+                dismissal: crate::notice::Dismissal::ByUser,
+            }));
+        }
         if let Some(chosen) = chosen {
             self.campaigns.step(role, CampaignEvent::ChooseBranch(chosen));
         }
@@ -1636,7 +1656,18 @@ impl App {
         }
     }
 
+    fn change_notes(&mut self, next: CampaignNotes) -> Outcome<AppEffect> {
+        let outcome = self.notes.step(SaveEvent::Change(next)).map(AppEffect::Notes);
+        if outcome.applied() {
+            self.notes_refused = false;
+        }
+        outcome
+    }
+
     fn remember(&mut self) -> Vec<AppEffect> {
+        if self.notes_refused {
+            return Vec::new();
+        }
         let shown = self.campaigns.shown_role().and_then(|role| self.campaigns.slot(role).map(|slot| (role, slot)));
         let mut next = self.notes.value().clone();
         match shown.map(|(role, slot)| (role, slot.state())) {
@@ -1652,10 +1683,10 @@ impl App {
             Some((_, Campaign::Opening { .. } | Campaign::Failed { .. })) => {}
             Some((_, Campaign::Empty)) | None => next = next.edited(NoteEdit::Last(None)),
         }
-        if next == *self.notes.value() || Document::check(&next).is_err() {
+        if next == *self.notes.value() {
             return Vec::new();
         }
-        self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes).collect()
+        self.change_notes(next).effects()
     }
 
     fn relocate(&mut self) -> Vec<AppEffect> {
@@ -1941,7 +1972,9 @@ impl App {
     }
 
     fn follow_frames(&mut self) {
-        self.frames.step(FramesEvent::Shown(self.pages.place()));
+        if self.frames.step(FramesEvent::Shown(self.pages.place())).applied() {
+            self.assigning.clear();
+        }
         if let Some(id) = self.frames.about() {
             if self.pages.placement(id).is_none() {
                 self.frames.step(FramesEvent::Gone(id));

@@ -466,9 +466,38 @@ fn a_join_choice_is_kept_in_the_campaign_notes_and_restored_on_the_next_open() {
     let (_, token) = opening(&effects);
     app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) }));
     app.step(AppEvent::Campaign(role, CampaignEvent::Close));
-    let (again, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
-    let reopened = app.step(AppEvent::Campaign(again, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    for count in [1, 2] {
+        let (second, token) = opening(&app.step(AppEvent::Load(path(1))).effects());
+        let mut separate = recording(&path(1), count);
+        separate.id = recording(&path(0), 2).id;
+        let loaded = app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: separate })).effects();
+        assert!(app.campaigns().slot(second).unwrap().shown().is_some(), "a new file for the same campaign opens with its own history, even when its run IDs match: {loaded:?}");
+        app.step(AppEvent::Campaign(second, CampaignEvent::Close));
+    }
+    let (backup, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    app.step(AppEvent::Campaign(backup, CampaignEvent::Opened { token, recording: recording(&path(0), 1) }));
+    assert!(app.campaigns().slot(backup).unwrap().shown().is_some(), "an earlier copy still opens when it lacks the chosen run");
+    assert!(app.notices().shown().iter().any(|notice| notice.text.contains("history choice")), "the skipped choice is explained");
+    app.step(AppEvent::Campaign(backup, CampaignEvent::Close));
+    let (again, token) = opening(&app.step(AppEvent::Load(path(2))).effects());
+    let mut renamed = recording(&path(0), 2);
+    renamed.path = path(2);
+    renamed.revision = "refreshed".into();
+    let reopened = app.step(AppEvent::Campaign(again, CampaignEvent::Opened { token, recording: renamed.clone() })).effects();
     assert!(reopened.iter().any(|e| matches!(e, AppEffect::Campaign(_, CampaignEffect::Open { joins, .. }) if joins.get("s1").map(String::as_str) == Some("p1"))), "{reopened:?}");
+    let (_, token) = opening(&reopened);
+    app.step(AppEvent::Campaign(again, CampaignEvent::Opened { token, recording: renamed.clone() }));
+    let mut replacement = recording(&path(1), 2);
+    replacement.path = renamed.path;
+    replacement.id = renamed.id;
+    let swapped = CampaignEvent::AnalyticsUpdated { from_revision: renamed.revision.clone(), recording: replacement.clone() };
+    assert_eq!(app.step(AppEvent::Campaign(again, swapped)), Outcome::Ignored(Ignored::Stale), "an analytics refresh cannot move the choice to a different file");
+    let following = app.step(AppEvent::Campaign(again, CampaignEvent::Superseded { revision: renamed.revision, hour: None })).effects();
+    let [AppEffect::Campaign(_, CampaignEffect::Follow { token, .. })] = following[..] else { panic!("{following:?}") };
+    app.step(AppEvent::Campaign(again, CampaignEvent::Opened { token, recording: replacement }));
+    assert!(matches!(app.campaigns().slot(again).unwrap().state(), Campaign::Failed { .. }), "following the next save stops when the file is replaced");
+    let retry = app.step(AppEvent::Campaign(again, CampaignEvent::Retry)).effects();
+    assert!(retry.iter().any(|effect| matches!(effect, AppEffect::Campaign(_, CampaignEffect::Open { joins, .. }) if joins.is_empty())), "retry reads the file before restoring its choices");
 }
 
 #[test]
@@ -695,9 +724,13 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     let newer = format!(r#"{{"version":{next},"document":{{"whatever":true}}}}"#);
     let pages = restored::<crate::layout::PagesDocument>(serde_json::from_str::<Version>(&newer).map_err(|e| e.to_string()), || serde_json::from_str(&newer).map_err(|e| e.to_string()));
     assert_eq!(pages, Restored::Unreadable(Unreadable::UnknownVersion(next)), "the shell tells a newer file from a damaged one by its version alone");
-    let broken = r#"{"version":1,"document":{"appearance":3}}"#;
-    let settings = restored::<Settings>(serde_json::from_str::<Version>(broken).map_err(|e| e.to_string()), || serde_json::from_str(broken).map_err(|e| e.to_string()));
-    assert!(matches!(settings, Restored::Unreadable(Unreadable::Damaged(_))), "{settings:?}");
+    let read_settings = |text: &str| restored::<Settings>(serde_json::from_str::<Version>(text).map_err(|e| e.to_string()), || serde_json::from_str(text).map_err(|e| e.to_string()));
+    let broken = read_settings(r#"{"version":1,"document":{"appearance":3}}"#);
+    assert!(matches!(broken, Restored::Unreadable(Unreadable::Damaged(_))), "{broken:?}");
+    let mut invalid = Settings::default();
+    invalid.sidebar.width = 0;
+    let settings = read_settings(&serde_json::to_string(&crate::document::Stored(invalid)).unwrap());
+    assert!(matches!(&settings, Restored::Unreadable(Unreadable::Damaged(why)) if why.contains("sidebar")), "the shell needs the refusal before it can save detected folders");
     let mut inconsistent = crate::session::CampaignNotes::default();
     inconsistent.sets.push(crate::session::ColourSet { id: "a".into(), name: " ".into(), entries: Vec::new() });
     let (mut app, _) = App::new(Start { catalogue: catalogue(), pages, settings, notes: Restored::Read(inconsistent), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), paths: PathSyntax::Unix, grid: GRID });
@@ -711,6 +744,16 @@ fn an_unreadable_document_is_named_at_start_and_its_file_is_kept_until_the_user_
     assert!(writes.is_empty(), "nothing is written before the user changes something: {writes:?}");
     app.step(AppEvent::Notice(NoticeEvent::Dismiss(crate::notice::About::Document("settings".into()))));
     assert_eq!(app.notices().shown().len(), 2);
+    app.step(AppEvent::Notice(NoticeEvent::Dismiss(crate::notice::About::Document("campaign notes".into()))));
+    let role = open(&mut app, 0);
+    let left = app.clone().step(AppEvent::Leave(Leave::Close)).effects();
+    assert_eq!(left, [AppEffect::Exit], "remembering the playhead must preserve the unreadable files");
+    let chosen = app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0))).effects();
+    assert!(notes_written(&chosen).is_some(), "choosing a history explicitly saves the new notes");
+    let token = app.notes().awaiting()[0];
+    app.step(AppEvent::NotesWrite(SaveEvent::Written(token)));
+    let left = app.clone().step(AppEvent::Leave(Leave::Close)).effects();
+    assert!(notes_written(&left).unwrap().last.is_some(), "after a deliberate change the app remembers where it closed");
     let mut next = app.settings().value().clone();
     next.sidebar.shown = false;
     assert!(matches!(app.step(AppEvent::Settings(next)).effects()[..], [AppEffect::Settings(SaveEffect::Write { .. })]));

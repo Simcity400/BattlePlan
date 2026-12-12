@@ -71,6 +71,8 @@ pub enum Notice {
 pub struct Recording {
     pub id: RecordingId,
     #[serde(default)]
+    pub origin: Box<str>,
+    #[serde(default)]
     pub revision: String,
     pub path: PathBuf,
     pub name: String,
@@ -89,6 +91,10 @@ impl Recording {
 
     pub fn join(&self, segment: &str) -> Option<&Join> {
         self.branches.iter().flat_map(|branch| &branch.joins).find(|join| join.segment == segment)
+    }
+
+    pub fn join_key(&self, segment: &str) -> String {
+        format!("{}:{segment}", self.origin)
     }
 
     pub fn default_branch(&self) -> Option<&Branch> {
@@ -346,9 +352,9 @@ impl Machine for Slot {
                 self.open(path, Joins::new(), None, None, vec![release])
             }
             (_, CampaignEvent::Open(path)) => self.open(path, Joins::new(), None, None, Vec::new()),
-            (Campaign::Failed { path, joins, .. }, CampaignEvent::Retry) => {
-                let (path, joins) = (path.clone(), joins.clone());
-                self.open(path, joins, None, None, Vec::new())
+            (Campaign::Failed { path, .. }, CampaignEvent::Retry) => {
+                let path = path.clone();
+                self.open(path, Joins::new(), None, None, Vec::new())
             }
             (Campaign::Empty, CampaignEvent::Close) => Outcome::Ignored(Ignored::NotNow),
             (Campaign::Open { recording, .. }, CampaignEvent::Close) => {
@@ -376,7 +382,8 @@ impl Machine for Slot {
             }
             (Campaign::Open { recording: held, branch, joins, following: Some(Following { hour, .. }), .. }, CampaignEvent::Opened { recording, .. }) => {
                 let (branch, hour, joins, path, release) = (*branch, *hour, joins.clone(), held.path.clone(), CampaignEffect::Release { recording: held.id.clone() });
-                let holds = recording.id == held.id && recording.branch(branch).is_some_and(|shown| hour.is_none_or(|hour| (shown.extent.first..=shown.extent.last).contains(&hour)));
+                let holds = recording.id == held.id && recording.origin == held.origin
+                    && recording.branch(branch).is_some_and(|shown| hour.is_none_or(|hour| (shown.extent.first..=shown.extent.last).contains(&hour)));
                 match recording.check() {
                     Ok(()) if holds => {
                         self.state = Campaign::Open { recording, branch, joins, moving: None, lost: false, following: None };
@@ -459,7 +466,7 @@ impl Machine for Slot {
                 Outcome::none()
             }
             (Campaign::Open { recording: held, branch, joins, following: None, .. }, CampaignEvent::AnalyticsUpdated { from_revision, recording }) => {
-                if held.revision != from_revision || held.id != recording.id || recording.check().is_err() || recording.branch(*branch).is_none() {
+                if held.revision != from_revision || held.id != recording.id || held.origin != recording.origin || recording.check().is_err() || recording.branch(*branch).is_none() {
                     return Outcome::Ignored(Ignored::Stale);
                 }
                 let (branch, joins) = (*branch, joins.clone());
@@ -590,6 +597,28 @@ pub struct Notes {
     pub branch: Option<u64>,
     #[serde(default)]
     pub place: Option<Place>,
+}
+
+impl Notes {
+    pub fn joins_for(&self, recording: &Recording) -> (Joins, bool) {
+        let mut joins = Joins::new();
+        let mut skipped = false;
+        for (key, parent) in &self.joins {
+            let Some((origin, segment)) = key.split_once(':') else {
+                skipped = true;
+                continue;
+            };
+            if origin != recording.origin.as_ref() {
+                continue;
+            }
+            if recording.join(segment).is_some_and(|join| join.choices.iter().any(|choice| choice.segment == *parent)) {
+                joins.insert(segment.to_owned(), parent.clone());
+            } else {
+                skipped = true;
+            }
+        }
+        (joins, skipped)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

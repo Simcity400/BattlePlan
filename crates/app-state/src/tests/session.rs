@@ -13,6 +13,7 @@ fn path(n: u32) -> PathBuf {
 pub fn recording(at: &PathBuf, branches: u32) -> Recording {
     Recording {
         id: RecordingId(format!("id-{}", at.display())),
+        origin: format!("capture-{}", at.display()).into_boxed_str(),
         revision: format!("revision-{}", at.display()),
         path: at.clone(),
         name: format!("Campaign {}", at.display()),

@@ -40,6 +40,7 @@ fn offscreen_chrome() -> Chrome {
 fn synthetic_recording(id: &str) -> Recording {
     Recording {
         id: RecordingId(id.to_owned()),
+        origin: id.into(),
         revision: format!("rev-{id}"),
         path: PathBuf::from(format!("/recordings/{id}.battleplan")),
         name: id.to_owned(),

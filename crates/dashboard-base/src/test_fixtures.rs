@@ -254,7 +254,11 @@ pub fn fixture_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
 }
 
 pub fn fixture_loads(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
-    fixture_sessions_as(path, campaign, sessions, "", &|_, _| {}, Written::Native, &[], &[], true);
+    fixture_loads_with(path, campaign, sessions, &|_, _| {});
+}
+
+pub fn fixture_loads_with(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], extra: &dyn Fn(i32, &mut DecodedFrame)) {
+    fixture_sessions_as(path, campaign, sessions, "", extra, Written::Native, &[], &[], true);
 }
 
 pub const LEADERS_HOURS: i32 = 72;

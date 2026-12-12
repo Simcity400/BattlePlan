@@ -231,7 +231,7 @@ mod tests {
     }
 
     fn recording(branches: Vec<Branch>, notices: Vec<Notice>) -> Recording {
-        Recording { id: RecordingId("a".into()), revision: "r".into(), path: "/recordings/north.battleplan".into(), name: "north".into(), player_slot: None, branches, notices, map_levels: Default::default() }
+        Recording { id: RecordingId("a".into()), origin: "capture".into(), revision: "r".into(), path: "/recordings/north.battleplan".into(), name: "north".into(), player_slot: None, branches, notices, map_levels: Default::default() }
     }
 
     #[test]
