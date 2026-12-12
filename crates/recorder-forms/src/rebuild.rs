@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use dataset::{Facts, Identities, Names, Registration};
 use recording_format::cell::OPTIONAL_NONE;
+use recording_format::writer::cycle;
 use recording_format::{
     Cell as FCell, Codec, ColumnKind, EpochCursor, EpochEntry, EpochSink, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, RecordingFile, Refused,
     RunDir, RunId, ShardWriter, SharedShardSink, Sink, Standing, TableDir, TableId, Value as FValue, number_cell,
@@ -789,16 +790,11 @@ fn rebuild_into_writer<S: Sink + Send>(
         writer.named(recording_writer::RESUME, &recording_writer::encode_closed_resume(caller))?;
     }
     for (name, extent) in &src.root().named {
-        if name == recording_writer::records::RECORDS {
-            continue;
+        match name.as_str() {
+            recording_writer::records::RECORDS | cycle::SETTLED | cycle::PENDING => {}
+            recording_writer::RESUME if options.resume_caller.is_some() => {}
+            _ => writer.copy_named_raw(src, name, extent)?,
         }
-        if name == recording_writer::RESUME {
-            if options.resume_caller.is_none() {
-                writer.copy_named_raw(src, name, extent)?;
-            }
-            continue;
-        }
-        writer.copy_named_raw(src, name, extent)?;
     }
 
     let ordered_runs = order_runs(src)?;

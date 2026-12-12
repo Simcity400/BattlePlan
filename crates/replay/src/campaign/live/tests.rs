@@ -1343,11 +1343,9 @@ fn recorder_oracle_turning_off_auto_save_while_compaction_runs_preserves_the_las
     assert_eq!(recorded(&newest(&path)), hours_saved);
 }
 
-#[test]
-fn recorder_oracle_resuming_an_interrupted_compaction_preserves_the_last_saved_revision() {
-    let folder = Folder::new("recorder-oracle-saved-before-settle");
-    let path = folder.recording();
-    let (mut writer, mut journal) = compacting_session(&folder, Timing::Inline);
+fn interrupt_compaction(folder: &Folder, finalizing: bool) -> Revision {
+    let (mut writer, mut journal) = compacting_session(folder, Timing::Inline);
+    writer.set_finalizing(finalizing);
     let states = keeping_every_state(&writer);
     assert_eq!(writer.advance(&mut journal, &mut Deciding::everything(true), &|| false).unwrap(), Progress::Finished);
     drop(writer);
@@ -1360,16 +1358,44 @@ fn recorder_oracle_resuming_an_interrupted_compaction_preserves_the_last_saved_r
             _ => break,
         }
     }
-    fs::write(&path, began).unwrap();
-    let file = opened(&path);
+    fs::write(folder.recording(), began).unwrap();
+    let file = opened(&folder.recording());
     assert!(recording_format::writer::cycle::Settled::of(&file).unwrap().moving.is_some());
-    let saved = file.revision();
-    drop(file);
+    file.revision()
+}
+
+#[test]
+fn recorder_oracle_resuming_an_interrupted_compaction_preserves_the_last_saved_revision() {
+    let folder = Folder::new("recorder-oracle-saved-before-settle");
+    let path = folder.recording();
+    let saved = interrupt_compaction(&folder, false);
     let hours_saved = recorded(&newest(&path));
     super::revise(&path, None, None, false).unwrap();
     drop(folder.open(0));
     super::cut_back(&path, saved).expect("discard can return to the saved revision after recovery");
     assert_eq!(recorded(&newest(&path)), hours_saved);
+}
+
+#[test]
+fn recorder_oracle_a_refresh_after_interrupted_final_compaction_can_continue_the_recording() {
+    let source = Folder::new("recorder-oracle-refresh-before-settle");
+    interrupt_compaction(&source, true);
+    let folder = Folder::new("recorder-oracle-continued-after-refresh");
+    let path = folder.recording();
+    let options = recorder_forms::rebuild::RebuildOptions { force_stale: ["land.leader-career".to_owned()].into(), ..Default::default() };
+    let report = crate::campaign::recorded::rebuild_forms_file(&source.recording(), &path, &options).unwrap();
+    assert_eq!(report.rebuilt_groups, 1);
+
+    let mut records = vec![session(), branch(2, 200)];
+    records.extend(hours(2, 200..=202, 23));
+    records.push(detach(202));
+    fixtures::write_journal(&folder.journal(), 1, CAMPAIGN, &[records], true).unwrap();
+    let (_, _, progress) = folder.write(1, &mut Deciding::everything(true));
+    assert_eq!(progress, Progress::Finished);
+    let written = newest(&path);
+    assert_eq!(recorded_hours(&written, 1), (100..=139).collect::<Vec<_>>());
+    assert_eq!(recorded_hours(&written, 2), [200, 201, 202]);
+    assert!(compacted_through_every_hour(&path).unwrap());
 }
 
 #[test]

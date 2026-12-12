@@ -31,7 +31,7 @@ The first released build writes format 1 (`FORMAT = 1`) under the header magic `
 
 Every section in a recording belongs to one of two classes:
 
-- **Immutable raw facts**: `TableId::Recorded(_)` tables, `Root.facts` packs, `Root.named` records (`recorder.records`, `resume`, `format.settled`), per-run lexicons, and recorder-owned hidden tables (`recorder.reads`, `recorder.timings`, `recorder.strings`, `recorder.texts`), which are stamped `derived: false` in `FormDecl`. Raw facts are never rewritten when derived forms change.
+- **Immutable raw facts** include `TableId::Recorded(_)` tables, `Root.facts` packs, `recorder.records`, per-run lexicons, and recorder-owned hidden tables (`recorder.reads`, `recorder.timings`, `recorder.strings`, `recorder.texts`), which are stamped `derived: false` in `FormDecl`. Raw facts are never rewritten when derived forms change. A rebuild preserves the caller's continuation state in `recorder.resume` and starts a fresh compaction cycle because `format.settled` and `format.pending` describe offsets in the source file.
 - **Rebuildable derived form cache**: Every dataset form (`DECLS`, `STREAMS`, `CHAIN_SERIES`), `map.engaged`, all companion forms (`#table`, `#series`, `#children`, `#counts`, `#amended`, `#gone`), and `TableId::Carry(_)` tables, stamped `derived: true` with `version: u32` in `FormDecl`.
 
 ### 3. Raw facts evolution rule and CI enforcement
