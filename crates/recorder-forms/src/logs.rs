@@ -226,10 +226,10 @@ fn number(cell: Option<&recording::Cell<'static>>) -> Option<i64> {
 impl Inherit {
     fn find(&self, born: i32, id: u64) -> Result<Option<(Origin, Vec<(u8, u64)>)>, String> {
         let read_at = match &self.parent {
-                ParentLog::Known(known) => return Ok(known.get(&(born, id)).cloned()),
-                ParentLog::Recording(read_at) => read_at,
-            };
-            let reader = LineReader::open_with(Arc::clone(read_at), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?;
+            ParentLog::Known(known) => return Ok(known.get(&(born, id)).cloned()),
+            ParentLog::Recording(read_at) => read_at,
+        };
+        let reader = LineReader::open_with(Arc::clone(read_at), recording::Limits::ASSIGNED, recording::Threads::Inline).map_err(|why| why.to_string())?;
         let line = reader.line(u64::from(self.given.parent.0), &Choices::default()).map_err(|why| why.to_string())?;
         let at = At { revision: reader.revision(), line: line.id, hour: self.given.read };
         let generation = Generation::new(0);
@@ -310,9 +310,9 @@ impl LogWriter {
 
     pub(crate) fn snapshot_open(&self, run: RunId) -> KnownLogs {
         let mut out = match self.inherit.as_ref().map(|inherit| &inherit.parent) {
-                Some(ParentLog::Known(known)) => known.clone(),
-                _ => KnownLogs::default(),
-            };
+            Some(ParentLog::Known(known)) => known.clone(),
+            _ => KnownLogs::default(),
+        };
         if let Some(inherit) = &self.inherit {
             for (&occurrence, (origin, held)) in &inherit.amended {
                 out.insert(occurrence, (*origin, held.index.clone()));

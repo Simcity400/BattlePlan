@@ -3088,6 +3088,7 @@ fn frozen_writer_spill_round_trips_save_and_thaw() {
         panic!("expected thawed SeriesWriter");
     }
     assert_eq!(after.bytes, before.bytes, "thawed writer matches original");
+}
 
 fn taken_up_across_a_load(child_count: i32) -> dataset::testing::Recording {
     use dataset::testing::{holder, snapshot};

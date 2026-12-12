@@ -908,23 +908,19 @@ impl Forms for RecordedForms {
                                     }
                                     res
                                 });
-                                match opened {
-                                    Ok((reader, _)) => {
-                                        match carry::parent_form(reader, &dataset.name) {
-                                            Ok(form) => {
-                                                let (carry_kind, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-                                                let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry_kind, seed, dataset.registration.descriptor().version);
-                                                let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
-                                                let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
-                                                dataset.tables.push((table, true));
-                                                if let Writer::Log(log) = &mut dataset.writer {
-                                                    log.inherit(file.read_at(), logs::Inherited { parent: join.parent, read, form, table });
-                                                }
-                                            }
-                                            Err(why) => outcome = Err(why),
+                                let form = opened.as_ref().map_err(Clone::clone).and_then(|(reader, _)| carry::parent_form(reader, &dataset.name));
+                                match form {
+                                    Ok(form) => {
+                                        let (carry_kind, seed) = (dataset.decl.carry, seed_of(dataset.registration));
+                                        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry_kind, seed, dataset.registration.descriptor().version);
+                                        let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
+                                        let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
+                                        dataset.tables.push((table, true));
+                                        if let Writer::Log(log) = &mut dataset.writer {
+                                            log.inherit(file.read_at(), logs::Inherited { parent: join.parent, read, form, table });
                                         }
                                     }
-                                    Err(why) => outcome = Err(why.clone()),
+                                    Err(why) => outcome = Err(why),
                                 }
                             }
                             _ => {}
@@ -1228,14 +1224,7 @@ impl Forms for RecordedForms {
                         && !matches!(dataset.fold, Folding::Off)
                     {
                         let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Publish);
-                        let kept = carry.kept();
-                        let applied = !hour.first && !resumed_flag && carry.apply_changed(tables, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
-                        if !applied {
-                            if hour.first || resumed_flag {
-                                let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
-                            }
-                            carry.hour(tables, if kept { dataset.fold.kept() } else { dataset.fold.records() });
-                        }
+                        carry.write(tables, &mut dataset.fold, hour.first || resumed_flag);
                     }
                     Ok(())
                 },

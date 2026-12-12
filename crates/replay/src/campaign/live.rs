@@ -1,4 +1,5 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
+use replay_data::rows::TableId;
 use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, scope::CaptureMode};
 use replay_frame::branches::{BranchReason, BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
