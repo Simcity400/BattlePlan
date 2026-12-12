@@ -78,12 +78,12 @@ impl NameSource for Recorded {
 
     fn digest(&self, hash: &mut blake3::Hasher) {
         hash.update(&(self.0.len() as u64).to_le_bytes());
-        for (key, value) in self.0.iter() {
+        self.0.for_each_uncached(|key, value| {
             hash.update(&(key.len() as u64).to_le_bytes());
             hash.update(key.as_bytes());
             hash.update(&(value.len() as u64).to_le_bytes());
             hash.update(value.as_bytes());
-        }
+        });
     }
 }
 

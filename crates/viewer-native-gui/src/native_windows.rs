@@ -55,6 +55,10 @@ impl WindowCache {
         }
     }
 
+    pub fn release_loading_caches(&self) {
+        self.shared.release_caches();
+    }
+
     pub fn at(&self, viewport: [u32; 2]) -> io::Result<NativeWindows> {
         let mut layouts = self.layouts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         layouts.retain(|layout| layout.strong_count() > 0);

@@ -11,12 +11,13 @@ pub struct Coast {
 struct Level {
     columns: u32,
     rows: u32,
-    wet: Vec<bool>,
+    wet: Vec<u64>,
 }
 
 impl Level {
     fn wet(&self, column: u32, row: u32) -> bool {
-        self.wet[(row * self.columns + column) as usize]
+        let bit = (row * self.columns + column) as usize;
+        (self.wet[bit >> 6] >> (bit & 63)) & 1 != 0
     }
 
     fn near(&self, step: u32, x: u32, z: u32) -> bool {
@@ -41,7 +42,8 @@ impl Coast {
         let mut step = 2;
         while step <= widest.max(2) {
             let [columns, rows] = map.map(|side| side.div_ceil(step));
-            let mut wet = vec![false; columns as usize * rows as usize];
+            let bits = columns as usize * rows as usize;
+            let mut wet = vec![0u64; bits.div_ceil(64)];
             match levels.last() {
                 None => {
                     if let Some(max_wet) = threshold {
@@ -53,8 +55,8 @@ impl Coast {
                             let z1 = z0 + 1;
                             let r0 = (z0 < map_h).then(|| (map_h - 1 - z0) * map_w);
                             let r1 = (z1 < map_h).then(|| (map_h - 1 - z1) * map_w);
-                            let dst = &mut wet[row * cols..(row + 1) * cols];
-                            for (column, out) in dst.iter_mut().enumerate() {
+                            let row_bit = row * cols;
+                            for column in 0..cols {
                                 let x0 = column * 2;
                                 let x1 = x0 + 1;
                                 let mut found = false;
@@ -72,34 +74,38 @@ impl Coast {
                                         found = true;
                                     }
                                 }
-                                *out = found;
+                                if found {
+                                    let bit = row_bit + column;
+                                    wet[bit >> 6] |= 1u64 << (bit & 63);
+                                }
                             }
                         }
                     }
                 }
                 Some(finer) => {
-                    let fcols = finer.columns as usize;
-                    let frows = finer.rows as usize;
+                    let fcols = finer.columns;
+                    let frows = finer.rows;
                     let cols = columns as usize;
                     for row in 0..rows as usize {
-                        let z0 = row * 2;
+                        let z0 = (row * 2) as u32;
                         let z1 = z0 + 1;
-                        let dst = &mut wet[row * cols..(row + 1) * cols];
-                        for (column, out) in dst.iter_mut().enumerate() {
-                            let x0 = column * 2;
+                        let row_bit = row * cols;
+                        for column in 0..cols {
+                            let x0 = (column * 2) as u32;
                             let x1 = x0 + 1;
                             let mut found = false;
                             if z0 < frows {
-                                let base = z0 * fcols;
-                                found = (x0 < fcols && finer.wet[base + x0])
-                                    || (x1 < fcols && finer.wet[base + x1]);
+                                found = (x0 < fcols && finer.wet(x0, z0))
+                                    || (x1 < fcols && finer.wet(x1, z0));
                             }
                             if !found && z1 < frows {
-                                let base = z1 * fcols;
-                                found = (x0 < fcols && finer.wet[base + x0])
-                                    || (x1 < fcols && finer.wet[base + x1]);
+                                found = (x0 < fcols && finer.wet(x0, z1))
+                                    || (x1 < fcols && finer.wet(x1, z1));
                             }
-                            *out = found;
+                            if found {
+                                let bit = row_bit + column;
+                                wet[bit >> 6] |= 1u64 << (bit & 63);
+                            }
                         }
                     }
                 }

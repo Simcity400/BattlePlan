@@ -744,6 +744,32 @@ impl Plane {
         scalar(self.kind, self.word(ordinal), || self.bytes_at(ordinal))
     }
 
+    #[inline]
+    pub fn prior_number(&self, ordinal: usize) -> Option<i64> {
+        if self.states.get(ordinal).copied() != Some(VALUE) {
+            return None;
+        }
+        let word = self.words.get(ordinal);
+        Some(match self.kind {
+            Kind::I8 => i64::from(word as u8 as i8),
+            Kind::I16 => i64::from(word as u16 as i16),
+            Kind::I32 => i64::from(word as u32 as i32),
+            Kind::U8 | Kind::U16 | Kind::U32 | Kind::U64 | Kind::I64 | Kind::Bool => word as i64,
+            _ => return None,
+        })
+    }
+
+    #[inline]
+    pub fn prior_bytes(&self, ordinal: usize) -> Option<&[u8]> {
+        if self.states.get(ordinal).copied() != Some(VALUE) {
+            return None;
+        }
+        match &self.words {
+            Words::Var(spans) => Some(&self.heap[spans[ordinal].range()]),
+            _ => None,
+        }
+    }
+
     pub fn held(&self) -> usize {
         let events = self.events.as_ref().map_or(0, |held| std::mem::size_of::<Events>() + held.changes.held());
         self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + self.touched.ordinals.capacity() * 4 + self.touched.seen.capacity() * 8 + events + std::mem::size_of::<Self>()

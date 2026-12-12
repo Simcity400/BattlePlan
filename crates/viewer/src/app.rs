@@ -906,24 +906,16 @@ fn first_scene(
     warm_zoom_gated: bool,
 ) -> std::io::Result<Scene> {
     use viewer_runtime::load_record::stage;
-    let mut prebuilt = if !warm_zoom_gated {
+    let prebuilt = if !warm_zoom_gated {
         document.take_prebuilt_scene(device, graphics)?
     } else {
         None
     };
-    let textures = match prebuilt.as_mut().and_then(|p| p.textures.take()) {
-        Some(textures) => {
-            let _stage = stage("scene.textures");
-            let prebuilt_icons = prebuilt.as_mut().and_then(|p| p.icon_textures.take());
-            document
-                .scene_textures
-                .rebind_icons(device, queue, textures, prebuilt_icons)?
-        }
-        None => {
-            let _stage = stage("scene.textures");
-            document
-                .scene_textures
-                .warm(device, queue, &document.assets)?
+    let textures = {
+        let _stage = stage("scene.textures");
+        match &prebuilt {
+            Some(scene) => Arc::clone(&scene.textures),
+            None => document.scene_textures.warm(device, queue, &document.assets)?,
         }
     };
     content_reader_layers::stop::check()?;
@@ -3109,7 +3101,7 @@ impl Viewer {
         lines
     }
 
-    fn open(
+    pub(crate) fn open(
         &mut self,
         path: PathBuf,
         ctx: &egui::Context,

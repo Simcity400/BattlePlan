@@ -25,10 +25,10 @@ use viewer_map_text::{name_pass::ProvinceGraph, names::ProvinceBounds};
 const NAMESPACE: &str = "derived";
 const VERSION_MAP_REGIONS: u32 = 3;
 const VERSION_BORDERS: u32 = 2;
-const VERSION_GEOMETRY: u32 = 2;
+const VERSION_GEOMETRY: u32 = 3;
 const VERSION_MOVEMENT: u32 = 2;
 const VERSION_NAMES: u32 = 2;
-const VERSION_ASSET_BITMAPS: u32 = 7;
+const VERSION_ASSET_BITMAPS: u32 = 8;
 const VERSION_INTEL_CELLS: u32 = 2;
 const VERSION_SNOW_CELLS: u32 = 3;
 const VERSION_LOC_ASSETS: u32 = 2;
@@ -81,7 +81,7 @@ impl MapCache {
         self.full_key
     }
 
-    fn dir(&self) -> Option<&Path> {
+    pub fn dir(&self) -> Option<&Path> {
         (!self.cache_dir.as_os_str().is_empty()).then_some(self.cache_dir.as_path())
     }
 
@@ -106,6 +106,19 @@ impl MapCache {
             |(map, regions)| encode_map_and_regions(map, regions),
             decode_map_and_regions,
         )
+    }
+
+    pub fn borders_from_disk(&self, border_width: f32) -> io::Result<BorderMeshes> {
+        let Some(dir) = self.dir() else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no border cache directory"));
+        };
+        let key = self.border_key(border_width);
+        let path = disk_cache::entry_path(dir, NAMESPACE, "borders");
+        let payload = disk_cache::read_verified(&path, VERSION_BORDERS, key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "border cache entry missing"))?;
+        decode_borders(&payload)
+            .map(|(_, meshes)| meshes)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "border cache entry corrupt"))
     }
 
     pub fn borders(
@@ -429,14 +442,16 @@ fn decode_border_class(tag: u8) -> Option<BorderClass> {
 
 fn encode_border_mesh(mesh: &BorderMesh, out: &mut Vec<u8>) {
     out.push(encode_border_class(mesh.class));
-    push_u32(out, mesh.chunks.len() as u32);
-    for chunk in &mesh.chunks {
-        push_bytes(out, bytemuck::cast_slice(chunk));
-    }
-    push_u32(out, mesh.coarse_chunks.len() as u32);
-    for chunk in &mesh.coarse_chunks {
-        push_bytes(out, bytemuck::cast_slice(chunk));
-    }
+    mesh.with_vertices(|v| {
+        push_u32(out, v.chunks.len() as u32);
+        for chunk in &v.chunks {
+            push_bytes(out, bytemuck::cast_slice(chunk));
+        }
+        push_u32(out, v.coarse_chunks.len() as u32);
+        for chunk in &v.coarse_chunks {
+            push_bytes(out, bytemuck::cast_slice(chunk));
+        }
+    });
     push_bytes(out, bytemuck::cast_slice(&mesh.draws));
 }
 
@@ -453,12 +468,7 @@ fn decode_border_mesh(cur: &mut Cursor<'_>) -> Option<BorderMesh> {
         coarse_chunks.push(cur.pod_vec::<BorderVertex>()?);
     }
     let draws = cur.pod_vec::<BorderDraw>()?;
-    Some(BorderMesh {
-        class,
-        chunks,
-        coarse_chunks,
-        draws,
-    })
+    Some(BorderMesh::from_parts(class, chunks, coarse_chunks, draws))
 }
 
 fn encode_borders(straits: &[StraitVertex], meshes: &BorderMeshes) -> Vec<u8> {
@@ -487,12 +497,7 @@ fn decode_borders(bytes: &[u8]) -> Option<(Vec<StraitVertex>, BorderMeshes)> {
     let one_pixel_provinces = cur.pod_vec::<u32>()?;
     cur.is_empty().then_some((
         straits,
-        BorderMeshes {
-            meshes,
-            hidden,
-            indices,
-            one_pixel_provinces,
-        },
+        BorderMeshes::from_parts(meshes, hidden, indices, one_pixel_provinces),
     ))
 }
 
@@ -572,9 +577,10 @@ fn encode_asset_bitmaps(bitmaps: &viewer_world::map_assets::AssetBitmaps) -> Vec
     encode_indexed_rle(&bitmaps.rivers, &mut out);
     encode_indexed_rle(&bitmaps.trees, &mut out);
     encode_bool_bits(&bitmaps.perm_snow, &mut out);
-    encode_bool_bits(&bitmaps.spawn_city, &mut out);
+    push_u32(&mut out, bitmaps.spawn_city.len() as u32);
+    out.extend_from_slice(bitmaps.spawn_city.as_bytes());
     out.extend_from_slice(&bitmaps.atlas_of_palette);
-    push_bytes(&mut out, &bitmaps.terrain_ids);
+    push_bytes(&mut out, &bitmaps.terrain_indices);
     let warnings = rmp_serde::to_vec(&bitmaps.warnings).unwrap_or_default();
     push_bytes(&mut out, &warnings);
     out
@@ -582,15 +588,22 @@ fn encode_asset_bitmaps(bitmaps: &viewer_world::map_assets::AssetBitmaps) -> Vec
 
 fn decode_asset_bitmaps(bytes: &[u8]) -> Option<viewer_world::map_assets::AssetBitmaps> {
     let mut cur = Cursor(bytes);
-    let heightmap = decode_indexed_raw(&mut cur)?;
-    let rivers = decode_indexed_rle(&mut cur)?;
-    let trees = decode_indexed_rle(&mut cur)?;
-    let perm_snow = decode_bool_bits(&mut cur)?.into_boxed_slice();
-    let spawn_city = Arc::new(decode_bool_bits(&mut cur)?);
+    let heightmap = Arc::new(decode_indexed_raw(&mut cur)?);
+    let rivers = Arc::new(decode_indexed_rle(&mut cur)?);
+    let trees = Arc::new(decode_indexed_rle(&mut cur)?);
+    let perm_snow = Arc::<[bool]>::from(decode_bool_bits(&mut cur)?);
+    let spawn_city_len = cur.u32()? as usize;
+    let spawn_city_packed = spawn_city_len.div_ceil(8);
+    let (spawn_city_bytes, rest) = cur.0.split_at_checked(spawn_city_packed)?;
+    cur.0 = rest;
+    let spawn_city = Arc::new(viewer_gpu::province_map::BitMask::from_packed(
+        spawn_city_bytes.to_vec(),
+        spawn_city_len,
+    )?);
     let (atlas_slice, rest) = cur.0.split_at_checked(256)?;
     cur.0 = rest;
     let atlas_of_palette: [u8; 256] = atlas_slice.try_into().ok()?;
-    let terrain_ids = Arc::new(cur.bytes()?.to_vec());
+    let terrain_indices = cur.bytes()?.into();
     let warnings: Vec<String> = rmp_serde::from_slice(cur.bytes()?).ok()?;
     cur.is_empty().then_some(viewer_world::map_assets::AssetBitmaps {
         heightmap,
@@ -599,7 +612,7 @@ fn decode_asset_bitmaps(bytes: &[u8]) -> Option<viewer_world::map_assets::AssetB
         perm_snow,
         spawn_city,
         atlas_of_palette,
-        terrain_ids,
+        terrain_indices,
         warnings,
     })
 }
@@ -681,15 +694,15 @@ mod tests {
             position: [1.0, 2.0, 3.0],
             uv: [0.25, 0.75],
         }];
-        let borders = BorderMeshes {
-            meshes: vec![BorderMesh {
-                class: BorderClass::Country,
-                chunks: vec![vec![BorderVertex {
+        let borders = BorderMeshes::from_parts(
+            vec![BorderMesh::from_parts(
+                BorderClass::Country,
+                vec![vec![BorderVertex {
                     position: [4.0, 5.0, 6.0],
                     uv: [-12, 34],
                 }]],
-                coarse_chunks: vec![Vec::new()],
-                draws: vec![BorderDraw {
+                vec![Vec::new()],
+                vec![BorderDraw {
                     province_a: 1,
                     province_b: 2,
                     chunk: 0,
@@ -699,16 +712,16 @@ mod tests {
                     coarse_base_vertex: 0,
                     coarse_vertex_count: 0,
                 }],
-            }],
-            hidden: BorderMesh {
-                class: BorderClass::Province,
-                chunks: vec![Vec::new()],
-                coarse_chunks: vec![Vec::new()],
-                draws: Vec::new(),
-            },
-            indices: vec![0, 1, 2, 2, 1, 3],
-            one_pixel_provinces: vec![99],
-        };
+            )],
+            BorderMesh::from_parts(
+                BorderClass::Province,
+                vec![Vec::new()],
+                vec![Vec::new()],
+                Vec::new(),
+            ),
+            vec![0, 1, 2, 2, 1, 3],
+            vec![99],
+        );
         let bbuf = encode_borders(&straits, &borders);
         let (decoded_straits, decoded_borders) = decode_borders(&bbuf).unwrap();
         assert_eq!(decoded_straits, straits);
@@ -724,28 +737,30 @@ mod tests {
         let mut tr_pal = [[0u8; 4]; 256];
         tr_pal[0] = [0, 128, 0, 255];
         let bitmaps = viewer_world::map_assets::AssetBitmaps {
-            heightmap: IndexedImage {
+            heightmap: Arc::new(IndexedImage {
                 width: 4,
                 height: 2,
                 indices: vec![1, 2, 3, 4, 5, 6, 7, 8].into(),
                 palette: hm_pal,
-            },
-            rivers: IndexedImage {
+            }),
+            rivers: Arc::new(IndexedImage {
                 width: 4,
                 height: 2,
                 indices: vec![255, 255, 255, 0, 1, 1, 255, 255].into(),
                 palette: rv_pal,
-            },
-            trees: IndexedImage {
+            }),
+            trees: Arc::new(IndexedImage {
                 width: 4,
                 height: 2,
                 indices: vec![0, 0, 3, 3, 3, 3, 0, 2].into(),
                 palette: tr_pal,
-            },
-            perm_snow: vec![true, false, false, true, false, true, true, false].into_boxed_slice(),
-            spawn_city: Arc::new(vec![false, true, false, false, true, false, false, true]),
+            }),
+            perm_snow: Arc::from(vec![true, false, false, true, false, true, true, false]),
+            spawn_city: Arc::new(viewer_gpu::province_map::BitMask::from_bools(&[
+                false, true, false, false, true, false, false, true,
+            ])),
             atlas_of_palette: std::array::from_fn(|i| (i % 16) as u8),
-            terrain_ids: Arc::new(vec![0, 1, 2, 3, 4, 5, 6, 7]),
+            terrain_indices: vec![0, 1, 2, 3, 4, 5, 6, 7].into(),
             warnings: vec!["mod-warning".into()],
         };
         let bytes = encode_asset_bitmaps(&bitmaps);
@@ -756,7 +771,7 @@ mod tests {
         assert_eq!(decoded.perm_snow, bitmaps.perm_snow);
         assert_eq!(decoded.spawn_city, bitmaps.spawn_city);
         assert_eq!(decoded.atlas_of_palette, bitmaps.atlas_of_palette);
-        assert_eq!(decoded.terrain_ids, bitmaps.terrain_ids);
+        assert_eq!(decoded.terrain_indices, bitmaps.terrain_indices);
         assert_eq!(decoded.warnings, bitmaps.warnings);
 
         let dir = std::env::temp_dir().join(format!(
@@ -779,13 +794,13 @@ mod tests {
             full_key: key_b,
         };
         let clone_bm = || viewer_world::map_assets::AssetBitmaps {
-            heightmap: bitmaps.heightmap.clone(),
-            rivers: bitmaps.rivers.clone(),
-            trees: bitmaps.trees.clone(),
-            perm_snow: bitmaps.perm_snow.clone(),
+            heightmap: Arc::clone(&bitmaps.heightmap),
+            rivers: Arc::clone(&bitmaps.rivers),
+            trees: Arc::clone(&bitmaps.trees),
+            perm_snow: Arc::clone(&bitmaps.perm_snow),
             spawn_city: Arc::clone(&bitmaps.spawn_city),
             atlas_of_palette: bitmaps.atlas_of_palette,
-            terrain_ids: Arc::clone(&bitmaps.terrain_ids),
+            terrain_indices: bitmaps.terrain_indices.clone(),
             warnings: bitmaps.warnings.clone(),
         };
         let mut builds = 0usize;
@@ -796,7 +811,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(builds, 1);
-        assert_eq!(first.terrain_ids, bitmaps.terrain_ids);
+        assert_eq!(first.terrain_indices, bitmaps.terrain_indices);
         disk_cache::flush_async();
 
         let second = cache
@@ -806,7 +821,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(builds, 1);
-        assert_eq!(second.terrain_ids, bitmaps.terrain_ids);
+        assert_eq!(second.terrain_indices, bitmaps.terrain_indices);
 
         let path = disk_cache::entry_path(&dir, NAMESPACE, "asset_bitmaps");
         let mut raw = std::fs::read(&path).unwrap();
@@ -821,7 +836,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(builds, 2);
-        assert_eq!(third.terrain_ids, bitmaps.terrain_ids);
+        assert_eq!(third.terrain_indices, bitmaps.terrain_indices);
         disk_cache::flush_async();
         let _ = std::fs::remove_dir_all(&dir);
     }

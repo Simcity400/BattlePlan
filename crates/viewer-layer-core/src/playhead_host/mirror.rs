@@ -5,7 +5,7 @@ use playhead::{
     lane::Lane,
     pages::Pages,
 };
-use replay_columnar::{manifest::Status, state::Kind, store::Value};
+use replay_columnar::{manifest::Status, state::Kind, store::{KeyIndex, Value}};
 use replay_data::{Hour, rows::TableId, scope::CaptureMode};
 
 fn unnamed(reason: u32) -> Box<str> {
@@ -16,6 +16,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 mod at_hour;
 
 pub use at_hour::{Marks, Names, Touched, Visited};
+pub(crate) use at_hour::MirrorTexts;
 
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
@@ -470,10 +471,9 @@ pub struct Mirror {
     watched: Vec<usize>,
     live: Bits,
     keys: Option<Vec<u128>>,
-    index: OnceLock<HashMap<u128, u32, Keys>>,
+    index: OnceLock<KeyIndex>,
     text: bool,
-    texts: HashMap<u32, Box<[u8]>, Keys>,
-    texts_bytes: usize,
+    texts: MirrorTexts,
     status: (Status, Option<Hour>),
     reason: Option<(u32, Box<str>)>,
     capture: Option<CaptureMode>,
@@ -519,16 +519,17 @@ impl Mirror {
             column.fill_from(source, &live);
         }
         let text = held.iter().any(|column| column.named);
-        let texts: HashMap<u32, Box<[u8]>, Keys> = if text { lane.texts().iter().map(|(id, text)| (id, text.into())).collect() } else { HashMap::default() };
-        let texts_bytes = texts.values().map(|text| text.len() + 40).sum();
+        let mut texts = MirrorTexts::default();
+        if text {
+            for (id, value) in lane.texts().iter() {
+                texts.insert(id, value);
+            }
+        }
         let reason = match lane.status().0 {
             Status::Unavailable { reason } => Some((reason, lane.reason().map_or_else(|| unnamed(reason), |text| String::from_utf8_lossy(text).into()))),
             _ => None,
         };
         let listed = lane.log().map(|_| HashMap::default());
-        let index = keys.as_ref().filter(|_| listed.is_some()).map_or_else(OnceLock::new, |keys| {
-            OnceLock::from(live.iter().map(|&slot| (keys[slot as usize], slot)).collect::<HashMap<_, _, Keys>>())
-        });
         let watched = lane.declared().0.iter().copied().filter(|&column| position.get(column) == Some(&ABSENT)).collect();
         Self {
             table: lane.table(),
@@ -537,10 +538,9 @@ impl Mirror {
             watched,
             live: bits,
             keys,
-            index,
+            index: OnceLock::new(),
             text,
             texts,
-            texts_bytes,
             status: lane.status(),
             reason,
             capture: None,
@@ -556,14 +556,12 @@ impl Mirror {
     }
 
     fn name(&mut self, id: u32, text: &[u8]) {
-        self.texts_bytes += text.len() + 40;
-        if let Some(held) = self.texts.insert(id, text.into()) {
-            self.texts_bytes -= held.len() + 40;
-        }
+        self.texts.insert(id, text);
     }
 
     pub fn put_listed(&mut self, rows: &Rows) {
         let Some(listed) = &mut self.listed else { return };
+        self.index.take();
         listed.reserve(rows.ordinals().len());
         for (place, &ordinal) in rows.ordinals().iter().enumerate() {
             listed.insert(ordinal, place as u32);
@@ -573,9 +571,6 @@ impl Mirror {
                     keys.resize(place + 1, 0);
                 }
                 keys[place] = rows.keys()[place];
-                if let Some(index) = self.index.get_mut() {
-                    index.insert(keys[place], place as u32);
-                }
             }
         }
         for written in rows.columns() {
@@ -607,7 +602,7 @@ impl Mirror {
                 }
                 keys[slot] = held[place as usize];
                 if let Some(index) = self.index.get_mut() {
-                    index.insert(keys[slot], slot as u32);
+                    index.set(slot as u32, keys);
                 }
             }
         }
@@ -627,9 +622,8 @@ impl Mirror {
                 self.live.set(slot as usize, false);
                 if let (Some(keys), Some(index)) = (&self.keys, self.index.get_mut())
                     && let Some(&key) = keys.get(slot as usize)
-                    && index.get(&key) == Some(&slot)
                 {
-                    index.remove(&key);
+                    index.remove(key, slot, keys);
                 }
             }
         }
@@ -643,9 +637,8 @@ impl Mirror {
             self.live.set(slot as usize, false);
             if let (Some(keys), Some(index)) = (&self.keys, self.index.get_mut())
                 && let Some(&key) = keys.get(slot as usize)
-                && index.get(&key) == Some(&slot)
             {
-                index.remove(&key);
+                index.remove(key, slot, keys);
             }
         }
         let inserted = changes.inserted();
@@ -658,7 +651,7 @@ impl Mirror {
                 let key = inserted.keys().map_or(0, |held| held[at]);
                 keys[slot as usize] = key;
                 if let Some(index) = self.index.get_mut() {
-                    index.insert(key, slot);
+                    index.set(slot, keys);
                 }
             }
         }
@@ -690,7 +683,7 @@ impl Mirror {
                     let named = changes.texts().iter().any(|(id, _)| id == reason) || self.texts.contains_key(&reason);
                     match self.reason.take() {
                         Some(held) if held.0 == reason && !named => Some(held),
-                        _ => Some((reason, reason_words(reason, changes, self.texts.get(&reason).map(|text| &text[..])))),
+                        _ => Some((reason, reason_words(reason, changes, self.texts.get(reason)))),
                     }
                 }
                 _ => None,
@@ -719,15 +712,7 @@ impl Mirror {
                 keys[new] = keys.get(from as usize).copied().unwrap_or(0);
             }
             keys.truncate(old.len());
-            if let Some(index) = self.index.get_mut() {
-                for slot in (first..old.len()).filter(|&slot| self.live.get(slot)) {
-                    index.insert(keys[slot], slot as u32);
-                }
-                if index.len() != self.live.count() {
-                    index.clear();
-                    index.extend(self.live.ones().map(|slot| (keys[slot as usize], slot)));
-                }
-            }
+            self.index.take();
         }
         self.columns.iter_mut().for_each(|column| column.renumber(old, first));
     }
@@ -741,7 +726,6 @@ impl Mirror {
         TableId::ALL[self.table]
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn slots(&self) -> usize {
         self.live.0.len() * 64
     }
@@ -771,12 +755,7 @@ impl Mirror {
         #[cfg(any(test, feature = "test-support"))]
         probe::read();
         let keys = self.keys.as_ref()?;
-        let index = self.index.get_or_init(|| {
-            let mut index = HashMap::with_capacity_and_hasher(self.live.count(), Keys::default());
-            index.extend(self.live.ones().map(|slot| (keys[slot as usize], slot)));
-            index
-        });
-        index.get(&key).copied()
+        self.index.get_or_init(|| KeyIndex::from_slots(keys, self.live.ones(), self.live.count())).find(key, keys)
     }
 
     #[inline]
@@ -800,7 +779,7 @@ impl Mirror {
     }
 
     pub fn string(&self, id: u32) -> Option<&[u8]> {
-        self.texts.get(&id).map(|text| &text[..])
+        self.texts.get(id)
     }
 
     pub fn list(&self, column: List, slot: u32) -> Cell<&[u8]> {
@@ -1006,8 +985,8 @@ impl Mirror {
         (self.status, self.gap, self.reason.as_ref().map(|(id, text)| (*id, &**text)))
     }
 
-    pub fn strings(&self) -> Option<impl Iterator<Item = (u32, &[u8])> + '_> {
-        self.text.then(|| self.texts.iter().map(|(&id, text)| (id, &text[..])))
+    pub(crate) fn strings(&self) -> Option<MirrorTexts> {
+        self.text.then(|| self.texts.clone())
     }
 }
 
@@ -1077,21 +1056,21 @@ impl Mirror {
             .sum();
         self.live.bytes()
             + self.keys.as_ref().map_or(0, |keys| keys.capacity() * 16)
-            + self.index.get().map_or(0, |index| index.capacity() * 24)
+            + self.index.get().map_or(0, KeyIndex::bytes)
             + columns
             + self.position.capacity() * 2
             + self.watched.capacity() * size_of::<usize>()
-            + self.texts.values().map(|text| text.len() + 40).sum::<usize>()
+            + self.texts.bytes_walked()
             + self.listed.as_ref().map_or(0, |listed| listed.capacity() * 16)
     }
 
     pub fn bytes(&self) -> usize {
         self.live.bytes()
             + self.keys.as_ref().map_or(0, |keys| keys.capacity() * 16)
-            + self.index.get().map_or(0, |index| index.capacity() * 24)
+            + self.index.get().map_or(0, KeyIndex::bytes)
             + self.columns.iter().map(Column::bytes).sum::<usize>()
             + self.position.capacity() * 2
-            + self.texts_bytes
+            + self.texts.bytes()
             + self.listed.as_ref().map_or(0, |listed| listed.capacity() * 16)
     }
 }

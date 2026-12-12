@@ -209,13 +209,14 @@ impl Native {
     }
 
     pub fn refresh_analytics(
+        &self,
         path: &Path,
         campaign: RecordingId,
         joins: &Joins,
         control: &replay::campaign::recorded::OpenControl,
         on_waiting: impl Fn(),
     ) -> Result<Result<(Opened, bool), replay::campaign::recorded::Views>, std::io::Error> {
-        match Recorded::refresh_in_background(path, replay::campaign::recorded::Threads::bounded(), control, on_waiting)? {
+        match Recorded::refresh_from_reader(path, replay::campaign::recorded::Threads::bounded(), control, on_waiting, Some(self.recorded()))? {
             replay::campaign::recorded::Refreshed::Updated { recorded, replaced_in_place } => match Self::from_recorded(path, campaign, joins, *recorded) {
                 Ok(opened) => Ok(Ok((opened, replaced_in_place))),
                 Err(why) => Ok(Err(replay::campaign::recorded::Views::NotUpdated(why))),
@@ -287,14 +288,15 @@ impl Native {
         }
     }
 
-    pub fn release_map_caches(&self) {
+    pub fn release_dashboard(&self) {
+        let lives = std::mem::take(&mut *self.lives.lock().unwrap_or_else(PoisonError::into_inner));
+        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        drop(lives);
+        self.reader().release_inactive_caches();
+    }
+
+    pub fn release_map(&self) {
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        for held in self.lives.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            if let Ok((live, facts)) = held {
-                live.release_inactive_caches();
-                facts.definitions.release_caches();
-            }
-        }
         self.reader().release_inactive_caches();
     }
 

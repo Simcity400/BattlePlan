@@ -485,13 +485,12 @@ impl SharedInterface {
         } else {
             localisation.language.clone()
         };
-        let registry = Arc::new(resources::Registry::load(art_layers).map_err(|error| {
+        let registry = resources::Registry::load_layers_kept(art_layers).map_err(|error| {
             GameWindowError::failed(format!("Could not load interface sprite registry: {error}"))
-        })?);
+        })?;
         let recorded_registry = art_layers
             .without_overlays()
-            .and_then(|recorded| resources::Registry::load(&recorded).ok())
-            .map(Arc::new);
+            .and_then(|recorded| resources::Registry::load_layers_kept(&recorded).ok());
         Ok(Self {
             guis,
             localisation,

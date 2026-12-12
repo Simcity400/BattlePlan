@@ -1095,8 +1095,24 @@ impl StoreBytes {
     }
 }
 
+pub trait RowKeys {
+    fn row_key(&self, slot: u32) -> u128;
+}
+
+impl RowKeys for Vec<u128> {
+    fn row_key(&self, slot: u32) -> u128 {
+        self[slot as usize]
+    }
+}
+
+impl RowKeys for Keys {
+    fn row_key(&self, slot: u32) -> u128 {
+        self.get(slot)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
-struct KeyIndex {
+pub struct KeyIndex {
     buckets: Vec<u32>,
     held: usize,
     lookups: u64,
@@ -1112,6 +1128,14 @@ impl PartialEq for KeyIndex {
 impl Eq for KeyIndex {}
 
 impl KeyIndex {
+    pub fn from_slots(keys: &impl RowKeys, slots: impl Iterator<Item = u32>, count: usize) -> Self {
+        let mut index = Self::with_capacity(count);
+        for slot in slots {
+            index.set(slot, keys);
+        }
+        index
+    }
+
     fn with_capacity(count: usize) -> Self {
         let size = if count == 0 { 0 } else { (count * 4 / 3 + 1).next_power_of_two().max(16) };
         Self { buckets: vec![0; size], held: 0, lookups: 0, hasher: foldhash::fast::RandomState::default() }
@@ -1122,23 +1146,34 @@ impl KeyIndex {
         std::hash::BuildHasher::hash_one(&self.hasher, key) as usize & mask
     }
 
-    fn find(&self, key: u128, keys: &Keys) -> Option<u32> {
-        if self.buckets.is_empty() {
-            return None;
-        }
+    fn entry(&self, key: u128, keys: &impl RowKeys) -> usize {
         let mask = self.buckets.len() - 1;
         let mut at = self.bucket(key, mask);
         loop {
             match self.buckets[at] {
-                0 => return None,
-                held if keys.get(held - 1) == key => return Some(held - 1),
+                0 => return at,
+                held if keys.row_key(held - 1) == key => return at,
                 _ => at = (at + 1) & mask,
             }
         }
     }
 
+    pub fn find(&self, key: u128, keys: &impl RowKeys) -> Option<u32> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        self.buckets[self.entry(key, keys)].checked_sub(1)
+    }
+
+    pub fn set(&mut self, slot: u32, keys: &impl RowKeys) {
+        self.reserve(1, keys);
+        let at = self.entry(keys.row_key(slot), keys);
+        self.held += usize::from(self.buckets[at] == 0);
+        self.buckets[at] = slot + 1;
+    }
+
     #[inline]
-    fn reserve(&mut self, additional: usize, keys: &Keys) {
+    fn reserve(&mut self, additional: usize, keys: &impl RowKeys) {
         let needed = self.held.saturating_add(additional);
         if needed == 0 || needed * 4 <= self.buckets.len() * 3 {
             return;
@@ -1147,29 +1182,23 @@ impl KeyIndex {
     }
 
     #[cold]
-    fn grow(&mut self, needed: usize, keys: &Keys) {
+    fn grow(&mut self, needed: usize, keys: &impl RowKeys) {
         let _label = label("store: index grown");
         let size = (needed * 4 / 3 + 1).next_power_of_two().max(16);
         let old = std::mem::replace(&mut self.buckets, vec![0; size]);
         self.held = 0;
         for held in old.into_iter().filter(|&held| held != 0) {
-            self.place(keys.get(held - 1), held);
+            self.place(keys.row_key(held - 1), held);
         }
     }
 
     fn prepare_insert_unique(&mut self, key: u128, slot: u32, keys: &Keys) -> io::Result<usize> {
         self.reserve(1, keys);
-        let mask = self.buckets.len() - 1;
-        let mut at = self.bucket(key, mask);
-        loop {
-            match self.buckets[at] {
-                0 => return Ok(at),
-                held if keys.get(held - 1) == key => {
-                    return Err(invalid(format!("Row key {key:#x} at slot {slot} is already held at slot {}", held - 1)));
-                }
-                _ => at = (at + 1) & mask,
-            }
+        let at = self.entry(key, keys);
+        if let Some(held) = self.buckets[at].checked_sub(1) {
+            return Err(invalid(format!("Row key {key:#x} at slot {slot} is already held at slot {held}")));
         }
+        Ok(at)
     }
 
     fn insert_unique(&mut self, key: u128, slot: u32, keys: &Keys) -> io::Result<()> {
@@ -1194,7 +1223,7 @@ impl KeyIndex {
         self.held += 1;
     }
 
-    fn remove(&mut self, key: u128, slot: u32, keys: &Keys) {
+    pub fn remove(&mut self, key: u128, slot: u32, keys: &impl RowKeys) {
         if self.buckets.is_empty() {
             return;
         }
@@ -1212,7 +1241,7 @@ impl KeyIndex {
         let mut next = (at + 1) & mask;
         while self.buckets[next] != 0 {
             let held = self.buckets[next];
-            let home = self.bucket(keys.get(held - 1), mask);
+            let home = self.bucket(keys.row_key(held - 1), mask);
             let between = if at <= next { home <= at || home > next } else { home <= at && home > next };
             if between {
                 self.buckets[at] = held;
@@ -1223,7 +1252,7 @@ impl KeyIndex {
         }
     }
 
-    fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         self.buckets.capacity() * 4
     }
 }
@@ -1878,17 +1907,17 @@ struct TextIndex {
     more: HashMap<u64, Vec<u32>, foldhash::fast::RandomState>,
 }
 
-impl TextIndex {
-    fn digest(&self, text: &[u8]) -> u64 {
-        #[cfg(test)]
-        if COLLIDING.get() {
-            return 0;
-        }
-        std::hash::BuildHasher::hash_one(&self.hasher, text)
+fn text_digest(hasher: &foldhash::fast::RandomState, text: &[u8]) -> u64 {
+    #[cfg(test)]
+    if COLLIDING.get() {
+        return 0;
     }
+    std::hash::BuildHasher::hash_one(hasher, text)
+}
 
+impl TextIndex {
     fn add(&mut self, text: &[u8], id: u32) {
-        let digest = self.digest(text);
+        let digest = text_digest(&self.hasher, text);
         match self.first.entry(digest) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(id);
@@ -1898,7 +1927,7 @@ impl TextIndex {
     }
 
     fn find(&self, text: &[u8], matches: impl Fn(u32) -> bool) -> Option<u32> {
-        let digest = self.digest(text);
+        let digest = text_digest(&self.hasher, text);
         let first = *self.first.get(&digest)?;
         std::iter::once(first)
             .chain(self.more.get(&digest).into_iter().flatten().copied())
@@ -1920,28 +1949,42 @@ thread_local! {
 
 #[derive(Default)]
 pub struct SharedTexts {
-    texts: Vec<Box<[u8]>>,
-    index: TextIndex,
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    hasher: foldhash::fast::RandomState,
+    index: hashbrown::HashTable<u32>,
 }
 
 impl SharedTexts {
     pub fn from_bytes<'a>(values: impl Iterator<Item = &'a [u8]>) -> io::Result<Self> {
         let mut pool = Self::default();
         for value in values {
-            if pool.find(value).is_none() {
-                let id = pool.texts.len() as u32;
-                if id == STRINGS {
-                    return Err(invalid("Shared texts exceed the format's string id width"));
-                }
-                pool.index.add(value, id);
-                pool.texts.push(value.into());
+            if pool.find(value).is_some() {
+                continue;
             }
+            let id = pool.ends.len() as u32;
+            if id == STRINGS {
+                return Err(invalid("Shared texts exceed the format's string id width"));
+            }
+            let Self { bytes, ends, hasher, index } = &mut pool;
+            index.insert_unique(text_digest(hasher, value), id, |&held| text_digest(hasher, Self::at(bytes, ends, held)));
+            bytes.extend_from_slice(value);
+            ends.push(bytes.len());
         }
         Ok(pool)
     }
 
+    fn at<'a>(bytes: &'a [u8], ends: &[usize], id: u32) -> &'a [u8] {
+        let start = id.checked_sub(1).map_or(0, |prev| ends[prev as usize]);
+        &bytes[start..ends[id as usize]]
+    }
+
+    fn get(&self, id: u32) -> Option<&[u8]> {
+        ((id as usize) < self.ends.len()).then(|| Self::at(&self.bytes, &self.ends, id))
+    }
+
     fn find(&self, text: &[u8]) -> Option<u32> {
-        self.index.find(text, |id| *self.texts[id as usize] == *text)
+        self.index.find(text_digest(&self.hasher, text), |&id| self.get(id) == Some(text)).copied()
     }
 }
 
@@ -1951,7 +1994,7 @@ impl Strings {
     }
 
     pub fn get(&self, id: u32) -> Option<&[u8]> {
-        if let Some(text) = self.shared.as_ref().and_then(|pool| pool.texts.get(id as usize)) {
+        if let Some(text) = self.shared.as_ref().and_then(|pool| pool.get(id)) {
             return Some(text);
         }
         self.held.get(&id).or_else(|| self.pinned.get(&id)).map(|text| &**text).or_else(|| self.restored.iter().find_map(|table| table.get(id)))
@@ -1970,7 +2013,7 @@ impl Strings {
 
     pub fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> {
         let own = self.held.iter().chain(&self.pinned).map(|(&id, text)| (id, &**text));
-        let shared = self.shared.iter().flat_map(|pool| pool.texts.iter().enumerate().map(|(id, text)| (id as u32, &**text)));
+        let shared = self.shared.iter().flat_map(|pool| (0..pool.ends.len() as u32).map(|id| (id, SharedTexts::at(&pool.bytes, &pool.ends, id))));
         shared.chain(own).chain(self.restored.iter().flat_map(|table| table.iter()).filter(|&(id, _)| !self.held.contains_key(&id) && !self.pinned.contains_key(&id)))
     }
 
@@ -2056,7 +2099,7 @@ impl Strings {
     }
 
     fn named(&mut self, id: u32, source: &mut dyn StringSource) -> io::Result<()> {
-        if id >= self.next || self.shared.as_ref().is_some_and(|pool| (id as usize) < pool.texts.len()) || self.held.contains_key(&id) {
+        if id >= self.next || self.shared.as_ref().is_some_and(|pool| (id as usize) < pool.ends.len()) || self.held.contains_key(&id) {
             return Ok(());
         }
         if self.pinned.contains_key(&id) {
@@ -2658,7 +2701,7 @@ impl Store {
 
     pub fn begin_run_with_shared_texts(&mut self, first_hour: i32, shared: Arc<SharedTexts>) {
         self.begin_run(first_hour);
-        self.strings.next = shared.texts.len() as u32;
+        self.strings.next = shared.ends.len() as u32;
         self.strings.shared = Some(shared);
     }
 

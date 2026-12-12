@@ -101,7 +101,16 @@ struct Worker {
 
 impl Worker {
     fn new(reading: Reading) -> Self {
-        Self { tables: reading.tables().with_follow(recording::Follow::Capped), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
+        Self { tables: reading.secondary_tables(), declared: BTreeMap::new(), seeded_ticket: 0, at: None }
+    }
+
+    fn release_while_paused(&mut self) {
+        if !self.declared.is_empty() || self.at.is_some() {
+            self.tables.clear_for_pause();
+            self.declared.clear();
+            self.seeded_ticket = 0;
+            self.at = None;
+        }
     }
 
     fn step_once(&mut self, shared: &Shared) -> bool {
@@ -220,6 +229,14 @@ impl LookAhead {
                     }
                     let mut state = lock(&worker_shared.state);
                     while !state.stop && (!state.active || state.blocked || state.ready.len() >= DEPTH) {
+                        if !state.active {
+                            drop(state);
+                            worker.release_while_paused();
+                            state = lock(&worker_shared.state);
+                            if state.stop || state.active {
+                                break;
+                            }
+                        }
                         state = worker_shared.wake.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
                     if state.stop {
@@ -284,6 +301,7 @@ impl LookAhead {
         state.ready.clear();
         state.tail = None;
         state.blocked = false;
+        self.shared.wake.notify_one();
     }
 
     pub(super) fn follow(&self, revision: Revision, line: LineId, anchor: Hour, stride: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving]) {
