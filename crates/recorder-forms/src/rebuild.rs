@@ -1241,15 +1241,17 @@ fn apply_standing(
     while *standing_pos < runs.len() && runs[*standing_pos].0 < hour {
         *standing_pos += 1;
     }
+    let previous = *last_standing;
     while *standing_pos < runs.len() && runs[*standing_pos].0 == hour {
         let st = runs[*standing_pos].1;
         *standing_pos += 1;
         if *last_standing != Some(st) {
-            let status = standing_to_status(store, lex, st)?;
-            store.status(tidx, status, true, None, false)?;
+            *current_status = standing_to_status(store, lex, st)?;
             *last_standing = Some(st);
-            *current_status = status;
         }
+    }
+    if previous != *last_standing || matches!(*current_status, Status::Truncated { .. }) {
+        store.status(tidx, *current_status, true, None, false)?;
     }
     Ok(())
 }
@@ -1270,6 +1272,25 @@ fn birth_state_row(store: &mut Store, tidx: usize, ord_to_slot: &mut [u32], miss
 }
 
 impl StateStream {
+    fn read_witnesses(&self, store: &mut Store, is_first: bool) -> io::Result<()> {
+        if self.read_col.is_none() || !matches!(self.current_status, Status::Truncated { .. }) {
+            return Ok(());
+        }
+        let mut slots: Vec<u32> = self
+            .ord_to_slot
+            .iter()
+            .zip(&self.read_flags)
+            .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
+            .collect();
+        slots.sort_unstable();
+        let mut changes = store.table(self.table.index())?;
+        changes.read_rows(&slots)?;
+        if !is_first {
+            changes.read_done();
+        }
+        Ok(())
+    }
+
     fn schedule(&mut self, table: &TableDir) {
         let next_standing = table.standings.runs().get(self.standing_pos).map_or(Hour::MAX, |&(hour, _)| hour);
         self.next_hour = self
@@ -1349,16 +1370,7 @@ impl TableStream {
                     if let Some(rc) = st.read_col.as_mut() {
                         rc.finish_first(hour);
                     }
-                    if st.read_col.is_some() && matches!(st.current_status, Status::Truncated { .. }) {
-                        let mut read_slots: Vec<u32> = st
-                            .ord_to_slot
-                            .iter()
-                            .zip(&st.read_flags)
-                            .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
-                            .collect();
-                        read_slots.sort_unstable();
-                        store.table(tidx)?.read_rows(&read_slots)?;
-                    }
+                    st.read_witnesses(store, is_first)?;
                     st.schedule(tdir);
                     return Ok(());
                 }
@@ -1434,12 +1446,10 @@ impl TableStream {
                     }
                 }
 
-                let mut read_dirty = false;
                 if let Some(rc) = st.read_col.as_mut() {
                     let read_flags = &mut st.read_flags;
                     rc.drain_hour(file, hour, keep_ord, |ord, cell| {
                         read_flags[ord as usize] = matches!(cell, FCell::Value(FValue::Number(1)));
-                        read_dirty = true;
                         Ok(())
                     })?;
                 }
@@ -1459,16 +1469,7 @@ impl TableStream {
                     })?;
                 }
 
-                if has_read && matches!(st.current_status, Status::Truncated { .. }) && read_dirty {
-                    let mut read_slots: Vec<u32> = st
-                        .ord_to_slot
-                        .iter()
-                        .zip(&st.read_flags)
-                        .filter_map(|(&slot, &flag)| (flag && slot != UNPLACED).then_some(slot))
-                        .collect();
-                    read_slots.sort_unstable();
-                    store.table(tidx)?.read_rows(&read_slots)?;
-                }
+                st.read_witnesses(store, is_first)?;
                 st.schedule(tdir);
                 Ok(())
             }
@@ -1784,6 +1785,12 @@ impl<'a> ShardWorker<'a> {
                     {
                         carry.write(&mut ft, &mut dataset.fold, is_first);
                     }
+                    if hour == run_through {
+                        RecordedForms::end(dataset, &mut ft, hour)?;
+                        if dataset.carry.as_ref().is_some_and(|carry| carry.is_blind()) || dataset.withheld.is_some() {
+                            self.seeded_ok.insert(dataset.name.clone(), false);
+                        }
+                    }
                 }
             }
             WorkerKind::Engaged(engaged) => {
@@ -1807,16 +1814,6 @@ impl<'a> ShardWorker<'a> {
         through: Hour,
         facts: &Facts,
     ) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>, HashMap<Hour, CompressedBlob>)> {
-        if let WorkerKind::Datasets { datasets, .. } = &mut self.kind {
-            let (reg, rw) = self.writer.run_with_forms();
-            let mut ft = FormTables::new(reg, rw);
-            for dataset in datasets.iter_mut() {
-                RecordedForms::end(dataset, &mut ft, through)?;
-                if dataset.carry.as_ref().is_some_and(|carry| carry.is_blind()) || dataset.withheld.is_some() {
-                    self.seeded_ok.insert(dataset.name.clone(), false);
-                }
-            }
-        }
         let shard = if let Some(&uses) = self.capture_at.get(&through) {
             let shard = self.writer.finish(through)?;
             Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, &mut self.hour_stores, &store, through, uses, facts, true)?;
@@ -2347,14 +2344,11 @@ fn rebuild_bucket_run<'a>(
                     }
                     let dataset = &mut group[d];
                     let name = dataset.name.clone();
-                    let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
                     if loaded_first_set.contains(&d) {
-                        if let FoldSnapshot::Ready(folds) = &mut cp.fold {
-                            let _ = folds.pop();
-                        }
                         outcomes.insert(d, Ok(()));
                         continue;
                     }
+                    let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
                     match &mut cp.fold {
                         FoldSnapshot::Ready(folds) => match folds.pop() {
                             Some(mut ready) => {
@@ -2507,72 +2501,7 @@ fn rebuild_bucket_run<'a>(
 
     let slice_filter = if task.engaged { None } else { slice_reads_filter(&task.forms) };
     let mut store = make_store(&needed_tables, first, shared);
-    let mut streams: Vec<TableStream> = needed_tables
-        .iter()
-        .map(|(table, cols, _)| -> io::Result<TableStream> {
-            let tid = TableId::from(*table);
-            let Some(tdir_idx) = dir.tables.iter().position(|t| t.spec.table == tid) else {
-                return Ok(TableStream::Missing(*table));
-            };
-            let tdir = &dir.tables[tdir_idx];
-            if LOGS.contains(table) {
-                let kinds = store.kinds(table.index()).to_vec();
-                Ok(TableStream::Log(Box::new(LogTableStream {
-                    table: *table,
-                    tdir_idx,
-                    cols: cols.clone(),
-                    kinds,
-                    log: LogStream::new(tdir),
-                    standing_pos: 0,
-                    last_standing: None,
-                    current_status: Status::NotRecorded,
-                    log_forgotten: 0,
-                    log_appended: 0,
-                })))
-            } else {
-                let keys = src.keys(tdir).map_err(io::Error::from)?;
-                let key_len = keys.len();
-                let keep_ord = (*table == RecordedTable::SliceReads)
-                    .then_some(slice_filter.as_deref())
-                    .flatten()
-                    .map(|allowed| keys.keys().iter().map(|&k| allowed.contains(&((k >> 32) as u32))).collect());
-                let alive_idx = tdir.spec.column(Field::Alive).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{table:?} has no alive column")))?;
-                let alive = ColStream::open(src, tdir, alive_idx)?;
-                let slot_col = tdir.spec.column(Field::Slot).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
-                let read_col = tdir.spec.column(Field::Read).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
-                let mut val_cols = Vec::with_capacity(cols.len());
-                let mut missing_cols = Vec::new();
-                for &c in cols {
-                    if let Some(ci) = tdir.spec.column(Field::Value(c as u16)) {
-                        val_cols.push((c, ColStream::open(src, tdir, ci)?));
-                    } else {
-                        missing_cols.push(c);
-                    }
-                }
-                let read_flags = if read_col.is_some() { vec![false; key_len] } else { Vec::new() };
-                Ok(TableStream::State(Box::new(StateStream {
-                    table: *table,
-                    tdir_idx,
-                    key_map: keys,
-                    keep_ord,
-                    needed_cols: cols.clone(),
-                    missing_cols,
-                    alive,
-                    slot_col,
-                    read_col,
-                    val_cols,
-                    ord_to_slot: vec![UNPLACED; key_len],
-                    read_flags,
-                    standing_pos: 0,
-                    last_standing: None,
-                    current_status: Status::NotRecorded,
-                    next_hour: first,
-                    born_scratch: Vec::new(),
-                    slot_scratch: Vec::new(),
-                })))
-            }
-        })
-        .collect::<io::Result<Vec<_>>>()?;
+    let mut streams = open_streams(src, dir, &needed_tables, &store, slice_filter.as_deref())?;
 
     let cancel = tracker.cancel_flag();
     let mut progress_acc = 0usize;
@@ -2612,6 +2541,82 @@ fn rebuild_bucket_run<'a>(
     Ok((shard, handoff))
 }
 
+fn open_streams(
+    src: &RecordingFile,
+    dir: &RunDir,
+    needed_tables: &[(RecordedTable, Vec<usize>, bool)],
+    store: &Store,
+    slice_filter: Option<&[u32]>,
+) -> io::Result<Vec<TableStream>> {
+    let first = dir.start.first;
+    needed_tables
+        .iter()
+        .map(|(table, cols, _)| -> io::Result<TableStream> {
+            let tid = TableId::from(*table);
+            let Some(tdir_idx) = dir.tables.iter().position(|t| t.spec.table == tid) else {
+                return Ok(TableStream::Missing(*table));
+            };
+            let tdir = &dir.tables[tdir_idx];
+            if LOGS.contains(table) {
+                let kinds = store.kinds(table.index()).to_vec();
+                Ok(TableStream::Log(Box::new(LogTableStream {
+                    table: *table,
+                    tdir_idx,
+                    cols: cols.clone(),
+                    kinds,
+                    log: LogStream::new(tdir),
+                    standing_pos: 0,
+                    last_standing: None,
+                    current_status: Status::NotRecorded,
+                    log_forgotten: 0,
+                    log_appended: 0,
+                })))
+            } else {
+                let keys = src.keys(tdir).map_err(io::Error::from)?;
+                let key_len = keys.len();
+                let keep_ord = (*table == RecordedTable::SliceReads)
+                    .then_some(slice_filter)
+                    .flatten()
+                    .map(|allowed| keys.keys().iter().map(|&k| allowed.contains(&((k >> 32) as u32))).collect());
+                let alive_idx = tdir.spec.column(Field::Alive).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{table:?} has no alive column")))?;
+                let alive = ColStream::open(src, tdir, alive_idx)?;
+                let slot_col = tdir.spec.column(Field::Slot).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
+                let read_col = tdir.spec.column(Field::Read).map(|ci| ColStream::open(src, tdir, ci)).transpose()?;
+                let mut val_cols = Vec::with_capacity(cols.len());
+                let mut missing_cols = Vec::new();
+                for &c in cols {
+                    if let Some(ci) = tdir.spec.column(Field::Value(c as u16)) {
+                        val_cols.push((c, ColStream::open(src, tdir, ci)?));
+                    } else {
+                        missing_cols.push(c);
+                    }
+                }
+                let read_flags = if read_col.is_some() { vec![false; key_len] } else { Vec::new() };
+                Ok(TableStream::State(Box::new(StateStream {
+                    table: *table,
+                    tdir_idx,
+                    key_map: keys,
+                    keep_ord,
+                    needed_cols: cols.clone(),
+                    missing_cols,
+                    alive,
+                    slot_col,
+                    read_col,
+                    val_cols,
+                    ord_to_slot: vec![UNPLACED; key_len],
+                    read_flags,
+                    standing_pos: 0,
+                    last_standing: None,
+                    current_status: Status::NotRecorded,
+                    next_hour: first,
+                    born_scratch: Vec::new(),
+                    slot_scratch: Vec::new(),
+                })))
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2630,6 +2635,39 @@ mod tests {
         assert_eq!(slot, 3);
         assert_eq!(view.value(trailing, slot), SValue::Unrecorded, "a column the file does not hold reads as not recorded");
         assert!(held.iter().all(|&col| view.value(col, slot) != SValue::Unrecorded), "a column the file holds reads as it holds it");
+    }
+
+    #[test]
+    fn consecutive_truncated_reads_report_which_rows_changed_witness() {
+        use recording_format::{Refresh, RunStart, StartReason, TableSpec};
+
+        let table = RecordedTable::CountryFactories;
+        let run = RunId(0);
+        let mut writer = FileWriter::create(Vec::new()).unwrap();
+        let start = RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None };
+        let state = writer.begin_run(run, start).unwrap().declare(TableSpec::state(table.into(), Refresh::Hourly, true, &[]).slotted());
+        for hour in 0..3 {
+            let rows = writer.run(run).unwrap().state(state).unwrap();
+            rows.standing(if hour == 0 { Standing::Complete } else { Standing::Truncated { missing: 1 } });
+            for slot in [3u32, 4] {
+                let ordinal = rows.born(u128::from(slot));
+                rows.slot(ordinal, slot);
+                rows.read(ordinal, hour + 2 == slot as i32);
+            }
+            writer.end_hour(run, hour).unwrap();
+        }
+        writer.finish_run(run).unwrap();
+        let file = RecordingFile::open(Arc::new(writer.into_sink())).unwrap();
+        let dir = file.run_dir(run).unwrap();
+        let tables = [(table, Vec::new(), false)];
+        let mut store = make_store(&tables, 0, &Arc::default());
+        let mut streams = open_streams(&file, &dir, &tables, &store, None).unwrap();
+        for hour in 0..3 {
+            store.begin_hour(hour, &[]).unwrap();
+            streams[0].apply_hour(&file, &dir, &Lexicon::default(), &mut store, hour == 0, hour).unwrap();
+            store.settle();
+        }
+        assert_eq!(store.log().tables[table.index()].witnessed, [3, 4]);
     }
 
     #[test]

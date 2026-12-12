@@ -3205,3 +3205,121 @@ fn a_run_that_starts_at_its_parents_last_hour_counts_what_the_parent_read_there_
         assert!(unbroken == resumed, "the forms written after a stop at hour {stop} differ from an unbroken run: {}", where_forms_differ(&unbroken, &resumed));
     }
 }
+
+#[test]
+fn rebuilding_sibling_loads_keeps_the_previous_hour_for_the_child_whose_counters_fell_behind() {
+    use dataset::testing::{recording_runs, snapshot};
+    use replay_data::rows::{ClockRow, TableId as Raw};
+
+    let runs = [(0, 2), (1, 1), (1, 1)];
+    let source = recording_runs(&runs, |synthetic, run, ordinal| {
+        let hour = runs[run as usize].0 + ordinal as i32;
+        let count = if run == 2 { 9 } else { hour * 10 };
+        snapshot(synthetic, Raw::Clock, &[ClockRow { hour, multiplayer_random_count: Some(count), ..ClockRow::default() }]);
+    });
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writer = packed_writer();
+    for (index, (first, hours)) in runs.into_iter().enumerate() {
+        let id = RunId(index as u32);
+        let mut begun = start(first);
+        if index != 0 {
+            begun.join = Some(Join { parent: RunId(0), hour: first, evidence: Evidence::Counters, carried: true });
+        }
+        writer.begin_run(id, begun).unwrap();
+        let (mut registry, run) = writer.run_with_forms(id).unwrap();
+        let mut transposer = Transposer::declare(&mut registry, run, &raw).unwrap();
+        let mut cursor = source.cursor(id.0, &[]);
+        for hour in first..first + hours as i32 {
+            cursor.at(hour, hour == first);
+            transposer.hour(cursor.store(), writer.run(id).unwrap(), hour).unwrap();
+            writer.end_hour(id, hour).unwrap();
+        }
+        writer.finish_run(id).unwrap();
+    }
+    let original = RecordingFile::open(Arc::new(writer.into_sink())).unwrap();
+    let (bytes, _) = crate::rebuild::rebuild_to_memory(&original, &Facts::default(), &Default::default()).unwrap();
+    let rebuilt = RecordingFile::open(Arc::new(bytes)).unwrap();
+    let spending = rebuilt.root().forms.iter().position(|decl| decl.name.starts_with("politics.power-spending")).unwrap();
+    for child in [RunId(1), RunId(2)] {
+        let dir = rebuilt.run_dir(child).unwrap();
+        let carry = dir.tables.iter().find(|t| t.spec.table == TableId::Carry(FormId(spending as u16))).unwrap();
+        assert_eq!(carry.standings.at(1), Some(Standing::Complete), "child {child:?}");
+    }
+}
+
+#[test]
+fn finishing_a_recording_persists_the_last_unanswered_choice_and_its_carry() {
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use native_politics::feed_logs::{AWAITING, SCRIPT_EVENT, STOPPED, choice};
+    use replay_data::event_feed_rows::{EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource};
+    use replay_data::rows::{FeedEventRow, Recorded as Held, TableId as Raw, TagNameRow};
+
+    let source = recording_runs(&[(0, 3)], |synthetic, _, ordinal| {
+        let hour = ordinal as i32;
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        let mut events = Vec::new();
+        let mut feed = Vec::new();
+        if hour == 1 {
+            events.push(EventFeedEvent {
+                sequence: 2, generation: 1, hour, source: EventFeedSource::ScriptState,
+                actor: EventFeedCountry::default(), target: EventFeedCountry::default(), cause: Held::NotRecorded,
+                script: Some(EventFeedScript {
+                    instance: Some(70),
+                    change: Some(EventFeedScriptChange::PendingStored { due_hour: 40 }),
+                    ..Default::default()
+                }),
+            });
+            feed.push(FeedEventRow {
+                generation: 1, sequence: 1, hour, read_hour: hour, kind: SCRIPT_EVENT, instance: Some(70),
+                actor_id: Held::Value(100), target_id: Held::Value(100), token: Held::Value(b"pending".to_vec()),
+                ..Default::default()
+            });
+        }
+        let count = events.len() as u64;
+        snapshot(synthetic, Raw::EventFeedHistory, &[EventFeedHistoryRow {
+            generation: 1, read_hour: hour, coverage: EventFeedCoverage::Complete,
+            counts: Some(EventFeedCounts { acquired: count, settled: count, failed: 0, rejected: 0 }),
+            outstanding: 0, failure: None, script_refusals: 0, events,
+            script_tokens: Vec::new(), script_scopes: Vec::new(), windows: Default::default(),
+        }]);
+        snapshot(synthetic, Raw::FeedEvents, &feed);
+    });
+    let facts = taken_up_facts();
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let name = "politics.event-choices";
+    let registration = registration(name).unwrap();
+    let descriptor = registration.descriptor();
+    let instance = descriptor.instance(descriptor.defaults());
+    for (first, last) in [(1, 1), (0, 1), (0, 2)] {
+        let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+        let mut cursor = source.cursor(0, &[]);
+        for hour in first..=last {
+            cursor.at(hour, hour == first);
+            writing.hour(cursor.store(), 0, hour, true).unwrap();
+        }
+        writing.writer.commit().unwrap();
+        let before = RecordingFile::open(Arc::new(writing.writer.sink().clone())).unwrap();
+        let resolution = |file: &RecordingFile, hour| {
+            let dir = file.run_dir(RunId(0)).unwrap();
+            let log = log_at_hour(file, &dir, &file.lexicon(&dir).unwrap(), name, hour);
+            log.occurrences[0].cells[choice::RESOLVED].clone()
+        };
+        assert!(matches!(resolution(&before, last), Cell::Value(widget_data::Value::NotApplicable(reason)) if reason.as_str() == AWAITING));
+        let live = RecordingFile::open(Arc::new(writing.into_bytes())).unwrap();
+        let options = crate::rebuild::RebuildOptions { force_stale: BTreeSet::from([name.to_owned()]), ..Default::default() };
+        let (bytes, _) = crate::rebuild::rebuild_to_memory(&live, &facts, &options).unwrap();
+        let rebuilt = RecordingFile::open(Arc::new(bytes)).unwrap();
+        for file in [&live, &rebuilt] {
+            if last > 1 {
+                assert_eq!(resolution(file, 1), resolution(&before, 1));
+            }
+            assert_eq!(resolution(file, last), Cell::Value(widget_data::Value::NotRecorded(dataset::rows::reason(STOPPED))));
+            let dir = file.run_dir(RunId(0)).unwrap();
+            let (crate::carry::Handed::Whole(records), _) = crate::carry::parent_records_at(file, &dir, name, None, last).unwrap() else { panic!("whole carry") };
+            let Folding::Stream(mut log) = Folding::open(registration, &instance, &facts) else { panic!("event log") };
+            log.import(&records).unwrap();
+            assert!(!log.ended(last), "the carry already records the end of tracking");
+        }
+    }
+}

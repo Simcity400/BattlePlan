@@ -12,14 +12,14 @@ use crate::directory::{
     TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
 };
 use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
-use crate::epoch::{CHUNK as SNAPSHOT_CHUNK, ChangeRun, EpochSink, SnapshotBuilder, decode_parts_streaming, encode_epoch_owned, encode_part};
+use crate::epoch::{CHUNK as SNAPSHOT_CHUNK, ChangeRun, EpochSink, SnapshotBuilder, decode_parts_streaming, encode_epoch, encode_epoch_owned, encode_part, head_snapshot_range, stored_run};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;
 use crate::ids::{Field, FormId, Hour, Key, Ordinal, RunId, StringId, TableId, year_of};
 use crate::keys::{decode_keys, encode_keys};
 use crate::lexicon::LexiconWriter;
 use crate::log::{AmendWriter, LogBlockWriter};
-use crate::read_at::{ReadAt, Sink};
+use crate::read_at::{ReadAt, Sink, SinkRead};
 use crate::refused::Refused;
 use crate::standing::Standing;
 
@@ -223,6 +223,31 @@ fn put<S: Sink>(sink: &mut S, codec: Codec, raw: Vec<u8>) -> io::Result<Extent> 
     let offset = sink.len();
     sink.append(&stored)?;
     Ok(Extent { offset, stored: stored.len() as u32, raw: raw_length, codec, check: check(&stored) })
+}
+
+fn close_before_last_hour<S: Sink>(entry: &mut EpochEntry, sink: &mut S, codec: Codec) -> io::Result<()> {
+    let last = entry.last;
+    entry.last -= 1;
+    entry.closed = true;
+    let tail = entry.parts.len() - 1;
+    let Some(part) = entry.parts.last_mut().filter(|part| part.through == last) else { return Ok(()) };
+    let raw = part.extent.read_from(&SinkRead(sink), sink.len())?;
+    let mut stored = stored_run(&raw)?;
+    stored.run.discard_last_hour(last, stored.kind)?;
+    entry.changes -= part.changes;
+    let encoded = if tail == 0 {
+        encode_epoch(stored.kind, entry.first, entry.last, entry.keys as usize, &raw[head_snapshot_range(&raw)?], &stored.run)
+    } else if stored.run.is_empty() {
+        entry.parts.split_off(tail);
+        return Ok(());
+    } else {
+        encode_part(stored.kind, part.after, entry.last, &stored.run)
+    };
+    part.extent = put(sink, codec, encoded)?;
+    part.through = entry.last;
+    part.changes = stored.run.len() as u32;
+    entry.changes += part.changes;
+    Ok(())
 }
 
 const KEY_CHUNK_SHIFT: u32 = 11;
@@ -3727,6 +3752,37 @@ impl StateTable {
         self.next_settle = next_settle;
     }
 
+    fn finish_changes<S: Sink>(&mut self, first: Hour, last: Hour, dir: &mut TableDir, sink: &mut S, codec: Codec, out: &mut Vec<Pending>) -> io::Result<()> {
+        let Some((keys, ..)) = self.prepare_end_hour(last, first) else { return Ok(()) };
+        for at in self.dirty_cols.drain(..) {
+            let column = &mut self.columns[at];
+            let held = &mut dir.columns[at];
+            if let Some(open) = &mut column.open && open.written < last {
+                if !open.run.discard_last_hour(last, column.kind)? {
+                    column.apply(last, keys, false);
+                    continue;
+                }
+                if let Some(piece) = column.close(last - 1) {
+                    out.push(Pending::Epoch { table: self.index, column: at as u32, piece });
+                }
+            } else {
+                column.open = None;
+                if held.recent.last().is_some_and(|entry| entry.first == last) {
+                    held.recent.pop();
+                }
+                if held.recent.is_empty() && let Some(extent) = held.years.iter_mut().rev().find_map(Option::take) {
+                    held.recent = YearPage::decode(&extent.read_from(&SinkRead(sink), sink.len())?)?.epochs;
+                }
+            }
+            if let Some(entry) = held.recent.last_mut().filter(|entry| entry.last == last) {
+                close_before_last_hour(entry, sink, codec)?;
+            }
+            column.apply(last, keys, false);
+            column.open_at(last, keys);
+        }
+        Ok(())
+    }
+
     fn close_all(&mut self, last: Hour, out: &mut Vec<Pending>) {
         for (at, column) in self.columns.iter_mut().enumerate() {
             if let Some(piece) = column.close(last) {
@@ -5837,10 +5893,16 @@ impl<S: Sink> FileWriter<S> {
         let mut pending_raw = 0usize;
         for tidx in 0..table_count {
             let before = pending.len();
-            match &mut self.runs[at].tables[tidx] {
+            let run = &mut self.runs[at];
+            match &mut run.tables[tidx] {
                 TableWriter::State(table) => {
                     match (finish, last) {
-                        (true, Some(last)) => table.close_all(last, &mut pending),
+                        (true, Some(last)) => {
+                            if table.dirty {
+                                table.finish_changes(run.dir.start.first, last, &mut run.dir.tables[tidx], &mut self.sink, self.codec, &mut pending)?;
+                            }
+                            table.close_all(last, &mut pending);
+                        }
                         (false, Some(last)) => table.commit_all(last, &mut pending),
                         (_, None) => {}
                     }
@@ -5849,7 +5911,12 @@ impl<S: Sink> FileWriter<S> {
                         table.trim_after_commit(self.tight_memory, last);
                     }
                 }
-                TableWriter::Log(table) => table.flush(&mut pending),
+                TableWriter::Log(table) => {
+                    if finish && let Some(last) = last {
+                        table.end_hour(last, &mut pending);
+                    }
+                    table.flush(&mut pending);
+                }
             }
             for item in &pending[before..] {
                 pending_raw += match item {
