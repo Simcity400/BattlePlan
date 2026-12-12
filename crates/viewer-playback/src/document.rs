@@ -6391,6 +6391,7 @@ mod tests {
             exact: None,
             anchor: None,
             present: None,
+            zoom: None,
         };
         let resource = Batch::loose(vec![quad(1)]);
         let raid = Batch::loose(vec![quad(2)]);
@@ -6447,6 +6448,7 @@ mod tests {
             exact: None,
             anchor: None,
             present: None,
+            zoom: None,
         };
         let groups: Vec<Batch> = (0..7)
             .map(|group| Batch::loose(vec![quad(group)]))
