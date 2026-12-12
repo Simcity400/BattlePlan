@@ -9363,7 +9363,7 @@ mod tests {
     #[test]
     fn closing_app_mid_update_cancels_joins_and_cleans_up_refresh_temp() {
         use std::io::Write;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
         let dir = std::env::temp_dir().join(format!("battleplan-shell-close-mid-update-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -9392,16 +9392,12 @@ mod tests {
         assert!(matches!(reader.native().recorded().views, replay::campaign::recorded::Views::Stale { .. }));
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-        let cancel_on_progress = Arc::clone(&cancel);
         let tx_progress = tx.clone();
         let progress = Arc::new(move |update: replay::campaign::recorded::UpdateProgress| {
-            let _ = tx_progress.send(super::RefreshSignal::Progress(update));
             let _ = entered_tx.send(());
-            while !cancel_on_progress.load(Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            let _ = tx_progress.send(super::RefreshSignal::Progress(update));
         });
         let control = replay::campaign::recorded::OpenControl { cancel: Some(Arc::clone(&cancel)), progress: Some(progress) };
         let path_bg = path.clone();
@@ -9426,7 +9422,7 @@ mod tests {
             },
         );
         let mut cancelled = Vec::new();
-        entered_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("refresh entered progress");
+        entered_rx.recv().expect("refresh entered progress");
         assert!(replay::campaign::recorded::Recorded::is_refresh_active(&path));
 
         super::join_refresh_handles(&mut active, &mut cancelled);
