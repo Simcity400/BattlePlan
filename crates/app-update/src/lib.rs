@@ -523,7 +523,7 @@ impl Updates {
     }
 
     pub fn check(&self) -> Result<UpdateState, String> {
-        let ((saved, channel, build_channel), slot) = self.start(Action::Check, |inner| {
+        let (request, slot) = self.start(Action::Check, |inner| {
             let saved = (self.load_channel)();
             let channel = match &saved {
                 Ok(saved) => saved.unwrap_or(inner.state.build.channel()),
@@ -532,14 +532,19 @@ impl Updates {
             if channel != inner.state.channel {
                 inner.state.channel = channel;
                 Self::forget_offer(inner);
+            } else if inner.package.is_some() && saved.is_ok() {
+                return Ok(None);
             }
             if inner.update.is_none() {
                 inner.state.status = Status::Checking;
                 inner.state.error_context = None;
                 inner.state.message = None;
             }
-            Ok((saved, channel, inner.state.build.channel()))
+            Ok(Some((saved, channel, inner.state.build.channel())))
         })?;
+        let Some((saved, channel, build_channel)) = request else {
+            return Ok(slot.finish(|_| {}));
+        };
         let result = self.offer(saved, channel, channel != build_channel);
         let manual = result.as_ref().ok().and_then(Option::as_ref).and_then(|update| self.target.manual(update));
         let state = slot.finish(|inner| {
@@ -549,15 +554,7 @@ impl Updates {
             inner.state.checked_at = now_ms();
             match result {
                 Ok(Some(update)) => {
-                    let kept = inner.package.is_some() && inner.state.downloaded_version.as_deref() == Some(update.version.as_str());
-                    if kept {
-                        inner.state.status = Status::Downloaded;
-                    } else {
-                        inner.package = None;
-                        inner.state.downloaded_version = None;
-                        inner.state.install_blocked = None;
-                        inner.state.status = Status::Available;
-                    }
+                    inner.state.status = Status::Available;
                     inner.state.available_version = Some(update.version.clone());
                     inner.state.releases = update.releases.clone();
                     inner.state.unlisted = update.unlisted;
@@ -1089,8 +1086,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&profile);
         std::fs::create_dir_all(&profile).unwrap();
         let signer = EphemeralKey::from_seed([0x37; 32], [0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x33, 0x44]);
+        let host = Arc::new(App::default());
         let build = |base: String, package: feed::Package, target: os::Target| -> Arc<Updates> {
-            let mut updates = updates(Arc::default(), |_| {});
+            let mut updates = updates(Arc::clone(&host), |_| {});
             let (load, save) = (profile.clone(), profile.clone());
             let state = &mut updates.inner.get_mut().unwrap().state;
             (state.channel, state.build) = (Channel::Nightly, Build::Nightly);
@@ -1127,8 +1125,9 @@ mod tests {
         let (listener, base) = bind();
         let platform = platform(&profile, &base, "0.1.1", &sign);
         let manifest = format!(r#"{{"version":"0.1.1","platforms":{{{}}}}}"#, platform.entry).into_bytes();
-        let server = serve_on(listener, HashMap::from([(feed_path, manifest), (platform.route.clone(), platform.payload.clone())]), 2);
+        let server = serve_on(listener.try_clone().unwrap(), HashMap::from([(feed_path.clone(), manifest), (platform.route.clone(), platform.payload.clone())]), 2);
         let (installed, _scratch) = (platform.installed, platform._scratch);
+        let other = build(base.clone(), platform.package.clone(), idle_target());
         let native = build(base, platform.package, platform.target);
         let offered = native.check().unwrap();
         assert_eq!(offered.channel, Channel::Stable, "the shared updates.json channel carried over");
@@ -1137,6 +1136,19 @@ mod tests {
         assert_eq!(offered.manual, None, "this install replaces itself");
         let downloaded = native.download().unwrap();
         assert_eq!((downloaded.status, downloaded.downloaded_version.as_deref()), (Status::Downloaded, Some("0.1.1")));
+        server.join().unwrap();
+
+        let newer = format!(r#"{{"version":"0.1.2","platforms":{{{}}}}}"#, platform.entry).into_bytes();
+        let server = serve_on(listener, HashMap::from([(feed_path, newer)]), 1);
+        *host.blocked.lock().unwrap() = Some(RECORDING.into());
+        native.scheduled(true);
+        let waiting = native.state();
+        assert_eq!(waiting.downloaded_version.as_deref(), Some("0.1.1"), "a newer release must not discard the verified download");
+        assert_eq!(waiting.install_blocked.as_deref(), Some(RECORDING));
+        assert_eq!(other.check().unwrap().available_version.as_deref(), Some("0.1.2"), "the other app can still discover the new offer");
+        *host.blocked.lock().unwrap() = None;
+        native.scheduled(false);
+        assert_eq!(native.state().install_blocked, None);
         native.install().unwrap();
         installed();
         server.join().unwrap();
