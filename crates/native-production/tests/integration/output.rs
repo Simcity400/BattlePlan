@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset_fixtures::{Dark, Held};
-use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, EquipmentLogistics, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, Names, Registration, State};
@@ -45,6 +45,24 @@ struct LossDefs {
 }
 
 impl DefinitionSource for LossDefs {
+    fn equipment_logistics(&self, archetype: &str) -> Result<EquipmentLogistics, String> {
+        let category = match archetype {
+            "zq_cannon_arch" | "zq_transport_arch" => 1,
+            "zq_freighter_arch" => 2,
+            "zq_locomotive_arch" => 4,
+            _ => return Err(format!("No recorded archetype {archetype}")),
+        };
+        Ok(EquipmentLogistics { category, supply_truck: archetype == "zq_transport_arch" })
+    }
+
+    fn unit_category_mask(&self, name: &str) -> Result<Option<u64>, String> {
+        Ok(match name {
+            "convoy" => Some(2),
+            "train" => Some(4),
+            _ => None,
+        })
+    }
+
     fn equipment_type_icon(&self, archetype: &str, _: Option<&str>) -> Result<Option<String>, String> {
         Ok((self.type_icons && archetype == "zq_cannon_arch").then(|| "GFX_zq_cannon_type".to_owned()))
     }
@@ -132,6 +150,10 @@ fn output_campaign() -> Campaign {
         LexicalTokenRow { token: 42, literal: b"zq_cannon_arch".to_vec() },
         LexicalTokenRow { token: 43, literal: b"zq_skiff_arch".to_vec() },
         LexicalTokenRow { token: 44, literal: b"zq_glider_arch".to_vec() },
+        LexicalTokenRow { token: 45, literal: b"zq_transport_arch".to_vec() },
+        LexicalTokenRow { token: 46, literal: b"zq_unidentified_arch".to_vec() },
+        LexicalTokenRow { token: 47, literal: b"zq_freighter_arch".to_vec() },
+        LexicalTokenRow { token: 48, literal: b"zq_locomotive_arch".to_vec() },
     ];
     let variants = [
         VariantDefinitionRow { id: rifle_a, equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk1".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_mk1".to_vec(), ..Default::default() },
@@ -198,8 +220,11 @@ fn output_campaign() -> Campaign {
             StockByVariantRow { slot: slot_a, variant: rifle_a, amount: Recorded::Value(50_000_000 + i64::from(h) * 1_000_000), positions: Recorded::Value(1) },
             StockByVariantRow { slot: slot_a, variant: rifle_b, amount: Recorded::Value(25_000_000), positions: Recorded::Value(1) },
             StockByVariantRow { slot: slot_a, variant: cannon_v, amount: Recorded::Value(10_000_000), positions: Recorded::Value(1) },
-            StockByVariantRow { slot: slot_b, variant: cannon_v, amount: Recorded::Value(4_000_000), positions: Recorded::Value(1) },
         ];
+        if h != 2 {
+            let amount = Recorded::Value(if h == 1 { 0 } else { 4_000_000 });
+            stock_rows.push(StockByVariantRow { slot: slot_b, variant: cannon_v, amount, positions: Recorded::Value(1) });
+        }
         if h == 4 {
             stock_rows.push(StockByVariantRow { slot: slot_b, variant: untyped_v, amount: Recorded::Value(2_000_000), positions: Recorded::Value(1) });
         }
@@ -211,10 +236,20 @@ fn output_campaign() -> Campaign {
             ProductionLineRow { handle: 2, country: KQA, kind: 1, variant: ship_v, active_factories: 2, cost_raw: 500_000, speed_raw: 100_000, ..Default::default() },
         ];
         snapshot(synthetic, TableId::ProductionLines, &line_rows);
-        let logistics_rows = [
+        let mut logistics_rows = vec![
             LogisticsEquipmentRow { country: KQA, archetype: 1, token: 41, balance_raw: -120_000, stock_raw: 75_000_000, available_raw: Recorded::Value(Some(250_000)) },
             LogisticsEquipmentRow { country: KQA, archetype: 2, token: 42, balance_raw: 80_000, stock_raw: 100_000, available_raw: Recorded::Value(None) },
         ];
+        if h == 1 || h == 2 {
+            for token in 45..=48 {
+                let available_raw = match (h, token) {
+                    (2, _) => Recorded::Value(Some(250_000)),
+                    (_, 46) => Recorded::NotRecorded,
+                    _ => Recorded::Value(None),
+                };
+                logistics_rows.push(LogisticsEquipmentRow { country: KQA, archetype: token - 42, token, balance_raw: 80_000, stock_raw: 100_000, available_raw });
+            }
+        }
         snapshot(synthetic, TableId::LogisticsEquipment, &logistics_rows);
 
         if h != 5 {
@@ -688,6 +723,15 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     let without = project_at(&race.options([("hidden".to_owned(), O::Rows(vec![gear]))]).unwrap()).unwrap();
     assert_eq!(total(&without), "Total 210 IC \u{b7} Part Not Recorded", "a hidden part leaves the foot: the 30 IC of Zeqq Gear");
     assert!(matches!(without.spec.0.total.as_ref().unwrap().value, Value::Partial { .. }), "a lower bound less a lower bound is still partial, with no direction to mark");
+    let kept = widget_models::bars::parts::SHOWN;
+    let kinds: Vec<String> = (0..kept + 2).map(|n| format!("Tread {n}")).collect();
+    let line: &[Line] = &[(1, 1, Some(10))];
+    let designs: Vec<Design<'_>> = kinds.iter().enumerate().map(|(n, kind)| ("KQA#0", u64::try_from(n).unwrap(), kind.as_str(), kind.as_str(), "Zeqq Treads", ARMOR, false, line)).collect();
+    let many = models_table(&[("KQA#0", 1)], &designs);
+    let parts = [Side::Read(Arc::new(many)), Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+    let options = race.options([("hidden".to_owned(), O::Rows(vec![Arc::from(widget_data::legend_toggle::OTHER_ID)]))]).unwrap();
+    let without_other = project(&options, &state, &Population::default(), &Beside::new(race.beside(), &parts), BASE_HOUR).unwrap();
+    assert_eq!(total(&without_other), format!("Total {} IC", kept * 10), "the world total excludes the same parts as the hidden Other segments");
     let drill = top.spec.0.drill.as_ref().unwrap();
     let into = drill.part(&format!("part:{armor}/t:heavy_tread")).map(|i| (i.ids.iter().map(ToString::to_string).collect::<Vec<_>>(), i.title.to_string()));
     assert_eq!(into, Some((vec![armor.clone(), "t:heavy_tread".to_owned()], "Heavy Tread Produced".to_owned())), "a part inside an open part drills through it");
@@ -888,6 +932,17 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "a naval line completes its speed over its cost a day, as the lines table counts it");
     assert!(matches!(cell(h0, "KQB#1/t#42", stockpile::NEED.key), Cell::Value(Value::NotApplicable(why)) if why.as_str().contains("AI-controlled")), "the game computes no need for an AI country: not applicable, never missing");
     assert!(matches!(cell(h0, "KQB#1/t#42", stockpile::BALANCE.key), Cell::Value(Value::NotApplicable(_))));
+
+    let h1 = &states[&(BASE_HOUR + 1)];
+    let h2 = &states[&(BASE_HOUR + 2)];
+    for (token, missing) in [(45, "supply trucks"), (46, "zq_unidentified_arch"), (47, "convoys"), (48, "trains")] {
+        let key = format!("KQA#0/t#{token}");
+        assert!(matches!(cell(h1, &key, stockpile::NEED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(missing)), "{key}: stock alone cannot establish need");
+        assert_eq!(cell(h1, &key, stockpile::BALANCE.key), &Cell::Value(Value::known(Fixed::new(80_000, 5).unwrap())));
+        assert_eq!(cell(h2, &key, stockpile::NEED.key), &Cell::Value(Value::known(Fixed::new(170_000, 5).unwrap())));
+    }
+    assert_eq!(read.at(BASE_HOUR + 1, part_key(1, 42)), Held::Value(0), "the recorded zero stays on the stock chart");
+    assert_eq!(read.at(BASE_HOUR + 2, part_key(1, 42)), Held::Absent);
 
     let h4 = &states[&(BASE_HOUR + 4)];
     assert!(matches!(cell(h4, "KQB#1/t#42", stockpile::STORED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("no recorded type")), "untyped variant blocks resolved types");

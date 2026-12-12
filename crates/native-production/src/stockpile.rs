@@ -24,7 +24,7 @@ pub const STORED: ColumnSpec = ColumnSpec::new("stored", CellKind::Value, "Total
 pub const PRODUCED: ColumnSpec = ColumnSpec::new("produced", CellKind::Value, "Daily units the production lines making this equipment type complete, the military, naval, refit and railway-gun lines alike as the lines table counts them (sum of speed_raw * 100,000 / cost_raw, five decimals); ships and railway guns are deployed rather than stored, and a refit remakes a unit it already holds")
     .label("Output Per Day At Line Speed")
     .decimals(5);
-pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "The game's logistics need for this equipment type (LOGISTICS_NEEDS_LABEL): the equipment its deployments, reinforcements, garrisons, air requirements and outgoing lend-lease call for, an amount rather than a rate (LogisticsEquipment available_raw, or stock_raw.max(0), minus balance_raw, five decimals)")
+pub const NEED: ColumnSpec = ColumnSpec::new("need", CellKind::Value, "The game's logistics need for this equipment type (LOGISTICS_NEEDS_LABEL): the amount its deployments, reinforcements, garrisons, air requirements and outgoing lend-lease call for. LogisticsEquipment available_raw minus balance_raw, five decimals. Only ordinary types can substitute stock_raw.max(0) for missing availability. Convoys, supply trucks and trains require the recorded available amount.")
     .label("Need")
     .decimals(5);
 pub const BALANCE: ColumnSpec = ColumnSpec::new("balance", CellKind::Value, "The game's logistics balance for this equipment type (LOGISTICS_BALANCE_LABEL): the equipment available once the need is met, negative for a shortage, an amount the game records once a day rather than a rate (LogisticsEquipment.balance_raw, five decimals)")
@@ -35,7 +35,7 @@ const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 4,
+    version: 5,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -228,6 +228,23 @@ impl Stockpile {
         Cell::Art(art)
     }
 
+    fn stock_available(&self, lexical: &dataset::fold::In<'_>, token: u32, stock: i64) -> Result<i64, String> {
+        let archetype = spell_token(lexical, self.fields.literal, token)?
+            .ok_or_else(|| format!("The recording has no spelling for logistics equipment type {token}"))?;
+        let equipment = self.definitions.equipment_logistics(&archetype)?;
+        if equipment.supply_truck {
+            return Err("The available supply trucks were not recorded with the logistics balance".to_owned());
+        }
+        for category in ["convoy", "train"] {
+            let mask = self.definitions.unit_category_mask(category)?
+                .ok_or_else(|| format!("The recording's equipment categories have no {category} category"))?;
+            if equipment.category & mask != 0 {
+                return Err(format!("The available {category}s were not recorded with the logistics balance"));
+            }
+        }
+        Ok(stock.max(0))
+    }
+
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (archetypes, lexical, links, stock, lines, logistics) =
@@ -346,7 +363,8 @@ impl Stockpile {
             });
             let is_player = player_slots.contains(&country_slot);
             for (&token, acc) in types {
-                if !acc.has_activity() {
+                let active = acc.has_activity();
+                if !active && !acc.has_stock {
                     continue;
                 }
                 let blocked = token != 0 && untyped_blocks;
@@ -361,6 +379,14 @@ impl Stockpile {
                     let reading = i64::try_from(acc.stock_sum).map_or_else(|_| Reading::Missing(Arc::from(TOO_LARGE)), Reading::Value);
                     (val, reading)
                 };
+
+                let sk = part_key(u64::from(country_slot), token);
+                if sk != RECORDED {
+                    live_series.insert(sk, series_reading);
+                }
+                if !active {
+                    continue;
+                }
 
                 let produced_val = if blocked {
                     Value::NotRecorded(reason(UNTYPED_HOLDS))
@@ -379,23 +405,20 @@ impl Stockpile {
                 } else if acc.logistics.is_empty() {
                     (Value::NotApplicable(reason(NO_LOGISTICS)), Value::NotApplicable(reason(NO_LOGISTICS)))
                 } else {
-                    let (mut bal_sum, mut need_sum, mut need_why) = (0_i128, 0_i128, None);
-                    for &(bal, stk, avail) in &acc.logistics {
-                        bal_sum += i128::from(bal);
-                        let native = avail.unwrap_or(stk.max(0));
-                        let one = native.wrapping_sub(bal);
-                        if one.unsigned_abs() >= bound {
-                            need_why.get_or_insert(NEED_UNAVAILABLE);
-                        } else {
-                            need_sum += i128::from(one);
+                    let balance = acc.logistics.iter().map(|&(balance, _, _)| i128::from(balance)).sum();
+                    let need = acc.logistics.iter().try_fold(0_i128, |sum, &(balance, stock, available)| {
+                        let available = match available {
+                            Some(amount) => amount,
+                            None => self.stock_available(&lexical, token, stock)?,
+                        };
+                        let amount = available.wrapping_sub(balance);
+                        if amount.unsigned_abs() >= bound {
+                            return Err(NEED_UNAVAILABLE.to_owned());
                         }
-                    }
-                    let bal_v = Fixed::new(bal_sum, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known);
-                    let need_v = match need_why {
-                        Some(why) => Value::NotRecorded(reason(why)),
-                        None => Fixed::new(need_sum, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
-                    };
-                    (need_v, bal_v)
+                        Ok(sum + i128::from(amount))
+                    });
+                    let figure = |raw| Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known);
+                    (need.map_or_else(|why| Value::NotRecorded(reason(&why)), figure), figure(balance))
                 };
 
                 let name = self.type_name(&lexical, token);
@@ -409,11 +432,6 @@ impl Stockpile {
                     row_key,
                     vec![Cell::Text(name), art, Cell::Value(stored_val), Cell::Value(produced_val), Cell::Value(need_val), Cell::Value(balance_val)],
                 );
-
-                let sk = part_key(u64::from(country_slot), token);
-                if sk != RECORDED {
-                    live_series.insert(sk, series_reading);
-                }
             }
         }
 

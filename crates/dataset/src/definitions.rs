@@ -266,6 +266,12 @@ pub struct SubUnit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EquipmentLogistics {
+    pub category: u64,
+    pub supply_truck: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EquipmentRank {
     pub depth: i32,
     pub modular: bool,
@@ -555,6 +561,10 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn equipment_category(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_logistics(&self, _archetype: &str) -> Result<EquipmentLogistics, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -938,6 +948,10 @@ impl Definitions {
 
     pub fn equipment_category(&self, token: &str) -> Result<Option<String>, String> {
         self.source()?.equipment_category(token)
+    }
+
+    pub fn equipment_logistics(&self, archetype: &str) -> Result<EquipmentLogistics, String> {
+        self.source()?.equipment_logistics(archetype)
     }
 
     pub fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {

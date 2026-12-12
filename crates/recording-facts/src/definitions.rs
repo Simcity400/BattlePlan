@@ -1725,6 +1725,13 @@ mod source {
             self.decoded.equipment_category(&*self.content, token)
         }
 
+        fn equipment_logistics(&self, archetype: &str) -> Result<EquipmentLogistics, String> {
+            let equipment = self.decoded.equipment(&*self.content)?;
+            let kind = equipment.named(archetype).filter(|kind| kind.is_archetype)
+                .ok_or_else(|| format!("The recording's equipment definitions have no archetype named {archetype}"))?;
+            Ok(EquipmentLogistics { category: equipment.category(kind), supply_truck: kind.supply_truck })
+        }
+
         fn equipment_stat(&self, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
             self.decoded.equipment_stat(&*self.content, index)
         }
