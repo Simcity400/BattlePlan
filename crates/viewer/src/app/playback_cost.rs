@@ -341,8 +341,9 @@ fn frame_ui(
     state: &eframe::egui_wgpu::RenderState,
     document: &mut Document,
 ) -> Result<egui::FullOutput, String> {
-    let mut result = Ok(());
-    let mut output = ctx.run_ui(
+    let mut measured = Measured { viewer, state, document, result: Ok(()) };
+    let mut output = viewer_runtime::map_frame::run(
+        ctx,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -353,22 +354,44 @@ fn frame_ui(
             events,
             ..Default::default()
         },
-        |ui| {
-            result = if viewer.campaign_tab {
-                let drawn = viewer.window_frame(ui, Some(state), document);
-                match &viewer.error {
-                    Some(error) if !drawn => Err(error.clone()),
-                    _ => Ok(()),
-                }
-            } else {
-                viewer.map_with_state(ui, state, document, None)
-            };
-        },
+        &mut measured,
     );
-    if result.is_err() {
+    if measured.result.is_err() {
         output.textures_delta.clear();
     }
-    result.map(|()| output)
+    measured.result.map(|()| output)
+}
+
+struct Measured<'a> {
+    viewer: &'a mut Viewer,
+    state: &'a eframe::egui_wgpu::RenderState,
+    document: &'a mut Document,
+    result: Result<(), String>,
+}
+
+impl viewer_runtime::map_frame::Surface for Measured<'_> {
+    fn turn(&mut self, ctx: &egui::Context, room: egui::Rect, lay: &mut dyn viewer_runtime::map_frame::Lay) -> viewer_runtime::map_frame::Shown<'_> {
+        if self.viewer.campaign_tab {
+            let (drawn, shown) = self.viewer.window_frame(ctx, room, lay, Some(self.state), self.document);
+            self.result = match &self.viewer.error {
+                Some(error) if !drawn => Err(error.clone()),
+                _ => Ok(()),
+            };
+            shown
+        } else {
+            match self.viewer.map_with_state(ctx, room, lay, self.state, self.document, None) {
+                Ok(shown) => shown,
+                Err(error) => {
+                    self.result = Err(error);
+                    viewer_runtime::map_frame::Shown::Nothing
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, _ctx: &egui::Context, ended: viewer_runtime::map_frame::Ended) {
+        self.viewer.end_turn(ended);
+    }
 }
 
 fn absorb_textures(

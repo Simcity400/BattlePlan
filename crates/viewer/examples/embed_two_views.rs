@@ -332,6 +332,7 @@ impl ApplicationHandler<Request> for Demo {
 }
 
 fn main() -> std::process::ExitCode {
+    viewer_chrome::install();
     shader_pipeline::cache::persist_in(platform::process());
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut shot = None;

@@ -3,27 +3,6 @@
     ".painter(": 1,
     ".rect_filled(": 1
   },
-  "crates/viewer-runtime/src/diagnostics_panel.rs": {
-    "egui::ScrollArea::": 1,
-    "egui::Ui": 1
-  },
-  "crates/viewer/src/app.rs": {
-    ".painter(": 6,
-    ".rect_filled(": 2,
-    ".rect_stroke(": 1,
-    "egui::CentralPanel::": 2,
-    "egui::Frame": 3,
-    "egui::Layout": 1,
-    "egui::Ui": 12,
-    "ui.allocate_exact_size(": 1,
-    "ui.horizontal(": 1
-  },
-  "crates/viewer/src/app/hud.rs": {
-    ".circle_filled(": 2,
-    ".painter(": 1,
-    "egui::Painter": 4,
-    "egui::Ui": 1
-  },
   "crates/viewer/src/video_export.rs": {
     ".painter(": 2,
     ".rect_filled(": 3,

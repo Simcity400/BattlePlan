@@ -1,5 +1,5 @@
 use crate::{Config, Options, app, render, renderer_host};
-use eframe::{App as _, egui, egui_wgpu, wgpu};
+use eframe::{egui, egui_wgpu, wgpu};
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use std::{
     ffi::OsString,
@@ -619,11 +619,7 @@ impl Map {
         }
         let aircraft = held.viewer.poll_fly_aircraft(&held.ctx);
         held.viewer.raw_input_hook(&held.ctx, &mut raw);
-        let (viewer, frame) = (&mut held.viewer, &mut held.frame);
-        let output = held.ctx.run_ui(raw, |ui| {
-            viewer.logic(ui.ctx(), frame);
-            viewer.ui(ui, frame);
-        });
+        let output = held.viewer.run_turn(&held.ctx, raw, &mut held.frame);
         let playing = held.viewer.playing();
         let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction, playing });
         let (camera_mode, overlays) = held.viewer.camera_mode();

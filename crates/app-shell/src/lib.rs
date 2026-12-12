@@ -30,6 +30,7 @@ pub fn install() {
     widget_frame::install();
     widgets::install();
     app_details_ui::install();
+    viewer_chrome::install();
     viewer_tooltip::install();
     app_ui::install();
 }

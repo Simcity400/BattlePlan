@@ -21,6 +21,7 @@ content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-localisation.workspace = true
 content-reader-settings.workspace = true
+chrome-controls.workspace = true
 dashboard-core.workspace = true
 dashboard-text.workspace = true
 egui.workspace = true
@@ -30,6 +31,7 @@ map-display-data.workspace = true
 rayon.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+scene-style.workspace = true
 shader-pipeline.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 

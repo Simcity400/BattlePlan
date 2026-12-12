@@ -73,6 +73,7 @@ shader-pipeline = { path = "../shader-pipeline" }
 timeline.workspace = true
 video-export.workspace = true
 viewer = { path = "../viewer" }
+viewer-chrome.workspace = true
 viewer-tooltip.workspace = true
 viewer-audio = { path = "../viewer-audio" }
 viewer-runtime.workspace = true

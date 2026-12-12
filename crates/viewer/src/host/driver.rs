@@ -4,7 +4,7 @@ use super::{
     window::{Input, Inputs, Window},
 };
 use crate::{app, embed, renderer_host};
-use eframe::{App as _, egui, egui_wgpu, wgpu};
+use eframe::{egui, egui_wgpu, wgpu};
 use std::{
     sync::{Arc, Mutex, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
@@ -294,10 +294,7 @@ pub(crate) fn run_headless(
         viewport.inner_rect = Some(rect);
         viewport.focused = Some(false);
         viewer.raw_input_hook(&ctx, &mut raw);
-        let output = ctx.run_ui(raw, |ui| {
-            viewer.logic(ui.ctx(), &mut frame);
-            viewer.ui(ui, &mut frame);
-        });
+        let output = viewer.run_turn(&ctx, raw, &mut frame);
         let close = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
