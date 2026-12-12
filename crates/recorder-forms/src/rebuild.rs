@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -278,11 +278,17 @@ fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct WorkProgress {
+    done: usize,
+    reporting: bool,
+}
+
 struct ProgressTracker {
     forms_total: usize,
     hours_total: usize,
     work_total: usize,
-    work_done: AtomicUsize,
+    work: Mutex<WorkProgress>,
     started: Instant,
     stale_names: Vec<String>,
     sink: Option<ProgressSink>,
@@ -304,13 +310,30 @@ impl ProgressTracker {
     }
 
     fn advance_work(&self, delta: usize) {
-        let done = self.work_done.fetch_add(delta, Ordering::AcqRel) + delta;
-        let scaled = if self.work_total == 0 {
-            self.hours_total
-        } else {
-            ((done as u128).saturating_mul(self.hours_total as u128) / (self.work_total as u128)) as usize
-        };
-        self.emit(0, scaled.min(self.hours_total));
+        if self.sink.is_none() {
+            return;
+        }
+        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        work.done += delta;
+        if work.reporting {
+            return;
+        }
+        work.reporting = true;
+        loop {
+            let done = work.done;
+            drop(work);
+            let scaled = if self.work_total == 0 {
+                self.hours_total
+            } else {
+                ((done as u128).saturating_mul(self.hours_total as u128) / (self.work_total as u128)) as usize
+            };
+            self.emit(0, scaled);
+            work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+            if work.done == done {
+                work.reporting = false;
+                return;
+            }
+        }
     }
 
     fn cancel_flag(&self) -> Option<&AtomicBool> {
@@ -764,7 +787,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         forms_total: stale.groups.len(),
         hours_total: total_hours,
         work_total,
-        work_done: AtomicUsize::new(0),
+        work: Mutex::default(),
         started: Instant::now(),
         stale_names: stale.groups.iter().cloned().collect(),
         sink: options.progress.clone(),
@@ -2561,7 +2584,40 @@ fn rebuild_bucket_run<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
+
+    #[test]
+    fn a_busy_progress_sink_receives_the_next_workers_progress_in_order() {
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let first_update = Arc::clone(&gate);
+        let (send, received) = std::sync::mpsc::channel();
+        let tracker = ProgressTracker {
+            forms_total: 2,
+            hours_total: 2,
+            work_total: 4,
+            work: Mutex::default(),
+            started: Instant::now(),
+            stale_names: Vec::new(),
+            sink: Some(Arc::new(move |update| {
+                if update.hours_done == 1 {
+                    first_update.wait();
+                    first_update.wait();
+                }
+                send.send(update.hours_done).unwrap();
+            })),
+            cancel: None,
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| tracker.advance_work(2));
+            gate.wait();
+            tracker.advance_work(2);
+            gate.wait();
+        });
+        drop(tracker);
+        assert_eq!(received.into_iter().collect::<Vec<_>>(), [1, 2]);
+    }
 
     #[test]
     fn a_row_born_in_a_rebuild_reads_a_column_the_file_does_not_hold_as_not_recorded() {
