@@ -116,6 +116,9 @@ fn a_series_reading_puts_each_part_under_its_own_measure_in_fixed_columns() {
         assert!(held[0].starts_with(measure), "the part is under its own measure: {row:?}");
     }
     assert_eq!(json["note"], json!(super::SERIES_ROW));
+    let ask = super::Ask { columns: vec!["part".into()], sort: Some("air".into()), desc: true, ..at(5) };
+    let sorted = read(&mut Store(vec![("land.experience", views::series::state(instance.descriptor, &held))], vec![]), "land.experience", &ask);
+    assert_eq!(sorted["readings"][0]["rows"][0][2], 2, "sorting by air puts the air measure before rows with no air cell");
 }
 
 fn holders(tag: &str, slot: i64, name: &str) -> std::sync::Arc<dataset::State> {
@@ -186,10 +189,58 @@ fn values_not_recorded_sort_last_and_never_read_as_zero() {
     let gone = &up[3].1;
     assert_eq!(gone["notRecorded"].as_u64().map(|at| json["reasons"][at as usize].clone()), Some(json!("not read")));
     assert_eq!(up[0].1, json!(0), "a recorded zero is a bare 0");
+    let instance = super::instance("land.army", &[]).unwrap();
+    let ask = super::Ask { from: 5, to: 6, columns: vec!["divisions".into()], sort: Some(column), desc: true, ..Default::default() };
+    let mut store = Store(vec![("land.army", state.clone())], vec![]);
+    let page = super::PageAsk { after: 2, limit: 3 };
+    let result = super::read_paged(&mut store, &instance, &ask, &head(), page, &|_, _| {}).unwrap();
+    assert_eq!(result["columns"].as_array().unwrap().len(), 1);
+    assert_eq!(result["columns"][0]["key"], "divisions");
+    assert_eq!(result["readings"][0]["rows"], json!([["ZERO", null, null], ["GONE", null, null]]));
+    assert_eq!(result["readings"][1]["rows"], json!([["HIGH", null, null]]));
+    assert_eq!(result["next"], "r5");
+    let mut streamed = Vec::new();
+    super::stream_json(&mut store, &instance, &ask, &head(), page, None, false, &mut streamed, &|_, _| {}).unwrap();
+    assert_eq!(serde_json::from_slice::<Json>(&streamed).unwrap(), result);
+    let mut expected = Vec::new();
+    super::csv(&result, &mut expected).unwrap();
+    let mut csv = Vec::new();
+    super::stream_csv(&mut store, &instance, &ask, page, &mut csv, &|_, _| {}).unwrap();
+    assert_eq!(csv, expected);
     let ask = super::Ask { from: 5, to: 5, keys: vec!["HIGH".into()], ..Default::default() };
     assert_eq!(read(&mut Store(vec![("land.army", state.clone())], vec![]), "land.army", &ask)["readings"][0]["rows"].as_array().unwrap().len(), 1);
     let unknown = super::read(&mut Store(vec![], vec![]), &super::instance("land.army", &[]).unwrap(), &super::Ask { from: 5, to: 5, columns: vec!["nope".into()], ..Default::default() }, &head(), &|_, _| {}).unwrap_err();
     assert_eq!(unknown.code, "column.unknown");
+}
+
+#[test]
+fn column_families_return_the_requested_members_and_keep_their_reasons() {
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    let instance = super::instance("economy.trade", &[]).unwrap();
+    let mut table = Table::new(vec![Column::new("part:1", "First"), Column::new("part:12", "Twelfth"), Column::new("ic:12", "Twelfth")]);
+    let missing = Cell::Value(widget_core::Value::NotRecorded(widget_core::Reason::new("delivery unavailable").unwrap()));
+    table.push(RowKey::new("2>7"), vec![Cell::Int(8), missing, Cell::Int(6)]).unwrap();
+    let mut store = Store(vec![("economy.trade", std::sync::Arc::new(dataset::State::new(table)))], vec![]);
+    for (selection, expected) in [("part:", vec!["part:1", "part:12"]), ("part:12", vec!["part:12"])] {
+        let ask = super::Ask { columns: vec![selection.into()], ..at(5) };
+        let result = read(&mut store, instance.name(), &ask);
+        let columns = result["columns"].as_array().unwrap();
+        assert_eq!(columns.iter().map(|c| c["key"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        let last = columns.last().unwrap();
+        assert_eq!(last["label"], "Twelfth");
+        assert_eq!(last["unit"], "Units Per Day");
+        let row = result["readings"][0]["rows"][0].as_array().unwrap();
+        let reason = row.last().unwrap()["notRecorded"].as_u64().unwrap() as usize;
+        assert_eq!(result["reasons"][reason], "delivery unavailable");
+        let mut streamed = Vec::new();
+        super::stream_json(&mut store, &instance, &ask, &head(), super::PageAsk::default(), None, false, &mut streamed, &|_, _| {}).unwrap();
+        assert_eq!(serde_json::from_slice::<Json>(&streamed).unwrap(), result);
+        let mut csv = Vec::new();
+        super::stream_csv(&mut store, &instance, &ask, super::PageAsk::default(), &mut csv, &|_, _| {}).unwrap();
+        let mut expected_csv = Vec::new();
+        super::csv(&result, &mut expected_csv).unwrap();
+        assert_eq!(csv, expected_csv);
+    }
 }
 
 #[test]

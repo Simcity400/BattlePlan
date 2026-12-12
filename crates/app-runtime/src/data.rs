@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
@@ -14,7 +16,7 @@ use serde_json::{Map, Value, json};
 use timeline::Quality;
 use views::{Base, Beside, LogAsk, Scope, Side};
 use widget_core::model::{Cell, Paint};
-use widget_core::{Bound, TextValue, Value as Number};
+use widget_core::{Bound, Fixed, TextValue, Value as Number};
 
 pub const UNKNOWN_DATASET: &str = "No dataset is named";
 pub const NOT_A_PARAMETER: &str = "is not a parameter of";
@@ -119,7 +121,11 @@ fn reading_specs(descriptor: &Descriptor) -> Vec<&'static ColumnSpec> {
 }
 
 fn spec_json(c: &ColumnSpec) -> Value {
-    json!({ "key": c.key, "label": c.label, "kind": cell_kind(c.kind), "unit": c.unit, "decimals": c.decimals })
+    column_json(c, c.key, c.label)
+}
+
+fn column_json(spec: &ColumnSpec, key: &str, label: &str) -> Value {
+    json!({ "key": key, "label": label, "kind": cell_kind(spec.kind), "unit": spec.unit, "decimals": spec.decimals })
 }
 
 fn descriptor_json(descriptor: &Descriptor) -> Value {
@@ -334,8 +340,8 @@ impl Ask {
         self.keys.is_empty() || self.keys.iter().any(|wanted| key == wanted || key.strip_prefix(wanted.as_str()).is_some_and(|rest| rest.starts_with('#') || rest.starts_with(':')))
     }
 
-    fn keeps_column(&self, key: &str, family: bool, shape: Shape) -> bool {
-        self.columns.is_empty() || self.columns.iter().any(|wanted| wanted == key || (family && wanted.starts_with(key))) || (shape == Shape::Series && self.columns.is_empty())
+    fn keeps_column(&self, key: &str) -> bool {
+        self.columns.is_empty() || self.columns.iter().any(|wanted| wanted == key)
     }
 }
 
@@ -429,6 +435,29 @@ struct Written<'t> {
     cells: Vec<(&'t str, &'t Cell)>,
 }
 
+fn written_cell<'t>(cells: &[(&str, &'t Cell)], key: &str) -> &'t Cell {
+    cells.iter().find(|(column, _)| *column == key).map_or(&Cell::Empty, |(_, value)| *value)
+}
+
+fn table_columns(descriptor: &Descriptor, ask: &Ask) -> Vec<(String, Value)> {
+    reading_specs(descriptor).into_iter().filter(|spec| !spec.family && ask.keeps_column(spec.key)).map(|spec| (spec.key.to_owned(), spec_json(spec))).collect()
+}
+
+fn include_family_columns(descriptor: &Descriptor, ask: &Ask, table: &widget_core::model::Table, columns: &mut Vec<(String, Value)>) {
+    if !descriptor.columns.iter().any(|spec| spec.family) {
+        return;
+    }
+    for column in table.columns() {
+        let Some(family) = descriptor.column(&column.key).filter(|spec| spec.family) else { continue };
+        if !ask.keeps_column(family.key) && !ask.keeps_column(&column.key) {
+            continue;
+        }
+        if !columns.iter().any(|(key, _)| key == column.key.as_ref()) {
+            columns.push((column.key.to_string(), column_json(family, &column.key, &column.label)));
+        }
+    }
+}
+
 fn measure_of(descriptor: &Descriptor, table: &widget_core::model::Table, row: usize) -> Option<(u64, &'static ColumnSpec)> {
     if descriptor.shape != Shape::Series || descriptor.columns.len() < 2 {
         return None;
@@ -458,28 +487,29 @@ fn name_of(state: &State, row: usize, reasons: &mut Reasons) -> Value {
     }
 }
 
-fn sort_rows(rows: &mut [Value], at: usize, desc: bool) {
-    let key = |row: &Value| row.get(at).cloned().unwrap_or(Value::Null);
-    rows.sort_by(|a, b| {
-        let (a, b) = (key(a), key(b));
-        let (ra, rb) = (envelope::rank(&a), envelope::rank(&b));
-        if ra != rb {
-            return ra.cmp(&rb);
-        }
-        let value = |cell: &Value| match cell {
-            Value::Object(object) => object.get("partial").or(object.get("atLeast")).cloned().unwrap_or(Value::Null),
-            other => other.clone(),
-        };
-        let ordered = match (value(&a), value(&b)) {
-            (Value::Number(x), Value::Number(y)) => x.as_f64().unwrap_or(0.0).total_cmp(&y.as_f64().unwrap_or(0.0)),
-            (Value::String(x), Value::String(y)) => x.cmp(&y),
-            (Value::Null, Value::Null) => std::cmp::Ordering::Equal,
-            (Value::Null, _) => std::cmp::Ordering::Greater,
-            (_, Value::Null) => std::cmp::Ordering::Less,
-            _ => std::cmp::Ordering::Equal,
-        };
-        if desc { ordered.reverse() } else { ordered }
-    });
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum SortValue<'a> {
+    Number(Fixed),
+    Text(Cow<'a, str>),
+    Empty,
+}
+
+fn sort_key(cell: &Cell) -> (u8, SortValue<'_>) {
+    match cell {
+        Cell::Int(n) => (0, SortValue::Number(Fixed::from(*n))),
+        Cell::Value(Number::Known(n)) => (0, SortValue::Number(n.get())),
+        Cell::Value(Number::Zero) => (0, SortValue::Number(Fixed::ZERO)),
+        Cell::Text(TextValue::Known(text)) => (0, SortValue::Text(text.as_str().into())),
+        Cell::Key(key) => (0, SortValue::Text(key.as_str().into())),
+        Cell::Art(art) => (0, SortValue::Text(art.handle.as_ref().into())),
+        Cell::Paint(p) => (0, SortValue::Text(paint(*p).into())),
+        Cell::Value(Number::Partial { value, bound: b, .. }) => (bound(*b).rank(), SortValue::Number(*value)),
+        Cell::Text(TextValue::Partial { text, bound: b, .. }) => (bound(*b).rank(), SortValue::Text(text.as_str().into())),
+        Cell::Value(Number::NotRecorded(_)) | Cell::Text(TextValue::NotRecorded(_)) => (CellState::NotRecorded.rank(), SortValue::Empty),
+        Cell::Value(Number::NotApplicable(_)) | Cell::Text(TextValue::NotApplicable(_)) => (CellState::NotApplicable.rank(), SortValue::Empty),
+        Cell::Value(Number::Pending(_)) | Cell::Text(TextValue::Pending(_)) => (CellState::Pending.rank(), SortValue::Empty),
+        Cell::Empty => (u8::MAX, SortValue::Empty),
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "building one paged reading updates shared columns, reasons, row cursor and truncation flag")]
@@ -497,19 +527,14 @@ fn build_table_reading(
 ) -> Option<(Value, usize)> {
     let state = &read.state;
     let table = &state.table;
-    let matching: Vec<usize> = (0..table.rows().len())
-        .filter(|&at| {
+    include_family_columns(descriptor, ask, table, columns);
+    let mut matching: Vec<_> = (0..table.rows().len())
+        .filter_map(|at| {
             let row = written(descriptor, table, at);
             if !ask.keeps_key(&row.key) {
-                return false;
+                return None;
             }
-            for (column, _) in &row.cells {
-                let family = descriptor.columns.iter().any(|spec| spec.family && column.starts_with(spec.key));
-                if *column != dataset::NAME.key && family && ask.keeps_column(column, true, Shape::Table) && !columns.iter().any(|(key, _)| key == column) {
-                    columns.push(((*column).to_owned(), json!({ "key": column, "label": column, "kind": "value", "unit": null, "decimals": 0 })));
-                }
-            }
-            true
+            Some((at, ask.sort.as_deref().map_or(&Cell::Empty, |key| written_cell(&row.cells, key))))
         })
         .collect();
     let count = matching.len();
@@ -527,35 +552,28 @@ fn build_table_reading(
     if keep_to < count {
         *cut = true;
     }
-    let rows = if ask.sort.is_some() {
-        let mut built = Vec::with_capacity(count);
-        for at in matching {
-            let row = written(descriptor, table, at);
-            let mut cells = vec![Value::String(row.key), name_of(state, at, reasons)];
-            for (key, _) in columns.iter() {
-                cells.push(row.cells.iter().find(|(column, _)| column == key).map_or(Value::Null, |(_, found)| cell(found, reasons)));
-            }
-            built.push(Value::Array(cells));
+    if ask.sort.is_some() {
+        if ask.desc {
+            matching.sort_by_cached_key(|&(_, value)| {
+                let (rank, key) = sort_key(value);
+                (rank, Reverse(key))
+            });
+        } else {
+            matching.sort_by_cached_key(|&(_, value)| sort_key(value));
         }
-        if let Some(sort) = &ask.sort
-            && let Some(at) = columns.iter().position(|(key, _)| key == sort)
-        {
-            sort_rows(&mut built, at + 2, ask.desc);
+    }
+    let slice = &matching[keep_from.min(count)..keep_to];
+    let mut rows = Vec::with_capacity(slice.len());
+    for &(at, _) in slice {
+        let row = written(descriptor, table, at);
+        let mut cells = Vec::with_capacity(columns.len() + 2);
+        cells.push(Value::String(row.key));
+        cells.push(name_of(state, at, reasons));
+        for (key, _) in columns.iter() {
+            cells.push(cell(written_cell(&row.cells, key), reasons));
         }
-        built.drain(keep_from.min(count)..keep_to).collect::<Vec<_>>()
-    } else {
-        let slice = &matching[keep_from.min(count)..keep_to];
-        let mut built = Vec::with_capacity(slice.len());
-        for &at in slice {
-            let row = written(descriptor, table, at);
-            let mut cells = vec![Value::String(row.key), name_of(state, at, reasons)];
-            for (key, _) in columns.iter() {
-                cells.push(row.cells.iter().find(|(column, _)| column == key).map_or(Value::Null, |(_, found)| cell(found, reasons)));
-            }
-            built.push(Value::Array(cells));
-        }
-        built
-    };
+        rows.push(Value::Array(cells));
+    }
     let kept = rows.len();
     let mut reading = Map::new();
     reading.insert("hour".into(), json!(hour));
@@ -581,8 +599,7 @@ fn tables_paged(
     progress: &dyn Fn(usize, usize),
 ) -> Result<bool, Failure> {
     let descriptor = instance.descriptor;
-    let specs: Vec<&ColumnSpec> = reading_specs(descriptor).into_iter().filter(|spec| ask.keeps_column(spec.key, spec.family, Shape::Table)).collect();
-    let mut columns: Vec<(String, Value)> = specs.iter().map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
+    let mut columns = table_columns(descriptor, ask);
     let hours = ask.hours();
     let after = page_ask.after;
     let end = page_ask.end();
@@ -684,7 +701,7 @@ fn log_gaps_json(gaps: &[dataset::log::Run], reasons: &mut Reasons) -> Value {
 fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: PageAsk, reasons: &mut Reasons, out: &mut Map<String, Value>) -> Result<bool, Failure> {
     let to = ask.to;
     let mut bounds = log_bounds(store, instance, ask, page_ask)?;
-    let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key, spec.family, Shape::Log)).collect();
+    let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key)).collect();
     let cells = |all: &[Cell], reasons: &mut Reasons| columns.iter().map(|(at, _)| all.get(*at).map_or(Value::Null, |found| cell(found, reasons))).collect::<Vec<_>>();
     let mut occurrences = Vec::new();
     let mut at = bounds.start_pos;
@@ -829,8 +846,7 @@ pub fn stream_json(
     let cut = match instance.descriptor.shape {
         Shape::Table | Shape::Series => {
             let descriptor = instance.descriptor;
-            let specs: Vec<&ColumnSpec> = reading_specs(descriptor).into_iter().filter(|spec| ask.keeps_column(spec.key, spec.family, Shape::Table)).collect();
-            let mut columns: Vec<(String, Value)> = specs.iter().map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
+            let mut columns = table_columns(descriptor, ask);
             let hours = ask.hours();
             let first_table = hours.first().copied().map(|hour| {
                 progress(0, hours.len());
@@ -891,7 +907,7 @@ pub fn stream_json(
         Shape::Log => {
             let to = ask.to;
             let mut bounds = log_bounds(store, instance, ask, page_ask).map_err(StreamError::BeforeOutput)?;
-            let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key, spec.family, Shape::Log)).collect();
+            let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key)).collect();
             let cells = |all: &[Cell], reasons: &mut Reasons| columns.iter().map(|(at, _)| all.get(*at).map_or(Value::Null, |found| cell(found, reasons))).collect::<Vec<_>>();
 
             write_stream_head(&mut writer, &mut comma, instance, ask, head, envelope_command, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
@@ -1033,8 +1049,7 @@ pub fn stream_csv(
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => {
             let descriptor = instance.descriptor;
-            let specs: Vec<&ColumnSpec> = reading_specs(descriptor).into_iter().filter(|spec| ask.keeps_column(spec.key, spec.family, Shape::Table)).collect();
-            let mut columns: Vec<(String, Value)> = specs.iter().map(|spec| (spec.key.to_owned(), spec_json(spec))).collect();
+            let mut columns = table_columns(descriptor, ask);
             let hours = ask.hours();
             let first_table = hours.first().copied().map(|hour| {
                 progress(0, hours.len());
@@ -1092,21 +1107,8 @@ pub fn stream_csv(
                         } else {
                             let state = &read.state;
                             let tbl = &state.table;
-                            let matching: Vec<usize> = (0..tbl.rows().len())
-                                .filter(|&at| {
-                                    let row = written(descriptor, tbl, at);
-                                    if !ask.keeps_key(&row.key) {
-                                        return false;
-                                    }
-                                    for (column, _) in &row.cells {
-                                        let family = descriptor.columns.iter().any(|spec| spec.family && column.starts_with(spec.key));
-                                        if *column != dataset::NAME.key && family && ask.keeps_column(column, true, Shape::Table) && !columns.iter().any(|(key, _)| key == column) {
-                                            columns.push(((*column).to_owned(), json!({ "key": column, "label": column, "kind": "value", "unit": null, "decimals": 0 })));
-                                        }
-                                    }
-                                    true
-                                })
-                                .collect();
+                            include_family_columns(descriptor, ask, tbl, &mut columns);
+                            let matching: Vec<usize> = (0..tbl.rows().len()).filter(|&at| ask.keeps_key(&written(descriptor, tbl, at).key)).collect();
                             let count = matching.len();
                             let first = seen;
                             seen += count;
@@ -1138,7 +1140,7 @@ pub fn stream_csv(
                                 let row = written(descriptor, tbl, at);
                                 let name = csv_name_of(state, at);
                                 for (column, _) in &columns {
-                                    let (shown, st) = row.cells.iter().find(|(col, _)| col == column).map_or_else(|| (String::new(), "empty".into()), |(_, found)| csv_cell_direct(found));
+                                    let (shown, st) = csv_cell_direct(written_cell(&row.cells, column));
                                     writeln!(writer, "{lead},{},{},{},{},{}", csv_field(&row.key), csv_field(&name), csv_field(column), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
                                 }
                             }
@@ -1155,7 +1157,7 @@ pub fn stream_csv(
         Shape::Log => {
             let to = ask.to;
             let mut bounds = log_bounds(store, instance, ask, page_ask).map_err(StreamError::BeforeOutput)?;
-            let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key, spec.family, Shape::Log)).collect();
+            let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key)).collect();
             writeln!(writer, "record,position,born,id,hour,date,column,value,state").map_err(|e| StreamError::MidStream(write_failure(e)))?;
             let mut at = bounds.start_pos;
             while at < bounds.end_pos {

@@ -1194,17 +1194,19 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
         }
         snapshot(synthetic, TableId::TagHolders, &rows);
     });
-    let stretches = [(0, 0, 7)];
+    let stretches = [(0, 0, 9)];
     let tenures = crate::tenures::Tenures::read(&held, &stretches);
     let spans: Vec<(&str, u32, i32, i32)> = tenures.list().iter().map(|t| (&*t.tag, t.slot, t.first, t.last)).collect();
-    assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("D01", 9, 0, 4), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 7), ("CCC", 7, 6, 7), ("D01", 9, 6, 7)], "each stretch a tag held a slot, broken where the holders were not known");
+    assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("D01", 9, 0, 4), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 9), ("CCC", 7, 6, 9), ("D01", 9, 6, 9)], "each stretch a tag held a slot, broken where the holders were not known");
     let mut identities = Identities::default();
-    identities.known(0, 7);
+    identities.known(0, 9);
     identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(4), art: None });
     identities.vacant("D01", 0);
     identities.push("D01", 3, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(5), art: None });
+    identities.vacant("D01", 8);
+    identities.push("D01", 9, Identity { name: TextValue::from_option(Some("New Delta"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(6), art: None });
     let facts = Facts { identities: Arc::new(identities), tenures: Arc::new(tenures), ..Facts::default() };
-    let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &facts, &[], 8, &[]);
+    let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &facts, &[], 10, &[]);
     assert_eq!(keys(&states[1]), ["AAA#7@0", "BBB#3@0"], "a dynamic slot the game has not given a country is no stretch");
     assert_eq!(keys(&states[3]), ["AAA#3@2", "AAA#7@0", "BBB#3@0", "CCC#7@2", "D01#9@0"], "an ended stretch stays listed beside the new ones");
     let first = |state: &State, key: &str| cell(state, key, "first").value().and_then(Value::measured).map(Fixed::trunc);
@@ -1213,6 +1215,11 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     assert_eq!((last(&states[3], "AAA#7@0"), last(&states[3], "AAA#3@2")), (Some(1), None), "an ended stretch has its last hour, a held one none");
     assert_eq!(text(cell(&states[3], "AAA#7@0", "name")), Some("Alpha"));
     assert_eq!(keys(&states[7]).len(), 8, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
+    assert_eq!(last(&states[8], "D01#9@6"), Some(7), "a vacancy ends the country's stretch and keeps its history");
+    assert_eq!(text(cell(&states[9], "D01#9@6", "name")), Some("Delta Republic"));
+    assert_eq!(last(&states[9], "D01#9@6"), Some(7));
+    assert_eq!(first(&states[9], "D01#9@9"), Some(9), "a country reusing the slot starts a new stretch");
+    assert_eq!(text(cell(&states[9], "D01#9@9", "name")), Some("New Delta"));
     let unread = Facts { identities: facts.identities, ..Facts::default() };
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
     assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("held this over time was not recorded")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
