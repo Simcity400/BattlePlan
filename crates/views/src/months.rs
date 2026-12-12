@@ -56,7 +56,11 @@ fn slot_at(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u
     }
     let labels = Labels::of(beside);
     let tenancy = labels.tenancy().ok_or(NO_HOLDERS).map_err(crate::not_recorded)?;
-    Ok(tenancy.countries(tag).iter().flat_map(|&country| tenancy.stints(country, hour, hour)).map(|(slot, ..)| slot).next())
+    match tenancy.slots(tag, Some(hour)).as_slice() {
+        [] => Ok(None),
+        &[slot] => Ok(Some(slot)),
+        _ => Err(crate::common::shared_tag()),
+    }
 }
 
 fn whole(cell: &Cell) -> Option<i64> {
@@ -192,6 +196,19 @@ mod tests {
     use super::*;
 
     static MONTHS: Descriptor = Descriptor { name: "test.months", version: 1, title: "Months", shape: Shape::Table, key: "row key", columns: &[], cadence: Cadence::Hourly, content: true, params: &[], missing: "" };
+
+    #[test]
+    fn monthly_values_require_one_matching_holder() {
+        let reads = [series::HOLDERS];
+        let sides = [Side::Read(crate::tests::holders_state(&[("ZZB", 3, 0, None, "One", 1), ("ZZB", 7, 0, None, "Two", 2)]))];
+        let beside = Beside::new(&reads, &sides);
+        let slot = |tag: &str| {
+            let options = Options::of(series::PART_OPTIONS, [(COUNTRY.name.to_owned(), crate::OptionValue::Country(Some(tag.into())))]).unwrap();
+            slot_at(&options, &beside, 5)
+        };
+        assert_eq!(slot("ZZB"), Err(crate::common::shared_tag()));
+        assert_eq!(slot("ZZB#7"), Ok(Some(7)));
+    }
 
     #[test]
     fn a_month_chart_hands_every_part_however_many() {

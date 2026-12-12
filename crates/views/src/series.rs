@@ -286,39 +286,24 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> 
     let mut shared: BTreeMap<Option<i64>, Vec<&Row>> = BTreeMap::new();
     for row in t.rows() {
         let Some(slot) = row.cells[slot_col].int().and_then(|s| u64::try_from(s).ok()) else { continue };
-        if labels.vacant(slot) {
-            if !every {
-                continue;
-            }
-            if let Some(former) = labels.former(slot) {
-                let mut cells = row.cells.clone();
-                let (name, paint, art) = labels.country_who(former);
-                if let Some(c) = name_col {
-                    cells[c] = Cell::Text(name);
-                }
-                if let Some(c) = paint_col {
-                    cells[c] = data_paint(paint).map_or(Cell::Empty, Cell::Paint);
-                }
-                if let Some(c) = art_col {
-                    cells[c] = art.map_or(Cell::Empty, Cell::Art);
-                }
-                let base = labels.former_key(former, slot);
-                let key = match part_col.and_then(|c| row.cells[c].int()) {
-                    Some(part) => RowKey::new(format!("{base}:{part}")),
-                    None => RowKey::new(base),
-                };
-                let _ = table.push(key, cells);
-            } else if slot == WORLD {
-                let _ = table.push(row.key.clone(), row.cells.clone());
-            }
-            continue;
-        }
         if !every && labels.shared(slot) {
             shared.entry(part_col.and_then(|c| row.cells[c].int())).or_default().push(row);
             continue;
         }
-        let (name, paint, art) = labels.who(slot);
-        let base = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
+        let (base, (name, paint, art)) = if labels.vacant(slot) {
+            if !every {
+                continue;
+            }
+            let Some(former) = labels.former(slot) else {
+                if slot == WORLD {
+                    let _ = table.push(row.key.clone(), row.cells.clone());
+                }
+                continue;
+            };
+            former
+        } else {
+            (labels.row_key(slot).unwrap_or_else(|| format!("#{slot}")), labels.who(slot))
+        };
         let key = match part_col.and_then(|c| row.cells[c].int()) {
             Some(part) => RowKey::new(format!("{base}:{part}")),
             None => RowKey::new(base),
@@ -600,9 +585,16 @@ enum Keys {
     Countries,
     Part(u32),
     Paired { first: u32, second: u32, names: &'static Descriptor },
-    Parts { parts: &'static Parts, names: Labels, tag: Result<Arc<str>, Arc<str>>, lone: bool },
+    Parts { parts: &'static Parts, names: Labels, subject: Result<Subject, crate::Blocked>, lone: bool },
     Each { parts: &'static Parts, names: Labels, countries: Result<Vec<usize>, Arc<str>> },
     Ranked { drawn: &'static [Drawn], rank: u32 },
+}
+
+#[derive(Clone, Debug)]
+struct Subject {
+    tag: Arc<str>,
+    country: usize,
+    slot: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -647,8 +639,8 @@ pub fn unattributed_name() -> TextValue {
 }
 
 fn none_held(lines: &Lines, whole: bool, measure: &str) -> Option<String> {
-    let Keys::Parts { tag: Ok(tag), .. } = &lines.keys else { return None };
-    let name = lines.labels.tag_name(tag).filter(|_| whole)?;
+    let Keys::Parts { subject: Ok(subject), .. } = &lines.keys else { return None };
+    let name = lines.labels.tag_name(&subject.tag).filter(|_| whole)?;
     Some(format!("{name} has no {}", measure.to_lowercase()))
 }
 
@@ -875,21 +867,25 @@ impl Lines {
 
     fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
         let labels = Labels::of(beside);
-        let tag = match (chosen, labels.why(), labels.tenancy()) {
-            (None, _, _) => Err(Arc::from(UNCHOSEN)),
-            (Some(_), Some(why), _) => Err(Arc::clone(why)),
-            (Some(_), None, None) => Err(Arc::from(NO_HISTORY)),
-            (Some(tag), None, Some(tenancy)) if tenancy.countries(tag).is_empty() => Err(Arc::from(format!("world.holders holds no country {tag} up to this hour, so its parts cannot be found."))),
-            (Some(tag), None, Some(_)) => Ok(Arc::from(tag)),
+        let subject = match (chosen, labels.why(), labels.tenancy()) {
+            (None, _, _) => Err(crate::not_recorded(UNCHOSEN)),
+            (Some(_), Some(why), _) => Err(crate::not_recorded(why)),
+            (Some(_), None, None) => Err(crate::not_recorded(NO_HISTORY)),
+            (Some(tag), None, Some(tenancy)) => match tenancy.countries(tag) {
+                [] => Err(crate::not_recorded(format!("world.holders holds no country {tag} up to this hour, so its parts cannot be found."))),
+                &[country] => Ok(Subject { tag: Arc::from(tag), country, slot: crate::labels::qualified(tag).map(|(_, slot)| slot) }),
+                _ => Err(crate::common::shared_tag()),
+            },
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
     }
 
-    fn check(&self) -> Result<(), String> {
+    fn check(&self) -> Result<(), crate::Blocked> {
         match &self.keys {
-            Keys::Parts { tag: Err(why), .. } | Keys::Each { countries: Err(why), .. } => Err(why.to_string()),
+            Keys::Parts { subject: Err(why), .. } => Err(why.clone()),
+            Keys::Each { countries: Err(why), .. } => Err(crate::not_recorded(why)),
             _ => Ok(()),
         }
     }
@@ -1076,13 +1072,14 @@ impl Lines {
                     out(id, a, z);
                 }
             }
-            Keys::Parts { names, tag, .. } => {
-                let Ok(tag) = tag else { return };
-                let chosen = tenancy.countries(tag);
+            Keys::Parts { names, subject, .. } => {
+                let Ok(subject) = subject else { return };
+                if subject.slot.is_some_and(|slot| slot != owner) {
+                    return;
+                }
                 let part = split(key).1;
                 for (a, z, held) in tenancy.timeline(owner, from, to) {
-                    let Holding::One(country) = held else { continue };
-                    if !chosen.contains(&country) {
+                    if held != Holding::One(subject.country) {
                         continue;
                     }
                     match names.tenancy() {
@@ -2196,7 +2193,7 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
 }
 
 pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
-    lines.check().map_err(crate::not_recorded)?;
+    lines.check()?;
     let read = read_of(slice).map_err(crate::not_recorded)?;
     let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through), markers };
     match slice.window.kept().filter(|_| read.shift != 0) {
@@ -2276,8 +2273,8 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if let Some(id) = &plan.follow {
         b.follow(id);
     }
-    if let Keys::Parts { tag: Ok(tag), .. } = &lines.keys {
-        b.subject(tag);
+    if let Keys::Parts { subject: Ok(subject), .. } = &lines.keys {
+        b.subject(&subject.tag);
     }
     if let Some(empty) = &lines.empty {
         b.empty_state(empty.clone());
@@ -2587,7 +2584,7 @@ fn step_scaled_with(
     hour: i32,
     extra: impl FnOnce(&TimeChartModel, i32, &mut widget_models::time_chart::ChartStep<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    lines.check()?;
+    lines.check().map_err(|why| why.to_string())?;
     let base = model.hour();
     let tenancy = lines.labels.tenancy();
     if tenancy.is_some_and(|t| t.changes_in(base, hour)) {

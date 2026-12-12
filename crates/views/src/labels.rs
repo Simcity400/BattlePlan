@@ -40,8 +40,8 @@ struct Country {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Holding {
-    One(usize),
+pub enum Holding<T = usize> {
+    One(T),
     Nobody,
     Many,
 }
@@ -95,6 +95,7 @@ impl Tenancy {
                 reach = Some(reach.unwrap_or(i64::MIN).max(stint.last.map_or(i64::MAX, i64::from)));
             }
             let mut ids: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
+            let has_current = held.iter().any(|&at| out.stints[at].last.is_none());
             for &at in &held {
                 let id = if overlaps { line_id(format!("{tag}#{}", out.stints[at].slot)) } else { line_id(tag.to_string()) };
                 ids.entry(id).or_default().push(at);
@@ -106,7 +107,9 @@ impl Tenancy {
                 for &at in &stints {
                     out.stints[at].country = country;
                 }
-                out.by_tag.entry(Arc::clone(&tag)).or_default().push(country);
+                if !has_current || stints.iter().any(|&at| out.stints[at].last.is_none()) {
+                    out.by_tag.entry(Arc::clone(&tag)).or_default().push(country);
+                }
                 out.by_id.insert(Arc::clone(&id), country);
                 out.countries.push(Country { id, latest: out.stints[latest].row, seed });
             }
@@ -120,12 +123,20 @@ impl Tenancy {
         Some(out)
     }
 
-    pub fn at(&self, slot: u64, hour: i32) -> Holding {
+    fn stint_at(&self, slot: u64, hour: i32) -> Holding<&Stint> {
         let mut found = self.by_slot.get(&slot).into_iter().flatten().map(|&at| &self.stints[at]).filter(|s| s.covers(hour));
         match (found.next(), found.next()) {
             (None, _) => Holding::Nobody,
-            (Some(one), None) => Holding::One(one.country),
+            (Some(one), None) => Holding::One(one),
             (Some(_), Some(_)) => Holding::Many,
+        }
+    }
+
+    pub fn at(&self, slot: u64, hour: i32) -> Holding {
+        match self.stint_at(slot, hour) {
+            Holding::One(stint) => Holding::One(stint.country),
+            Holding::Many => Holding::Many,
+            Holding::Nobody => Holding::Nobody,
         }
     }
 
@@ -159,10 +170,22 @@ impl Tenancy {
     }
 
     pub fn countries(&self, tag: &str) -> &[usize] {
-        match self.by_id.get(tag) {
-            Some(country) => std::slice::from_ref(country),
-            None => self.by_tag.get(tag).map_or(&[], Vec::as_slice),
+        if let Some(country) = self.by_id.get(tag) {
+            return std::slice::from_ref(country);
         }
+        if let Some(countries) = self.by_tag.get(tag) {
+            return countries;
+        }
+        let Some((raw, slot)) = qualified(tag) else { return &[] };
+        let Some(countries) = self.by_tag.get(raw) else { return &[] };
+        let Some(held) = self.by_slot.get(&slot) else { return &[] };
+        for &at in held {
+            let country = &self.stints[at].country;
+            if countries.contains(country) {
+                return std::slice::from_ref(country);
+            }
+        }
+        &[]
     }
 
     pub fn id(&self, country: usize) -> &Arc<str> {
@@ -175,6 +198,19 @@ impl Tenancy {
 
     pub fn country(&self, id: &str) -> Option<usize> {
         self.by_id.get(id).copied()
+    }
+
+    pub(crate) fn slots(&self, tag: &str, hour: Option<i32>) -> Vec<u64> {
+        let selected = self.countries(tag);
+        let pinned = qualified(tag).map(|(_, slot)| slot);
+        let mut slots: Vec<u64> = self.stints.iter()
+            .filter(|s| hour.map_or_else(|| s.last.is_none(), |at| s.covers(at)))
+            .filter(|s| pinned.is_none_or(|slot| s.slot == slot) && selected.contains(&s.country))
+            .map(|s| s.slot)
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
     }
 
     pub fn stints(&self, country: usize, from: i32, to: i32) -> Vec<(u64, i32, i32)> {
@@ -204,8 +240,15 @@ pub struct Labels {
     or: Option<Box<Labels>>,
 }
 
+type Look = (TextValue, Option<Paint>, Option<Art>);
+
+pub(crate) fn qualified(tag: &str) -> Option<(&str, u64)> {
+    let (raw, slot) = tag.rsplit_once('#')?;
+    Some((raw, slot.parse().ok()?))
+}
+
 fn slot_of(key: &RowKey) -> Option<u64> {
-    key.as_str().rsplit_once('#').and_then(|(_, slot)| slot.parse().ok())
+    qualified(key.as_str()).map(|(_, slot)| slot)
 }
 
 impl Labels {
@@ -273,7 +316,7 @@ impl Labels {
         self.why.as_ref()
     }
 
-    fn cells(&self, row: usize) -> (TextValue, Option<Paint>, Option<Art>) {
+    fn cells(&self, row: usize) -> Look {
         let Some(state) = self.state.as_ref() else { return (TextValue::NotRecorded(reason(UNNAMED)), None, None) };
         let t = &state.table;
         let cell = |key: &str| t.column(key).map(|c| t.cell(row, c));
@@ -336,21 +379,27 @@ impl Labels {
                 Kind::Countries | Kind::Holders => (self.unheld(), None, None),
             };
         };
-        match tenancy.at(key, hour) {
-            Holding::One(country) => self.cells(tenancy.countries[country].latest),
+        self.look(tenancy.stint_at(key, hour))
+    }
+
+    fn look(&self, held: Holding<&Stint>) -> Look {
+        match held {
+            Holding::One(stint) => self.cells(stint.row),
             Holding::Nobody => (TextValue::NotRecorded(reason("No country held this on that date, so it is not given to a country.")), None, None),
             Holding::Many => (TextValue::NotRecorded(reason("More than one country held this on that date, so it is not given to one of them.")), None, None),
         }
     }
 
-    pub fn former(&self, slot: u64) -> Option<usize> {
+    pub(crate) fn former(&self, slot: u64) -> Option<(String, Look)> {
         let tenancy = self.tenancy()?;
-        tenancy.by_slot.get(&slot)?.iter().map(|&at| &tenancy.stints[at]).filter_map(|stint| Some((stint.last?, stint.country))).max().map(|(_, country)| country)
-    }
-
-    pub fn former_key(&self, country: usize, slot: u64) -> String {
-        let tag = self.tenancy().map(|tenancy| self.tag_of(tenancy.countries[country].latest)).unwrap_or_default();
-        format!("{tag}#{slot}")
+        let last = tenancy.by_slot.get(&slot)?.iter().filter_map(|&at| tenancy.stints[at].last).max()?;
+        let held = tenancy.stint_at(slot, last);
+        let key = match held {
+            Holding::One(stint) => format!("{}#{slot}", self.tag_of(stint.row)),
+            Holding::Many => format!("#{slot}"),
+            Holding::Nobody => return None,
+        };
+        Some((key, self.look(held)))
     }
 
     pub fn country_who(&self, country: usize) -> (TextValue, Option<Paint>, Option<Art>) {
@@ -376,10 +425,7 @@ impl Labels {
 
     pub fn slots(&self, tag: &str) -> Vec<u64> {
         if let Some(tenancy) = self.tenancy() {
-            let mut slots: Vec<u64> = tenancy.countries(tag).iter().flat_map(|&c| tenancy.stints.iter().filter(move |s| s.country == c && s.last.is_none()).map(|s| s.slot)).collect();
-            slots.sort_unstable();
-            slots.dedup();
-            return slots;
+            return tenancy.slots(tag, None);
         }
         self.state.as_ref().map(|state| dataset::rows::holders(&state.table, tag).filter_map(slot_of).collect()).unwrap_or_default()
     }

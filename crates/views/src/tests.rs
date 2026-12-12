@@ -264,6 +264,35 @@ fn item_r3_13_the_one_country_view_refuses_a_tag_with_two_holders_by_name() {
     let scope = crate::CountryScope::One("DDD#7");
     assert!(scope.holds("DDD#7"));
     assert!(!scope.holds("DDD#3"));
+
+    let mut source = series_hours(40, 57, |hour, out| {
+        out.lit();
+        out.set(crate::series::part_key(7, 0), Stored::Value(i64::from(hour)));
+        out.set(crate::series::part_key(3, 0), Stored::Value(900));
+    });
+    let projection = |hour, picked: &str, source: &mut Hours| {
+        let mut holders = vec![("ZZB", 7, 40, None, "Selected", 7)];
+        if hour >= 55 {
+            holders.push(("ZZB", 3, 55, (hour > 56).then_some(56), "Temporary", 3));
+        }
+        let sides = [crate::Side::Read(holders_state(&holders))];
+        let reads = [crate::series::HOLDERS];
+        let beside = crate::Beside::new(&reads, &sides);
+        let options = crate::Options::of(crate::series::PART_OPTIONS, [("country".to_owned(), OptionValue::Country(Some(Arc::from(picked))))]).unwrap();
+        let lines = crate::series::Lines::parts(&options, &beside, &WITH_CEILING);
+        let played = Played::open(source, 40, hour, 0);
+        crate::series::chart(&score_look(), &lines, &played.slice(hour), hour)
+    };
+    let pinned = projection(55, "ZZB#7", &mut source).unwrap();
+    assert_eq!(score_at(&pinned, "part0", 55), Some(Some(Fixed::from(55))));
+    let earlier = projection(54, "ZZB#7", &mut source).unwrap();
+    assert_eq!(score_at(&earlier, "part0", 54), Some(Some(Fixed::from(54))));
+    assert!(projection(54, "ZZB#3", &mut source).is_err(), "a pin cannot borrow a different holder's history");
+    let after = projection(57, "ZZB", &mut source).unwrap();
+    for hour in 54..=57 {
+        assert_eq!(score_at(&after, "part0", hour), Some(Some(Fixed::from(i64::from(hour)))), "the sole remaining holder keeps only its own readings at {hour}");
+    }
+    assert_eq!(projection(55, "ZZB", &mut source).unwrap_err(), crate::common::shared_tag());
 }
 
 fn army() -> State {
@@ -1437,6 +1466,16 @@ fn the_top_lines_follow_the_playhead_and_a_change_of_membership_projects_again()
     assert_eq!((keys(&model), model.spec().followed.clone()), (vec!["AAA".to_owned(), "BBB".to_owned()], Some(RowKey::from("BBB"))), "the followed country is always shown");
     let chosen = lines_with(side(), vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from("CCC")]))]);
     assert_eq!(keys(&crate::series::chart(&score_look(), &chosen, &played.slice(10), 10).unwrap()), ["CCC"], "chosen countries replace the top lines");
+    let overlap = || crate::Side::Read(holders_state(&[("AAA", 3, 0, Some(4), "Earlier", 1), ("AAA", 5, 3, None, "Later", 2)]));
+    let pinned = lines_with(overlap(), vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from("AAA#3")]))]);
+    let model = crate::series::chart(&score_look(), &pinned, &played.slice(10), 10).unwrap();
+    assert_eq!(names(&model), [("AAA#3".to_owned(), Some("Earlier".to_owned()))]);
+    assert_eq!(score_at(&model, "AAA#3", 3), Some(Some(Fixed::from(30))));
+    assert!(is_absent(model.answer(&RowKey::from("AAA#3"), 8)));
+    let current = lines_with(overlap(), vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from("AAA")]))]);
+    let model = crate::series::chart(&score_look(), &current, &played.slice(10), 10).unwrap();
+    assert_eq!(names(&model), [("AAA#5".to_owned(), Some("Later".to_owned()))]);
+    assert_eq!(score_at(&model, "AAA#5", 3), Some(Some(Fixed::from(20))));
 }
 
 const SPENDING: crate::breakdown::Look = crate::breakdown::Look::country("Spending", "Used", "Choose a country to see its spending", "The recording holds no spending for").unit("IC");
@@ -1932,10 +1971,24 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     assert_eq!(every.table.cell(r0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Nukes"), "the world's line is named by its measure");
     assert_eq!(label_state(&state(&PLAIN_DESC, &world), &beside).table.position(&RowKey::from("#0")), None, "a chart lists countries, not the world's line");
     let history = [crate::series::HOLDERS];
-    let held_by = [crate::Side::Read(holders_state(&[("KAA", 3, 0, None, "Kandor", 4), ("KCC", 7, 0, Some(20), "Cairhien", 6)]))];
+    let mut history_rows = (*holders_state(&[
+        ("KCC", 7, 0, Some(20), "Cairhien", 6),
+        ("KCC", 3, 21, None, "New holder", 4),
+        ("KAA", 5, 0, Some(20), "Kandor", 1),
+        ("KBB", 5, 10, Some(20), "Brell", 2),
+    ])).clone();
+    history_rows.table.set(1, art_col, Cell::Art(widget_data::Art::new("new-flag", "New holder")));
+    let held_by = [crate::Side::Read(Arc::new(history_rows))];
     let every = label_every_row(&raw, &crate::Beside::new(&history, &held_by));
     let r7 = every.table.position(&RowKey::from("KCC#7")).expect("a slot whose country has left keeps that country's line in an export");
     assert_eq!(every.table.cell(r7, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Cairhien"), "named by the country that last held the slot");
+    assert_eq!(every.table.cell(r7, paint_col), &Cell::Paint(Paint::Series(6)));
+    assert_eq!(every.table.cell(r7, art_col).art().map(|art| art.handle.as_ref()), Some("flag-chain/1/KCC"));
+    let shared = every.table.position(&RowKey::from("#5")).expect("a tie at the end leaves the original slot key");
+    assert!(matches!(every.table.cell(shared, name_col).text(), Some(TextValue::NotRecorded(why)) if why.as_str().contains("More than one country")));
+    assert_eq!(every.table.cell(shared, paint_col), &Cell::Empty);
+    assert_eq!(every.table.cell(shared, art_col), &Cell::Empty);
+    assert_eq!(every.table.cell(shared, val_col), raw.table.cell(raw.table.position(&RowKey::from("#5")).unwrap(), val_col));
 
     let mut dark_held = BTreeMap::new();
     dark_held.insert(RECORDED, Held::Dark(Dark::Blind(Arc::from("Nuke table was not read"))));
@@ -2288,6 +2341,11 @@ fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_de
         other => panic!("Alpha's power at {hour}: {other:?}"),
     };
     assert_eq!((power(&projected, 10), power(&projected, 20)), (Some(Fixed::from(20)), Some(Fixed::from(30))), "a country's part follows it from slot to slot");
+    let overlap = [crate::Side::Read(holders_state(&[("AAA", 3, 0, Some(15), "Earlier", 1), ("AAA", 7, 15, None, "Later", 3), ("BBB", 5, 0, None, "Beta", 2)]))];
+    let pinned = Lines::each(&options(&["AAA#3", "BBB"], None), &crate::Beside::new(&reads, &overlap), &WITH_CEILING);
+    let pinned = chart(&score_look(), &pinned, &played.slice(30), 30).unwrap();
+    assert_eq!(score_at(&pinned, "AAA#3~part0", 10), Some(Some(Fixed::from(20))));
+    assert!(is_absent(pinned.answer(&RowKey::from("AAA#3~part0"), 20)));
     let followed = chart(&score_look(), &Lines::each(&options(&[], Some("BBB")), &beside, &WITH_CEILING), &played.slice(30), 30).unwrap();
     assert_eq!(
         looks(&followed).into_iter().map(|(k, n, r, _)| (k, n, r)).collect::<Vec<_>>(),
