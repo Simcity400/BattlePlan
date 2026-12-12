@@ -154,6 +154,31 @@ fn file_stem(path: &Path) -> String {
 }
 
 #[test]
+fn recorder_oracle_saving_a_set_aside_campaign_drains_the_next_capture() {
+    let root = Root::new("recorder-oracle-save-next-capture");
+    let (target, settings) = (root.target(), root.settings());
+    let session = root.0.join("sessions").join("1");
+    let directory = session.join(campaign());
+    write_capture(&directory, 0, &allocation_records(), false);
+    let mut live = Live::default();
+    live.advance(&session, &target, &|_| false, naming(&settings), &|| false).unwrap();
+    assert!(live.recordings().contains_key(campaign()));
+    assert_eq!(live.unsaved(campaign()).unwrap().hours, 3);
+    write_capture(&directory, 1, &load_segment_records(10, 5..=6, RELOAD), true);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let save = std::thread::spawn(move || {
+        tx.send(live.save(&session, &target, campaign(), naming(&settings))).unwrap();
+    });
+    let saved = rx.recv_timeout(Duration::from_secs(30)).expect("saving must not wait on its own naming lock");
+    save.join().unwrap();
+    let path = saved.unwrap().expect("both captures were saved");
+    assert_eq!(recording_files::recording_of(&root.target(), ALLOCATION_CAMPAIGN).unwrap(), Some(path.clone()));
+    assert_eq!(recorded_frames(&path), BOTH);
+    assert_eq!(unsaved(&root.target(), campaign()).unwrap(), None);
+}
+
+#[test]
 fn a_live_recording_keeps_its_temporary_name_while_played_and_takes_its_final_name_when_the_game_saves() {
     let root = Root::new("session-named-at-game-save");
     let (target, settings) = (root.target(), root.settings());

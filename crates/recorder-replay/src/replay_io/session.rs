@@ -467,7 +467,7 @@ impl Campaign {
         loads: &mut Vec<Load>,
         saves: bool,
         ended: bool,
-        released: bool,
+        set_aside: Option<&NamesLock>,
         facts_packing: bool,
         stop: &dyn Fn() -> bool,
     ) -> Result<Reached> {
@@ -482,7 +482,7 @@ impl Campaign {
                 else {
                     return Ok(Reached::Journal);
                 };
-                self.open(session_dir, replay_dir, campaign, capture, ended)?;
+                self.open(session_dir, replay_dir, campaign, capture, ended, set_aside)?;
             }
             let admissions = session_admissions(session_dir)?;
             let (capture, writer, journal) = self.writer.as_mut().expect("opened");
@@ -538,7 +538,7 @@ impl Campaign {
                         .map_err(|error| failure(&campaign_dir, error))?
                         .into_iter()
                         .any(|other| other > capture);
-                    if !ended && !released && !later {
+                    if !ended && set_aside.is_none() && !later {
                         return Ok(Reached::Journal);
                     }
                     if !later
@@ -595,9 +595,13 @@ impl Campaign {
         campaign: &str,
         capture: u32,
         ended: bool,
+        names_lock: Option<&NamesLock>,
     ) -> Result<()> {
         let campaign_dir = session_dir.join(campaign);
-        let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
+        let _lock = match names_lock {
+            Some(_) => None,
+            None => Some(NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?),
+        };
         finish_discard(&campaign_dir, replay_dir, campaign)?;
         let located = locate(replay_dir, campaign)?;
         let path = match &located {
@@ -768,7 +772,7 @@ impl Live {
                 &mut self.loads,
                 saves,
                 false,
-                false,
+                None,
                 packing,
                 stop,
             );
@@ -877,7 +881,7 @@ impl Live {
         campaign: &str,
         naming: Naming<'_>,
     ) -> Result<Option<PathBuf>> {
-        let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
+        let lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
         finish_discard(&session_dir.join(campaign), replay_dir, campaign)?;
         let held = self.campaigns.entry(campaign.to_owned()).or_default();
         if let Some((error, _)) = &held.error {
@@ -894,7 +898,7 @@ impl Live {
                 &mut self.loads,
                 true,
                 false,
-                true,
+                Some(&lock),
                 false,
                 &|| false,
             )? {
@@ -1527,7 +1531,7 @@ pub(super) fn end_campaign(
         &mut live.loads,
         save,
         true,
-        true,
+        None,
         false,
         &stop,
     );
