@@ -7,6 +7,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, HashMap},
     io,
+    sync::Arc,
 };
 
 pub mod journal;
@@ -1860,6 +1861,7 @@ pub trait StringSource {
 
 #[derive(Default)]
 pub struct Strings {
+    shared: Option<Arc<SharedTexts>>,
     restored: Vec<crate::unit::restore::StringTable>,
     held: HashMap<u32, Box<[u8]>, foldhash::fast::RandomState>,
     pinned: HashMap<u32, Box<[u8]>, foldhash::fast::RandomState>,
@@ -1895,12 +1897,12 @@ impl TextIndex {
         }
     }
 
-    fn find(&self, text: &[u8], held: &HashMap<u32, Box<[u8]>, foldhash::fast::RandomState>) -> Option<u32> {
+    fn find(&self, text: &[u8], matches: impl Fn(u32) -> bool) -> Option<u32> {
         let digest = self.digest(text);
         let first = *self.first.get(&digest)?;
         std::iter::once(first)
             .chain(self.more.get(&digest).into_iter().flatten().copied())
-            .filter(|id| held.get(id).is_some_and(|held| **held == *text))
+            .filter(|&id| matches(id))
             .min()
     }
 
@@ -1916,12 +1918,42 @@ thread_local! {
     static COLLIDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[derive(Default)]
+pub struct SharedTexts {
+    texts: Vec<Box<[u8]>>,
+    index: TextIndex,
+}
+
+impl SharedTexts {
+    pub fn from_bytes<'a>(values: impl Iterator<Item = &'a [u8]>) -> io::Result<Self> {
+        let mut pool = Self::default();
+        for value in values {
+            if pool.find(value).is_none() {
+                let id = pool.texts.len() as u32;
+                if id == STRINGS {
+                    return Err(invalid("Shared texts exceed the format's string id width"));
+                }
+                pool.index.add(value, id);
+                pool.texts.push(value.into());
+            }
+        }
+        Ok(pool)
+    }
+
+    fn find(&self, text: &[u8]) -> Option<u32> {
+        self.index.find(text, |id| *self.texts[id as usize] == *text)
+    }
+}
+
 impl Strings {
     pub fn restored(tables: Vec<crate::unit::restore::StringTable>) -> Self {
         Self { restored: tables, ..Self::default() }
     }
 
     pub fn get(&self, id: u32) -> Option<&[u8]> {
+        if let Some(text) = self.shared.as_ref().and_then(|pool| pool.texts.get(id as usize)) {
+            return Some(text);
+        }
         self.held.get(&id).or_else(|| self.pinned.get(&id)).map(|text| &**text).or_else(|| self.restored.iter().find_map(|table| table.get(id)))
     }
 
@@ -1938,7 +1970,8 @@ impl Strings {
 
     pub fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> {
         let own = self.held.iter().chain(&self.pinned).map(|(&id, text)| (id, &**text));
-        own.chain(self.restored.iter().flat_map(|table| table.iter()).filter(|&(id, _)| !self.held.contains_key(&id) && !self.pinned.contains_key(&id)))
+        let shared = self.shared.iter().flat_map(|pool| pool.texts.iter().enumerate().map(|(id, text)| (id as u32, &**text)));
+        shared.chain(own).chain(self.restored.iter().flat_map(|table| table.iter()).filter(|&(id, _)| !self.held.contains_key(&id) && !self.pinned.contains_key(&id)))
     }
 
     pub fn copied(&self) -> usize {
@@ -1990,10 +2023,13 @@ impl Strings {
     }
 
     fn intern(&mut self, text: &[u8]) -> io::Result<u32> {
+        if let Some(id) = self.shared.as_ref().and_then(|pool| pool.find(text)) {
+            return Ok(id);
+        }
         if self.by_text.is_none() {
             self.index_texts();
         }
-        if let Some(id) = self.by_text.as_ref().and_then(|by_text| by_text.find(text, &self.held)) {
+        if let Some(id) = self.by_text.as_ref().and_then(|by_text| by_text.find(text, |id| self.held.get(&id).is_some_and(|held| **held == *text))) {
             return Ok(id);
         }
         if self.room() == 0 {
@@ -2020,7 +2056,7 @@ impl Strings {
     }
 
     fn named(&mut self, id: u32, source: &mut dyn StringSource) -> io::Result<()> {
-        if id >= self.next || self.held.contains_key(&id) {
+        if id >= self.next || self.shared.as_ref().is_some_and(|pool| (id as usize) < pool.texts.len()) || self.held.contains_key(&id) {
             return Ok(());
         }
         if self.pinned.contains_key(&id) {
@@ -2618,6 +2654,12 @@ impl Store {
         if let Some(encoder) = &mut self.encoder {
             encoder.begin_run(first_hour);
         }
+    }
+
+    pub fn begin_run_with_shared_texts(&mut self, first_hour: i32, shared: Arc<SharedTexts>) {
+        self.begin_run(first_hour);
+        self.strings.next = shared.texts.len() as u32;
+        self.strings.shared = Some(shared);
     }
 
     pub fn clear_run_first(&mut self) {

@@ -28,7 +28,7 @@ processes the command started (a Job object) at its --minutes limit. Map harness
 (tools/e2e/playback.py harness, tools/map_golden.py).
 
 The app: `python tools/dev.py app [--recording FILE] [--data DIR] [--theme FILE] [-- battleplan arguments]` builds
-through `tools/cargo.py --local` and runs a copy from <scratch>/app with --dev-styles design. A save to
+through `tools/cargo.py` and runs a copy from <scratch>/app with --dev-styles design. A save to
 design/tokens.json or design/family-styles.json restyles the running app; a save under crates/ rebuilds, and a build that
 succeeds replaces the app, which reopens at the recording, page, scroll, playhead, play state and widget menu it had
 (<scratch>/app/session.json). A failed build leaves the app running. Closing the window ends the run. Without --data the

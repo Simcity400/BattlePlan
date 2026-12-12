@@ -979,6 +979,17 @@ fn texts_sharing_a_digest_each_reuse_their_own_id_across_a_trim() {
     assert_eq!(strings.intern(b"first").unwrap(), 2);
     assert_eq!(strings.intern(b"first").unwrap(), 2);
     assert_eq!(strings.next(), 3);
+
+    let shared = Arc::new(SharedTexts::from_bytes([b"first".as_slice(), b"second", b"first"].into_iter()).unwrap());
+    let mut reader = store();
+    for local in [b"local", b"other"] {
+        reader.begin_run_with_shared_texts(0, shared.clone());
+        assert_eq!(reader.intern(b"second").unwrap(), 1);
+        assert_eq!(reader.intern(local).unwrap(), 2);
+        assert_eq!(reader.strings().copied(), 1);
+        assert_eq!(reader.strings().get(2), Some(local.as_slice()));
+        assert_eq!(reader.strings().get(0), Some(b"first".as_slice()));
+    }
     COLLIDING.set(false);
 }
 

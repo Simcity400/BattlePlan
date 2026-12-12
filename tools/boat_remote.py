@@ -260,6 +260,7 @@ def run_job(mode, args, artifacts, result):
     process = subprocess.Popen(command, cwd=SRC, stdout=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
     events = []
     outputs = []
+    runtime = boat_xwin.rust_runtime(SRC) if mode == 'artifacts' else []
     try:
         for line in process.stdout:
             if mode in {'test', 'artifacts'}:
@@ -268,7 +269,7 @@ def run_job(mode, args, artifacts, result):
                     if event['reason'] in {'compiler-artifact', 'build-script-executed'}:
                         events.append(event)
                     continue
-                outputs.extend(boat_xwin.windows_outputs(event, TARGET / boat_xwin.TARGET))
+                outputs.extend(boat_xwin.windows_outputs(event, TARGET / boat_xwin.TARGET, runtime))
             else:
                 print(line, end='', flush=True)
         code = process.wait()
