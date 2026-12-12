@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,23 +45,20 @@ struct Node {
     role: String,
     name: String,
     value: Option<String>,
-    rect: [f32; 4],
+    rect: egui::Rect,
+    visible: bool,
     depth: usize,
     actions: Vec<String>,
     state: Vec<String>,
 }
 
 impl Node {
-    fn centre(&self) -> egui::Pos2 {
-        egui::pos2((self.rect[0] + self.rect[2]) / 2.0, (self.rect[1] + self.rect[3]) / 2.0)
-    }
-
     fn inside(&self, outer: &Node) -> bool {
-        self.rect[0] >= outer.rect[0] - 0.5 && self.rect[1] >= outer.rect[1] - 0.5 && self.rect[2] <= outer.rect[2] + 0.5 && self.rect[3] <= outer.rect[3] + 0.5 && self != outer
+        outer.rect.expand(0.5).contains_rect(self.rect) && self != outer
     }
 
     fn json(&self, at: usize) -> Value {
-        let mut out = json!({ "ref": format!("e{}", at + 1), "role": self.role, "name": self.name, "box": self.rect.map(|v| (v * 10.0).round() / 10.0), "depth": self.depth });
+        let mut out = json!({ "ref": format!("e{}", at + 1), "role": self.role, "name": self.name, "box": edges(self.rect).map(|v| (v * 10.0).round() / 10.0), "depth": self.depth });
         if let Some(value) = &self.value {
             out["value"] = json!(value);
         }
@@ -130,10 +128,19 @@ fn lower(text: &str) -> String {
     out
 }
 
+fn edges(rect: egui::Rect) -> [f32; 4] {
+    [rect.min.x, rect.min.y, rect.max.x, rect.max.y]
+}
+
 fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
     let mut out = Vec::new();
-    for node in shell.chrome.tree() {
-        let name = node.label.clone().unwrap_or_default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]));
+    let tree = shell.chrome.tree();
+    let mut published = HashMap::new();
+    let ppp = shell.pixels_per_point;
+    let pixels = |rect: egui::Rect| edges(rect).map(|point| (point * ppp).round() as i32);
+    for node in &tree {
+        let name = node.label.as_deref().unwrap_or_default();
         if name.is_empty() && node.actions.is_empty() && node.value.is_none() {
             continue;
         }
@@ -142,40 +149,65 @@ fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
         if node.focused {
             state.push("focused".to_owned());
         }
-        out.push(Node { role: lower(&node.role), name, value: node.value.clone(), rect: [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y], depth: node.depth, actions: node.actions.iter().map(|action| lower(action)).collect(), state });
+        if shell.app.location() == Location::Analytics {
+            published.insert((node.role.as_str(), name, pixels(bounds)), out.len());
+        }
+        out.push(Node {
+            role: lower(&node.role),
+            name: name.to_owned(),
+            value: node.value.clone(),
+            rect: bounds,
+            visible: bounds.intersect(screen).is_positive(),
+            depth: node.depth,
+            actions: node.actions.iter().map(|action| lower(action)).collect(),
+            state,
+        });
     }
     if shell.app.location() == Location::Map && !out.iter().any(|node| node.role == "map") {
-        out.push(Node { role: "map".into(), name: "Map".into(), value: None, rect: [0.0, 0.0, size[0], size[1]], depth: 1, actions: vec!["hover".into(), "click".into(), "scroll".into()], state: Vec::new() });
+        out.push(Node { role: "map".into(), name: "Map".into(), value: None, rect: screen, visible: true, depth: 1, actions: vec!["hover".into(), "click".into(), "scroll".into()], state: Vec::new() });
     }
     if shell.app.location() != Location::Analytics {
         return out;
     }
+    let area = shell.points(shell.dashboard_area()).intersect(screen);
     for (at, widget) in shell.dashboard.widgets().iter().enumerate() {
         if widget.hidden {
             continue;
         }
-        let shown = shell.dashboard.shown_rect(widget);
+        let shown = shell.points(shell.dashboard.shown_rect(widget));
+        let clip = shown.intersect(area);
         for node in shell.dashboard.semantics(at) {
-            let mut state = Vec::new();
-            if node.pressed == Some(true) {
-                state.push("pressed".to_owned());
-            }
-            out.push(Node {
-                role: lower(&format!("{:?}", node.role)),
-                name: node.name.clone(),
-                value: node.value.as_ref().map(|value| value.spoken.clone()),
-                rect: [shown.x0 + node.bounds.x0, shown.y0 + node.bounds.y0, shown.x0 + node.bounds.x1, shown.y0 + node.bounds.y1],
-                depth: 4,
-                actions: vec!["hover".into(), "click".into()],
-                state,
+            let Some(bounds) = crate::access::node_rect(shown, egui::Rect::EVERYTHING, node.bounds, ppp) else { continue };
+            let clipped = bounds.intersect(clip);
+            let visible = clipped.is_positive();
+            let bounds = if visible { clipped } else { bounds };
+            let role = format!("{:?}", node.role);
+            let index = published.get(&(role.as_str(), node.name.as_str(), pixels(bounds))).copied().unwrap_or_else(|| {
+                let index = out.len();
+                out.push(Node {
+                    role: lower(&role),
+                    name: node.name,
+                    value: node.value.map(|value| value.spoken),
+                    rect: bounds,
+                    visible,
+                    depth: 4,
+                    actions: Vec::new(),
+                    state: Vec::new(),
+                });
+                index
             });
+            let target = &mut out[index];
+            for action in ["hover", "click"] {
+                if !target.actions.iter().any(|held| held == action) {
+                    target.actions.push(action.to_owned());
+                }
+            }
+            if node.pressed == Some(true) {
+                target.state.push("pressed".to_owned());
+            }
         }
     }
     out
-}
-
-fn on_screen(node: &Node, size: [f32; 2]) -> bool {
-    node.rect[2] > 0.0 && node.rect[3] > 0.0 && node.rect[0] < size[0] && node.rect[1] < size[1] && node.rect[2] > node.rect[0] && node.rect[3] > node.rect[1]
 }
 
 fn pair(text: &str, what: &str) -> Result<[f32; 2], Failure> {
@@ -287,6 +319,25 @@ fn key_events(combo: &str) -> Result<Vec<egui::Event>, Failure> {
     Ok(vec![event(true), event(false)])
 }
 
+enum DragStep {
+    Frame(f64, Vec<egui::Event>),
+    Cancel,
+}
+
+fn drag(from: egui::Pos2, to: egui::Pos2, mut send: impl FnMut(DragStep) -> Result<(), Failure>) -> Result<(), Failure> {
+    let mut turn = |dt, events| {
+        send(DragStep::Frame(dt, events)).inspect_err(|_| {
+            let _ = send(DragStep::Cancel);
+        })
+    };
+    turn(0.0, crate::script::down(from))?;
+    for step in 1..=10 {
+        let at = from + (to - from) * (step as f32 / 10.0);
+        turn(1.0 / 60.0, vec![egui::Event::PointerMoved(at)])?;
+    }
+    turn(0.0, crate::script::up(to))
+}
+
 struct Settled {
     settled: bool,
     pictured: bool,
@@ -296,7 +347,7 @@ struct Settled {
 impl<F: Frames> Operator<F> {
     fn logical(&self) -> [f32; 2] {
         let [w, h] = self.frames.size();
-        let scale = self.frames.scale().max(0.01);
+        let scale = self.frames.view().pixels_per_point;
         [w as f32 / scale, h as f32 / scale]
     }
 
@@ -427,7 +478,7 @@ impl<F: Frames> Operator<F> {
             return Ok((egui::pos2(size[0] / 2.0, size[1] / 2.0), Some(json!({ "map": [x, z], "cameraMoved": true }))));
         }
         let (at, node) = self.target_node(request, text)?;
-        Ok((node.centre(), Some(node.json(at))))
+        Ok((node.rect.center(), Some(node.json(at))))
     }
 
     fn target_node(&mut self, request: &Request, text: &str) -> Result<(usize, &Node), Failure> {
@@ -439,6 +490,9 @@ impl<F: Frames> Operator<F> {
             let Some(node) = index.checked_sub(offset).and_then(|at| listing.get(at)).filter(|_| self.memory.published) else {
                 return Err(Failure::usage("ui.stale", format!("{text} is from an older UI; what is on screen changed.")).hint("Run `app ui` again for fresh refs."));
             };
+            if !node.visible {
+                return Err(Failure::usage("ui.notFound", format!("{text} is off screen.")));
+            }
             return Ok((index, node));
         }
         let role = request.str("role");
@@ -448,12 +502,11 @@ impl<F: Frames> Operator<F> {
         {
             return Err(Failure::usage("ui.notFound", format!("Nothing is named {:?} to look within.", request.str("within").unwrap_or_default())));
         }
-        let size = self.logical();
         let found: Vec<(usize, &Node)> = listing
             .iter()
             .enumerate()
             .filter(|(_, node)| node.name == text && role.is_none_or(|role| node.role == role) && within.as_ref().is_none_or(|outer| outer.iter().any(|outer| node.inside(outer))))
-            .filter(|(_, node)| on_screen(node, size))
+            .filter(|(_, node)| node.visible)
             .collect();
         match found.as_slice() {
             [] => {
@@ -466,7 +519,7 @@ impl<F: Frames> Operator<F> {
     }
 
     fn hands_off(&self) -> Result<(), Failure> {
-        if self.frames.user_active() {
+        if self.frames.user_active() || self.frames.view().app.input().holder(crate::input::POINTER).is_some() {
             return Err(Failure::busy("window.userActive", "The user is using the window right now, so pointer and key commands wait.").hint("Try again in a few seconds."));
         }
         Ok(())
@@ -549,7 +602,7 @@ impl<F: Frames> Operator<F> {
             "pages": snapshot["pages"].as_array().into_iter().flatten().map(|entry| json!({ "id": entry["id"], "title": entry["label"] })).collect::<Vec<_>>(),
             "expanded": page["expanded"],
             "menu": menu,
-            "details": [],
+            "details": app.details().windows().iter().map(|window| json!({ "id": window.id.0, "subject": window.subject, "title": window.title })).collect::<Vec<_>>(),
             "map": map,
             "notices": notices,
             "dialog": dialog,
@@ -579,7 +632,7 @@ impl<F: Frames> Operator<F> {
         let kept: Vec<Value> = listing
             .iter()
             .enumerate()
-            .filter(|(_, node)| all || on_screen(node, size))
+            .filter(|(_, node)| all || node.visible)
             .filter(|(_, node)| role.is_none_or(|role| node.role == role))
             .filter(|(_, node)| depth.is_none_or(|depth| node.depth <= depth))
             .filter(|(_, node)| needle.as_ref().is_none_or(|needle| node.name.to_lowercase().contains(needle) || node.value.as_ref().is_some_and(|value| value.to_lowercase().contains(needle))))
@@ -600,7 +653,7 @@ impl<F: Frames> Operator<F> {
         }
         self.turn(0.0, Vec::new(), Vec::new())?;
         let shot = if popout { self.frames.popout_shot() } else { self.frames.shot() }.map_err(|why| if why == crate::headless::NO_POPOUT_TO_SHOOT { Failure::usage("popout.none", why) } else { Failure::failed("gpu.lost", why) })?;
-        let ppp = self.frames.scale();
+        let ppp = self.frames.view().pixels_per_point;
         let shot = match region {
             Some(region) => crop(&shot, region, ppp)?,
             None => shot,
@@ -1034,12 +1087,13 @@ impl<F: Frames> Operator<F> {
                     }
                     (None, None) => return Err(Failure::usage("args.missing", "`app drag` needs --to or --by.")),
                 };
-                self.turn(0.0, Vec::new(), crate::script::down(from))?;
-                for step in 1..=10 {
-                    let at = from + (to - from) * (step as f32 / 10.0);
-                    self.turn(1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(at)])?;
-                }
-                self.turn(0.0, Vec::new(), crate::script::up(to))?;
+                drag(from, to, |step| match step {
+                    DragStep::Frame(dt, events) => self.turn(dt, Vec::new(), events),
+                    DragStep::Cancel => {
+                        self.frames.shell().cancel_agent_drag();
+                        Ok(())
+                    }
+                })?;
                 out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [from.x, from.y] })));
             }
             "app resize" => {
@@ -1122,10 +1176,10 @@ impl<F: Frames> App for Operator<F> {
                     (Some(widget), _, _) => self.widget(widget, !self.frames.window()).map(|(at, _)| {
                         let shell = self.frames.view();
                         let shown = shell.dashboard.shown_rect(&shell.dashboard.widgets()[at]);
-                        Some([shown.x0, shown.y0, shown.x1, shown.y1])
+                        Some(edges(shell.points(shown).intersect(shell.points(shell.dashboard_area()))))
                     }),
                     (_, Some(text), _) if text.starts_with("map:") || text.starts_with("at:") => Err(Failure::usage("region.invalid", "That target has no box to shoot.")),
-                    (_, Some(text), _) => self.target_node(request, text).map(|(_, node)| Some(node.rect)),
+                    (_, Some(text), _) => self.target_node(request, text).map(|(_, node)| Some(edges(node.rect))),
                     (_, _, Some(region)) => {
                         let parts = region.split(',').map(|part| part.trim().parse::<f32>()).collect::<Result<Vec<_>, _>>();
                         match parts.as_deref() {
@@ -1166,6 +1220,37 @@ impl<F: Frames> App for Operator<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_drag_releases_capture_before_the_next_move() {
+        use app_state::input::{Input, InputEffect, InputEvent, Surface};
+        use app_state::machine::Machine;
+        use crate::input::{POINTER, Routed};
+
+        let mut input = Input::default();
+        let detail = Surface::Detail(app_state::details::DetailId(1));
+        let result = drag(egui::pos2(10.0, 10.0), egui::pos2(110.0, 110.0), |step| {
+            match step {
+                DragStep::Frame(_, events) => {
+                    for event in &events {
+                        let Routed::Router(routed) = crate::input::route(event, |_| detail, None) else { panic!("expected pointer input") };
+                        input.step(routed);
+                    }
+                    if matches!(events.as_slice(), [egui::Event::PointerMoved(_)]) {
+                        assert_eq!(input.holder(POINTER), Some(detail));
+                        return Err(super::super::cancelled());
+                    }
+                }
+                DragStep::Cancel => {
+                    input.step(InputEvent::PointerCancel { pointer: POINTER });
+                }
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().code, "request.cancelled");
+        let moved = input.step(InputEvent::PointerMove { pointer: POINTER, over: Some(Surface::Dashboard) });
+        assert!(matches!(moved.effects().as_slice(), [InputEffect::Deliver { to: Surface::Dashboard, .. }]));
+    }
 
     #[test]
     fn keys_name_their_modifiers_and_refuse_what_isnt_a_key() {

@@ -1526,27 +1526,59 @@ impl Export {
         self.widgets.iter().map(|widget| widget.id).collect()
     }
 
+    pub(crate) fn map_panel(&mut self, placement: PlacementKey) -> Result<&mut Panel<EmptyFamily>, String> {
+        match self.widgets.iter_mut().find(|widget| widget.key == placement.0).map(|widget| &mut widget.drawn) {
+            Some(Drawn::Alone(panel)) => Ok(panel),
+            _ => Err(format!("The campaign map has no panel for placement {}", placement.0)),
+        }
+    }
+
     pub fn of(content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<Self, String> {
         let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
-        let (mut engine, mut presentations, mut times, mut alone) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut export = Self::new(Vec::new(), Vec::new(), Vec::new(), span, renderer)?;
+        export.arrange(content, rects, renderer)?;
+        Ok(export)
+    }
+
+    pub(crate) fn arrange(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(), String> {
+        let mut kept = BTreeMap::new();
+        for widget in self.widgets.drain(..) {
+            if matches!(widget.drawn, Drawn::Engine(_)) {
+                kept.insert(widget.key, widget.id);
+            } else {
+                renderer.remove_widget(widget.id).map_err(|error| error.to_string())?;
+            }
+        }
+        let (mut engine, mut presentations, mut times) = (Vec::new(), Vec::new(), Vec::new());
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
-            match resolve(content, placement, rect).1 {
+            let key = u64::from(placement.id.0);
+            let drawn = match resolve(content, placement, rect).1 {
                 Resolved::Engine(resolved) => {
                     let (built, presentation, time) = *resolved;
                     engine.push(built);
                     presentations.push(presentation);
                     times.push(time);
+                    Drawn::Engine(engine.len() - 1)
                 }
-                Resolved::Alone(panel) => alone.push((u64::from(placement.id.0), rect, panel)),
-            }
+                Resolved::Alone(panel) => Drawn::Alone(panel),
+            };
+            let id = match &drawn {
+                Drawn::Engine(_) => kept.remove(&key),
+                _ => None,
+            };
+            let id = match id {
+                Some(id) => id,
+                None => renderer.add_widget(scene_render::Placement { rect, layer: Layer::Page }).map_err(|error| error.to_string())?,
+            };
+            self.widgets.push(Exported { key, drawn, id });
         }
-        let mut export = Self::new(engine, times, presentations, span, renderer)?;
-        for (key, rect, panel) in alone {
-            let id = renderer.add_widget(scene_render::Placement { rect, layer: Layer::Page }).map_err(|error| error.to_string())?;
-            export.widgets.push(Exported { key, drawn: Drawn::Alone(panel), id });
+        for id in kept.into_values() {
+            renderer.remove_widget(id).map_err(|error| error.to_string())?;
         }
-        Ok(export)
+        self.page.arrange(engine).map_err(|error| error.to_string())?;
+        present(&mut self.page, presentations, times);
+        Ok(())
     }
 
     pub fn begin(&mut self, frame: &PlannedFrame) -> Vec<Question> {

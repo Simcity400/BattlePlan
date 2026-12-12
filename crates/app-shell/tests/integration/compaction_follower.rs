@@ -138,7 +138,7 @@ fn framed(frames: &Frames, branch: u64, hour: i32) -> Framed {
 
 #[test]
 fn a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_revision_and_its_next_answers_are_exact() {
-    app_shell::install();
+    let _serial = crate::common::recording_readers();
     let folder = Folder(std::env::temp_dir().join(format!("bp-compaction-follower-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
     let (path, copy) = (folder.0.join("campaign.battleplan"), folder.0.join("revision.battleplan"));

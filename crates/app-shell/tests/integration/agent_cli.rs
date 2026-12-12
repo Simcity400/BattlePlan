@@ -123,19 +123,19 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let mut pages = app_shell::catalogue::build().document();
     pages.pages[0].label = "My overview".into();
     let documents = [
-        ("settings.json", json!(app_state::document::Stored(settings))),
-        ("pages.json", json!(app_state::document::Stored(pages))),
-        ("campaign-notes.json", json!(app_state::document::Stored(app_state::session::CampaignNotes::default()))),
+        ("settings.json", serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()),
+        ("pages.json", serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()),
+        ("campaign-notes.json", serde_json::to_vec(&app_state::document::Stored(app_state::session::CampaignNotes::default())).unwrap()),
     ];
     for (name, document) in &documents {
-        std::fs::write(config.join(name), serde_json::to_vec(document).unwrap()).unwrap();
+        std::fs::write(config.join(name), document).unwrap();
     }
     let copied = || {
         let data = root.0.join("agent/sessions/shared/data");
         let destination = platform::Folders::under(&data, &data).config().unwrap();
         for (name, document) in &documents {
             let bytes = std::fs::read(destination.join(name)).unwrap_or_else(|error| panic!("{name} missing from session: {error}"));
-            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), *document, "{name}");
+            assert_eq!(bytes, *document, "{name}");
         }
     };
     let started = ask(5, "tools/call", json!({ "name": "session_start", "arguments": { "id": "shared", "fromProfile": true, "data": profile } }));
@@ -247,6 +247,37 @@ fn widget_requests_stay_on_their_named_page() {
 }
 
 #[test]
+fn compact_state_tracks_detail_windows_as_they_open_stack_and_close() {
+    let root = dir("detail-stack");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"detail-stack", 48);
+    ok(&root, &["session", "start", "details", "--size", "1920x1080"]);
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "details"]);
+    ok(&root, &["app", "show", "analytics", "--session", "details"]);
+    let state = || ok(&root, &["app", "state", "--fields", "details", "--session", "details"]);
+    let open = |feed: usize| {
+        let ui = ok(&root, &["app", "ui", "--limit", "0", "--session", "details"]);
+        let row = ui["nodes"].as_array().unwrap().iter().filter(|node| node["role"] == "row" && node["name"].as_str().is_some_and(|name| name.starts_with("Became Subject:"))).nth(feed).unwrap();
+        let target = format!("ref:{}", row["ref"].as_str().unwrap());
+        ok(&root, &["app", "click", &target, "--button", "secondary", "--session", "details"]);
+    };
+    assert_eq!(state(), json!({ "details": [] }));
+    open(0);
+    let first = state();
+    let a = &first["details"][0];
+    assert_eq!(a["subject"], "1@0");
+    assert_eq!(a["title"], "Hour 0");
+    open(1);
+    let stacked = state();
+    assert_eq!(stacked["details"].as_array().unwrap().len(), 2);
+    assert_eq!(&stacked["details"][0], a);
+    assert_ne!(stacked["details"][1]["id"], a["id"]);
+    assert_eq!(stacked["details"][1]["subject"], "2@0");
+    ok(&root, &["app", "key", "Escape", "--session", "details"]);
+    assert_eq!(state(), first, "Escape closes the top detail and leaves the earlier one open");
+}
+
+#[test]
 fn only_a_published_ui_listing_refreshes_stale_refs() {
     let root = dir("stale-ref");
     ok(&root, &["app", "show", "analytics", "--session", "default"]);
@@ -279,6 +310,50 @@ fn scrolling_past_the_end_of_the_ui_leaves_the_session_usable() {
 }
 
 #[test]
+fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
+    let root = dir("scaled-dashboard");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"scaled-dashboard", 48);
+    let profile = root.0.join("profile");
+    let config = platform::Folders::under(&profile, &profile).config().unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    for (scale, zoom, size, pixels_per_point) in [("1.5", 100, "1920x1080", 1.5), ("2", 125, "3200x1800", 2.5)] {
+        let mut settings = app_state::settings::Settings::default();
+        settings.map.interface_scale = zoom;
+        std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+        ok(&root, &["session", "start", "scaled", "--size", size, "--scale", scale, "--from-profile", "--data", profile.to_str().unwrap()]);
+        ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "scaled"]);
+        ok(&root, &["app", "show", "analytics", "--session", "scaled"]);
+        let shot = ok(&root, &["app", "shot", "--widget", "Scoreboard", "--session", "scaled"]);
+        let listing = || ok(&root, &["app", "ui", "--limit", "0", "--all", "--session", "scaled"]);
+        let ui = listing();
+        assert_eq!(ui["size"], json!([1280.0, 720.0]));
+        let nodes = ui["nodes"].as_array().unwrap();
+        let widget = nodes.iter().find(|node| node["role"] == "group" && node["name"] == "Scoreboard").unwrap();
+        let physical_size = |node: &Value| {
+            let bounds = node["box"].as_array().unwrap().iter().map(|point| (point.as_f64().unwrap() * pixels_per_point).round() as u32).collect::<Vec<_>>();
+            json!([bounds[2] - bounds[0], bounds[3] - bounds[1]])
+        };
+        assert_eq!(shot["size"], physical_size(widget));
+        let country = |ui: &Value| {
+            let rows: Vec<_> = ui["nodes"].as_array().unwrap().iter().filter(|node| node["role"] == "row" && node["name"] == "Zedland").collect();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            rows[0].clone()
+        };
+        let target = |row: &Value| format!("ref:{}", row["ref"].as_str().unwrap());
+        let before = country(&ui);
+        let row = ok(&root, &["app", "shot", "--target", &target(&before), "--session", "scaled"]);
+        assert_eq!(row["size"], physical_size(&before));
+        let after = country(&listing());
+        assert_eq!(after["box"], before["box"]);
+        ok(&root, &["app", "click", &target(&after), "--session", "scaled"]);
+        let header = ok(&root, &["app", "ui", "--match", "Header Country:", "--session", "scaled"]);
+        assert_eq!(header["nodes"][0]["value"], "Zedland", "{header}");
+        ok(&root, &["session", "stop", "scaled"]);
+    }
+}
+
+#[test]
 fn invalid_shot_regions_are_refused_before_resizing_the_image() {
     let root = dir("crop-edges");
     ok(&root, &["session", "start", "--size", "960x600"]);
@@ -290,6 +365,45 @@ fn invalid_shot_regions_are_refused_before_resizing_the_image() {
     assert_eq!(clipped["size"], json!([30, 50]));
     let (_, refused) = cli(&root, &["app", "shot", "--target", "map:100,100", "--session", "default"]);
     assert_eq!(refused["error"]["code"], "region.invalid", "{refused}");
+}
+
+#[test]
+fn a_data_export_protects_both_the_session_and_the_callers_folders() {
+    let root = dir("session-export-folders");
+    let recording = root.0.join("campaign.battleplan");
+    common::cached_fixture_recording(&recording, b"session-export-folders", 48);
+    let profile = |name: &str| {
+        let data = root.0.join(name);
+        let folders = platform::Folders::under(&data, &data);
+        let config = folders.config().unwrap();
+        let user = root.0.join(format!("{name}-user"));
+        let game = root.0.join(format!("{name}-game"));
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        let mut settings = app_state::settings::Settings::default();
+        settings.folders.game = Some(game.clone());
+        std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+        let shared = replay_settings::shared_folders::SharedFolders { user: Some(user.clone()), ..Default::default() };
+        std::fs::write(folders.data().unwrap().join(replay_settings::shared_folders::FILE), serde_json::to_vec(&shared).unwrap()).unwrap();
+        (data, user, game)
+    };
+    let (source, session_user, session_game) = profile("source");
+    let (caller, caller_user, caller_game) = profile("caller");
+    ok(&root, &["session", "start", "guarded", "--data", source.to_str().unwrap(), "--from-profile"]);
+    let export = |path: &std::path::Path| cli(&root, &[
+        "data", "export", recording.to_str().unwrap(), "world.factories", "--hour", "20", "--out", path.to_str().unwrap(),
+        "--session", "guarded", "--data", caller.to_str().unwrap(), "--confirm", "--overwrite",
+    ]).1;
+    for protected in [session_game, caller_game, session_user, caller_user] {
+        let dest = protected.join("prior.csv");
+        std::fs::write(&dest, b"prior contents").unwrap();
+        let reply = export(&dest);
+        assert_eq!(reply["error"]["code"], "path.protected", "{reply}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"prior contents");
+        assert_eq!(std::fs::read_dir(protected).unwrap().count(), 1);
+    }
+    assert_eq!(export(&root.0.join("allowed.csv"))["ok"], true);
 }
 
 #[test]
@@ -315,6 +429,56 @@ fn a_session_render_uses_its_own_pages_even_with_a_different_caller_profile() {
     let rendered = ok(&root, &session);
     assert_eq!(rendered["target"], "page:overview");
     assert!(out.is_file());
+}
+
+#[test]
+fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets() {
+    use app_state::layout::{Cell, OptionValue, PlacementId, Share, ViewRef};
+    let root = dir("session-follow");
+    let recording = root.0.join("campaign.battleplan");
+    let other = root.0.join("other.battleplan");
+    let revised = root.0.join("revised.battleplan");
+    dashboard_base::test_fixtures::fixture_loads(&recording, b"session-follow", &[(0..21, 0), (5..16, 1), (40..51, 2)]);
+    dashboard_base::test_fixtures::fixture_loads(&revised, b"session-follow", &[(0..21, 0), (5..16, 1), (40..52, 2)]);
+    common::cached_fixture_recording(&other, b"unrelated", 48);
+    let profile = root.0.join("profile");
+    let config = platform::Folders::under(&profile, &profile).config().unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let catalogue = app_shell::catalogue::build();
+    let mut pages = catalogue.document();
+    let card = |n| {
+        let view = ViewRef { kind: "factories".into(), view: "country".into() };
+        let cell = Cell { x: Share::new(n - 1, 2), y: 0, w: Share::new(1, 2), h: 10 };
+        catalogue.placement(&view, PlacementId(n), Some(cell)).unwrap()
+    };
+    let mut pinned = card(2);
+    pinned.options.insert("country".into(), OptionValue::Country(Some("ZZB".into())));
+    pages.pages[0].layouts[0].placements = vec![card(1), pinned];
+    std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
+    ok(&root, &["session", "start", "--from-profile", "--data", profile.to_str().unwrap()]);
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "10", "--session", "default"]);
+    let render = |path: &std::path::Path, widget, history: &[&str]| {
+        let out = root.0.join("card.png");
+        let target = format!("widget:overview/{widget}");
+        let mut args = vec![
+            "render", path.to_str().unwrap(), "--target", &target, "--hour", "10", "--size", "640x360",
+            "--out", out.to_str().unwrap(), "--overwrite", "--confirm", "--session", "default",
+        ];
+        args.extend_from_slice(history);
+        ok(&root, &args);
+        blake3::hash(&std::fs::read(out).unwrap())
+    };
+    let before = render(&recording, 1, &[]);
+    let pinned = render(&recording, 2, &[]);
+    let header = format!("{}: {}", app_shell::header::HEADER, app_shell::header::PLAYER);
+    ok(&root, &["app", "click", &header, "--session", "default"]);
+    ok(&root, &["app", "click", "Zedland (ZZA)", "--session", "default"]);
+    assert_ne!(render(&recording, 1, &[]), before, "the following card now shows Zedland");
+    assert_eq!(render(&recording, 2, &[]), pinned, "the pinned card keeps Bexmark");
+    assert_eq!(render(&recording, 1, &["--branch", "0"]), before, "a different branch keeps its player");
+    assert_eq!(render(&recording, 1, &["--join", "2:0"]), before, "the same tip with another parent keeps its player");
+    assert_eq!(render(&revised, 1, &[]), before, "a later revision of the campaign starts with its own player");
+    assert_eq!(render(&other, 1, &[]), before, "a different campaign starts with its own player");
 }
 
 #[test]

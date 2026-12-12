@@ -3,7 +3,7 @@ use crate::common;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use app_shell::export::{Chosen, Control, Device, Drawing, Finished, Follow, Inputs, Recipe, Run, Setup, Stage, Stopped, Watch};
 use app_shell::publish::{Overwrite, Protection, Published};
@@ -21,18 +21,12 @@ const REQUIRE: &str = "BATTLEPLAN_REQUIRE_ENCODERS";
 const SIZE: [u32; 2] = [320, 180];
 const ALPHA: &str = "alpha";
 const BETA: &str = "beta";
-static SERIAL: Mutex<()> = Mutex::new(());
 
 #[test]
 fn child_role_entry() {
     if std::env::var_os(ROLE).is_some_and(|role| role == "mf-worker") {
         std::process::exit(video_export::mf_worker::run_worker());
     }
-}
-
-fn serial() -> MutexGuard<'static, ()> {
-    app_shell::install();
-    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn worker() -> WorkerCommand {
@@ -244,7 +238,7 @@ fn command(args: &[&str]) -> app_shell::args::Export {
 
 #[test]
 fn two_pages_with_the_same_placement_number_resolve_distinctly() {
-    let _serial = serial();
+    let _serial = common::recording_readers();
     let dir = Scratch::new("qualified");
     let path = dir.recording();
     let (recording, reader) = admit(&path);
@@ -275,7 +269,7 @@ fn still(at: f64) -> ExportConfig {
 
 #[test]
 fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_and_encode_30_samples_for_hours_10_to_39() {
-    let _serial = serial();
+    let _serial = common::recording_readers();
     let dir = Scratch::new("equal");
     let path = dir.recording();
     let mut document = document();
@@ -442,7 +436,7 @@ fn a_job_cancelled_during_a_held_read_capture_or_encode_publishes_nothing_and_to
         }
     }
 
-    let _serial = serial();
+    let _serial = common::recording_readers();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
     let dir = Scratch::new("request-cancel");
     let path = dir.recording();
@@ -474,7 +468,7 @@ fn a_job_cancelled_during_a_held_read_capture_or_encode_publishes_nothing_and_to
 
 #[test]
 fn a_saved_revision_appended_mid_job_leaves_the_frozen_run_unchanged_on_one_reader() {
-    let _serial = serial();
+    let _serial = common::recording_readers();
     let dir = Scratch::new("appended");
     let path = dir.recording();
     let document = document();
@@ -523,7 +517,7 @@ fn a_saved_revision_appended_mid_job_leaves_the_frozen_run_unchanged_on_one_read
 
 #[test]
 fn an_old_format_recording_returns_its_named_refusal_before_any_gpu_or_worker_setup() {
-    let _serial = serial();
+    let _serial = common::recording_readers();
     let dir = Scratch::new("old");
     let path = dir.0.join("old.battleplan");
     std::fs::write(&path, [b"H4COLUMN".as_slice(), &19u32.to_le_bytes()].concat()).unwrap();
@@ -570,7 +564,7 @@ impl Watch for Stages {
 
 #[test]
 fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_the_same_keys() {
-    let _serial = serial();
+    let _serial = common::recording_readers();
     let dir = Scratch::new("map-plan");
     let path = dir.recording();
     let (recording, reader) = admit(&path);
@@ -593,37 +587,41 @@ fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_t
 
 #[test]
 fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the_map_s_named_refusal_from_the_job_and_the_command_line() {
-    let _serial = serial();
+    let _serial = common::recording_readers();
     let dir = Scratch::new("map-refused");
     let path = dir.recording();
-    let document = document();
+    let mut document = document();
+    document.pages[0].layouts[0].placements[1] = placed(&app_shell::catalogue::build(), "map", "default", 2, 1);
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
     let (recording, reader) = admit(&path);
     let out = dir.0.join("map.png");
-    let recipe = gui(&job(&recording, Target::Map, picture(20.0), &out), &document, &recording, &reader).unwrap();
     let control = Control::default();
     let shared = published(&path);
     let gpu_device = device(&gpu);
-    let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: None, control: &control, work: Work { job: 9, generation: 1 } };
-    let mut stages = Stages::default();
-    let from_job = match app_shell::export::run(&run, &mut stages) {
-        Err(Stopped::Failed { why, partial: None }) => why,
-        Err(stopped) => panic!("the job ends failed by name with nothing held, not {}", stopped.why()),
-        Ok(done) => panic!("without the game's folders the map publishes nothing, yet {} was published", done.path.display()),
-    };
-    assert!(from_job.contains("game folder"), "the job's failure is the map's own refusal: {from_job}");
-    assert_eq!(stages.reached, [(Stage::Read, 0)], "the job waited at its read and never reached a capture");
-    assert!(stages.hashes.raw.is_empty(), "no frame is accepted while the map's picture is outstanding");
-
     let data = dir.0.join("data");
     saved_profile(&data, &document);
     let (data_text, path_text, out_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
-    let args = command(&["render", "--recording", &path_text, "--target", "map", "--hour", "20", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
-    let mut lab = Lab { device: Some(device(&gpu)), worker: None, devices: 0, workers: 0 };
-    let mut from_cli = Stages::default();
-    let why = app_shell::export::command(&args, &mut lab, &mut from_cli).err().expect("the command line refuses the map by its own name");
-    assert_eq!(why, from_job, "the command line ends with the job's refusal");
-    assert_eq!((lab.devices, lab.workers), (1, 0), "the command reached the job's graphics device");
-    assert!(from_cli.hashes.raw.is_empty());
-    assert_eq!(dir.names(), ["campaign.battleplan"], "nothing was published and no stage is left");
+    for name in ["map", "page:alpha", "widget:alpha/2"] {
+        let target = app_shell::args::target(name).unwrap();
+        let recipe = gui(&job(&recording, target, picture(20.0), &out), &document, &recording, &reader).unwrap();
+        let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: None, control: &control, work: Work { job: 9, generation: 1 } };
+        let mut stages = Stages::default();
+        let from_job = match app_shell::export::run(&run, &mut stages) {
+            Err(Stopped::Failed { why, partial: None }) => why,
+            Err(stopped) => panic!("the job ends failed by name with nothing held, not {}", stopped.why()),
+            Ok(done) => panic!("{name} published {} without the game's folders", done.path.display()),
+        };
+        assert!(from_job.contains("game folder"), "{name} should give the map's own refusal: {from_job}");
+        assert_eq!(stages.reached, [(Stage::Read, 0)], "the job waited at its read and never reached a capture");
+        assert!(stages.hashes.raw.is_empty(), "no frame is accepted while the map's picture is outstanding");
+
+        let args = command(&["render", "--recording", &path_text, "--target", name, "--hour", "20", "--size", "320x180", "--data", &data_text, "--out", &out_text]);
+        let mut lab = Lab { device: Some(device(&gpu)), worker: None, devices: 0, workers: 0 };
+        let mut from_cli = Stages::default();
+        let why = app_shell::export::command(&args, &mut lab, &mut from_cli).err().expect("the command line refuses the map by its own name");
+        assert_eq!(why, from_job, "the command line ends with the job's refusal");
+        assert_eq!((lab.devices, lab.workers), (1, 0), "the command reached the job's graphics device");
+        assert!(from_cli.hashes.raw.is_empty());
+        assert_eq!(dir.names(), ["campaign.battleplan"], "nothing was published and no stage is left");
+    }
 }

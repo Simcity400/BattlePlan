@@ -7,7 +7,7 @@ use scene_marks::{Fades, Rect, Scene};
 use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
-use video_export::readiness::{Missing, Readiness, Waiting};
+use video_export::readiness::{Readiness, Waiting};
 use video_export::schedule::frame_plan::{Absence, PlacementKey, PlannedFrame};
 use video_export::FrameKey;
 use viewer::embed::{self, Shot};
@@ -164,10 +164,15 @@ enum Shown {
     Card,
 }
 
-pub(super) struct Map {
+pub(super) struct Surface {
+    pub(super) placement: PlacementKey,
     map: MapView,
     woken: Arc<Woken>,
     view: embed::View,
+}
+
+pub(super) struct Map {
+    surface: Surface,
     card: Renderer,
     widget: WidgetId,
     scene: Scene,
@@ -186,8 +191,8 @@ fn named(failed: &[video_export::readiness::Failed]) -> String {
     failed.iter().map(|failed| failed.name.as_str()).collect::<Vec<_>>().join("; ")
 }
 
-impl Map {
-    pub(super) fn new(run: &Run<'_>, region: Option<Rect>) -> Result<Self, String> {
+impl Surface {
+    fn new(run: &Run<'_>, placement: PlacementKey, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Result<Self, String> {
         let native = run.reader.native();
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
@@ -198,9 +203,7 @@ impl Map {
                 wakes.wake();
             }
         }));
-        let tokens = Tokens::resolve(&inputs.theme, Scale::ONE);
-        let styles = tokens.styles();
-        map.restyle(&tokens, &styles, true);
+        map.restyle(tokens, styles, true);
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
         let source = (native.map_reader(job.branch)?, run.reader.revision());
         let token = app_state::machine::Mint::default().next();
@@ -208,67 +211,28 @@ impl Map {
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
         map.options(&ViewerOptions { picker_hidden: true, ..(*job.framed.map).clone() });
         map.interface_scale(Some(app_state::export::map_interface_scale(run.recipe.size, job.config.interface)));
-        let crop = job.config.crop;
-        if !crop.is_full() {
-            map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
-        }
-        let [width, height] = run.recipe.size;
-        let area = region.map_or(embed::Area { x: 0, y: 0, width, height }, |region| embed::Area { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
+        let area = embed::Area { x: rect.x0 as u32, y: rect.y0 as u32, width: rect.width() as u32, height: rect.height() as u32 };
         let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, text: 1.0 };
-        let device = run.device;
-        let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
-        card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
-        card.set_tier(GlassTier::Full);
-        let widget = card.add_widget(Placement { rect: region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
-        let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
-        let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
-        let output_seconds = match &run.recipe.media {
-            super::Media::Loop { schedule, .. } | super::Media::Video { schedule, .. } => f64::from(schedule.to_hour - schedule.from_hour) / schedule.hours_per_second.max(f64::MIN_POSITIVE),
-            super::Media::Picture { .. } => 0.0,
-        };
-        let path = CameraPath::of(job, output_seconds);
-        let follow = FollowCamera::of(run)?;
-        let pending = job.framed.pending.filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted).map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
-        Ok(Map { map, woken, view, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow, region, pending })
+        Ok(Self { placement, map, woken, view })
     }
 
-    pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
-        watch.at(Stage::Read, frame.key.frame_index);
-        self.shown = None;
-        if self.follow.as_ref().is_some_and(|follow| follow.views.is_none()) {
-            let mut quiet = Quiet::default();
-            while self.map.follow_provinces().is_none() {
-                control.check()?;
-                if let Some((_, why)) = self.map.frame(self.view).failed {
-                    return Err(control.stopped(why));
-                }
-                if quiet.turn(self.woken.wait(), Vec::new()) {
-                    return Err(control.stopped(super::follow::NO_PROVINCES.to_owned()));
-                }
-            }
-            let size = [self.view.area.width, self.view.area.height];
-            if let Some(follow) = self.follow.as_mut() {
-                follow.prepare(&self.map, size).map_err(|why| control.stopped(why))?;
-            }
-        }
-        let followed = self.follow.as_ref().and_then(|follow| position(frame).and_then(|position| follow.at(position))).or(self.pending);
-        if let Some(view) = followed.or_else(|| position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time))) {
-            self.map.place(app_state::map::Place { x: view.x, z: view.z, height: view.height });
-        }
+    pub(super) fn tile(run: &Run<'_>, placement: PlacementKey, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Result<Self, String> {
+        let mut surface = Self::new(run, placement, rect, tokens, styles)?;
+        surface.map.set_tile(true);
+        Ok(surface)
+    }
+
+    pub(super) fn settle(&mut self, frame: &PlannedFrame, control: &Control) -> Result<Body, Stopped> {
         let mut quiet = Quiet::default();
         loop {
             control.check()?;
-            match self.map.export(self.view, frame, MAP) {
-                Readiness::Ready(Shot::Picture(shot)) if shot.key == frame.key => {
-                    self.shown = Some(Shown::Map);
-                    return Ok(());
-                }
+            match self.map.export(self.view, frame, self.placement) {
+                Readiness::Ready(Shot::Picture(shot)) if shot.key == frame.key => return Ok(Body::Picture),
                 Readiness::Ready(Shot::Picture(_)) => return Err(Stopped::failed(OTHER_FRAME)),
-                Readiness::Ready(Shot::Absent(missing)) => {
-                    self.card(&missing, text).map_err(Stopped::failed)?;
-                    self.shown = Some(Shown::Card);
-                    return Ok(());
-                }
+                Readiness::Ready(Shot::Absent(missing)) => return Ok(match missing.absence {
+                    Absence::Gap { first, last } => Body::NotRecorded { reason: None, span: Some(Span { first, last }) },
+                    Absence::Outside { .. } => Body::Unavailable { message: widget_core::missing::DASH.to_owned() },
+                }),
                 Readiness::Failed(failed) => return Err(control.stopped(named(&failed))),
                 Readiness::Cancelled => return Err(Stopped::Cancelled),
                 Readiness::Waiting(waiting) => {
@@ -283,16 +247,82 @@ impl Map {
         }
     }
 
-    fn card(&mut self, missing: &Missing, text: &TextSystem) -> Result<(), String> {
-        let body = match missing.absence {
-            Absence::Gap { first, last } => Body::NotRecorded { reason: None, span: Some(Span { first, last }) },
-            Absence::Outside { .. } => Body::Unavailable { message: widget_core::missing::DASH.to_owned() },
+    pub(super) fn layer(&mut self) -> Layer<'_> {
+        let area = self.view.area;
+        let clip = PixelClip { x: area.x, y: area.y, width: area.width, height: area.height };
+        Layer::Map { pass: &mut self.map, clip: Some(clip) }
+    }
+}
+
+impl Map {
+    pub(super) fn new(run: &Run<'_>, region: Option<Rect>) -> Result<Self, String> {
+        let inputs = &run.recipe.inputs;
+        let job = &inputs.job;
+        let tokens = Tokens::resolve(&inputs.theme, Scale::ONE);
+        let styles = tokens.styles();
+        let [width, height] = run.recipe.size;
+        let rect = region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32));
+        let mut surface = Surface::new(run, MAP, rect, &tokens, &styles)?;
+        let crop = job.config.crop;
+        if !crop.is_full() {
+            surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
+        }
+        let device = run.device;
+        let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
+        card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
+        card.set_tier(GlassTier::Full);
+        let widget = card.add_widget(Placement { rect, layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
+        let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
+        let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
+        let output_seconds = match &run.recipe.media {
+            super::Media::Loop { schedule, .. } | super::Media::Video { schedule, .. } => f64::from(schedule.to_hour - schedule.from_hour) / schedule.hours_per_second.max(f64::MIN_POSITIVE),
+            super::Media::Picture { .. } => 0.0,
         };
+        let path = CameraPath::of(job, output_seconds);
+        let follow = FollowCamera::of(run)?;
+        let pending = job.framed.pending.filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted).map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
+        Ok(Map { surface, card, widget, scene: Scene::new(), tokens, styles, target, layout, shown: None, path, follow, region, pending })
+    }
+
+    pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
+        watch.at(Stage::Read, frame.key.frame_index);
+        self.shown = None;
+        if self.follow.as_ref().is_some_and(|follow| follow.views.is_none()) {
+            let mut quiet = Quiet::default();
+            while self.surface.map.follow_provinces().is_none() {
+                control.check()?;
+                if let Some((_, why)) = self.surface.map.frame(self.surface.view).failed {
+                    return Err(control.stopped(why));
+                }
+                if quiet.turn(self.surface.woken.wait(), Vec::new()) {
+                    return Err(control.stopped(super::follow::NO_PROVINCES.to_owned()));
+                }
+            }
+            let size = [self.surface.view.area.width, self.surface.view.area.height];
+            if let Some(follow) = self.follow.as_mut() {
+                follow.prepare(&self.surface.map, size).map_err(|why| control.stopped(why))?;
+            }
+        }
+        let followed = self.follow.as_ref().and_then(|follow| position(frame).and_then(|position| follow.at(position))).or(self.pending);
+        if let Some(view) = followed.or_else(|| position(frame).and_then(|position| self.path.at(position, frame.scheduled.presentation_time))) {
+            self.surface.map.place(app_state::map::Place { x: view.x, z: view.z, height: view.height });
+        }
+        self.shown = Some(match self.surface.settle(frame, control)? {
+            Body::Picture => Shown::Map,
+            body => {
+                self.card(&body, text).map_err(Stopped::failed)?;
+                Shown::Card
+            }
+        });
+        Ok(())
+    }
+
+    fn card(&mut self, body: &Body, text: &TextSystem) -> Result<(), String> {
         let said = body.text(&Subject { subject: String::new(), things: String::new(), loading_label: None, pinned: false });
         let [width, height] = self.target.size();
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, text, 1);
         let mut out = widget_core::out::Out::<()>::new();
-        widget_core::states::marks(&body, &said, self.region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), &cx, &mut out);
+        widget_core::states::marks(body, &said, self.region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32)), &cx, &mut out);
         self.scene.reconcile(out.finish().0, Fades::NONE);
         self.card.apply(self.widget, &self.scene.patch()).map_err(|error| error.to_string())
     }
@@ -304,7 +334,7 @@ impl Map {
         let clip = self.region.map(|region| PixelClip { x: region.x0 as u32, y: region.y0 as u32, width: region.width() as u32, height: region.height() as u32 });
         let mut passes = DrawPasses { canvas_clear, renderers: Vec::new(), layers: Vec::new() };
         match self.shown {
-            Some(Shown::Map) => passes.layers.push(Layer::Map { pass: &mut self.map, clip }),
+            Some(Shown::Map) => passes.layers.push(self.surface.layer()),
             Some(Shown::Card) => {
                 passes.layers.push(Layer::Scene { renderer: 0, backdrop: true, only: None, clip });
                 passes.renderers.push(&mut self.card);
@@ -312,8 +342,7 @@ impl Map {
             None => return Err(UNSETTLED.to_owned()),
         }
         if let Some(widgets) = widgets {
-            passes.layers.push(Layer::Scene { renderer: passes.renderers.len(), backdrop: false, only: Some(widgets.page.widget_ids()), clip: None });
-            passes.renderers.push(&mut widgets.renderer);
+            widgets.layers(&mut passes, false);
         }
         if let Some(stamp) = stamp {
             passes.layers.push(Stamp::layer(passes.renderers.len()));

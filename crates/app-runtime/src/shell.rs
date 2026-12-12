@@ -627,7 +627,7 @@ pub enum Done {
     ExportUnits { key: (app_state::session::RecordingId, u64, u32, i32, i32), units: Vec<app_base::ui_types::UnitChoice> },
     ExportNeed { key: Box<app_state::export::Job>, need: Result<app_base::export_plan::Need, String> },
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
-    MapStill { key: MapStillKey, result: Result<app_capture::Shot, String> },
+    MapStill { work: video_export::Work, result: Result<app_capture::Shot, String> },
     BattleBackdrop { id: app_state::details::DetailId, key: crate::details::battle::BackdropKey, result: Result<app_capture::Shot, String> },
     Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
     ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
@@ -747,12 +747,46 @@ pub struct FrameOutput {
     pub platform: Option<egui::PlatformOutput>,
 }
 
-type MapStillKey = (app_state::session::RecordingId, u64, i32);
+#[derive(Clone, PartialEq)]
+struct MapStillKey {
+    selection: app_state::session::Selection,
+    hour: i32,
+    place: Option<app_state::map::Place>,
+    options: app_state::map::ViewerOptions,
+    settings: dashboard_core::protocol::ResolvedMapSettings,
+    folders: app_state::settings::Folders,
+    style: u64,
+}
 
 struct MapStillHeld {
     key: MapStillKey,
+    work: video_export::Work,
     shown: crate::add_widgets::MapStill,
     texture: Option<egui::TextureHandle>,
+}
+
+impl MapStillHeld {
+    fn reusable(&self, key: &MapStillKey) -> bool {
+        self.key == *key && !matches!(self.shown, crate::add_widgets::MapStill::Failed(_))
+    }
+
+    fn finish(&mut self, work: video_export::Work, result: Result<app_capture::Shot, String>, context: &egui::Context) -> bool {
+        if self.work != work {
+            return false;
+        }
+        self.shown = match result {
+            Ok(shot) => {
+                let size = [shot.width, shot.height];
+                let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
+                let texture = context.load_texture("catalogue map", image, egui::TextureOptions::LINEAR);
+                let shown = crate::add_widgets::MapStill::Shown { texture: texture.id(), size, hour: self.key.hour };
+                self.texture = Some(texture);
+                shown
+            }
+            Err(why) => crate::add_widgets::MapStill::Failed(why),
+        };
+        true
+    }
 }
 
 const MAP_STILL_SIZE: [u32; 2] = [960, 540];
@@ -882,7 +916,7 @@ pub struct Shell {
     pub(crate) counts: Counts,
     routing: Routing,
     central: egui::Rect,
-    pixels_per_point: f32,
+    pub(crate) pixels_per_point: f32,
     size: [u32; 2],
     visible: bool,
     typing: Option<app_state::input::Field>,
@@ -2100,6 +2134,13 @@ impl Shell {
         self.drain([AppEvent::Input(InputEvent::PointerCancel { pointer: crate::input::POINTER })].into());
     }
 
+    pub(crate) fn cancel_agent_drag(&mut self) {
+        if self.app.input().holder(crate::input::POINTER).is_some() {
+            self.route(egui::Event::PointerGone);
+            self.redraw = true;
+        }
+    }
+
     fn lost_turn(&mut self, input: FrameInput, why: String) -> FrameOutput {
         self.time += input.dt;
         let FrameInput { app, events, dt, .. } = input;
@@ -2644,39 +2685,54 @@ impl Shell {
         if !picking {
             return;
         }
-        let Some((recording, branch)) = self.app.campaigns().shown() else {
+        let campaigns = self.app.campaigns();
+        let slot = campaigns.shown_role().and_then(|role| campaigns.slot(role));
+        let Some(((recording, branch), joins)) = slot.and_then(|slot| slot.shown().zip(slot.joins())) else {
             self.map_still = None;
             return;
         };
-        let hour = self.app.sample().map_or(branch.extent.first, |sample| (sample.position.floor() as i32).clamp(branch.extent.first, branch.extent.last));
-        let key: MapStillKey = (recording.id.clone(), branch.id, hour);
-        let stale = self.map_still.as_ref().is_none_or(|held| held.key.0 != key.0 || held.key.1 != key.1 || (opened && held.key.2 != key.2));
-        if !stale || self.map_still.as_ref().is_some_and(|held| held.shown == crate::add_widgets::MapStill::Drawing && held.key == key) {
+        if !opened && self.map_still.as_ref().is_some_and(|held| {
+            let selected = &held.key.selection;
+            selected.recording == recording.id && selected.revision == recording.revision && selected.branch == branch.id && selected.joins == *joins
+        }) {
+            return;
+        }
+        let extent = branch.extent;
+        let hour = self.app.sample().map_or(extent.first, |sample| (sample.position.floor() as i32).clamp(extent.first, extent.last));
+        let key = MapStillKey {
+            selection: app_state::session::Selection { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, joins: joins.clone() },
+            hour,
+            place: self.app.map().kept().place,
+            options: self.app.map_options(),
+            settings: self.map_settings(),
+            folders: self.app.folders(),
+            style: self.revision,
+        };
+        if self.map_still.as_ref().is_some_and(|held| held.reusable(&key)) {
             return;
         }
         for reader in self.readers.values() {
             reader.native().release_dashboard();
         }
-        let extent = branch.extent;
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
-        let framed = app_state::export::Framed { hour, place: self.app.map().kept().place, viewport: None, drill: None, map: Box::new(self.app.map_options()), ..app_state::export::Framed::default() };
-        let job = app_state::export::Job { recording: key.0.clone(), branch: key.1, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
-        let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
-            (Ok(inputs), Some(reader)) => (inputs, reader),
+        let framed = app_state::export::Framed { hour, place: key.place, map: Box::new(key.options.clone()), ..app_state::export::Framed::default() };
+        let job = app_state::export::Job { recording: key.selection.recording.clone(), branch: key.selection.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
+        self.export_jobs += 1;
+        let work = video_export::Work { job: self.export_jobs, generation: 1 };
+        let reader = self.readers.values().find(|reader| reader.holds(&job.recording, &key.selection.revision, &key.selection.joins));
+        let (inputs, reader) = match (self.export_inputs(&job), reader) {
+            (Ok(inputs), Some(reader)) => (inputs, Arc::clone(reader)),
             (Err(why), _) => {
-                self.map_still = Some(MapStillHeld { key, shown: crate::add_widgets::MapStill::Failed(why), texture: None });
+                self.map_still = Some(MapStillHeld { key, work, shown: crate::add_widgets::MapStill::Failed(why), texture: None });
                 return;
             }
             (_, None) => {
-                self.map_still = Some(MapStillHeld { key, shown: crate::add_widgets::MapStill::Failed(NOT_OPEN.into()), texture: None });
+                self.map_still = Some(MapStillHeld { key, work, shown: crate::add_widgets::MapStill::Failed(NOT_OPEN.into()), texture: None });
                 return;
             }
         };
         let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
-        self.export_jobs += 1;
-        let work = video_export::Work { job: self.export_jobs, generation: 1 };
-        self.map_still = Some(MapStillHeld { key: key.clone(), shown: crate::add_widgets::MapStill::Drawing, texture: None });
-        let failed = key.clone();
+        self.map_still = Some(MapStillHeld { key, work, shown: crate::add_widgets::MapStill::Drawing, texture: None });
         let previews = self.previews.clone();
         self.pool.run_named(
             "catalogue map".to_owned(),
@@ -2687,9 +2743,9 @@ impl Shell {
                     let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
                     crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
                 })();
-                Done::MapStill { key, result }
+                Done::MapStill { work, result }
             },
-            move |why| Done::MapStill { key: failed, result: Err(why) },
+            move |why| Done::MapStill { work, result: Err(why) },
         );
     }
 
@@ -3596,7 +3652,7 @@ impl Shell {
         self.drain(queue);
     }
 
-    fn points(&self, rect: scene_marks::Rect) -> egui::Rect {
+    pub(crate) fn points(&self, rect: scene_marks::Rect) -> egui::Rect {
         let ppp = self.pixels_per_point;
         egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp))
     }
@@ -6518,10 +6574,13 @@ impl Shell {
             }
             Routed::Router(input) => {
                 self.popover_focus(&input);
-                let pressed = match &input {
-                    InputEvent::PointerDown { over, .. } => Some(*over),
-                    _ => None,
-                };
+                let focus = self.app.input().focus();
+                if let InputEvent::PointerDown { over, .. } = &input
+                    && focus != *over
+                    && !(*over == Surface::Chrome && matches!(focus, Surface::Text(_)))
+                {
+                    self.drain([AppEvent::Input(InputEvent::Focus(*over))].into());
+                }
                 if let InputEvent::KeyDown { code, .. } = &input
                     && let egui::Event::Key { key, .. } = &event
                 {
@@ -6530,13 +6589,6 @@ impl Shell {
                 self.routing.event = Some(event);
                 self.drain([AppEvent::Input(input)].into());
                 self.routing.event = None;
-                let focus = self.app.input().focus();
-                if let Some(over) = pressed
-                    && focus != over
-                    && !(over == Surface::Chrome && matches!(focus, Surface::Text(_)))
-                {
-                    self.drain([AppEvent::Input(InputEvent::Focus(over))].into());
-                }
             }
         }
         self.sync_widget_focus();
@@ -7164,10 +7216,16 @@ impl Shell {
     pub(crate) fn export_profile(&self) -> crate::export::SessionProfile {
         let mut settings = self.app.settings().value().clone();
         settings.folders = self.app.folders();
+        let campaigns = self.app.campaigns();
+        let header = campaigns.shown_role().and_then(|role| {
+            let shown = campaigns.slot(role)?.selection()?;
+            Some((shown, crate::export::Follow::of(self.app.followed(role))))
+        });
         let mut protection = self.protection();
         protection.folders.extend(self.folders.roots.iter().cloned());
         crate::export::SessionProfile {
             pages: self.app.pages().clone(),
+            header,
             settings,
             mode: self.look.mode,
             grid: self.grid,
@@ -8698,17 +8756,8 @@ impl Shell {
                 Ok(shot) => self.backdrop_drawn(id, key, &shot),
                 Err(why) => crate::missing::met("Battle backdrop", &why, None),
             },
-            Done::MapStill { key, result } => {
-                if let Some(held) = self.map_still.as_mut().filter(|held| held.key == key) {
-                    match result {
-                        Ok(shot) => {
-                            let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
-                            let texture = self.chrome.context().load_texture("catalogue map", image, egui::TextureOptions::LINEAR);
-                            held.shown = crate::add_widgets::MapStill::Shown { texture: texture.id(), size: [shot.width, shot.height], hour: key.2 };
-                            held.texture = Some(texture);
-                        }
-                        Err(why) => held.shown = crate::add_widgets::MapStill::Failed(why),
-                    }
+            Done::MapStill { work, result } => {
+                if self.map_still.as_mut().is_some_and(|held| held.finish(work, result, self.chrome.context())) {
                     self.redraw = true;
                 }
             }
@@ -9311,6 +9360,63 @@ impl Drop for Shell {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    fn picker_still() -> super::MapStillHeld {
+        let selection = app_state::session::Selection { recording: super::RecordingId("campaign".into()), revision: "saved".into(), branch: 2, joins: Default::default() };
+        let key = super::MapStillKey { selection, hour: 40, place: None, options: Default::default(), settings: Default::default(), folders: Default::default(), style: 0 };
+        super::MapStillHeld { key, work: video_export::Work { job: 5, generation: 1 }, shown: crate::add_widgets::MapStill::Drawing, texture: None }
+    }
+
+    fn finish_picker_still(held: &mut super::MapStillHeld, context: &egui::Context) {
+        let shot = app_capture::Shot { width: 1, height: 1, rgba: vec![255; 4] };
+        assert!(held.finish(held.work, Ok(shot), context));
+        assert!(matches!(held.shown, crate::add_widgets::MapStill::Shown { hour: 40, .. }));
+    }
+
+    #[test]
+    fn reopening_the_picker_at_the_same_hour_checks_the_map_and_recording_again() {
+        let mut held = picker_still();
+        assert!(held.reusable(&held.key));
+        finish_picker_still(&mut held, &egui::Context::default());
+        assert!(held.reusable(&held.key));
+        let mut changed = held.key.clone();
+        changed.place = Some(app_state::map::Place { x: 10.0, z: 25.0, height: 2.0 });
+        assert!(!held.reusable(&changed), "the camera moved");
+        let mut changed = held.key.clone();
+        changed.options.country = Some("ITA".into());
+        assert!(!held.reusable(&changed), "the perspective changed");
+        let mut changed = held.key.clone();
+        changed.options.fog = !changed.options.fog;
+        assert!(!held.reusable(&changed), "fog changed");
+        let mut changed = held.key.clone();
+        changed.selection.revision = "continued".into();
+        assert!(!held.reusable(&changed), "the recording advanced");
+        let mut changed = held.key.clone();
+        changed.selection.joins.insert("3".into(), "1".into());
+        assert!(!held.reusable(&changed), "a different history was chosen");
+    }
+
+    #[test]
+    fn reopening_the_picker_retries_a_failed_map_still() {
+        let mut held = picker_still();
+        let context = egui::Context::default();
+        assert!(held.finish(held.work, Err("the game folder was unavailable".into()), &context));
+        assert!(!held.reusable(&held.key), "the folder is available again");
+        held.work.job += 1;
+        held.shown = crate::add_widgets::MapStill::Drawing;
+        finish_picker_still(&mut held, &context);
+    }
+
+    #[test]
+    fn a_late_picker_still_cannot_replace_a_newer_picture_of_the_same_hour() {
+        let mut held = picker_still();
+        let context = egui::Context::default();
+        let old = held.work;
+        held.work.job += 1;
+        finish_picker_still(&mut held, &context);
+        assert!(!held.finish(old, Err("previous request".into()), &context));
+        assert!(matches!(held.shown, crate::add_widgets::MapStill::Shown { hour: 40, .. }));
+    }
 
     #[test]
     fn an_uncapped_playback_rate_follows_the_display_and_the_others_are_what_they_say() {

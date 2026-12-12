@@ -27,11 +27,12 @@ struct Options {
     idle: u64,
     keep: bool,
     profile: Option<PathBuf>,
+    profile_user: Option<PathBuf>,
 }
 
 fn options(args: Vec<OsString>) -> Result<Options, String> {
     let mut args = args.into_iter().map(|arg| arg.into_string().map_err(|arg| format!("{} is not Unicode", arg.to_string_lossy())));
-    let mut out = Options { id: sessions::DEFAULT.into(), agent: PathBuf::new(), size: DEFAULT_SIZE, scale: 1.0, scheme: None, idle: 15, keep: false, profile: None };
+    let mut out = Options { id: sessions::DEFAULT.into(), agent: PathBuf::new(), size: DEFAULT_SIZE, scale: 1.0, scheme: None, idle: 15, keep: false, profile: None, profile_user: None };
     while let Some(flag) = args.next() {
         let flag = flag?;
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -48,6 +49,7 @@ fn options(args: Vec<OsString>) -> Result<Options, String> {
             "--idle" => out.idle = value()?.parse().map_err(|_| "--idle takes minutes")?,
             "--keep" => out.keep = true,
             "--from-profile" => out.profile = Some(PathBuf::from(value()?)),
+            "--profile-user" => out.profile_user = Some(PathBuf::from(value()?)),
             other => return Err(format!("session-host has no option {other}")),
         }
     }
@@ -240,10 +242,10 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
     if let Some(profile) = &options.profile {
         copy_profile(profile, &chosen.config().map_err(|error| error.to_string())?)?;
     }
-    let config = chosen.config().map_err(|error| error.to_string())?;
-    let saved = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().map(|settings| settings.folders).unwrap_or_default();
-    let detected = if saved.game.is_none() || saved.user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
-    let args = crate::args::Args { data: Some(data), headless: true, game: saved.game.is_none().then_some(detected.game).flatten(), user: saved.user.is_none().then_some(detected.user).flatten(), ..crate::args::Args::default() };
+    let saved = super::settings_of(&chosen)?.folders;
+    let detected = if saved.game.is_none() || options.profile_user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
+    let user = options.profile_user.clone().or(detected.user);
+    let args = crate::args::Args { data: Some(data), headless: true, game: saved.game.is_none().then_some(detected.game).flatten(), user, ..crate::args::Args::default() };
     let (folders, set_aside) = crate::entry::folders(&args, chosen)?;
     let overrides = crate::entry::overrides(&args, set_aside);
     viewer_runtime::parallel::name_shared_pool();

@@ -1,8 +1,15 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn recording_readers() -> MutexGuard<'static, ()> {
+    static READERS: Mutex<()> = Mutex::new(());
+    app_shell::install();
+    READERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub fn battleplan() -> String {
     std::env::var_os("NEXTEST_BIN_EXE_battleplan")

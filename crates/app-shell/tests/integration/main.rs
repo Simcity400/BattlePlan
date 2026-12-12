@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod common;
 mod acceptance;
 mod agent_cli;

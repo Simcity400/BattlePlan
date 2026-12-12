@@ -90,6 +90,11 @@ pub fn execute(request: &Request, ctx: &mut Ctx<'_>) -> Reply {
 
 fn execute_here(request: &Request, ctx: &mut Ctx<'_>, profile: Option<crate::export::SessionProfile>) -> Reply {
     let command = request.command;
+    let profile = if command.effect == Effect::WritesFile {
+        profile.or_else(|| ctx.local.as_deref().map(ops::App::export_profile))
+    } else {
+        None
+    };
     let result = match command.name {
         "schema" => schema(request),
         "library list" => library_list(request),
@@ -97,8 +102,8 @@ fn execute_here(request: &Request, ctx: &mut Ctx<'_>, profile: Option<crate::exp
         "recording branches" => recording_branches(request),
         "data datasets" => Ok(data::datasets(request.str("match"), request.str("kind"))),
         "data describe" => data::describe(request.str("dataset").unwrap_or_default()),
-        "data read" | "data export" => return data_command(request, ctx),
-        "render" | "export" => return export_command(request, ctx, profile.or_else(|| ctx.local.as_deref().map(ops::App::export_profile))),
+        "data read" | "data export" => return data_run(request, ctx, app_agent::channel::LONGEST_FRAME, profile.map(|p| p.protection)).unwrap_or_else(Reply::failed),
+        "render" | "export" => return export_command(request, ctx, profile),
         "session start" => session_start(request, ctx),
         "session list" => session_list(request),
         "session stop" => session_stop(request),
@@ -137,15 +142,25 @@ fn modified(path: &Path) -> Option<String> {
     std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|at| sessions::iso(at.as_secs()))
 }
 
-fn settings_of(data: Option<&Path>) -> app_state::settings::Settings {
-    user_folders(data).config().ok().and_then(|config| crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten()).unwrap_or_default()
+fn shared_folders(folders: &platform::Folders) -> std::io::Result<replay_settings::shared_folders::SharedFolders> {
+    replay_settings::shared_folders::Store::in_folders(folders)?.peek()
+}
+
+pub(crate) fn settings_of(folders: &platform::Folders) -> Result<app_state::settings::Settings, String> {
+    let config = folders.config().map_err(|error| error.to_string())?;
+    let mut settings = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings)?.unwrap_or_default();
+    let shared = shared_folders(folders).map_err(|error| error.to_string())?;
+    settings.folders.user = shared.user;
+    settings.folders.recordings = shared.recordings;
+    Ok(settings)
 }
 
 fn library_folder(request: &Request) -> Result<PathBuf, Failure> {
     if let Some(folder) = request.path("folder") {
         return Ok(folder);
     }
-    if let Some(folder) = settings_of(request.data.as_deref()).folders.recordings {
+    let shared = shared_folders(&user_folders(request.data.as_deref())).map_err(|error| Failure::failed("library.unreadable", error.to_string()))?;
+    if let Some(folder) = shared.recordings {
         return Ok(folder);
     }
     dashboard_core::config::Config::recording_library().map_err(|error| Failure::unavailable("library.noFolder", format!("No library folder is set and none was given: {error}")).hint("Pass --folder."))
@@ -307,7 +322,7 @@ struct PreparedData {
     head: data::Header,
     key: ReaderKey,
     opened: data::reader::Opened,
-    out: Option<PathBuf>,
+    out: Option<Output>,
 }
 
 fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failure> {
@@ -352,7 +367,8 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>) -> Result<PreparedData, Failur
         return_reader(key, opened);
         return Err(outside);
     }
-    let ask = data::Ask { from, to, every: request.int("every").map(|every| u32::try_from(every.max(1)).unwrap_or(1)), columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
+    let every = request.int("every").map(|hours| u32::try_from(hours.max(1)).unwrap_or(u32::MAX));
+    let ask = data::Ask { from, to, every, columns: request.list("columns"), keys: request.list("keys"), sort: request.str("sort").map(str::to_owned), desc: request.flag("desc") };
     let head = data::Header { recording: path.display().to_string(), branch: opened.branch };
     opened.reading.cancel = Some(Arc::clone(ctx.cancel));
     Ok(PreparedData { instance, ask, head, key, opened, out })
@@ -365,17 +381,10 @@ fn return_reader(key: ReaderKey, mut opened: data::reader::Opened) {
     readers.held.truncate(KEPT_READERS);
 }
 
-fn data_command(request: &Request, ctx: &Ctx<'_>) -> Reply {
-    match data_run(request, ctx, app_agent::channel::LONGEST_FRAME) {
-        Ok(reply) => reply,
-        Err(failure) => Reply::failed(failure),
-    }
-}
-
-fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize) -> Result<Reply, Failure> {
+fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize, protection: Option<crate::publish::Protection>) -> Result<Reply, Failure> {
     let mut prepared = prepare_data(request, ctx)?;
     let result = match prepared.out.take() {
-        Some(out) => export_data(request, ctx, &mut prepared, &out),
+        Some(out) => export_data(request, ctx, &mut prepared, out, protection),
         None => read_data(request, ctx, &mut prepared, reply_bytes),
     };
     return_reader(prepared.key, prepared.opened);
@@ -397,14 +406,14 @@ impl PreparedData {
     }
 }
 
-fn export_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, out: &Path) -> Result<Reply, Failure> {
+fn export_data(request: &Request, ctx: &Ctx<'_>, prepared: &mut PreparedData, output: Output, session: Option<crate::publish::Protection>) -> Result<Reply, Failure> {
     use crate::publish::{MediaStage, Overwrite, Published};
+    let mut protection = session.unwrap_or_default();
+    protection.open.push(prepared.key.path.clone());
+    let out = &output.protect(&mut protection)?;
     let csv = out.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
     let overwrite = if request.flag("overwrite") { Overwrite::Confirmed } else { Overwrite::CreateOnly };
     let published = Published::default();
-    let (mut protection, extra) = protected_roots(request.data.as_deref());
-    protection.open.push(prepared.key.path.clone());
-    protection.folders.extend(extra);
     published.set(protection);
     let stage = MediaStage::create(&published, out).map_err(|why| Failure::failed("write.failed", why))?;
     let write_error = |error: std::io::Error| Failure::failed("write.failed", error.to_string());
@@ -579,10 +588,10 @@ fn stream_cli_data_read(request: &Request, ctx: &Ctx<'_>) -> Option<u8> {
     })
 }
 
-fn protected_roots(data: Option<&Path>) -> (crate::publish::Protection, Vec<PathBuf>) {
+fn protected_roots(data: Option<&Path>) -> Result<(crate::publish::Protection, Vec<PathBuf>), Failure> {
     let folders = user_folders(data);
     let config = folders.config().ok();
-    let saved = settings_of(data).folders;
+    let saved = settings_of(&folders).map_err(|why| Failure::refused("path.protected", format!("Could not verify protected folders: {why}")))?.folders;
     let detected = crate::detect::detect_folders(config.as_deref());
     let session = app_state::settings::Folders { game: detected.game, user: detected.user, recordings: None };
     let protection = crate::publish::Protection::of(Vec::new(), &saved, &session);
@@ -591,10 +600,24 @@ fn protected_roots(data: Option<&Path>) -> (crate::publish::Protection, Vec<Path
     if let Ok(agent) = sessions::agent_dir() {
         extra.push(agent.join("sessions"));
     }
-    (protection, extra)
+    Ok((protection, extra))
 }
 
-pub fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path>) -> Result<PathBuf, Failure> {
+#[derive(Debug)]
+struct Output {
+    path: PathBuf,
+    protected: Vec<PathBuf>,
+}
+
+impl Output {
+    fn protect(self, session: &mut crate::publish::Protection) -> Result<PathBuf, Failure> {
+        session.folders.extend(self.protected);
+        crate::publish::judge(session, &self.path).map_err(|why| Failure::refused("path.protected", why))?;
+        Ok(self.path)
+    }
+}
+
+fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path>) -> Result<Output, Failure> {
     let out = request.path("out").ok_or_else(|| Failure::usage("args.missing", "--out names the file to write."))?;
     let refuse = |code: &str, why: String| Failure::refused(code, why);
     if out.as_os_str().to_string_lossy().starts_with(r"\\.\") || ["con", "nul", "prn", "aux"].contains(&out.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default().as_str()) {
@@ -619,7 +642,7 @@ pub fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path
     {
         return Err(refuse("path.isRecording", format!("{} is the recording read; BattlePlan never writes into a recording.", out.display())));
     }
-    let (protection, extra) = protected_roots(request.data.as_deref());
+    let (mut protection, extra) = protected_roots(request.data.as_deref())?;
     if let Err(why) = crate::publish::judge(&protection, &out) {
         return Err(refuse("path.protected", format!("{why} (it is inside the game install or the Paradox folder, which BattlePlan never writes).")));
     }
@@ -631,7 +654,8 @@ pub fn check_out(request: &Request, extensions: &[&str], recording: Option<&Path
     if out.exists() && !request.flag("overwrite") {
         return Err(already_exists(&out));
     }
-    Ok(out)
+    protection.folders.extend(extra);
+    Ok(Output { path: out, protected: protection.folders })
 }
 
 fn already_exists(out: &Path) -> Failure {
@@ -705,16 +729,15 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
     let render = request.command.name == "render";
     let run = || -> Result<Value, Failure> {
         let recording = recording_of(request)?;
-        let out = check_out(request, if render { &["png"] } else { &["mp4", "gif", "webp"] }, Some(&recording))?;
+        let output = check_out(request, if render { &["png"] } else { &["mp4", "gif", "webp"] }, Some(&recording))?;
+        let out = match &mut profile {
+            Some(session) => output.protect(&mut session.protection)?,
+            None => output.path,
+        };
         let argv = export_argv(request, &out)?;
         let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
         let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage(if why.contains("--target") { "target.invalid" } else { "options.invalid" }, why.lines().next().unwrap_or_default().to_owned()))?;
-        if let Some(session) = &mut profile {
-            let (caller, extra) = protected_roots(request.data.as_deref());
-            session.protection.folders.extend(caller.folders);
-            session.protection.folders.extend(extra);
-            crate::publish::judge(&session.protection, &out).map_err(|why| Failure::refused("path.protected", why))?;
-        } else {
+        if profile.is_none() {
             let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
             (parsed.game, parsed.user) = (detected.game, detected.user);
         }
@@ -991,8 +1014,12 @@ fn launch_session(agent: &Path, id: &str, request: &Request, started: Option<&St
         command.arg("--keep");
     }
     if request.flag("fromProfile") {
-        let config = user_folders(request.data.as_deref()).config().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
+        let profile = user_folders(request.data.as_deref());
+        let config = profile.config().map_err(failed)?;
         command.arg("--from-profile").arg(config);
+        if let Some(user) = shared_folders(&profile).map_err(failed)?.user {
+            command.arg("--profile-user").arg(user);
+        }
     }
     command.stdin(std::process::Stdio::null()).stdout(log.try_clone().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?).stderr(log);
     detach(&mut command);
@@ -1498,6 +1525,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sampling_interval_wider_than_the_hour_domain_reads_only_the_endpoints() {
+        let root = Scratch(std::env::temp_dir().join(format!("battleplan-sampling-{}", std::process::id())));
+        std::fs::create_dir_all(&root.0).unwrap();
+        let path = root.0.join("campaign.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&path, b"sparse", 8);
+        let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
+        for every in ["4294967295", "4294967296", "9223372036854775807"] {
+            let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--from", "1", "--to", "7", "--every", every]);
+            assert_eq!(prepare_data(&req, &ctx).unwrap().ask.hours(), [1, 7], "{every}");
+        }
+    }
+
+    #[test]
     fn a_warm_read_follows_the_saved_revision_when_a_replacement_keeps_the_timestamp() {
         let root = Scratch(std::env::temp_dir().join(format!("battleplan-warm-revision-{}", std::process::id())));
         std::fs::create_dir_all(&root.0).unwrap();
@@ -1721,13 +1761,13 @@ mod tests {
         let ctx = Ctx { progress: &quiet(), cancel: &Arc::default(), local: None, started: None };
         for kind in ["json", "csv"] {
             let req = request(&["data", "read", path.to_str().unwrap(), "world.factories", "--from", "0", "--to", "3", "--session", "warm", "--format", kind, "--limit", "0"]);
-            let mut reply = data_run(&req, &ctx, app_agent::channel::LONGEST_FRAME).unwrap();
+            let mut reply = data_run(&req, &ctx, app_agent::channel::LONGEST_FRAME, None).unwrap();
             reply.session = Some("warm".into());
             let bytes = serde_json::to_vec(&reply.envelope("data read")).unwrap().len();
-            let error = data_run(&req, &ctx, bytes - 1).unwrap_err();
+            let error = data_run(&req, &ctx, bytes - 1, None).unwrap_err();
             assert_eq!(error.code, "session.replyTooLarge");
             assert!(error.hint.unwrap().contains("data export"));
-            assert_eq!(data_run(&req, &ctx, bytes).unwrap().result.unwrap(), reply.result.unwrap());
+            assert_eq!(data_run(&req, &ctx, bytes, None).unwrap().result.unwrap(), reply.result.unwrap());
         }
     }
 

@@ -94,7 +94,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
         let index = at;
         at += 1;
         let Some(window) = samples.iter().find(|window| window.contains(&index)) else { continue };
-        painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
+        painter.settle(&frame, &probing, watch)?;
         if looped {
             let pixels = rgba(&mut painter, run.device, frame.key, run.control, watch)?;
             let (webp, gif) = match &mut loop_sample {

@@ -266,15 +266,16 @@ pub fn presented<'f, 'g>(
     let mut grouped_out = BTreeMap::new();
     for placement in placements {
         let (held, hour) = groups(placement);
-        let effective = match crate::groups::resolve(catalogue, placement, catalogue.effective_options(placement, followed(placement), player), held, hour) {
+        let options = || catalogue.effective_options(placement, followed(placement), player);
+        let effective = match crate::groups::resolve(catalogue, placement, options(), held, hour) {
             crate::groups::Resolved::Options(options) => options,
             crate::groups::Resolved::Waiting => {
                 waiting.insert(placement.id);
-                placement.options.clone()
+                options()
             }
             crate::groups::Resolved::Without(why) => {
                 grouped_out.insert(placement.id, why);
-                placement.options.clone()
+                options()
             }
         };
         effective_options.insert(placement.id, effective);
@@ -681,20 +682,20 @@ impl Painter {
         Ok(Painter { subject, stamp })
     }
 
-    fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, queue: &wgpu::Queue, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
+    fn settle(&mut self, frame: &PlannedFrame, run: &Run<'_>, watch: &mut dyn Watch) -> Result<(), Stopped> {
         match &mut self.subject {
-            Subject::Page(page) => page.settle(frame, text, queue, control, watch)?,
+            Subject::Page(page) => page.settle(frame, run, watch)?,
             Subject::Map(map, widgets) => {
-                map.settle(frame, text, control, watch)?;
+                map.settle(frame, &run.text, run.control, watch)?;
                 if let Some(widgets) = widgets {
                     let mut own = frame.clone();
                     own.participants.retain(|planned| planned.placement != map::MAP);
-                    widgets.settle(&own, text, queue, control, watch)?;
+                    widgets.settle(&own, run, watch)?;
                 }
             }
         }
         match (&mut self.stamp, frame.key.axis_hour) {
-            (Some(stamp), Some(hour)) => stamp.settle(hour, text).map_err(Stopped::failed),
+            (Some(stamp), Some(hour)) => stamp.settle(hour, &run.text).map_err(Stopped::failed),
             (Some(_), None) => Err(Stopped::failed(UNSETTLED)),
             (None, _) => Ok(()),
         }
@@ -716,8 +717,72 @@ impl Painter {
     }
 }
 
+struct FrameGroups {
+    content: Content,
+    rects: BTreeMap<PlacementId, Rect>,
+    memberships: crate::groups::Held,
+    hours: Vec<(usize, Option<i32>)>,
+}
+
+impl FrameGroups {
+    fn new(catalogue: &Catalogue, content: &Content, rects: &BTreeMap<PlacementId, Rect>, memberships: impl FnOnce() -> crate::groups::Held) -> Option<Self> {
+        let hours: Vec<_> = content.placements.iter().enumerate()
+            .filter(|(_, placement)| rects.contains_key(&placement.id) && crate::groups::wants(catalogue, placement) && catalogue.unavailable(placement).is_none())
+            .map(|(index, _)| (index, None))
+            .collect();
+        (!hours.is_empty()).then(|| Self { content: content.clone(), rects: rects.clone(), memberships: memberships(), hours })
+    }
+
+    fn update(&mut self, catalogue: &Catalogue, frame: &PlannedFrame) -> bool {
+        use video_export::schedule::frame_plan::ParticipantState;
+
+        let mut changed = false;
+        for (index, previous) in &mut self.hours {
+            let placement = &self.content.placements[*index];
+            let id = placement.id;
+            let Some(participant) = frame.participant(PlacementKey(u64::from(id.0))) else { continue };
+            let hour = match &participant.state {
+                ParticipantState::Ready(sample) => sample.source_hour,
+                ParticipantState::Absent(absent) => absent.source_hour,
+            };
+            if previous.replace(hour) == Some(hour) {
+                continue;
+            }
+            let options = self.content.effective_options.entry(id).or_insert_with(|| placement.options.clone());
+            match crate::groups::resolve(catalogue, placement, options.clone(), Some(&self.memberships), hour) {
+                crate::groups::Resolved::Options(next) => {
+                    changed |= self.content.unavailable.remove(&id).is_some();
+                    if *options != next {
+                        *options = next;
+                        changed = true;
+                    }
+                }
+                crate::groups::Resolved::Without(why) => {
+                    if self.content.unavailable.get(&id) != Some(&why) {
+                        self.content.unavailable.insert(id, why);
+                        changed = true;
+                    }
+                }
+                crate::groups::Resolved::Waiting => unreachable!("the export has already read group membership"),
+            }
+            if let Some(group @ app_state::layout::Group::Faction(_)) = placement.countries.group()
+                && let Some(chip) = self.content.presentations.get_mut(&id).and_then(|presentation| presentation.country.as_mut())
+            {
+                let label = crate::groups::label(group, Some(&self.memberships), hour, &str::to_owned);
+                if chip.label != label {
+                    chip.label = label;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+}
+
 struct Page {
     page: ExactPage,
+    tiles: Vec<map::Surface>,
+    groups: Option<FrameGroups>,
     renderer: Renderer,
     tokens: Tokens,
     styles: FamilyStyles,
@@ -751,7 +816,8 @@ impl Page {
         let styles = tokens.styles();
         let device = run.device;
         let mut renderer = page_renderer(device, &run.text, &tokens, run.recipe.inputs.backdrop.clone())?;
-        let page = ExactPage::of(content, rects, &mut renderer)?;
+        let mut page = ExactPage::of(content, rects, &mut renderer)?;
+        let groups = FrameGroups::new(&run.recipe.inputs.catalogue, content, rects, || native.memberships(content.branch));
         let mut art = Art::default();
         let installed = run.art.as_ref().map(|_| PathBuf::new());
         art.show(Some(Set { recording: run.reader.path(), game: installed.clone(), user: installed }));
@@ -759,9 +825,29 @@ impl Page {
             let token = art.token();
             art.reply(ArtDone::Read { token, result: Ok(loader), cpu_ns: 0 }, &mut renderer, &device.queue);
         }
+        let header = run.recipe.inputs.job.config.header;
+        let withheld = withheld(&header);
+        let cx = widget_core::Ctx::new(&tokens, &styles, &*run.text, 1).with_art(&art).withholding(&withheld);
+        let [width, height] = run.recipe.size;
+        let canvas = Rect::new(0.0, 0.0, width as f32, height as f32);
+        let mut tiles = Vec::new();
+        for placement in content.placements.iter().filter(|placement| crate::catalogue::is_map(&placement.view)) {
+            let Some(rect) = rects.get(&placement.id).filter(|rect| rect.intersects(&canvas)) else { continue };
+            let key = PlacementKey(u64::from(placement.id.0));
+            let panel = page.map_panel(key)?;
+            panel.set_body(widget_core::body::Body::Picture);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            let body = panel.picture_rect().ok_or("The campaign map has no picture area")?.translate(rect.x0, rect.y0).round();
+            if body.is_empty() {
+                return Err("The campaign map is too small to draw at this export size".to_owned());
+            }
+            if body.intersects(&canvas) {
+                tiles.push(map::Surface::tile(run, key, body, &tokens, &styles)?);
+            }
+        }
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
-        Ok(Page { page, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout, header: run.recipe.inputs.job.config.header })
+        Ok(Page { page, tiles, groups, renderer, tokens, styles, art, loader: run.art.clone(), live, target, layout, header })
     }
 
     fn ask(&mut self, questions: Vec<Question>, generation: u64, control: &Control) -> Result<(), Stopped> {
@@ -796,11 +882,21 @@ impl Page {
         any
     }
 
-    fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, queue: &wgpu::Queue, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
+    fn settle(&mut self, frame: &PlannedFrame, run: &Run<'_>, watch: &mut dyn Watch) -> Result<(), Stopped> {
+        let (text, queue, control) = (&*run.text, &run.device.queue, run.control);
         watch.at(Stage::Read, frame.key.frame_index);
         control.check()?;
+        if let Some(groups) = &mut self.groups
+            && groups.update(&run.recipe.inputs.catalogue, frame)
+        {
+            self.page.arrange(&groups.content, &groups.rects, &mut self.renderer).map_err(Stopped::failed)?;
+        }
         let questions = self.page.begin(frame);
         self.ask(questions, frame.key.generation, control)?;
+        for tile in &mut self.tiles {
+            let body = tile.settle(frame, control)?;
+            self.page.map_panel(tile.placement).map_err(Stopped::failed)?.set_body(body);
+        }
         let mut idle = 0;
         let mut last: Vec<Waiting> = Vec::new();
         loop {
@@ -826,10 +922,22 @@ impl Page {
         }
     }
 
+    fn layers<'a>(&'a mut self, passes: &mut DrawPasses<'a>, backdrop: bool) {
+        let only = (!backdrop).then(|| self.page.widget_ids());
+        passes.layers.push(Layer::Scene { renderer: passes.renderers.len(), backdrop, only, clip: None });
+        passes.renderers.push(&mut self.renderer);
+        for tile in &mut self.tiles {
+            if matches!(self.page.body(tile.placement.0), Some(widget_core::body::Body::Picture)) {
+                passes.layers.push(tile.layer());
+            }
+        }
+    }
+
     fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>, stamp: Option<&mut stamp::Stamp>) -> Result<(), String> {
         let texture = self.target.texture().clone();
         let target = DrawTarget { texture: &texture, layout: self.layout, frame: key };
-        let mut passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(&self.tokens)), renderers: vec![&mut self.renderer], layers: vec![Layer::Scene { renderer: 0, backdrop: true, only: None, clip: None }] };
+        let mut passes = DrawPasses { canvas_clear: Some(scene_controls::paint::canvas(&self.tokens)), ..DrawPasses::default() };
+        self.layers(&mut passes, true);
         if let Some(stamp) = stamp {
             passes.layers.push(stamp::Stamp::layer(passes.renderers.len()));
             passes.renderers.push(stamp.renderer());
@@ -898,7 +1006,7 @@ pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, Stri
         if plan.is_still() { Box::new(plan.still_cursor(run.work).map_err(|error| error.to_string())?) } else { Box::new(plan.preview_cursor(target, run.work).map_err(|error| error.to_string())?) };
     for frame in frames {
         let frame = frame.map_err(|error| error.to_string())?;
-        painter.settle(&frame, &run.text, &run.device.queue, run.control, &mut Quiet).map_err(|stopped| stopped.why())?;
+        painter.settle(&frame, run, &mut Quiet).map_err(|stopped| stopped.why())?;
         last = Some(frame.key);
     }
     let key = last.ok_or(EMPTY)?;
@@ -959,7 +1067,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
     let mut drawn = 0;
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
-        painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
+        painter.settle(&frame, run, watch)?;
         let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
         watch.accepted(&frame.key, &pixels);
         run.control.check()?;
@@ -1037,7 +1145,7 @@ fn picture(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, watch: &mut d
     let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
     let mut cursor = plan.still_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     let frame = cursor.next_frame().map_err(|error| Stopped::failed(error.to_string()))?.ok_or_else(|| Stopped::failed(EMPTY))?;
-    painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
+    painter.settle(&frame, run, watch)?;
     let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
     watch.accepted(&frame.key, &pixels);
     watch.at(Stage::Encode, frame.key.frame_index);
@@ -1082,7 +1190,7 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: 
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     let mut each = || -> Result<(), Stopped> {
         while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
-            painter.settle(&frame, &run.text, &run.device.queue, run.control, watch)?;
+            painter.settle(&frame, run, watch)?;
             painter.draw(run.device, frame.key, None).map_err(Stopped::failed)?;
             let texture = painter.target().texture().clone();
             converter.submit_readback(&run.device.device, &run.device.queue, &texture, &mut slot, frame.key).map_err(|error| Stopped::failed(format!("{error:?}")))?;
@@ -1325,6 +1433,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
 
 pub struct SessionProfile {
     pub pages: app_state::pages::Pages,
+    pub header: Option<(app_state::session::Selection, Follow)>,
     pub settings: Settings,
     pub mode: Mode,
     pub grid: GridMetrics,
@@ -1343,7 +1452,7 @@ impl SessionProfile {
         let config = folders.config().map_err(|error| error.to_string())?;
         let cache = folders.cache().map_err(|error| error.to_string())?;
         let documents = crate::io::Documents::under(&config);
-        let mut settings = crate::io::read::<Settings>(&documents.settings)?.unwrap_or_default();
+        let mut settings = crate::agent::settings_of(&folders)?;
         settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
         settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
         let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
@@ -1352,7 +1461,7 @@ impl SessionProfile {
         let map = crate::map_settings::resolve(&game, &settings.map.choices);
         let mode = crate::style::theme_mode(&settings, true);
         let protection = crate::publish::Protection::of(Vec::new(), &settings.folders, &app_state::settings::Folders::default());
-        Ok(Self { pages, settings, mode, grid: grid(), map, backdrop: None, cache, protection })
+        Ok(Self { pages, header: None, settings, mode, grid: grid(), map, backdrop: None, cache, protection })
     }
 }
 
@@ -1387,7 +1496,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     if let Some(why) = app_state::export::size_refusal(args.size[0], args.size[1]) {
         return Err(why.to_owned());
     }
-    let SessionProfile { pages, settings, mode, grid, map, backdrop, cache, mut protection } = match profile {
+    let SessionProfile { pages, header, settings, mode, grid, map, backdrop, cache, mut protection } = match profile {
         Some(profile) => profile,
         None => SessionProfile::saved(args)?,
     };
@@ -1396,11 +1505,15 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     active()?;
     let mut job = job_of(args, &recording)?;
     job.framed.map.fog = settings.map.fog;
+    let follow = match header {
+        Some((shown, follow)) if shown.branch == job.branch && reader.holds(&shown.recording, &shown.revision, &shown.joins) => follow,
+        _ => Follow::Player,
+    };
     let chosen = Chosen {
         pages: &pages,
         settings: &settings,
         mode,
-        follow: Follow::Player,
+        follow,
         player: recording.player_slot,
         role: Role(0),
         grid,
@@ -1460,6 +1573,73 @@ mod layout_tests {
         let catalogue = crate::catalogue::build();
         let view = catalogue.views.iter().find(|entry| !entry.map).map(|entry| entry.view.clone()).unwrap_or(ViewRef { kind: "bars".into(), view: "default".into() });
         catalogue.placement(&view, PlacementId(id), Some(Cell { x: Share::new(x, 3), y, w: Share::new(1, 3), h: 4 })).expect("a catalogue view places")
+    }
+
+    #[test]
+    fn exported_groups_follow_each_participants_source_hour() {
+        use app_state::layout::{Countries, Group, OptionValue};
+        use dataset::tenures::{Tenure, Tenures};
+        use recording::{Line, LineId, Revision, RunId, Stretch};
+        use recording_facts::memberships::{Memberships, RunSpans};
+        use replay_data::rows::GroupSpanRow as Span;
+
+        let key = |kind: u8, slot: u32| u128::from(kind) << 96 | 4u128 << 64 | u128::from(slot) << 32;
+        let tenures = Tenures::new(vec![Tenure { slot: 1, tag: Arc::from("GER"), first: 0, last: 99 }, Tenure { slot: 2, tag: Arc::from("ITA"), first: 0, last: 99 }]);
+        let run = RunSpans {
+            first: 0, last: 99,
+            spans: vec![(key(Span::PRESENT, 0), 0, 99), (key(Span::MEMBER, 1), 10, 49), (key(Span::MEMBER, 2), 30, 99)],
+            factions: [(4, 77)].into(), names: Default::default(),
+        };
+        let held = Ok(Arc::new(Memberships::assemble(&[run], &tenures)));
+        let catalogue = crate::catalogue::build();
+        let extent = playback_clock::Extent { first: 0, last: 99 };
+        let placements: Vec<_> = [TimeMode::Follow, TimeMode::Pin(10), TimeMode::Range { from: 0, to: 40 }, TimeMode::Campaign, TimeMode::Follow]
+            .into_iter().enumerate().map(|(index, time)| {
+                let view = if matches!(time, TimeMode::Range { .. } | TimeMode::Campaign) { "table" } else { "race" };
+                let view = ViewRef { kind: "army-size".into(), view: view.into() };
+                let mut placement = catalogue.placement(&view, PlacementId(index as u32), None).unwrap();
+                placement.time = time;
+                let group = Group::Faction("77".into());
+                placement.countries = if index == 4 { Countries::Ever(group) } else { Countries::Group(group) };
+                assert_eq!(catalogue.unavailable(&placement), None);
+                placement
+            }).collect();
+        let groups = |placement: &Placement| (Some(&held), crate::groups::shown_hour(placement.time, 5, extent));
+        let (effective_options, presentations, unavailable, waiting) = presented(&catalogue, &placements, &|_| app_state::country::Followed::Player, None, &|tag| (tag.to_owned(), None, true), &groups, false);
+        let content = Content {
+            page: app_state::layout::PageId("land".into()), placements, effective_options, presentations, unavailable, waiting,
+            recording: app_state::session::RecordingId("campaign".into()), role: Role(0), branch: 1, extent, revision: 0, compared: Vec::new(),
+        };
+        let frame = |hour, follow_pinned| {
+            let line = Line { id: LineId(1), stretches: vec![Stretch { run: RunId(1), first: 0, last: 99 }].into(), joins: Vec::new().into() };
+            let tracks = vec![SourceTrack { id: TRACK, revision: Revision { number: 1, length: 0, root: [0; 16] }, line, label: "campaign".into(), offset: 0 }];
+            let participants = content.placements.iter().map(|p| ParticipantBinding { placement: PlacementKey(u64::from(p.id.0)), label: p.view.kind.clone(), tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time: time(p.time) }).collect();
+            let coverage = CoverageScope::Page { fallback_tracks: vec![TRACK] };
+            let plan = FramePlan::build_still(StillPlanRequest { hour, fraction: 0.0, hours_per_second: 1.0, reference_track: TRACK, coverage, tracks, participants, follow_pinned, reduced_motion: false }).unwrap();
+            plan.still_cursor(Work { job: 1, generation: 1 }).unwrap().next_frame().unwrap().unwrap()
+        };
+        let members = |tags: &[&str]| OptionValue::Countries(tags.iter().map(|tag| tag.to_string()).collect());
+        let rects = content.placements.iter().map(|p| (p.id, Rect::new(0.0, 0.0, 300.0, 200.0))).collect();
+        let mut grouped = FrameGroups::new(&catalogue, &content, &rects, || held).unwrap();
+        assert_eq!(grouped.content.unavailable[&PlacementId(0)], recording_facts::memberships::NO_MEMBERS_HOUR);
+        for (hour, tags) in [(10, vec!["GER"]), (40, vec!["GER", "ITA"]), (70, vec!["ITA"])] {
+            let planned = frame(hour, false);
+            assert!(grouped.update(&catalogue, &planned));
+            assert!(grouped.content.unavailable.is_empty());
+            let options = &grouped.content.effective_options;
+            assert_eq!(options[&PlacementId(0)]["countries"], members(&tags), "following at hour {hour}");
+            assert_eq!(options[&PlacementId(1)]["countries"], members(&["GER"]));
+            assert_eq!(options[&PlacementId(2)]["countries"], members(&["GER", "ITA"]));
+            assert_eq!(options[&PlacementId(3)]["countries"], members(&["ITA"]));
+            assert_eq!(options[&PlacementId(4)]["countries"], members(if hour == 10 { &["GER"] } else { &["GER", "ITA"] }));
+            assert!(!grouped.update(&catalogue, &planned), "another pose in the same hour retains the widgets");
+            assert!(!grouped.update(&catalogue, &frame(hour + 1, false)), "the same members in a later hour retain the widgets");
+        }
+        assert!(grouped.update(&catalogue, &frame(5, false)));
+        assert_eq!(grouped.content.unavailable[&PlacementId(0)], recording_facts::memberships::NO_MEMBERS_HOUR);
+        assert!(grouped.update(&catalogue, &frame(70, true)));
+        assert!(!grouped.content.unavailable.contains_key(&PlacementId(0)));
+        assert_eq!(grouped.content.effective_options[&PlacementId(1)]["countries"], members(&["ITA"]), "the pin follows during an override");
     }
 
     #[test]

@@ -175,7 +175,7 @@ pub fn answer(agents: &mut Agents, mut live: Live<'_>, call: Call) {
     }
     if request.command.runs == Runs::SessionOptional {
         request.args.insert("session".into(), sessions::WINDOW.into());
-        let profile = matches!(request.command.name, "render" | "export").then(|| live.shell.export_profile());
+        let profile = (request.command.effect == app_agent::registry::Effect::WritesFile).then(|| live.shell.export_profile());
         return agents.start(call, request, profile);
     }
     live.lease = agents.active().is_some();
