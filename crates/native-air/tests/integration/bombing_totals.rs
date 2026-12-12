@@ -8,7 +8,7 @@ use native_air::bombing_totals::{
     self, BOMBING_TOTALS, DEALT_COL, OVERFLOW_WHY, TAKEN_COL, UNATTRIBUTED_BOTH, UNATTRIBUTED_DEALT, UNATTRIBUTED_TAKEN, UNSUPPORTED_CAUSE,
 };
 use native_air::bombing_totals_view;
-use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, BuildingBombingDamageRow, Recorded, TableId, TagNameRow};
+use replay_data::rows::{BombingTotalRow, BuildingBombingDamageCause, BuildingBombingDamageRow, CountryLinkRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::{Beside, Family, OptionValue, Program};
 use widget_models::bars::{Form, col as bars_col};
@@ -304,6 +304,29 @@ fn loaded_totals(load: Load) -> Campaign {
     });
     let last = if load == Load::Missed { 3 } else { 4 };
     Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, last), (1, 5, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn bombing_totals_keep_the_gap_when_events_were_read_without_country_links() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5)], |s, _, hour| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        let mut events = Vec::new();
+        if hour == 1 || hour == 3 {
+            s.unavailable_unwritten(&[TableId::CountryLinks], b"country links unavailable").unwrap();
+            let cause = if hour == 1 { BuildingBombingDamageCause::LandCombat } else { BuildingBombingDamageCause::AirMission };
+            events.push(BuildingBombingDamageRow { id: u64::from(hour), game_hour: hour as i32, victim: KRR_ID, cause, amount_raw: 10_000_000, ..Default::default() });
+        } else {
+            snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }]);
+        }
+        snapshot(s, TableId::BuildingBombingDamage, &events);
+        snapshot::<BombingTotalRow>(s, TableId::BombingTotals, &[]);
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4)], span: Span::new(0, 4).unwrap(), witnessed: BTreeMap::new() };
+    let by_hour = states(&campaign, Registration::Chain(&bombing_totals::DATASET), &BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults()));
+    assert_eq!(cell(&by_hour[&2], "KRR#0", TAKEN_COL.key), &Cell::Value(Value::Zero), "land combat cannot change the air total");
+    let why = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(3));
+    assert_eq!(cell(&by_hour[&4], "KRR#0", TAKEN_COL.key), &Cell::Value(Value::partial(Fixed::new(0, 7).unwrap(), dataset::rows::reason(&why), Bound::AtLeast)));
 }
 
 #[test]

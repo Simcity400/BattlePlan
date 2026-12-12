@@ -472,6 +472,35 @@ fn loaded_losses(load: Load) -> Campaign {
 }
 
 #[test]
+fn air_losses_keep_the_gap_when_events_were_read_without_country_links() {
+    let recorded = dataset::testing::recording_runs(&[(0, 5)], |s, _, hour| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        if hour == 1 || hour == 3 {
+            s.unavailable_unwritten(&[TableId::CountryLinks], b"country links unavailable").unwrap();
+        } else {
+            snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR_ID)]);
+            snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR_ID, canonical_slot: 0 }]);
+        }
+        let losses = [AirLossEventRow { id: 1, game_hour: 3, country: KRR_ID, region: 7, native_cause: 1, amount_raw: 100_000, ..Default::default() }];
+        snapshot(s, TableId::AirLossEvents, if hour == 3 { &losses } else { &[] });
+        snapshot(s, TableId::AirLossTotals, &[loss_row(0, KRR_ID, 7, 1, 0, 0, 200_000, 0)]);
+    });
+    let campaign = Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 4)], span: Span::new(0, 4).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&losses::DATASET);
+    let instance = LOSSES.instance(LOSSES.defaults());
+    let by_hour = states(&campaign, reg, &instance);
+    let stream = series(&campaign, reg, &instance);
+    assert_eq!(stream.at(2, part_key(0, TAKEN_PART)), Held::Value(200_000), "an empty event list needs no country links");
+    let why = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(3));
+    let partial = Cell::Value(Value::partial(Fixed::new(200_000, 5).unwrap(), dataset::rows::reason(&why), Bound::AtLeast));
+    assert_eq!(cell(&by_hour[&4], "KRR#0", TAKEN_COL.key), &partial);
+    assert_eq!(cell(&by_hour[&4], "KRR#0", "cause:1"), &partial);
+    assert_eq!(stream.at(4, part_key(0, TAKEN_PART)), Held::AtLeast(200_000, Arc::from(why)));
+    let elsewhere = LOSSES.instance(LOSSES.params([("regions", "10"), ("causes", "")]).unwrap());
+    assert_eq!(series(&campaign, reg, &elsewhere).at(4, part_key(0, TAKEN_PART)), Held::Value(0), "the uncredited loss was in a different region");
+}
+
+#[test]
 fn air_losses_carry_across_a_load() {
     let instance = LOSSES.instance(LOSSES.defaults());
     let carried = states(&loaded_losses(Load::Whole), Registration::Chain(&losses::DATASET), &instance);

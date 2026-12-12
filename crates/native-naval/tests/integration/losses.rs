@@ -781,29 +781,33 @@ fn naval_losses_and_ship_classes_carry_across_a_load() {
 
 #[test]
 fn naval_losses_and_ship_classes_handed_the_parents_reading_of_the_load_hour_count_it() {
-    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |s, run, ordinal| {
+    let recorded = dataset::testing::recording_runs(&[(0, 5), (4, 6)], |s, session, ordinal| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
         snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 10, literal: b"zz_skiff".to_vec() }]);
-        let from = if run == 0 { 0 } else { 4 };
+        let from = if session == 0 { 0 } else { 4 };
         let o = i64::from(ordinal);
-        snapshot(s, TableId::NavalLossTotals, &[run_row(SHIPS, from), run_row(CONVOYS, from), total(0, KRR, LOST, SHIPS, o, 0)]);
-        let earlier = if run == 0 { 0 } else { 4 };
+        let convoys = run(CONVOYS, true, from, (session == 0 && ordinal >= 3).then_some(3));
+        snapshot(s, TableId::NavalLossTotals, &[run_row(SHIPS, from), convoys, total(0, KRR, LOST, SHIPS, o, 0), total(0, KRR, LOST, CONVOYS, o, 0)]);
+        let earlier = if session == 0 { 0 } else { 4 };
         let mut entries: Vec<SunkShipEntry> = (1..=earlier).map(|i| sunk_entry(format!("Run0-{i}").as_bytes(), KRR, MNN, i, 10, 0)).collect();
-        entries.extend((1..=ordinal).map(|i| sunk_entry(format!("Run{run}-{i}").as_bytes(), KRR, MNN, from + i32::try_from(i).unwrap(), 10, 0)));
+        entries.extend((1..=ordinal).map(|i| sunk_entry(format!("Run{session}-{i}").as_bytes(), KRR, MNN, from + i32::try_from(i).unwrap(), 10, 0)));
         snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries }]);
     });
     let stretches = vec![(0, 0, 4), (1, 4, 9)];
     let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
     let campaign = Campaign { facts: Facts { tenures, ..class_facts() }, recording: recorded, stretches, span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() };
-    let lost = |handed: i32| {
-        let state = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()), (0, 0), (1, 4, 9), handed).state.expect("a table");
-        cell(&state, "KRR#0", "lost:ships").clone()
-    };
-    assert_eq!(lost(4), count(9), "handed the parent's reading of the hour of the load, the branch counts every sinking an unbroken run would");
+    let lost = |handed| dataset_fixtures::across_a_load(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()), (0, 0), (1, 4, 9), handed);
+    let carried = lost(4);
+    let totals = carried.state.expect("a table");
+    assert_eq!(cell(&totals, "KRR#0", "lost:ships"), &count(9), "handed the parent's reading of the hour of the load, the branch counts every sinking an unbroken run would");
+    let retention = retention_note(CONVOYS, 3);
+    assert_eq!(cell(&totals, "KRR#0", "lost:convoys"), &at_least(9, &retention), "loading cannot restore convoys forgotten earlier");
+    assert_eq!(carried.series[&key(0, LOST, BOTH)], Held::AtLeast(18, Arc::from(retention.as_str())));
     let load_hour = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(4));
-    assert_eq!(lost(3), at_least(8, &load_hour), "handed the hour before, the run counts again from its first list and misses the sinking the parent counted in the hour of the load, so the total is a lower bound naming that load");
+    assert_eq!(cell(&lost(3).state.unwrap(), "KRR#0", "lost:ships"), &at_least(8, &load_hour), "handed the hour before, the run counts again from its first list and misses the sinking the parent counted in the hour of the load, so the total is a lower bound naming that load");
     let classes = dataset_fixtures::across_a_load(&campaign, Registration::Chain(&sunk_classes::DATASET), &SUNK_CLASSES.instance(SUNK_CLASSES.defaults()), (0, 0), (1, 4, 9), 4).state.expect("a table");
+    assert_eq!(cell(&classes, "KRR#0", CONVOY_PART), &at_least(9, &retention));
     assert_eq!((cell(&classes, "KRR#0", "ships"), cell(&classes, "KRR#0", "part:ship:zz_skiff")), (&count(9), &count(9)), "the class breakdown counts it too and still reconciles with the total");
 }

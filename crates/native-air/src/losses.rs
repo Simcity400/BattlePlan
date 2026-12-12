@@ -63,7 +63,7 @@ pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], de
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 6,
+    version: 7,
     title: "Air kills & losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
@@ -71,7 +71,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[REGIONS_PARAM, CAUSES_PARAM],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, the hours a load missed, or an hour AirLossEvents is not complete (as the partial interval after a load) leaves its events uncounted, so every total from then on is an at-least lower bound whose reason names what it may miss and when: a load whose run starts at its parent's last hour (only what was done while the game sat paused there when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or a matching air loss without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at its parent's last hour (only what was done while the game sat paused there when the run is handed the parent's reading of that hour, ADR 0904), hours not recorded, or hours read only in part",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -82,7 +82,7 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::AirLossTotals, columns: &FIELDS, keyed: false },
-        Input { table: TableId::AirLossEvents, columns: &[], keyed: false },
+        Input { table: TableId::AirLossEvents, columns: &["region", "native_cause"], keyed: false },
         fold::LINKS,
     ],
     stored: Stored::Chain,
@@ -115,8 +115,17 @@ impl Filter {
         }
     }
 
-    fn admits(&self, (_, _, region, cause): (u32, u32, u32, u32)) -> bool {
-        self.regions.as_ref().is_none_or(|regions| regions.contains(&region)) && self.causes.as_ref().is_none_or(|causes| causes.contains(&cause))
+    fn admits(&self, region: u32, cause: u32) -> bool {
+        self.regions.as_ref().is_none_or(|regions| regions.contains(&region)) && self.keeps(cause)
+    }
+
+    fn has_matching_event(&self, events: &In<'_>) -> bool {
+        let region = fold::column(TableId::AirLossEvents, "region");
+        let cause = fold::column(TableId::AirLossEvents, "native_cause");
+        events.touched().into_iter().any(|(row, _)| {
+            events.number(region, row).zip(events.number(cause, row))
+                .is_none_or(|(region, cause)| self.admits(region as u32, cause as u32))
+        })
     }
 
     fn keeps(&self, cause: u32) -> bool {
@@ -564,6 +573,7 @@ impl Fold for AirLosses {
         let holders_in = at.input(0);
         let table = at.input(2);
         let events = at.input(3);
+        let links = at.input(LINKS);
 
         let rekeyed = held.changed();
         let mut touched: BTreeSet<u32> = BTreeSet::new();
@@ -571,9 +581,9 @@ impl Fold for AirLosses {
         self.seen_holders = holding.version();
 
         let mut all = table.whole || table.moved || held.renamed() || held.whole();
-        if events.complete() {
-            self.events_read = true;
-        } else if self.events_read {
+        self.events_read |= events.complete();
+        let uncredited = !links.complete() && self.filter.has_matching_event(&events);
+        if uncredited || (self.events_read && !events.complete()) {
             all |= self.bank.miss();
             all |= self.uncounted.missed(at.hour);
         }
@@ -587,7 +597,7 @@ impl Fold for AirLosses {
             let mut next: BTreeMap<RawKey, RawEntry> = BTreeMap::new();
             for (row_slot, raw_key) in table.rows() {
                 let key = decode_key(raw_key);
-                if self.filter.admits(key) {
+                if self.filter.admits(key.2, key.3) {
                     next.insert(key, self.read_entry(&table, row_slot));
                 }
             }
@@ -605,7 +615,7 @@ impl Fold for AirLosses {
         } else {
             for &(_, raw_key) in table.deleted() {
                 let key = decode_key(raw_key);
-                if !self.filter.admits(key) {
+                if !self.filter.admits(key.2, key.3) {
                     continue;
                 }
                 if self.remove_raw(key) && key.0 != AirLossTotalRow::NONE {
@@ -614,7 +624,7 @@ impl Fold for AirLosses {
             }
             for (row_slot, raw_key) in table.touched() {
                 let key = decode_key(raw_key);
-                if !self.filter.admits(key) {
+                if !self.filter.admits(key.2, key.3) {
                     continue;
                 }
                 let entry = self.read_entry(&table, row_slot);
@@ -675,7 +685,7 @@ impl Fold for AirLosses {
         let touched: Vec<u32> = touched.into_iter().collect();
 
         if !touched.is_empty() || holders_moved || all || self.series.lit() {
-            self.place(held, &at.input(LINKS));
+            self.place(held, &links);
             let missed = self.missed();
             for &slot in &touched {
                 self.emit_row(slot, held, unattributed, missed.as_deref());

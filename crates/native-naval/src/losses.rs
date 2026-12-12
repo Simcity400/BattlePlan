@@ -58,7 +58,7 @@ fn part_words(key: &str) -> Option<String> {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",
-    version: 6,
+    version: 7,
     title: "Naval losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)",
@@ -113,7 +113,6 @@ pub(crate) struct Entry {
 pub(crate) struct Run {
     pub(crate) known: bool,
     pub(crate) counted_from: Option<i32>,
-    pub(crate) lost_from: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,6 +245,7 @@ pub(crate) struct LossTracker {
     period: Period,
     pub(crate) entries: Kept<Holder, Entries>,
     runs: [Option<Run>; 2],
+    lost_from: [Option<i32>; 2],
     counting: [bool; 2],
     fields: [usize; 5],
     stale: bool,
@@ -276,6 +276,7 @@ impl LossTracker {
             period,
             entries: Kept::new(),
             runs: [None, None],
+            lost_from: [None, None],
             counting: [false, false],
             fields: FIELDS.map(|f| fold::column(TableId::NavalLossTotals, f)),
             stale: true,
@@ -325,12 +326,12 @@ impl LossTracker {
     }
 
     pub(crate) fn put_scalars(&self, w: &mut Writer) {
-        for run in &self.runs {
+        for (run, lost_from) in self.runs.iter().zip(&self.lost_from) {
             w.opt(run, |w, run| {
                 w.bool(run.known);
                 w.opt(&run.counted_from, put_i32);
-                w.opt(&run.lost_from, put_i32);
             });
+            w.opt(lost_from, put_i32);
         }
         w.bool(self.counting[0]);
         w.bool(self.counting[1]);
@@ -347,8 +348,9 @@ impl LossTracker {
     }
 
     pub(crate) fn take_scalars(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
-        for run in &mut self.runs {
-            *run = r.opt(|r| Ok(Run { known: r.bool()?, counted_from: r.opt(i32_of)?, lost_from: r.opt(i32_of)? }))?;
+        for (run, lost_from) in self.runs.iter_mut().zip(&mut self.lost_from) {
+            *run = r.opt(|r| Ok(Run { known: r.bool()?, counted_from: r.opt(i32_of)? }))?;
+            *lost_from = r.opt(i32_of)?;
         }
         self.counting = [r.bool()?, r.bool()?];
         self.stale = r.bool()?;
@@ -445,8 +447,12 @@ impl LossTracker {
             self.runs[k] = row.map(|row| Run {
                 known: table.number(self.fields[3], row) == Some(1),
                 counted_from: table.number(self.fields[2], row).and_then(|from| i32::try_from(from).ok()),
-                lost_from: table.number(self.fields[4], row).and_then(|from| i32::try_from(from).ok()),
             });
+            let lost_from = row.and_then(|row| table.number(self.fields[4], row)).and_then(|from| i32::try_from(from).ok());
+            self.lost_from[k] = match self.period {
+                Period::Running => self.lost_from[k].or(lost_from),
+                Period::Month => lost_from,
+            };
             return;
         }
         match row {
@@ -595,7 +601,7 @@ impl LossTracker {
         let Some(total) = entry.total else {
             return Count::Missing(TOTAL_LOST.to_owned());
         };
-        let lost_from = self.runs[k].and_then(|run| run.lost_from);
+        let lost_from = self.lost_from[k];
         let unknown_now = entry.unknown.unwrap_or(0);
         match self.period {
             Period::Running => {
