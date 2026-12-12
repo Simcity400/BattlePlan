@@ -564,6 +564,16 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
             assert!(dir.tables[0].columns.iter().all(|column| column.recent.is_empty()), "a finished run keeps every epoch in a year page");
         }
         let keys = file.keys(&dir.tables[0]).expect("the keys read");
+        for entry in epochs_of(&file, &dir, 0, 1) {
+            let mut cursor = crate::epoch::EpochCursor::default();
+            let mut sink = crate::epoch::EpochBuild::default();
+            file.reopen_streaming(&entry, &mut cursor, &mut sink).unwrap();
+            while !cursor.done() {
+                let hour = cursor.next_change().expect("an unfinished column has another hour to visit");
+                file.advance_streaming(&entry, &mut cursor, hour, &mut sink).unwrap();
+                assert_eq!(cursor.current_cell(0), value(0, hour).as_cell());
+            }
+        }
         let mut hours: Vec<Hour> = (0..HOURS).step_by(37).collect();
         hours.extend([0, 4_999, 5_000, 8_759, 8_760, 8_761, 11_999, 12_000, 17_519, 17_520, 17_521, HOURS - 1]);
         for hour in hours.into_iter().filter(|&hour| hour <= dir.through) {

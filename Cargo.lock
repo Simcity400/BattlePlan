@@ -12206,6 +12206,7 @@ dependencies = [
  "blake3",
  "engine-allocation",
  "foldhash 0.2.0",
+ "hashbrown 0.17.1",
  "replay-spool",
  "test-unify",
  "zstd",

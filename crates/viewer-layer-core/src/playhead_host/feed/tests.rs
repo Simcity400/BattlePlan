@@ -582,4 +582,12 @@ fn manual_look_ahead_serves_playing_grid_steps_without_synchronous_reads() {
     }
     assert_eq!(ours.reader_feed().unwrap().sync_reads(), sync_before, "grid steps pulled from look-ahead ran zero synchronous reads");
     assert_eq!(ours.reader_feed().unwrap().ahead_hits(), 3, "all three grid steps hit look-ahead");
+    ours.anchor(119, false, 1440.0, false);
+    ours.frame_still(119).unwrap();
+    assert!(!ours.reader_feed_mut().unwrap().pump_ahead(), "a paused map prepares no further steps");
+    assert_eq!(campaign.reader.memory().followed_own, 0, "a still picture has no advancing cursors");
+    ours.anchor(143, true, 1440.0, false);
+    ours.frame(143).unwrap();
+    seek(&mut theirs, 143);
+    same(&campaign, &ours, &theirs, &tables, 143, "resumed from pause");
 }

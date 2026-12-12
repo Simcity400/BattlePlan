@@ -960,7 +960,7 @@ impl Store {
     }
 
     pub fn reading(reading: super::at_hour::Reading) -> Self {
-        let values = reading.tables().with_follow(recording::Follow::Capped);
+        let values = reading.secondary_tables();
         let kinds = values.kinds().to_vec();
         let written = (0..TABLE_COUNT).map(|table| if kinds.get(table).is_none_or(Vec::is_empty) || !reading.holds(TableId::ALL[table]) { playhead::pages::TableWritten::Unwritten } else { playhead::pages::TableWritten::Written }).collect();
         Self::with_origin(Origin::Reader(reading), kinds, written, Arc::new(ScriptValues::reading(values)))
@@ -1887,7 +1887,7 @@ impl RowsFrom {
     pub fn stepped(&self, tables: &[TableId]) -> io::Result<Stepped> {
         match self {
             Self::Playhead(entry) => Stepped::new(entry, tables),
-            Self::Reader(reading) => Ok(Stepped::reading(reading.tables().with_follow(recording::Follow::Capped), tables)),
+            Self::Reader(reading) => Ok(Stepped::reading(reading.secondary_tables(), tables)),
         }
     }
 }

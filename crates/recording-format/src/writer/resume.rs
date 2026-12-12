@@ -180,7 +180,7 @@ impl RunWriter {
             last_page: held.page,
             directory_year,
             dir,
-            flush_parts: false,
+            streaming: false,
             disk,
         })
     }

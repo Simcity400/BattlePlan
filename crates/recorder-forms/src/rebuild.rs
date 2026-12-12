@@ -43,7 +43,7 @@ fn process_headroom_mb() -> usize {
 
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
 const MAX_LIGHT_BUCKET_CPU: usize = 26;
-const GROUP_BASE_MEM_MB: usize = 12;
+const GROUP_BASE_MEM_MB: usize = 20;
 const LEXICAL_BASE_MEM_MB: usize = 9;
 const ENGAGED_MEM_MB: usize = 125;
 const PROGRESS_STEP_HOURS: usize = 256;
@@ -56,7 +56,6 @@ fn rebuild_threads() -> usize {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum FoldGroup {
-    EquipmentLedger(String),
     MonthlySpending,
     MilitarySpending,
     LandSpending,
@@ -68,7 +67,6 @@ impl FoldGroup {
     fn for_spec(spec: &FormSpec) -> Option<Self> {
         let params = &spec.instance.params;
         match spec.decl.name {
-            "land.equipment-losses-months" => Some(Self::EquipmentLedger(params.get("ledger")?.to_owned())),
             "production.spending-month-totals" if params.get("scope") != Some("dockyards") => Some(Self::MonthlySpending),
             "production.spending" => Some(match params.get("scope") {
                 Some("military") => Self::MilitarySpending,
@@ -83,11 +81,6 @@ impl FoldGroup {
     fn cost(&self, forms: &[FormSpec]) -> (usize, usize) {
         let extra = forms.len().saturating_sub(1);
         match self {
-            Self::EquipmentLedger(_) => {
-                let by_type = forms.iter().any(|form| form.instance.params.get("stack") != Some("army-group"));
-                let base = if by_type { 95 } else { 70 };
-                (base + 25 * extra, 12 + 6 * extra)
-            }
             Self::PowerSpending => (95 + 5 * extra, 18),
             Self::MonthlySpending => (55 + 25 * extra, 6),
             Self::OtherSpending => (45 + 4 * extra, 26),
@@ -99,6 +92,8 @@ impl FoldGroup {
 fn dedicated_cost(spec: &FormSpec) -> Option<(usize, usize)> {
     Some(match spec.decl.name {
         "land.leader-career" => (105, 12),
+        "land.equipment-losses-months" if spec.instance.params.get("stack") == Some("army-group") => (70, 10),
+        "land.equipment-losses-months" => (95, 12),
         "politics.feed" => (90, 9),
         "production.losses" if spec.instance.params.get("source") == Some("combat-log") => (55, 15),
         "production.losses" | "production.produced-models" => (75, 20),
@@ -822,7 +817,6 @@ fn rebuild_into_writer<S: Sink + Send>(
     } else {
         None
     };
-    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: shared.as_ref() };
     let handoff_template = if stale.any_branch_carried {
         plan_handoffs(src, &ordered_runs)
     } else {
@@ -839,6 +833,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
     let queue = BudgetQueue::new(buckets, process_headroom_mb());
+    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: shared.as_ref(), queue: &queue };
     let cancel = tracker.cancel_flag();
     let n_threads = threads.min(bucket_count).max(1);
 
@@ -1069,10 +1064,11 @@ impl ColStream {
             if self.next_entry < self.entries.len() && self.entries[self.next_entry].first <= hour {
                 let entry = &self.entries[self.next_entry];
                 let mut noop = NoopEpochSink;
-                let mut cur = file.cursor(entry, &mut noop).map_err(io::Error::from)?;
+                let mut cur = EpochCursor::default();
+                file.reopen_streaming(entry, &mut cur, &mut noop)?;
                 self.pending_snap = self.prev_last.is_some_and(|prev| prev < entry.first && entry.first == hour);
                 if hour > entry.first {
-                    cur.advance(hour - 1, &mut noop).map_err(io::Error::from)?;
+                    file.advance_streaming(entry, &mut cur, hour - 1, &mut noop)?;
                 }
                 self.cursor_last = entry.last;
                 self.cursor = Some(cur);
@@ -1105,7 +1101,7 @@ impl ColStream {
                 }
             }
             let mut sink = HourEpochSink { target: hour, keep_ord, f: &mut f, io_err: None };
-            cur.advance(hour, &mut sink).map_err(io::Error::from)?;
+            file.advance_streaming(&self.entries[self.next_entry - 1], cur, hour, &mut sink)?;
             if let Some(err) = sink.io_err {
                 return Err(err);
             }
@@ -1858,7 +1854,8 @@ fn shared_token_texts(src: &RecordingFile, runs: &[RunDir]) -> io::Result<Shared
         let Some(table) = dir.tables.iter().position(|t| t.spec.table == TableId::from(RecordedTable::LexicalTokens)) else { continue };
         let Some(column) = dir.tables[table].spec.column(Field::Value(0)) else { continue };
         let Some(entry) = src.epoch_entry(dir, table, column, dir.start.first).map_err(io::Error::from)? else { continue };
-        let cursor = src.cursor(&entry, &mut NoopEpochSink).map_err(io::Error::from)?;
+        let mut cursor = EpochCursor::default();
+        src.reopen_streaming(&entry, &mut cursor, &mut NoopEpochSink)?;
         if cursor.keys() > 0 {
             return SharedTexts::from_bytes((0..cursor.keys() as u32).filter_map(|ord| match cursor.current_cell(ord) {
                 FCell::Value(FValue::Bytes(bytes)) => Some(bytes),
@@ -1951,6 +1948,7 @@ struct BudgetState {
     pending: Vec<BucketTask>,
     used: usize,
     active: usize,
+    paused: usize,
     error: Option<io::Error>,
 }
 
@@ -1965,12 +1963,30 @@ struct BudgetQueue {
 impl BudgetQueue {
     fn new(pending: Vec<BucketTask>, headroom: usize) -> Self {
         Self {
-            limit: headroom * 2 / 3,
+            limit: headroom * 3 / 5,
             reserve: headroom / 5,
-            state: Mutex::new(BudgetState { pending, used: 0, active: 0, error: None }),
+            state: Mutex::new(BudgetState { pending, used: 0, active: 0, paused: 0, error: None }),
             cv: Condvar::new(),
             aborted: AtomicBool::new(false),
         }
+    }
+
+    fn available(&self, state: &BudgetState) -> usize {
+        if state.active == state.paused {
+            usize::MAX
+        } else {
+            process_headroom_mb().saturating_sub(self.reserve)
+        }
+    }
+
+    fn resume_run(&self, cost: usize, cancel: Option<&AtomicBool>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.paused += 1;
+        while cost > self.available(&state) && !self.aborted.load(Ordering::Acquire) && cancel.is_none_or(|flag| !flag.load(Ordering::Acquire)) {
+            let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
+            state = next;
+        }
+        state.paused -= 1;
     }
 
     fn take_next(&self, cancel: Option<&AtomicBool>) -> Option<BucketTask> {
@@ -1982,10 +1998,12 @@ impl BudgetQueue {
             if state.pending.is_empty() {
                 return None;
             }
-            let available = if state.active == 0 {
+            let available = if state.paused > 0 {
+                0
+            } else if state.active == 0 {
                 usize::MAX
             } else {
-                self.limit.saturating_sub(state.used).min(process_headroom_mb().saturating_sub(self.reserve))
+                self.limit.saturating_sub(state.used).min(self.available(&state))
             };
             let idx = state.pending.iter().position(|task| task.mem_mb <= available);
             if let Some(idx) = idx {
@@ -2107,9 +2125,9 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     }
 
     tasks.sort_by(|a, b| {
-        b.cpu
-            .cmp(&a.cpu)
-            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
+        (b.cpu * b.mem_mb)
+            .cmp(&(a.cpu * a.mem_mb))
+            .then_with(|| b.cpu.cmp(&a.cpu))
             .then_with(|| b.engaged.cmp(&a.engaged))
             .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
     });
@@ -2120,6 +2138,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
 }
 
 struct RunRebuildConfig<'a> {
+    queue: &'a BudgetQueue,
     shared: Option<&'a Arc<SharedTexts>>,
     facts: &'a Facts,
     codec: Option<Codec>,
@@ -2141,6 +2160,12 @@ fn run_bucket_all_runs<'a>(
     let mut remaining_children = if task.engaged { HashMap::new() } else { handoff_template.remaining_children.clone() };
     let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
     for (run_idx, dir) in ordered_runs.iter().enumerate() {
+        if run_idx > 0 {
+            cfg.queue.resume_run(task.mem_mb, cfg.tracker.cancel_flag());
+            if cfg.queue.aborted.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
         check_cancelled(cfg.tracker.cancel_flag())?;
         let child_plan = if task.engaged { None } else { handoff_template.child_plans.get(&dir.run) };
         let drop_parent_after_seed = child_plan.is_some_and(|cp| remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
@@ -2193,7 +2218,7 @@ fn rebuild_bucket_run<'a>(
     cfg: &RunRebuildConfig<'_>,
     shared_sink: &'a (dyn SharedShardSink + 'a),
 ) -> io::Result<(FormShard, Option<RunHandoff>)> {
-    let RunRebuildConfig { facts, codec, tracker, shared } = *cfg;
+    let RunRebuildConfig { facts, codec, tracker, shared, .. } = *cfg;
     let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
     let first = dir.start.first;
     let through = dir.through;
