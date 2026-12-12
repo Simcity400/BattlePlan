@@ -40,7 +40,7 @@ fn process_headroom_mb() -> usize {
 
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
 const MAX_LIGHT_BUCKET_CPU: usize = 26;
-const GROUP_BASE_MEM_MB: usize = 12;
+const GROUP_BASE_MEM_MB: usize = 20;
 const LEXICAL_BASE_MEM_MB: usize = 9;
 const ENGAGED_MEM_MB: usize = 125;
 const PROGRESS_STEP_HOURS: usize = 256;
@@ -1939,7 +1939,7 @@ impl BudgetQueue {
     fn new(pending: Vec<BucketTask>, headroom: usize) -> Self {
         Self {
             limit: headroom * 2 / 3,
-            reserve: headroom / 5,
+            reserve: headroom / 4,
             state: Mutex::new(BudgetState { pending, used: 0, active: 0, error: None }),
             cv: Condvar::new(),
             aborted: AtomicBool::new(false),
