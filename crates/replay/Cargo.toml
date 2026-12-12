@@ -12,7 +12,7 @@ doctest = false
 [features]
 default = ["recording"]
 recorded = ["dep:recording", "dep:recording-format", "dep:recording-writer"]
-recording = ["recorded", "dep:recorder-derive-framework", "dep:recorder-forms", "dep:recording-facts", "dep:replay-journal", "replay-capture-spool/journal", "replay-journal/recording"]
+recording = ["recorded", "dep:recorder-derive-framework", "dep:recorder-forms", "dep:recording-facts", "dep:replay-journal", "dep:same-file", "replay-capture-spool/journal", "replay-journal/recording"]
 test-support = ["recording", "replay-journal/test-support", "replay-frame/test-support"]
 
 [dependencies]
@@ -30,6 +30,7 @@ replay-data.workspace = true
 replay-frame.workspace = true
 replay-journal = { workspace = true, optional = true }
 replay-recording.workspace = true
+same-file = { workspace = true, optional = true }
 
 serde_json.workspace = true
 

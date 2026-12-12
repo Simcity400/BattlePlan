@@ -9,7 +9,7 @@ Checks:
 3. With --against REF, if crates/recording-format/schema-v1.json existed at
    the merge base with REF, the current baseline is a strict monotonic
    extension of it (no baseline table removed, renumbered, renamed, or
-   re-shaped; no baseline column removed, reordered, or retyped; only new
+   re-shaped; no baseline column removed, renamed, reordered, or retyped; only new
    tables and new trailing columns may be added).
 """
 import argparse
@@ -65,6 +65,8 @@ def validate_schema(data: dict, label: str) -> tuple[dict[int, dict], list[str]]
             errors.append(f"{label}: table {name} ({tid}) missing columns list")
             continue
         for idx, col in enumerate(columns):
+            if not isinstance(col.get("name"), str) or not col["name"]:
+                errors.append(f"{label}: table {name} column {idx} missing name")
             if col.get("stored") not in ("number", "bytes"):
                 errors.append(f"{label}: table {name} column {idx} has invalid stored kind {col.get('stored')!r}")
             if not isinstance(col.get("kind"), str) or not col["kind"]:
@@ -113,6 +115,11 @@ def check_monotonic(old_tables: dict[int, dict], new_tables: dict[int, dict]) ->
             errors.append(f"breaking schema change: table {old['name']} (id {tid}) shrank from {len(old_cols)} to {len(new_cols)} columns")
             continue
         for idx, (oc, nc) in enumerate(zip(old_cols, new_cols)):
+            if oc.get("name") != nc.get("name"):
+                errors.append(
+                    f"breaking schema change: table {old['name']} column {idx} "
+                    f"changed from {oc.get('name')} to {nc.get('name')}"
+                )
             if oc["kind"] != nc["kind"] or oc["stored"] != nc["stored"]:
                 errors.append(
                     f"breaking schema change: table {old['name']} (id {tid}) column {idx} ({oc.get('name', '')}) "

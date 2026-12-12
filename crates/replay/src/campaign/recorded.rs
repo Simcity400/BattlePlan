@@ -293,9 +293,7 @@ impl Recorded {
     }
 
     pub fn open_path_immediate(path: &Path, threads: Threads) -> io::Result<Self> {
-        let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
-        let views = Self::classify_views(path, &recorded);
-        Ok(Self { views, ..recorded })
+        Self::open_saved_from(path, None, threads)
     }
 
     pub fn is_refresh_active(path: &Path) -> bool {
@@ -313,15 +311,15 @@ impl Recorded {
         let _guard = refresh_lock::acquire(path, control.cancel.as_deref(), on_waiting)?;
         match refresh_locked(path, control)? {
             RefreshOutcome::Unchanged => {
-                let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
+                let recorded = Self::open_saved_from(path, None, threads)?;
                 Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
             }
             RefreshOutcome::ReplacedInPlace => {
-                let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
+                let recorded = Self::open_saved_from(path, None, threads)?;
                 Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: true })
             }
             RefreshOutcome::TempFallback(temp) => {
-                let recorded = Self::open_saved_from(path, Some(temp), threads, Views::ThisSession)?;
+                let recorded = Self::open_saved_from(path, Some(temp), threads)?;
                 Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
             }
             RefreshOutcome::Kept(views) => Ok(Refreshed::Kept(views)),
@@ -336,11 +334,11 @@ impl Recorded {
         _on_waiting: impl Fn(),
     ) -> io::Result<Refreshed> {
         check_cancelled(control.cancel.as_deref())?;
-        let recorded = Self::open_saved_from(path, None, threads, Views::Current)?;
+        let recorded = Self::open_saved_from(path, None, threads)?;
         Ok(Refreshed::Updated { recorded: Box::new(recorded), replaced_in_place: false })
     }
 
-    fn classify_views(path: &Path, recorded: &Self) -> Views {
+    fn classify_views(path: &Path, recorded: &Self, newest: Revision) -> Views {
         #[cfg(feature = "recording")]
         {
             let Some(file) = recorded.reader.file() else {
@@ -353,7 +351,7 @@ impl Recorded {
             if stale.is_empty() {
                 return Views::Current;
             }
-            if !file.root().open.is_empty() {
+            if !file.root().open.is_empty() || recorded.revision != newest {
                 return Views::StillRecording;
             }
             if refresh_lock::is_active(path) {
@@ -363,12 +361,13 @@ impl Recorded {
         }
         #[cfg(not(feature = "recording"))]
         {
-            let _ = (path, recorded);
+            let _ = (path, recorded, newest);
             Views::Current
         }
     }
 
-    fn open_saved_from(path: &Path, fallback: Option<PathBuf>, threads: Threads, views: Views) -> io::Result<Self> {
+    fn open_saved_from(path: &Path, fallback: Option<PathBuf>, threads: Threads) -> io::Result<Self> {
+        let temporary = fallback.is_some();
         let read_path = fallback.as_deref().unwrap_or(path);
         let newest = file::newest(read_path)?;
         let revision = newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?;
@@ -382,7 +381,7 @@ impl Recorded {
             return Err(invalid_static("the recording changed while it was opened"));
         }
         recorded.path = Some(path.to_path_buf());
-        recorded.views = views;
+        recorded.views = if temporary { Views::ThisSession } else { Self::classify_views(path, &recorded, newest.revision) };
         Ok(recorded)
     }
 
@@ -741,25 +740,60 @@ impl Recorded {
 }
 
 #[cfg(feature = "recording")]
-fn rebuild_opened(src: &recording_format::RecordingFile, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
-    let pack = src.fact(recording_facts::SESSION_FACTS).map_err(io::Error::from)?.map(|(fmt, bytes)| (fmt, Arc::new(bytes)));
-    let identity = file::read_records(src)?.0.sessions.first().map(|s| s.identity.clone());
-    let facts = recording_facts::facts(pack, identity.as_ref(), None);
-    let mut opts = options.clone();
-    if opts.resume_caller.is_none() {
-        opts.resume_caller = resume_caller_for_rebuild(src)?;
-    }
-    recorder_forms::rebuild::rebuild_to_path(src, dst_path, &facts, &opts)
+fn refresh_path(folder: &Path) -> PathBuf {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    folder.join(format!(".battleplan.{}.{seq}.refresh.tmp", std::process::id()))
 }
 
 #[cfg(feature = "recording")]
-fn resume_caller_for_rebuild(src: &recording_format::RecordingFile) -> io::Result<Option<Vec<u8>>> {
-    let Some(caller) = recording_writer::caller_state(src)? else { return Ok(None) };
-    let mut state = file::ResumeState::decode(&caller)?;
-    if matches!(state.saved, file::Saved::Earlier(_)) {
-        state.saved = file::Saved::This;
+fn rebuild_temporary(src: &recording_format::RecordingFile, folder: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<(PathBuf, recorder_forms::rebuild::RebuildReport)> {
+    let pack = src.fact(recording_facts::SESSION_FACTS).map_err(io::Error::from)?.map(|(fmt, bytes)| (fmt, Arc::new(bytes)));
+    let sessions = file::read_records(src)?.0.sessions;
+    let identity = sessions.first().map(|session| &session.identity);
+    let withheld = identity.and_then(|first| recording_facts::unverified(first, sessions.iter().map(|session| &session.identity)));
+    let facts = recording_facts::facts(pack, identity, withheld.as_deref());
+    let mut opts = options.clone();
+    if opts.resume_caller.is_none() {
+        opts.resume_caller = recording_writer::caller_state(src)?;
     }
-    Ok(Some(state.encode()?))
+    loop {
+        let path = refresh_path(folder);
+        match recorder_forms::rebuild::rebuild_to_path(src, &path, &facts, &opts) {
+            Ok(report) => return Ok((path, report)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(feature = "recording")]
+struct RefreshSource {
+    original: same_file::Handle,
+    file: recording_format::RecordingFile,
+}
+
+#[cfg(feature = "recording")]
+impl RefreshSource {
+    fn open(path: &Path) -> io::Result<Self> {
+        let read = file::reading(path)?;
+        let original = same_file::Handle::from_file(read.try_clone()?)?;
+        let file = recording_format::RecordingFile::open(Arc::new(read))?;
+        Ok(Self { original, file })
+    }
+
+    fn still_recording(&self) -> io::Result<bool> {
+        Ok(!self.file.root().open.is_empty() || file::saved_revision(&self.file)? != Some(self.file.revision()))
+    }
+
+    fn lock_for_replacement(&self, path: &Path) -> io::Result<same_file::Handle> {
+        let held = super::live::open_for_writing(File::options().read(true), path)?;
+        let locked = same_file::Handle::from_file(held)?;
+        if locked != self.original || locked.as_file().metadata()?.len() != self.file.revision().length || !self.file.still_holds() {
+            return Err(io::Error::other("The recording changed while its analytics were updating"));
+        }
+        Ok(locked)
+    }
 }
 
 #[cfg(feature = "recording")]
@@ -802,58 +836,33 @@ fn refresh_for_open(path: &Path, control: &OpenControl) -> io::Result<RefreshOut
 #[cfg(feature = "recording")]
 fn refresh_locked(path: &Path, control: &OpenControl) -> io::Result<RefreshOutcome> {
     check_cancelled(control.cancel.as_deref())?;
-    let src = match file::open_reading(path) {
+    let source = match RefreshSource::open(path) {
         Ok(src) => src,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
+    let src = &source.file;
     if src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
         return Ok(RefreshOutcome::Unchanged);
     }
-    let stale = recorder_forms::cache::stale_forms(&src);
+    let stale = recorder_forms::cache::stale_forms(src);
     if stale.is_empty() {
         return Ok(RefreshOutcome::Unchanged);
     }
-    if !src.root().open.is_empty() {
-        return Ok(RefreshOutcome::Kept(Views::StillRecording));
+    match source.still_recording() {
+        Ok(true) => return Ok(RefreshOutcome::Kept(Views::StillRecording)),
+        Ok(false) => {}
+        Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     }
     let options = rebuild_options_from(control);
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("recording");
     let read_only = std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly());
-    let fallback_path = || std::env::temp_dir().join(format!("battleplan-refresh-{stem}-{}-{seq}.battleplan", std::process::id()));
+    let fallback = || rebuild_temporary(src, &std::env::temp_dir(), &options).map(|(path, _)| (path, false));
     let result = if read_only {
-        let fallback = fallback_path();
-        match rebuild_opened(&src, &fallback, &options) {
-            Ok(_) => Ok((fallback, false)),
-            Err(err) => {
-                let _ = std::fs::remove_file(&fallback);
-                Err(err)
-            }
-        }
+        fallback()
     } else {
-        let beside = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
-        match rebuild_opened(&src, &beside, &options) {
-            Ok(_) => Ok((beside, true)),
-            Err(error) if is_cancelled(&error) => {
-                let _ = std::fs::remove_file(&beside);
-                Err(error)
-            }
-            Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => {
-                let _ = std::fs::remove_file(&beside);
-                let fallback = fallback_path();
-                match rebuild_opened(&src, &fallback, &options) {
-                    Ok(_) => Ok((fallback, false)),
-                    Err(err) => {
-                        let _ = std::fs::remove_file(&fallback);
-                        Err(err)
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = std::fs::remove_file(&beside);
-                Err(error)
-            }
+        match rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &options) {
+            Ok((beside, _)) => Ok((beside, true)),
+            Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) => fallback(),
+            Err(error) => Err(error),
         }
     };
     recording_format::codec::release_encoder();
@@ -864,18 +873,24 @@ fn refresh_locked(path: &Path, control: &OpenControl) -> io::Result<RefreshOutco
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
     if let Err(error) = check_cancelled(control.cancel.as_deref()) {
-        drop(src);
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
-    drop(src);
-    let read_only = std::fs::metadata(path).is_ok_and(|held| held.permissions().readonly());
-    if in_place && !read_only && std::fs::rename(&tmp, path).is_ok() {
-        return Ok(RefreshOutcome::ReplacedInPlace);
-    }
     if in_place {
-        let fallback = fallback_path();
-        if std::fs::rename(&tmp, &fallback).is_ok() {
+        let locked = match source.lock_for_replacement(path) {
+            Ok(locked) => locked,
+            Err(error) => {
+                let _ = std::fs::remove_file(&tmp);
+                let views = if error.kind() == io::ErrorKind::ResourceBusy { Views::StillRecording } else { Views::NotUpdated(error.to_string()) };
+                return Ok(RefreshOutcome::Kept(views));
+            }
+        };
+        if locked.as_file().metadata().is_ok_and(|held| !held.permissions().readonly()) && std::fs::rename(&tmp, path).is_ok() {
+            return Ok(RefreshOutcome::ReplacedInPlace);
+        }
+        let fallback = refresh_path(&std::env::temp_dir());
+        if std::fs::hard_link(&tmp, &fallback).is_ok() {
+            let _ = std::fs::remove_file(&tmp);
             return Ok(RefreshOutcome::TempFallback(fallback));
         }
     }
@@ -884,27 +899,23 @@ fn refresh_locked(path: &Path, control: &OpenControl) -> io::Result<RefreshOutco
 
 #[cfg(feature = "recording")]
 pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuild::RebuildReport>> {
-    let src = file::open_reading(path)?;
-    if !src.root().open.is_empty() || src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
+    let _guard = refresh_lock::acquire(path, None, || {})?;
+    let source = RefreshSource::open(path)?;
+    let src = &source.file;
+    if src.runs().is_empty() || !src.root().forms.iter().any(|decl| decl.derived) {
         return Ok(None);
     }
-    let stale = recorder_forms::cache::stale_forms(&src);
-    if stale.is_empty() {
+    if recorder_forms::cache::stale_forms(src).is_empty() || source.still_recording()? {
         return Ok(None);
     }
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("recording");
-    let tmp = path.with_file_name(format!(".{stem}.{}.{seq}.refresh.tmp", std::process::id()));
-    let report = match rebuild_opened(&src, &tmp, &recorder_forms::rebuild::RebuildOptions::default()) {
-        Ok(report) => report,
-        Err(error) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(error);
+    let (tmp, report) = rebuild_temporary(src, path.parent().unwrap_or(Path::new(".")), &recorder_forms::rebuild::RebuildOptions::default())?;
+    let replaced = source.lock_for_replacement(path).and_then(|locked| {
+        if locked.as_file().metadata()?.permissions().readonly() {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
-    };
-    drop(src);
-    if let Err(error) = std::fs::rename(&tmp, path) {
+        std::fs::rename(&tmp, path)
+    });
+    if let Err(error) = replaced {
         let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
@@ -914,7 +925,18 @@ pub fn refresh_if_stale(path: &Path) -> io::Result<Option<recorder_forms::rebuil
 #[cfg(feature = "recording")]
 pub fn rebuild_forms_file(src_path: &Path, dst_path: &Path, options: &recorder_forms::rebuild::RebuildOptions) -> io::Result<recorder_forms::rebuild::RebuildReport> {
     let src = file::open_reading(src_path)?;
-    rebuild_opened(&src, dst_path, options)
+    if dst_path.try_exists()? && same_file::is_same_file(src_path, dst_path)? {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "A rebuild needs a different output file from its input recording"));
+    }
+    if file::saved_revision(&src)?.is_some_and(|saved| saved != src.revision()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "The recording has unsaved changes"));
+    }
+    let (tmp, report) = rebuild_temporary(&src, dst_path.parent().unwrap_or(Path::new(".")), options)?;
+    if let Err(error) = std::fs::rename(&tmp, dst_path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(report)
 }
 
 mod refresh_lock {
@@ -1215,6 +1237,8 @@ mod schema_tests {
                 live_schema.len()
             );
             for (idx, col) in expected_cols.iter().enumerate() {
+                let want_name = col["name"].as_str().expect("column name");
+                assert_eq!(table.field_name(idx), Some(want_name), "breaking schema change: table {expected_name} column {idx} changed name or position");
                 let want_kind = col["kind"].as_str().expect("column kind");
                 let want_stored = col["stored"].as_str().expect("stored kind");
                 let got_kind = format!("{:?}", live_schema[idx]);
@@ -1232,6 +1256,7 @@ mod schema_tests {
 #[cfg(all(test, feature = "recording"))]
 mod open_refresh_tests {
     use super::*;
+    use crate::campaign::live;
     use std::io::Write;
     use std::sync::atomic::AtomicU64;
     use std::sync::mpsc;
@@ -1344,6 +1369,108 @@ mod open_refresh_tests {
         assert_eq!(recorded.hour_span(), Some((10, 13)));
         drop(recorded);
         assert_eq!(std::fs::read(&path).expect("read after open"), original_bytes, "the file is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_respects_the_input_even_when_the_output_is_a_hard_link_to_it() {
+        let dir = scratch_dir("alias");
+        let path = dir.join("campaign.battleplan");
+        write_stale_recording(&path);
+        let alias = dir.join("copy.battleplan");
+        std::fs::hard_link(&path, &alias).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let err = rebuild_forms_file(&path, &alias, &recorder_forms::rebuild::RebuildOptions::default()).unwrap_err();
+        assert!(std::fs::read(&path).unwrap() == original, "the input must survive a refused rebuild");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_respects_the_saved_revision_when_a_closed_run_has_an_unsaved_tail() {
+        let dir = scratch_dir("unsaved");
+        let path = dir.join("campaign.battleplan");
+        write_stale_recording(&path);
+        let saved = file::newest(&path).unwrap().revision;
+        let latest = live::revise(&path, None, None, false).unwrap();
+        assert_ne!(latest, saved);
+        assert_eq!(file::newest(&path).unwrap().saved, Some(saved));
+        let original = std::fs::read(&path).unwrap();
+
+        let (opened, replaced) = Recorded::open_path_reporting(&path, &OpenControl::default()).unwrap();
+        assert_eq!(opened.revision(), saved, "opening must never publish an unsaved revision");
+        assert!(!replaced);
+        assert_eq!(opened.views, Views::StillRecording);
+        drop(opened);
+        let immediate = Recorded::open_path_immediate(&path, Threads::Global).unwrap();
+        assert_eq!(immediate.views, Views::StillRecording);
+        drop(immediate);
+        assert!(refresh_if_stale(&path).unwrap().is_none());
+        assert_eq!(file::newest(&path).unwrap().revision, latest);
+        assert!(std::fs::read(&path).unwrap() == original);
+        live::cut_back(&path, saved).expect("the recorder can still discard the unsaved tail");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_respects_a_new_revision_committed_while_folding() {
+        let dir = scratch_dir("new-revision");
+        let path = dir.join("campaign.battleplan");
+        write_stale_recording(&path);
+        let written = Arc::new(std::sync::OnceLock::new());
+        let committed = Arc::clone(&written);
+        let writing = path.clone();
+        let control = OpenControl {
+            cancel: None,
+            progress: Some(Arc::new(move |_| {
+                committed.get_or_init(|| live::revise(&writing, None, None, true).unwrap());
+            })),
+        };
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).unwrap();
+        assert_eq!(file::newest(&path).unwrap().revision, *written.get().unwrap());
+        assert!(matches!(refreshed, Refreshed::Kept(_)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_respects_the_recorder_taking_up_a_closed_file() {
+        let dir = scratch_dir("writer");
+        let path = dir.join("campaign.battleplan");
+        write_stale_recording(&path);
+        let writer = live::LiveWriter::open_with(&path, "resumed", 1, recorder_derive::writers()).unwrap();
+        let original = file::newest(&path).unwrap().revision;
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &OpenControl::default(), || {}).unwrap();
+        assert_eq!(file::newest(&path).unwrap().revision, original);
+        assert!(matches!(refreshed, Refreshed::Kept(Views::StillRecording)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        drop(writer);
+        assert!(refresh_if_stale(&path).unwrap().is_some(), "the file can update once the writer lets go");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_respects_a_replacement_at_the_same_path_even_with_the_same_revision() {
+        let dir = scratch_dir("replacement");
+        let path = dir.join("campaign.battleplan");
+        write_stale_recording(&path);
+        let original = file::newest(&path).unwrap().revision;
+        let destination = path.clone();
+        let replace = std::sync::Once::new();
+        let control = OpenControl {
+            cancel: None,
+            progress: Some(Arc::new(move |_| {
+                replace.call_once(|| {
+                    let copy = destination.with_extension("copy");
+                    std::fs::copy(&destination, &copy).unwrap();
+                    std::fs::rename(copy, &destination).unwrap();
+                });
+            })),
+        };
+        let refreshed = Recorded::refresh_in_background(&path, Threads::Global, &control, || {}).unwrap();
+        assert_eq!(file::newest(&path).unwrap().revision, original);
+        assert!(matches!(refreshed, Refreshed::Kept(_)));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
