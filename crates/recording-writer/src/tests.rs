@@ -483,6 +483,11 @@ fn standing_of(status: Status, strings: &[Vec<u8>], standing: Option<Standing>, 
     }
 }
 
+fn hidden(file: &RecordingFile, dir: &recording_format::RunDir, name: &str) -> usize {
+    let form = file.root().forms.iter().position(|decl| decl.name == name).expect("a hidden recorder table");
+    dir.tables.iter().position(|held| held.spec.table == TableId::Carry(recording_format::FormId(form as u16))).expect("declared in the run")
+}
+
 fn check_every_hour(bytes: Vec<u8>, history: &History) {
     let file = RecordingFile::open(Arc::new(bytes)).expect("a finished recording opens");
     let dir = file.run_dir(RUN).expect("the run's directory");
@@ -490,11 +495,8 @@ fn check_every_hour(bytes: Vec<u8>, history: &History) {
     let kinds = kinds();
     let census = file.census().expect("the file's census");
     assert_eq!(census.total(), census.length, "the census counts every byte of the file once");
-    let hidden = |name: &str| {
-        let form = file.root().forms.iter().position(|decl| decl.name == name).expect("a hidden recorder table");
-        dir.tables.iter().position(|held| held.spec.table == TableId::Carry(recording_format::FormId(form as u16))).expect("declared in the run")
-    };
-    let (reads, timings) = (hidden(recording_format::marks::READS), hidden(recording_format::marks::TIMINGS));
+    let reads = hidden(&file, &dir, recording_format::marks::READS);
+    let timings = hidden(&file, &dir, recording_format::marks::TIMINGS);
     for (at, truth) in history.truth.iter().enumerate() {
         let hour = hour_of(history, at);
         let marked = log_at(&file, &dir, reads, hour).expect("the read marks");
@@ -889,6 +891,24 @@ fn a_run_whose_forms_this_build_cannot_take_up_retires_where_it_was_committed_an
     write_from(&mut writer, &mut store, &history, part).expect("the recording goes on to its end");
     let finished = RecordingFile::open(Arc::new(writer.into_sink().tape().bytes)).expect("the finished recording opens");
     assert_eq!(runs(&finished), [(RUN, history.first, held.through), (NEXT, next, hour_of(&history, history.steps.len() - 1))]);
+    let dir = finished.run_dir(NEXT).unwrap();
+    let reads = hidden(&finished, &dir, recording_format::marks::READS);
+    let sliced = recording_format::marks::reads_key(dir.tables[SLICED].spec.table).unwrap();
+    let marks = log_at(&finished, &dir, reads, dir.through).unwrap();
+    let whole: Vec<_> = marks
+        .iter()
+        .filter(|row| row.key == sliced && row.cells[recording_format::marks::WHOLE as usize] == OwnedCell::Number(1))
+        .map(|row| row.born)
+        .collect();
+    let expected: Vec<_> = history.truth
+        .iter()
+        .enumerate()
+        .skip(through)
+        .filter(|(_, truth)| truth.whole)
+        .map(|(at, _)| hour_of(&history, at))
+        .collect();
+    assert!(!expected.is_empty(), "the new run includes whole reads of a sliced table");
+    assert_eq!(whole, expected, "whole reads include owners carried over from the retired run");
 }
 
 const REFUSED_FORMS: &str = "saved by another build";

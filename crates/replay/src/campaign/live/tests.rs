@@ -677,9 +677,16 @@ fn saved_by_another_build(path: &Path) {
 
 #[test]
 fn a_run_whose_forms_were_saved_in_a_state_this_build_does_not_take_up_goes_on_in_a_new_run_of_its_branch() {
+    use replay_data::rows::RailEdgeRow;
     let folder = Folder::new("forms-renewed");
     let mut records = vec![session(), branch(1, 100)];
     records.extend(hours(1, 100..=1_100, 19));
+    let edges = TableRows::RailEdges((1..=640).map(|from| RailEdgeRow { from, to: from + 1, level: 3 }).collect());
+    for record in &mut records {
+        if let Spooled::Frame(frame) = record {
+            frame.tables[TableId::RailEdges.index()] = TableUpdate::Snapshot(edges.clone());
+        }
+    }
     definitions::include_leader(&mut records, 1_100);
     records.push(detach(1_100));
     fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
@@ -706,6 +713,9 @@ fn a_run_whose_forms_were_saved_in_a_state_this_build_does_not_take_up_goes_on_i
     let file = opened(&folder.recording());
     let start = file.run_dir(RunId(1)).unwrap().start;
     assert_eq!((start.reason, start.join), (StartReason::Continuation, Some(Join { parent: RunId(0), hour: through + 1, evidence: Evidence::Process, carried: true })));
+    let recorded = crate::campaign::recorded::Recorded::open_newest(&folder.recording()).unwrap();
+    let resumed = recorded.frame(recorded.span_at(1, through + 1).unwrap(), through + 1, &[TableId::RailEdges]).unwrap();
+    assert!(*resumed.tables[TableId::RailEdges.index()] == TableView::Complete(edges), "the new run preserves the keys and levels of unchanged rail edges");
     assert_eq!(forms_in_every_run(&folder.recording()), live_forms(), "the new run holds this build's forms");
     let cells = definitions::form_cells(&folder.recording(), RunId(1), "land.leader-career", 1_100);
     assert!(cells.iter().any(|cell| cell.contains("the recording's game facts cannot be read")), "the new forms use the original session's facts: {cells:#?}");
@@ -1682,14 +1692,14 @@ mod definitions {
         let records = vec![session(), branch(1, FIRST), Spooled::Frame(first), detach(FIRST)];
         fixtures::record(&path, recorder_derive::writers(), CAMPAIGN, &[records]).unwrap();
         let name = "land.leader-career";
-        let written = form_cells(&path, name, FIRST);
+        let written = form_cells(&path, RunId(0), name, FIRST);
         assert!(written.iter().any(|cell| cell.contains(recording_facts::WITHHELD)), "{written:?}");
 
         let output = folder.0.join("rebuilt.battleplan");
         let options = recorder_forms::rebuild::RebuildOptions { force_stale: [name.to_owned()].into(), ..Default::default() };
         let report = crate::campaign::recorded::rebuild_forms_file(&path, &output, &options).unwrap();
         assert_eq!(report.rebuilt_groups, 1);
-        assert_eq!(form_cells(&output, name, FIRST), written, "rebuilding must preserve the refusal from the unverified session");
+        assert_eq!(form_cells(&output, RunId(0), name, FIRST), written, "rebuilding must preserve the refusal from the unverified session");
     }
 
     pub(super) fn include_leader(records: &mut [Spooled], hour: Hour) {

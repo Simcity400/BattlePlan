@@ -3322,6 +3322,12 @@ impl Store {
         }
     }
 
+    pub fn thaw_all(&mut self) {
+        for table in &mut self.tables {
+            table.thaw();
+        }
+    }
+
     pub fn read_this_hour(&self, table: usize) -> Option<bool> {
         self.reads.get(table).copied().flatten()
     }
@@ -3566,9 +3572,7 @@ impl Store {
         self.reads.iter_mut().for_each(|read| *read = None);
         let whole = self.run_first == Some(hour);
         if whole {
-            for table in &mut self.tables {
-                table.thaw();
-            }
+            self.thaw_all();
         }
         if whole || self.whole {
             for held in &mut self.log.tables {

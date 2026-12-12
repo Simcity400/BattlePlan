@@ -1611,6 +1611,7 @@ impl LiveWriter {
         };
         let entry = match self.continuing.take() {
             Some(note) => {
+                self.store.thaw_all();
                 self.pending.notes.push(note);
                 let entry = RunEntry { run: RunId(self.runs), branch: run.branch, epoch: run.epoch, first_hour: run.first_hour };
                 self.started = Some(entry.clone());

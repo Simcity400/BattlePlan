@@ -57,13 +57,13 @@ impl Slices {
         }
     }
 
-    fn whole(&mut self, store: &Store, hour: Hour) -> io::Result<BTreeSet<u32>> {
+    fn whole(&mut self, store: &Store, hour: Hour, first: bool) -> io::Result<BTreeSet<u32>> {
         let view = store.view(self.store);
         let held = store.log().tables.get(self.store).ok_or_else(|| invalid("the recorder holds no slice reads"))?;
         let column = self.hour;
         let read_now = |slot: u32| view.live().get(slot) && view.number(column, slot) == Some(i64::from(hour));
         let mut read: BTreeMap<u32, u32> = BTreeMap::new();
-        if store.first_of_run() {
+        if first {
             self.recount(store);
             for slot in view.rows() {
                 if read_now(slot)
@@ -132,7 +132,7 @@ impl Marks {
 
     pub fn hour(&mut self, store: &Store, run: &mut RunWriter, hour: Hour) -> io::Result<()> {
         let whole = match &mut self.slices {
-            Some(slices) => slices.whole(store, hour)?,
+            Some(slices) => slices.whole(store, hour, hour == run.start().first)?,
             None => BTreeSet::new(),
         };
         let reads = run.log(self.reads).ok_or_else(|| invalid("the recorder's read marks are held as state"))?;
