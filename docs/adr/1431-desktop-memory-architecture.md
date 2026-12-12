@@ -10,6 +10,8 @@ Opening the recording installs a reader. The embedded viewer requests its docume
 
 The map reads interface definitions first, releases their parser inputs, then uploads textures before building geometry. The prebuilt scene and its sprite pass use the same device texture cache. Device loss rebuilds the textures through that same reader. The bitmap cache and scene share one palette index per pixel. During upload the renderer expands adjacent indices into the same four-channel texture one strip at a time. The camera cover owns its terrain stream and reuses common patches when panning. After the loading graph releases its sources, the playhead reads the columns declared by the active layers. A paused look-ahead worker releases its mirrors.
 
+The playhead interns text once across its tables. Each layer borrows the immutable text pages through its mirror and owns its subsequent edits. Materializing the whole recording dictionary in every layer that uses one text column multiplied memory on each seek.
+
 A layer waiting for a deferred table keeps its last published picture. Once all of its inputs catch up it composes from the current mirrors, just as it does after a seek. A parked layer previously kept every intervening step, including changes to unrelated tables, for as long as the playhead stayed ahead of the worker.
 
 The shell registers a stale recording immediately so progress and cancellation are available. It starts background work after the map loading pass, allowing the rebuild scheduler to see the resident scene when assigning work. Only one recording rebuild runs in the shell at a time. Closing the recording cancels queued work or joins the active worker.
