@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 
 use crate::envelope::{Class, Failure, SCHEMA_VERSION};
 use crate::registry::{self, Arg, Command, GLOBAL, Group, Kind, camel};
+use crate::sessions;
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -124,11 +125,14 @@ fn match_command(words: &[String]) -> Option<(&'static Command, usize)> {
 fn typed(command: &Command, arg: &Arg, text: &str, cwd: &Path) -> Result<Value, Failure> {
     let bad = |what: &str| Failure::usage("args.invalid", format!("--{} takes {what}, not {text:?}.", arg.name)).hint(format!("Run `battleplan-cli {} --help`.", command.name));
     Ok(match arg.kind {
+        Kind::Text if arg.name == "session" && text != sessions::WINDOW && !sessions::valid_id(text) => {
+            return Err(bad("window or a session id ([a-z0-9-], up to 32 characters)"));
+        }
         Kind::Text | Kind::When | Kind::Rest => Value::String(text.to_owned()),
         Kind::Path => Value::String(absolute(Path::new(text), cwd).display().to_string()),
         Kind::Int => json!(text.parse::<i64>().map_err(|_| bad("a whole number"))?),
         Kind::Number => json!(text.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| bad("a number"))?),
-        Kind::Switch => Value::Bool(true),
+        Kind::Switch => Value::Bool(text.parse().map_err(|_| bad("true or false"))?),
         Kind::Choice(choices) => {
             if !choices.contains(&text) {
                 return Err(bad(&choices.join(", ")));
@@ -249,8 +253,8 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Ask
             let near = nearest(name, flags.iter().copied());
             fail(Failure::usage("args.unknown", format!("`{}` has no option --{name}.", command.name)).hint(format!("Nearest: {}. Run `battleplan-cli {} --help`.", near.iter().map(|n| format!("--{n}")).collect::<Vec<_>>().join(", "), command.name)).details(json!({ "nearest": near })))
         })?;
-        let value = if arg.kind == Kind::Switch {
-            Value::Bool(inline.as_deref().is_none_or(|value| value != "false"))
+        let value = if arg.kind == Kind::Switch && inline.is_none() {
+            Value::Bool(true)
         } else {
             let text = inline.or_else(|| rest.next().cloned()).ok_or_else(|| fail(Failure::usage("args.missing", format!("--{} needs a value.", arg.name)).hint(arg.help)))?;
             typed(command, arg, &text, cwd).map_err(fail)?
@@ -295,7 +299,7 @@ pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Pa
         })?;
         let wrong = || Failure::usage("args.invalid", format!("{key} has the wrong type: {}.", arg.help));
         let value = match (arg.kind, value) {
-            (Kind::Switch, Value::Bool(on)) => Value::Bool(*on),
+            (Kind::Switch, _) => Value::Bool(value.as_bool().ok_or_else(wrong)?),
             (Kind::Int, Value::Number(n)) if n.is_i64() => value.clone(),
             (Kind::Number, Value::Number(_)) => value.clone(),
             (Kind::When, Value::Number(n)) if n.is_i64() => Value::String(n.to_string()),
@@ -482,6 +486,14 @@ mod tests {
         let given = json!({ "recording": argv.str("recording").unwrap(), "dataset": "world.countries", "hour": "1939.9.1", "param": { "scope": "all" }, "columns": ["manpower", "factories"], "sort": "manpower", "desc": true, "join": ["4:3"] });
         let from_tool = from_json(argv.command, given.as_object().unwrap(), Path::new("/")).unwrap();
         assert_eq!(from_tool.args, argv.args, "an MCP call and the command line build the same arguments");
+
+        let stop = run(&["record", "stop", "--confirm=true", "--discard=false"]).unwrap();
+        assert!(stop.flag("confirm") && !stop.flag("discard"));
+        let parse_stop = |args: Value| from_json(stop.command, args.as_object().unwrap(), Path::new("/"));
+        assert_eq!(parse_stop(json!({ "confirm": true, "discard": false })).unwrap().args, stop.args);
+        for args in [json!({ "confirm": "false" }), json!({ "confirm": true, "discard": "false" })] {
+            assert_eq!(parse_stop(args).unwrap_err().code, "args.invalid");
+        }
     }
 
     #[test]
@@ -493,6 +505,20 @@ mod tests {
         assert_eq!(missing.code, "args.missing");
         let mistyped = run(&["app", "playback", "--step", "two"]).unwrap_err();
         assert_eq!(mistyped.code, "args.invalid");
+        let info = registry::find("recording info").unwrap();
+        for path in ["../other", "/tmp/other", r"C:\other", ""] {
+            let invalid = run(&["app", "state", "--session", path]).unwrap_err();
+            assert_eq!(invalid.code, "args.invalid");
+            let args = json!({ "recording": "a.battleplan", "session": path });
+            assert_eq!(from_json(info, args.as_object().unwrap(), Path::new("/")).unwrap_err().code, "args.invalid");
+        }
+        for id in ["window", "default", "one-2"] {
+            assert_eq!(run(&["app", "state", "--session", id]).unwrap().session(), Some(id));
+        }
+        for flag in ["--confirm=False", "--confirm=0", "--discard="] {
+            let invalid = run(&["record", "stop", flag]).unwrap_err();
+            assert_eq!(invalid.code, "args.invalid");
+        }
         let command = run(&["dta", "read"]).unwrap_err();
         assert_eq!(command.code, "command.unknown");
         let leading = run(&["--version"]).unwrap_err();
