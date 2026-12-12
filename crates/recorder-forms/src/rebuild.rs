@@ -16,7 +16,7 @@ use recording_format::{
 use recording_writer::{FormTables, HourIn, RunBegin};
 use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
-use replay_columnar::store::{Store, Value as SValue};
+use replay_columnar::store::{SharedTexts, Store, Value as SValue};
 use replay_data::rows::{LOGS, TableId as RecordedTable};
 
 use crate::back;
@@ -32,11 +32,10 @@ pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const PROCESS_BUDGET_MB: usize = 1_024;
 
-fn bucket_budget_mb() -> usize {
+fn process_headroom_mb() -> usize {
     let memory = platform::meter::memory();
     let occupied = memory.private.max(memory.working_set).div_ceil(1 << 20) as usize;
-    let spare = PROCESS_BUDGET_MB.saturating_sub(occupied);
-    spare * 3 / 5
+    PROCESS_BUDGET_MB.saturating_sub(occupied)
 }
 
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
@@ -515,7 +514,7 @@ fn snapshot_store(store: &Store, tables: &[(RecordedTable, Vec<usize>, bool)]) -
     CompressedBlob::compress(raw)
 }
 
-fn restore_store(blob: &CompressedBlob, hour: Hour, tables: &[(RecordedTable, Vec<usize>, bool)]) -> io::Result<Store> {
+fn restore_store(blob: &CompressedBlob, hour: Hour, tables: &[(RecordedTable, Vec<usize>, bool)], shared: &Arc<SharedTexts>) -> io::Result<Store> {
     let raw = blob.decompress()?;
     let mut pos = 0usize;
     let take = |pos: &mut usize, len: usize| -> io::Result<&[u8]> {
@@ -526,7 +525,7 @@ fn restore_store(blob: &CompressedBlob, hour: Hour, tables: &[(RecordedTable, Ve
         *pos += len;
         Ok(slice)
     };
-    let mut store = make_store(tables, hour);
+    let mut store = make_store(tables, hour, shared);
     store.begin_hour(hour, &[])?;
     let table_count = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) as usize;
     for _ in 0..table_count {
@@ -819,7 +818,12 @@ fn rebuild_into_writer<S: Sink + Send>(
 
     let codec = options.codec;
     let facts = Facts { names: Arc::new(Names::default()), identities: Arc::new(Identities::default()), ..facts.clone() };
-    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker };
+    let shared = if buckets.iter().flat_map(|task| &task.forms).any(reads_lexical) {
+        Arc::new(shared_token_texts(src, &ordered_runs)?)
+    } else {
+        Arc::default()
+    };
+    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: &shared };
     let handoff_template = if stale.any_branch_carried {
         plan_handoffs(src, &ordered_runs)
     } else {
@@ -835,7 +839,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
-    let queue = BudgetQueue::new(buckets, bucket_budget_mb());
+    let queue = BudgetQueue::new(buckets, process_headroom_mb());
     let cancel = tracker.cancel_flag();
     let n_threads = threads.min(bucket_count).max(1);
 
@@ -1850,7 +1854,23 @@ impl<'a> ShardWorker<'a> {
     }
 }
 
-fn make_store(tables: &[(RecordedTable, Vec<usize>, bool)], first_hour: Hour) -> Store {
+fn shared_token_texts(src: &RecordingFile, runs: &[RunDir]) -> io::Result<SharedTexts> {
+    for dir in runs {
+        let Some(table) = dir.tables.iter().position(|t| t.spec.table == TableId::from(RecordedTable::LexicalTokens)) else { continue };
+        let Some(column) = dir.tables[table].spec.column(Field::Value(0)) else { continue };
+        let Some(entry) = src.epoch_entry(dir, table, column, dir.start.first).map_err(io::Error::from)? else { continue };
+        let cursor = src.cursor(&entry, &mut NoopEpochSink).map_err(io::Error::from)?;
+        if cursor.keys() > 0 {
+            return SharedTexts::from_bytes((0..cursor.keys() as u32).filter_map(|ord| match cursor.current_cell(ord) {
+                FCell::Value(FValue::Bytes(bytes)) => Some(bytes),
+                _ => None,
+            }));
+        }
+    }
+    Ok(SharedTexts::default())
+}
+
+fn make_store(tables: &[(RecordedTable, Vec<usize>, bool)], first_hour: Hour, shared: &Arc<SharedTexts>) -> Store {
     let mut kinds = recording_writer::spec::store_kinds();
     let count = kinds.len();
     let mut used = vec![false; count];
@@ -1864,7 +1884,11 @@ fn make_store(tables: &[(RecordedTable, Vec<usize>, bool)], first_hour: Hour) ->
     }
     let mut store = Store::new(kinds, vec![false; count]);
     store.declare_logs(&replay_data::rows::logs()).expect("declare logs");
-    store.begin_run(first_hour);
+    if tables.iter().any(|(table, _, _)| *table == RecordedTable::LexicalTokens) {
+        store.begin_run_with_shared_texts(first_hour, shared.clone());
+    } else {
+        store.begin_run(first_hour);
+    }
     for (table, _, keyed) in tables {
         if *keyed {
             store.index(table.index());
@@ -1925,15 +1949,17 @@ struct BudgetState {
 
 struct BudgetQueue {
     limit: usize,
+    reserve: usize,
     state: Mutex<BudgetState>,
     cv: Condvar,
     aborted: AtomicBool,
 }
 
 impl BudgetQueue {
-    fn new(pending: Vec<BucketTask>, limit: usize) -> Self {
+    fn new(pending: Vec<BucketTask>, headroom: usize) -> Self {
         Self {
-            limit,
+            limit: headroom * 3 / 5,
+            reserve: headroom / 5,
             state: Mutex::new(BudgetState { pending, used: 0, active: 0, error: None }),
             cv: Condvar::new(),
             aborted: AtomicBool::new(false),
@@ -1949,7 +1975,12 @@ impl BudgetQueue {
             if state.pending.is_empty() {
                 return None;
             }
-            let idx = state.pending.iter().position(|task| state.active == 0 || state.used + task.mem_mb <= self.limit);
+            let available = if state.active == 0 {
+                usize::MAX
+            } else {
+                self.limit.saturating_sub(state.used).min(process_headroom_mb().saturating_sub(self.reserve))
+            };
+            let idx = state.pending.iter().position(|task| task.mem_mb <= available);
             if let Some(idx) = idx {
                 let task = state.pending.remove(idx);
                 state.used += task.mem_mb;
@@ -2088,6 +2119,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
 }
 
 struct RunRebuildConfig<'a> {
+    shared: &'a Arc<SharedTexts>,
     facts: &'a Facts,
     codec: Option<Codec>,
     tracker: &'a ProgressTracker,
@@ -2160,7 +2192,7 @@ fn rebuild_bucket_run<'a>(
     cfg: &RunRebuildConfig<'_>,
     shared_sink: &'a (dyn SharedShardSink + 'a),
 ) -> io::Result<(FormShard, Option<RunHandoff>)> {
-    let RunRebuildConfig { facts, codec, tracker } = *cfg;
+    let RunRebuildConfig { facts, codec, tracker, shared } = *cfg;
     let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
     let first = dir.start.first;
     let through = dir.through;
@@ -2285,7 +2317,7 @@ fn rebuild_bucket_run<'a>(
                 if !replay_first.is_empty()
                     && let Some(store_blob) = parent.hour_stores.get(&first)
                 {
-                    let replay_store = restore_store(store_blob, first, &tables)?;
+                    let replay_store = restore_store(store_blob, first, &tables, shared)?;
                     let mut replay_driver = {
                         let items: Vec<(Registration, &dataset::Instance)> = replay_first.iter().map(|&d| (group[d].registration, &group[d].instance)).collect();
                         Driver::new_serial_for(&items, facts)
@@ -2371,7 +2403,7 @@ fn rebuild_bucket_run<'a>(
                 if !replay_read.is_empty()
                     && let Some(store_blob) = parent.hour_stores.get(&read)
                 {
-                    let replay_store = restore_store(store_blob, read, &tables)?;
+                    let replay_store = restore_store(store_blob, read, &tables, shared)?;
                     let mut replay_driver = {
                         let items: Vec<(Registration, &dataset::Instance)> = replay_read.iter().map(|&d| (group[d].registration, &group[d].instance)).collect();
                         Driver::new_serial_for(&items, facts)
@@ -2469,7 +2501,7 @@ fn rebuild_bucket_run<'a>(
     };
 
     let slice_filter = if task.engaged { None } else { slice_reads_filter(&task.forms) };
-    let mut store = make_store(&needed_tables, first);
+    let mut store = make_store(&needed_tables, first, shared);
     let mut streams: Vec<TableStream> = needed_tables
         .iter()
         .map(|(table, cols, _)| -> io::Result<TableStream> {
@@ -2584,7 +2616,7 @@ mod tests {
         let table = RecordedTable::CountryFactories;
         let columns: Vec<usize> = (0..recording_writer::spec::store_kinds()[table.index()].len()).collect();
         let (&trailing, held) = columns.split_last().expect("the table has value columns");
-        let mut store = make_store(&[(table, columns.clone(), false)], 0);
+        let mut store = make_store(&[(table, columns.clone(), false)], 0, &Arc::default());
         store.begin_hour(0, &[]).expect("hour begins");
         let mut ord_to_slot = vec![UNPLACED];
         let slot = birth_state_row(&mut store, table.index(), &mut ord_to_slot, &[trailing], 0, 7, Some(3)).expect("row born");
@@ -2621,8 +2653,7 @@ mod tests {
         }
         assert_eq!(seen, all, "every expected stale form appears in exactly one bucket");
 
-        let budget = 290;
-        let queue = BudgetQueue::new(buckets, budget);
+        let queue = BudgetQueue::new(buckets, 500);
         let active_used = AtomicUsize::new(0);
         let peak_used = AtomicUsize::new(0);
         let completed = AtomicUsize::new(0);
@@ -2644,7 +2675,7 @@ mod tests {
                 });
             }
         });
-        assert!(peak_used.load(Ordering::SeqCst) <= budget, "peak active memory exceeded budget");
+        assert!(peak_used.load(Ordering::SeqCst) <= queue.limit, "peak active memory exceeded budget");
         assert!(completed.load(Ordering::SeqCst) > 8);
     }
 }
