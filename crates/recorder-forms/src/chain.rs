@@ -527,15 +527,15 @@ impl ChainWriter {
                 *rank_slot = rank;
                 let rkey = state.row_key_str(at).expect("relabel row key");
                 let id = row_id(&rkey);
-                let ordinal = table.born(id);
+                let ordinal = table.born_for_fill(id);
                 table.set(ordinal, PACKED_RANK, FileCell::number(rank as i64));
             }
         }
         let mut dirty: Vec<usize> = Vec::with_capacity(delta.inserted.len() + delta.cells.len());
         for (&at, &id) in delta.inserted.iter().zip(&ids) {
-            let rank = self.row_ranks[at];
-            let ordinal = table.born(id);
             if !relabel {
+                let rank = self.row_ranks[at];
+                let ordinal = table.born_for_fill(id);
                 table.set(ordinal, PACKED_RANK, FileCell::number(rank as i64));
             }
             dirty.push(at);
@@ -737,7 +737,7 @@ impl ChainWriter {
                     let rank = self.row_ranks[at];
                     let name_key = self.key.and_then(|_| keys.and_then(|k| k.keyed.get_bytes_str(rkey)));
                     pack_row_with(&mut self.pack_buf, rkey, name_key.as_deref(), &self.columns, cells);
-                    let ordinal = table.born(id);
+                    let ordinal = table.born_for_fill(id);
                     table.set(ordinal, PACKED_RANK, FileCell::number(rank as i64));
                     table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
                 });

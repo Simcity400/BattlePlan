@@ -105,6 +105,7 @@ fn dedicated_priority(name: &str) -> usize {
 
 fn dataset_weight(name: &str) -> usize {
     match name {
+        "politics.government-changes" => 16,
         "production.produced" => 6,
         "economy.trade-totals" | "economy.licence-totals" => 8,
         "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
@@ -1821,14 +1822,7 @@ impl<'a> ShardWorker<'a> {
                     if let Some(carry) = &mut dataset.carry
                         && !matches!(dataset.fold, Folding::Off)
                     {
-                        let kept = carry.kept();
-                        let applied = !is_first && carry.apply_changed(&mut ft, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
-                        if !applied {
-                            if is_first {
-                                let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
-                            }
-                            carry.hour(&mut ft, if kept { dataset.fold.kept() } else { dataset.fold.records() });
-                        }
+                        carry.write(&mut ft, &mut dataset.fold, is_first);
                     }
                 }
             }
@@ -1877,8 +1871,17 @@ impl<'a> ShardWorker<'a> {
 }
 
 fn make_store(tables: &[(RecordedTable, Vec<usize>, bool)], first_hour: Hour) -> Store {
-    let kinds = recording_writer::spec::store_kinds();
+    let mut kinds = recording_writer::spec::store_kinds();
     let count = kinds.len();
+    let mut used = vec![false; count];
+    for (table, _, _) in tables {
+        used[table.index()] = true;
+    }
+    for (columns, used) in kinds.iter_mut().zip(used) {
+        if !used {
+            *columns = Vec::new();
+        }
+    }
     let mut store = Store::new(kinds, vec![false; count]);
     store.declare_logs(&replay_data::rows::logs()).expect("declare logs");
     store.begin_run(first_hour);
@@ -2098,9 +2101,9 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     }
 
     tasks.sort_by(|a, b| {
-        b.cpu
-            .cmp(&a.cpu)
-            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
+        (b.cpu * b.mem_mb)
+            .cmp(&(a.cpu * a.mem_mb))
+            .then_with(|| b.cpu.cmp(&a.cpu))
             .then_with(|| b.engaged.cmp(&a.engaged))
             .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
     });

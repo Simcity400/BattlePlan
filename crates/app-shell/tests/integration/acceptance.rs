@@ -271,10 +271,12 @@ fn a_seek_outside_the_branch_is_refused_by_name_and_changes_nothing() {
     app_shell::install();
     let run = Run::new("outside");
     let recording = run.recording("campaign");
-    run.play(script([opened(&recording), vec![json!({ "snapshot": run.path("before.json") })]]), &[]);
+    let (_, last) = extent(&run.play(script([opened(&recording)]), &[]));
+    let end = run.play(script([
+        opened(&recording),
+        vec![json!({ "snapshot": run.path("before.json") }), app(json!({ "Playback": { "Seek": last + 1000 } })), frames(1)],
+    ]), &[]);
     let before = run.snapshot("before.json");
-    let (_, last) = extent(&before);
-    let end = run.play(script([opened(&recording), vec![app(json!({ "Playback": { "Seek": last + 1000 } })), frames(1)]]), &[]);
     assert!(notices(&end).iter().any(|text| text == app_state::playback::OUTSIDE_BRANCH), "{:#}", end["app"]["notices"]);
     assert_eq!(end["app"]["playback"], before["app"]["playback"]);
     assert_eq!(end["dashboard"]["generation"], before["dashboard"]["generation"], "a refusal does not rebuild the page");

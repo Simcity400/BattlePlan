@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use recording_format::scan::{column_at, spans_at};
-use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, RunDir, RunId, Standing, TableId};
+use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, RunDir, RunId, Standing, StateTable, TableId};
 use recording_writer::FormTables;
+
+use crate::drive::Folding;
 
 pub const RECORD: u16 = 0;
 pub const NO_STATE: &str = "This dataset's fold keeps no state it can hand over, so a later session cannot carry it";
@@ -10,23 +12,77 @@ pub const NOT_CARRIED: &str = "This session's value is its own: the session that
 const KEPT: u128 = u128::MAX;
 const KEPT_LAW: u8 = 2;
 
-fn write_record(table: &mut recording_format::StateTable, key: u128, record: &[u8]) -> u32 {
-    let ordinal = table.born(key);
-    table.set(ordinal, RECORD, FileCell::bytes(record));
+fn write_record(table: &mut StateTable, key: u128, record: &[u8]) -> u32 {
+    let ordinal = table.born_for_fill(key);
+    let cell = FileCell::bytes(record);
+    if table.current(ordinal, RECORD) != Some(cell) {
+        table.set(ordinal, RECORD, cell);
+    }
     ordinal
+}
+
+#[derive(Default)]
+struct Records {
+    bytes: Vec<u8>,
+    entries: Vec<(u128, Option<(usize, usize)>)>,
+}
+
+impl Records {
+    fn push(&mut self, key: u128, record: Option<&[u8]>) {
+        let span = record.map(|record| {
+            let start = self.bytes.len();
+            self.bytes.extend_from_slice(record);
+            (start, self.bytes.len())
+        });
+        self.entries.push((key, span));
+    }
+
+    fn apply(&mut self, table: &mut StateTable, replace_all: bool) {
+        let bytes_used = self.bytes.len();
+        let entries_used = self.entries.len();
+        let mut retained = vec![false; if replace_all { table.keys() } else { 0 }];
+        self.entries.sort_unstable_by_key(|&(key, _)| key);
+        for (key, span) in self.entries.drain(..) {
+            if let Some((start, end)) = span {
+                let ordinal = write_record(table, key, &self.bytes[start..end]);
+                if let Some(present) = retained.get_mut(ordinal as usize) {
+                    *present = true;
+                }
+            } else if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
+                table.died(ordinal);
+            }
+        }
+        self.bytes.clear();
+        if self.bytes.capacity() > bytes_used.saturating_mul(4).max(4096) {
+            self.bytes.shrink_to(bytes_used.saturating_mul(2).max(256));
+        }
+        if self.entries.capacity() > entries_used.saturating_mul(4).max(64) {
+            self.entries.shrink_to(entries_used.saturating_mul(2).max(16));
+        }
+        for (ordinal, present) in retained.into_iter().enumerate() {
+            if !present && table.is_alive(ordinal as u32) {
+                table.died(ordinal as u32);
+            }
+        }
+    }
+}
+
+pub(crate) enum Update {
+    Delta,
+    Snapshot,
+    Unavailable,
 }
 
 pub(crate) struct CarryWriter {
     table: u32,
     blind: bool,
     reach: Option<u32>,
-    scratch_bytes: Vec<u8>,
-    scratch_entries: Vec<(u128, Option<(usize, usize)>)>,
+    changes: Records,
 }
 
 impl CarryWriter {
     pub(crate) fn new(table: u32) -> CarryWriter {
-        CarryWriter { table, blind: false, reach: None, scratch_bytes: Vec::new(), scratch_entries: Vec::new() }
+        CarryWriter { table, blind: false, reach: None, changes: Records::default() }
     }
 
     pub(crate) fn reaches(&mut self, reach: Option<u32>) {
@@ -45,108 +101,56 @@ impl CarryWriter {
         self.blind
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
-        !self.scratch_entries.is_empty()
+    pub(crate) fn prepare(&mut self, fold: &mut Folding, reset: bool) -> Option<Update> {
+        let kept = self.kept();
+        self.changes.entries.clear();
+        self.changes.bytes.clear();
+        let mut changes = |put: &mut dyn FnMut(u128, Option<&[u8]>)| {
+            if kept { fold.changed_kept_with(put) } else { fold.changed_with(put) }
+        };
+        if reset {
+            changes(&mut |_, _| {});
+        } else if changes(&mut |key, record| self.changes.push(key, record)) {
+            return (!self.changes.entries.is_empty()).then_some(Update::Delta);
+        }
+        self.changes.entries.clear();
+        self.changes.bytes.clear();
+        let mut put = |key, record: &[u8]| self.changes.push(key, Some(record));
+        let available = if kept { fold.export_kept_records(&mut put) } else { fold.export_records(&mut put) };
+        if !available {
+            return Some(Update::Unavailable);
+        }
+        if kept {
+            self.changes.push(KEPT, Some(&[KEPT_LAW]));
+        }
+        Some(Update::Snapshot)
     }
 
-    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, records: Option<Vec<(u128, Vec<u8>)>>) {
-        let Some(mut records) = records else {
+    pub(crate) fn commit(&mut self, tables: &mut FormTables<'_>, update: Update) {
+        if matches!(update, Update::Unavailable) {
             if !self.blind {
                 let reason = tables.intern(NO_STATE);
                 tables.state(self.table).standing(Standing::Withheld(reason));
                 self.blind = true;
             }
+            self.changes = Records::default();
             return;
-        };
-        if self.kept() {
-            records.push((KEPT, vec![KEPT_LAW]));
         }
-        records.sort_unstable_by_key(|&(key, _)| key);
-        let table = tables.state(self.table);
-        let mut retained = vec![false; table.keys()];
-        for (key, record) in records {
-            let ordinal = write_record(table, key, &record);
-            if let Some(present) = retained.get_mut(ordinal as usize) {
-                *present = true;
-            }
-        }
-        for (ordinal, present) in retained.into_iter().enumerate() {
-            if !present && table.is_alive(ordinal as u32) {
-                table.died(ordinal as u32);
-            }
-        }
+        self.changes.apply(tables.state(self.table), matches!(update, Update::Snapshot));
     }
 
-    pub(crate) fn prepare_changed(&mut self, feed: impl FnOnce(&mut dyn FnMut(u128, Option<&[u8]>)) -> bool) -> bool {
-        let bytes_used = self.scratch_bytes.len();
-        let entries_used = self.scratch_entries.len();
-        self.scratch_bytes.clear();
-        if self.scratch_bytes.capacity() > 4096 && self.scratch_bytes.capacity() > bytes_used.saturating_mul(4).max(4096) {
-            self.scratch_bytes.shrink_to(bytes_used.saturating_mul(2).max(256));
+    pub(crate) fn write(&mut self, tables: &mut FormTables<'_>, fold: &mut Folding, reset: bool) {
+        if let Some(update) = self.prepare(fold, reset) {
+            self.commit(tables, update);
         }
-        self.scratch_entries.clear();
-        if self.scratch_entries.capacity() > 64 && self.scratch_entries.capacity() > entries_used.saturating_mul(4).max(64) {
-            self.scratch_entries.shrink_to(entries_used.saturating_mul(2).max(16));
-        }
-        let bytes = &mut self.scratch_bytes;
-        let entries = &mut self.scratch_entries;
-        let mut put = |key: u128, record: Option<&[u8]>| {
-            let span = record.map(|record| {
-                let start = bytes.len();
-                bytes.extend_from_slice(record);
-                (start, bytes.len())
-            });
-            entries.push((key, span));
-        };
-        if !feed(&mut put) {
-            self.scratch_bytes.clear();
-            self.scratch_entries.clear();
-            return false;
-        }
-        self.scratch_entries.sort_unstable_by_key(|&(key, _)| key);
-        true
-    }
-
-    pub(crate) fn commit_changed(&mut self, tables: &mut FormTables<'_>) {
-        let table = tables.state(self.table);
-        for &(key, span) in &self.scratch_entries {
-            match span {
-                Some((start, end)) => {
-                    write_record(table, key, &self.scratch_bytes[start..end]);
-                }
-                None => {
-                    if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
-                        table.died(ordinal);
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn apply_changed(&mut self, tables: &mut FormTables<'_>, feed: impl FnOnce(&mut dyn FnMut(u128, Option<&[u8]>)) -> bool) -> bool {
-        if !self.prepare_changed(feed) {
-            return false;
-        }
-        self.commit_changed(tables);
-        let bytes_used = self.scratch_bytes.len();
-        let entries_used = self.scratch_entries.len();
-        self.scratch_bytes.clear();
-        if self.scratch_bytes.capacity() > 4096 && self.scratch_bytes.capacity() > bytes_used.saturating_mul(4).max(4096) {
-            self.scratch_bytes.shrink_to(bytes_used.saturating_mul(2).max(256));
-        }
-        self.scratch_entries.clear();
-        if self.scratch_entries.capacity() > 64 && self.scratch_entries.capacity() > entries_used.saturating_mul(4).max(64) {
-            self.scratch_entries.shrink_to(entries_used.saturating_mul(2).max(16));
-        }
-        true
     }
 
     pub(crate) fn shrink_scratch(&mut self) {
-        if self.scratch_bytes.is_empty() && self.scratch_bytes.capacity() > 4096 {
-            self.scratch_bytes = Vec::new();
+        if self.changes.bytes.is_empty() && self.changes.bytes.capacity() > 4096 {
+            self.changes.bytes = Vec::new();
         }
-        if self.scratch_entries.is_empty() && self.scratch_entries.capacity() > 64 {
-            self.scratch_entries = Vec::new();
+        if self.changes.entries.is_empty() && self.changes.entries.capacity() > 64 {
+            self.changes.entries = Vec::new();
         }
     }
 

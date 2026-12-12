@@ -126,8 +126,7 @@ pub(crate) struct Prepared {
     reseeded: bool,
     rekeyed: Vec<widget_data::model::RowKey>,
     closed: Vec<(i32, u64)>,
-    carry_delta: bool,
-    carry_full: Option<Option<Vec<(u128, Vec<u8>)>>>,
+    carry: Option<carry::Update>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,10 +586,7 @@ impl RecordedForms {
         log.hour(tables, last, bytes, stream.keys_mut().map(|keys| &*keys))?;
         stream.closed(&mut |born: i32, id: u64| log.close(born, id));
         if let Some(carry) = carry {
-            let kept = carry.kept();
-            if !carry.apply_changed(tables, |put| if kept { fold.changed_kept_with(put) } else { fold.changed_with(put) }) {
-                carry.hour(tables, if kept { fold.kept() } else { fold.records() });
-            }
+            carry.write(tables, fold, false);
         }
         Ok(())
     }
@@ -602,8 +598,7 @@ impl RecordedForms {
         prepared.reseeded = false;
         prepared.rekeyed.clear();
         prepared.closed.clear();
-        prepared.carry_delta = false;
-        prepared.carry_full = None;
+        prepared.carry = None;
         match (&mut *fold, writer) {
             (Folding::Chain(chain_fold), Writer::Charted(_)) => {
                 chain_fold.settle();
@@ -668,16 +663,7 @@ impl RecordedForms {
             && let Some(carry) = carry
             && !matches!(fold, Folding::Off)
         {
-            let kept = carry.kept();
-            let applied = !first && !resumed && carry.prepare_changed(|put| if kept { fold.changed_kept_with(put) } else { fold.changed_with(put) });
-            if applied {
-                prepared.carry_delta = true;
-            } else {
-                if first || resumed {
-                    let _ = if kept { fold.changed_kept_with(&mut |_, _| {}) } else { fold.changed_with(&mut |_, _| {}) };
-                }
-                prepared.carry_full = Some(if kept { fold.kept() } else { fold.records() });
-            }
+            prepared.carry = carry.prepare(fold, first || resumed);
         }
     }
 
@@ -738,14 +724,8 @@ impl RecordedForms {
             Self::withhold(dataset, tables, &why);
             return Ok(());
         }
-        if let Some(carry) = carry
-            && !matches!(fold, Folding::Off)
-        {
-            if prepared.carry_delta {
-                carry.commit_changed(tables);
-            } else if let Some(records) = prepared.carry_full.take() {
-                carry.hour(tables, records);
-            }
+        if let (Some(carry), Some(update)) = (carry, prepared.carry.take()) {
+            carry.commit(tables, update);
         }
         Ok(())
     }
@@ -1148,8 +1128,7 @@ impl Forms for RecordedForms {
                         && dataset.prepared.closed.is_empty()
                         && dataset.bytes.is_empty()
                         && !dataset.reseed
-                        && dataset.prepared.carry_full.is_none()
-                        && dataset.carry.as_ref().is_none_or(|c| !c.has_pending())
+                        && dataset.prepared.carry.is_none()
                         && !dataset.has_history_began_last()
                         && !(dataset.needs_segment_checkpoint() && dataset::stream::segment_starts(hour.hour));
                     if unchanged && dataset.fold.next_wake() != Some(i32::MIN) {
@@ -1228,14 +1207,7 @@ impl Forms for RecordedForms {
                         && !matches!(dataset.fold, Folding::Off)
                     {
                         let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Publish);
-                        let kept = carry.kept();
-                        let applied = !hour.first && !resumed_flag && carry.apply_changed(tables, |put| if kept { dataset.fold.changed_kept_with(put) } else { dataset.fold.changed_with(put) });
-                        if !applied {
-                            if hour.first || resumed_flag {
-                                let _ = if kept { dataset.fold.changed_kept_with(&mut |_, _| {}) } else { dataset.fold.changed_with(&mut |_, _| {}) };
-                            }
-                            carry.hour(tables, if kept { dataset.fold.kept() } else { dataset.fold.records() });
-                        }
+                        carry.write(tables, &mut dataset.fold, hour.first || resumed_flag);
                     }
                     Ok(())
                 },
@@ -1698,8 +1670,7 @@ impl Forms for RecordedForms {
                                 && ds.prepared.closed.is_empty()
                                 && ds.bytes.is_empty()
                                 && !ds.reseed
-                                && ds.prepared.carry_full.is_none()
-                                && ds.carry.as_ref().is_none_or(|c| !c.has_pending())
+                                && ds.prepared.carry.is_none()
                                 && !ds.has_history_began_last()
                                 && !(ds.needs_segment_checkpoint() && dataset::stream::segment_starts(hour))
                                 && ds.fold.next_wake() != Some(i32::MIN);
