@@ -1022,11 +1022,20 @@ fn csv_cell_direct(found: &Cell) -> (String, String) {
     }
 }
 
-fn csv_name_of(state: &State, row: usize) -> String {
+fn csv_name_of(state: &State, row: usize) -> (String, String) {
     match state.table.column(dataset::NAME.key) {
-        Some(column) => csv_cell_direct(state.table.cell(row, column)).0,
-        None => "notApplicable".into(),
+        Some(column) => csv_cell_direct(state.table.cell(row, column)),
+        None => ("notApplicable".into(), format!("notApplicable: {NO_NAME}")),
     }
+}
+
+fn csv_row_prefix(out: &mut dyn Write, lead: &str, key: &str, (name, state): (String, String)) -> io::Result<String> {
+    let name = csv_field(&name);
+    let prefix = format!("{lead},{},{name}", csv_field(key));
+    if state != "recorded" {
+        writeln!(out, "{prefix},name,{name},{}", csv_field(&state))?;
+    }
+    Ok(prefix)
 }
 
 pub fn stream_csv(
@@ -1070,19 +1079,8 @@ pub fn stream_csv(
                                     Value::Array(arr) => arr,
                                     _ => Vec::new(),
                                 };
-                                for (note, said) in reading["notes"].as_object().into_iter().flatten() {
-                                    let (shown, state) = csv_cell(said, &reasons_arr);
-                                    writeln!(writer, "{lead},*,*,{note},{},{}", csv_field(&shown), csv_field(&state)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
-                                }
-                                for row in reading["rows"].as_array().into_iter().flatten() {
-                                    let row = row.as_array().cloned().unwrap_or_default();
-                                    let key = row.first().and_then(Value::as_str).unwrap_or_default().to_owned();
-                                    let (name, _) = csv_cell(row.get(1).unwrap_or(&Value::Null), &reasons_arr);
-                                    for ((column, _), found) in columns.iter().zip(row.iter().skip(2)) {
-                                        let (shown, state) = csv_cell(found, &reasons_arr);
-                                        writeln!(writer, "{lead},{},{},{},{},{}", csv_field(&key), csv_field(&name), csv_field(column), csv_field(&shown), csv_field(&state)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
-                                    }
-                                }
+                                let keys = columns.iter().map(|(key, _)| key.as_str());
+                                csv_table_rows(&mut writer, &lead, &reading, &reasons_arr, keys).map_err(|e| StreamError::MidStream(write_failure(e)))?;
                                 summary.readings += 1;
                                 summary.rows += kept;
                             }
@@ -1111,10 +1109,10 @@ pub fn stream_csv(
                             let slice = &matching[range];
                             for &at in slice {
                                 let row = written(descriptor, tbl, at);
-                                let name = csv_name_of(state, at);
+                                let prefix = csv_row_prefix(&mut writer, &lead, &row.key, csv_name_of(state, at)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
                                 for (column, _) in &columns {
                                     let (shown, st) = csv_cell_direct(written_cell(&row.cells, column));
-                                    writeln!(writer, "{lead},{},{},{},{},{}", csv_field(&row.key), csv_field(&name), csv_field(column), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+                                    writeln!(writer, "{prefix},{},{},{}", csv_field(column), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
                                 }
                             }
                             summary.readings += 1;
@@ -1275,12 +1273,29 @@ fn csv_cell(value: &Value, reasons: &[Value]) -> (String, String) {
     }
 }
 
+fn csv_table_rows<'a>(out: &mut dyn Write, lead: &str, reading: &Value, reasons: &[Value], columns: impl Iterator<Item = &'a str> + Clone) -> io::Result<()> {
+    for (note, said) in reading["notes"].as_object().into_iter().flatten() {
+        let (shown, state) = csv_cell(said, reasons);
+        writeln!(out, "{lead},*,*,{note},{},{}", csv_field(&shown), csv_field(&state))?;
+    }
+    for row in reading["rows"].as_array().into_iter().flatten() {
+        let key = row[0].as_str().unwrap_or_default();
+        let prefix = csv_row_prefix(out, lead, key, csv_cell(&row[1], reasons))?;
+        let values = row.as_array().into_iter().flatten().skip(2);
+        for (column, found) in columns.clone().zip(values) {
+            let (shown, state) = csv_cell(found, reasons);
+            writeln!(out, "{prefix},{},{},{}", csv_field(column), csv_field(&shown), csv_field(&state))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn csv(value: &Value, out: &mut dyn Write) -> io::Result<()> {
     let reasons = value["reasons"].as_array().cloned().unwrap_or_default();
     let date_of = |v: &Value| v.as_str().unwrap_or("not a date").to_owned();
     match list_of(value) {
         Some("readings") => {
-            let columns: Vec<String> = value["columns"].as_array().into_iter().flatten().filter_map(|c| c["key"].as_str().map(str::to_owned)).collect();
+            let columns: Vec<_> = value["columns"].as_array().into_iter().flatten().filter_map(|c| c["key"].as_str()).collect();
             writeln!(out, "hour,date,shows,key,name,column,value,state")?;
             for reading in value["readings"].as_array().into_iter().flatten() {
                 let lead = format!("{},{},{}", reading["hour"], csv_field(&date_of(&reading["date"])), reading["shows"].as_i64().map_or_else(String::new, |s| s.to_string()));
@@ -1289,19 +1304,7 @@ pub fn csv(value: &Value, out: &mut dyn Write) -> io::Result<()> {
                     writeln!(out, "{lead},*,*,*,not recorded,{}", csv_field(&state))?;
                     continue;
                 }
-                for (note, said) in reading["notes"].as_object().into_iter().flatten() {
-                    let (shown, state) = csv_cell(said, &reasons);
-                    writeln!(out, "{lead},*,*,{note},{},{}", csv_field(&shown), csv_field(&state))?;
-                }
-                for row in reading["rows"].as_array().into_iter().flatten() {
-                    let row = row.as_array().cloned().unwrap_or_default();
-                    let key = row.first().and_then(Value::as_str).unwrap_or_default().to_owned();
-                    let (name, _) = csv_cell(row.get(1).unwrap_or(&Value::Null), &reasons);
-                    for (column, found) in columns.iter().zip(row.iter().skip(2)) {
-                        let (shown, state) = csv_cell(found, &reasons);
-                        writeln!(out, "{lead},{},{},{},{},{}", csv_field(&key), csv_field(&name), csv_field(column), csv_field(&shown), csv_field(&state))?;
-                    }
-                }
+                csv_table_rows(out, &lead, reading, &reasons, columns.iter().copied())?;
             }
         }
         Some("occurrences") => {

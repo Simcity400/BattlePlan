@@ -394,6 +394,36 @@ fn paged_range_read_stops_once_the_page_is_filled_without_reading_the_whole_rang
 }
 
 #[test]
+fn csv_keeps_partial_and_unavailable_research_names_beside_the_recorded_values() {
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Bound, Reason, Text, TextValue};
+
+    let instance = super::instance("research.slots", &[]).unwrap();
+    let mut table = Table::new(vec![Column::new("name", "Technology"), Column::new("slot", "Slot")]);
+    let names = [
+        TextValue::Partial { text: Text::new("tech_key").unwrap(), reason: Reason::new("Missing, untranslated").unwrap(), bound: Bound::Partial },
+        TextValue::NotRecorded(Reason::new("Unreadable technology").unwrap()),
+        TextValue::Known(Text::new("Idle").unwrap()),
+    ];
+    for (slot, name) in names.into_iter().enumerate() {
+        table.push(RowKey::new(format!("AAA#1/s/{slot}")), vec![Cell::Text(name), Cell::Int(slot as i64)]).unwrap();
+    }
+    let mut store = Store(vec![("research.slots", std::sync::Arc::new(dataset::State::new(table)))], vec![]);
+    for sort in [None, Some("slot".into())] {
+        let ask = super::Ask { columns: vec!["slot".into()], sort, ..at(5) };
+        let result = read(&mut store, instance.name(), &ask);
+        let mut csv = Vec::new();
+        super::csv(&result, &mut csv).unwrap();
+        let text = String::from_utf8(csv).unwrap();
+        assert!(text.contains(",AAA#1/s/0,tech_key,name,tech_key,\"partial: Missing, untranslated\""), "{text}");
+        assert!(text.contains(",AAA#1/s/1,notRecorded,name,notRecorded,notRecorded: Unreadable technology"), "{text}");
+        assert!(text.contains(",AAA#1/s/0,tech_key,slot,0,recorded"), "{text}");
+        assert_eq!(text.lines().count(), 6, "one header, three slots and two name states: {text}");
+        assert_streams(&mut store, &instance, &ask, super::PageAsk::default(), &result);
+    }
+}
+
+#[test]
 fn stream_json_and_csv_match_buffered_reads_and_stream_long_ranges_without_cap() {
     use widget_core::model::Cell;
     let known = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
