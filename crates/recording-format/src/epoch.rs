@@ -651,6 +651,12 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         self.decoded
     }
 
+    pub fn next_change(&self) -> Option<Hour> {
+        self.run.groups.get(self.run.group).map(|&(hour, _)| hour).or_else(|| {
+            self.heads.get(self.part + 1).map(|part| part.after.saturating_add(1))
+        })
+    }
+
     pub fn done(&self) -> bool {
         self.part + 1 == self.part_count && self.run.group == self.run.groups.len()
     }

@@ -30,7 +30,15 @@ use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration}
 
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
-const MEMORY_BUDGET_MB: usize = 290;
+const PROCESS_BUDGET_MB: usize = 1_024;
+
+fn bucket_budget_mb() -> usize {
+    let memory = platform::meter::memory();
+    let occupied = memory.private.max(memory.working_set).div_ceil(1 << 20) as usize;
+    let spare = PROCESS_BUDGET_MB.saturating_sub(occupied);
+    spare * 2 / 3
+}
+
 const MAX_LIGHT_BUCKET_MEM: usize = 36;
 const MAX_LIGHT_BUCKET_CPU: usize = 26;
 const GROUP_BASE_MEM_MB: usize = 12;
@@ -41,16 +49,16 @@ const PROGRESS_STEP_HOURS: usize = 256;
 const UNPLACED: u32 = u32::MAX;
 
 fn rebuild_threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(2, 8)
+    std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).max(1)
 }
 
 fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
     match spec.decl.name {
         "production.spending-month-totals" if spec.instance.params.get("scope") != Some("dockyards") => Some("production.spending-month-totals:land-air"),
-        "production.spending" => Some(if spec.instance.params.get("refits") == Some("without") {
-            "production.spending:without"
-        } else {
-            "production.spending:with"
+        "production.spending" => Some(match spec.instance.params.get("scope") {
+            Some("military") => "production.spending:military",
+            Some("land") => "production.spending:land",
+            _ => "production.spending:other",
         }),
         "politics.power-spending" => Some("politics.power-spending"),
         _ => None,
@@ -60,10 +68,10 @@ fn paired_bucket_key(spec: &FormSpec) -> Option<&'static str> {
 fn paired_bucket_cost(key: &str, count: usize) -> (usize, usize) {
     let extra = count.saturating_sub(1);
     match key {
-        "politics.power-spending" => (95 + 5 * extra, 88),
-        "production.spending-month-totals:land-air" => (55 + 25 * extra, 86),
-        "production.spending:with" | "production.spending:without" => (45 + 4 * extra, 80),
-        _ => (60 + 15 * extra, 70),
+        "politics.power-spending" => (95 + 5 * extra, 18),
+        "production.spending-month-totals:land-air" => (55 + 25 * extra, 6),
+        "production.spending:military" | "production.spending:land" => (45 + 4 * extra, 32),
+        _ => (45 + 4 * extra, 26),
     }
 }
 
@@ -86,23 +94,16 @@ fn is_dedicated_singleton(decl: &decl::Decl) -> bool {
 
 fn dedicated_priority(name: &str) -> usize {
     match name {
-        "production.losses" => 100,
-        "land.equipment-losses-months" => 96,
-        "politics.feed" => 94,
-        "production.produced-models" => 90,
-        "land.battle-details" => 88,
-        "production.lines" => 86,
-        "wars.casualty-breakdown" => 82,
-        "land.leader-career" => 80,
-        "production.spending-month-totals" => 78,
-        "land.losses-month-totals" => 76,
-        "land.division-choices" => 74,
-        _ => 60,
+        "production.losses" | "production.produced-models" => 20,
+        "land.battle-details" | "production.lines" | "wars.casualty-breakdown" => 15,
+        "land.leader-career" | "land.equipment-losses-months" => 12,
+        _ => 9,
     }
 }
 
 fn dataset_weight(name: &str) -> usize {
     match name {
+        "production.produced" => 6,
         "economy.trade-totals" | "economy.licence-totals" => 8,
         "production.spending-months" | "economy.lend-lease-totals" | "research.tech" => 4,
         "wars.casualty-pairs" | "wars.casualty-totals" | "wars.contributions" => 2,
@@ -142,6 +143,7 @@ fn memory_cost_mb(spec: &FormSpec, dedicated: bool, same_decl_as_prev: bool) -> 
     if same_decl_as_prev {
         return match spec.decl.name {
             "wars.faction-strength" => 0,
+            "production.produced" => 4,
             _ => 1,
         };
     }
@@ -368,6 +370,7 @@ struct ChildSeedPlan {
     load_hour_follows: bool,
 }
 
+#[derive(Clone)]
 enum WriterSnapshot {
     None,
     Series(BTreeMap<u64, dataset::stream::Reading>, Option<dataset::stream::Dark>),
@@ -821,7 +824,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         })
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
-    let queue = BudgetQueue::new(buckets, MEMORY_BUDGET_MB);
+    let queue = BudgetQueue::new(buckets, bucket_budget_mb());
     let cancel = tracker.cancel_flag();
     let n_threads = threads.min(bucket_count).max(1);
 
@@ -1032,15 +1035,11 @@ impl ColStream {
         Ok(Self { entries, next_entry: 0, cursor: None, cursor_last: 0, prev_last: None, pending_snap: false })
     }
 
-    fn needs_load(&self, hour: Hour) -> bool {
-        if self.cursor.is_some() && hour <= self.cursor_last {
-            return false;
+    fn due(&self) -> Hour {
+        if let Some(cursor) = &self.cursor {
+            return cursor.next_change().unwrap_or(self.cursor_last).min(self.cursor_last);
         }
-        let mut idx = self.next_entry;
-        while idx < self.entries.len() && self.entries[idx].last < hour {
-            idx += 1;
-        }
-        idx < self.entries.len() && self.entries[idx].first <= hour
+        self.entries.get(self.next_entry).map_or(Hour::MAX, |entry| entry.first)
     }
 
     fn prepare(&mut self, file: &RecordingFile, hour: Hour) -> io::Result<()> {
@@ -1076,7 +1075,11 @@ impl ColStream {
         }
     }
 
-    fn drain_hour(&mut self, hour: Hour, keep_ord: Option<&[bool]>, mut f: impl FnMut(u32, FCell<'_>) -> io::Result<()>) -> io::Result<()> {
+    fn drain_hour(&mut self, file: &RecordingFile, hour: Hour, keep_ord: Option<&[bool]>, mut f: impl FnMut(u32, FCell<'_>) -> io::Result<()>) -> io::Result<()> {
+        if self.due() > hour {
+            return Ok(());
+        }
+        self.prepare(file, hour)?;
         let drop_after = if let Some(cur) = self.cursor.as_mut() {
             if self.pending_snap {
                 self.pending_snap = false;
@@ -1160,6 +1163,7 @@ struct StateStream {
     standing_pos: usize,
     last_standing: Option<Standing>,
     current_status: Status,
+    next_hour: Hour,
     born_scratch: Vec<u32>,
     slot_scratch: Vec<(u32, u32)>,
 }
@@ -1274,40 +1278,19 @@ fn birth_state_row(store: &mut Store, tidx: usize, ord_to_slot: &mut [u32], miss
     Ok(placed)
 }
 
+impl StateStream {
+    fn schedule(&mut self, table: &TableDir) {
+        let next_standing = table.standings.runs().get(self.standing_pos).map_or(Hour::MAX, |&(hour, _)| hour);
+        self.next_hour = self
+            .slot_col
+            .iter()
+            .chain(&self.read_col)
+            .chain(self.val_cols.iter().map(|(_, column)| column))
+            .fold(self.alive.due().min(next_standing), |next, column| next.min(column.due()));
+    }
+}
+
 impl TableStream {
-    fn needs_load(&self, hour: Hour) -> bool {
-        match self {
-            TableStream::Missing(_) => false,
-            TableStream::State(st) => {
-                st.alive.needs_load(hour)
-                    || st.slot_col.as_ref().is_some_and(|c| c.needs_load(hour))
-                    || st.read_col.as_ref().is_some_and(|c| c.needs_load(hour))
-                    || st.val_cols.iter().any(|(_, c)| c.needs_load(hour))
-            }
-            TableStream::Log(lt) => lt.log.needs_load(hour),
-        }
-    }
-
-    fn prepare(&mut self, file: &RecordingFile, hour: Hour) -> io::Result<()> {
-        match self {
-            TableStream::Missing(_) => Ok(()),
-            TableStream::State(st) => {
-                st.alive.prepare(file, hour)?;
-                if let Some(sc) = st.slot_col.as_mut() {
-                    sc.prepare(file, hour)?;
-                }
-                if let Some(rc) = st.read_col.as_mut() {
-                    rc.prepare(file, hour)?;
-                }
-                for (_, cs) in &mut st.val_cols {
-                    cs.prepare(file, hour)?;
-                }
-                Ok(())
-            }
-            TableStream::Log(lt) => lt.log.prepare(file, hour),
-        }
-    }
-
     fn apply_hour(&mut self, file: &RecordingFile, dir: &RunDir, lex: &Lexicon, store: &mut Store, is_first: bool, hour: Hour) -> io::Result<()> {
         match self {
             TableStream::Missing(table) => {
@@ -1317,10 +1300,17 @@ impl TableStream {
                 Ok(())
             }
             TableStream::State(st) => {
+                if hour < st.next_hour {
+                    return Ok(());
+                }
                 let tidx = st.table.index();
                 let tdir = &dir.tables[st.tdir_idx];
                 apply_standing(store, lex, tdir, tidx, is_first, hour, &mut st.standing_pos, &mut st.last_standing, &mut st.current_status)?;
                 if is_first {
+                    st.alive.prepare(file, hour)?;
+                    for column in st.slot_col.iter_mut().chain(&mut st.read_col) {
+                        column.prepare(file, hour)?;
+                    }
                     st.born_scratch.clear();
                     if let Some(ep) = &st.alive.cursor {
                         let slot_ep = st.slot_col.as_ref().and_then(|sc| sc.cursor.as_ref());
@@ -1346,6 +1336,7 @@ impl TableStream {
                         }
                     }
                     for (col, cs) in &mut st.val_cols {
+                        cs.prepare(file, hour)?;
                         if let Some(ep) = &cs.cursor {
                             let kind = store.kinds(tidx)[*col];
                             for &ord in &st.born_scratch {
@@ -1376,6 +1367,7 @@ impl TableStream {
                         read_slots.sort_unstable();
                         store.table(tidx)?.read_rows(&read_slots)?;
                     }
+                    st.schedule(tdir);
                     return Ok(());
                 }
 
@@ -1385,7 +1377,7 @@ impl TableStream {
                 let ord_to_slot = &mut st.ord_to_slot;
                 let read_flags = &mut st.read_flags;
                 let born = &mut st.born_scratch;
-                st.alive.drain_hour(hour, keep_ord, |ord, cell| {
+                st.alive.drain_hour(file, hour, keep_ord, |ord, cell| {
                     let is_alive = matches!(cell, FCell::Value(FValue::Number(_)));
                     let prev = ord_to_slot[ord as usize];
                     if prev != UNPLACED && !is_alive {
@@ -1403,7 +1395,7 @@ impl TableStream {
                 st.slot_scratch.clear();
                 if let Some(sc) = st.slot_col.as_mut() {
                     let slot_updates = &mut st.slot_scratch;
-                    sc.drain_hour(hour, keep_ord, |ord, cell| {
+                    sc.drain_hour(file, hour, keep_ord, |ord, cell| {
                         if let FCell::Value(FValue::Number(v)) = cell
                             && let Ok(slot) = u32::try_from(v)
                         {
@@ -1453,7 +1445,7 @@ impl TableStream {
                 let mut read_dirty = false;
                 if let Some(rc) = st.read_col.as_mut() {
                     let read_flags = &mut st.read_flags;
-                    rc.drain_hour(hour, keep_ord, |ord, cell| {
+                    rc.drain_hour(file, hour, keep_ord, |ord, cell| {
                         read_flags[ord as usize] = matches!(cell, FCell::Value(FValue::Number(1)));
                         read_dirty = true;
                         Ok(())
@@ -1464,7 +1456,7 @@ impl TableStream {
                     let col = *col;
                     let kind = store.kinds(tidx)[col];
                     let ord_to_slot = &st.ord_to_slot;
-                    cs.drain_hour(hour, keep_ord, |ord, cell| {
+                    cs.drain_hour(file, hour, keep_ord, |ord, cell| {
                         let slot = ord_to_slot[ord as usize];
                         if slot != UNPLACED
                             && let Some(val) = fcell_to_store(store, kind, cell)?
@@ -1485,6 +1477,7 @@ impl TableStream {
                     read_slots.sort_unstable();
                     store.table(tidx)?.read_rows(&read_slots)?;
                 }
+                st.schedule(tdir);
                 Ok(())
             }
             TableStream::Log(lt) => {
@@ -2063,9 +2056,9 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     }
 
     tasks.sort_by(|a, b| {
-        b.mem_mb
-            .cmp(&a.mem_mb)
-            .then_with(|| b.cpu.cmp(&a.cpu))
+        b.cpu
+            .cmp(&a.cpu)
+            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
             .then_with(|| b.engaged.cmp(&a.engaged))
             .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
     });
@@ -2388,21 +2381,26 @@ fn rebuild_bucket_run<'a>(
                     let outcome = outcomes.remove(&d).unwrap_or_else(|| Err(format!("the earlier session holds no carried state of {name}")));
                     let ok = outcome.is_ok();
                     if ok
-                        && let Some(cp) = parent.checkpoints.get(&read).and_then(|map| map.get(&name))
+                        && let Some(cp) = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name))
                     {
                         let (reg, rw) = sw.run_with_forms();
                         let mut ft = FormTables::new(reg, rw);
-                        match &cp.writer {
+                        let snapshot = if drop_parent_after_seed {
+                            std::mem::replace(&mut cp.writer, WriterSnapshot::None)
+                        } else {
+                            cp.writer.clone()
+                        };
+                        match snapshot {
                             WriterSnapshot::Series(lines, dark) => {
                                 if let Some(series_name) = RecordedForms::series_name(dataset) {
-                                    RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines.clone(), dark.clone()));
+                                    RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines, dark));
                                 }
                             }
                             WriterSnapshot::History(spans) => {
-                                RecordedForms::inherit_history_in_memory(dataset, read, first, spans.clone());
+                                RecordedForms::inherit_history_in_memory(dataset, read, first, spans);
                             }
                             WriterSnapshot::Log(known) => {
-                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known.clone());
+                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known);
                             }
                             WriterSnapshot::None => {}
                         }
@@ -2512,6 +2510,7 @@ fn rebuild_bucket_run<'a>(
                     standing_pos: 0,
                     last_standing: None,
                     current_status: Status::NotRecorded,
+                    next_hour: first,
                     born_scratch: Vec::new(),
                     slot_scratch: Vec::new(),
                 })))
@@ -2526,17 +2525,15 @@ fn rebuild_bucket_run<'a>(
             check_cancelled(cancel)?;
         }
         let is_first = hour == first;
-        for stream in &mut streams {
-            if stream.needs_load(hour) {
-                stream.prepare(src, hour)?;
-            }
-        }
         store.begin_hour(hour, &[])?;
         for stream in &mut streams {
             stream.apply_hour(src, dir, source_lexicon, &mut store, is_first, hour)?;
         }
         store.settle();
         worker.step_hour(&store, hour, is_first, through, facts)?;
+        if is_first && hour < through {
+            store.shed();
+        }
         progress_acc += 1;
         if progress_acc >= PROGRESS_STEP_HOURS {
             tracker.advance_work(progress_acc);
@@ -2601,7 +2598,8 @@ mod tests {
         }
         assert_eq!(seen, all, "every expected stale form appears in exactly one bucket");
 
-        let queue = BudgetQueue::new(buckets, MEMORY_BUDGET_MB);
+        let budget = 290;
+        let queue = BudgetQueue::new(buckets, budget);
         let active_used = AtomicUsize::new(0);
         let peak_used = AtomicUsize::new(0);
         let completed = AtomicUsize::new(0);
@@ -2623,7 +2621,7 @@ mod tests {
                 });
             }
         });
-        assert!(peak_used.load(Ordering::SeqCst) <= MEMORY_BUDGET_MB, "peak active memory exceeded budget");
+        assert!(peak_used.load(Ordering::SeqCst) <= budget, "peak active memory exceeded budget");
         assert!(completed.load(Ordering::SeqCst) > 8);
     }
 }

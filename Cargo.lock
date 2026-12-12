@@ -9759,6 +9759,7 @@ dependencies = [
  "native-research",
  "native-wars",
  "native-world",
+ "platform",
  "proptest",
  "rayon",
  "recorder-derive-framework",
