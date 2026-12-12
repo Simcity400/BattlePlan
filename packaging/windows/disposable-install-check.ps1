@@ -69,9 +69,12 @@ if ($ExpectMissingVcRuntime) {
     exit 0
 }
 
+$originalPath = [string][Environment]::GetEnvironmentVariable('Path', 'User')
 $installProc = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
 Assert-Condition ($installProc.ExitCode -eq 0) "Fresh silent install failed with exit $($installProc.ExitCode)"
 Assert-Condition (Test-Path -LiteralPath $installDir) "Install directory missing: $installDir"
+$installedPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+Assert-Condition (($installedPath -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $installDir) "User PATH is missing the CLI folder"
 
 $expectedFiles = @{}
 $expectedShortcuts = @()
@@ -142,12 +145,14 @@ $listed = & $cli session list setup-test | ConvertFrom-Json
 Assert-Condition ($listed.result.sessions[0].state -eq 'running') "The session did not survive the CLI exiting"
 $upgrade = Start-Process -FilePath $Installer -ArgumentList '/S /P' -WindowStyle Hidden -Wait -PassThru
 Assert-Condition ($upgrade.ExitCode -eq 0) "Upgrade with a running session failed with exit $($upgrade.ExitCode)"
+Assert-Condition ([Environment]::GetEnvironmentVariable('Path', 'User') -ceq $installedPath) "Upgrade changed the user PATH"
 $listed = & $cli session list setup-test | ConvertFrom-Json
 Assert-Condition ($listed.result.sessions[0].state -eq 'gone') "Setup must close the session and keep its output"
 
 $uninstaller = Join-Path $installDir 'uninstall.exe'
 $uninstProc = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
 Assert-Condition ($uninstProc.ExitCode -eq 0) "Silent uninstall failed with exit $($uninstProc.ExitCode)"
+Assert-Condition ([string][Environment]::GetEnvironmentVariable('Path', 'User') -ceq $originalPath) "Uninstall did not restore the original user PATH"
 
 Assert-Condition (-not (Test-Path -LiteralPath $installDir)) "Install directory still exists after clean uninstall"
 foreach ($sc in $expectedShortcuts) {

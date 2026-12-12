@@ -1,6 +1,7 @@
 param(
     [ValidateSet('add', 'remove')][string]$Action,
-    [string]$Folder
+    [string]$Folder,
+    [string]$InstallKey
 )
 
 function Test-SameFolder([string]$Entry, [string]$Folder) {
@@ -20,32 +21,41 @@ function Add-PathEntry([string]$Value, [string]$Folder) {
     "$Value;$Folder"
 }
 
-function Remove-PathEntry([string]$Value, [string]$Folder) {
-    $parts = @($Value -split ';')
-    $kept = @($parts | Where-Object { -not (Test-SameFolder $_ $Folder) })
-    if ($kept.Count -eq $parts.Count) {
+function Remove-PathEntry([string]$Value, [string]$Folder, [string]$Owned) {
+    if (-not $Owned -or -not (Test-SameFolder $Owned $Folder)) {
         return $null
     }
-    $kept -join ';'
+    [Collections.Generic.List[string]]$parts = $Value -split ';'
+    if (-not $parts.Remove($Owned)) {
+        return $null
+    }
+    $parts -join ';'
 }
 
 if ($MyInvocation.InvocationName -eq '.') {
     return
 }
 
-if (-not $Folder) {
+if (-not $Folder -or -not $InstallKey) {
     exit 2
 }
 
-$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-if ($null -eq $key) {
-    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
-}
+$ErrorActionPreference = 'Stop'
+$root = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
 try {
+    $install = $root.OpenSubKey($InstallKey, $true)
+    if ($null -eq $install) {
+        exit 2
+    }
+    $key = $root.CreateSubKey('Environment')
     $present = $key.GetValueNames() -contains 'Path'
     $value = if ($present) { [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { '' }
     $kind = if ($present) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
-    $next = if ($Action -eq 'add') { Add-PathEntry $value $Folder } else { Remove-PathEntry $value $Folder }
+    $next = if ($Action -eq 'add') {
+        Add-PathEntry $value $Folder
+    } else {
+        Remove-PathEntry $value $Folder $install.GetValue('AddedToPath', '')
+    }
     if ($null -eq $next) {
         exit 0
     }
@@ -54,6 +64,11 @@ try {
     } else {
         $key.SetValue('Path', $next, $kind)
     }
+    if ($Action -eq 'add') {
+        $install.SetValue('AddedToPath', $Folder)
+    }
 } finally {
-    $key.Close()
+    if ($key) { $key.Close() }
+    if ($install) { $install.Close() }
+    $root.Close()
 }

@@ -201,7 +201,7 @@ FunctionEnd
 !macro BP_USER_PATH action
   InitPluginsDir
   File "/oname=$PLUGINSDIR\user-path.ps1" "${__FILEDIR__}\user-path.ps1"
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\user-path.ps1" -Action ${action} -Folder "$INSTDIR"'
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\user-path.ps1" -Action ${action} -Folder "$INSTDIR" -InstallKey "${BP_UNINST_KEY}"'
   Pop $0
   ${If} $0 != 0
     DetailPrint "The user PATH could not be updated (${action}, $0); battleplan-cli stays in $INSTDIR."
@@ -388,6 +388,7 @@ Section "Uninstall"
     DeleteRegValue HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
   ${EndIf}
 
+  !insertmacro BP_USER_PATH "remove"
   DeleteRegKey HKCU "${BP_UNINST_KEY}"
   DeleteRegKey HKCU "Software\Classes\${BP_PROG_ID}"
   DeleteRegValue HKCU "Software\Classes\${BP_FILE_EXT}\OpenWithProgids" "${BP_PROG_ID}"
@@ -397,8 +398,6 @@ Section "Uninstall"
   DeleteRegKey HKCU "${BP_CAPABILITIES_KEY}"
   DeleteRegKey /ifempty HKCU "Software\BattlePlan"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${BP_PRODUCT_NAME}"
-
-  !insertmacro BP_USER_PATH "remove"
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 

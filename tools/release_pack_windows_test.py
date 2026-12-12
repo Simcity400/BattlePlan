@@ -660,15 +660,25 @@ class UserPath(unittest.TestCase):
     """The installer edits the user PATH through packaging/windows/user-path.ps1, never through NSIS
     strings, which stop at 1024 characters: a longer PATH read back empty and setup replaced it."""
 
-    def entry(self, action, value, folder):
+    def entry(self, action, value, folder, owner=None):
         script = ROOT / "packaging" / "windows" / "user-path.ps1"
-        command = (f". '{script}'; $out = {action} $env:BP_VALUE $env:BP_FOLDER; "
+        command = (f". '{script}'; $out = {action} $env:BP_VALUE $env:BP_FOLDER $env:BP_OWNER; "
                    "if ($null -eq $out) { 'UNCHANGED' } else { '[' + $out + ']' }")
         done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command], capture_output=True, text=True,
-                              env={**os.environ, "BP_VALUE": value, "BP_FOLDER": folder}, timeout=60)
+                              env={**os.environ, "BP_VALUE": value, "BP_FOLDER": folder, "BP_OWNER": folder if owner is None else owner}, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         out = done.stdout.strip()
         return None if out == "UNCHANGED" else out[1:-1]
+
+    def test_uninstall_removes_only_the_path_entry_this_installation_added(self):
+        folder = r"D:\Programs\BattlePlan"
+        original = r"C:\Tools;d:\programs\battleplan\;D:\SDK"
+        self.assertIsNone(self.entry("Add-PathEntry", original, folder))
+        self.assertIsNone(self.entry("Remove-PathEntry", original, folder, owner=""))
+        self.assertIsNone(self.entry("Remove-PathEntry", folder, folder, owner=r"C:\Other"))
+        added = self.entry("Add-PathEntry", r"C:\Tools", folder)
+        self.assertIsNone(self.entry("Add-PathEntry", added, folder))
+        self.assertEqual(self.entry("Remove-PathEntry", added + ";" + folder, folder), added)
 
     def test_a_long_path_keeps_every_entry_and_gains_or_loses_only_the_install_folder(self):
         folder = "D:/Apps/Programs/BattlePlan".replace("/", os.sep)
