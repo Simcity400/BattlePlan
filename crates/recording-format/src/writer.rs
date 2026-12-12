@@ -5889,6 +5889,7 @@ impl<S: Sink> FileWriter<S> {
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let last = self.runs[at].ended;
         let table_count = self.runs[at].tables.len();
+        let mut replaced_committed_hour = false;
         let mut pending = Vec::new();
         let mut pending_raw = 0usize;
         for tidx in 0..table_count {
@@ -5900,6 +5901,7 @@ impl<S: Sink> FileWriter<S> {
                         (true, Some(last)) => {
                             if table.dirty {
                                 table.finish_changes(run.dir.start.first, last, &mut run.dir.tables[tidx], &mut self.sink, self.codec, &mut pending)?;
+                                replaced_committed_hour |= run.dir.through == last;
                             }
                             table.close_all(last, &mut pending);
                         }
@@ -5931,6 +5933,9 @@ impl<S: Sink> FileWriter<S> {
                 pending_raw = 0;
                 self.place(at, batch)?;
             }
+        }
+        if replaced_committed_hour {
+            self.unlay();
         }
         if let Some(raw) = self.runs[at].lexicon.take_block() {
             pending.push(Pending::Lexicon { raw });

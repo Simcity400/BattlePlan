@@ -131,9 +131,11 @@ type Truth = BTreeMap<u128, Vec<Cell<'static>>>;
 
 #[test]
 fn the_reader_sees_a_final_amendment_and_its_checkpoint_in_the_same_hour() {
-    use recording_format::{Carry, Cell as Written, Class, ColumnKind, FileWriter, FormDecl, FormKind, Refresh, Seed, TableId as Table, TableSpec};
+    use recording_format::writer::cycle::{Layout, Pending, layout_background};
+    use recording_format::{Carry, Cell as Written, Class, Codec, ColumnKind, FileWriter, FormDecl, FormKind, RecordingFile, Refresh, Seed, TableId as Table, TableSpec};
 
     let run = RunId(0);
+    let how = Layout { codec: Codec::Packed, budget: recording_writer::cycle::TAIL_BUDGET, threads: 1, chains: &[], pace: &|| true, spent: None };
     let closes_at_stop = CloseRules { hourly: CloseRule { r: 8, floor: 1, ceiling: 3 }, ..CloseRules::START };
     for (rules, commits) in [
         (CloseRules::START, &[][..]),
@@ -161,10 +163,23 @@ fn the_reader_sees_a_final_amendment_and_its_checkpoint_in_the_same_hour() {
                 writer.commit().unwrap();
             }
         }
+        let pending = commits.contains(&2).then(|| {
+            let snapshot = RecordingFile::open(Arc::new(writer.sink().clone())).unwrap();
+            writer.lay(Pending { length: snapshot.revision().length, from: 0 }).unwrap();
+            layout_background(&snapshot, 0, &how, || false).unwrap()
+        });
         let tables = writer.run(run).unwrap();
         tables.log(log).unwrap().amend(row, 0, Written::number(3));
         tables.state(carry).unwrap().set(key, 0, Written::bytes(&[7, 3, 9]));
         writer.finish_run(run).unwrap();
+        if let Some(image) = pending {
+            assert!(writer.pending().unwrap().is_none());
+            assert!(writer.install(image).unwrap().is_none());
+            let current = RecordingFile::open(Arc::new(writer.sink().clone())).unwrap();
+            let fresh = layout_background(&current, 0, &how, || false).unwrap();
+            writer.install(fresh).unwrap().expect("compact the corrected revision");
+            writer.settle(&[]).unwrap();
+        }
 
         let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).unwrap();
         let line = reader.line(0, &Choices::default()).unwrap();
