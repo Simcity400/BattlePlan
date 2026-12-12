@@ -37,11 +37,11 @@ impl LexiconWriter {
     }
 
     pub fn shared_view(parent: Arc<Mutex<LexiconWriter>>) -> LexiconWriter {
-        let (base, index, count) = {
+        let (base, count) = {
             let guard = parent.lock().unwrap_or_else(PoisonError::into_inner);
-            (guard.base.clone(), guard.index.clone(), guard.count)
+            (guard.base.clone(), guard.count)
         };
-        LexiconWriter { base, index, count, pending: Vec::new(), shared: Some(parent) }
+        LexiconWriter { base, index: HashMap::new(), count, pending: Vec::new(), shared: Some(parent) }
     }
 
     pub fn id(&mut self, text: &str) -> StringId {

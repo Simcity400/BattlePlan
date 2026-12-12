@@ -1,10 +1,8 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use recording_format::scan::{column_at, spans_at};
 use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, RunDir, RunId, Standing, StateTable, TableId};
 use recording_writer::FormTables;
-
-use crate::chain::FastHash;
 
 pub const RECORD: u16 = 0;
 pub const NO_STATE: &str = "This dataset's fold keeps no state it can hand over, so a later session cannot carry it";
@@ -12,12 +10,13 @@ pub const NOT_CARRIED: &str = "This session's value is its own: the session that
 const KEPT: u128 = u128::MAX;
 const KEPT_LAW: u8 = 2;
 
-fn write_record(table: &mut StateTable, key: u128, record: &[u8]) {
+fn write_record(table: &mut StateTable, key: u128, record: &[u8]) -> u32 {
     let ordinal = table.born(key);
     let cell = FileCell::bytes(record);
     if table.current(ordinal, RECORD) != Some(cell) {
         table.set(ordinal, RECORD, cell);
     }
+    ordinal
 }
 
 pub(crate) struct CarryWriter {
@@ -63,22 +62,17 @@ impl CarryWriter {
         }
         records.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
-        let mut now: HashSet<u128, FastHash> = HashSet::with_capacity_and_hasher(records.len(), FastHash);
-        for (key, record) in &records {
-            now.insert(*key);
-            write_record(table, *key, record);
-        }
-        let mut dead = Vec::new();
-        for ordinal in 0..table.keys() as u32 {
-            if table.is_alive(ordinal)
-                && let Some(key) = table.key(ordinal)
-                && !now.contains(&key)
-            {
-                dead.push(ordinal);
+        let mut retained = vec![false; table.keys()];
+        for (key, record) in records {
+            let ordinal = write_record(table, key, &record);
+            if let Some(present) = retained.get_mut(ordinal as usize) {
+                *present = true;
             }
         }
-        for ordinal in dead {
-            table.died(ordinal);
+        for (ordinal, present) in retained.into_iter().enumerate() {
+            if !present && table.is_alive(ordinal as u32) {
+                table.died(ordinal as u32);
+            }
         }
     }
 
