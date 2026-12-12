@@ -24,7 +24,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -47,6 +47,7 @@ struct Inner {
     closing_itself: BTreeMap<u64, u64>,
     sessions: u64,
     stopped: Option<(u64, bool)>,
+    stop_reply: Option<mpsc::Sender<Snapshot>>,
     capturing: bool,
     unloading: bool,
     result: bool,
@@ -619,6 +620,9 @@ impl Recorder {
             change(&mut inner);
             inner.settle(&self.control);
             let published = inner.publish(&before);
+            if !inner.capturing && let Some(reply) = inner.stop_reply.take() {
+                let _ = reply.send(inner.snapshot.clone());
+            }
             if inner.panel_open && (inner.result || inner.sticky.is_some()) {
                 inner.seen = true;
             }
@@ -709,20 +713,57 @@ impl Recorder {
 
     pub fn record(&self) {
         let mut inner = self.lock();
-        inner.record_requested = !inner.exiting();
+        if inner.exiting() || (inner.capturing && !inner.snapshot.stopping) {
+            return;
+        }
+        inner.record_requested = true;
         drop(inner);
         self.wake.notify_all();
     }
 
+    pub fn record_and_wait(&self, within: Duration) -> Option<Snapshot> {
+        self.record();
+        let (inner, wait) = self.wake.wait_timeout_while(self.lock(), within, |inner| {
+            let attached = inner.live_session().is_some() && inner.snapshot.session.is_some();
+            let failed = !inner.record_requested && !inner.capturing && inner.snapshot.problem.is_some();
+            !attached && !failed
+        }).unwrap_or_else(|error| error.into_inner());
+        (!wait.timed_out()).then(|| inner.snapshot.clone())
+    }
+
     pub fn stop(&self, app: &Host, discard: bool, session: u64) -> Result<(), String> {
+        self.request_stop(app, discard, session, None).map(|_| ())
+    }
+
+    pub fn stop_and_wait(
+        &self,
+        app: &Host,
+        discard: bool,
+        session: u64,
+        within: Duration,
+    ) -> Result<Option<Snapshot>, String> {
+        let (reply, result) = mpsc::channel();
+        if !self.request_stop(app, discard, session, Some(reply))? {
+            return Err(SESSION_STOPPING.into());
+        }
+        Ok(result.recv_timeout(within).ok())
+    }
+
+    fn request_stop(
+        &self,
+        app: &Host,
+        discard: bool,
+        session: u64,
+        reply: Option<mpsc::Sender<Snapshot>>,
+    ) -> Result<bool, String> {
         let mut accepted = Ok(false);
         self.update(app, |inner| {
             accepted = accept_stop(inner, &self.control, discard, session);
+            if accepted == Ok(true) {
+                inner.stop_reply = reply;
+            }
         });
-        if accepted? {
-            self.wake.notify_all();
-        }
-        Ok(())
+        accepted
     }
 
     pub fn save(&self, app: &Host) {
@@ -1092,7 +1133,10 @@ impl Recorder {
         let Ok(receipt) = self.admit(What::Recording) else {
             return Ended::again();
         };
-        self.update(app, |inner| inner.capturing = true);
+        self.update(app, |inner| {
+            inner.capturing = true;
+            inner.record_requested = false;
+        });
         receipt.carry(|| self.capture_admitted(app, game, shelves, manual, loaded, probe))
     }
 
@@ -1468,8 +1512,8 @@ impl Recorder {
                     inner.result = true;
                     inner.snapshot.phase = Phase::Unsaved;
                     inner.snapshot.omitted = omitted;
-                } else if omitted.is_some() {
-                    inner.result = true;
+                } else {
+                    inner.result = omitted.is_some();
                     inner.snapshot.phase = Phase::NotRecording;
                     inner.snapshot.omitted = omitted;
                 }
@@ -1835,6 +1879,93 @@ mod tests {
         inner.snapshot.phase = Phase::Recording;
         inner.new_session();
         inner
+    }
+
+    #[test]
+    fn cli_start_waits_for_the_collector_to_report_a_session() {
+        let recorder = Arc::new(Recorder::default());
+        *recorder.lock() = recording(&recorder.control);
+        recorder.lock().snapshot.campaign = Some(CAMPAIGN.into());
+        let host = Host::new(Box::new(|_| {}), recorder);
+        let request = serde_json::json!({"command":"record start", "args":{"confirm":true, "timeout":1}});
+        let start = || crate::agent::answer(&host, &request).result;
+        assert_eq!(start().unwrap_err().code, "timeout", "the panel can offer Stop during preparation");
+        host.recorder().lock().snapshot.session = Some("attached".into());
+        assert_eq!(start().unwrap()["recording"]["session"], "attached");
+    }
+
+    #[test]
+    fn cli_start_while_auto_record_waits_does_not_restart_the_stopped_load() {
+        let recorder = Arc::new(Recorder::default());
+        recorder.lock().capturing = true;
+        let host = Host::new(Box::new(|_| {}), recorder);
+        let request = serde_json::json!({"command":"record start", "args":{"confirm":true, "timeout":1}});
+        assert_eq!(crate::agent::answer(&host, &request).result.unwrap_err().code, "timeout");
+        let recorder = host.recorder();
+        let session = {
+            let mut inner = recorder.lock();
+            inner.new_session();
+            inner.snapshot.phase = Phase::Recording;
+            inner.snapshot.session_key.unwrap()
+        };
+        recorder.stop(&host, false, session).unwrap();
+        assert!(!recorder.lock().record_requested, "a stale request would clear the hold on this load");
+        recorder.lock().capturing = false;
+        recorder.lock().unloading = true;
+        recorder.record();
+        assert!(recorder.lock().record_requested, "a new request during unload belongs to the next capture");
+    }
+
+    #[test]
+    fn cli_stop_waits_for_the_requested_session_and_reports_its_result() {
+        let stop = |discard, finish: fn(&Host)| {
+            let recorder = Arc::new(Recorder::default());
+            let mut inner = recording(&recorder.control);
+            inner.snapshot.campaign = Some(CAMPAIGN.into());
+            inner.snapshot.session = Some("attached".into());
+            *recorder.lock() = inner;
+            let worker = Host::new(Box::new(|_| {}), Arc::clone(&recorder));
+            let host = Host::new(Box::new(move |event| {
+                if matches!(event, AppEvent::Status(snapshot) if snapshot.stopping) {
+                    finish(&worker);
+                }
+            }), recorder);
+            let request = serde_json::json!({"command":"record stop", "args":{"confirm":true, "discard":discard, "timeout":1}});
+            crate::agent::answer(&host, &request).result
+        };
+        assert_eq!(stop(false, |_| {}).unwrap_err().code, "timeout", "Saving is still in progress");
+        let failed = stop(false, |host| {
+            host.recorder().finish(host, Err("publication failed"), true);
+        }).unwrap_err();
+        assert_eq!(failed.code, "recorder.refused");
+        assert_eq!(failed.details.unwrap()["problem"]["details"], "publication failed");
+        let kept = stop(true, |host| {
+            let outcome = CaptureOutcome { undiscarded: Some(Undiscarded::Another), ..CaptureOutcome::default() };
+            host.recorder().finish(host, Ok(&outcome), true);
+        }).unwrap_err();
+        assert_eq!(kept.code, "recorder.refused");
+        let empty = stop(false, |host| {
+            host.recorder().finish(host, Ok(&CaptureOutcome::default()), true);
+        }).unwrap();
+        assert_eq!(empty["phase"], "notRecording", "stopped before the first hour");
+        let saved = stop(false, |host| {
+            host.recorder().update(host, |inner| {
+                inner.capturing = false;
+                inner.snapshot.stopping = false;
+                inner.snapshot.phase = Phase::Saved;
+            });
+        }).unwrap();
+        assert_eq!(saved["phase"], "saved");
+        assert_eq!(saved["discarded"], false);
+        assert!(saved["recording"].is_null());
+        let discarded = stop(true, |host| {
+            let recorder = host.recorder();
+            recorder.update(host, |inner| inner.snapshot.phase = Phase::Saving);
+            let outcome = CaptureOutcome { discarded: true, ..CaptureOutcome::default() };
+            recorder.finish(host, Ok(&outcome), true);
+            *recorder.lock() = Inner::default();
+        }).unwrap();
+        assert_eq!(discarded["discarded"], true, "another campaign saved and the worker already went idle");
     }
 
     #[test]

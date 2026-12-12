@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use app_agent::{Failure, Reply};
 use replay_settings::recorder_settings::RecorderSettings;
@@ -23,8 +23,7 @@ fn phase(phase: Phase) -> &'static str {
     }
 }
 
-pub fn status(host: &Host) -> Value {
-    let snapshot = host.recorder().snapshot();
+fn status(snapshot: &Snapshot) -> Value {
     let settings = RecorderSettings::load().unwrap_or_default();
     let recording = matches!(snapshot.phase, Phase::Recording | Phase::Saving).then(|| {
         json!({
@@ -62,20 +61,6 @@ fn save_folder() -> std::path::PathBuf {
     folders.recordings.unwrap_or(default)
 }
 
-fn wait(host: &Host, within: Duration, done: impl Fn(&Snapshot) -> bool) -> Option<Snapshot> {
-    let deadline = Instant::now() + within;
-    loop {
-        let snapshot = host.recorder().snapshot();
-        if done(&snapshot) {
-            return Some(snapshot);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
 fn confirmed(request: &Value) -> Result<(), Failure> {
     if request["args"]["confirm"].as_bool() == Some(true) {
         return Ok(());
@@ -83,30 +68,38 @@ fn confirmed(request: &Value) -> Result<(), Failure> {
     Err(Failure::refused("confirm.required", "Recording needs --confirm. Ask the user, then add --confirm.").details(json!({ "effect": "records" })))
 }
 
+fn refused(action: &str, snapshot: &Snapshot) -> Reply {
+    let mut message = format!("BattlePlan Recorder didn't {action}.");
+    if let Some(problem) = &snapshot.problem {
+        message.push(' ');
+        message.push_str(&problem.title);
+        if let Some(reason) = &problem.reason {
+            message.push_str(": ");
+            message.push_str(reason);
+        }
+    }
+    Reply::failed(Failure::failed("recorder.refused", message).details(status(snapshot)))
+}
+
 pub fn answer(host: &Host, request: &Value) -> Reply {
+    let current_status = || status(&host.recorder().snapshot());
     let seconds = |default: f64| Duration::from_secs_f64(request["args"]["timeout"].as_f64().unwrap_or(default).clamp(1.0, 3600.0));
     match request["command"].as_str().unwrap_or_default() {
-        "record status" => Reply::ok(status(host)),
+        "record status" => Reply::ok(current_status()),
         "record start" => {
             if let Err(failure) = confirmed(request) {
                 return Reply::failed(failure);
             }
-            if host.recorder().snapshot().phase != Phase::Recording {
-                host.recorder().record();
-            }
-            match wait(host, seconds(120.0), |snapshot| snapshot.phase == Phase::Recording || snapshot.problem.is_some()) {
-                Some(snapshot) if snapshot.phase == Phase::Recording => {
-                    let mut reply = Reply::ok(status(host));
+            match host.recorder().record_and_wait(seconds(120.0)) {
+                Some(snapshot) if snapshot.live() => {
+                    let mut reply = Reply::ok(status(&snapshot));
                     if let Some(warning) = snapshot.build_warning {
                         reply = reply.warn(app_agent::Warning::new("game.unrecognisedBuild", warning));
                     }
                     reply
                 }
-                Some(snapshot) => {
-                    let problem = snapshot.problem.as_ref().map(|problem| format!("{}{}", problem.title, problem.reason.as_ref().map(|why| format!(": {why}")).unwrap_or_default())).unwrap_or_default();
-                    Reply::failed(Failure::failed("recorder.refused", format!("BattlePlan Recorder didn't start recording: {problem}")).details(status(host)))
-                }
-                None => Reply::failed(Failure::timeout("Recording didn't begin in time; the game may not have a campaign loaded.").details(status(host))),
+                Some(snapshot) => refused("start recording", &snapshot),
+                None => Reply::failed(Failure::timeout("Recording didn't begin in time; the game may not have a campaign loaded.").details(current_status())),
             }
         }
         "record stop" => {
@@ -118,12 +111,19 @@ pub fn answer(host: &Host, request: &Value) -> Reply {
             let (Phase::Recording, Some(key)) = (snapshot.phase, snapshot.session_key) else {
                 return Reply::failed(Failure::unavailable("recorder.notRecording", "Nothing is being recorded."));
             };
-            if let Err(why) = host.recorder().stop(host, discard, key) {
-                return Reply::failed(Failure::failed("recorder.refused", why));
-            }
-            match wait(host, seconds(60.0), |snapshot| snapshot.phase != Phase::Recording) {
-                Some(snapshot) => Reply::ok(json!({ "recorder": "running", "discarded": snapshot.phase == Phase::Discarded, "phase": phase(snapshot.phase), "recording": status(host)["recording"] })),
-                None => Reply::failed(Failure::timeout("The recording didn't stop in time.").details(status(host))),
+            match host.recorder().stop_and_wait(host, discard, key, seconds(60.0)) {
+                Err(why) => Reply::failed(Failure::failed("recorder.refused", why)),
+                Ok(None) => Reply::failed(Failure::timeout("The recording didn't stop in time.").details(current_status())),
+                Ok(Some(ended)) => {
+                    let discarded = ended.phase == Phase::Discarded;
+                    if discard != discarded
+                        || ended.phase == Phase::Unsaved
+                        || ended.problem.as_ref().is_some_and(|problem| problem.failure())
+                    {
+                        return refused(if discard { "discard the recording" } else { "save the recording" }, &ended);
+                    }
+                    Reply::ok(json!({ "recorder": "running", "discarded": discarded, "phase": phase(ended.phase), "recording": null }))
+                }
             }
         }
         other => Reply::failed(Failure::usage("command.unknown", format!("BattlePlan Recorder answers record status, start and stop, not {other}."))),
