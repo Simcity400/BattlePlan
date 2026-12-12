@@ -35,12 +35,12 @@ setup = ["rust", "apt-build"]
 
 [platform.linux]
 roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "dataset-fixtures", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
-cfg = ['target_family = "unix"', 'target_os = "linux"']
+cfg = ['target_family = "unix"', 'target_os = "linux"', 'target_arch = "x86_64"', 'target_env = "gnu"']
 
 [platform.windows]
 roots = ["*"]
 skip-portable-of = "linux"
-cfg = ['target_family = "windows"', 'target_os = "windows"']
+cfg = ['target_family = "windows"', 'target_os = "windows"', 'target_arch = "x86_64"', 'target_env = "msvc"']
 
 [[job]]
 name = "machine-paths"
