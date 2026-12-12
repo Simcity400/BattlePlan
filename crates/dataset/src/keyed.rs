@@ -181,6 +181,14 @@ pub struct SharedKey {
     bytes: OnceLock<Box<[u8]>>,
 }
 
+impl PartialEq for SharedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for SharedKey {}
+
 impl SharedKey {
     pub fn new(key: NameKey) -> Arc<Self> {
         Arc::new(Self { key, bytes: OnceLock::new() })
@@ -206,10 +214,13 @@ impl PartialEq for HeldKey {
 
 impl Eq for HeldKey {}
 
+const MAX_INTERNED_KEYS: usize = 2_048;
+
 #[derive(Default)]
 pub struct Keyed {
     keys: Kept<u128, (Arc<str>, HeldKey)>,
     changed: BTreeSet<RowKey>,
+    intern: HashMap<NameKey, Arc<SharedKey>>,
 }
 
 fn row_hash(row: &RowKey) -> u128 {
@@ -227,12 +238,25 @@ fn keyed_of(r: &mut Reader<'_>) -> Result<(Arc<str>, HeldKey), CodecError> {
 }
 
 impl Keyed {
+    pub fn intern(&mut self, key: NameKey) -> Arc<SharedKey> {
+        if let Some(held) = self.intern.get(&key) {
+            return Arc::clone(held);
+        }
+        if self.intern.len() >= MAX_INTERNED_KEYS {
+            self.intern.clear();
+        }
+        let shared = SharedKey::new(key.clone());
+        self.intern.insert(key, Arc::clone(&shared));
+        shared
+    }
+
     pub fn set(&mut self, row: &RowKey, key: NameKey) {
         let hash = row_hash(row);
         if self.keys.get(&hash).is_some_and(|(held, was)| **held == *row.as_str() && was.0.key == key) {
             return;
         }
-        self.keys.insert(hash, (Arc::clone(&row.0), HeldKey(SharedKey::new(key))));
+        let shared = self.intern(key);
+        self.keys.insert(hash, (Arc::clone(&row.0), HeldKey(shared)));
         self.changed.insert(row.clone());
     }
 
@@ -260,6 +284,7 @@ impl Keyed {
     pub fn clear(&mut self) {
         self.keys.clear();
         self.changed.clear();
+        self.intern.clear();
     }
 
     pub fn forget(&mut self, row: &RowKey) {

@@ -1109,6 +1109,39 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         }
     }
 
+    pub fn row_key(&self, id: K) -> Option<&RowKey> {
+        if let Some(bulk) = &self.bulk_sorted {
+            return bulk.binary_search_by_key(&id, |(k, ..)| *k).ok().map(|at| &bulk[at].1);
+        }
+        match self.rows.get(&id) {
+            Some(Some((key, _))) => Some(key),
+            Some(None) => None,
+            None => self.reset.is_none().then(|| self.ids.binary_search(&id).ok().map(|at| &self.state.table.rows()[at].key)).flatten(),
+        }
+    }
+
+    pub fn ids_in(&self, start: K, end: K) -> Vec<K> {
+        if let Some(bulk) = &self.bulk_sorted {
+            let lo = bulk.partition_point(|(k, ..)| *k < start);
+            let hi = bulk.partition_point(|(k, ..)| *k <= end);
+            return bulk[lo..hi].iter().map(|(k, ..)| *k).collect();
+        }
+        let mut out: Vec<K> = if self.reset.is_none() {
+            let lo = self.ids.partition_point(|k| *k < start);
+            let hi = self.ids.partition_point(|k| *k <= end);
+            self.ids[lo..hi].iter().copied().filter(|id| !matches!(self.rows.get(id), Some(None))).collect()
+        } else {
+            Vec::new()
+        };
+        for (&id, change) in self.rows.range(start..=end) {
+            if change.is_some() && out.binary_search(&id).is_err() {
+                out.push(id);
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
     pub fn remove(&mut self, id: K) {
         self.flush_bulk();
         self.rows.insert(id, None);

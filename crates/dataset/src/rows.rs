@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use widget_data::model::{Cell, Column, RowKey, Table};
@@ -7,9 +8,26 @@ use widget_data::{Bound, Fixed, Format, Reason, Value};
 use crate::{Descriptor, Identities, State};
 
 const NOT_RECORDED: &str = "not recorded";
+const MAX_CACHED_REASONS: usize = 256;
+
+thread_local! {
+    static REASONS: RefCell<HashMap<Arc<str>, Reason>> = RefCell::new(HashMap::new());
+}
 
 pub fn reason(text: &str) -> Reason {
-    Reason::new(text).unwrap_or_else(|_| Reason::new(NOT_RECORDED).expect("fixed reason"))
+    let cached = REASONS.try_with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(reason) = map.get(text) {
+            return reason.clone();
+        }
+        let made = Reason::new(text).unwrap_or_else(|_| Reason::new(NOT_RECORDED).expect("fixed reason"));
+        if map.len() >= MAX_CACHED_REASONS {
+            map.clear();
+        }
+        map.insert(Arc::from(text), made.clone());
+        made
+    });
+    cached.unwrap_or_else(|_| Reason::new(text).unwrap_or_else(|_| Reason::new(NOT_RECORDED).expect("fixed reason")))
 }
 
 pub fn count(value: Option<i64>, missing: Option<&str>, partial: Option<&str>) -> Cell {

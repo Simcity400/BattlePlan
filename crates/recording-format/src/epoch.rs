@@ -583,6 +583,14 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         self.keys
     }
 
+    pub fn current_cell(&self, ordinal: Ordinal) -> Cell<'_> {
+        let at = ordinal as usize;
+        if at >= self.prior.states.len() {
+            return Cell::Absent;
+        }
+        self.prior.cell(at)
+    }
+
     pub fn changes(&self) -> usize {
         self.heads.iter().map(|head| head.count).sum()
     }

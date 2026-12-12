@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
@@ -168,7 +168,33 @@ fn integer(n: i64) -> Value {
 }
 
 fn known_text(text: &str) -> Cell {
-    Cell::Text(TextValue::from_option(Some(text), reason("The recording gives no text")))
+    static FIXED: OnceLock<[Cell; 9]> = OnceLock::new();
+    let fixed = FIXED.get_or_init(|| {
+        [
+            ROW_LEADER,
+            ROW_TRAIT,
+            ROW_TRAINING,
+            SERVICE_SINCE,
+            SERVICE_BEFORE,
+            SERVICE_UNKNOWN,
+            TRAIT_HELD_BEFORE,
+            TRAIT_GAINED,
+            TRAIT_FIRST_OBSERVED,
+        ]
+        .map(|label| Cell::Text(TextValue::from_option(Some(label), reason("The recording gives no text"))))
+    });
+    match text {
+        ROW_LEADER => fixed[0].clone(),
+        ROW_TRAIT => fixed[1].clone(),
+        ROW_TRAINING => fixed[2].clone(),
+        SERVICE_SINCE => fixed[3].clone(),
+        SERVICE_BEFORE => fixed[4].clone(),
+        SERVICE_UNKNOWN => fixed[5].clone(),
+        TRAIT_HELD_BEFORE => fixed[6].clone(),
+        TRAIT_GAINED => fixed[7].clone(),
+        TRAIT_FIRST_OBSERVED => fixed[8].clone(),
+        other => Cell::Text(TextValue::from_option(Some(other), reason("The recording gives no text"))),
+    }
 }
 
 fn prior_from_refusal(refusal: &str) -> PriorLeaders {
@@ -700,6 +726,7 @@ impl LeaderCareerFold {
             Cell::Value(integer(i64::from(leader.category))),
         ];
         let row = RowKey::new(key.clone());
+        let parent_cell = known_text(&key);
         self.keyed.set(&row, leader_key);
         self.shown.set((handle, 0, 0), row, cells);
 
@@ -723,7 +750,7 @@ impl LeaderCareerFold {
                 None => (Cell::Empty, Cell::Value(Value::NotRecorded(reason(TRAIT_DATE_MISSING)))),
             };
             let mut row = vec![Cell::Empty; COLUMNS.len()];
-            row[0] = known_text(&key);
+            row[0] = parent_cell.clone();
             row[1] = known_text(ROW_TRAIT);
             row[2] = tname;
             row[3] = tart;
@@ -768,7 +795,7 @@ impl LeaderCareerFold {
             };
             let training_key = NameKey::List(vec![NameKey::Code(TRAINING_ROW), spelled.map_or(NameKey::Code(NO_TOKEN), |spelled| spelled.key()), tag_key(plain_tag.as_deref())]);
             let mut row = vec![Cell::Empty; COLUMNS.len()];
-            row[0] = known_text(&key);
+            row[0] = parent_cell.clone();
             row[1] = known_text(ROW_TRAINING);
             row[2] = Cell::Text(tname);
             row[3] = training_art(spelled);

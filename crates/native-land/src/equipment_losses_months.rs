@@ -1,16 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
-use dataset::keyed::{Keyed, NameKey};
+use dataset::keyed::{Keyed, SharedKey};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape, State};
 use game_model::calendar::month_index;
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, TableId};
 use widget_data::{Fixed, Value};
 
-use crate::losses_month_totals::{ARMY_INPUTS, Armies, LOGGING_INPUTS, Carried, Id, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, equipment_type_key, unclassified_key, whole_month_key};
+use crate::losses_month_totals::{
+    ARMY_INPUTS, Armies, Carried, Id, LOGGING_INPUTS, MONTH, Mirror, NAME, PART, Rows, SLOT, WHOLE_MONTH, empty_part, equipment_type_key, unclassified_key,
+    whole_month_shared_key,
+};
 use crate::template;
 
 pub const ITEMS: &str = "Items";
@@ -115,7 +118,11 @@ impl Ledger {
 
 type Array = (u32, u32, u8);
 type Entry = (u32, u32, u8, u16, u32);
-type Amounts = (Option<i32>, Option<i64>);
+
+fn unclassified_part() -> Arc<str> {
+    static TEXT: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(TEXT.get_or_init(|| Arc::from("unclassified")))
+}
 
 fn type_code(archetype: &str) -> u64 {
     let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
@@ -130,11 +137,11 @@ struct Rollup {
     recorded: BTreeSet<(u32, i32)>,
     unknown: BTreeMap<(u32, i32), &'static str>,
     sums: BTreeMap<Id, i128>,
-    parts: HashMap<u64, (String, NameKey)>,
+    parts: HashMap<u64, (Arc<str>, Arc<SharedKey>)>,
 }
 
 impl Rollup {
-    fn add(&mut self, slot: u32, month: i32, part: (u64, String, NameKey), amount: Option<i64>) {
+    fn add(&mut self, slot: u32, month: i32, part: (u64, Arc<str>, Arc<SharedKey>), amount: Option<i64>) {
         let Some(amount) = amount else {
             self.unknown.entry((slot, month)).or_insert(AMOUNT_UNRECORDED);
             return;
@@ -146,8 +153,10 @@ impl Rollup {
 
     fn rows(self) -> Rows {
         let mut rows = BTreeMap::new();
+        let empty = empty_part();
+        let whole = whole_month_shared_key();
         for (&(slot, month), why) in &self.unknown {
-            rows.insert((slot, month, WHOLE_MONTH), (String::new(), whole_month_key(), Value::NotRecorded(reason(why))));
+            rows.insert((slot, month, WHOLE_MONTH), (Arc::clone(&empty), Arc::clone(&whole), Value::NotRecorded(reason(why))));
         }
         for &(slot, month) in self.recorded.iter().filter(|month| !self.unknown.contains_key(month)) {
             let mut any = false;
@@ -158,7 +167,7 @@ impl Rollup {
                 any = true;
             }
             if !any {
-                rows.insert((slot, month, WHOLE_MONTH), (String::new(), whole_month_key(), Value::known(Fixed::ZERO)));
+                rows.insert((slot, month, WHOLE_MONTH), (Arc::clone(&empty), Arc::clone(&whole), Value::known(Fixed::ZERO)));
             }
         }
         rows
@@ -167,7 +176,7 @@ impl Rollup {
 
 #[derive(Default)]
 struct IndexedEntries {
-    rows: HashMap<Entry, Amounts>,
+    rows: HashMap<Entry, Option<i32>>,
     by_date: BTreeMap<(u32, u32, u8, i32, u16, u32), Option<i64>>,
 }
 
@@ -185,11 +194,12 @@ impl IndexedEntries {
                 if !ledger.holds(entry.2) {
                     continue;
                 }
-                let value = (input.number(cols[0], row).and_then(|v| i32::try_from(v).ok()), input.number(cols[1], row));
-                if let Some(date) = value.0 {
-                    self.by_date.insert((entry.0, entry.1, entry.2, date, entry.3, entry.4), value.1);
+                let date = input.number(cols[0], row).and_then(|v| i32::try_from(v).ok());
+                let amount = input.number(cols[1], row);
+                if let Some(d) = date {
+                    self.by_date.insert((entry.0, entry.1, entry.2, d, entry.3, entry.4), amount);
                 }
-                self.rows.insert(entry, value);
+                self.rows.insert(entry, date);
             }
             return true;
         }
@@ -198,8 +208,8 @@ impl IndexedEntries {
             if !ledger.holds(entry.2) {
                 continue;
             }
-            if let Some(old) = self.rows.remove(&entry) {
-                if let Some(date) = old.0 {
+            if let Some(old_date) = self.rows.remove(&entry) {
+                if let Some(date) = old_date {
                     self.by_date.remove(&(entry.0, entry.1, entry.2, date, entry.3, entry.4));
                 }
                 dirty_countries.insert(entry.0);
@@ -210,17 +220,26 @@ impl IndexedEntries {
             if !ledger.holds(entry.2) {
                 continue;
             }
-            let value = (input.number(cols[0], row).and_then(|v| i32::try_from(v).ok()), input.number(cols[1], row));
-            if self.rows.get(&entry) == Some(&value) {
-                continue;
+            let date = input.number(cols[0], row).and_then(|v| i32::try_from(v).ok());
+            let amount = input.number(cols[1], row);
+            if let Some(&old_date) = self.rows.get(&entry) {
+                let same = old_date == date
+                    && match date {
+                        Some(d) => self.by_date.get(&(entry.0, entry.1, entry.2, d, entry.3, entry.4)) == Some(&amount),
+                        None => true,
+                    };
+                if same {
+                    continue;
+                }
+                if let Some(old_d) = old_date
+                    && Some(old_d) != date
+                {
+                    self.by_date.remove(&(entry.0, entry.1, entry.2, old_d, entry.3, entry.4));
+                }
             }
-            if let Some((Some(old_date), _)) = self.rows.insert(entry, value)
-                && Some(old_date) != value.0
-            {
-                self.by_date.remove(&(entry.0, entry.1, entry.2, old_date, entry.3, entry.4));
-            }
-            if let Some(date) = value.0 {
-                self.by_date.insert((entry.0, entry.1, entry.2, date, entry.3, entry.4), value.1);
+            self.rows.insert(entry, date);
+            if let Some(d) = date {
+                self.by_date.insert((entry.0, entry.1, entry.2, d, entry.3, entry.4), amount);
             }
             dirty_countries.insert(entry.0);
         }
@@ -257,7 +276,7 @@ pub struct EquipmentMonths {
     enemy: Mirror<(u32, u32, u32, u32), (Option<u64>, Option<i64>)>,
     reads: Mirror<(u32, u32), i32>,
     read_bounds: HashMap<u32, ReadBound>,
-    type_cache: HashMap<u64, (u64, String, NameKey)>,
+    type_cache: HashMap<u64, (u64, Arc<str>, Arc<SharedKey>)>,
     stale: bool,
     refused: bool,
     header_date: usize,
@@ -280,8 +299,8 @@ fn resolve_type_part(
     variants: &In<'_>,
     lexical: &In<'_>,
     variant: u64,
-    cache: &mut HashMap<u64, (u64, String, NameKey)>,
-) -> (u64, String, NameKey) {
+    cache: &mut HashMap<u64, (u64, Arc<str>, Arc<SharedKey>)>,
+) -> (u64, Arc<str>, Arc<SharedKey>) {
     if let Some(part) = cache.get(&variant) {
         return part.clone();
     }
@@ -298,8 +317,8 @@ fn resolve_type_part(
         definitions.equipment_archetype(&spelling)?.ok_or_else(|| format!("Equipment {spelling} names no equipment type"))
     };
     let part = match archetype() {
-        Ok(archetype) => (type_code(&archetype), format!("t:{archetype}"), equipment_type_key(&archetype)),
-        Err(why) => (UNCLASSIFIED, "unclassified".to_owned(), unclassified_key(&why)),
+        Ok(archetype) => (type_code(&archetype), Arc::from(format!("t:{archetype}")), SharedKey::new(equipment_type_key(&archetype))),
+        Err(why) => (UNCLASSIFIED, unclassified_part(), SharedKey::new(unclassified_key(&why))),
     };
     cache.insert(variant, part.clone());
     part
@@ -346,7 +365,7 @@ impl EquipmentMonths {
         self.carried.refuse(Some(why));
     }
 
-    fn rebuild(&mut self, held: &Holding, variants: &In<'_>, lexical: &In<'_>, hour: i32, only_countries: Option<&BTreeSet<u32>>) {
+    fn rebuild(&mut self, held: &Holding, variants: Option<&In<'_>>, lexical: Option<&In<'_>>, hour: i32, only_countries: Option<&BTreeSet<u32>>) {
         let mut only_slots: Option<BTreeSet<u32>> = None;
         let countries: Option<BTreeSet<u32>> = only_countries.map(|dirty| {
             let mut slots = BTreeSet::new();
@@ -397,12 +416,12 @@ impl EquipmentMonths {
             let equipment_token = self.equipment_token;
             let literal = self.literal;
             let type_cache = &mut self.type_cache;
-            let mut part = |variant: u64| -> (u64, String, NameKey) {
+            let mut part = |variant: u64| -> (u64, Arc<str>, Arc<SharedKey>) {
                 if by_group {
                     let group = armies.group_of(handle);
-                    (group, Armies::group_text(group), armies.group_key(group))
+                    (group, Armies::group_text(group), armies.group_shared_key(group))
                 } else {
-                    resolve_type_part(definitions, equipment_token, literal, variants, lexical, variant, type_cache)
+                    resolve_type_part(definitions, equipment_token, literal, variants.expect("variants input"), lexical.expect("lexical input"), variant, type_cache)
                 }
             };
             if kind == ENEMY_KIND {
@@ -512,22 +531,26 @@ impl Fold for EquipmentMonths {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let (links, orders, groups, headers) = (at.input(2), at.input(3), at.input(4), at.input(5));
-        let (listed, dropped, enemy, reads) = (at.input(6), at.input(7), at.input(8), at.input(9));
-        let (variants, lexical) = (at.input(10), at.input(11));
         let own = self.ledger != Ledger::Enemy;
-        let needed = [
-            (&links, true),
-            (&orders, true),
-            (&groups, true),
-            (&headers, true),
-            (&listed, own),
-            (&dropped, own),
-            (&reads, own),
-            (&enemy, !own),
+        let listed = own.then(|| at.input(6));
+        let dropped = own.then(|| at.input(7));
+        let enemy = (!own).then(|| at.input(8));
+        let reads = own.then(|| at.input(9));
+        let variants = (!self.by_group).then(|| at.input(10));
+        let lexical = (!self.by_group).then(|| at.input(11));
+        let needed: [Option<&In<'_>>; 8] = [
+            Some(&links),
+            Some(&orders),
+            Some(&groups),
+            Some(&headers),
+            listed.as_ref(),
+            dropped.as_ref(),
+            reads.as_ref(),
+            enemy.as_ref(),
         ];
-        let moved = needed.iter().any(|&(input, wanted)| wanted && input.moved);
-        for (input, wanted) in needed {
-            if wanted && !input.complete() {
+        let moved = needed.iter().flatten().any(|input| input.moved);
+        for input in needed.into_iter().flatten() {
+            if !input.complete() {
                 if !self.refused || moved {
                     self.refuse(&input.refusal());
                 }
@@ -578,13 +601,16 @@ impl Fold for EquipmentMonths {
             }
         }
         if own {
-            dirty_all |= self.listed.update(&listed, stale, ledger, self.listed_cols, &mut dirty_countries);
-            dirty_all |= self.dropped.update(&dropped, stale, ledger, self.dropped_cols, &mut dirty_countries);
+            let listed = listed.as_ref().expect("own ledger reads listed equipment");
+            let dropped = dropped.as_ref().expect("own ledger reads dropped equipment");
+            let reads = reads.as_ref().expect("own ledger reads slice reads");
+            dirty_all |= self.listed.update(listed, stale, ledger, self.listed_cols, &mut dirty_countries);
+            dirty_all |= self.dropped.update(dropped, stale, ledger, self.dropped_cols, &mut dirty_countries);
             let read_hour = self.read_hour;
             let equipment_table = TableId::CombatLogEquipment.index() as u32;
             if reads.whole || stale {
                 self.reads.update_filtered(
-                    &reads,
+                    reads,
                     stale,
                     |k| ((k >> 32) as u32, k as u32),
                     |k| k.0 == equipment_table,
@@ -616,9 +642,10 @@ impl Fold for EquipmentMonths {
                 }
             }
         } else {
+            let enemy = enemy.as_ref().expect("enemy ledger reads enemy equipment");
             let cols = self.enemy_cols;
             if enemy.whole || stale {
-                self.enemy.update(&enemy, stale, |k| ((k >> 96) as u32, (k >> 64) as u32, (k >> 32) as u32, k as u32), |rows, row| {
+                self.enemy.update(enemy, stale, |k| ((k >> 96) as u32, (k >> 64) as u32, (k >> 32) as u32, k as u32), |rows, row| {
                     Some((rows.number(cols[0], row).and_then(|v| u64::try_from(v).ok()), rows.number(cols[1], row)))
                 });
                 dirty_all = true;
@@ -639,7 +666,9 @@ impl Fold for EquipmentMonths {
                 }
             }
         }
-        if !self.by_group && (variants.whole || lexical.whole || !variants.quiet() || !lexical.quiet()) {
+        if let (Some(variants), Some(lexical)) = (variants.as_ref(), lexical.as_ref())
+            && (variants.whole || lexical.whole || !variants.quiet() || !lexical.quiet())
+        {
             self.type_cache.clear();
             dirty_all = true;
         }
@@ -658,9 +687,9 @@ impl Fold for EquipmentMonths {
         let (logged, logged_changed) = self.armies.logged_cached(&at.input(12), &at.input(13), &at.input(14), stale);
         dirty_all |= self.carried.note_logged(at.hour, logged, held.holding(), stale || held_changed || logged_changed);
         if dirty_all || self.carried.due(at.hour) {
-            self.rebuild(held.holding(), &variants, &lexical, at.hour, None);
+            self.rebuild(held.holding(), variants.as_ref(), lexical.as_ref(), at.hour, None);
         } else if !dirty_countries.is_empty() {
-            self.rebuild(held.holding(), &variants, &lexical, at.hour, Some(&dirty_countries));
+            self.rebuild(held.holding(), variants.as_ref(), lexical.as_ref(), at.hour, Some(&dirty_countries));
         }
     }
 

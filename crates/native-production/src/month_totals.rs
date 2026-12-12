@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dataset::fold::{Dataset, Fold, Hour, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
@@ -130,6 +130,18 @@ fn part_key(part: u32) -> &'static str {
     usize::try_from(part).ok().and_then(|at| MONTHS.columns.get(at)).map_or("", |column| column.key)
 }
 
+fn part_cell(part: u32) -> Cell {
+    static CELLS: OnceLock<Vec<Cell>> = OnceLock::new();
+    let cells = CELLS.get_or_init(|| {
+        MONTHS
+            .columns
+            .iter()
+            .map(|column| Text::new(column.key).map_or(Cell::Empty, |text| Cell::Text(TextValue::Known(text))))
+            .collect()
+    });
+    usize::try_from(part).ok().and_then(|at| cells.get(at)).cloned().unwrap_or(Cell::Empty)
+}
+
 pub struct MonthTotals {
     counting: Counting,
     shown: Shown<Id>,
@@ -161,11 +173,15 @@ impl MonthTotals {
         }
     }
 
-    fn set(&mut self, (slot, month, part): Id, amount: Value) {
+    fn build_row((slot, month, part): Id, amount: Value) -> (RowKey, Vec<Cell>) {
         let key = part_key(part);
-        let text = Text::new(key).map_or(Cell::Empty, |text| Cell::Text(TextValue::Known(text)));
-        let cells = vec![whole_value(i64::from(slot)), whole_value(i64::from(month)), text, Cell::Value(amount)];
-        self.shown.set((slot, month, part), RowKey::new(format!("s{slot}/m{month}/{key}")), cells);
+        let cells = vec![whole_value(i64::from(slot)), whole_value(i64::from(month)), part_cell(part), Cell::Value(amount)];
+        (RowKey::new(format!("s{slot}/m{month}/{key}")), cells)
+    }
+
+    fn set(&mut self, id: Id, amount: Value) {
+        let (row, cells) = Self::build_row(id, amount);
+        self.shown.set(id, row, cells);
     }
 
     fn close_before(&mut self, month: i32) {
@@ -451,10 +467,12 @@ impl Fold for MonthTotals {
         self.told.import();
         self.counting.import_kept(records)?;
         self.closed_rows.import_by_key(CLOSED_ROWS, records, value_of)?;
-        let closed_entries: Vec<(Id, Value)> = self.closed_rows.iter().map(|(&id, v)| (id, v.clone())).collect();
-        for (id, value) in closed_entries {
-            self.set(id, value);
+        let mut sorted = Vec::with_capacity(self.closed_rows.len());
+        for (&id, value) in self.closed_rows.iter() {
+            let (row, cells) = Self::build_row(id, value.clone());
+            sorted.push((id, row, cells));
         }
+        self.shown.set_sorted(sorted);
         self.open.clear();
         let mut had_open = false;
         for (_, bytes) in handover::of(records, OPEN_ROWS) {

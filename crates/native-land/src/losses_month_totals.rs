@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
-use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::keyed::{Keyed, NameKey, Named, SharedKey};
 use dataset::definitions::Definitions;
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
@@ -164,7 +164,28 @@ const QUIET_NAME: u8 = 9;
 
 pub type Id = (u32, i32, u64);
 pub type Group = (u32, i32);
-pub type Rows = BTreeMap<Id, (String, NameKey, Value)>;
+pub type Rows = BTreeMap<Id, (Arc<str>, Arc<SharedKey>, Value)>;
+
+pub fn empty_part() -> Arc<str> {
+    static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
+}
+
+pub fn quiet_shared_key() -> Arc<SharedKey> {
+    static QUIET: OnceLock<Arc<SharedKey>> = OnceLock::new();
+    Arc::clone(QUIET.get_or_init(|| SharedKey::new(NameKey::Code(QUIET_NAME))))
+}
+
+pub fn whole_month_shared_key() -> Arc<SharedKey> {
+    static WHOLE: OnceLock<Arc<SharedKey>> = OnceLock::new();
+    Arc::clone(WHOLE.get_or_init(|| SharedKey::new(NameKey::Code(WHOLE_MONTH_NAME))))
+}
+
+pub fn source_shared_key(part: u64) -> Arc<SharedKey> {
+    static SOURCES: OnceLock<[Arc<SharedKey>; 3]> = OnceLock::new();
+    let table = SOURCES.get_or_init(|| [SharedKey::new(NameKey::Code(0)), SharedKey::new(NameKey::Code(1)), SharedKey::new(NameKey::Code(2))]);
+    Arc::clone(&table[usize::try_from(part.min(2)).unwrap_or(2)])
+}
 
 pub fn whole_value(v: i64) -> Value {
     Value::known(Fixed::integer(i128::from(v)))
@@ -500,21 +521,26 @@ impl Armies {
         }
     }
 
-    pub fn group_text(part: u64) -> String {
+    pub fn group_text(part: u64) -> Arc<str> {
+        static INDEPENDENT_TEXT: OnceLock<Arc<str>> = OnceLock::new();
+        static UNRESOLVED_TEXT: OnceLock<Arc<str>> = OnceLock::new();
         match part {
-            INDEPENDENT => "independent".to_owned(),
-            UNRESOLVED => "unresolved".to_owned(),
-            handle => format!("g{handle}"),
+            INDEPENDENT => Arc::clone(INDEPENDENT_TEXT.get_or_init(|| Arc::from("independent"))),
+            UNRESOLVED => Arc::clone(UNRESOLVED_TEXT.get_or_init(|| Arc::from("unresolved"))),
+            handle => Arc::from(format!("g{handle}")),
         }
     }
 
-    pub fn group_key(&self, part: u64) -> NameKey {
+    pub fn group_shared_key(&self, part: u64) -> Arc<SharedKey> {
+        static IND_KEY: OnceLock<Arc<SharedKey>> = OnceLock::new();
+        static UNR_KEY: OnceLock<Arc<SharedKey>> = OnceLock::new();
+        static UNN_KEY: OnceLock<Arc<SharedKey>> = OnceLock::new();
         match part {
-            INDEPENDENT => NameKey::Code(INDEPENDENT_NAME),
-            UNRESOLVED => NameKey::Code(GROUP_NOT_READ_NAME),
+            INDEPENDENT => Arc::clone(IND_KEY.get_or_init(|| SharedKey::new(NameKey::Code(INDEPENDENT_NAME)))),
+            UNRESOLVED => Arc::clone(UNR_KEY.get_or_init(|| SharedKey::new(NameKey::Code(GROUP_NOT_READ_NAME)))),
             handle => match self.orders.rows.get(&handle).map(|order| &order.name).or_else(|| self.group_names.get(&handle)).and_then(Option::as_ref) {
-                Some(name) => NameKey::Spelling(Arc::clone(name)),
-                None => NameKey::Code(GROUP_UNNAMED_NAME),
+                Some(name) => SharedKey::new(NameKey::Spelling(Arc::clone(name))),
+                None => Arc::clone(UNN_KEY.get_or_init(|| SharedKey::new(NameKey::Code(GROUP_UNNAMED_NAME)))),
             },
         }
     }
@@ -524,18 +550,25 @@ const KEPT_ROWS: u8 = handover::OWN + 1;
 const OPEN_ROWS: u8 = handover::OWN + 2;
 const READ_SINCE: u8 = handover::OWN + 5;
 const UNLOGGED: u8 = handover::OWN + 6;
+const MAX_CELL_CACHE: usize = 2_048;
 
-type KeptRow = (String, NameKey, Value);
+type KeptRow = (Arc<str>, Arc<SharedKey>, Value);
 
 fn put_kept_row((part_text, key, value): &KeptRow, w: &mut Writer) {
     w.str(part_text);
-    key.put(w);
+    w.bytes.extend_from_slice(key.bytes());
     Cell::Value(value.clone()).encode(w);
 }
 
 fn kept_row_of(r: &mut Reader<'_>) -> Result<KeptRow, CodecError> {
-    let part_text = r.str()?.to_string();
-    let key = NameKey::take(r)?;
+    let raw_part = r.str()?;
+    let part_text = if raw_part.is_empty() { empty_part() } else { raw_part };
+    let key = match NameKey::take(r)? {
+        NameKey::Code(QUIET_NAME) => quiet_shared_key(),
+        NameKey::Code(WHOLE_MONTH_NAME) => whole_month_shared_key(),
+        NameKey::Code(part @ 0..=2) => source_shared_key(u64::from(part)),
+        other => SharedKey::new(other),
+    };
     let value = match Cell::decode(r)? {
         Cell::Value(v) => v,
         _ => return Err(CodecError::BadTag(0)),
@@ -547,7 +580,8 @@ pub struct Carried {
     names: Arc<Names>,
     shown: Shown<Id>,
     keyed: Keyed,
-    set: BTreeMap<Id, RowKey>,
+    part_cells: HashMap<Arc<str>, Cell>,
+    name_cells: HashMap<NameKey, Cell>,
     frozen: Kept<Group, ()>,
     unlogged: Kept<Group, u8>,
     kept_rows: Kept<Id, KeptRow>,
@@ -568,7 +602,8 @@ impl Carried {
             names: Arc::clone(&facts.names),
             shown: Shown::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect()),
             keyed: Keyed::default(),
-            set: BTreeMap::new(),
+            part_cells: HashMap::new(),
+            name_cells: HashMap::new(),
             frozen: Kept::new(),
             unlogged: Kept::new(),
             kept_rows: Kept::new(),
@@ -599,7 +634,7 @@ impl Carried {
     }
 
     fn drop_row(&mut self, id: Id) {
-        if let Some(row) = self.set.remove(&id) {
+        if let Some(row) = self.shown.row_key(id).cloned() {
             self.shown.remove(id);
             self.keyed.forget(&row);
         }
@@ -608,11 +643,11 @@ impl Carried {
     }
 
     fn quiet_id(&self, id: Id) -> bool {
-        self.open_rows.get(&id).or_else(|| self.kept_rows.get(&id)).is_some_and(|entry| entry.1 == NameKey::Code(QUIET_NAME))
+        self.open_rows.get(&id).or_else(|| self.kept_rows.get(&id)).is_some_and(|entry| entry.1.key() == &NameKey::Code(QUIET_NAME))
     }
 
     fn add_quiet(&mut self, rows: &mut Rows, month: i32, since: i32, held: &Holding, only_slots: Option<&BTreeSet<u32>>) {
-        let quiet = NameKey::Code(QUIET_NAME);
+        let quiet = quiet_shared_key();
         let ended: Vec<Id> = match only_slots {
             None => self.open_rows.iter().filter(|(id, entry)| entry.1 == quiet && (id.1 < month || !held.held(id.0))).map(|(&id, _)| id).collect(),
             Some(slots) => slots
@@ -627,12 +662,13 @@ impl Carried {
                 self.drop_row(id);
             } else if let Some(entry) = self.open_rows.remove(&id) {
                 let entry = if entry.2.exact().is_some() { (entry.0, entry.1, Value::NotRecorded(reason(LAST_HOUR_UNREAD))) } else { entry };
-                self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                self.apply_row(id, &entry.0, &entry.1, entry.2.clone());
                 self.kept_rows.insert(id, entry);
             }
         }
         let whole = since < month_first_hour(month).saturating_add(HOURS_PER_DAY);
         let read = if whole { self.empty.clone() } else { Value::NotRecorded(reason(READ_LATE)) };
+        let empty_text = empty_part();
         let mut insert_quiet = |slot: u32| {
             let amount = match self.unlogged.get(&(slot, month)) {
                 Some(&code) if whole => Value::NotRecorded(reason(unlogged_reason(code))),
@@ -642,10 +678,10 @@ impl Carried {
             if self.frozen.contains_key(&group) || rows.range((slot, month, 0)..=(slot, month, u64::MAX)).next().is_some() {
                 return;
             }
-            if self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).any(|(&held_id, _)| held_id != id || !self.quiet_id(id)) {
+            if self.shown.ids_in((slot, month, 0), (slot, month, u64::MAX)).into_iter().any(|held_id| held_id != id || !self.quiet_id(id)) {
                 return;
             }
-            rows.insert(id, (String::new(), quiet.clone(), amount));
+            rows.insert(id, (Arc::clone(&empty_text), Arc::clone(&quiet), amount));
         };
         match only_slots {
             None => {
@@ -702,14 +738,44 @@ impl Carried {
         self.shown.refuse(why.map(Arc::from));
     }
 
-    fn apply_row(&mut self, id: Id, part_text: &str, key: NameKey, amount: Value) {
-        let (slot, month, _) = id;
+    fn build_row(
+        names: &Names,
+        part_cells: &mut HashMap<Arc<str>, Cell>,
+        name_cells: &mut HashMap<NameKey, Cell>,
+        (slot, month, _): Id,
+        part_text: &Arc<str>,
+        key: &SharedKey,
+        amount: Value,
+    ) -> (RowKey, Vec<Cell>) {
         let row = RowKey::new(format!("s{slot}/m{month}/{part_text}"));
-        let name = name_cell(&self.names, &key).unwrap_or(Cell::Empty);
-        let cells = vec![Cell::Value(whole_value(i64::from(slot))), Cell::Value(whole_value(i64::from(month))), text_cell(part_text), name, Cell::Value(amount)];
-        self.keyed.set(&row, key);
-        self.shown.set(id, row.clone(), cells);
-        self.set.insert(id, row);
+        let part_cell = if part_text.is_empty() {
+            Cell::Empty
+        } else if let Some(cached) = part_cells.get(part_text) {
+            cached.clone()
+        } else {
+            let cell = text_cell(part_text);
+            if part_cells.len() < MAX_CELL_CACHE {
+                part_cells.insert(Arc::clone(part_text), cell.clone());
+            }
+            cell
+        };
+        let name = if let Some(cached) = name_cells.get(key.key()) {
+            cached.clone()
+        } else {
+            let cell = name_cell(names, key.key()).unwrap_or(Cell::Empty);
+            if name_cells.len() < MAX_CELL_CACHE {
+                name_cells.insert(key.key().clone(), cell.clone());
+            }
+            cell
+        };
+        let cells = vec![Cell::Value(whole_value(i64::from(slot))), Cell::Value(whole_value(i64::from(month))), part_cell, name, Cell::Value(amount)];
+        (row, cells)
+    }
+
+    fn apply_row(&mut self, id: Id, part_text: &Arc<str>, key: &Arc<SharedKey>, amount: Value) {
+        let (row, cells) = Self::build_row(&self.names, &mut self.part_cells, &mut self.name_cells, id, part_text, key, amount);
+        self.keyed.set_shared(&row, key);
+        self.shown.set(id, row, cells);
     }
 
     pub fn publish(&mut self, hour: i32, rows: Rows, held: &Holding) {
@@ -749,7 +815,7 @@ impl Carried {
             }
         }
         for &(slot, month) in live.keys() {
-            let stale: Vec<Id> = self.set.range((slot, month, 0)..=(slot, month, u64::MAX)).map(|(id, _)| *id).filter(|id| !rows.contains_key(id)).collect();
+            let stale: Vec<Id> = self.shown.ids_in((slot, month, 0), (slot, month, u64::MAX)).into_iter().filter(|id| !rows.contains_key(id)).collect();
             for id in stale {
                 self.drop_row(id);
             }
@@ -762,18 +828,18 @@ impl Carried {
             let entry = (part_text, key, amount);
             if month < current {
                 self.open_rows.remove(&id);
-                let unchanged = self.set.contains_key(&id) && self.kept_rows.get(&id) == Some(&entry);
+                let unchanged = self.shown.has(id) && self.kept_rows.get(&id) == Some(&entry);
                 if !unchanged {
-                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                    self.apply_row(id, &entry.0, &entry.1, entry.2.clone());
                     if self.kept_rows.get(&id) != Some(&entry) {
                         self.kept_rows.insert(id, entry);
                     }
                 }
             } else {
                 self.kept_rows.remove(&id);
-                let unchanged = self.set.contains_key(&id) && self.open_rows.get(&id) == Some(&entry);
+                let unchanged = self.shown.has(id) && self.open_rows.get(&id) == Some(&entry);
                 if !unchanged {
-                    self.apply_row(id, &entry.0, entry.1.clone(), entry.2.clone());
+                    self.apply_row(id, &entry.0, &entry.1, entry.2.clone());
                     self.open_rows.insert(id, entry);
                 }
             }
@@ -872,7 +938,6 @@ impl Carried {
         self.keyed.import(records)?;
         self.refused = self.shown.shown().missing.is_some();
         self.logged_month = None;
-        self.set = self.shown.ids().zip(self.shown.shown().table.rows()).map(|(id, row)| (id, row.key.clone())).collect();
         Ok(())
     }
 
@@ -901,10 +966,13 @@ impl Carried {
         self.frozen.import_packed(handover::OWN, records, |_| Ok(()))?;
         self.unlogged.import_packed(UNLOGGED, records, |r| r.u8())?;
         self.kept_rows.import_by_key(KEPT_ROWS, records, kept_row_of)?;
-        let entries: Vec<(Id, KeptRow)> = self.kept_rows.iter().map(|(&id, row)| (id, row.clone())).collect();
-        for (id, (part_text, key, amount)) in entries {
-            self.apply_row(id, &part_text, key, amount);
+        let mut sorted = Vec::with_capacity(self.kept_rows.len());
+        for (&id, (part_text, key, amount)) in self.kept_rows.iter() {
+            let (row, cells) = Self::build_row(&self.names, &mut self.part_cells, &mut self.name_cells, id, part_text, key, amount.clone());
+            self.keyed.set_shared(&row, key);
+            sorted.push((id, row, cells));
         }
+        self.shown.set_sorted(sorted);
         self.open_rows.clear();
         let mut had_open = false;
         for (_, bytes) in handover::of(records, OPEN_ROWS) {
@@ -918,7 +986,7 @@ impl Carried {
                 Ok(entries)
             })?;
             for (id, (part_text, key, amount)) in entries {
-                self.apply_row(id, &part_text, key.clone(), amount.clone());
+                self.apply_row(id, &part_text, &key, amount.clone());
                 self.open_rows.insert(id, (part_text, key, amount));
             }
         }
@@ -986,17 +1054,19 @@ impl MonthTotals {
         self.carried.refuse(Some(why));
     }
 
-    fn part_text(&self, part: u64) -> String {
+    fn part_text(&self, part: u64) -> Arc<str> {
+        static SOURCES: OnceLock<[Arc<str>; 3]> = OnceLock::new();
+        let sources = SOURCES.get_or_init(|| [Arc::from("ground"), Arc::from("air"), Arc::from("navy")]);
         match (self.by_group, part) {
-            (false, 0) => "ground".to_owned(),
-            (false, 1) => "air".to_owned(),
-            (false, _) => "navy".to_owned(),
+            (false, 0) => Arc::clone(&sources[0]),
+            (false, 1) => Arc::clone(&sources[1]),
+            (false, _) => Arc::clone(&sources[2]),
             (true, part) => Armies::group_text(part),
         }
     }
 
-    fn part_key(&self, part: u64) -> NameKey {
-        if self.by_group { self.armies.group_key(part) } else { source_key(part) }
+    fn part_key(&self, part: u64) -> Arc<SharedKey> {
+        if self.by_group { self.armies.group_shared_key(part) } else { source_shared_key(part) }
     }
 
     fn rebuild(&mut self, held: &Holding, hour: i32, only_countries: Option<&BTreeSet<u32>>) {

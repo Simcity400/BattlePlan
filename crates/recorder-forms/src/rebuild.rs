@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use dataset::{Facts, Identities, Names, Registration};
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{
-    Cell as FCell, Codec, Epoch, EpochEntry, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, RecordingFile, RunDir,
-    RunId, ShardWriter, SharedShardSink, Sink, Standing, TableDir, TableId, Value as FValue,
+    Cell as FCell, Codec, ColumnKind, EpochCursor, EpochEntry, EpochSink, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, RecordingFile, Refused,
+    RunDir, RunId, ShardWriter, SharedShardSink, Sink, Standing, TableDir, TableId, Value as FValue, number_cell,
 };
 use recording_writer::{FormTables, HourIn, RunBegin};
 use replay_columnar::manifest::Status;
@@ -291,9 +291,222 @@ enum WriterSnapshot {
     Log(logs::KnownLogs),
 }
 
+struct CompressedBlob {
+    codec: Codec,
+    raw_len: usize,
+    bytes: Vec<u8>,
+}
+
+impl CompressedBlob {
+    fn compress(raw: Vec<u8>) -> Self {
+        let raw_len = raw.len();
+        let (codec, bytes) = Codec::Zstd.compress(raw);
+        Self { codec, raw_len, bytes }
+    }
+
+    fn decompress(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.codec.decompress_into(&self.bytes, self.raw_len, &mut out).map_err(io::Error::from)?;
+        Ok(out)
+    }
+}
+
+fn compress_records(feed: impl FnOnce(&mut dyn FnMut(u128, &[u8])) -> bool) -> Option<CompressedBlob> {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&0u64.to_le_bytes());
+    let mut count = 0u64;
+    let ok = feed(&mut |key, bytes| {
+        count += 1;
+        raw.extend_from_slice(&key.to_le_bytes());
+        raw.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        raw.extend_from_slice(bytes);
+    });
+    if !ok {
+        return None;
+    }
+    raw[..8].copy_from_slice(&count.to_le_bytes());
+    Some(CompressedBlob::compress(raw))
+}
+
+fn decompress_records(blob: &CompressedBlob) -> io::Result<Vec<(u128, Vec<u8>)>> {
+    let raw = blob.decompress()?;
+    if raw.len() < 8 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated compressed records"));
+    }
+    let count = u64::from_le_bytes(raw[..8].try_into().expect("eight bytes")) as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut pos = 8usize;
+    for _ in 0..count {
+        if pos + 20 > raw.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated compressed record header"));
+        }
+        let key = u128::from_le_bytes(raw[pos..pos + 16].try_into().expect("sixteen bytes"));
+        let len = u32::from_le_bytes(raw[pos + 16..pos + 20].try_into().expect("four bytes")) as usize;
+        pos += 20;
+        if pos + len > raw.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated compressed record body"));
+        }
+        out.push((key, raw[pos..pos + len].to_vec()));
+        pos += len;
+    }
+    Ok(out)
+}
+
+fn snapshot_store(store: &Store, tables: &[(RecordedTable, Vec<usize>, bool)]) -> CompressedBlob {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&(tables.len() as u32).to_le_bytes());
+    for (table, cols, _) in tables {
+        let tidx = table.index();
+        raw.extend_from_slice(&(tidx as u16).to_le_bytes());
+        let status = store.table_state(tidx).map_or(Status::NotRecorded, |state| state.status());
+        match status {
+            Status::Complete => raw.push(0),
+            Status::NotRecorded => raw.push(1),
+            Status::Truncated { missing } => {
+                raw.push(2);
+                raw.extend_from_slice(&missing.to_le_bytes());
+            }
+            Status::Unavailable { reason } => {
+                raw.push(3);
+                let text = store.strings().get(reason).unwrap_or_default();
+                raw.extend_from_slice(&(text.len() as u32).to_le_bytes());
+                raw.extend_from_slice(text);
+            }
+        }
+        let Some(state) = store.table_state(tidx) else {
+            raw.push(0);
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw.extend_from_slice(&0u32.to_le_bytes());
+            continue;
+        };
+        if matches!(status, Status::Truncated { .. })
+            && let Some(read_rows) = state.view()
+        {
+            raw.push(1);
+            raw.extend_from_slice(&(read_rows.len() as u32).to_le_bytes());
+            for &slot in read_rows {
+                raw.extend_from_slice(&slot.to_le_bytes());
+            }
+        } else {
+            raw.push(0);
+        }
+        raw.extend_from_slice(&(cols.len() as u16).to_le_bytes());
+        for &col in cols {
+            raw.extend_from_slice(&(col as u16).to_le_bytes());
+        }
+        let live_count = state.live().count() as u32;
+        raw.extend_from_slice(&live_count.to_le_bytes());
+        let view = store.view(tidx);
+        let strings = store.strings();
+        for slot in state.live().ones() {
+            raw.extend_from_slice(&slot.to_le_bytes());
+            raw.extend_from_slice(&state.key(slot).unwrap_or(0).to_le_bytes());
+            for &col in cols {
+                match view.value(col, slot) {
+                    SValue::Number(n) => {
+                        raw.push(0);
+                        raw.extend_from_slice(&n.to_le_bytes());
+                    }
+                    SValue::Text(id) => {
+                        raw.push(1);
+                        let bytes = strings.get(id).unwrap_or_default();
+                        raw.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                        raw.extend_from_slice(bytes);
+                    }
+                    SValue::List(bytes) => {
+                        raw.push(2);
+                        raw.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                        raw.extend_from_slice(bytes);
+                    }
+                    SValue::Missing => raw.push(3),
+                    SValue::Unrecorded => raw.push(4),
+                }
+            }
+        }
+    }
+    CompressedBlob::compress(raw)
+}
+
+fn restore_store(blob: &CompressedBlob, hour: Hour, tables: &[(RecordedTable, Vec<usize>, bool)]) -> io::Result<Store> {
+    let raw = blob.decompress()?;
+    let mut pos = 0usize;
+    let take = |pos: &mut usize, len: usize| -> io::Result<&[u8]> {
+        if *pos + len > raw.len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated store snapshot"));
+        }
+        let slice = &raw[*pos..*pos + len];
+        *pos += len;
+        Ok(slice)
+    };
+    let mut store = make_store(tables, hour);
+    store.begin_hour(hour, &[])?;
+    let table_count = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) as usize;
+    for _ in 0..table_count {
+        let tidx = usize::from(u16::from_le_bytes(take(&mut pos, 2)?.try_into().expect("two bytes")));
+        let status = match take(&mut pos, 1)?[0] {
+            0 => Status::Complete,
+            1 => Status::NotRecorded,
+            2 => Status::Truncated { missing: u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) },
+            3 => {
+                let len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) as usize;
+                let text = take(&mut pos, len)?;
+                Status::Unavailable { reason: store.intern(text)? }
+            }
+            tag => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown store snapshot status tag {tag}"))),
+        };
+        store.status(tidx, status, true, None, false)?;
+        let has_read = take(&mut pos, 1)?[0] != 0;
+        let read_rows = if has_read {
+            let n = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) as usize;
+            let mut rows = Vec::with_capacity(n);
+            for _ in 0..n {
+                rows.push(u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")));
+            }
+            Some(rows)
+        } else {
+            None
+        };
+        let col_count = usize::from(u16::from_le_bytes(take(&mut pos, 2)?.try_into().expect("two bytes")));
+        let mut cols = Vec::with_capacity(col_count);
+        for _ in 0..col_count {
+            cols.push(usize::from(u16::from_le_bytes(take(&mut pos, 2)?.try_into().expect("two bytes"))));
+        }
+        let live_count = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) as usize;
+        for _ in 0..live_count {
+            let slot = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes"));
+            let key = u128::from_le_bytes(take(&mut pos, 16)?.try_into().expect("sixteen bytes"));
+            store.table(tidx)?.insert_given_at(slot, key)?;
+            for &col in &cols {
+                let val = match take(&mut pos, 1)?[0] {
+                    0 => SValue::Number(u64::from_le_bytes(take(&mut pos, 8)?.try_into().expect("eight bytes"))),
+                    1 => {
+                        let len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) as usize;
+                        let bytes = take(&mut pos, len)?;
+                        SValue::Text(store.intern(bytes)?)
+                    }
+                    2 => {
+                        let len = u32::from_le_bytes(take(&mut pos, 4)?.try_into().expect("four bytes")) as usize;
+                        SValue::List(take(&mut pos, len)?)
+                    }
+                    3 => SValue::Missing,
+                    4 => SValue::Unrecorded,
+                    tag => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unknown store snapshot value tag {tag}"))),
+                };
+                store.table(tidx)?.put_value(slot, col, val)?;
+            }
+        }
+        if let Some(read_rows) = read_rows {
+            store.table(tidx)?.read_rows(&read_rows)?;
+        }
+    }
+    store.settle();
+    Ok(store)
+}
+
 enum FoldSnapshot {
     None,
-    Whole(Vec<(u128, Vec<u8>)>),
+    Whole(CompressedBlob),
+    Kept(CompressedBlob),
     Ready(Vec<Folding>),
 }
 
@@ -306,6 +519,7 @@ struct RunHandoff {
     parent_first: Hour,
     seeded_ok: HashMap<String, bool>,
     checkpoints: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
+    hour_stores: HashMap<Hour, CompressedBlob>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -611,11 +825,98 @@ fn order_runs(src: &RecordingFile) -> io::Result<Vec<RunDir>> {
     Ok(placed)
 }
 
+struct NoopEpochSink;
+
+impl EpochSink for NoopEpochSink {
+    fn begin(&mut self, _: ColumnKind, _: Hour, _: Hour, _: usize, _: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _: u32, _: FCell<'_>) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _: u32, _: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, _: &[u8], _: &[i64]) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn part(&mut self, _: Hour, _: Hour, _: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, _: Hour, _: u32, _: FCell<'_>) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn numbers(&mut self, _: Hour, _: &[u32], _: &[u8], _: &[i64]) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn number_run(&mut self, _: &[(Hour, usize)], _: &[u32], _: &[u8], _: &[i64]) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn end(&mut self, _: Hour) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
+struct HourEpochSink<'a, F> {
+    target: Hour,
+    f: &'a mut F,
+    io_err: Option<io::Error>,
+}
+
+impl<F: FnMut(u32, FCell<'_>) -> io::Result<()>> EpochSink for HourEpochSink<'_, F> {
+    fn begin(&mut self, _: ColumnKind, _: Hour, _: Hour, _: usize, _: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _: u32, _: FCell<'_>) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn part(&mut self, _: Hour, _: Hour, _: usize) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: u32, cell: FCell<'_>) -> Result<(), Refused> {
+        if hour == self.target
+            && self.io_err.is_none()
+            && let Err(err) = (self.f)(ordinal, cell)
+        {
+            self.io_err = Some(err);
+        }
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), Refused> {
+        if hour != self.target || self.io_err.is_some() {
+            return Ok(());
+        }
+        for ((&ord, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            if let Err(err) = (self.f)(ord, number_cell(state, value)) {
+                self.io_err = Some(err);
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _: Hour) -> Result<(), Refused> {
+        Ok(())
+    }
+}
+
 struct ColStream {
     entries: Vec<EpochEntry>,
     next_entry: usize,
-    epoch: Option<Epoch>,
-    pos: usize,
+    cursor: Option<EpochCursor<Vec<u8>>>,
+    cursor_last: Hour,
     prev_last: Option<Hour>,
     pending_snap: bool,
 }
@@ -630,11 +931,11 @@ impl ColStream {
         entries.extend(col.recent.iter().cloned());
         entries.sort_by_key(|e| e.first);
         entries.dedup_by_key(|e| e.first);
-        Ok(Self { entries, next_entry: 0, epoch: None, pos: 0, prev_last: None, pending_snap: false })
+        Ok(Self { entries, next_entry: 0, cursor: None, cursor_last: 0, prev_last: None, pending_snap: false })
     }
 
     fn needs_load(&self, hour: Hour) -> bool {
-        if self.epoch.as_ref().is_some_and(|ep| hour <= ep.last) {
+        if self.cursor.is_some() && hour <= self.cursor_last {
             return false;
         }
         let mut idx = self.next_entry;
@@ -645,23 +946,25 @@ impl ColStream {
     }
 
     fn prepare(&mut self, file: &RecordingFile, hour: Hour) -> io::Result<()> {
-        if let Some(ep) = &self.epoch
-            && hour > ep.last
-        {
-            self.prev_last = Some(ep.last);
-            self.epoch = None;
+        if self.cursor.is_some() && hour > self.cursor_last {
+            self.prev_last = Some(self.cursor_last);
+            self.cursor = None;
             self.pending_snap = false;
         }
-        if self.epoch.is_none() {
+        if self.cursor.is_none() {
             while self.next_entry < self.entries.len() && self.entries[self.next_entry].last < hour {
                 self.next_entry += 1;
             }
             if self.next_entry < self.entries.len() && self.entries[self.next_entry].first <= hour {
                 let entry = &self.entries[self.next_entry];
-                let ep = file.epoch(entry, entry.chunks()).map_err(io::Error::from)?;
-                self.pending_snap = self.prev_last.is_some_and(|prev| prev < ep.first && ep.first == hour);
-                self.pos = ep.through(hour - 1);
-                self.epoch = Some(ep);
+                let mut noop = NoopEpochSink;
+                let mut cur = file.cursor(entry, &mut noop).map_err(io::Error::from)?;
+                self.pending_snap = self.prev_last.is_some_and(|prev| prev < entry.first && entry.first == hour);
+                if hour > entry.first {
+                    cur.advance(hour - 1, &mut noop).map_err(io::Error::from)?;
+                }
+                self.cursor_last = entry.last;
+                self.cursor = Some(cur);
                 self.next_entry += 1;
             }
         }
@@ -669,35 +972,32 @@ impl ColStream {
     }
 
     fn finish_first(&mut self, hour: Hour) {
-        if self.epoch.as_ref().is_some_and(|ep| ep.last == hour)
-            && let Some(ep) = self.epoch.take()
-        {
-            self.prev_last = Some(ep.last);
+        if self.cursor.is_some() && self.cursor_last == hour {
+            self.cursor = None;
+            self.prev_last = Some(self.cursor_last);
         }
     }
 
     fn drain_hour(&mut self, hour: Hour, mut f: impl FnMut(u32, FCell<'_>) -> io::Result<()>) -> io::Result<()> {
-        let drop_after = if let Some(ep) = &self.epoch {
+        let drop_after = if let Some(cur) = self.cursor.as_mut() {
             if self.pending_snap {
                 self.pending_snap = false;
-                for ord in 0..ep.keys() as u32 {
-                    f(ord, ep.snapshot_cell(ord))?;
+                for ord in 0..cur.keys() as u32 {
+                    f(ord, cur.current_cell(ord))?;
                 }
             }
-            while self.pos < ep.changes.len() && ep.changes.hours[self.pos] < hour {
-                self.pos += 1;
+            let mut sink = HourEpochSink { target: hour, f: &mut f, io_err: None };
+            cur.advance(hour, &mut sink).map_err(io::Error::from)?;
+            if let Some(err) = sink.io_err {
+                return Err(err);
             }
-            while self.pos < ep.changes.len() && ep.changes.hours[self.pos] == hour {
-                let (_, ord, cell) = ep.change(self.pos);
-                self.pos += 1;
-                f(ord, cell)?;
-            }
-            ep.last == hour
+            self.cursor_last == hour
         } else {
             false
         };
-        if drop_after && let Some(ep) = self.epoch.take() {
-            self.prev_last = Some(ep.last);
+        if drop_after {
+            self.cursor = None;
+            self.prev_last = Some(self.cursor_last);
         }
         Ok(())
     }
@@ -920,18 +1220,18 @@ impl TableStream {
                 apply_standing(store, lex, tdir, tidx, is_first, hour, &mut st.standing_pos, &mut st.last_standing, &mut st.current_status)?;
                 if is_first {
                     st.born_scratch.clear();
-                    if let Some(ep) = &st.alive.epoch {
-                        let slot_ep = st.slot_col.as_ref().and_then(|sc| sc.epoch.as_ref());
-                        let read_ep = st.read_col.as_ref().and_then(|rc| rc.epoch.as_ref());
+                    if let Some(ep) = &st.alive.cursor {
+                        let slot_ep = st.slot_col.as_ref().and_then(|sc| sc.cursor.as_ref());
+                        let read_ep = st.read_col.as_ref().and_then(|rc| rc.cursor.as_ref());
                         for ord in 0..ep.keys() as u32 {
-                            if matches!(ep.snapshot_cell(ord), FCell::Value(FValue::Number(_))) {
-                                let target = slot_ep.and_then(|sep| match sep.snapshot_cell(ord) {
+                            if matches!(ep.current_cell(ord), FCell::Value(FValue::Number(_))) {
+                                let target = slot_ep.and_then(|sep| match sep.current_cell(ord) {
                                     FCell::Value(FValue::Number(v)) => u32::try_from(v).ok(),
                                     _ => None,
                                 });
                                 birth_state_row(store, tidx, &mut st.ord_to_slot, &st.missing_cols, ord, st.keys[ord as usize], target)?;
                                 if let Some(rep) = read_ep
-                                    && matches!(rep.snapshot_cell(ord), FCell::Value(FValue::Number(1)))
+                                    && matches!(rep.current_cell(ord), FCell::Value(FValue::Number(1)))
                                 {
                                     st.read_flags[ord as usize] = true;
                                 }
@@ -940,12 +1240,12 @@ impl TableStream {
                         }
                     }
                     for (col, cs) in &mut st.val_cols {
-                        if let Some(ep) = &cs.epoch {
+                        if let Some(ep) = &cs.cursor {
                             let kind = store.kinds(tidx)[*col];
                             for &ord in &st.born_scratch {
                                 let slot = st.ord_to_slot[ord as usize];
                                 if slot != UNPLACED
-                                    && let Some(val) = fcell_to_store(store, kind, ep.snapshot_cell(ord))?
+                                    && let Some(val) = fcell_to_store(store, kind, ep.current_cell(ord))?
                                 {
                                     store.table(tidx)?.put_value(slot, *col, val)?;
                                 }
@@ -1244,27 +1544,31 @@ struct ShardWorker<'a> {
     writer: ShardWriter<'a>,
     capture_at: BTreeMap<Hour, CaptureNeed>,
     captured: HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
+    hour_stores: HashMap<Hour, CompressedBlob>,
     seeded_ok: HashMap<String, bool>,
 }
 
 impl<'a> ShardWorker<'a> {
-    #[expect(clippy::too_many_arguments, reason = "capturing a checkpoint takes the worker kind, run id, captured map, live store, hour, need, facts, and drop flag")]
+    #[expect(clippy::too_many_arguments, reason = "capturing a checkpoint takes the worker kind, run id, captured map, hour stores, live store, hour, need, facts, and drop flag")]
     fn capture_hour(
         kind: &mut WorkerKind,
         run_id: RunId,
         captured: &mut HashMap<Hour, HashMap<String, DatasetCheckpoint>>,
+        hour_stores: &mut HashMap<Hour, CompressedBlob>,
         store: &Store,
         hour: Hour,
         need: CaptureNeed,
         facts: &Facts,
         drop_live: bool,
     ) -> io::Result<()> {
-        let WorkerKind::Datasets { datasets, .. } = kind else { return Ok(()) };
+        let WorkerKind::Datasets { datasets, driver } = kind else { return Ok(()) };
+        let has_log_input = driver.tables().iter().any(|(table, ..)| LOGS.contains(table));
         let entry = captured.entry(hour).or_default();
         let mut replay_names: Vec<String> = Vec::new();
         let mut replay_regs: Vec<Registration> = Vec::new();
         let mut replay_folds: Vec<Folding> = Vec::new();
         let mut replay_counts: Vec<usize> = Vec::new();
+        let mut need_store_snapshot = false;
         for dataset in datasets.iter_mut() {
             if dataset.carry.is_none() {
                 if drop_live {
@@ -1291,48 +1595,67 @@ impl<'a> ShardWorker<'a> {
                 continue;
             }
             if dataset.fold.reach() == Some(1) {
-                let kept = dataset.fold.kept();
-                if drop_live {
-                    dataset.fold = Folding::Off;
-                    dataset.writer = Writer::Withheld;
-                }
-                if let Some(kept) = kept {
-                    let mut ok = true;
-                    let start = replay_folds.len();
-                    for _ in 0..fold_uses {
-                        let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
-                        if fold.import_kept(&kept).is_err() {
-                            ok = false;
-                            break;
+                if !has_log_input {
+                    let blob = compress_records(|put| dataset.fold.export_kept_records(put));
+                    if drop_live {
+                        dataset.fold = Folding::Off;
+                        dataset.writer = Writer::Withheld;
+                    }
+                    let fold = match blob {
+                        Some(blob) => {
+                            need_store_snapshot = true;
+                            FoldSnapshot::Kept(blob)
                         }
-                        replay_regs.push(dataset.registration);
-                        replay_folds.push(fold);
-                    }
-                    drop(kept);
-                    if ok {
-                        replay_names.push(dataset.name.clone());
-                        replay_counts.push(fold_uses);
-                        entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
-                    } else {
-                        replay_regs.truncate(start);
-                        replay_folds.truncate(start);
-                        entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
-                    }
+                        None => FoldSnapshot::None,
+                    };
+                    entry.insert(dataset.name.clone(), DatasetCheckpoint { fold, writer });
                 } else {
-                    entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                    let kept = dataset.fold.kept();
+                    if drop_live {
+                        dataset.fold = Folding::Off;
+                        dataset.writer = Writer::Withheld;
+                    }
+                    if let Some(kept) = kept {
+                        let mut ok = true;
+                        let start = replay_folds.len();
+                        for _ in 0..fold_uses {
+                            let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                            if fold.import_kept(&kept).is_err() {
+                                ok = false;
+                                break;
+                            }
+                            replay_regs.push(dataset.registration);
+                            replay_folds.push(fold);
+                        }
+                        drop(kept);
+                        if ok {
+                            replay_names.push(dataset.name.clone());
+                            replay_counts.push(fold_uses);
+                            entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                        } else {
+                            replay_regs.truncate(start);
+                            replay_folds.truncate(start);
+                            entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                        }
+                    } else {
+                        entry.insert(dataset.name.clone(), DatasetCheckpoint { fold: FoldSnapshot::None, writer });
+                    }
                 }
             } else {
-                let records = dataset.fold.records();
+                let blob = compress_records(|put| dataset.fold.export_records(put));
                 if drop_live {
                     dataset.fold = Folding::Off;
                     dataset.writer = Writer::Withheld;
                 }
-                let fold = match records {
-                    Some(records) => FoldSnapshot::Whole(records),
+                let fold = match blob {
+                    Some(blob) => FoldSnapshot::Whole(blob),
                     None => FoldSnapshot::None,
                 };
                 entry.insert(dataset.name.clone(), DatasetCheckpoint { fold, writer });
             }
+        }
+        if need_store_snapshot && !hour_stores.contains_key(&hour) {
+            hour_stores.insert(hour, snapshot_store(store, driver.tables()));
         }
         if !replay_folds.is_empty() {
             let mut replay_driver = Driver::new_serial(&replay_regs, facts);
@@ -1388,12 +1711,17 @@ impl<'a> ShardWorker<'a> {
         if hour < run_through
             && let Some(&uses) = self.capture_at.get(&hour)
         {
-            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, store, hour, uses, facts, false)?;
+            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, &mut self.hour_stores, store, hour, uses, facts, false)?;
         }
         Ok(())
     }
 
-    fn finish(mut self, store: &Store, through: Hour, facts: &Facts) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>)> {
+    fn finish(
+        mut self,
+        store: &Store,
+        through: Hour,
+        facts: &Facts,
+    ) -> io::Result<(FormShard, HashMap<String, bool>, HashMap<Hour, HashMap<String, DatasetCheckpoint>>, HashMap<Hour, CompressedBlob>)> {
         if let WorkerKind::Datasets { datasets, .. } = &mut self.kind {
             let (reg, rw) = self.writer.run_with_forms();
             let mut ft = FormTables::new(reg, rw);
@@ -1406,9 +1734,9 @@ impl<'a> ShardWorker<'a> {
         }
         let shard = self.writer.finish(through)?;
         if let Some(&uses) = self.capture_at.get(&through) {
-            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, store, through, uses, facts, true)?;
+            Self::capture_hour(&mut self.kind, self.run_id, &mut self.captured, &mut self.hour_stores, store, through, uses, facts, true)?;
         }
-        Ok((shard, self.seeded_ok, self.captured))
+        Ok((shard, self.seeded_ok, self.captured, self.hour_stores))
     }
 }
 
@@ -1714,6 +2042,7 @@ fn rebuild_bucket_run<'a>(
                 writer: sw,
                 capture_at: BTreeMap::new(),
                 captured: HashMap::new(),
+                hour_stores: HashMap::new(),
                 seeded_ok: HashMap::new(),
             },
             tables,
@@ -1740,6 +2069,12 @@ fn rebuild_bucket_run<'a>(
             }
         }
 
+        let driver = {
+            let items: Vec<(Registration, &dataset::Instance)> = group.iter().map(|d| (d.registration, &d.instance)).collect();
+            Driver::new_serial_for(&items, facts)
+        };
+        let tables = driver.tables().to_vec();
+
         let mut seeded_ok: HashMap<String, bool> = HashMap::new();
         match (&dir.start.join, parent_seed) {
             (None, _) => {
@@ -1754,91 +2089,191 @@ fn rebuild_bucket_run<'a>(
             }
             (Some(join), Some((plan, parent))) if join.carried && !carried_locs.is_empty() => {
                 let read = plan.read;
+                let mut replay_first: Vec<usize> = Vec::new();
+                let mut replay_read: Vec<usize> = Vec::new();
+                let mut loaded_first_set: BTreeSet<usize> = BTreeSet::new();
+                let mut outcomes: HashMap<usize, Result<(), String>> = HashMap::new();
+
                 for &d in &carried_locs {
                     let dataset = &mut group[d];
                     let name = dataset.name.clone();
-                    let outcome: Result<(), String> = if !parent.seeded_ok.get(&name).copied().unwrap_or(false) {
-                        Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"))
+                    if !parent.seeded_ok.get(&name).copied().unwrap_or(false) {
+                        outcomes.insert(d, Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on")));
                     } else if read < parent.parent_first {
-                        Err(format!("the earlier session began after hour {read}"))
-                    } else if parent.checkpoints.get(&read).and_then(|map| map.get(&name)).is_some() {
-                        let loaded_at_first = if plan.load_hour_follows && dataset.fold.takes_up_load_hour() {
-                            match parent.checkpoints.get_mut(&first).and_then(|map| map.get_mut(&name)).map(|c| &mut c.fold) {
-                                Some(FoldSnapshot::Ready(folds)) => {
-                                    if let Some(mut at_fold) = folds.pop() {
-                                        at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
-                                        dataset.fold = at_fold;
-                                        true
-                                    } else {
-                                        false
-                                    }
+                        outcomes.insert(d, Err(format!("the earlier session began after hour {read}")));
+                    } else if parent.checkpoints.get(&read).and_then(|map| map.get(&name)).is_none() {
+                        outcomes.insert(d, Err(format!("the earlier session holds no carried state of {name}")));
+                    } else if plan.load_hour_follows && dataset.fold.takes_up_load_hour() {
+                        match parent.checkpoints.get_mut(&first).and_then(|map| map.get_mut(&name)).map(|c| &mut c.fold) {
+                            Some(FoldSnapshot::Ready(folds)) => {
+                                if let Some(mut at_fold) = folds.pop() {
+                                    at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                    dataset.fold = at_fold;
+                                    loaded_first_set.insert(d);
                                 }
-                                Some(FoldSnapshot::Whole(load_records)) => {
+                            }
+                            Some(FoldSnapshot::Kept(blob)) if parent.hour_stores.contains_key(&first) => {
+                                if let Ok(load_records) = decompress_records(blob) {
                                     let mut at_fold = Folding::open(dataset.registration, &dataset.instance, facts);
-                                    if at_fold.import(load_records).is_ok() {
-                                        at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                    if at_fold.import_kept(&load_records).is_ok() {
                                         dataset.fold = at_fold;
-                                        true
-                                    } else {
-                                        false
+                                        replay_first.push(d);
+                                        loaded_first_set.insert(d);
                                     }
                                 }
-                                _ => false,
                             }
-                        } else {
-                            false
-                        };
-                        let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
-                        let imported = if loaded_at_first {
-                            if let FoldSnapshot::Ready(folds) = &mut cp.fold {
-                                let _ = folds.pop();
-                            }
-                            Ok(())
-                        } else {
-                            match &mut cp.fold {
-                                FoldSnapshot::Ready(folds) => match folds.pop() {
-                                    Some(mut ready) => {
-                                        ready.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
-                                        for hour in carry::gaps(read, first) {
-                                            ready.gap(hour);
-                                        }
-                                        dataset.fold = ready;
-                                        Ok(())
+                            Some(FoldSnapshot::Whole(blob)) => {
+                                if let Ok(load_records) = decompress_records(blob) {
+                                    let mut at_fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                                    if at_fold.import(&load_records).is_ok() {
+                                        at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                        dataset.fold = at_fold;
+                                        loaded_first_set.insert(d);
                                     }
-                                    None => Err(format!("the earlier session holds no carried state of {name}")),
-                                },
-                                FoldSnapshot::Whole(records) => dataset.fold.import(records).map(|()| {
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                if !replay_first.is_empty()
+                    && let Some(store_blob) = parent.hour_stores.get(&first)
+                {
+                    let replay_store = restore_store(store_blob, first, &tables)?;
+                    let mut replay_driver = {
+                        let items: Vec<(Registration, &dataset::Instance)> = replay_first.iter().map(|&d| (group[d].registration, &group[d].instance)).collect();
+                        Driver::new_serial_for(&items, facts)
+                    };
+                    let mut extracted: Vec<Folding> = replay_first.iter().map(|&d| std::mem::replace(&mut group[d].fold, Folding::Off)).collect();
+                    {
+                        let mut refs: Vec<&mut Folding> = extracted.iter_mut().collect();
+                        replay_driver.hour(first, false, &replay_store, &mut refs)?;
+                    }
+                    let mut scratch = Vec::new();
+                    for (d, mut fold) in replay_first.into_iter().zip(extracted) {
+                        back::settle_replayed(&mut fold, &mut scratch);
+                        fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                        group[d].fold = fold;
+                    }
+                    drop(replay_store);
+                }
+
+                for &d in &carried_locs {
+                    if outcomes.contains_key(&d) {
+                        continue;
+                    }
+                    let dataset = &mut group[d];
+                    let name = dataset.name.clone();
+                    let cp = parent.checkpoints.get_mut(&read).and_then(|map| map.get_mut(&name)).expect("checked present");
+                    if loaded_first_set.contains(&d) {
+                        if let FoldSnapshot::Ready(folds) = &mut cp.fold {
+                            let _ = folds.pop();
+                        }
+                        outcomes.insert(d, Ok(()));
+                        continue;
+                    }
+                    match &mut cp.fold {
+                        FoldSnapshot::Ready(folds) => match folds.pop() {
+                            Some(mut ready) => {
+                                ready.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
+                                for hour in carry::gaps(read, first) {
+                                    ready.gap(hour);
+                                }
+                                dataset.fold = ready;
+                                outcomes.insert(d, Ok(()));
+                            }
+                            None => {
+                                outcomes.insert(d, Err(format!("the earlier session holds no carried state of {name}")));
+                            }
+                        },
+                        FoldSnapshot::Kept(blob) => {
+                            if !parent.hour_stores.contains_key(&read) {
+                                outcomes.insert(d, Err(format!("the earlier session holds no carried state of {name}")));
+                            } else {
+                                match decompress_records(blob) {
+                                    Ok(records) => match dataset.fold.import_kept(&records) {
+                                        Ok(()) => {
+                                            replay_read.push(d);
+                                        }
+                                        Err(err) => {
+                                            outcomes.insert(d, Err(err));
+                                        }
+                                    },
+                                    Err(err) => {
+                                        outcomes.insert(d, Err(err.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                        FoldSnapshot::Whole(blob) => {
+                            let res = decompress_records(blob).map_err(|e| e.to_string()).and_then(|records| {
+                                dataset.fold.import(&records).map(|()| {
                                     dataset.fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
                                     for hour in carry::gaps(read, first) {
                                         dataset.fold.gap(hour);
                                     }
-                                }),
-                                FoldSnapshot::None => Err(format!("the earlier session holds no carried state of {name}")),
-                            }
-                        };
-                        if imported.is_ok() {
-                            let (reg, rw) = sw.run_with_forms();
-                            let mut ft = FormTables::new(reg, rw);
-                            match &cp.writer {
-                                WriterSnapshot::Series(lines, dark) => {
-                                    if let Some(series_name) = RecordedForms::series_name(dataset) {
-                                        RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines.clone(), dark.clone()));
-                                    }
-                                }
-                                WriterSnapshot::History(spans) => {
-                                    RecordedForms::inherit_history_in_memory(dataset, read, first, spans.clone());
-                                }
-                                WriterSnapshot::Log(known) => {
-                                    RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known.clone());
-                                }
-                                WriterSnapshot::None => {}
-                            }
+                                })
+                            });
+                            outcomes.insert(d, res);
                         }
-                        imported
-                    } else {
-                        Err(format!("the earlier session holds no carried state of {name}"))
+                        FoldSnapshot::None => {
+                            outcomes.insert(d, Err(format!("the earlier session holds no carried state of {name}")));
+                        }
+                    }
+                }
+
+                if !replay_read.is_empty()
+                    && let Some(store_blob) = parent.hour_stores.get(&read)
+                {
+                    let replay_store = restore_store(store_blob, read, &tables)?;
+                    let mut replay_driver = {
+                        let items: Vec<(Registration, &dataset::Instance)> = replay_read.iter().map(|&d| (group[d].registration, &group[d].instance)).collect();
+                        Driver::new_serial_for(&items, facts)
                     };
+                    let mut extracted: Vec<Folding> = replay_read.iter().map(|&d| std::mem::replace(&mut group[d].fold, Folding::Off)).collect();
+                    {
+                        let mut refs: Vec<&mut Folding> = extracted.iter_mut().collect();
+                        replay_driver.hour(read, false, &replay_store, &mut refs)?;
+                    }
+                    let mut scratch = Vec::new();
+                    for (d, mut fold) in replay_read.into_iter().zip(extracted) {
+                        back::settle_replayed(&mut fold, &mut scratch);
+                        fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: read });
+                        for hour in carry::gaps(read, first) {
+                            fold.gap(hour);
+                        }
+                        group[d].fold = fold;
+                        outcomes.insert(d, Ok(()));
+                    }
+                    drop(replay_store);
+                }
+
+                for &d in &carried_locs {
+                    let dataset = &mut group[d];
+                    let name = dataset.name.clone();
+                    let outcome = outcomes.remove(&d).unwrap_or_else(|| Err(format!("the earlier session holds no carried state of {name}")));
                     let ok = outcome.is_ok();
+                    if ok
+                        && let Some(cp) = parent.checkpoints.get(&read).and_then(|map| map.get(&name))
+                    {
+                        let (reg, rw) = sw.run_with_forms();
+                        let mut ft = FormTables::new(reg, rw);
+                        match &cp.writer {
+                            WriterSnapshot::Series(lines, dark) => {
+                                if let Some(series_name) = RecordedForms::series_name(dataset) {
+                                    RecordedForms::inherit_series(dataset, &mut ft, &series_name, read, first, (lines.clone(), dark.clone()));
+                                }
+                            }
+                            WriterSnapshot::History(spans) => {
+                                RecordedForms::inherit_history_in_memory(dataset, read, first, spans.clone());
+                            }
+                            WriterSnapshot::Log(known) => {
+                                RecordedForms::inherit_log_in_memory(dataset, &mut ft, join.parent, read, known.clone());
+                            }
+                            WriterSnapshot::None => {}
+                        }
+                    }
                     if !ok {
                         dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
                         dataset.at_load = None;
@@ -1852,6 +2287,7 @@ fn rebuild_bucket_run<'a>(
                 }
                 if drop_parent_after_seed {
                     parent.checkpoints.clear();
+                    parent.hour_stores.clear();
                     parent.seeded_ok.clear();
                 }
             }
@@ -1867,9 +2303,6 @@ fn rebuild_bucket_run<'a>(
             }
         }
 
-        let regs: Vec<Registration> = group.iter().map(|d| d.registration).collect();
-        let driver = Driver::new_serial(&regs, facts);
-        let tables = driver.tables().to_vec();
         (
             ShardWorker {
                 kind: WorkerKind::Datasets { datasets: group, driver: Box::new(driver) },
@@ -1878,6 +2311,7 @@ fn rebuild_bucket_run<'a>(
                 writer: sw,
                 capture_at: capture_at.clone(),
                 captured: HashMap::new(),
+                hour_stores: HashMap::new(),
                 seeded_ok,
             },
             tables,
@@ -1976,9 +2410,9 @@ fn rebuild_bucket_run<'a>(
 
     drop(streams);
     check_cancelled(cancel)?;
-    let (shard, seeded, captured) = worker.finish(&store, through, facts)?;
+    let (shard, seeded, captured, hour_stores) = worker.finish(&store, through, facts)?;
     drop(store);
-    let handoff = (!capture_at.is_empty()).then_some(RunHandoff { parent_first: first, seeded_ok: seeded, checkpoints: captured });
+    let handoff = (!capture_at.is_empty()).then_some(RunHandoff { parent_first: first, seeded_ok: seeded, checkpoints: captured, hour_stores });
     Ok((shard, handoff))
 }
 
