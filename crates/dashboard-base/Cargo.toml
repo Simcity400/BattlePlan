@@ -65,10 +65,10 @@ serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 rmp-serde.workspace = true
 rmp = "0.8"
-ts-rs = "11.1"
+ts-rs = "12.0"
 uuid = { workspace = true, features = ["v4"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
-zstd = "0.13"
+zstd = "0.14"
 
 [dev-dependencies]
 engine-native.workspace = true
@@ -99,7 +99,7 @@ dashboard-effects = { workspace = true, features = ["test-support"] }
 dashboard-text = { workspace = true, features = ["test-support"] }
 png.workspace = true
 
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 proc-macro2 = "1"
 
 [lints]

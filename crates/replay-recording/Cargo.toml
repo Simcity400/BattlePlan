@@ -22,7 +22,7 @@ replay-data.workspace = true
 replay-frame.workspace = true
 replay-spool.workspace = true
 serde = { workspace = true, features = ["derive"] }
-zstd = "0.13"
+zstd = "0.14"
 
 [dev-dependencies]
 recorder-derive.workspace = true

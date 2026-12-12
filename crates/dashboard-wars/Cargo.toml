@@ -43,7 +43,7 @@ replay-frame = { workspace = true }
 replay-looks = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
-ts-rs = "11.1"
+ts-rs = "12.0"
 
 [dev-dependencies]
 content-reader-layers = { workspace = true, features = ["test-support"] }

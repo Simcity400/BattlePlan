@@ -22,7 +22,7 @@ replay-capture-spool.workspace = true
 recorder-derive.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
-zstd = "0.13"
+zstd = "0.14"
 
 [lints]
 workspace = true

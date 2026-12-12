@@ -32,7 +32,7 @@ replay-data = { workspace = true }
 replay-frame = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
-ts-rs = "11.1"
+ts-rs = "12.0"
 
 [dev-dependencies]
 replay = { workspace = true, features = ["test-support"] }

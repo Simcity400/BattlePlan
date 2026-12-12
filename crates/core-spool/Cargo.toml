@@ -15,12 +15,12 @@ path = "src/bench/main.rs"
 
 [dependencies]
 crc32fast = "1.5"
-lz4_flex = { version = "0.11.6", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 replay-data.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true
-zstd = "0.13"
+zstd = "0.14"
 
 [lints]
 workspace = true

@@ -31,7 +31,7 @@ content-reader-settings.workspace = true
 replay-spool.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
-ts-rs = "11.1"
+ts-rs = "12.0"
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
