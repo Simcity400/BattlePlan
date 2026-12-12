@@ -244,6 +244,16 @@ fn produced_detail_window_switches_count_refits_and_periods_and_distinguishes_ze
     let zero_win = zero_access.iter().find(|w| w.id == zero_id).unwrap();
     assert!(zero_win.nodes.iter().any(|n| n.name.contains("Nothing delivered")), "zero country distinguishes empty from missing");
 
+    let (partial_id, partial_wants) = bench.open(production::PRODUCED, "KQD#3", 24);
+    let [Wanted::Produced { seq: partial_seq, .. }] = partial_wants.as_slice() else { panic!("partial read") };
+    let partial = CountryProducedSnapshot { hour: 24, country_recorded: true, world_rockets: false, ..Default::default() };
+    bench.host.deliver_produced(partial_id, *partial_seq, Ok(ProducedRead { now: Some(partial), before: None, before_hour: None }));
+    bench.sync();
+    let partial_access = bench.host.access(&bench.details, 1.0);
+    let partial_win = partial_access.iter().find(|w| w.id == partial_id).unwrap();
+    assert!(partial_win.nodes.iter().any(|n| n.name == NOT_RECORDED));
+    assert!(!partial_win.nodes.iter().any(|n| n.name.contains("Nothing delivered")));
+
     let (err_id, err_wants) = bench.open(production::PRODUCED, "KQC#2", 24);
     let [Wanted::Produced { seq: eseq, .. }] = err_wants.as_slice() else { panic!("err read") };
     bench.host.deliver_produced(err_id, *eseq, Err(Missing::Refused("table temporarily unavailable".into())));

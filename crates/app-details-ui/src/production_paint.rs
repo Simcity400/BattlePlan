@@ -260,7 +260,11 @@ fn lay_produced_body(
     let fig_style = tokens.type_scale.get(TypeRole::Figure);
     let quiet_style = tokens.type_scale.get(TypeRole::Label);
 
-    if !view.recorded {
+    let total_amount = match count {
+        ProducedCount::Ic => view.ic_total,
+        ProducedCount::Units => view.units_total,
+    };
+    if !view.recorded || (view.models.is_empty() && total_amount.value.is_none()) {
         return lay_message(b, body, scroll, NOT_RECORDED, ColourRole::Missing, tokens, chrome, text, nodes);
     }
 
@@ -284,10 +288,6 @@ fn lay_produced_body(
         y += box_h;
     }
 
-    let total_amount = match count {
-        ProducedCount::Ic => view.ic_total,
-        ProducedCount::Units => view.units_total,
-    };
     let (total_text, _, total_missing) = format_produced_amount(total_amount, count);
     let total_h = row_h;
     if y + total_h > body.y0 && y < body.y1 {
@@ -309,7 +309,7 @@ fn lay_produced_body(
     });
     y += total_h;
 
-    if view.models.is_empty() {
+    if view.models.is_empty() && !total_amount.at_least() {
         let empty = format!("Nothing delivered at {date_text}.");
         let shaped = text.shape(&empty, &body_style, Some((w - pad - pad).max(0.0)));
         if y + row_h > body.y0 && y < body.y1 {

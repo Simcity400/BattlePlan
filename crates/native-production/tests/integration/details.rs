@@ -317,6 +317,9 @@ fn produced_models_dataset_handles_refit_periods_rockets_slot_swaps_and_missing_
     let no_rockets = produced::read_country_snapshot(&by_hour[&(BASE_HOUR + 26)], "KQA#1", BASE_HOUR + 26, false).unwrap().unwrap();
     assert!(!no_rockets.world_rockets, "unavailable RocketProductionOutput marks world_rockets false while keeping factory designs");
     assert!(no_rockets.models.contains_key(&(false, CARBINE)));
+    let incomplete = evaluate_produced(&no_rockets, None, ProducedMeasure::Total, false, None);
+    assert_eq!(incomplete.units_total.reason, Some(ProducedUnknown::RocketTableUnavailable));
+    assert_eq!(incomplete.models.iter().find(|m| m.variant == CARBINE).unwrap().units.value, Some(160));
 }
 
 #[test]

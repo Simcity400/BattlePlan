@@ -333,6 +333,12 @@ impl CountryProducedSnapshot {
         (self.lines_coverage.and_then(|row| row.observation), self.rocket_coverage[1].and_then(|row| row.observation))
     }
 
+    fn coverage(&self, choice: ProducedChoice) -> Counted {
+        let lines = design_amount(self.country_recorded, self.lines_coverage, &[], self.hour, choice);
+        let rockets = rocket_amount(self.world_rockets, self.rocket_coverage, None, self.hour, choice.count);
+        (lines.plus(rockets), self.observation())
+    }
+
     pub fn amount(&self, key: (bool, u64), choice: ProducedChoice) -> Counted {
         let amount = if key.0 {
             let row = self.models.get(&key).and_then(|m| m.rocket_row);
@@ -424,18 +430,15 @@ pub fn evaluate_produced(
             ic: ProducedAmount::from_amount(ic).bounded(bounded),
         });
     }
-    let country_base = |snap: &CountryProducedSnapshot| -> Amount {
-        if !snap.country_recorded {
-            return Amount::Unknown(ProducedUnknown::NotRecorded);
-        }
-        Amount::Known(0)
+    let total = |sum: Amount, choice| {
+        let coverage = now.coverage(choice);
+        let base = if whole_total {
+            coverage.0
+        } else {
+            difference(coverage, before.map(|prev| prev.coverage(choice)))
+        };
+        ProducedAmount::from_amount(sum.plus(base)).bounded(bounded)
     };
-    let window_base = if whole_total {
-        Amount::Known(0)
-    } else {
-        before.map_or(Amount::Unknown(ProducedUnknown::WindowIncomplete), country_base)
-    };
-    let base = country_base(now).plus(window_base);
     ProducedDetailView {
         hour: now.hour,
         country_name: now.country_name.clone(),
@@ -445,8 +448,8 @@ pub fn evaluate_produced(
         recorded: now.country_recorded,
         observation: from_hour.or(lines_obs),
         partial_interval,
-        ic_total: ProducedAmount::from_amount(base.plus(ic_sum)).bounded(bounded),
-        units_total: ProducedAmount::from_amount(base.plus(units_sum)).bounded(bounded),
+        ic_total: total(ic_sum, ic_choice),
+        units_total: total(units_sum, units_choice),
         models,
     }
 }
@@ -612,7 +615,7 @@ pub fn daily_gain(
     balance: i64,
 ) -> Option<i64> {
     let count = active_factories.min(max_factories).max(0) as usize;
-    if factory_efficiencies.len() < count {
+    if factory_efficiencies.len() < count || (count > 0 && start > cap) {
         return None;
     }
     let mut sum = 0_i64;
@@ -1048,23 +1051,30 @@ pub fn project_factor_group(
             ))
         }
         "daily" => {
-            let daily = start
-                .zip(cap)
+            let bounds = start.zip(cap).map(|(start, cap)| (fixed5_to_q15(start), fixed5_to_q15(cap)));
+            let daily = bounds
                 .zip(gain)
                 .and_then(|((start, cap), gain)| {
                     daily_gain(
                         &line.factory_efficiencies,
                         run.active_factories,
                         run.max_factories,
-                        fixed5_to_q15(start),
-                        fixed5_to_q15(cap),
+                        start,
+                        cap,
                         gain,
                         fixed5_to_q15(country.balance_raw),
                     )
                 })
                 .map(q15_to_fixed5);
             let parts = daily.map(|v| vec![part("native", "Per-factory growth and clamp", v)]).unwrap_or_default();
-            Some(build_group("daily", daily, parts, "%", "Per-factory tooltip calculation; summed admitted gains are divided by the active factory count."))
+            let note = if daily.is_none() && bounds.is_some_and(|(start, cap)| start > cap) {
+                let reason = "Daily gain is unavailable because starting efficiency exceeds the cap.";
+                warnings.insert(reason.to_owned());
+                reason
+            } else {
+                "Per-factory tooltip calculation; summed admitted gains are divided by the active factory count."
+            };
+            Some(build_group("daily", daily, parts, "%", note))
         }
         "retention-0" | "retention-1" | "retention-2" | "retention-3" => {
             let index = match selected {
@@ -1529,6 +1539,18 @@ mod tests {
         assert!(zero.models.is_empty());
         assert_eq!(zero.ic_total.value, Some(0));
         assert_eq!(zero.ic_total.reason, None);
+
+        let mut unread = empty_now.clone();
+        unread.lines_coverage = Some(ProductionCoverage { observation: Some(start), spending_unknown_from: Some(h_now), reason: REASON_LOST_OUTPUT, ..Default::default() });
+        let incomplete = evaluate_produced(&unread, None, ProducedMeasure::Total, false, None);
+        assert_eq!(incomplete.ic_total.reason, Some(ProducedUnknown::LostOutput));
+        assert_eq!(incomplete.units_total.value, Some(0), "units were fully recorded");
+
+        let mut before = snapshot_with(h_before, Some(start), vec![]);
+        before.rocket_coverage[0] = Some(ProductionCoverage { units_unknown_from: Some(h_before), reason: REASON_ROCKET_INPUT_INEXACT, ..Default::default() });
+        let week = evaluate_produced(&empty_now, Some(&before), ProducedMeasure::Week, false, None);
+        assert_eq!(week.units_total.reason, Some(ProducedUnknown::RocketInputInexact));
+        assert_eq!(week.ic_total.value, Some(0));
     }
 
     #[test]
@@ -1584,6 +1606,22 @@ mod tests {
         let second = factory_gain(1_638_400, 3_276_800, 32_768, 32_768).unwrap();
         assert!(first > 0);
         assert_eq!(daily_gain(&[3_276_800, 1_638_400], 4, 2, 0, 3_276_800, 32_768, 32_768), Some(second / 4));
+
+        let country = CountryModifiersInput {
+            base_start: 10,
+            base_cap: 50,
+            trees: vec![
+                make_tree(keys::PRODUCTION_FACTORY_START_EFFICIENCY_FACTOR, 0),
+                make_tree(keys::PRODUCTION_FACTORY_MAX_EFFICIENCY_FACTOR, -50_000),
+                make_tree(keys::PRODUCTION_FACTORY_EFFICIENCY_GAIN_FACTOR, 0),
+            ],
+            ..Default::default()
+        };
+        let line = LineModifiersInput { factory_efficiencies: vec![327_680], ..Default::default() };
+        let run = LineRunInput { active_factories: 1, max_factories: 1, ..Default::default() };
+        let (daily, warnings) = project_factor_group(&country, &line, &run, None, "daily");
+        assert_eq!(daily.unwrap().total_raw, None);
+        assert!(warnings.iter().any(|why| why.contains("starting efficiency exceeds the cap")));
 
         let mut wide = vec![part("first", "First", i64::MAX), part("second", "Second", 1)];
         reconcile_residual(&mut wide, i64::MIN, "wide");
