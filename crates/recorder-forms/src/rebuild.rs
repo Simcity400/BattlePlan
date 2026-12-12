@@ -803,7 +803,6 @@ fn rebuild_into_writer<S: Sink + Send>(
     } else {
         Arc::default()
     };
-    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: &shared };
     let handoff_template = if stale.any_branch_carried {
         plan_handoffs(src, &ordered_runs)
     } else {
@@ -820,6 +819,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         .collect::<io::Result<Vec<_>>>()?;
     let run_shards: Vec<Mutex<Vec<Option<FormShard>>>> = ordered_runs.iter().map(|_| Mutex::new((0..bucket_count).map(|_| None).collect())).collect();
     let queue = BudgetQueue::new(buckets, process_headroom_mb());
+    let cfg = RunRebuildConfig { facts: &facts, codec, tracker: &tracker, shared: &shared, queue: &queue };
     let cancel = tracker.cancel_flag();
     let n_threads = threads.min(bucket_count).max(1);
 
@@ -1924,6 +1924,7 @@ struct BudgetState {
     pending: Vec<BucketTask>,
     used: usize,
     active: usize,
+    paused: usize,
     error: Option<io::Error>,
 }
 
@@ -1938,12 +1939,30 @@ struct BudgetQueue {
 impl BudgetQueue {
     fn new(pending: Vec<BucketTask>, headroom: usize) -> Self {
         Self {
-            limit: headroom * 2 / 3,
-            reserve: headroom / 4,
-            state: Mutex::new(BudgetState { pending, used: 0, active: 0, error: None }),
+            limit: headroom * 3 / 5,
+            reserve: headroom / 5,
+            state: Mutex::new(BudgetState { pending, used: 0, active: 0, paused: 0, error: None }),
             cv: Condvar::new(),
             aborted: AtomicBool::new(false),
         }
+    }
+
+    fn available(&self, state: &BudgetState) -> usize {
+        if state.active == state.paused {
+            usize::MAX
+        } else {
+            process_headroom_mb().saturating_sub(self.reserve)
+        }
+    }
+
+    fn resume_run(&self, cost: usize, cancel: Option<&AtomicBool>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.paused += 1;
+        while cost > self.available(&state) && !self.aborted.load(Ordering::Acquire) && cancel.is_none_or(|flag| !flag.load(Ordering::Acquire)) {
+            let (next, _) = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner);
+            state = next;
+        }
+        state.paused -= 1;
     }
 
     fn take_next(&self, cancel: Option<&AtomicBool>) -> Option<BucketTask> {
@@ -1955,10 +1974,12 @@ impl BudgetQueue {
             if state.pending.is_empty() {
                 return None;
             }
-            let available = if state.active == 0 {
+            let available = if state.paused > 0 {
+                0
+            } else if state.active == 0 {
                 usize::MAX
             } else {
-                self.limit.saturating_sub(state.used).min(process_headroom_mb().saturating_sub(self.reserve))
+                self.limit.saturating_sub(state.used).min(self.available(&state))
             };
             let idx = state.pending.iter().position(|task| task.mem_mb <= available);
             if let Some(idx) = idx {
@@ -2080,9 +2101,9 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
     }
 
     tasks.sort_by(|a, b| {
-        b.cpu
-            .cmp(&a.cpu)
-            .then_with(|| b.mem_mb.cmp(&a.mem_mb))
+        (b.cpu * b.mem_mb)
+            .cmp(&(a.cpu * a.mem_mb))
+            .then_with(|| b.cpu.cmp(&a.cpu))
             .then_with(|| b.engaged.cmp(&a.engaged))
             .then_with(|| a.forms.first().map(|s| s.name.as_str()).cmp(&b.forms.first().map(|s| s.name.as_str())))
     });
@@ -2093,6 +2114,7 @@ fn plan_buckets(stale: &StaleForms) -> Vec<BucketTask> {
 }
 
 struct RunRebuildConfig<'a> {
+    queue: &'a BudgetQueue,
     shared: &'a Arc<SharedTexts>,
     facts: &'a Facts,
     codec: Option<Codec>,
@@ -2114,6 +2136,12 @@ fn run_bucket_all_runs<'a>(
     let mut remaining_children = if task.engaged { HashMap::new() } else { handoff_template.remaining_children.clone() };
     let mut handoffs: HashMap<RunId, RunHandoff> = HashMap::new();
     for (run_idx, dir) in ordered_runs.iter().enumerate() {
+        if run_idx > 0 {
+            cfg.queue.resume_run(task.mem_mb, cfg.tracker.cancel_flag());
+            if cfg.queue.aborted.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
         check_cancelled(cfg.tracker.cancel_flag())?;
         let child_plan = if task.engaged { None } else { handoff_template.child_plans.get(&dir.run) };
         let drop_parent_after_seed = child_plan.is_some_and(|cp| remaining_children.get(&cp.parent).copied().unwrap_or(0) <= 1);
@@ -2166,7 +2194,7 @@ fn rebuild_bucket_run<'a>(
     cfg: &RunRebuildConfig<'_>,
     shared_sink: &'a (dyn SharedShardSink + 'a),
 ) -> io::Result<(FormShard, Option<RunHandoff>)> {
-    let RunRebuildConfig { facts, codec, tracker, shared } = *cfg;
+    let RunRebuildConfig { facts, codec, tracker, shared, .. } = *cfg;
     let branch = dir.start.branch.unwrap_or(u64::from(dir.run.0));
     let first = dir.start.first;
     let through = dir.through;
