@@ -33,6 +33,11 @@ class WindowsCommands(unittest.TestCase):
         self.assertEqual(bt.arguments(["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], self.ROOT),
                          ("test", ["test", "-p", "dataset", "--lib", "--", "banked::day", "--exact"], None))
         self.assertIsNone(bt.arguments(["build", "--release", "-p", "app-shell"], self.ROOT)[2])
+        dev = ["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"]
+        self.assertEqual(bt.arguments(["build", "--offline", *dev[1:], "--out", "target/dev-app"], self.ROOT),
+                         ("build", dev, Path("target/dev-app")))
+        self.assertEqual(bt.arguments(["test", "--offline", "-p", "dataset", "--", "bank"], self.ROOT)[1],
+                         ["test", "-p", "dataset", "--", "bank"])
 
         for package in ("app-shell", "collector", "recorder"):
             with self.subTest(package=package):
@@ -60,9 +65,15 @@ class WindowsCommands(unittest.TestCase):
             pdb = release / "battleplan.pdb"
             pdb.touch()
             exe, dll = release / "battleplan.exe", release / "collector.dll"
-            event = {"reason": "compiler-artifact", "filenames": [exe, dll, release / "build/foreign/0123456789abcdef/out/foreign.dll",
-                                                                  release / "support.rlib", target.parent / "host.exe"]}
-            self.assertEqual(list(xwin.windows_outputs(event, target)), [exe, pdb, dll])
+            event = {"reason": "compiler-artifact", "target": {"kind": ["cdylib"]},
+                     "filenames": [exe, dll, release / "build/foreign/0123456789abcdef/out/foreign.dll",
+                                   release / "support.rlib", target.parent / "host.exe"]}
+            std = Path(temp) / "sysroot" / "std-0123456789abcdef.dll"
+            self.assertEqual(list(xwin.windows_outputs(event, target, [std])), [exe, pdb, dll])
+            dylib = release / "dev_dylib_base.dll"
+            event = {"reason": "compiler-artifact", "target": {"kind": ["dylib"]}, "filenames": [dylib, release / "dev_dylib_base.dll.lib"]}
+            self.assertEqual(list(xwin.windows_outputs(event, target, [std])), [std, dylib],
+                             "a Rust dylib links the standard library dynamically, so its DLL comes back with it")
 
     @mock.patch.dict(bt.os.environ, {}, clear=True)
     def test_delivered_windows_build_has_both_pinned_dlls_beside_the_executable(self):
@@ -217,6 +228,27 @@ class Room(unittest.TestCase):
             freed, said, remove, free = self.machine(root, sizes, 40)
             self.assertTrue(room.make_room(root, 15 * self.GIB, "target", "release", free=free, remove=remove, say=said.append))
             self.assertEqual((freed, said), ([], []), "a machine with room frees nothing")
+
+    def test_builds_take_a_large_machine_and_checks_and_tests_a_default_one(self):
+        sizes = []
+
+        def select(state, lane, size, passed):
+            sizes.append(size)
+            raise bt.Failure("no machine in this test")
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(bt.os.environ, {"BOAT_STATE_DIR": folder}), \
+                mock.patch.multiple(bt, select_vm=mock.Mock(side_effect=select), source_manifest=mock.Mock(return_value={}),
+                                    protected_folders=mock.Mock(return_value=[])):
+            for argv, size in [
+                (["build", "--release", "-p", "app-shell", "--bin", "battleplan"], "large"),
+                (["build", "--profile", "dev-app", "-p", "app-dev", "--features", "link", "--bin", "battleplan-dev"], "large"),
+                (["clippy", "-p", "dataset"], "default"),
+                (["test", "-p", "dataset", "--", "bank"], "default"),
+            ]:
+                with self.subTest(argv=argv), self.assertRaises(bt.Failure):
+                    bt.run(argv)
+                self.assertEqual(sizes[-1], size)
 
     def test_a_machine_without_room_is_passed_over_and_named_when_none_has_any(self):
         import contextlib

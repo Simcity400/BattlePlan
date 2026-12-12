@@ -1,5 +1,6 @@
 """Translate Boat jobs into Windows Cargo commands and select their deliverables."""
 from pathlib import Path
+import subprocess
 
 TARGET = 'x86_64-pc-windows-msvc'
 
@@ -14,8 +15,15 @@ def cargo_command(mode, args):
     return ['cargo', 'xwin', *args[:split], *options, *args[split:]]
 
 
-def windows_outputs(event, target):
+def rust_runtime(source):
+    sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], cwd=source, text=True).strip()
+    return sorted((Path(sysroot) / 'lib' / 'rustlib' / TARGET / 'lib').glob('std-*.dll'))
+
+
+def windows_outputs(event, target, runtime):
     if event.get('reason') == 'compiler-artifact':
+        if 'dylib' in event['target']['kind']:
+            yield from runtime
         for name in event['filenames']:
             path = Path(name)
             if not path.is_relative_to(target) or path.relative_to(target).parts[1:2] == ('build',):
