@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::chart_read::Source;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, Input, Seed};
-use dataset::handover::{self, Kept};
+use dataset::handover::{self, Kept, KeptSet};
 use dataset::log::{Amendment, Birth, Filter, LogOut, Occurrence};
 use dataset::log_read::{self, Ask};
 use dataset::rows::reason;
@@ -262,7 +262,7 @@ struct LandBattleLinksFold {
     next_id: u64,
     tracked: Kept<TrackedKey, TrackedLink>,
     live_keys: Kept<(u64, i32), ()>,
-    seen_ends: Kept<(u64, i32), ()>,
+    seen_ends: KeptSet<(u64, i32)>,
     active_result_only: Kept<(u64, i32), ()>,
     last_lit_hour: Option<i32>,
     told: handover::Scalars,
@@ -277,7 +277,7 @@ impl LandBattleLinksFold {
             next_id: 0,
             tracked: Kept::new(),
             live_keys: Kept::new(),
-            seen_ends: Kept::new(),
+            seen_ends: KeptSet::new(),
             active_result_only: Kept::new(),
             last_lit_hour: None,
             told: handover::Scalars::default(),
@@ -308,11 +308,19 @@ impl LandBattleLinksFold {
         self.last_lit_hour = None;
     }
 
-    fn publish(&mut self, key: LandBattleKey) {
+    fn publish(&mut self, key: LandBattleKey, close: bool) {
         let tracked = tracked_key(key);
         let Some(state) = self.tracked.get(&tracked) else { return };
         let cells = state.cells();
+        let closed = close || key.result_only_hour.is_some();
         if state.last_cells.as_ref() == Some(&cells) {
+            if closed {
+                let (born, id) = (state.born, state.id);
+                if state.last_cells.is_some() {
+                    self.out.close(born, id);
+                }
+                self.tracked.remove(&tracked);
+            }
             return;
         }
         let (is_new, born, id) = (state.last_cells.is_none(), state.born, state.id);
@@ -322,13 +330,19 @@ impl LandBattleLinksFold {
         if is_new {
             let index = vec![(COL_COMBAT as u8, key.combat)];
             let birth = Birth { id, index, cells, children: Vec::new() };
-            if key.result_only_hour.is_some() {
+            if closed {
                 self.out.born_closed(birth);
             } else {
                 self.out.born(birth);
             }
         } else {
             self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
+            if closed {
+                self.out.close(born, id);
+            }
+        }
+        if closed {
+            self.tracked.remove(&tracked);
         }
     }
 }
@@ -403,9 +417,10 @@ impl Stream for LandBattleLinksFold {
             .collect();
 
         let mut touched: BTreeSet<LandBattleKey> = BTreeSet::new();
+        let mut to_close: HashSet<LandBattleKey> = HashSet::new();
 
         for &(combat, start) in current_live.keys() {
-            if ended_live_this_hour.contains(&(combat, start)) {
+            if ended_live_this_hour.contains(&(combat, start)) || self.seen_ends.contains_key(&(combat, start)) {
                 continue;
             }
             let key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
@@ -532,6 +547,7 @@ impl Stream for LandBattleLinksFold {
                     .filter(|&p| p != 0);
             }
             touched.insert(key);
+            to_close.insert(key);
         }
 
         let prev_live: Vec<(u64, i32)> = self.live_keys.keys().copied().collect();
@@ -554,7 +570,8 @@ impl Stream for LandBattleLinksFold {
 
         self.last_lit_hour = Some(at.hour);
         for key in touched {
-            self.publish(key);
+            let close = to_close.contains(&key);
+            self.publish(key, close);
         }
     }
 
@@ -611,6 +628,10 @@ impl Stream for LandBattleLinksFold {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn shed(&mut self) {
+        self.seen_ends.freeze_cold();
     }
 }
 

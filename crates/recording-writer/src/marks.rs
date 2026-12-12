@@ -100,6 +100,10 @@ impl Slices {
 }
 
 impl Marks {
+    pub(super) fn inline_tables(&self) -> [u32; 2] {
+        [self.reads, self.timings]
+    }
+
     pub fn declare(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded]) -> Marks {
         let reads = run.declare(reads_spec(forms.form(hidden_log(READS))));
         let timings = run.declare(timings_spec(forms.form(hidden_log(TIMINGS))));

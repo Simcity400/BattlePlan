@@ -217,7 +217,7 @@ impl Captured {
         game_state: usize,
         hour: i32,
         force_full: bool,
-        store: Option<&mut LocalStore>,
+        mut store: Option<&mut LocalStore>,
     ) -> [u64; N] {
         self.reset();
         let skipped = Outcome::Unavailable {
@@ -227,7 +227,7 @@ impl Captured {
         if should_walk(TABLES[0], hour, force_full) {
             let _reads = crate::read_accounting::table(TABLES[0]);
             let started = qpc();
-            let walk = match store {
+            let walk = match store.as_deref_mut() {
                 Some(store) if crate::local_subunit_changes::CARRY => local_store::capture(
                     memory,
                     base,
@@ -297,11 +297,14 @@ impl Captured {
         if should_walk(TABLES[3], hour, force_full) {
             let _reads = crate::read_accounting::table(TABLES[3]);
             let started = qpc();
-            let walk = subunit_designs::walk(
-                memory,
-                base,
-                game_state,
-                subunit_designs::Buffers::growing(
+            let walk = match store {
+                Some(store) if crate::local_subunit_changes::CARRY => local_store::capture_designs(
+                    memory,
+                    base,
+                    game_state,
+                    force_full,
+                    store,
+                    &crate::local_subunit_changes::Observer,
                     &mut self.designs.rows,
                     &mut self.design_values.first,
                     &mut self.design_requirements.first,
@@ -309,7 +312,20 @@ impl Captured {
                     &mut self.design_grants.first,
                     &mut self.design_grant_stats.first,
                 ),
-            );
+                _ => subunit_designs::walk(
+                    memory,
+                    base,
+                    game_state,
+                    subunit_designs::Buffers::growing(
+                        &mut self.designs.rows,
+                        &mut self.design_values.first,
+                        &mut self.design_requirements.first,
+                        &mut self.design_tokens.first,
+                        &mut self.design_grants.first,
+                        &mut self.design_grant_stats.first,
+                    ),
+                ),
+            };
             let (written, required) = (walk.written, walk.required);
             self.designs.outcome = walk.outcome;
             self.required_design_rows = required.rows;

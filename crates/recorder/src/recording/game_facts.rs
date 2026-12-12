@@ -44,6 +44,7 @@ impl GameFacts {
         let thread = std::thread::Builder::new()
             .name("game facts".into())
             .spawn(move || {
+                let _ = job_priority::worker(true);
                 let _packed = packed;
                 if packed_already(&file, &identity) {
                     return Ok("kept as the session packed them".to_owned());
@@ -204,6 +205,8 @@ fn pack(
     if source.withheld.is_empty() && stats.withheld_layers == 0 {
         let _ = disk_cache::write_verified(&cached, FACTS_CACHE_VERSION, key, &bytes);
     }
+    drop(bytes);
+    engine_allocation::collect();
     Ok(format!(
         "{} files, {:.1} MB, carried in {:.1} MB ({} of {} chunks reused)",
         stats.files,

@@ -684,7 +684,7 @@ impl Fold for DecryptionFold {
             _ => return Err("the handed-over read-before flag is not one record".to_owned()),
         };
         self.keys = self.shown.ids().collect();
-        self.refused = self.shown.shown().missing.as_deref().map(str::to_owned);
+        self.refused = self.shown.missing().map(str::to_owned);
         self.told = None;
         self.told_read.import();
         Ok(())
@@ -727,6 +727,10 @@ impl Fold for DecryptionFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

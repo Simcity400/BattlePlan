@@ -317,6 +317,11 @@ callback!(find_or_create_subunit_definition, 4);
 callback!(reload_equipment_content, 5);
 
 #[cfg(test)]
+pub(crate) fn enable_equipment_for_tests() {
+    EQUIPMENT_ENABLED.store(true, Ordering::SeqCst);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

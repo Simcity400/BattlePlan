@@ -142,7 +142,7 @@ impl Fold for Factions {
         }
         if let Some(_) = held.holding().refused() {
             let why = "Faction memberships are not known at this hour".to_owned();
-            if self.shown.shown().missing.as_deref() != Some(why.as_str()) {
+            if self.shown.missing() != Some(why.as_str()) {
                 self.refuse(&why);
             }
             return;
@@ -214,6 +214,10 @@ impl Fold for Factions {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {
@@ -423,6 +427,10 @@ impl Fold for FactionNames {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

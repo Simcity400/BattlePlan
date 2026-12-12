@@ -1,10 +1,11 @@
 use std::io;
 
+use engine_allocation::Arena;
 use recording_format::{CloseRules, Codec, FileWriter, Hour, RecordingFile, Revision, RunId, RunStart, Sink};
 use replay_columnar::store::Store;
 use replay_data::BranchId;
 
-use crate::forms::{FormTables, Forms, HourIn, RunBegin};
+use crate::forms::{BatchTarget, FormTables, Forms, HourIn, RunBegin};
 use crate::spec::Recorded;
 use crate::marks::{HourTimings, Marks};
 use crate::rebuild::rebuild_store;
@@ -24,6 +25,14 @@ impl Cadence {
     pub const RECORDING: Cadence = Cadence { hours: 24, bytes: 4 << 20 };
 }
 
+const TIGHT_MEMORY_ENTER_BYTES: usize = 200 << 20;
+const TIGHT_MEMORY_EXIT_BYTES: usize = 160 << 20;
+const TIGHT_CADENCE_HOURS: Hour = 168;
+const TIGHT_CADENCE_BYTES: u64 = 48 << 20;
+const TIGHT_TRIM_HOURS: Hour = 48;
+const TIGHT_TRIM_BYTES: u64 = 24 << 20;
+const DEFAULT_BATCH_HOURS: Hour = 168;
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub codec: Codec,
@@ -42,9 +51,19 @@ pub struct OpenRun {
 
 struct Open {
     at: OpenRun,
+    forms_through: Hour,
+    inline_tables: Vec<u32>,
     transposer: Option<Transposer>,
     marks: Option<Marks>,
     tables: Vec<u8>,
+}
+
+fn inline_tables(transposer: &Transposer, marks: &Marks, forms: &dyn Forms) -> Vec<u32> {
+    let mut tables = forms.inline_tables();
+    tables.reserve(4);
+    tables.extend(transposer.inline_tables());
+    tables.extend(marks.inline_tables());
+    tables
 }
 
 struct Retiring {
@@ -57,6 +76,31 @@ struct Retiring {
 pub enum Rebuilt {
     Continues,
     Retires(NotContinued),
+}
+
+struct FileBatchTarget<'a, S: Sink>(&'a mut FileWriter<S>);
+
+impl<S: Sink> BatchTarget for FileBatchTarget<'_, S> {
+    fn begin_lanes(&mut self, run: RunId) -> io::Result<std::sync::Arc<std::sync::Mutex<recording_format::LexiconWriter>>> {
+        self.0.begin_lanes(run)
+    }
+
+    fn checkout_lane(
+        &mut self,
+        run: RunId,
+        indices: &[u32],
+        shared_lex: std::sync::Arc<std::sync::Mutex<recording_format::LexiconWriter>>,
+    ) -> io::Result<recording_format::TableLane> {
+        self.0.checkout_lane(run, indices, shared_lex)
+    }
+
+    fn checkin_lane(&mut self, run: RunId, through: Hour, lane: recording_format::TableLane) -> io::Result<()> {
+        self.0.checkin_lane(run, through, lane)
+    }
+
+    fn end_lanes(&mut self, run: RunId, shared_lex: std::sync::Arc<std::sync::Mutex<recording_format::LexiconWriter>>) -> io::Result<()> {
+        self.0.end_lanes(run, shared_lex)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +120,11 @@ pub struct HourWriter<S: Sink> {
     retiring: Option<Retiring>,
     committed_hour: Hour,
     committed_length: u64,
+    trimmed_hour: Hour,
+    trimmed_length: u64,
+    tight_memory: bool,
+    finalizing: bool,
+    batch_hours: Hour,
 }
 
 fn invalid(what: impl Into<String>) -> io::Error {
@@ -178,13 +227,14 @@ impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);
         let committed_length = file.sink().len();
-        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, retiring: None, committed_hour: 0, committed_length })
+        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, retiring: None, committed_hour: 0, committed_length, trimmed_hour: 0, trimmed_length: committed_length, tight_memory: false, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS })
     }
 
     pub fn resume(sink: S, file: &RecordingFile, settings: Settings, mut forms: Box<dyn Forms>) -> io::Result<(HourWriter<S>, Vec<u8>)> {
         let writer = FileWriter::resume(sink, file, settings.codec, settings.rules)?;
         let raw = file.named(RESUME)?.ok_or_else(|| invalid("the recording's last revision holds no resume entry for the recorder"))?;
         let resume = Resume::decode(&raw)?;
+        drop(raw);
         let forms_refused = match forms.load(&resume.forms, file) {
             Ok(()) => None,
             Err(why) if resume.open.is_some() => Some((why.to_string(), resume.forms)),
@@ -205,11 +255,18 @@ impl<S: Sink> HourWriter<S> {
                 }
                 let (first, through) = (held.first, held.through);
                 committed_hour = through;
-                Some(Open { at: OpenRun { run, branch, first, next: through + 1 }, transposer: None, marks: None, tables: resume.tables })
+                Some(Open {
+                    at: OpenRun { run, branch, first, next: through + 1 },
+                    forms_through: through,
+                    inline_tables: Vec::new(),
+                    transposer: None,
+                    marks: None,
+                    tables: resume.tables,
+                })
             }
         };
         let committed_length = writer.sink().len();
-        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, retiring: None, committed_hour, committed_length }, resume.caller))
+        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, retiring: None, committed_hour, committed_length, trimmed_hour: committed_hour, trimmed_length: committed_length, tight_memory: false, finalizing: false, batch_hours: DEFAULT_BATCH_HOURS }, resume.caller))
     }
 
     pub fn file(&mut self) -> &mut FileWriter<S> {
@@ -253,11 +310,14 @@ impl<S: Sink> HourWriter<S> {
             self.retiring = Some(Retiring { at, tables, forms });
             return Ok(Rebuilt::Retires(NotContinued::Forms(why)));
         }
-        open.transposer = Some(Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?);
+        let transposer = Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?;
         let mut marks = Marks::declare(&mut registry, run_writer, &self.settings.tables);
         marks.recount(store);
+        open.inline_tables = inline_tables(&transposer, &marks, &*self.forms);
+        open.transposer = Some(transposer);
         open.marks = Some(marks);
         open.tables = Vec::new();
+        let _ = self.file.trim_keys(open.at.run);
         Ok(Rebuilt::Continues)
     }
 
@@ -280,25 +340,165 @@ impl<S: Sink> HourWriter<S> {
         let marks = Marks::declare(&mut registry, run_writer, &self.settings.tables);
         let begin = RunBegin { run, branch, start: &held, committed };
         self.forms.begin_run(&begin, &mut FormTables::new(registry, run_writer))?;
-        self.open = Some(Open { at: OpenRun { run, branch, first, next: first }, transposer: Some(transposer), marks: Some(marks), tables: Vec::new() });
+        self.open = Some(Open {
+            at: OpenRun { run, branch, first, next: first },
+            forms_through: first - 1,
+            inline_tables: inline_tables(&transposer, &marks, &*self.forms),
+            transposer: Some(transposer),
+            marks: Some(marks),
+            tables: Vec::new(),
+        });
         self.committed_hour = first - 1;
+        self.trimmed_hour = first - 1;
+        self.trimmed_length = self.file.sink().len();
+        Ok(())
+    }
+
+    pub fn refresh_memory_pressure(&mut self) {
+        let Some((working, commit)) = engine_allocation::process_memory_bytes() else {
+            return;
+        };
+        let used = working.max(commit);
+        let next = if self.tight_memory {
+            used >= TIGHT_MEMORY_EXIT_BYTES
+        } else {
+            used >= TIGHT_MEMORY_ENTER_BYTES
+        };
+        if next != self.tight_memory {
+            self.tight_memory = next;
+            self.file.set_tight_memory(next);
+        }
+    }
+
+    pub fn tight_memory(&self) -> bool {
+        self.tight_memory
+    }
+
+    pub fn set_batch_hours(&mut self, hours: Hour) {
+        self.batch_hours = hours.max(1);
+    }
+
+    pub fn set_finalizing(&mut self, finalizing: bool) {
+        self.finalizing = finalizing;
+        self.forms.set_finalizing(finalizing);
+    }
+
+    fn batched(&self) -> bool {
+        self.file.has_disk_reader() && self.forms.supports_batch()
+    }
+
+    pub fn flush_forms_batch(&mut self) -> io::Result<()> {
+        if !self.batched() {
+            return Ok(());
+        }
+        let Some(open) = self.open.as_ref() else {
+            return Ok(());
+        };
+        let through = open.at.next - 1;
+        if through <= open.forms_through {
+            return Ok(());
+        }
+        let from = open.forms_through + 1;
+        let run = open.at.run;
+        let branch = open.at.branch;
+        let run_first = open.at.first;
+        let Some((recorded_dir, recorded_file)) = self.file.flush_recorded_for_read(run, from, through)? else {
+            return Ok(());
+        };
+        if !self.finalizing {
+            engine_allocation::collect_now();
+        }
+        {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_batch"), engine_allocation::labels::Kind::Seal);
+            let mut target = FileBatchTarget(&mut self.file);
+            self.forms.fold_batch(run, branch, from, through, run_first, &recorded_dir, &recorded_file, &mut target)?;
+        }
+        drop(recorded_dir);
+        drop(recorded_file);
+        self.file.mark_ended(run, through)?;
+        if let Some(open) = self.open.as_mut() {
+            open.forms_through = through;
+        }
+        if !self.finalizing {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("forms_shed"), engine_allocation::labels::Kind::Seal);
+            self.forms.shed(false, &engine_allocation::collect_now);
+            engine_allocation::collect_now();
+        }
         Ok(())
     }
 
     pub fn hour(&mut self, store: &Store, hour: Hour) -> io::Result<()> {
+        if self.hour_deferred_batch(store, hour)? {
+            self.flush_forms_batch()?;
+        }
+        Ok(())
+    }
+
+    pub fn hour_deferred_batch(&mut self, store: &Store, hour: Hour) -> io::Result<bool> {
         let open = self.open.as_mut().ok_or_else(|| invalid("an hour is written with no run under way"))?;
         if hour != open.at.next {
             return Err(invalid(format!("hour {hour} is written where hour {} is next", open.at.next)));
         }
         let at = open.at;
-        let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
-        open.transposer.as_mut().ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?.hour(store, run_writer, hour)?;
-        open.marks.as_mut().ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?.hour(store, run_writer, hour)?;
-        let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
-        self.forms.hour(&input, &mut FormTables::new(registry, run_writer))?;
-        self.file.end_hour(at.run, hour)?;
-        open.at.next = hour + 1;
-        Ok(())
+        let check_period = if self.tight_memory { 12 } else { 6 };
+        if hour == at.first || (hour - at.first) % check_period == 0 {
+            self.refresh_memory_pressure();
+        }
+        let batched = self.batched();
+        let open = self.open.as_mut().expect("open run checked");
+        {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("transposer"), engine_allocation::labels::Kind::Seal);
+            open.transposer
+                .as_mut()
+                .ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?
+                .hour_streaming(store, &mut self.file, at.run, hour)?;
+        }
+        let run_writer = self.file.run(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
+        {
+            let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("marks"), engine_allocation::labels::Kind::Seal);
+            open.marks.as_mut().ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?.hour(store, run_writer, hour)?;
+        }
+        let mut batch_due = false;
+        if batched {
+            {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("hour_inline"), engine_allocation::labels::Kind::Operator);
+                let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
+                let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
+                self.forms.hour_inline(&input, &mut FormTables::new(registry, run_writer))?;
+            }
+            {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
+                self.file.end_recorded_and_inline_hour(at.run, hour, &open.inline_tables)?;
+            }
+            let open = self.open.as_mut().expect("open run checked");
+            open.at.next = hour + 1;
+            let buffered = hour - open.forms_through;
+            if buffered >= self.batch_hours {
+                batch_due = true;
+            }
+        } else {
+            {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
+                self.file.settle_written_before_forms(at.run, hour)?;
+            }
+            if hour == at.first {
+                engine_allocation::collect_now();
+            }
+            let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
+            let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
+            self.forms.hour(&input, &mut FormTables::new(registry, run_writer))?;
+            {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("file_writer"), engine_allocation::labels::Kind::Seal);
+                self.file.end_hour(at.run, hour)?;
+            }
+            let open = self.open.as_mut().expect("open run checked");
+            open.at.next = hour + 1;
+        }
+        if hour == at.first {
+            engine_allocation::collect_now();
+            self.refresh_memory_pressure();
+        }
+        Ok(batch_due)
     }
 
     pub fn timed(&mut self, timings: HourTimings) {
@@ -322,19 +522,72 @@ impl<S: Sink> HourWriter<S> {
     pub fn due(&self) -> bool {
         let Some(open) = &self.open else { return false };
         let ended = open.at.next - 1;
-        ended - self.committed_hour >= self.settings.cadence.hours || self.file.sink().len() - self.committed_length >= self.settings.cadence.bytes
+        let (hours, bytes) = if self.tight_memory && !self.finalizing {
+            (self.settings.cadence.hours.min(TIGHT_CADENCE_HOURS), self.settings.cadence.bytes.min(TIGHT_CADENCE_BYTES))
+        } else {
+            (self.settings.cadence.hours, self.settings.cadence.bytes)
+        };
+        ended - self.committed_hour >= hours || self.file.sink().len() - self.committed_length >= bytes
+    }
+
+    pub fn due_trim(&self) -> bool {
+        if !self.tight_memory || self.finalizing {
+            return false;
+        }
+        let Some(open) = &self.open else { return false };
+        let ended = open.at.next - 1;
+        ended - self.trimmed_hour >= TIGHT_TRIM_HOURS || self.file.sink().len() - self.trimmed_length >= TIGHT_TRIM_BYTES
     }
 
     pub fn resume_bytes(&self) -> ResumeBytes {
         self.resume_bytes
     }
 
-    fn resume_entry(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn flush_deferred(&mut self) -> io::Result<()> {
+        self.refresh_memory_pressure();
+        let batched = self.batched();
+        if let Some(open) = &self.open {
+            let run = open.at.run;
+            let ended = open.at.next - 1;
+            if batched {
+                self.file.trim_deferred_recorded(run, ended, &open.inline_tables)?;
+            } else if self.tight_memory {
+                self.file.trim_deferred(run)?;
+                self.forms.shed(false, &|| engine_allocation::collect_now());
+            } else {
+                self.file.flush_open_runs(run, 128 << 10)?;
+            }
+            engine_allocation::collect_now();
+            self.trimmed_hour = ended;
+            self.trimmed_length = self.file.sink().len();
+        }
+        Ok(())
+    }
+
+    pub fn shed_forms(&mut self, evict_idle: bool, collect: &(dyn Fn() + Sync)) {
+        self.forms.shed(evict_idle, collect);
+        engine_allocation::collect_now();
+    }
+
+    pub fn drop_forms(&mut self) {
+        self.forms = Box::new(crate::forms::NoForms);
+        engine_allocation::collect_now();
+    }
+
+    pub fn writer_memory_bytes(&self) -> recording_format::writer::WriterMemoryBytes {
+        self.file.memory_bytes()
+    }
+
+    fn write_resume_entry(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<()> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("write_resume"), engine_allocation::labels::Kind::Seal);
         if let (None, Some(retiring)) = (&self.open, &self.retiring) {
             let (tables, forms) = (retiring.tables.clone(), retiring.forms.clone());
             self.resume_bytes = ResumeBytes { tables: tables.len() as u64, caller: caller.len() as u64, forms: forms.len() as u64 };
-            return Ok(Resume { open: Some((retiring.at.run, retiring.at.branch)), tables, forms, caller: caller.to_vec() }.encode());
+            let entry = Resume { open: Some((retiring.at.run, retiring.at.branch)), tables, forms, caller: caller.to_vec() }.encode();
+            return self.file.named(RESUME, &entry);
         }
+        let scratch = Arena::new();
+        let _g = scratch.enter();
         let open = self.open.as_ref().map(|open| (open.at.run, open.at.branch));
         let tables = match (self.open.as_ref(), store) {
             (Some(Open { transposer: Some(transposer), .. }), Some(store)) => transposer.extras(store),
@@ -342,43 +595,98 @@ impl<S: Sink> HourWriter<S> {
             (Some(_), None) => return Err(invalid("a revision of a run under way holds the recorder's tables")),
             (None, _) => Vec::new(),
         };
-        let forms = self.forms.save()?;
-        self.resume_bytes = ResumeBytes { tables: tables.len() as u64, caller: caller.len() as u64, forms: forms.len() as u64 };
-        Ok(Resume { open, tables, forms, caller: caller.to_vec() }.encode())
+        let forms_ref = &*self.forms;
+        let tables_len = tables.len() as u64;
+        let caller_len = caller.len() as u64;
+        let mut forms_len = 0u64;
+        let forms_est = usize::try_from(self.resume_bytes.forms).unwrap_or(0);
+        self.file.named_with(RESUME, |out| {
+            out.reserve(40 + tables.len() + caller.len() + forms_est);
+            out.extend_from_slice(&RESUME_FORMAT.to_le_bytes());
+            match open {
+                None => out.push(0),
+                Some((run, branch)) => {
+                    out.push(1);
+                    out.extend_from_slice(&run.0.to_le_bytes());
+                    out.extend_from_slice(&branch.to_le_bytes());
+                }
+            }
+            put_blob(out, &tables);
+            drop(tables);
+            let len_at = out.len();
+            out.extend_from_slice(&0u64.to_le_bytes());
+            let body_at = out.len();
+            forms_ref.save_into(out)?;
+            let flen = (out.len() - body_at) as u64;
+            out[len_at..len_at + 8].copy_from_slice(&flen.to_le_bytes());
+            forms_len = flen;
+            put_blob(out, caller);
+            Ok(())
+        })?;
+        self.resume_bytes = ResumeBytes { tables: tables_len, caller: caller_len, forms: forms_len };
+        Ok(())
     }
 
     pub fn commit(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<Revision> {
-        let entry = self.resume_entry(store, caller)?;
-        self.file.named(RESUME, &entry)?;
+        self.refresh_memory_pressure();
+        self.flush_forms_batch()?;
+        if let Some(open) = &self.open
+            && !self.batched()
+        {
+            let run = open.at.run;
+            self.file.flush_open_runs(run, 0)?;
+            engine_allocation::collect_now();
+        }
+        self.write_resume_entry(store, caller)?;
         let revision = self.file.commit()?;
+        engine_allocation::collect_now();
         self.committed_hour = self.open.as_ref().map_or(self.committed_hour, |open| open.at.next - 1);
         self.committed_length = self.file.sink().len();
+        self.trimmed_hour = self.committed_hour;
+        self.trimmed_length = self.committed_length;
         Ok(revision)
     }
 
     pub(crate) fn rebased(&mut self) {
         self.committed_length = self.file.sink().len();
+        self.trimmed_length = self.committed_length;
     }
 
     pub fn finish_run(&mut self, caller: &[u8]) -> io::Result<Revision> {
+        self.finish_run_inner(caller, false)
+    }
+
+    pub fn finish_run_final(&mut self, caller: &[u8]) -> io::Result<Revision> {
+        self.finish_run_inner(caller, true)
+    }
+
+    fn finish_run_inner(&mut self, caller: &[u8], drop_forms: bool) -> io::Result<Revision> {
         if self.open.is_none()
             && let Some(retiring) = self.retiring.take()
         {
-            let entry = self.resume_entry(None, caller)?;
-            self.file.named(RESUME, &entry)?;
+            self.write_resume_entry(None, caller)?;
             let revision = self.file.finish_run(retiring.at.run)?;
             self.committed_length = self.file.sink().len();
+            self.trimmed_length = self.committed_length;
             return Ok(revision);
         }
+        self.flush_forms_batch()?;
         let open = self.open.as_ref().ok_or_else(|| invalid("no run is under way to finish"))?;
         let at = open.at;
-        let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
-        self.forms.end_run(at.next - 1, &mut FormTables::new(registry, run_writer))?;
+        {
+            let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
+            self.forms.end_run(at.next - 1, &mut FormTables::new(registry, run_writer))?;
+        }
         self.open = None;
-        let entry = self.resume_entry(None, caller)?;
-        self.file.named(RESUME, &entry)?;
+        self.write_resume_entry(None, caller)?;
+        if drop_forms {
+            self.forms = Box::new(crate::forms::NoForms);
+            engine_allocation::collect_now();
+        }
         let revision = self.file.finish_run(at.run)?;
+        engine_allocation::collect_now();
         self.committed_length = self.file.sink().len();
+        self.trimmed_length = self.committed_length;
         Ok(revision)
     }
 }

@@ -25,10 +25,109 @@ thread_local! {
 }
 
 static COLLECT: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+static COLLECT_NOW: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+static ARENA_OPS: AtomicPtr<ArenaOps> = AtomicPtr::new(std::ptr::null_mut());
 const COLLECT_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+pub struct ArenaOps {
+    pub create: fn() -> *mut (),
+    pub enter: fn(*mut ()) -> *mut (),
+    pub leave: fn(*mut ()),
+    pub collect: fn(*mut ()),
+    pub delete: fn(*mut ()),
+}
+
+pub fn set_arena_ops(ops: Option<&'static ArenaOps>) {
+    ARENA_OPS.store(
+        ops.map_or(std::ptr::null_mut(), |ops| std::ptr::from_ref(ops).cast_mut()),
+        Ordering::Release,
+    );
+}
+
+pub struct Arena {
+    ptr: *mut (),
+    ops: Option<&'static ArenaOps>,
+}
+
+// SAFETY: the underlying heap is thread-safe for concurrent allocation and cross-thread free,
+// and deletion runs exclusively on Drop after all borrows (&self) have ended.
+unsafe impl Send for Arena {}
+unsafe impl Sync for Arena {}
+
+impl Default for Arena {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Arena {
+    pub fn new() -> Self {
+        let ops = ARENA_OPS.load(Ordering::Acquire);
+        if ops.is_null() {
+            return Self { ptr: std::ptr::null_mut(), ops: None };
+        }
+        // SAFETY: ops was registered from a &'static ArenaOps.
+        let ops = unsafe { &*ops };
+        let ptr = (ops.create)();
+        if ptr.is_null() {
+            return Self { ptr: std::ptr::null_mut(), ops: None };
+        }
+        Self { ptr, ops: Some(ops) }
+    }
+
+    pub fn enter(&self) -> ArenaGuard<'_> {
+        match self.ops {
+            Some(ops) if !self.ptr.is_null() => {
+                let prev = (ops.enter)(self.ptr);
+                ArenaGuard { prev, ops: Some(ops), _arena: std::marker::PhantomData }
+            }
+            _ => ArenaGuard { prev: std::ptr::null_mut(), ops: None, _arena: std::marker::PhantomData },
+        }
+    }
+
+    pub fn collect(&self) {
+        if let Some(ops) = self.ops
+            && !self.ptr.is_null()
+        {
+            (ops.collect)(self.ptr);
+        }
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        if let Some(ops) = self.ops
+            && !self.ptr.is_null()
+        {
+            (ops.delete)(self.ptr);
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+pub struct ArenaGuard<'a> {
+    prev: *mut (),
+    ops: Option<&'static ArenaOps>,
+    _arena: std::marker::PhantomData<&'a Arena>,
+}
+
+impl Drop for ArenaGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(ops) = self.ops {
+            (ops.leave)(self.prev);
+        }
+    }
+}
 
 pub fn set_collect(collect: Option<fn()>) {
     COLLECT.store(
+        collect.map_or(std::ptr::null_mut(), |f| f as *mut ()),
+        Ordering::Release,
+    );
+}
+
+pub fn set_collect_now(collect: Option<fn()>) {
+    COLLECT_NOW.store(
         collect.map_or(std::ptr::null_mut(), |f| f as *mut ()),
         Ordering::Release,
     );
@@ -48,6 +147,65 @@ pub fn collect() {
     }
     COLLECTED.set(Some(now));
     unsafe { std::mem::transmute::<*mut (), fn()>(callback)() };
+}
+
+pub fn collect_now() {
+    let mut callback = COLLECT_NOW.load(Ordering::Acquire);
+    if callback.is_null() {
+        callback = COLLECT.load(Ordering::Acquire);
+    }
+    if callback.is_null() {
+        return;
+    }
+    COLLECTED.set(Some(std::time::Instant::now()));
+    unsafe { std::mem::transmute::<*mut (), fn()>(callback)() };
+}
+
+#[cfg(windows)]
+pub fn process_memory_bytes() -> Option<(usize, usize)> {
+    #[repr(C)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        peak_working: usize,
+        working: usize,
+        peak_paged: usize,
+        paged: usize,
+        peak_nonpaged: usize,
+        nonpaged: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(
+            process: *mut std::ffi::c_void,
+            counters: *mut Counters,
+            size: u32,
+        ) -> i32;
+    }
+    let size = size_of::<Counters>() as u32;
+    let mut counters = Counters {
+        size,
+        faults: 0,
+        peak_working: 0,
+        working: 0,
+        peak_paged: 0,
+        paged: 0,
+        peak_nonpaged: 0,
+        nonpaged: 0,
+        pagefile: 0,
+        peak_pagefile: 0,
+    };
+    let process = std::ptr::without_provenance_mut(usize::MAX);
+    // SAFETY: GetCurrentProcess pseudo-handle and stack-allocated Counters with matching cb size.
+    let read = unsafe { K32GetProcessMemoryInfo(process, &raw mut counters, size) };
+    (read != 0).then_some((counters.working, counters.pagefile))
+}
+
+#[cfg(not(windows))]
+pub fn process_memory_bytes() -> Option<(usize, usize)> {
+    None
 }
 
 pub fn growths() -> u64 {

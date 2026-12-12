@@ -54,7 +54,10 @@ fn assemble(content: &Result<Arc<Content>, Arc<str>>, identities: Identities) ->
 }
 
 pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
-    let pack = pack.map(|(fmt, bytes)| (fmt, FactSlice::Bytes(bytes)));
+    facts_from_slice(pack.map(|(fmt, bytes)| (fmt, FactSlice::Bytes(bytes))), identity, withheld)
+}
+
+pub fn facts_from_slice(pack: Option<(u32, FactSlice)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
     Facts { show_hidden: true, ..assemble(&content(pack, identity, withheld).map(Arc::new), Identities::unavailable(NO_IDENTITIES)) }
 }
 
@@ -62,14 +65,14 @@ pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, wit
 pub struct Localised(Result<Arc<Content>, Arc<str>>);
 
 impl Localised {
-    pub fn get(&self) -> Result<&Localisation, String> {
+    pub fn get(&self) -> Result<Arc<Localisation>, String> {
         match &self.0 {
             Ok(content) => content.localisation(),
             Err(why) => Err(why.to_string()),
         }
     }
 
-    pub fn scripting(&self) -> Result<Scripting<'_>, String> {
+    pub fn scripting(&self) -> Result<Scripting, String> {
         match &self.0 {
             Ok(content) => content.scripting(),
             Err(why) => Err(why.to_string()),

@@ -313,7 +313,7 @@ impl Fold for NuclearTypes {
         }
         let why = holding.refused().map(str::to_owned).or_else(|| (!nukes.complete()).then(|| nukes.refused("Nuclear stockpiles are")));
         if let Some(why) = why {
-            if !self.refused || self.shown.shown().missing.as_deref() != Some(why.as_str()) {
+            if !self.refused || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
                 self.shown.reset(columns(&NUCLEAR_TYPES));
                 self.shown.populate(Population::default());
@@ -405,6 +405,10 @@ impl Fold for NuclearTypes {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

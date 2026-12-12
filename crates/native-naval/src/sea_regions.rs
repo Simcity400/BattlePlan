@@ -130,7 +130,7 @@ impl Fold for SeaRegions {
     fn hour(&mut self, at: &Hour<'_>) {
         let table = at.input(0);
         if !table.complete() {
-            if !self.stale || self.shown.shown().missing.is_none() || table.moved {
+            if !self.stale || !self.shown.is_missing() || table.moved {
                 self.forget();
                 self.shown.populate(Population::default());
                 self.shown.refuse(Some(Arc::from(table.refused("Sea regions are"))));
@@ -187,6 +187,10 @@ impl Fold for SeaRegions {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

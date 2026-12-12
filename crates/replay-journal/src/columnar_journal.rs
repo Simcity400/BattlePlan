@@ -426,7 +426,7 @@ fn retire(segment: &Path) -> io::Result<()> {
     }
 }
 
-const READ_AHEAD: usize = 16 << 20;
+const READ_AHEAD: usize = 1 << 20;
 
 enum Current {
     Held(u8, Range<usize>),

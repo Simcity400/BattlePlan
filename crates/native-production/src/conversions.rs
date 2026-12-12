@@ -488,7 +488,7 @@ impl Conversions {
         let kept: BTreeSet<String> = rows.iter().map(|(_, row, ..)| row.as_str().to_owned()).collect();
         self.keyed.retain(|row| kept.contains(row));
         for (id, row, cells, name_key) in rows {
-            if self.keyed.get(&row) != Some(&name_key) {
+            if !self.keyed.matches(&row, &name_key) {
                 self.keyed.set(&row, name_key);
             }
             self.shown.set(id, row, cells);
@@ -581,6 +581,10 @@ impl Fold for Conversions {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

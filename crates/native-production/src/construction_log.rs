@@ -458,4 +458,8 @@ impl Stream for ConstructionLog {
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
     }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.stale { Some(i32::MIN) } else { None }
+    }
 }

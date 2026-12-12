@@ -28,6 +28,8 @@ use crate::engaged::EngagedForm;
 use crate::logs;
 use crate::{Recorded, RecordedForms, Writer, form_name, instances, registration};
 
+pub(crate) mod batch;
+
 pub const DEFAULT_CHUNK_HOURS: usize = 720;
 
 const PROCESS_BUDGET_MB: usize = 1_024;
@@ -698,7 +700,7 @@ fn snapshot_writer(dataset: &Recorded, run_id: RunId) -> WriterSnapshot {
         }
         Writer::History(history) => WriterSnapshot::History(history.snapshot_spans()),
         Writer::Log(log) => WriterSnapshot::Log(log.snapshot_open(run_id)),
-        Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Withheld => WriterSnapshot::None,
+        Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Frozen { .. } | Writer::Withheld => WriterSnapshot::None,
     }
 }
 
@@ -1919,6 +1921,12 @@ impl FormSpec {
             carry: None,
             reseed: false,
             at_load: None,
+            idle_hours: 0,
+            slept_hours: 0,
+            freeze_after: 2,
+            freeze_mode: crate::FreezeMode::Probe,
+            batches_since_probe: 0,
+            prepared: crate::Prepared::default(),
         }
     }
 }

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, Weak};
 
 use game_model::equipment_names::{NamingCountry, naming_country, variant_suffix, with_suffix};
 use replay_data::rows::TableId;
@@ -105,6 +105,250 @@ pub struct Changed {
 type FastMap<K, V> = HashMap<K, V, FastHash>;
 type FastSet<K> = HashSet<K, FastHash>;
 
+struct Blake3StdHasher(blake3::Hasher);
+
+impl std::hash::Hasher for Blake3StdHasher {
+    fn finish(&self) -> u64 {
+        u64::from_le_bytes(self.0.finalize().as_bytes()[..8].try_into().expect("eight bytes"))
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+}
+
+fn query_digest<T: std::hash::Hash>(query: &T) -> [u8; 16] {
+    let mut h = Blake3StdHasher(blake3::Hasher::new());
+    query.hash(&mut h);
+    h.0.finalize().as_bytes()[..16].try_into().expect("sixteen bytes")
+}
+
+pub(crate) struct ResolvedDesign {
+    design: Design,
+    shared: Arc<SharedKey>,
+}
+
+#[derive(Default)]
+struct SharedDesignInner {
+    names: Option<Weak<Names>>,
+    resolved: FastMap<DesignQuery, Arc<ResolvedDesign>>,
+    name_cache: FastMap<NameQuery, TextValue>,
+    category_cache: FastMap<(String, bool), Result<Option<Category>, String>>,
+    originals_tick: u64,
+    hour_originals: Option<Arc<Result<HashMap<u32, Vec<u8>>, String>>>,
+    facts_tick: u64,
+    hour_facts: Option<Arc<Result<HourFacts, String>>>,
+    facts_owner: Option<Weak<Result<HourFacts, String>>>,
+    designer_cache: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey)>,
+    owner_cache: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey)>,
+}
+
+impl SharedDesignInner {
+    fn matches_names(&self, names: &Arc<Names>) -> bool {
+        self.names.as_ref().and_then(Weak::upgrade).is_some_and(|held| Arc::ptr_eq(&held, names))
+    }
+
+    fn ensure_names(&mut self, names: &Arc<Names>) {
+        if !self.matches_names(names) {
+            self.resolved.clear();
+            self.name_cache.clear();
+            self.names = Some(Arc::downgrade(names));
+        }
+    }
+
+    fn matches_facts(&self, facts: &Arc<Result<HourFacts, String>>) -> bool {
+        self.facts_owner.as_ref().and_then(Weak::upgrade).is_some_and(|held| Arc::ptr_eq(&held, facts))
+    }
+
+    fn ensure_facts(&mut self, facts: &Arc<Result<HourFacts, String>>) {
+        if !self.matches_facts(facts) {
+            self.designer_cache.clear();
+            self.owner_cache.clear();
+            self.facts_owner = Some(Arc::downgrade(facts));
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SharedDesignCache {
+    inner: RwLock<SharedDesignInner>,
+}
+
+const SHARED_RESOLVED_LIMIT: usize = 16_384;
+
+impl SharedDesignCache {
+    pub(crate) fn clear(&self) {
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.resolved.len() <= 4_096 && guard.name_cache.len() <= 4_096 {
+            return;
+        }
+        guard.resolved.clear();
+        guard.resolved.shrink_to(0);
+        guard.name_cache.clear();
+        guard.name_cache.shrink_to(0);
+        guard.hour_originals = None;
+        guard.originals_tick = 0;
+        guard.hour_facts = None;
+        guard.facts_tick = 0;
+        guard.facts_owner = None;
+        guard.designer_cache.clear();
+        guard.designer_cache.shrink_to(0);
+        guard.owner_cache.clear();
+        guard.owner_cache.shrink_to(0);
+    }
+
+    fn originals_for_tick(&self, tick: u64, compute: impl FnOnce() -> Result<HashMap<u32, Vec<u8>>, String>) -> Arc<Result<HashMap<u32, Vec<u8>>, String>> {
+        if tick == 0 {
+            return Arc::new(compute());
+        }
+        {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.originals_tick == tick
+                && let Some(held) = &guard.hour_originals
+            {
+                return Arc::clone(held);
+            }
+        }
+        let made = Arc::new(compute());
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.originals_tick == tick
+            && let Some(held) = &guard.hour_originals
+        {
+            return Arc::clone(held);
+        }
+        guard.originals_tick = tick;
+        guard.hour_originals = Some(Arc::clone(&made));
+        made
+    }
+
+    fn facts_for_tick(&self, tick: u64, compute: impl FnOnce() -> Result<HourFacts, String>) -> Arc<Result<HourFacts, String>> {
+        if tick == 0 {
+            return Arc::new(compute());
+        }
+        {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.facts_tick == tick
+                && let Some(held) = &guard.hour_facts
+            {
+                return Arc::clone(held);
+            }
+        }
+        let made = Arc::new(compute());
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.facts_tick == tick
+            && let Some(held) = &guard.hour_facts
+        {
+            return Arc::clone(held);
+        }
+        guard.facts_tick = tick;
+        guard.hour_facts = Some(Arc::clone(&made));
+        made
+    }
+
+    fn designer_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32) -> Result<Option<IconDesigner>, String> {
+        {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.matches_facts(facts)
+                && let Some((d, _)) = guard.designer_cache.get(&creator)
+            {
+                return d.clone();
+            }
+        }
+        let Ok(icon_facts) = facts.as_ref() else { return Ok(None) };
+        let d = variant_icons::designer(icon_facts, creator);
+        let dk = designer_key(&d);
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ensure_facts(facts);
+        guard.designer_cache.entry(creator).or_insert_with(|| (d.clone(), dk)).0.clone()
+    }
+
+    fn designer_key_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32) -> Option<NameKey> {
+        let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.matches_facts(facts).then(|| guard.designer_cache.get(&creator).map(|(_, k)| k.clone())).flatten()
+    }
+
+    fn owner_for(&self, facts: &Arc<Result<HourFacts, String>>, creator: u32, origin: u32) -> Result<Option<IconOwner>, String> {
+        let key = (creator, origin);
+        {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.matches_facts(facts)
+                && let Some((o, _)) = guard.owner_cache.get(&key)
+            {
+                return o.clone();
+            }
+        }
+        let Ok(icon_facts) = facts.as_ref() else { return Ok(None) };
+        let o = variant_icons::owner_of(icon_facts, creator, origin);
+        let ok = owner_key(&o);
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ensure_facts(facts);
+        guard.owner_cache.entry(key).or_insert_with(|| (o.clone(), ok)).0.clone()
+    }
+
+    fn owner_key_for(&self, facts: &Arc<Result<HourFacts, String>>, key: (u32, u32)) -> Option<NameKey> {
+        let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.matches_facts(facts).then(|| guard.owner_cache.get(&key).map(|(_, k)| k.clone())).flatten()
+    }
+
+    fn get_resolved(&self, names: &Arc<Names>, query: &DesignQuery) -> Option<Arc<ResolvedDesign>> {
+        let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.matches_names(names).then(|| guard.resolved.get(query).cloned()).flatten()
+    }
+
+    fn put_resolved(&self, names: &Arc<Names>, query: DesignQuery, entry: Arc<ResolvedDesign>) -> Arc<ResolvedDesign> {
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ensure_names(names);
+        if let Some(existing) = guard.resolved.get(&query) {
+            return Arc::clone(existing);
+        }
+        if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
+            guard.resolved.clear();
+        }
+        guard.resolved.insert(query, Arc::clone(&entry));
+        entry
+    }
+
+    fn name(&self, names: &Arc<Names>, query: &NameQuery) -> TextValue {
+        {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.matches_names(names)
+                && let Some(cached) = guard.name_cache.get(query)
+            {
+                return cached.clone();
+            }
+        }
+        let made = query.text(names);
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.ensure_names(names);
+        if guard.name_cache.len() >= SHARED_RESOLVED_LIMIT {
+            guard.name_cache.clear();
+        }
+        guard.name_cache.entry(query.clone()).or_insert_with(|| made.clone()).clone()
+    }
+
+    fn category(&self, definitions: &Definitions, equipment: &str, capital: bool) -> Result<Option<Category>, String> {
+        if capital {
+            return Ok(Some(Category::CapitalShips));
+        }
+        let key = (equipment.to_owned(), false);
+        {
+            let guard = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.category_cache.get(&key) {
+                return cached.clone();
+            }
+        }
+        let made = definitions.equipment_category(equipment).and_then(|token| Category::of_type(token.as_deref(), false));
+        let mut guard = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.category_cache.entry(key).or_insert_with(|| made.clone()).clone()
+    }
+}
+
+fn push_unique(list: &mut Vec<u64>, value: u64) {
+    if let Err(pos) = list.binary_search(&value) {
+        list.insert(pos, value);
+    }
+}
+
 pub struct Designs {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -113,20 +357,14 @@ pub struct Designs {
     literal: usize,
     name_tag: usize,
     link: usize,
-    originals: Result<HashMap<u32, Vec<u8>>, String>,
+    originals: Arc<Result<HashMap<u32, Vec<u8>>, String>>,
     icon_columns: variant_icons::Columns,
-    facts: Result<HourFacts, String>,
-    memo: FastMap<u64, (Design, Arc<SharedKey>, DesignQuery)>,
-    name_memo: FastMap<u64, (TextValue, NameQuery)>,
-    resolved: FastMap<DesignQuery, (Design, Arc<SharedKey>)>,
-    by_lexical: FastMap<u32, FastSet<u64>>,
-    by_slot: FastMap<u32, FastSet<u64>>,
+    facts: Arc<Result<HourFacts, String>>,
+    memo: FastMap<u64, (Arc<ResolvedDesign>, [u8; 16])>,
+    name_memo: FastMap<u64, (TextValue, [u8; 16])>,
+    by_lexical: FastMap<u32, Vec<u64>>,
+    by_slot: FastMap<u32, Vec<u64>>,
     unlinked: FastSet<u64>,
-    token_cache: FastMap<u32, Result<String, String>>,
-    name_cache: FastMap<NameQuery, TextValue>,
-    category_cache: FastMap<(String, bool), Result<Option<Category>, String>>,
-    designer_cache: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey)>,
-    owner_cache: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey)>,
     stale: bool,
 }
 
@@ -140,20 +378,14 @@ impl Designs {
             literal: fold::column(TableId::LexicalTokens, "literal"),
             name_tag: fold::column(TableId::CountryAppearance, "name_tag"),
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
-            originals: Ok(HashMap::new()),
+            originals: Arc::new(Ok(HashMap::new())),
             icon_columns: variant_icons::Columns::default(),
-            facts: Err("The hour's country facts for equipment icons are not read yet".to_owned()),
+            facts: Arc::new(Err("The hour's country facts for equipment icons are not read yet".to_owned())),
             memo: HashMap::with_hasher(FastHash),
             name_memo: HashMap::with_hasher(FastHash),
-            resolved: HashMap::with_hasher(FastHash),
             by_lexical: HashMap::with_hasher(FastHash),
             by_slot: HashMap::with_hasher(FastHash),
             unlinked: HashSet::with_hasher(FastHash),
-            token_cache: HashMap::with_hasher(FastHash),
-            name_cache: HashMap::with_hasher(FastHash),
-            category_cache: HashMap::with_hasher(FastHash),
-            designer_cache: HashMap::with_hasher(FastHash),
-            owner_cache: HashMap::with_hasher(FastHash),
             stale: true,
         }
     }
@@ -168,9 +400,6 @@ impl Designs {
         self.by_lexical.clear();
         self.by_slot.clear();
         self.unlinked.clear();
-        self.token_cache.clear();
-        self.designer_cache.clear();
-        self.owner_cache.clear();
         self.stale = true;
     }
 
@@ -180,10 +409,10 @@ impl Designs {
         let was_stale = self.stale;
         let mut dirty_slots: Option<HashSet<u32>> = Some(HashSet::new());
         let originals_changed = if was_stale || changed(&appearance) || changed(&links) {
-            let next = self.originals(&appearance, &links);
-            let differed = was_stale || next != self.originals;
+            let next = self.definitions.design_cache().originals_for_tick(at.tick, || self.originals(&appearance, &links));
+            let differed = was_stale || (!Arc::ptr_eq(&self.originals, &next) && *next != *self.originals);
             if differed && !was_stale {
-                match (&self.originals, &next) {
+                match (self.originals.as_ref(), next.as_ref()) {
                     (Ok(a), Ok(b)) => {
                         if let Some(slots) = dirty_slots.as_mut() {
                             for (&slot, val) in a {
@@ -208,15 +437,15 @@ impl Designs {
         };
         let tables = self.icon_tables(at);
         let facts_changed = if was_stale
-            || match &self.facts {
+            || match self.facts.as_ref() {
                 Ok(held) => held.relevant_change(&tables, &self.icon_columns),
                 Err(_) => changed(&links) || lexical.whole || lexical.moved || tables.changed(),
             }
         {
-            let next = HourFacts::read(&tables, &self.icon_columns);
-            let differed = was_stale || next != self.facts;
+            let next = self.definitions.design_cache().facts_for_tick(at.tick, || HourFacts::read(&tables, &self.icon_columns));
+            let differed = was_stale || (!Arc::ptr_eq(&self.facts, &next) && *next != *self.facts);
             if differed && !was_stale {
-                match (&self.facts, &next) {
+                match (self.facts.as_ref(), next.as_ref()) {
                     (Ok(a), Ok(b)) => match a.changed_slots(b) {
                         Some(changed) => {
                             if let Some(slots) = dirty_slots.as_mut() {
@@ -233,18 +462,7 @@ impl Designs {
         } else {
             false
         };
-        if was_stale || facts_changed {
-            self.designer_cache.clear();
-            self.owner_cache.clear();
-        }
         let lexical_moved = lexical.whole || lexical.moved;
-        if was_stale || lexical_moved {
-            self.token_cache.clear();
-        } else if !lexical.quiet() {
-            for (_, key) in lexical.deleted().iter().copied().chain(lexical.touched()) {
-                self.token_cache.remove(&(key as u32));
-            }
-        }
         let hard_all = was_stale || lexical_moved || definitions.whole || definitions.moved;
         let soft_all = originals_changed || facts_changed || holders_changed;
         self.stale = false;
@@ -300,18 +518,16 @@ impl Designs {
                 }
             };
             for variant in candidates {
-                if let Some((_, _, old)) = self.memo.get(&variant) {
-                    let old = old.clone();
+                if let Some(&(_, old_digest)) = self.memo.get(&variant) {
                     let (next_query, token, slots, _, _) = self.query(at, holders, variant);
                     self.index_variant(variant, token, slots);
-                    if old != next_query {
+                    if old_digest != query_digest(&next_query) {
                         variants.push(variant);
                     }
-                } else if let Some((_, old_name)) = self.name_memo.get(&variant) {
-                    let old_name = old_name.clone();
+                } else if let Some(&(_, old_digest)) = self.name_memo.get(&variant) {
                     let (next_name, token, slots) = self.name_query(at, holders, variant);
                     self.index_variant(variant, token, slots);
-                    if old_name != next_name {
+                    if old_digest != query_digest(&next_name) {
                         variants.push(variant);
                     }
                 }
@@ -365,17 +581,17 @@ impl Designs {
     }
 
     pub fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> Design {
-        self.held(at, holders, variant).0.clone()
+        self.held(at, holders, variant).design.clone()
     }
 
     fn index_variant(&mut self, variant: u64, token: Option<u32>, slots: Option<(Option<u32>, Option<u32>)>) {
         if let Some(token) = token {
-            self.by_lexical.entry(token).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
+            push_unique(self.by_lexical.entry(token).or_default(), variant);
         }
         match slots {
             Some((a, b)) => {
                 for slot in a.into_iter().chain(b) {
-                    self.by_slot.entry(slot).or_insert_with(|| HashSet::with_hasher(FastHash)).insert(variant);
+                    push_unique(self.by_slot.entry(slot).or_default(), variant);
                 }
             }
             None => {
@@ -414,33 +630,28 @@ impl Designs {
     }
 
     pub fn design_name(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> TextValue {
-        if let Some((design, _, _)) = self.memo.get(&variant) {
-            return design.name.clone();
+        if let Some((entry, _)) = self.memo.get(&variant) {
+            return entry.design.name.clone();
         }
         if let Some((name, _)) = self.name_memo.get(&variant) {
             return name.clone();
         }
         let (name_query, token, slots) = self.name_query(at, holders, variant);
-        let name = if let Some(cached) = self.name_cache.get(&name_query) {
-            cached.clone()
-        } else {
-            let made = name_query.text(&self.names);
-            self.name_cache.insert(name_query.clone(), made.clone());
-            made
-        };
+        let digest = query_digest(&name_query);
+        let name = self.definitions.design_cache().name(&self.names, &name_query);
         self.index_variant(variant, token, slots);
-        self.name_memo.insert(variant, (name.clone(), name_query));
+        self.name_memo.insert(variant, (name.clone(), digest));
         name
     }
 
     pub fn design_keyed(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, NameKey) {
-        let (design, key, _) = self.held(at, holders, variant);
-        (design.clone(), key.key().clone())
+        let entry = self.held(at, holders, variant);
+        (entry.design.clone(), entry.shared.key())
     }
 
     pub fn design_shared(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Design, Arc<SharedKey>) {
-        let (design, key, _) = self.held(at, holders, variant);
-        (design.clone(), Arc::clone(key))
+        let entry = self.held(at, holders, variant);
+        (entry.design.clone(), Arc::clone(&entry.shared))
     }
 
     fn resolve_design(&mut self, query: &DesignQuery) -> Design {
@@ -448,21 +659,16 @@ impl Designs {
             DesignQuery::Missing(why) => return Design::missing(why),
             DesignQuery::Read { name, picture } => (name, picture),
         };
-        let name = if let Some(cached) = self.name_cache.get(name_query) {
-            cached.clone()
-        } else {
-            let made = name_query.text(&self.names);
-            self.name_cache.insert(name_query.clone(), made.clone());
-            made
-        };
+        let cache = self.definitions.design_cache();
+        let name = cache.name(&self.names, name_query);
         let short = shown_text(&name).unwrap_or("Equipment").to_owned();
         let (picture, entry) = match picked {
             Picked::Asked(query) => (self.definitions.variant_icon(query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
             Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
         };
         let category = match picked {
-            Picked::Asked(query) => self.category_cached(&query.equipment, query.capital),
-            Picked::Unpictured { equipment, capital, .. } => self.category_cached(equipment, *capital),
+            Picked::Asked(query) => cache.category(&self.definitions, &query.equipment, query.capital),
+            Picked::Unpictured { equipment, capital, .. } => cache.category(&self.definitions, equipment, *capital),
             Picked::Unasked { why, .. } => Err(why.clone()),
         };
         let art = match picture {
@@ -478,37 +684,26 @@ impl Designs {
         Design { name, art, category }
     }
 
-    fn category_cached(&mut self, equipment: &str, capital: bool) -> Result<Option<Category>, String> {
-        if capital {
-            return Ok(Some(Category::CapitalShips));
-        }
-        let key = (equipment.to_owned(), false);
-        if let Some(cached) = self.category_cache.get(&key) {
-            return cached.clone();
-        }
-        let made = self.definitions.equipment_category(equipment).and_then(|token| Category::of_type(token.as_deref(), false));
-        self.category_cache.insert(key, made.clone());
-        made
-    }
-
-    fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &(Design, Arc<SharedKey>, DesignQuery) {
+    fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &ResolvedDesign {
         if !self.memo.contains_key(&variant) {
             let (query, token, slots, designer_id, owner_id) = self.query(at, holders, variant);
-            let (design, shared) = match self.resolved.get(&query) {
-                Some((design, shared)) => (design.clone(), Arc::clone(shared)),
+            let digest = query_digest(&query);
+            let entry = match self.definitions.design_cache().get_resolved(&self.names, &query) {
+                Some(entry) => entry,
                 None => {
                     let design = self.resolve_design(&query);
-                    let designer_k = designer_id.and_then(|id| self.designer_cache.get(&id)).map(|(_, k)| k.clone());
-                    let owner_k = owner_id.and_then(|id| self.owner_cache.get(&id)).map(|(_, k)| k.clone());
+                    let cache = self.definitions.design_cache();
+                    let designer_k = designer_id.and_then(|id| cache.designer_key_for(&self.facts, id));
+                    let owner_k = owner_id.and_then(|id| cache.owner_key_for(&self.facts, id));
                     let shared = SharedKey::new(query.key_with(designer_k, owner_k));
-                    self.resolved.insert(query.clone(), (design.clone(), Arc::clone(&shared)));
-                    (design, shared)
+                    let fresh = Arc::new(ResolvedDesign { design, shared });
+                    cache.put_resolved(&self.names, query, fresh)
                 }
             };
             self.index_variant(variant, token, slots);
-            self.memo.insert(variant, (design, shared, query));
+            self.memo.insert(variant, (entry, digest));
         }
-        &self.memo[&variant]
+        &self.memo[&variant].0
     }
 
     fn query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
@@ -548,26 +743,17 @@ impl Designs {
             Ok(equipment) => equipment,
             Err(why) => return (Picked::Unasked { why, entry }, None, None),
         };
-        match &self.facts {
-            Ok(facts) => {
+        match self.facts.as_ref() {
+            Ok(_) => {
+                let cache = self.definitions.design_cache();
                 let pool = entry == RecordedIcon::Pool;
                 let (designer, designer_id) = if pool {
-                    let (d, _) = self.designer_cache.entry(variant.creator).or_insert_with(|| {
-                        let d = variant_icons::designer(facts, variant.creator);
-                        let dk = designer_key(&d);
-                        (d, dk)
-                    });
-                    (d.clone(), Some(variant.creator))
+                    (cache.designer_for(&self.facts, variant.creator), Some(variant.creator))
                 } else {
                     (Ok(None), None)
                 };
                 let owner_key_id = (variant.creator, variant.origin);
-                let (o, _) = self.owner_cache.entry(owner_key_id).or_insert_with(|| {
-                    let o = variant_icons::owner_of(facts, variant.creator, variant.origin);
-                    let ok = owner_key(&o);
-                    (o, ok)
-                });
-                let owner = o.clone();
+                let owner = cache.owner_for(&self.facts, variant.creator, variant.origin);
                 let query = VariantIconQuery {
                     equipment,
                     entry,
@@ -614,21 +800,16 @@ impl Designs {
         NameQuery::Made { base, append: number(3) != 0, suffix: suffix.to_owned() }
     }
 
-    fn token_cached(&mut self, at: &Hour<'_>, token: u32) -> Result<String, String> {
+    fn token_cached(&self, at: &Hour<'_>, token: u32) -> Result<String, String> {
         let lexical = self.input(at, LEXICAL);
         if !lexical.complete() {
             return Err(lexical.refusal());
         }
-        if let Some(cached) = self.token_cache.get(&token) {
-            return cached.clone();
-        }
         let literal = lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|literal| !literal.is_empty());
-        let made = match literal {
+        match literal {
             Some(literal) => std::str::from_utf8(literal).map(str::to_owned).map_err(|_| "This equipment type's name could not be read from the recording".to_owned()),
             None => Err("This equipment type's name was not recorded".to_owned()),
-        };
-        self.token_cache.insert(token, made.clone());
-        made
+        }
     }
 
     fn naming_tag(&self, at: &Hour<'_>, holders: &Holders, creator: u32, origin: u32) -> Result<Option<String>, String> {
@@ -638,7 +819,7 @@ impl Designs {
             NamingCountry::Creator(0) => Ok(None),
             NamingCountry::Creator(raw) => {
                 let slot = linked(&links, self.link, raw)?;
-                let originals = self.originals.as_ref().map_err(Clone::clone)?;
+                let originals = self.originals.as_ref().as_ref().map_err(Clone::clone)?;
                 match originals.get(&slot) {
                     Some(tag) if !tag.is_empty() => std::str::from_utf8(tag).map(|tag| Some(tag.to_owned())).map_err(|_| "The equipment creator's original tag is not UTF-8".to_owned()),
                     Some(_) => tag_of(holders, slot).map(Some),

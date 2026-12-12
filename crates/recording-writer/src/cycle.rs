@@ -12,9 +12,9 @@ use crate::writer::HourWriter;
 
 pub const CYCLE_HOURS: u64 = 7 * 24;
 
-pub const TAIL_BUDGET: u64 = 8 << 20;
+pub const TAIL_BUDGET: u64 = 24 << 20;
 
-pub const THREADS: usize = 8;
+pub const THREADS: usize = 2;
 
 pub const CHAINS: &[&str] = &[RECORDS];
 
@@ -22,6 +22,10 @@ pub trait Pace: Send + Sync {
     fn background(&self) {}
 
     fn wake(&self) {}
+
+    fn promoted(&self) -> bool {
+        false
+    }
 
     fn wait(&self, urgent: &AtomicBool) -> bool;
 }
@@ -128,6 +132,10 @@ impl Cycles {
         self.job.is_some()
     }
 
+    pub fn promoted(&self) -> bool {
+        self.pace.promoted()
+    }
+
     pub fn take_outcomes(&mut self) -> Vec<Outcome> {
         std::mem::take(&mut self.outcomes)
     }
@@ -162,10 +170,15 @@ impl Cycles {
                 let (pace, spent, codec, budget) = (Arc::clone(&self.pace), Arc::clone(&self.spent), self.codec, self.budget);
                 let (waiting, stopping) = (Arc::clone(&urgent), Arc::clone(&stop));
                 let thread = thread::Builder::new().name("recording compaction".to_owned()).spawn(move || {
+                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
                     pace.background();
-                    let input = open_at_length(read, length)?;
-                    let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
-                    layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
+                    let out = (|| {
+                        let input = open_at_length(read, length)?;
+                        let go_on = || !stopping.load(Ordering::Acquire) && pace.wait(&waiting) && !stopping.load(Ordering::Acquire);
+                        layout(&input, from, &Layout { codec, budget, threads: 1, chains: CHAINS, pace: &go_on, spent: Some(&spent) })
+                    })();
+                    engine_allocation::collect_now();
+                    out
                 })?;
                 self.job = Some(Job { thread, urgent, stop });
                 self.unpublished = Some((writer.file().revision(), length));
@@ -209,8 +222,13 @@ impl Cycles {
         thread::scope(|scope| {
             scope
                 .spawn(move || {
-                    let input = open_at_length(read, length)?;
-                    layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &|| true, spent: Some(spent) })
+                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
+                    let out = (|| {
+                        let input = open_at_length(read, length)?;
+                        layout(&input, from, &Layout { codec, budget, threads, chains: CHAINS, pace: &|| true, spent: Some(spent) })
+                    })();
+                    engine_allocation::collect_now();
+                    out
                 })
                 .join()
                 .unwrap_or_else(|_| Err(io::Error::other("a compaction's thread ended without an image")))
@@ -271,12 +289,21 @@ impl Cycles {
             self.stop();
             return Ok(());
         }
-        self.install_pending(writer, reader)?;
+        let mut had_pending = false;
+        if let Some(pending) = writer.file().pending()? {
+            if self.job.is_some() && pending.length == writer.sink().len() {
+                self.install_pending(writer, reader)?;
+            } else {
+                self.stop();
+                writer.file().unlay();
+                had_pending = true;
+            }
+        }
         self.stop();
         self.taken_up(writer)?;
         for _ in 0..2 {
             let settled = writer.file().settled()?;
-            if settled.moving.is_none() && settled.revision == writer.file().revision() {
+            if !had_pending && settled.moving.is_none() && settled.revision == writer.file().revision() {
                 return Ok(());
             }
             let length = writer.sink().len();
@@ -284,8 +311,13 @@ impl Cycles {
             if from >= length {
                 return Ok(());
             }
-            let image = self.inline(reader(writer.sink())?, length, from, self.threads)?;
+            let end_threads = std::thread::available_parallelism()
+                .map_or(self.threads, usize::from)
+                .div_ceil(2)
+                .clamp(self.threads.max(1), 8);
+            let image = self.inline(reader(writer.sink())?, length, from, end_threads)?;
             self.install(writer, image)?;
+            had_pending = false;
         }
         Ok(())
     }
@@ -298,7 +330,19 @@ impl Drop for Cycles {
 }
 
 fn on_own_thread<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
-    thread::scope(|scope| scope.spawn(work).join().unwrap_or_else(|_| Err(io::Error::other("a compaction's step ended without an outcome"))))
+    let out = thread::scope(|scope| {
+        scope
+            .spawn(move || {
+                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("cycle_own"), engine_allocation::labels::Kind::Seal);
+                let result = work();
+                engine_allocation::collect_now();
+                result
+            })
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("a compaction's step ended without an outcome")))
+    });
+    engine_allocation::collect_now();
+    out
 }
 
 fn open_at_length(read: Arc<dyn ReadAt + Send + Sync>, length: u64) -> io::Result<RecordingFile> {

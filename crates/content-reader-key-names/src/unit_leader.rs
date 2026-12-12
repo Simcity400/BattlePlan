@@ -55,6 +55,12 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         Self::read_files(self.files.clone(), terrain, registry, self.names.clone())
     }
 
+    pub fn detach_sources(&mut self) {
+        self.files = Vec::new();
+        self.names = Arc::default();
+        self.misreads = Vec::new();
+    }
+
     pub fn conditional(&self) -> bool {
         !self.skills.conditions.is_empty()
             || !self.skills.component_conditions.is_empty()

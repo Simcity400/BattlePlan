@@ -54,6 +54,8 @@ impl Packing {
 
     fn with_workers(foreground: usize) -> io::Result<Self> {
         let foreground = foreground.max(1);
+        job_priority::set_packing_foreground(false);
+        job_priority::set_packing_promoted(false);
         let budget = std::sync::Arc::new(Budget {
             progress: Mutex::new(None),
             background: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -146,6 +148,8 @@ impl Packing {
         }
         drop(promoted);
         self.budget.background.store(false, Ordering::Release);
+        job_priority::set_packing_foreground(true);
+        job_priority::set_packing_promoted(true);
         self.pool.spawn_broadcast(|_| refresh());
     }
 
@@ -158,6 +162,8 @@ impl Packing {
     }
 
     pub fn catch_up(&self, enabled: bool) {
+        let foreground = enabled || !self.budget.background.load(Ordering::Acquire);
+        job_priority::set_packing_foreground(foreground);
         if self.budget.catch_up.swap(enabled, Ordering::AcqRel) != enabled {
             self.pool.spawn_broadcast(|_| refresh());
         }
@@ -208,7 +214,7 @@ impl Packing {
         let budget = BUDGET.with_borrow(Clone::clone);
         let Some(budget) = budget else { return };
         budget.io_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
-        if !budget.background.load(Ordering::Acquire) {
+        if !budget.background.load(Ordering::Acquire) || budget.catch_up.load(Ordering::Acquire) {
             return;
         }
         let due = {
@@ -218,7 +224,10 @@ impl Packing {
         };
         let began = std::time::Instant::now();
         if began < due {
-            while budget.background.load(Ordering::Acquire) && std::time::Instant::now() < due {
+            while budget.background.load(Ordering::Acquire)
+                && !budget.catch_up.load(Ordering::Acquire)
+                && std::time::Instant::now() < due
+            {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             budget.io_wait_ns.fetch_add(
@@ -390,6 +399,7 @@ pub(crate) fn wait_here() {
 
 fn wait_for_game(budget: &Budget) {
     if budget.background.load(Ordering::Acquire)
+        && !budget.catch_up.load(Ordering::Acquire)
         && let Some(gate) = budget.gate.get()
     {
         gate();
@@ -410,7 +420,11 @@ pub fn workers() -> usize {
     if let Some(workers) = BUDGET.with_borrow(|budget| {
         budget.as_ref().map(|budget| {
             if budget.background.load(Ordering::Acquire) {
-                1
+                if budget.catch_up.load(Ordering::Acquire) {
+                    budget.foreground.min(4)
+                } else {
+                    1
+                }
             } else {
                 budget.foreground
             }

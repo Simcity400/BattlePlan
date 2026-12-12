@@ -6,6 +6,7 @@ pub mod categories;
 pub mod chart_read;
 pub mod closed;
 pub mod commands;
+mod compact;
 pub mod counted;
 pub mod countries;
 pub mod definitions;
@@ -46,6 +47,11 @@ pub mod variant_icons;
 pub mod testing;
 
 pub use widget_data::Scale;
+
+pub fn digest16(bytes: &[u8]) -> [u8; 16] {
+    let hash = blake3::hash(bytes);
+    hash.as_bytes()[..16].try_into().expect("sixteen bytes")
+}
 pub use commands::Commands;
 pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, NAME_NOTE, PAINT, ParamError, ParamSpec, Params, Shape, TAG, Words};
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
@@ -53,7 +59,8 @@ pub use handover::StateKey;
 pub use stream::{Kind, Registration, Stream, StreamDataset};
 pub use identity::{Identities, Identity};
 pub use names::{Arg, Grouping, Holds, Looked, NameSource, Names, Occurrence, OccurrenceScope, Scope, Scripted, ScriptedSource, TextScope};
-pub use state::{Changed, MISPLACED, Shown, State, StateCodec, changed};
+pub use compact::ShownView;
+pub use state::{Changed, MISPLACED, Shown, State, StateCodec, chain_row_id, changed};
 pub use store::{CHUNK_HOURS, chunk_of, chunks, revision_identity};
 
 #[cfg(test)]

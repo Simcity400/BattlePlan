@@ -60,10 +60,16 @@ impl fmt::Display for Overflow {
 
 impl std::error::Error for Overflow {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Fixed {
-    units: i128,
+    units: [u8; 16],
     scale: u8,
+}
+
+impl fmt::Debug for Fixed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Fixed").field("units", &self.units()).field("scale", &self.scale).finish()
+    }
 }
 
 const fn pow10(exp: u8) -> i128 {
@@ -148,7 +154,12 @@ impl Scale {
 }
 
 impl Fixed {
-    pub const ZERO: Fixed = Fixed { units: 0, scale: 0 };
+    pub const ZERO: Fixed = Fixed { units: [0; 16], scale: 0 };
+
+    #[inline]
+    const fn pack(units: i128, scale: u8) -> Fixed {
+        Fixed { units: units.to_le_bytes(), scale }
+    }
 
     pub fn new(units: i128, scale: u8) -> Result<Fixed, NumberError> {
         if scale > MAX_SCALE {
@@ -158,7 +169,7 @@ impl Fixed {
     }
 
     pub fn integer(units: i128) -> Fixed {
-        Fixed { units, scale: 0 }
+        Self::pack(units, 0)
     }
 
     pub fn from_i64(units: i64, scale: u8) -> Result<Fixed, NumberError> {
@@ -173,7 +184,7 @@ impl Fixed {
             units /= 10;
             scale -= 1;
         }
-        Fixed { units, scale }
+        Self::pack(units, scale)
     }
 
     pub fn from_f64(value: f64) -> Result<Fixed, NumberError> {
@@ -245,8 +256,9 @@ impl Fixed {
         ))
     }
 
+    #[inline]
     pub fn units(self) -> i128 {
-        self.units
+        i128::from_le_bytes(self.units)
     }
 
     pub fn scale(self) -> u8 {
@@ -254,26 +266,23 @@ impl Fixed {
     }
 
     pub fn is_zero(self) -> bool {
-        self.units == 0
+        self.units == [0; 16]
     }
 
     pub fn is_negative(self) -> bool {
-        self.units < 0
+        self.units() < 0
     }
 
     pub fn signum(self) -> i8 {
-        self.units.signum() as i8
+        self.units().signum() as i8
     }
 
     pub fn trunc(self) -> i128 {
-        self.units / pow10(self.scale)
+        self.units() / pow10(self.scale)
     }
 
     pub fn abs(self) -> Result<Fixed, Overflow> {
-        Ok(Fixed {
-            units: self.units.checked_abs().ok_or(Overflow)?,
-            scale: self.scale,
-        })
+        Ok(Self::pack(self.units().checked_abs().ok_or(Overflow)?, self.scale))
     }
 
     pub fn to_f64(self) -> f64 {
@@ -281,7 +290,7 @@ impl Fixed {
     }
 
     pub fn approx_f64(self) -> f64 {
-        self.units as f64 / pow10(self.scale) as f64
+        self.units() as f64 / pow10(self.scale) as f64
     }
 
     pub fn plotted(self) -> f32 {
@@ -292,7 +301,7 @@ impl Fixed {
         let scale = self.scale.max(other.scale);
         let lift = |value: Fixed| {
             value
-                .units
+                .units()
                 .checked_mul(pow10(scale - value.scale))
                 .ok_or(Overflow)
         };
@@ -310,20 +319,18 @@ impl Fixed {
     }
 
     pub fn checked_neg(self) -> Result<Fixed, Overflow> {
-        Ok(Fixed {
-            units: self.units.checked_neg().ok_or(Overflow)?,
-            scale: self.scale,
-        })
+        Ok(Self::pack(self.units().checked_neg().ok_or(Overflow)?, self.scale))
     }
 
     fn split(self) -> (i128, i128) {
         let unit = pow10(self.scale);
-        let fraction = (self.units % unit) * pow10(MAX_SCALE - self.scale);
-        (self.units / unit, fraction)
+        let units = self.units();
+        let fraction = (units % unit) * pow10(MAX_SCALE - self.scale);
+        (units / unit, fraction)
     }
 
     pub(crate) fn magnitude_digits(self) -> String {
-        self.units.unsigned_abs().to_string()
+        self.units().unsigned_abs().to_string()
     }
 }
 
@@ -343,7 +350,7 @@ impl fmt::Display for Fixed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let digits = self.magnitude_digits();
         let scale = usize::from(self.scale);
-        if self.units < 0 {
+        if self.units() < 0 {
             f.write_str("-")?;
         }
         if scale == 0 {
@@ -423,10 +430,10 @@ impl Ratio {
         }
         let (numerator, denominator) = if part.scale >= whole.scale {
             let lift = pow10(part.scale - whole.scale);
-            (part.units, whole.units.checked_mul(lift).ok_or(Overflow)?)
+            (part.units(), whole.units().checked_mul(lift).ok_or(Overflow)?)
         } else {
             let lift = pow10(whole.scale - part.scale);
-            (part.units.checked_mul(lift).ok_or(Overflow)?, whole.units)
+            (part.units().checked_mul(lift).ok_or(Overflow)?, whole.units())
         };
         Ratio::new(numerator, denominator).map(Some).ok_or(Overflow)
     }

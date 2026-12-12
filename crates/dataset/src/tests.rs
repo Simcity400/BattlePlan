@@ -284,3 +284,41 @@ fn shown_set_sorted_matches_set_and_rejects_duplicate_keys_without_corrupting_st
     assert!(dup.fault().is_some());
     assert_eq!(dup.shown().table.len(), 0);
 }
+
+#[test]
+fn shown_compact_matches_shown_new_across_mutations_and_export_import() {
+    use crate::Shown;
+    let cols = vec![Column::new("c0", "Col 0"), Column::new("c1", "Col 1")];
+    let mut full: Shown<u64> = Shown::full(cols.clone());
+    let mut compact: Shown<u64> = Shown::compact(cols.clone());
+
+    let row_a = vec![Cell::Value(Value::known(Fixed::integer(10))), Cell::Value(Value::known(Fixed::integer(20)))];
+    let row_b = vec![Cell::Value(Value::known(Fixed::integer(30))), Cell::Value(Value::Zero)];
+
+    full.set(1, RowKey::new("A"), row_a.clone());
+    full.set(2, RowKey::new("B"), row_b.clone());
+    compact.set(1, RowKey::new("A"), row_a);
+    compact.set(2, RowKey::new("B"), row_b);
+    let (mut b_full, mut b_compact) = (Vec::new(), Vec::new());
+    assert_eq!(full.take(&mut b_full), compact.take(&mut b_compact));
+    assert_eq!(b_full, b_compact, "insert delta bytes must match");
+
+    full.set_cell(1, 0, Cell::Value(Value::known(Fixed::integer(99))));
+    full.remove(2);
+    compact.set_cell(1, 0, Cell::Value(Value::known(Fixed::integer(99))));
+    compact.remove(2);
+    b_full.clear();
+    b_compact.clear();
+    assert_eq!(full.take(&mut b_full), compact.take(&mut b_compact));
+    assert_eq!(b_full, b_compact, "cell update + remove delta bytes must match");
+
+    let mut exported = Vec::new();
+    assert!(compact.export(1, &mut |k, v| exported.push((k, v.to_vec()))));
+    let mut reimported_full: Shown<u64> = Shown::full(cols.clone());
+    let mut reimported_compact: Shown<u64> = Shown::compact(cols);
+    reimported_full.import(1, &exported).expect("import into full");
+    reimported_compact.import(1, &exported).expect("import into compact");
+    assert_eq!(compact.state(), full.state());
+    assert_eq!(reimported_compact.state(), full.state());
+    assert_eq!(reimported_full.state(), full.state());
+}

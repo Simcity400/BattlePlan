@@ -375,7 +375,7 @@ fn name_key_at(campaign: &Campaign, dataset: &'static dataset::fold::Dataset, ho
         fold.hour(&cursor.at(at, at == first));
         fold.take(&mut Vec::new());
     }
-    fold.keys().expect("the fold keeps its rows' name keys").get(&RowKey::new(row)).cloned().expect("the row has a name key")
+    fold.keys().expect("the fold keeps its rows' name keys").get(&RowKey::new(row)).expect("the row has a name key")
 }
 
 fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {

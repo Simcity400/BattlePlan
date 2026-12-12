@@ -30,6 +30,10 @@ impl<'a> Source<'a> {
         self.input.resumed
     }
 
+    pub(crate) fn is_log(self) -> bool {
+        self.input.log.is_some()
+    }
+
     pub(crate) fn inserted(self) -> &'a [u32] {
         &self.input.inserted
     }

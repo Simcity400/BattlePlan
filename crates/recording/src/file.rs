@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -270,6 +270,50 @@ pub fn run_directories(file: &RecordingFile) -> impl Iterator<Item = Result<RunD
 }
 
 impl File {
+    pub fn open_from_previous(previous: &File, read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
+        let file = RecordingFile::open(read).map_err(refused)?;
+        let held = file.revision();
+        let revision = Revision { number: held.number, length: held.length, root: held.root };
+        let forms = &file.root().forms;
+        let chains: HashSet<&str> = forms.iter().filter(|form| form.kind == FormKind::Points).filter_map(|form| form.name.strip_suffix("#table")).collect();
+        let reused: HashMap<recording_format::RunRef, usize> = previous
+            .file
+            .runs()
+            .iter()
+            .enumerate()
+            .map(|(at, &listed)| (listed, at))
+            .collect();
+        let mut runs = Vec::with_capacity(file.runs().len());
+        let mut dirs = Vec::with_capacity(file.runs().len());
+        for &listed in file.runs() {
+            if let Some(&old) = reused.get(&listed) {
+                runs.push(previous.runs[old].clone());
+                dirs.push(previous.dirs[old].clone());
+                continue;
+            }
+            let dir = file.run_dir(listed.run).map_err(refused)?;
+            for table in &dir.tables {
+                if let TableId::Form(id) = table.spec.table
+                    && let Some(form) = forms.get(usize::from(id.0))
+                    && form.kind == FormKind::Points
+                    && chains.contains(form.name.as_str())
+                    && table.spec.columns.iter().filter(|column| matches!(column.field, Field::Value(_))).count() == 1
+                {
+                    return Err(Refused::new("one-column chain form", "This recording layout is no longer supported."));
+                }
+            }
+            let lexicon = file.lexicon(&dir).map_err(refused)?;
+            runs.push(run_info(&dir, &lexicon, forms));
+            dirs.push(dir);
+        }
+        let facts = if file.root().facts == previous.file.root().facts {
+            previous.facts.clone()
+        } else {
+            facts(&file)?
+        };
+        Ok(File { file, revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
+    }
+
     pub fn open(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
         let held = file.revision();
@@ -997,6 +1041,10 @@ impl Source for File {
 
     fn file(&self) -> Option<&RecordingFile> {
         Some(&self.file)
+    }
+
+    fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, Refused> {
+        Ok(Arc::new(File::open_from_previous(self, file)?))
     }
 }
 

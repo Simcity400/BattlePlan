@@ -262,6 +262,9 @@ fn reuse(bytes: usize, class: usize, now: Instant) -> Option<(usize, usize)> {
     let mut reused = None;
     if let Some(mut kept) = kept(class) {
         reused = kept.take(bytes);
+        if let Some((_, held)) = reused {
+            KEPT_BYTES.fetch_sub(held, Relaxed);
+        }
         expired = kept.expire(now);
         filled(class, &kept);
     }
@@ -276,7 +279,8 @@ fn reuse(bytes: usize, class: usize, now: Instant) -> Option<(usize, usize)> {
         if let Some(mut kept) = kept(higher) {
             reused = kept.take_oldest();
             filled(higher, &kept);
-            if reused.is_some() {
+            if let Some((_, held)) = reused {
+                KEPT_BYTES.fetch_sub(held, Relaxed);
                 return reused;
             }
         }
@@ -344,6 +348,7 @@ unsafe fn free_at(pointer: *mut u8, size: usize, now: Instant) {
     let expired = match kept(class) {
         Some(mut kept) => {
             kept.push(pointer as usize, bytes, now);
+            KEPT_BYTES.fetch_add(bytes, Relaxed);
             let expired = kept.expire(now);
             filled(class, &kept);
             expired

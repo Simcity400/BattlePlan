@@ -1196,3 +1196,47 @@ fn a_built_in_spending_name_kept_by_an_older_recorder_reads_in_title_case_and_a_
     assert_eq!(said(kept("Organisation upkeep")), known("Organisation Upkeep"));
     assert_eq!(said(kept("the Volksgemeinschaft")), known("the Volksgemeinschaft"), "a name the game gives stays as the game writes it");
 }
+
+#[test]
+fn power_spending_carry_v2_round_trips_and_refuses_older_v1_records() {
+    use dataset::fold::Fold;
+    use dataset::handover;
+
+    let facts = facts();
+    let fresh = native_politics::power_spending::PowerSpending::new(
+        PowerCurrency::Political as u8,
+        Arc::clone(&facts.names),
+        Arc::clone(&facts.scripted),
+        Arc::clone(&facts.definitions),
+    );
+    let mut v2_records = Vec::new();
+    fresh.export_kept(&mut |k, v| v2_records.push((k, v.to_vec())));
+    assert!(v2_records.iter().any(|(k, v)| handover::part(*k) == handover::OWN && v.first() == Some(&2)));
+
+    let mut wrong_version = v2_records.clone();
+    for (k, v) in &mut wrong_version {
+        if handover::part(*k) == handover::OWN {
+            v[0] = 1;
+        }
+    }
+    let mut target = native_politics::power_spending::PowerSpending::new(
+        PowerCurrency::Political as u8,
+        Arc::clone(&facts.names),
+        Arc::clone(&facts.scripted),
+        Arc::clone(&facts.definitions),
+    );
+    let err = target.import_kept(&wrong_version).unwrap_err();
+    assert!(err.contains("version 1") && err.contains("version 2"), "unexpected refusal: {err}");
+
+    target.import_kept(&v2_records).expect("the current carry layout reads");
+    let mut legacy_holders = v2_records;
+    legacy_holders.push((handover::key(handover::OWN + 1, 0), vec![0, 0, 0, 0]));
+    let mut target2 = native_politics::power_spending::PowerSpending::new(
+        PowerCurrency::Political as u8,
+        Arc::clone(&facts.names),
+        Arc::clone(&facts.scripted),
+        Arc::clone(&facts.definitions),
+    );
+    let err = target2.import_kept(&legacy_holders).unwrap_err();
+    assert!(!err.is_empty(), "legacy HOLDERS carry part must be refused by name");
+}

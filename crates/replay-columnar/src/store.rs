@@ -5,9 +5,76 @@ use crate::{
     state::{Cell, Kind},
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     io,
+    sync::atomic::Ordering,
 };
+
+static ZSTD_STORE: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("zstd: columnar store");
+
+thread_local! {
+    static ZSTD_COMP: RefCell<Option<engine_allocation::zstd::Compressor>> = const { RefCell::new(None) };
+    static ZSTD_DECOMP: RefCell<Option<engine_allocation::zstd::Decompressor>> = const { RefCell::new(None) };
+}
+
+fn new_store_compressor() -> Option<engine_allocation::zstd::Compressor> {
+    let mut c = engine_allocation::zstd::Compressor::new(&ZSTD_STORE, 1).ok()?;
+    let _ = c.cap_window(1, 15);
+    Some(c)
+}
+
+fn compress_store_with(c: &mut engine_allocation::zstd::Compressor, raw: &[u8]) -> Option<Vec<u8>> {
+    if raw.len() > (256 << 10) {
+        let mut out = Vec::with_capacity((raw.len() / 8).clamp(16 << 10, 256 << 10));
+        c.compress_stream(raw, &mut out).ok()?;
+        return Some(out);
+    }
+    let mut out = Vec::with_capacity(engine_allocation::zstd::bound(raw.len()));
+    c.compress_append(raw, &mut out).ok()?;
+    Some(out)
+}
+
+fn store_zstd_compress(raw: &[u8]) -> Option<Vec<u8>> {
+    let kept = ZSTD_COMP.try_with(|held| {
+        let mut held = held.try_borrow_mut().ok()?;
+        if held.is_none() {
+            *held = new_store_compressor();
+        }
+        compress_store_with(held.as_mut()?, raw)
+    });
+    match kept.ok().flatten() {
+        Some(done) => Some(done),
+        None => compress_store_with(&mut new_store_compressor()?, raw),
+    }
+}
+
+fn store_zstd_decompress(stored: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    store_zstd_decompress_into(stored, raw_len, &mut out)?;
+    Some(out)
+}
+
+fn store_zstd_decompress_into(stored: &[u8], raw_len: usize, out: &mut Vec<u8>) -> Option<()> {
+    out.clear();
+    out.reserve(raw_len);
+    let kept = ZSTD_DECOMP.try_with(|held| {
+        let mut held = held.try_borrow_mut().ok()?;
+        if held.is_none() {
+            *held = engine_allocation::zstd::Decompressor::new(&ZSTD_STORE).ok();
+        }
+        held.as_mut()?.decompress_append(stored, out).ok()?;
+        Some(())
+    });
+    match kept.ok().flatten() {
+        Some(()) => Some(()),
+        None => {
+            let mut d = engine_allocation::zstd::Decompressor::new(&ZSTD_STORE).ok()?;
+            d.decompress_append(stored, out).ok()?;
+            Some(())
+        }
+    }
+}
 
 pub mod journal;
 pub mod lent;
@@ -259,49 +326,318 @@ impl Listed {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Given(BTreeMap<u128, u128>);
+const GIVEN_HOT_LIMIT: usize = 4_096;
+const GIVEN_CHUNK_RANGES: usize = 4_096;
 
-impl Given {
-    pub fn holds(&self, key: u128) -> bool {
-        self.0.range(..=key).next_back().is_some_and(|(_, &end)| key <= end)
+fn put_u128_varint(out: &mut Vec<u8>, mut value: u128) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
     }
+}
 
-    pub fn add(&mut self, key: u128) {
-        let before = self.0.range(..=key).next_back().map(|(&start, &end)| (start, end)).filter(|&(_, end)| end.checked_add(1) == Some(key));
-        let after = key.checked_add(1).and_then(|next| self.0.get(&next).map(|&end| (next, end)));
-        match (before, after) {
-            (Some((start, _)), Some((next, end))) => {
-                self.0.remove(&next);
-                self.0.insert(start, end);
+fn get_u128_varint(bytes: &[u8], at: &mut usize) -> io::Result<u128> {
+    let mut value = 0u128;
+    let mut shift = 0u32;
+    loop {
+        let byte = *bytes.get(*at).ok_or_else(|| invalid("Given range ends inside a varint"))?;
+        *at += 1;
+        let part = u128::from(byte & 0x7f);
+        if shift >= 128 || (shift == 126 && part > 3) {
+            return Err(invalid("Given range varint overflows u128"));
+        }
+        value |= part << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+        shift += 7;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GivenChunk {
+    min: u128,
+    max: u128,
+    count: u32,
+    raw_len: u32,
+    compressed: Vec<u8>,
+}
+
+impl GivenChunk {
+    fn from_sorted(ranges: &[(u128, u128)]) -> Self {
+        debug_assert!(!ranges.is_empty());
+        let mut raw = Vec::with_capacity(ranges.len() * 4);
+        let mut prev_end = 0u128;
+        for (i, &(start, end)) in ranges.iter().enumerate() {
+            if i == 0 {
+                put_u128_varint(&mut raw, start);
+            } else {
+                put_u128_varint(&mut raw, start - prev_end - 1);
             }
-            (Some((start, _)), None) => {
-                self.0.insert(start, key);
-            }
-            (None, Some((next, end))) => {
-                self.0.remove(&next);
-                self.0.insert(key, end);
-            }
-            (None, None) => {
-                self.0.insert(key, key);
-            }
+            put_u128_varint(&mut raw, end - start);
+            prev_end = end;
+        }
+        let raw_len = u32::try_from(raw.len()).expect("given chunk fits u32");
+        let mut compressed = match store_zstd_compress(&raw) {
+            Some(c) if c.len() < raw.len() => c,
+            _ => raw,
+        };
+        compressed.shrink_to_fit();
+        Self {
+            min: ranges[0].0,
+            max: ranges[ranges.len() - 1].1,
+            count: u32::try_from(ranges.len()).expect("given chunk count fits u32"),
+            raw_len,
+            compressed,
         }
     }
 
-    pub fn ranges(&self) -> impl ExactSizeIterator<Item = (u128, u128)> + '_ {
-        self.0.iter().map(|(&start, &end)| (start, end))
+    fn decompress(&self) -> io::Result<Vec<u8>> {
+        let raw_len = self.raw_len as usize;
+        if self.compressed.len() == raw_len {
+            return Ok(self.compressed.clone());
+        }
+        store_zstd_decompress(&self.compressed, raw_len).ok_or_else(|| invalid("Given chunk failed to decompress"))
+    }
+
+    fn decode_into(&self, out: &mut Vec<(u128, u128)>) -> io::Result<()> {
+        let raw = self.decompress()?;
+        let mut at = 0usize;
+        let mut prev_end = 0u128;
+        out.reserve(self.count as usize);
+        for i in 0..self.count {
+            let delta = get_u128_varint(&raw, &mut at)?;
+            let start = if i == 0 { delta } else { prev_end.checked_add(1).and_then(|v| v.checked_add(delta)).ok_or_else(|| invalid("Given chunk start overflows"))? };
+            let span = get_u128_varint(&raw, &mut at)?;
+            let end = start.checked_add(span).ok_or_else(|| invalid("Given chunk end overflows"))?;
+            out.push((start, end));
+            prev_end = end;
+        }
+        Ok(())
+    }
+
+    fn holds(&self, key: u128) -> bool {
+        if key < self.min || key > self.max {
+            return false;
+        }
+        let Ok(raw) = self.decompress() else { return false };
+        let mut at = 0usize;
+        let mut prev_end = 0u128;
+        for i in 0..self.count {
+            let Ok(delta) = get_u128_varint(&raw, &mut at) else { return false };
+            let start = if i == 0 { delta } else { prev_end.saturating_add(1).saturating_add(delta) };
+            let Ok(span) = get_u128_varint(&raw, &mut at) else { return false };
+            let end = start.saturating_add(span);
+            if key < start {
+                return false;
+            }
+            if key <= end {
+                return true;
+            }
+            prev_end = end;
+        }
+        false
+    }
+}
+
+fn coalesce_sorted(ranges: &mut Vec<(u128, u128)>) {
+    if ranges.len() <= 1 {
+        return;
+    }
+    ranges.sort_unstable_by_key(|&(start, _)| start);
+    let mut write = 0usize;
+    for read in 1..ranges.len() {
+        let (start, end) = ranges[read];
+        if start <= ranges[write].1.saturating_add(1) {
+            if end > ranges[write].1 {
+                ranges[write].1 = end;
+            }
+        } else {
+            write += 1;
+            ranges[write] = (start, end);
+        }
+    }
+    ranges.truncate(write + 1);
+}
+
+#[derive(Clone, Debug, Default, Eq)]
+pub struct Given {
+    hot: BTreeMap<u128, u128>,
+    cold: Vec<GivenChunk>,
+}
+
+impl PartialEq for Given {
+    fn eq(&self, other: &Self) -> bool {
+        if self.cold.is_empty() && other.cold.is_empty() {
+            return self.hot == other.hot;
+        }
+        self.ranges() == other.ranges()
+    }
+}
+
+impl Given {
+    pub fn holds(&self, key: u128) -> bool {
+        if self.hot.range(..=key).next_back().is_some_and(|(_, &end)| key <= end) {
+            return true;
+        }
+        if self.cold.is_empty() || key < self.cold[0].min || key > self.cold[self.cold.len() - 1].max {
+            return false;
+        }
+        let idx = self.cold.partition_point(|chunk| chunk.min <= key);
+        if idx == 0 {
+            return false;
+        }
+        self.cold[idx - 1].holds(key)
+    }
+
+    pub fn add(&mut self, key: u128) {
+        let before = self.hot.range(..=key).next_back().map(|(&start, &end)| (start, end)).filter(|&(_, end)| end.checked_add(1) == Some(key) || key <= end);
+        if let Some((_, end)) = before
+            && key <= end
+        {
+            return;
+        }
+        let after = key.checked_add(1).and_then(|next| self.hot.get(&next).map(|&end| (next, end)));
+        match (before, after) {
+            (Some((start, _)), Some((next, end))) => {
+                self.hot.remove(&next);
+                self.hot.insert(start, end);
+            }
+            (Some((start, _)), None) => {
+                self.hot.insert(start, key);
+            }
+            (None, Some((next, end))) => {
+                self.hot.remove(&next);
+                self.hot.insert(key, end);
+            }
+            (None, None) => {
+                self.hot.insert(key, key);
+            }
+        }
+        if self.hot.len() >= GIVEN_HOT_LIMIT {
+            self.compact_hot();
+        }
+    }
+
+    fn compact_hot(&mut self) {
+        if self.hot.is_empty() {
+            return;
+        }
+        let hot_min = *self.hot.first_key_value().expect("non-empty").0;
+        let hot_max = *self.hot.last_key_value().expect("non-empty").1;
+        if self.cold.is_empty() || self.cold[self.cold.len() - 1].max.saturating_add(1) < hot_min {
+            let drained: Vec<(u128, u128)> = std::mem::take(&mut self.hot).into_iter().collect();
+            for chunk in drained.chunks(GIVEN_CHUNK_RANGES) {
+                self.cold.push(GivenChunk::from_sorted(chunk));
+            }
+            return;
+        }
+        let lo = self.cold.partition_point(|chunk| chunk.max.saturating_add(1) < hot_min);
+        let hi = self.cold.partition_point(|chunk| chunk.min <= hot_max.saturating_add(1));
+        let mut merged = Vec::with_capacity(self.hot.len() + (hi - lo) * GIVEN_CHUNK_RANGES);
+        for chunk in &self.cold[lo..hi] {
+            let _ = chunk.decode_into(&mut merged);
+        }
+        merged.extend(std::mem::take(&mut self.hot));
+        coalesce_sorted(&mut merged);
+        let replacement: Vec<GivenChunk> = merged.chunks(GIVEN_CHUNK_RANGES).map(GivenChunk::from_sorted).collect();
+        self.cold.splice(lo..hi, replacement);
+    }
+
+    pub fn ranges(&self) -> Vec<(u128, u128)> {
+        if self.cold.is_empty() {
+            return self.hot.iter().map(|(&start, &end)| (start, end)).collect();
+        }
+        let mut all = Vec::with_capacity(self.hot.len() + self.cold.iter().map(|c| c.count as usize).sum::<usize>());
+        for chunk in &self.cold {
+            let _ = chunk.decode_into(&mut all);
+        }
+        all.extend(self.hot.iter().map(|(&start, &end)| (start, end)));
+        coalesce_sorted(&mut all);
+        all
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        if self.cold.is_empty() {
+            self.hot.len()
+        } else {
+            self.ranges().len()
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.hot.is_empty() && self.cold.is_empty()
     }
 
     pub fn hold_range(&mut self, start: u128, end: u128) {
-        self.0.insert(start, end);
+        self.hot.insert(start, end);
+        if self.hot.len() >= GIVEN_HOT_LIMIT {
+            self.compact_hot();
+        }
+    }
+
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        use crate::unit::put_varint;
+        put_varint(out, self.cold.len() as u64);
+        for chunk in &self.cold {
+            put_u128_varint(out, chunk.min);
+            put_u128_varint(out, chunk.max - chunk.min);
+            put_varint(out, u64::from(chunk.count));
+            put_varint(out, u64::from(chunk.raw_len));
+            put_varint(out, chunk.compressed.len() as u64);
+            out.extend_from_slice(&chunk.compressed);
+        }
+        put_varint(out, self.hot.len() as u64);
+        let mut prev_start = 0u128;
+        for (i, (&start, &end)) in self.hot.iter().enumerate() {
+            if i == 0 {
+                put_u128_varint(out, start);
+            } else {
+                put_u128_varint(out, start - prev_start);
+            }
+            put_u128_varint(out, end.saturating_sub(start));
+            prev_start = start;
+        }
+    }
+
+    pub fn decode(bytes: &[u8], at: &mut usize) -> io::Result<Self> {
+        use crate::unit::get_varint;
+        let cold_count = get_varint(bytes, at)? as usize;
+        if cold_count > bytes.len().saturating_sub(*at) {
+            return Err(invalid("Adapter state counts more given chunks than it holds"));
+        }
+        let mut cold = Vec::with_capacity(cold_count);
+        for _ in 0..cold_count {
+            let min = get_u128_varint(bytes, at)?;
+            let span = get_u128_varint(bytes, at)?;
+            let max = min.checked_add(span).ok_or_else(|| invalid("Given chunk max overflows"))?;
+            let count = u32::try_from(get_varint(bytes, at)?).map_err(|_| invalid("Given chunk count overflows"))?;
+            let raw_len = u32::try_from(get_varint(bytes, at)?).map_err(|_| invalid("Given chunk raw_len overflows"))?;
+            let len = get_varint(bytes, at)? as usize;
+            let raw = bytes.get(*at..at.saturating_add(len)).ok_or_else(|| invalid("Adapter state ends inside a given chunk"))?;
+            *at += len;
+            cold.push(GivenChunk { min, max, count, raw_len, compressed: raw.to_vec() });
+        }
+        let hot_count = get_varint(bytes, at)? as usize;
+        if hot_count > bytes.len().saturating_sub(*at) {
+            return Err(invalid("Adapter state counts more hot given ranges than it holds"));
+        }
+        let mut hot = BTreeMap::new();
+        let mut prev_start = 0u128;
+        for i in 0..hot_count {
+            let delta = get_u128_varint(bytes, at)?;
+            let start = if i == 0 { delta } else { prev_start.checked_add(delta).ok_or_else(|| invalid("Given hot start overflows"))? };
+            let span = get_u128_varint(bytes, at)?;
+            let end = start.checked_add(span).ok_or_else(|| invalid("Given hot end overflows"))?;
+            hot.insert(start, end);
+            prev_start = start;
+        }
+        Ok(Self { hot, cold })
     }
 }
 
@@ -1094,11 +1430,32 @@ impl StoreBytes {
     }
 }
 
+const KEY_USED: u8 = 1;
+const KEY_PINNED: u8 = 2;
+
+#[derive(Debug, Default)]
+struct Accessed(std::sync::atomic::AtomicU8);
+
+impl Clone for Accessed {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicU8::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+impl PartialEq for Accessed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Accessed {}
+
 #[derive(Clone, Debug, Default)]
 struct KeyIndex {
     buckets: Vec<u32>,
     held: usize,
     lookups: u64,
+    used: Accessed,
     hasher: foldhash::fast::RandomState,
 }
 
@@ -1113,7 +1470,7 @@ impl Eq for KeyIndex {}
 impl KeyIndex {
     fn with_capacity(count: usize) -> Self {
         let size = if count == 0 { 0 } else { (count * 4 / 3 + 1).next_power_of_two().max(16) };
-        Self { buckets: vec![0; size], held: 0, lookups: 0, hasher: foldhash::fast::RandomState::default() }
+        Self { buckets: vec![0; size], held: 0, lookups: 0, used: Accessed(std::sync::atomic::AtomicU8::new(KEY_USED)), hasher: foldhash::fast::RandomState::default() }
     }
 
     #[inline]
@@ -1122,6 +1479,10 @@ impl KeyIndex {
     }
 
     fn find(&self, key: u128, keys: &Keys) -> Option<u32> {
+        let flags = self.used.0.load(Ordering::Relaxed);
+        if (flags & KEY_USED) == 0 {
+            self.used.0.fetch_or(KEY_USED, Ordering::Relaxed);
+        }
         if self.buckets.is_empty() {
             return None;
         }
@@ -1222,6 +1583,21 @@ impl KeyIndex {
         }
     }
 
+    fn shrink_if_excess(&mut self, keys: &Keys) {
+        let target = if self.held == 0 { 0 } else { (self.held * 4 / 3 + 1).next_power_of_two().max(16) };
+        if self.buckets.len() > target.saturating_mul(2).max(64) {
+            if target == 0 {
+                self.buckets = Vec::new();
+            } else {
+                let old = std::mem::replace(&mut self.buckets, vec![0; target]);
+                self.held = 0;
+                for held in old.into_iter().filter(|&held| held != 0) {
+                    self.place(keys.get(held - 1), held);
+                }
+            }
+        }
+    }
+
     fn bytes(&self) -> usize {
         self.buckets.capacity() * 4
     }
@@ -1259,6 +1635,104 @@ pub enum Last {
     Apart(Box<TableState>, Option<i32>),
 }
 
+#[derive(Clone, Debug, Default)]
+struct Touched {
+    count: u16,
+    last_seq: u64,
+}
+
+impl PartialEq for Touched {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Touched {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FrozenTable {
+    had_pinned_index: bool,
+    head_raw_len: u32,
+    head: Box<[u8]>,
+    list_pages: Vec<(u32, Box<[u8]>)>,
+    referenced_strings: Box<[u32]>,
+}
+
+impl FrozenTable {
+    fn stored_bytes(&self) -> usize {
+        self.head.len()
+            + self.list_pages.iter().map(|(_, chunk)| chunk.len()).sum::<usize>()
+            + self.referenced_strings.len() * size_of::<u32>()
+    }
+}
+
+fn put_u32_le(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn take_u32_le(src: &[u8], at: &mut usize) -> u32 {
+    let v = u32::from_le_bytes(src[*at..*at + 4].try_into().expect("u32"));
+    *at += 4;
+    v
+}
+
+fn put_u64_le(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn take_u64_le(src: &[u8], at: &mut usize) -> u64 {
+    let v = u64::from_le_bytes(src[*at..*at + 8].try_into().expect("u64"));
+    *at += 8;
+    v
+}
+
+fn put_flags(out: &mut Vec<u8>, flags: &Flags) {
+    put_u32_le(out, flags.0.len() as u32);
+    for &w in &flags.0 {
+        put_u64_le(out, w);
+    }
+}
+
+fn take_flags(src: &[u8], at: &mut usize) -> Flags {
+    let len = take_u32_le(src, at) as usize;
+    let mut words = Vec::with_capacity(len);
+    for _ in 0..len {
+        words.push(take_u64_le(src, at));
+    }
+    Flags(words)
+}
+
+fn put_opt_flags(out: &mut Vec<u8>, flags: &Option<Flags>) {
+    match flags {
+        Some(f) => {
+            out.push(1);
+            put_flags(out, f);
+        }
+        None => out.push(0),
+    }
+}
+
+fn take_opt_flags(src: &[u8], at: &mut usize) -> Option<Flags> {
+    let tag = src[*at];
+    *at += 1;
+    if tag == 0 { None } else { Some(take_flags(src, at)) }
+}
+
+fn put_narrow(out: &mut Vec<u8>, n: &Narrow) {
+    out.push(n.width);
+    put_u32_le(out, n.bytes.len() as u32);
+    out.extend_from_slice(&n.bytes);
+}
+
+fn take_narrow(src: &[u8], at: &mut usize, signed: bool) -> Narrow {
+    let width = src[*at];
+    *at += 1;
+    let len = take_u32_le(src, at) as usize;
+    let bytes = src[*at..*at + len].to_vec();
+    *at += len;
+    Narrow { width, signed, bytes }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableState {
     slots: u32,
@@ -1275,6 +1749,8 @@ pub struct TableState {
     log: bool,
     count: u64,
     listed: Listed,
+    frozen: Option<FrozenTable>,
+    touched_since_trim: Touched,
 }
 
 impl TableState {
@@ -1294,6 +1770,8 @@ impl TableState {
             log: false,
             count: 0,
             listed: Listed::default(),
+            frozen: None,
+            touched_since_trim: Touched::default(),
         }
     }
 
@@ -1401,7 +1879,9 @@ impl TableState {
     fn let_go_index(&mut self) {
         let rows = self.live.count() as u64;
         if let Some(index) = &mut self.index {
-            if index.lookups < rows {
+            if (index.used.0.load(Ordering::Relaxed) & KEY_PINNED) != 0 {
+                index.lookups = 0;
+            } else if index.lookups < rows {
                 self.index = None;
             } else {
                 index.lookups = 0;
@@ -1409,9 +1889,239 @@ impl TableState {
         }
     }
 
+    fn drop_unused_index(&mut self) {
+        if let Some(index) = &mut self.index {
+            let flags = index.used.0.load(Ordering::Relaxed);
+            if (flags & KEY_PINNED) == 0 {
+                let prev = index.used.0.fetch_and(!KEY_USED, Ordering::Relaxed);
+                if (prev & KEY_USED) == 0 {
+                    self.index = None;
+                }
+            }
+        }
+    }
+
+    fn freeze(&mut self) {
+        if self.log || self.frozen.is_some() || matches!(self.last, Some(Last::Apart(..))) || self.slots == 0 {
+            return;
+        }
+        let col_mem: usize = self.columns.iter().map(|c| {
+            let b = c.bytes();
+            b.numbers + b.bits + b.list_spans + b.list_items
+        }).sum();
+        let raw_mem = self.keys.bytes() + col_mem;
+        if raw_mem < 4096 {
+            return;
+        }
+        let mut raw = Vec::new();
+        let mut list_pages: Vec<(u32, Box<[u8]>)> = Vec::new();
+        put_narrow(&mut raw, &self.keys.high);
+        put_narrow(&mut raw, &self.keys.low);
+        for column in &self.columns {
+            match column {
+                ColumnState::Number { cells, present, unrecorded, .. } => {
+                    put_narrow(&mut raw, cells);
+                    put_opt_flags(&mut raw, present);
+                    put_opt_flags(&mut raw, unrecorded);
+                }
+                ColumnState::Bool { cells, unrecorded } => {
+                    put_flags(&mut raw, cells);
+                    put_opt_flags(&mut raw, unrecorded);
+                }
+                ColumnState::Text { ids, unrecorded } => {
+                    put_narrow(&mut raw, ids);
+                    put_opt_flags(&mut raw, unrecorded);
+                }
+                ColumnState::List { pages, unrecorded, .. } => {
+                    put_u32_le(&mut raw, pages.len() as u32);
+                    put_opt_flags(&mut raw, unrecorded);
+                }
+            }
+        }
+        let Ok(head_raw_len) = u32::try_from(raw.len()) else { return };
+        let Some(head_compressed) = store_zstd_compress(&raw) else { return };
+        let head = head_compressed.into_boxed_slice();
+        let mut compressed_total = head.len();
+        raw.clear();
+        if raw.capacity() > (2 << 20) {
+            raw = Vec::new();
+        }
+        for column in &self.columns {
+            if let ColumnState::List { pages, .. } = column {
+                list_pages.reserve(pages.len());
+                for page in pages {
+                    raw.clear();
+                    put_u32_le(&mut raw, page.spans.len() as u32);
+                    for span in &page.spans {
+                        put_u32_le(&mut raw, span.segment);
+                        put_u32_le(&mut raw, span.start);
+                        put_u32_le(&mut raw, span.length);
+                        put_u32_le(&mut raw, span.room);
+                    }
+                    put_u32_le(&mut raw, page.segments.len() as u32);
+                    for seg in &page.segments {
+                        put_u32_le(&mut raw, seg.len() as u32);
+                        raw.extend_from_slice(seg);
+                    }
+                    put_u32_le(&mut raw, page.abandoned);
+                    put_u64_le(&mut raw, page.held as u64);
+                    let Ok(page_raw_len) = u32::try_from(raw.len()) else { return };
+                    let Some(page_compressed) = store_zstd_compress(&raw) else { return };
+                    let chunk = page_compressed.into_boxed_slice();
+                    compressed_total += chunk.len();
+                    if compressed_total + 64 >= raw_mem {
+                        return;
+                    }
+                    list_pages.push((page_raw_len, chunk));
+                    if raw.capacity() > (2 << 20) {
+                        raw = Vec::new();
+                    }
+                }
+            }
+        }
+        drop(raw);
+        let mut referenced_strings = Vec::new();
+        for column in &self.columns {
+            if let ColumnState::Text { ids, unrecorded } = column {
+                for slot in self.live.ones() {
+                    if unrecorded.as_ref().is_none_or(|bits| !bits.get(slot)) {
+                        referenced_strings.push(ids.get(slot) as u32);
+                    }
+                }
+            }
+        }
+        referenced_strings.sort_unstable();
+        referenced_strings.dedup();
+        let referenced_strings = referenced_strings.into_boxed_slice();
+        if compressed_total + referenced_strings.len() * size_of::<u32>() + 64 >= raw_mem {
+            return;
+        }
+        let had_pinned_index = self.index.as_ref().is_some_and(|idx| (idx.used.0.load(Ordering::Relaxed) & KEY_PINNED) != 0);
+        self.index = None;
+        self.keys = Keys::new();
+        for column in &mut self.columns {
+            match column {
+                ColumnState::Number { cells, present, unrecorded, .. } => {
+                    *cells = Narrow::new(cells.signed);
+                    if present.is_some() {
+                        *present = Some(Flags::default());
+                    }
+                    *unrecorded = None;
+                }
+                ColumnState::Bool { cells, unrecorded } => {
+                    *cells = Flags::default();
+                    *unrecorded = None;
+                }
+                ColumnState::Text { ids, unrecorded } => {
+                    *ids = Narrow::new(false);
+                    *unrecorded = None;
+                }
+                ColumnState::List { pages, unrecorded, .. } => {
+                    *pages = Vec::new();
+                    *unrecorded = None;
+                }
+            }
+        }
+        self.frozen = Some(FrozenTable { had_pinned_index, head_raw_len, head, list_pages, referenced_strings });
+    }
+
+    fn thaw(&mut self) {
+        let Some(frozen) = self.frozen.take() else { return };
+        let mut raw = Vec::new();
+        store_zstd_decompress_into(&frozen.head, frozen.head_raw_len as usize, &mut raw).expect("valid frozen table");
+        let mut at = 0usize;
+        self.keys.high = take_narrow(&raw, &mut at, false);
+        self.keys.low = take_narrow(&raw, &mut at, false);
+        let mut list_counts: Vec<usize> = Vec::new();
+        for column in &mut self.columns {
+            match column {
+                ColumnState::Number { cells, present, unrecorded, .. } => {
+                    let signed = cells.signed;
+                    *cells = take_narrow(&raw, &mut at, signed);
+                    *present = take_opt_flags(&raw, &mut at);
+                    *unrecorded = take_opt_flags(&raw, &mut at);
+                }
+                ColumnState::Bool { cells, unrecorded } => {
+                    *cells = take_flags(&raw, &mut at);
+                    *unrecorded = take_opt_flags(&raw, &mut at);
+                }
+                ColumnState::Text { ids, unrecorded } => {
+                    *ids = take_narrow(&raw, &mut at, false);
+                    *unrecorded = take_opt_flags(&raw, &mut at);
+                }
+                ColumnState::List { unrecorded, .. } => {
+                    let page_count = take_u32_le(&raw, &mut at) as usize;
+                    *unrecorded = take_opt_flags(&raw, &mut at);
+                    list_counts.push(page_count);
+                }
+            }
+        }
+        debug_assert_eq!(at, raw.len());
+        drop(frozen.head);
+        let mut page_iter = frozen.list_pages.into_iter();
+        let mut count_iter = list_counts.into_iter();
+        for column in &mut self.columns {
+            if let ColumnState::List { pages, .. } = column {
+                let page_count = count_iter.next().expect("frozen list count");
+                let mut decoded_pages = Vec::with_capacity(page_count);
+                for _ in 0..page_count {
+                    let (page_raw_len, chunk) = page_iter.next().expect("frozen list page");
+                    store_zstd_decompress_into(&chunk, page_raw_len as usize, &mut raw).expect("valid frozen list page");
+                    let mut pat = 0usize;
+                    let span_count = take_u32_le(&raw, &mut pat) as usize;
+                    let mut spans = Vec::with_capacity(span_count);
+                    for _ in 0..span_count {
+                        spans.push(Span {
+                            segment: take_u32_le(&raw, &mut pat),
+                            start: take_u32_le(&raw, &mut pat),
+                            length: take_u32_le(&raw, &mut pat),
+                            room: take_u32_le(&raw, &mut pat),
+                        });
+                    }
+                    let seg_count = take_u32_le(&raw, &mut pat) as usize;
+                    let mut segments = Vec::with_capacity(seg_count);
+                    for _ in 0..seg_count {
+                        let len = take_u32_le(&raw, &mut pat) as usize;
+                        segments.push(raw[pat..pat + len].to_vec());
+                        pat += len;
+                    }
+                    let abandoned = take_u32_le(&raw, &mut pat);
+                    let held = take_u64_le(&raw, &mut pat) as usize;
+                    debug_assert_eq!(pat, raw.len());
+                    decoded_pages.push(ListPage { spans, segments, abandoned, held });
+                    if raw.capacity() > (2 << 20) {
+                        raw = Vec::new();
+                    }
+                }
+                *pages = decoded_pages;
+            }
+        }
+        if frozen.had_pinned_index {
+            self.index_keys();
+        }
+    }
+
+    fn ensure_thawed(&mut self) {
+        if self.frozen.is_some() {
+            self.thaw();
+        }
+    }
+
+    fn note_hour_touch(&mut self, seq: u64) {
+        if self.touched_since_trim.last_seq != seq {
+            self.touched_since_trim.last_seq = seq;
+            self.touched_since_trim.count = self.touched_since_trim.count.saturating_add(1);
+        }
+    }
+
     pub fn find(&self, key: u128) -> Option<u32> {
         match &self.index {
-            Some(index) => index.find(key, &self.keys),
+            Some(index) => {
+                if (index.used.0.load(Ordering::Relaxed) & KEY_PINNED) == 0 {
+                    index.used.0.fetch_or(KEY_PINNED, Ordering::Relaxed);
+                }
+                index.find(key, &self.keys)
+            }
             None => self.live.ones().find(|&slot| self.keys.get(slot) == key),
         }
     }
@@ -1423,6 +2133,9 @@ impl TableState {
     pub fn index_keys(&mut self) {
         if self.index.is_none() {
             self.slot(0);
+        }
+        if let Some(index) = &self.index {
+            index.used.0.fetch_or(KEY_PINNED, Ordering::Relaxed);
         }
     }
 
@@ -1770,6 +2483,27 @@ impl TableState {
         }
         let end = self.live.ones().last().map_or(0, |slot| slot + 1);
         self.cut(end);
+        let policy = self.lists;
+        for column in &mut self.columns {
+            match column {
+                ColumnState::List { pages, .. } => {
+                    for page in pages {
+                        let cap: usize = page.segments.iter().map(Vec::capacity).sum();
+                        if page.abandoned > 512 || cap > page.held.saturating_add(1024) {
+                            page.compact(policy);
+                        }
+                    }
+                }
+                ColumnState::Number { cells, .. } => shrink_loose(&mut cells.bytes),
+                ColumnState::Text { ids, .. } => shrink_loose(&mut ids.bytes),
+                _ => {}
+            }
+        }
+        shrink_loose(&mut self.keys.high.bytes);
+        shrink_loose(&mut self.keys.low.bytes);
+        if let Some(index) = &mut self.index {
+            index.shrink_if_excess(&self.keys);
+        }
     }
 
     fn cut(&mut self, end: u32) {
@@ -1843,6 +2577,11 @@ impl TableState {
             bytes.columns.list_items_used += held.list_items_used;
         }
         bytes.keys_used = self.keys.high.used() + self.keys.low.used();
+        if let Some(frozen) = &self.frozen {
+            let stored = frozen.stored_bytes();
+            bytes.columns.numbers += stored;
+            bytes.columns.numbers_used += stored;
+        }
         if let Some(Last::Apart(table, _)) = &self.last {
             bytes.last_complete = table.bytes().total();
         }
@@ -1858,14 +2597,22 @@ pub trait StringSource {
     fn release(&mut self) {}
 }
 
+const ABSENT_SPAN: u32 = u32::MAX;
+
 #[derive(Default)]
 pub struct Strings {
     restored: Vec<crate::unit::restore::StringTable>,
-    held: HashMap<u32, Box<[u8]>, foldhash::fast::RandomState>,
+    dense_heap: Vec<u8>,
+    dense_spans: Vec<(u32, u32)>,
+    dense_base: u32,
+    dense_live: usize,
+    dense_dead_bytes: usize,
+    held: HashMap<u32, (u32, u32), foldhash::fast::RandomState>,
     pinned: HashMap<u32, Box<[u8]>, foldhash::fast::RandomState>,
     next: u32,
     pinned_from: Option<u32>,
     bytes: usize,
+    pinned_bytes: usize,
     by_text: Option<TextIndex>,
 }
 
@@ -1895,12 +2642,12 @@ impl TextIndex {
         }
     }
 
-    fn find(&self, text: &[u8], held: &HashMap<u32, Box<[u8]>, foldhash::fast::RandomState>) -> Option<u32> {
+    fn find_with<'a>(&self, text: &[u8], lookup: impl Fn(u32) -> Option<&'a [u8]>) -> Option<u32> {
         let digest = self.digest(text);
         let first = *self.first.get(&digest)?;
         std::iter::once(first)
             .chain(self.more.get(&digest).into_iter().flatten().copied())
-            .filter(|id| held.get(id).is_some_and(|held| **held == *text))
+            .filter(|&id| lookup(id).is_some_and(|held| held == text))
             .min()
     }
 
@@ -1921,28 +2668,106 @@ impl Strings {
         Self { restored: tables, ..Self::default() }
     }
 
+    #[inline]
+    fn owned_get(&self, id: u32) -> Option<&[u8]> {
+        if id >= self.dense_base
+            && let Some(&(off, len)) = self.dense_spans.get((id - self.dense_base) as usize)
+            && len != ABSENT_SPAN
+        {
+            return Some(&self.dense_heap[off as usize..off as usize + len as usize]);
+        }
+        self.held.get(&id).map(|&(off, len)| &self.dense_heap[off as usize..off as usize + len as usize])
+    }
+
+    #[inline]
+    fn has_owned(&self, id: u32) -> bool {
+        if id >= self.dense_base
+            && let Some(&(_, len)) = self.dense_spans.get((id - self.dense_base) as usize)
+            && len != ABSENT_SPAN
+        {
+            return true;
+        }
+        self.held.contains_key(&id)
+    }
+
+    fn alloc_heap(&mut self, text: &[u8]) -> (u32, u32) {
+        if self.dense_heap.len().saturating_add(text.len()) > u32::MAX as usize {
+            self.compact_heap();
+        }
+        let need = self.dense_heap.len().saturating_add(text.len());
+        if need > self.dense_heap.capacity() {
+            let grow = text.len().max(256 * 1024);
+            self.dense_heap.reserve_exact(grow);
+        }
+        let off = u32::try_from(self.dense_heap.len()).expect("string heap fits u32");
+        let len = u32::try_from(text.len()).expect("string fits u32");
+        self.dense_heap.extend_from_slice(text);
+        (off, len)
+    }
+
+    fn compact_heap(&mut self) {
+        let live = self.dense_heap.len().saturating_sub(self.dense_dead_bytes);
+        let old = std::mem::take(&mut self.dense_heap);
+        let mut next = Vec::with_capacity(live);
+        for span in &mut self.dense_spans {
+            if span.1 != ABSENT_SPAN {
+                let s = &old[span.0 as usize..span.0 as usize + span.1 as usize];
+                span.0 = u32::try_from(next.len()).expect("compacted string heap fits u32");
+                next.extend_from_slice(s);
+            }
+        }
+        for span in self.held.values_mut() {
+            let s = &old[span.0 as usize..span.0 as usize + span.1 as usize];
+            span.0 = u32::try_from(next.len()).expect("compacted string heap fits u32");
+            next.extend_from_slice(s);
+        }
+        self.dense_heap = next;
+        self.dense_dead_bytes = 0;
+    }
+
     pub fn get(&self, id: u32) -> Option<&[u8]> {
-        self.held.get(&id).or_else(|| self.pinned.get(&id)).map(|text| &**text).or_else(|| self.restored.iter().find_map(|table| table.get(id)))
+        self.owned_get(id)
+            .or_else(|| self.pinned.get(&id).map(|text| &**text))
+            .or_else(|| self.restored.iter().find_map(|table| table.get(id)))
     }
 
     pub fn hold(&mut self, id: u32, text: &[u8]) {
-        if self.held.get(&id).is_some_and(|held| **held == *text) {
+        if self.owned_get(id).is_some_and(|held| held == text) {
             return;
         }
-        self.bytes += text.len();
-        if let Some(old) = self.held.insert(id, text.into()) {
-            self.bytes -= old.len();
+        let span = self.alloc_heap(text);
+        if id >= self.dense_base && ((id - self.dense_base) as usize) < self.dense_spans.len() {
+            let idx = (id - self.dense_base) as usize;
+            let old = std::mem::replace(&mut self.dense_spans[idx], span);
+            if old.1 != ABSENT_SPAN {
+                self.bytes -= old.1 as usize;
+                self.dense_dead_bytes += old.1 as usize;
+            } else {
+                self.dense_live += 1;
+            }
+            self.bytes += text.len();
+        } else {
+            self.bytes += text.len();
+            if let Some(old) = self.held.insert(id, span) {
+                self.bytes -= old.1 as usize;
+                self.dense_dead_bytes += old.1 as usize;
+            }
         }
         self.by_text = None;
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> {
-        let own = self.held.iter().chain(&self.pinned).map(|(&id, text)| (id, &**text));
-        own.chain(self.restored.iter().flat_map(|table| table.iter()).filter(|&(id, _)| !self.held.contains_key(&id) && !self.pinned.contains_key(&id)))
+        let dense = self.dense_spans.iter().enumerate().filter_map(|(i, &(off, len))| {
+            (len != ABSENT_SPAN).then(|| (self.dense_base + i as u32, &self.dense_heap[off as usize..off as usize + len as usize]))
+        });
+        let held = self.held.iter().map(|(&id, &(off, len))| (id, &self.dense_heap[off as usize..off as usize + len as usize]));
+        let pinned = self.pinned.iter().map(|(&id, text)| (id, &**text));
+        let own = dense.chain(held).chain(pinned);
+        own.chain(self.restored.iter().flat_map(|table| table.iter()).filter(|&(id, _)| !self.has_owned(id) && !self.pinned.contains_key(&id)))
     }
 
     pub fn copied(&self) -> usize {
-        self.held.len() + self.pinned.len()
+        self.dense_live + self.held.len() + self.pinned.len()
     }
 
     pub fn bytes(&self) -> usize {
@@ -1962,6 +2787,7 @@ impl Strings {
             Some(_) => Ok(()),
             None => {
                 self.bytes += text.len();
+                self.pinned_bytes += text.len();
                 self.pinned.insert(id, text.into());
                 self.pinned_from = Some(self.pinned_from.map_or(id, |lowest| lowest.min(id)));
                 Ok(())
@@ -1981,8 +2807,20 @@ impl Strings {
     }
 
     fn append(&mut self, text: &[u8]) {
+        if self.dense_spans.is_empty() && self.held.is_empty() {
+            self.dense_base = self.next;
+        }
+        let span = self.alloc_heap(text);
         self.bytes += text.len();
-        self.held.insert(self.next, text.into());
+        if self.next == self.dense_base.wrapping_add(self.dense_spans.len() as u32) {
+            if self.dense_spans.len() == self.dense_spans.capacity() {
+                self.dense_spans.reserve_exact(16_384);
+            }
+            self.dense_spans.push(span);
+            self.dense_live += 1;
+        } else {
+            self.held.insert(self.next, span);
+        }
         if let Some(by_text) = &mut self.by_text {
             by_text.add(text, self.next);
         }
@@ -1993,7 +2831,7 @@ impl Strings {
         if self.by_text.is_none() {
             self.index_texts();
         }
-        if let Some(id) = self.by_text.as_ref().and_then(|by_text| by_text.find(text, &self.held)) {
+        if let Some(id) = self.by_text.as_ref().and_then(|by_text| by_text.find_with(text, |id| self.owned_get(id))) {
             return Ok(id);
         }
         if self.room() == 0 {
@@ -2008,8 +2846,15 @@ impl Strings {
     fn index_texts(&mut self) {
         let _label = label("strings: by text");
         let mut by_text = TextIndex::default();
-        by_text.first.reserve(self.held.len());
-        for (&id, text) in &self.held {
+        by_text.first.reserve(self.dense_live + self.held.len());
+        for (i, &(off, len)) in self.dense_spans.iter().enumerate() {
+            if len != ABSENT_SPAN {
+                let text = &self.dense_heap[off as usize..off as usize + len as usize];
+                by_text.add(text, self.dense_base + i as u32);
+            }
+        }
+        for (&id, &(off, len)) in &self.held {
+            let text = &self.dense_heap[off as usize..off as usize + len as usize];
             by_text.add(text, id);
         }
         self.by_text = Some(by_text);
@@ -2020,7 +2865,7 @@ impl Strings {
     }
 
     fn named(&mut self, id: u32, source: &mut dyn StringSource) -> io::Result<()> {
-        if id >= self.next || self.held.contains_key(&id) {
+        if id >= self.next || self.has_owned(id) {
             return Ok(());
         }
         if self.pinned.contains_key(&id) {
@@ -2028,32 +2873,74 @@ impl Strings {
         }
         let _label = label("strings");
         let text = source.text(id)?.ok_or_else(|| invalid(format!("String {id} is in neither the store nor its file")))?;
+        let span = self.alloc_heap(&text);
         self.bytes += text.len();
         if let Some(by_text) = &mut self.by_text {
             by_text.add(&text, id);
         }
-        self.held.insert(id, text.into_boxed_slice());
+        if id >= self.dense_base && ((id - self.dense_base) as usize) < self.dense_spans.len() {
+            self.dense_spans[(id - self.dense_base) as usize] = span;
+            self.dense_live += 1;
+        } else {
+            self.held.insert(id, span);
+        }
         Ok(())
     }
 
     fn retain(&mut self, named: &Flags) {
         let bytes = &mut self.bytes;
-        self.held.retain(|&id, text| {
+        let dead = &mut self.dense_dead_bytes;
+        let base = self.dense_base;
+        for (i, span) in self.dense_spans.iter_mut().enumerate() {
+            if span.1 != ABSENT_SPAN && !named.get(base + i as u32) {
+                *bytes -= span.1 as usize;
+                *dead += span.1 as usize;
+                *span = (0, ABSENT_SPAN);
+                self.dense_live -= 1;
+            }
+        }
+        while matches!(self.dense_spans.last(), Some(&(_, ABSENT_SPAN))) {
+            self.dense_spans.pop();
+        }
+        self.dense_spans.shrink_to_fit();
+        self.held.retain(|&id, span| {
             let keep = named.get(id);
             if !keep {
-                *bytes -= text.len();
+                *bytes -= span.1 as usize;
+                *dead += span.1 as usize;
             }
             keep
         });
         self.held.shrink_to_fit();
+        if self.dense_dead_bytes > 0 && (self.dense_dead_bytes >= 4096 || self.dense_dead_bytes.saturating_mul(2) >= self.dense_heap.len()) {
+            self.compact_heap();
+        }
         if self.by_text.is_some() {
             self.index_texts();
         }
     }
 
+    fn drop_text_index(&mut self) {
+        self.by_text = None;
+        if self.dense_heap.capacity() > self.dense_heap.len().saturating_add(512 * 1024) {
+            let target = self.dense_heap.len().saturating_add(256 * 1024);
+            self.dense_heap.shrink_to(target);
+        }
+        if self.dense_spans.capacity() > self.dense_spans.len().saturating_add(32_768) {
+            let target = self.dense_spans.len().saturating_add(16_384);
+            self.dense_spans.shrink_to(target);
+        }
+        if self.held.capacity() > self.held.len().saturating_mul(2).saturating_add(256) {
+            self.held.shrink_to_fit();
+        }
+    }
+
     fn held_bytes(&self) -> usize {
-        self.bytes
-            + (self.held.capacity() + self.pinned.capacity()) * (size_of::<u32>() + size_of::<Box<[u8]>>() + 1)
+        self.dense_heap.capacity()
+            + self.dense_spans.capacity() * size_of::<(u32, u32)>()
+            + self.held.capacity() * (size_of::<u32>() + size_of::<(u32, u32)>() + 1)
+            + self.pinned_bytes
+            + self.pinned.capacity() * (size_of::<u32>() + size_of::<Box<[u8]>>() + 1)
             + self.by_text.as_ref().map_or(0, TextIndex::bytes)
             + self.restored.capacity() * size_of::<crate::unit::restore::StringTable>()
             + self.restored.iter().map(crate::unit::restore::StringTable::held_bytes).sum::<usize>()
@@ -2367,6 +3254,7 @@ pub struct Store {
     strings: Strings,
     log: HourLog,
     hour: i32,
+    hour_seq: u64,
     born: Vec<Flags>,
     given: Vec<Flags>,
     scratch: Vec<u8>,
@@ -2379,13 +3267,14 @@ pub struct Store {
     whole: bool,
     unrecorded_given: Vec<(usize, u16, u32)>,
     logs: Vec<bool>,
+    freezeable: Vec<bool>,
     appended: Vec<Option<Box<TableState>>>,
     reads: Vec<Option<bool>>,
 }
 
 impl Store {
     pub fn new(kinds: Vec<Vec<Kind>>, keeps: Vec<bool>) -> Self {
-        let tables = kinds.iter().map(|kinds| TableState::new(kinds).holding_lists(ListPolicy::ROOMY)).collect();
+        let tables = kinds.iter().map(|kinds| TableState::new(kinds).holding_lists(ListPolicy::TIGHT)).collect();
         let count = kinds.len();
         Self {
             tables,
@@ -2400,6 +3289,7 @@ impl Store {
                 unsettled_marks: vec![false; count],
             },
             hour: 0,
+            hour_seq: 0,
             born: vec![Flags::default(); count],
             given: vec![Flags::default(); count],
             scratch: Vec::new(),
@@ -2412,9 +3302,23 @@ impl Store {
             whole: false,
             unrecorded_given: Vec::new(),
             logs: vec![false; count],
+            freezeable: vec![false; count],
             appended: (0..count).map(|_| None).collect(),
             reads: vec![None; count],
             kinds,
+        }
+    }
+
+    pub fn set_freezeable(&mut self, freezeable: Vec<bool>) {
+        if freezeable.len() == self.tables.len() {
+            self.freezeable = freezeable;
+        }
+    }
+
+    pub fn thaw(&mut self, table: usize) {
+        if let Some(held) = self.tables.get_mut(table) {
+            held.note_hour_touch(self.hour_seq);
+            held.ensure_thawed();
         }
     }
 
@@ -2488,6 +3392,7 @@ impl Store {
         if keeps && sectioned && matches!(status, Status::Truncated { .. })
             && let Some(Last::Held(read)) = state.last
         {
+            state.ensure_thawed();
             let _label = label("store: last read kept apart");
             let mut apart = state.clone();
             apart.last = None;
@@ -2554,6 +3459,7 @@ impl Store {
 
     pub fn index(&mut self, table: usize) {
         if let Some(held) = self.tables.get_mut(table) {
+            held.ensure_thawed();
             held.index_keys();
         }
     }
@@ -2573,6 +3479,9 @@ impl Store {
 
     pub fn restore_last(&mut self, table: usize, read: Option<i32>, apart: bool) -> io::Result<()> {
         let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
+        if apart {
+            state.ensure_thawed();
+        }
         state.last = Some(if apart {
             let mut kept = state.clone();
             kept.last = None;
@@ -2624,6 +3533,10 @@ impl Store {
         self.run_first = None;
     }
 
+    pub fn release(&mut self) {
+        self.restart();
+    }
+
     fn restart(&mut self) {
         let kinds = std::mem::take(&mut self.kinds);
         let keeps = std::mem::take(&mut self.keeps);
@@ -2633,10 +3546,12 @@ impl Store {
         let encoder = self.encoder.take();
         let unwritten = std::mem::take(&mut self.unwritten);
         let logs = std::mem::take(&mut self.logs);
+        let freezeable = std::mem::take(&mut self.freezeable);
         *self = Self::new(kinds, keeps);
         self.previous = previous;
         self.dropped = dropped;
         self.set_logs(logs);
+        self.freezeable = freezeable;
         *self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) = source;
         self.encoder = encoder;
         self.unwritten = unwritten;
@@ -2647,8 +3562,14 @@ impl Store {
             return Err(self.strings.full());
         }
         self.clear_log();
+        self.hour_seq = self.hour_seq.wrapping_add(1).max(1);
         self.reads.iter_mut().for_each(|read| *read = None);
         let whole = self.run_first == Some(hour);
+        if whole {
+            for table in &mut self.tables {
+                table.thaw();
+            }
+        }
         if whole || self.whole {
             for held in &mut self.log.tables {
                 held.whole = whole;
@@ -2734,6 +3655,8 @@ impl Store {
         if table >= self.tables.len() {
             return Err(invalid(format!("No table {table}")));
         }
+        self.tables[table].note_hour_touch(self.hour_seq);
+        self.tables[table].ensure_thawed();
         if !self.log.tables[table].present {
             self.log.tables[table].present = true;
             self.log.present.push(table);
@@ -2861,11 +3784,17 @@ impl Store {
             if let Status::Unavailable { reason } = table.status {
                 name(reason);
             }
-            for column in &table.columns {
-                if let ColumnState::Text { ids, unrecorded } = column {
-                    for slot in table.live.ones() {
-                        if unrecorded.as_ref().is_none_or(|bits| !bits.get(slot)) {
-                            name(ids.get(slot) as u32);
+            if let Some(frozen) = &table.frozen {
+                for &id in &frozen.referenced_strings {
+                    name(id);
+                }
+            } else {
+                for column in &table.columns {
+                    if let ColumnState::Text { ids, unrecorded } = column {
+                        for slot in table.live.ones() {
+                            if unrecorded.as_ref().is_none_or(|bits| !bits.get(slot)) {
+                                name(ids.get(slot) as u32);
+                            }
                         }
                     }
                 }
@@ -2882,12 +3811,34 @@ impl Store {
         }
         self.strings.retain(&named);
         for table in &mut self.tables {
-            table.trim();
-            table.let_go_index();
+            if table.frozen.is_none() {
+                table.trim();
+                table.let_go_index();
+            }
         }
         if let Some(source) = self.source.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
             source.release();
         }
+    }
+
+    pub fn trim_tables(&mut self) {
+        let _l = label("store: trim");
+        for (i, table) in self.tables.iter_mut().enumerate() {
+            if table.frozen.is_some() {
+                continue;
+            }
+            table.narrow();
+            table.trim();
+            table.drop_unused_index();
+            if self.freezeable.get(i).copied().unwrap_or(false)
+                && (table.touched_since_trim.count <= 6
+                    || (table.touched_since_trim.count <= 24 && table.bytes().total() >= 4 << 20))
+            {
+                table.freeze();
+            }
+            table.touched_since_trim.count = 0;
+        }
+        self.strings.drop_text_index();
     }
 
     pub fn bytes(&self) -> (StoreBytes, Vec<StoreBytes>) {
@@ -2928,11 +3879,15 @@ impl Store {
         if let Status::Unavailable { reason } = held.status {
             ids.push(reason);
         }
-        for column in &held.columns {
-            if let ColumnState::Text { ids: cells, unrecorded } = column {
-                for slot in held.live.ones() {
-                    if unrecorded.as_ref().is_none_or(|bits| !bits.get(slot)) {
-                        ids.push(cells.get(slot) as u32);
+        if let Some(frozen) = &held.frozen {
+            ids.extend_from_slice(&frozen.referenced_strings);
+        } else {
+            for column in &held.columns {
+                if let ColumnState::Text { ids: cells, unrecorded } = column {
+                    for slot in held.live.ones() {
+                        if unrecorded.as_ref().is_none_or(|bits| !bits.get(slot)) {
+                            ids.push(cells.get(slot) as u32);
+                        }
                     }
                 }
             }
@@ -3457,5 +4412,32 @@ impl TableChanges<'_> {
             encoder.touch(self.table, slot);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod frozen_block_tests {
+    use super::*;
+
+    #[test]
+    fn end_block_retains_strings_without_thawing_frozen_tables() {
+        let mut store = Store::new(vec![vec![Kind::Bytes]], vec![false]);
+        store.set_freezeable(vec![true]);
+        store.begin_run(1);
+        store.begin_hour(1, &[b"kept", b"orphan"]).expect("begin hour 1");
+        {
+            let mut changes = store.table(0).expect("table 0");
+            let slot = changes.insert(10).expect("insert");
+            changes.write(slot, 0, Cell::Bytes(0)).expect("write string 0");
+        }
+        store.settle();
+        store.clear_run_first();
+        store.trim_tables();
+        assert!(store.tables[0].frozen.is_some(), "table freezes after trim");
+
+        store.end_block();
+        assert!(store.tables[0].frozen.is_some(), "end_block leaves frozen table frozen");
+        assert_eq!(store.strings().get(0), Some(b"kept".as_slice()), "string referenced by frozen table is retained");
+        assert_eq!(store.strings().get(1), None, "unreferenced string is swept");
     }
 }

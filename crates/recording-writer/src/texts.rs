@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::io;
 
@@ -33,6 +33,79 @@ impl Hasher for FastHash {
 
 type FastBuild = BuildHasherDefault<FastHash>;
 
+#[inline]
+fn key_hash(key: Key) -> u64 {
+    let mut h = (key as u64) ^ ((key >> 64) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+#[derive(Debug, Default)]
+struct KnownBloom {
+    words: Vec<u64>,
+    inserted: usize,
+}
+
+impl KnownBloom {
+    #[inline]
+    fn mask(h: u64) -> u64 {
+        (1u64 << (h & 63))
+            | (1u64 << ((h >> 6) & 63))
+            | (1u64 << ((h >> 12) & 63))
+            | (1u64 << ((h >> 18) & 63))
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.inserted == 0
+    }
+
+    #[inline]
+    fn contains(&self, key: Key) -> bool {
+        let len = self.words.len();
+        if len == 0 {
+            return false;
+        }
+        let h = key_hash(key);
+        let idx = ((h >> 24) as usize) & (len - 1);
+        let m = Self::mask(h);
+        (self.words[idx] & m) == m
+    }
+
+    #[inline]
+    fn insert(&mut self, key: Key) {
+        if self.words.is_empty() {
+            self.words = vec![0u64; 16];
+        }
+        let h = key_hash(key);
+        let idx = ((h >> 24) as usize) & (self.words.len() - 1);
+        self.words[idx] |= Self::mask(h);
+        self.inserted += 1;
+    }
+
+    #[inline]
+    fn needs_rebuild(&self) -> bool {
+        !self.words.is_empty() && self.inserted > self.words.len() * 4
+    }
+
+    fn clear_for(&mut self, count: usize) {
+        self.inserted = 0;
+        if count == 0 {
+            self.words = Vec::new();
+            return;
+        }
+        let want = count.div_ceil(4).next_power_of_two().max(16);
+        if self.words.len() == want {
+            self.words.fill(0);
+        } else {
+            self.words = vec![0u64; want];
+        }
+    }
+}
+
 use recording_format::{Carry, Cell, Class, ColumnKind, FormDecl, FormKind, FormRegistry, Key, Ordinal, Refresh, RunWriter, Seed, TableId, TableSpec};
 use replay_columnar::store::{Store, Value};
 
@@ -59,11 +132,11 @@ fn hash_text(bytes: &[u8]) -> u64 {
 
 #[derive(Debug)]
 pub struct Texts {
-    table: u32,
+    pub(super) table: u32,
     first: HashMap<u64, u32, FastBuild>,
     collisions: Vec<(u64, u32)>,
     duplicate: Vec<bool>,
-    known: HashSet<Key, FastBuild>,
+    known: KnownBloom,
     next: u32,
 }
 
@@ -74,19 +147,33 @@ impl Texts {
     }
 
     pub fn declared(table: u32) -> Texts {
-        Texts { table, first: HashMap::default(), collisions: Vec::new(), duplicate: Vec::new(), known: HashSet::default(), next: 0 }
+        Texts { table, first: HashMap::default(), collisions: Vec::new(), duplicate: Vec::new(), known: KnownBloom::default(), next: 0 }
     }
 
-    pub fn seed_known(&mut self, run: &mut RunWriter) -> io::Result<()> {
-        let table = run.state(self.table).ok_or_else(|| invalid("the recorder's text ids are held as a log"))?;
-        self.known.clear();
-        for ordinal in 0..table.keys() as Ordinal {
+    fn rebuild_known(&mut self, table: &mut recording_format::StateTable) {
+        let total = table.keys() as Ordinal;
+        let mut live = 0usize;
+        for ordinal in 0..total {
+            if table.is_alive(ordinal) {
+                live += 1;
+            }
+        }
+        self.known.clear_for(live);
+        if live == 0 {
+            return;
+        }
+        for ordinal in 0..total {
             if table.is_alive(ordinal)
                 && let Some(key) = table.key(ordinal)
             {
                 self.known.insert(key);
             }
         }
+    }
+
+    pub fn seed_known(&mut self, run: &mut RunWriter) -> io::Result<()> {
+        let table = run.state(self.table).ok_or_else(|| invalid("the recorder's text ids are held as a log"))?;
+        self.rebuild_known(table);
         Ok(())
     }
 
@@ -146,13 +233,13 @@ impl Texts {
 
     pub fn record_cell(&self, store: &Store, key: Key, value: Value<'_>, out: &mut Vec<(Key, Option<u32>)>) {
         let (_, id) = self.cell(store, key, value);
-        if id.is_some() || (!self.known.is_empty() && self.known.contains(&key)) {
+        if id.is_some() || (!self.known.is_empty() && self.known.contains(key)) {
             out.push((key, id));
         }
     }
 
     pub fn record_dead(&self, key: Key, out: &mut Vec<(Key, Option<u32>)>) {
-        if !self.known.is_empty() && self.known.contains(&key) {
+        if !self.known.is_empty() && self.known.contains(key) {
             out.push((key, None));
         }
     }
@@ -170,12 +257,14 @@ impl Texts {
                     self.known.insert(key);
                 }
                 None => {
-                    self.known.remove(&key);
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
                     }
                 }
             }
+        }
+        if self.known.needs_rebuild() {
+            self.rebuild_known(table);
         }
         Ok(())
     }

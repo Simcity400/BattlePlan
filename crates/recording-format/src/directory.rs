@@ -280,6 +280,12 @@ impl EpochParts {
         }
     }
 
+    pub fn shrink_to_fit(&mut self) {
+        if let Self::Many(list) = self {
+            list.shrink_to_fit();
+        }
+    }
+
     pub fn split_off(&mut self, at: usize) -> Vec<EpochPart> {
         match std::mem::take(self) {
             Self::Empty => {

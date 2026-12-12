@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, Scalars};
+use dataset::handover::{self, Kept, KeptSet, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::reason;
@@ -1123,10 +1123,10 @@ pub struct Feed {
     feed: FeedFields,
     strike: StrikeFields,
     derived: DerivedFields,
-    seen: Kept<u128, ()>,
+    seen: KeptSet<u128>,
     pending: Kept<PendingEvent, Firing>,
     partial_reads: Kept<i32, ()>,
-    struck: Kept<u128, ()>,
+    struck: KeptSet<u128>,
     seen_war_starts: HashSet<(u32, u32, i32)>,
     seen_capitulations: HashSet<(u32, i32)>,
     seen_subjects: HashSet<(u32, u32, i32)>,
@@ -1139,6 +1139,9 @@ pub struct Feed {
     subjects_synced: bool,
     next_war_deadline: Option<i32>,
     prev_factions: Option<FactionHourState>,
+    used_faction_tokens: HashSet<u32>,
+    used_faction_tokens_ready: bool,
+    prev_faction_links_ok: Option<bool>,
     projects: HashMap<(u32, u32), (u32, u32, u8)>,
     projects_synced: bool,
     recent_projects_complete: BTreeSet<i32>,
@@ -1226,10 +1229,10 @@ impl Feed {
             feed: FeedFields::new(),
             strike: StrikeFields::new(),
             derived: DerivedFields::new(),
-            seen: Kept::new(),
+            seen: KeptSet::new(),
             pending: Kept::new(),
             partial_reads: Kept::new(),
-            struck: Kept::new(),
+            struck: KeptSet::new(),
             seen_war_starts: HashSet::new(),
             seen_capitulations: HashSet::new(),
             seen_subjects: HashSet::new(),
@@ -1242,6 +1245,9 @@ impl Feed {
             subjects_synced: false,
             next_war_deadline: None,
             prev_factions: None,
+            used_faction_tokens: HashSet::new(),
+            used_faction_tokens_ready: false,
+            prev_faction_links_ok: None,
             projects: HashMap::new(),
             projects_synced: false,
             recent_projects_complete: BTreeSet::new(),
@@ -1369,7 +1375,12 @@ impl Feed {
                 self.prev_wars = r.opt(WarHourState::take)?;
                 Ok(())
             })?,
-            FACTION_STATE => self.prev_factions = handover::read(what, bytes, |r| r.opt(FactionHourState::take))?,
+            FACTION_STATE => {
+                self.prev_factions = handover::read(what, bytes, |r| r.opt(FactionHourState::take))?;
+                self.used_faction_tokens.clear();
+                self.used_faction_tokens_ready = false;
+                self.prev_faction_links_ok = None;
+            }
             _ => handover::read(what, bytes, |r| {
                 self.seen_completions = r.list(|r| Ok((u32_of(r)?, u32_of(r)?, entry_of(r)?)))?.into_iter().collect();
                 self.projects = r.list(|r| Ok(((u32_of(r)?, u32_of(r)?), (u32_of(r)?, u32_of(r)?, r.u8()?))))?.into_iter().collect();
@@ -1390,6 +1401,9 @@ impl Feed {
         self.subjects_synced = false;
         self.next_war_deadline = None;
         self.prev_factions = None;
+        self.used_faction_tokens.clear();
+        self.used_faction_tokens_ready = false;
+        self.prev_faction_links_ok = None;
         self.projects_synced = false;
         self.history_synced = false;
         self.slices_synced = false;
@@ -1422,6 +1436,9 @@ impl Feed {
         self.subjects_synced = false;
         self.next_war_deadline = None;
         self.prev_factions = None;
+        self.used_faction_tokens.clear();
+        self.used_faction_tokens_ready = false;
+        self.prev_faction_links_ok = None;
         self.projects.clear();
         self.projects_synced = false;
         self.recent_projects_complete.clear();
@@ -1486,6 +1503,9 @@ impl Feed {
         let Some(row) = factions.find(u128::from(faction)) else { return kept(&dataset::faction_names::name(faction, None, None)) };
         let stored = factions.text(self.derived.faction_name, row);
         let template = factions.number(self.derived.faction_template, row).and_then(|token| u32::try_from(token).ok());
+        if let Some(tok) = template {
+            self.used_faction_tokens.insert(tok);
+        }
         let (_, named) = dataset::faction_names::keyed(&self.definitions, &mut self.lexicon, tokens, stored, template);
         code(words::FACTION, [NameKey::Id(faction), named])
     }
@@ -2055,11 +2075,20 @@ impl Feed {
             return;
         }
         let deadline_hit = self.next_war_deadline.is_some_and(|deadline| at_hour >= deadline);
-        let quiet = self.prev_wars.as_ref().is_some_and(|prev| prev.held_slots.len() == self.holding.slots().count() && self.holding.slots().all(|slot| prev.held_slots.contains(&slot)))
+        let quiet = self.prev_wars.as_ref().is_some_and(|prev| {
+            prev.held_slots.len() == self.holding.slots().count()
+                && self.holding.slots().all(|slot| prev.held_slots.contains(&slot))
+                && prev.active.iter().all(|&(a, b)| prev.resolve(a).id.is_some() && prev.resolve(b).id.is_some())
+                && !countries.whole
+                && !countries.moved
+                && (countries.quiet()
+                    || (countries.deleted().iter().all(|&(_, key)| !prev.country_slot.contains_key(&(key as u32)))
+                        && countries.touched().into_iter().all(|(row, key)| {
+                            countries.number(self.derived.country_slot, row).and_then(|v| u32::try_from(v).ok()) == prev.country_slot.get(&(key as u32)).copied()
+                        })))
+        })
             && wars.unchanged()
             && !wars.moved
-            && countries.unchanged()
-            && !countries.moved
             && links.unchanged()
             && !links.moved
             && !deadline_hit;
@@ -2183,7 +2212,8 @@ impl Feed {
         }
     }
 
-    fn faction_rows(&mut self, factions: &In<'_>, members: &In<'_>, links: &In<'_>, tokens: &In<'_>, at_hour: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
+    #[expect(clippy::too_many_arguments, reason = "Faction transition scanning compares current factions, members, links, tokens and holder changes against the previous hour")]
+    fn faction_rows(&mut self, factions: &In<'_>, members: &In<'_>, links: &In<'_>, tokens: &In<'_>, holders_changed: bool, at_hour: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         let (factions_ok, members_ok) = (factions.complete(), members.complete());
         if !factions_ok {
             dark.push(factions.refused("Factions are"));
@@ -2193,20 +2223,30 @@ impl Feed {
         }
         if !factions_ok || !members_ok {
             self.prev_factions = None;
+            self.used_faction_tokens.clear();
+            self.used_faction_tokens_ready = false;
+            self.prev_faction_links_ok = None;
             return;
         }
+        let tokens_dirty = !self.used_faction_tokens_ready
+            || tokens.whole
+            || tokens.moved
+            || (!tokens.quiet()
+                && tokens.deleted().iter().copied().chain(tokens.touched()).any(|(_, key)| u32::try_from(key).is_ok_and(|tok| self.used_faction_tokens.contains(&tok))));
         let quiet = self.prev_factions.is_some()
             && factions.quiet()
             && !factions.moved
             && members.quiet()
             && !members.moved
-            && tokens.quiet()
-            && !tokens.moved
+            && !tokens_dirty
             && links.quiet()
             && !links.moved;
         if quiet {
-            let ids: Vec<u32> = self.prev_factions.as_ref().map(|prev| prev.members.keys().copied().collect()).unwrap_or_default();
             let links_ok = links.complete();
+            if !holders_changed && self.prev_faction_links_ok == Some(links_ok) {
+                return;
+            }
+            let ids: Vec<u32> = self.prev_factions.as_ref().map(|prev| prev.members.keys().copied().collect()).unwrap_or_default();
             let mut updated = HashMap::with_capacity(ids.len());
             for id in ids {
                 let slot = links_ok.then(|| self.link(links, id)).flatten().map(i64::from);
@@ -2215,8 +2255,11 @@ impl Feed {
             if let Some(prev) = &mut self.prev_factions {
                 prev.parties = updated;
             }
+            self.prev_faction_links_ok = Some(links_ok);
             return;
         }
+        self.used_faction_tokens.clear();
+        self.used_faction_tokens_ready = true;
         let mut present = HashSet::new();
         let mut curr_names = HashMap::new();
         for (_, key) in factions.rows() {
@@ -2261,6 +2304,7 @@ impl Feed {
             }
         }
         self.prev_factions = Some(FactionHourState { members: curr_members, names: curr_names, parties: curr_parties });
+        self.prev_faction_links_ok = Some(links_ok);
     }
 
     fn subject_rows(&mut self, subjects_in: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
@@ -2557,6 +2601,7 @@ impl Stream for Feed {
         let begun = self.first.is_none();
         let first = *self.first.get_or_insert(at.hour);
         let changed = self.holding.update(&at.input(0), &at.input(1));
+        let holders_changed = begun || self.rescan || !changed.is_empty();
         self.holders.update(at.hour, begun || self.rescan, changed, &self.holding);
         self.rescan = false;
         let events = at.input(FEED);
@@ -2598,7 +2643,7 @@ impl Stream for Feed {
         }
         self.war_rows(&wars, &countries, &links, at.hour, first, &mut born, &mut dark);
         self.capitulation_rows(&caps, &links, at.hour, first, &mut born, &mut dark);
-        self.faction_rows(&factions, &faction_members, &links, &tokens, at.hour, &mut born, &mut dark);
+        self.faction_rows(&factions, &faction_members, &links, &tokens, holders_changed, at.hour, &mut born, &mut dark);
         self.subject_rows(&subjects, &links, at.hour, first, &mut born, &mut dark);
         self.project_rows(&slices, &projects, &project_history, &links, &tokens, at.hour, first, &mut born, &mut dark);
         self.native_war_ends.retain(|n| n.hour >= at.hour - 1);
@@ -2684,5 +2729,10 @@ impl Stream for Feed {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn shed(&mut self) {
+        self.seen.freeze_cold();
+        self.struck.freeze_cold();
     }
 }

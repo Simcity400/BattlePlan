@@ -1036,6 +1036,9 @@ impl Writers {
             let mut appended = Vec::new();
             let idle = self.ran[at] && !first && !due(&*self.writers[at], store, hour);
             if blocked.is_none() && !idle {
+                for read in reads {
+                    store.thaw(read.table.index());
+                }
                 let declared = self.writers[at].strings();
                 let mut strings = Vec::with_capacity(declared.len());
                 for text in declared {

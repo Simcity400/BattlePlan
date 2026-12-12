@@ -524,7 +524,7 @@ impl ProductionLines {
         let rows: BTreeSet<&str> = by_key.values().map(|(row_key, ..)| row_key.as_str()).collect();
         self.keyed.retain(|row| rows.contains(row));
         for (id, (row_key, cells, name_key)) in by_key {
-            if self.keyed.get(&row_key) != Some(&name_key) {
+            if !self.keyed.matches(&row_key, &name_key) {
                 self.keyed.set(&row_key, name_key);
             }
             self.shown.set(id, row_key, cells);
@@ -626,7 +626,7 @@ impl ProductionLines {
                             self.shown.remove((old_slot, handle));
                             self.keyed.forget(&old_key);
                         }
-                        if self.keyed.get(&row_key) != Some(&name_key) {
+                        if !self.keyed.matches(&row_key, &name_key) {
                             self.keyed.set(&row_key, name_key);
                         }
                         self.shown.set((country_slot, handle), row_key, cells);
@@ -735,6 +735,10 @@ impl Fold for ProductionLines {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

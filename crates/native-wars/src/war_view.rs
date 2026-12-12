@@ -79,6 +79,7 @@ pub fn relation_key(a: (u32, u32), b: (u32, u32), start: i32) -> RelationKey {
     (first.0, first.1, second.0, second.1, start)
 }
 
+#[derive(Clone)]
 pub struct Read {
     pub world: World,
     pub view: u32,
@@ -256,6 +257,7 @@ impl Reader {
     }
 }
 
+#[derive(Clone)]
 pub struct Current {
     pub blob: Blob,
     pub pairs: Vec<Pair>,
@@ -327,6 +329,7 @@ impl WarId {
     }
 }
 
+#[derive(Clone)]
 pub struct War {
     pub index: usize,
     pub id: WarId,
@@ -338,6 +341,7 @@ pub struct War {
     pub groups: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub struct Seen {
     pub read: Read,
     pub groups: Vec<Current>,
@@ -350,6 +354,7 @@ pub struct Follow {
     open: Kept<u64, Open>,
     view: Option<(u32, u32)>,
     told: Scalars,
+    cached: Option<(u64, Seen)>,
 }
 
 impl Follow {
@@ -382,8 +387,38 @@ impl Follow {
         let (wars, view) = one_record(records, fields, "war follow's fields", |r| Ok((r.usize()?, r.opt(|r| Ok((number_of(r)?, number_of(r)?)))?)))?;
         self.wars = wars;
         self.view = view;
+        self.cached = None;
         self.told.import();
         self.open.import(open, records, open_of)
+    }
+
+    pub fn step(&mut self, reader: &Reader, at: &Hour<'_>) -> Result<Seen, String> {
+        let held = at.holders();
+        let version = held.holding().version();
+        let all_complete = held.holding().refused().is_none()
+            && [LINKS, RELATIONS, OWNED, FACTIONS, SCORES, RULES, LOCAL].iter().all(|&i| at.input(i).complete());
+        let quiet = all_complete
+            && !at.fresh
+            && !held.whole()
+            && !held.renamed()
+            && [LINKS, RELATIONS, OWNED, FACTIONS, SCORES, RULES, LOCAL]
+                .iter()
+                .all(|&i| {
+                    let input = at.input(i);
+                    !input.moved && input.quiet()
+                });
+        if quiet
+            && let Some((cached_version, cached)) = &self.cached
+            && *cached_version == version
+        {
+            return Ok(cached.clone());
+        }
+        let result = reader.read(at).map(|read| self.see(read, at.hour));
+        self.cached = match (&result, all_complete) {
+            (Ok(seen), true) => Some((version, seen.clone())),
+            _ => None,
+        };
+        result
     }
 
     pub fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {

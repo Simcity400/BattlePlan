@@ -146,7 +146,8 @@ pub struct MonthTotals {
     counting: Counting,
     shown: Shown<Id>,
     open: BTreeMap<Id, Value>,
-    closed_rows: Kept<Id, Value>,
+    closed_dirty: Vec<(Id, Value)>,
+    closed_told: bool,
     from: Option<i32>,
     gapped: bool,
     closed: Option<i32>,
@@ -162,7 +163,8 @@ impl MonthTotals {
             counting: Counting::new(scope),
             shown: Shown::new(COLUMNS.iter().map(|c| Column::new(c.key, c.label)).collect()),
             open: BTreeMap::new(),
-            closed_rows: Kept::new(),
+            closed_dirty: Vec::new(),
+            closed_told: false,
             from: None,
             gapped: false,
             closed: None,
@@ -195,7 +197,9 @@ impl MonthTotals {
         for slot in slots {
             let value = Value::NotRecorded(reason(LAST_HOUR));
             self.set((slot, open, WHOLE), value.clone());
-            self.closed_rows.insert((slot, open, WHOLE), value);
+            if self.closed_told {
+                self.closed_dirty.push(((slot, open, WHOLE), value));
+            }
         }
         self.closed = Some(open);
     }
@@ -236,7 +240,9 @@ impl MonthTotals {
             let id = (slot, month, WHOLE);
             let unchanged = self.open.get(&id) == Some(&whole_val);
             if closing {
-                self.closed_rows.insert(id, whole_val.clone());
+                if self.closed_told {
+                    self.closed_dirty.push((id, whole_val.clone()));
+                }
                 if !unchanged {
                     updates.push((id, whole_val.clone()));
                 }
@@ -252,7 +258,9 @@ impl MonthTotals {
                 let val = short(standing.part(ic(amount)), missed.as_ref().filter(|_| part != REPAIR));
                 let unchanged = self.open.get(&id) == Some(&val);
                 if closing {
-                    self.closed_rows.insert(id, val.clone());
+                    if self.closed_told {
+                        self.closed_dirty.push((id, val.clone()));
+                    }
                     if !unchanged {
                         updates.push((id, val));
                     }
@@ -353,19 +361,16 @@ impl Fold for MonthTotals {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.counting.settle();
-        self.closed_rows.settle();
         self.shown.take(out)
     }
 
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         self.counting.settle();
-        self.closed_rows.settle();
         self.shown.take_changed(out)
     }
 
     fn settle(&mut self) -> bool {
         self.counting.settle();
-        self.closed_rows.settle();
         self.shown.settle()
     }
 
@@ -383,6 +388,10 @@ impl Fold for MonthTotals {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
@@ -404,23 +413,25 @@ impl Fold for MonthTotals {
         self.told.import();
         self.counting.import(records)?;
         self.shown.import(handover::SHOWN, records)?;
-        self.refused = self.shown.shown().missing.is_some();
+        self.refused = self.shown.is_missing();
         self.open.clear();
-        self.closed_rows.clear();
-        let rows = self.shown.shown().table.rows();
+        self.closed_dirty.clear();
+        self.closed_told = true;
         let ids: Vec<Id> = self.shown.ids().collect();
+        let mut cell_buf = Vec::new();
+        let view = self.shown.view();
         for (at, id) in ids.into_iter().enumerate() {
-            let value = match rows.get(at).and_then(|r| r.cells.get(3)) {
-                Some(Cell::Value(v)) => v.clone(),
-                _ => Value::known(Fixed::ZERO),
-            };
             if closed.is_none_or(|c| id.1 > c) {
+                let mut value = Value::known(Fixed::ZERO);
+                view.with_cells(at, &mut cell_buf, |cells| {
+                    if let Some(Cell::Value(v)) = cells.get(3) {
+                        value = v.clone();
+                    }
+                });
                 self.open.insert(id, value);
-            } else {
-                self.closed_rows.insert(id, value);
             }
         }
-        self.closed_rows.settle();
+        self.kept_open = self.refused && !self.open.is_empty();
         Ok(())
     }
 
@@ -450,7 +461,28 @@ impl Fold for MonthTotals {
         {
             out(handover::key(OPEN_ROWS, 0), blob.as_slice());
         }
-        self.counting.export_kept(out) && self.closed_rows.export_by_key(CLOSED_ROWS, out, put_value)
+        if !self.counting.export_kept(out) {
+            return false;
+        }
+        let Some(closed) = self.closed else {
+            return true;
+        };
+        let mut w = Writer::default();
+        let mut cell_buf = Vec::new();
+        let view = self.shown.view();
+        for (at, &id) in self.shown.ids_slice().iter().enumerate() {
+            if id.1 <= closed {
+                view.with_cells(at, &mut cell_buf, |cells| {
+                    if let Some(Cell::Value(value)) = cells.get(3) {
+                        w.bytes.clear();
+                        handover::StateKey::put(id, &mut w);
+                        put_value(value, &mut w);
+                        out(handover::key(CLOSED_ROWS, Kept::<Id, Value>::stable_key(&id)), w.bytes.as_slice());
+                    }
+                });
+            }
+        }
+        true
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
@@ -466,13 +498,15 @@ impl Fold for MonthTotals {
         self.gapped = gapped;
         self.told.import();
         self.counting.import_kept(records)?;
-        self.closed_rows.import_by_key(CLOSED_ROWS, records, value_of)?;
-        let mut sorted = Vec::with_capacity(self.closed_rows.len());
-        for (&id, value) in self.closed_rows.iter() {
-            let (row, cells) = Self::build_row(id, value.clone());
-            sorted.push((id, row, cells));
+        self.closed_dirty.clear();
+        self.closed_told = true;
+        for (i, (_, record)) in handover::of(records, CLOSED_ROWS).enumerate() {
+            let (id, value): (Id, Value) = handover::read("kept entry", record, |r| Ok((<Id as handover::StateKey>::take(r)?, value_of(r)?)))?;
+            self.set(id, value);
+            if i & 4095 == 4095 {
+                self.shown.settle();
+            }
         }
-        self.shown.set_sorted(sorted);
         self.open.clear();
         let mut had_open = false;
         for (_, bytes) in handover::of(records, OPEN_ROWS) {
@@ -490,6 +524,7 @@ impl Fold for MonthTotals {
                 self.set(id, value);
             }
         }
+        self.shown.settle();
         self.kept_open = had_open;
         Ok(())
     }
@@ -497,10 +532,26 @@ impl Fold for MonthTotals {
     fn changed_kept(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let own = self.told.changed(handover::key(OWN, 0), self.scalars(), out);
         let counting = self.counting.changed_kept(out);
-        let closed = self.closed_rows.changed_by_key(CLOSED_ROWS, out, put_value);
+        let closed_ok = if !self.closed_told {
+            self.closed_told = true;
+            self.closed_dirty.clear();
+            false
+        } else {
+            let mut w = Writer::default();
+            for (id, value) in self.closed_dirty.drain(..) {
+                w.bytes.clear();
+                handover::StateKey::put(id, &mut w);
+                put_value(&value, &mut w);
+                out(handover::key(CLOSED_ROWS, Kept::<Id, Value>::stable_key(&id)), Some(w.bytes.as_slice()));
+            }
+            if self.closed_dirty.capacity() > 256 {
+                self.closed_dirty = Vec::new();
+            }
+            true
+        };
         let keep_open = self.refused && !self.open.is_empty();
         let was = std::mem::replace(&mut self.kept_open, keep_open);
-        if !(own && counting && closed) {
+        if !(own && counting && closed_ok) {
             return false;
         }
         if keep_open {
@@ -509,5 +560,13 @@ impl Fold for MonthTotals {
             out(handover::key(OPEN_ROWS, 0), None);
         }
         true
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.refused {
+            Some(i32::MIN)
+        } else {
+            self.counting.next_wake()
+        }
     }
 }

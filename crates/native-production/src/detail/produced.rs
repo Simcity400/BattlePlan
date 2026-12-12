@@ -292,13 +292,13 @@ pub struct ProducedModels {
     now_designs: BTreeMap<DesignKey, (DesignRow, u32)>,
     now_rockets: BTreeMap<RocketKey, RocketRow>,
     emitted: HashMap<u32, HashMap<(u8, u32, u8, u64), RowKey>>,
-    look_cache: HashMap<LookKey, (Option<u32>, NameKey, [Cell; NAMED], bool)>,
     unplaced: BTreeSet<u32>,
     last_lines_unknown: (bool, bool, u8),
     last_rocket_unknown: (bool, bool),
     last_world_rockets: bool,
     last_lines_cov: Option<ProductionCoverage>,
     last_rocket_run_cov: Option<ProductionCoverage>,
+    last_hour: Option<i32>,
     arch_tokens: HashSet<u32>,
     aux_complete: [bool; 3],
 }
@@ -326,7 +326,7 @@ impl ProducedModels {
             names,
             definitions,
             fields: Fields::new(),
-            shown: Shown::new(table_columns()),
+            shown: Shown::compact(table_columns()),
             keyed: Keyed::default(),
             designs_bank: Banked::default(),
             uncounted: dataset::uncounted::Uncounted::new(),
@@ -341,13 +341,13 @@ impl ProducedModels {
             now_designs: BTreeMap::new(),
             now_rockets: BTreeMap::new(),
             emitted: HashMap::new(),
-            look_cache: HashMap::new(),
             unplaced: BTreeSet::new(),
             last_lines_unknown: (false, false, 0),
             last_rocket_unknown: (false, false),
             last_world_rockets: false,
             last_lines_cov: None,
             last_rocket_run_cov: None,
+            last_hour: None,
             arch_tokens: HashSet::new(),
             aux_complete: [false; 3],
         }
@@ -359,7 +359,6 @@ impl ProducedModels {
         self.shown.refuse(Some(Arc::from(why)));
         self.keyed.clear();
         self.emitted.clear();
-        self.look_cache.clear();
         self.arch_tokens.clear();
         self.unplaced.clear();
         self.recorded_countries.clear();
@@ -399,11 +398,6 @@ impl ProducedModels {
     }
 
     fn look(&mut self, at: &Hour<'_>, (id, kind, variant): LookKey, fresh: Option<u32>) -> (NameKey, [Cell; NAMED], bool) {
-        if let Some((cached_fresh, key, cells, recorded)) = self.look_cache.get(&(id, kind, variant))
-            && *cached_fresh == fresh
-        {
-            return (key.clone(), cells.clone(), *recorded);
-        }
         let (design, equipment) = match (fresh, self.looks.get(&(id, kind, variant)).map(NameKey::list)) {
             (None, Some([design, equipment, ..])) => (design.clone(), equipment.clone()),
             (token, _) => {
@@ -423,7 +417,6 @@ impl ProducedModels {
         }
         let cells = model_cells(&self.names, &self.definitions, &key).unwrap_or(UNNAMED);
         let recorded = matches!(key.list().get(1).and_then(NameKey::spelled), Some(Spelled::Spelling(_)));
-        self.look_cache.insert((id, kind, variant), (fresh, key.clone(), cells.clone(), recorded));
         (key, cells, recorded)
     }
 
@@ -717,7 +710,6 @@ impl ProducedModels {
 
         let all_ids = self.active_ids();
         self.emitted.clear();
-        self.look_cache.clear();
         self.arch_tokens.clear();
         self.unplaced.clear();
         let before: Vec<(u8, u32, u8, u64)> = self.shown.ids().collect();
@@ -763,6 +755,7 @@ impl ProducedModels {
 
 impl Fold for ProducedModels {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.last_hour = Some(at.hour);
         let holders = at.holders();
         let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
         let changed = self.designs.changes(at, held);
@@ -955,7 +948,6 @@ impl Fold for ProducedModels {
             }
         }
         if !dirty_variants.is_empty() {
-            self.look_cache.retain(|&(_, _, v), _| !dirty_variants.contains(&v));
             for &(id, variant, _) in self.now_designs.keys().chain(self.designs_bank.banked_keys()) {
                 if dirty_variants.contains(&variant) {
                     dirty_models.insert((id, DESIGN, variant));
@@ -1055,6 +1047,10 @@ impl Fold for ProducedModels {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
@@ -1103,9 +1099,9 @@ impl Fold for ProducedModels {
         self.reasons.import(REASONS, records, reason_of)?;
         self.held_reasons.import(HELD_REASONS, records, reason_of)?;
         self.looks.import(LOOKS, records, look_of)?;
-        self.look_cache.clear();
         self.designs_bank.import(DESIGNS_BANK, records)?;
         self.rockets_bank.import(ROCKETS_BANK, records)?;
+        self.kept_held_reasons = self.designs_bank.holds_unread();
         self.uncounted.import(UNCOUNTED, records)
     }
 
@@ -1141,7 +1137,6 @@ impl Fold for ProducedModels {
         self.reasons.import_packed(REASONS, records, reason_of)?;
         self.held_reasons.import_packed(HELD_REASONS, records, reason_of)?;
         self.looks.import_by_key(LOOKS, records, look_of)?;
-        self.look_cache.clear();
         self.designs_bank.import_kept(DESIGNS_BANK, records)?;
         self.rockets_bank.import_kept(ROCKETS_BANK, records)?;
         self.uncounted.import_packed(UNCOUNTED, records)?;
@@ -1178,6 +1173,34 @@ impl Fold for ProducedModels {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+
+    fn shed(&mut self) {
+        self.shown.shrink_excess();
+        for map in self.emitted.values_mut() {
+            map.shrink_to_fit();
+        }
+        self.emitted.shrink_to_fit();
+        self.recorded_countries.shrink_to_fit();
+        self.arch_tokens.shrink_to_fit();
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        let Some(hour) = self.last_hour else {
+            return Some(i32::MIN);
+        };
+        if self.refused {
+            return Some(i32::MIN);
+        }
+        let mut wake: Option<i32> = None;
+        for cov in [self.last_lines_cov, self.last_rocket_run_cov].into_iter().flatten() {
+            for from in [cov.units_unknown_from, cov.spending_unknown_from].into_iter().flatten() {
+                if from > hour {
+                    wake = Some(wake.map_or(from, |w| w.min(from)));
+                }
+            }
+        }
+        wake
     }
 }
 

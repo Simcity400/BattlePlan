@@ -1,5 +1,5 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
-use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, scope::CaptureMode};
+use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, rows::TableId, scope::CaptureMode};
 use replay_frame::branches::{BranchReason, BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
@@ -19,12 +19,50 @@ use replay_columnar::{
 };
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     sync::Arc,
     time::Instant,
 };
+
+static FACTS_SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn spill_facts_pack(bytes: &[u8]) -> io::Result<recording_facts::FactSlice> {
+    let dir = engine_allocation::spill::room()
+        .map(|room| room.folder().to_path_buf())
+        .unwrap_or_else(std::env::temp_dir);
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let seq = FACTS_SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("bp-facts-{pid}-{seq}.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+            const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+            opts.custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_TEMPORARY);
+        }
+        match opts.open(&path) {
+            Ok(mut file) => {
+                #[cfg(not(windows))]
+                let _ = fs::remove_file(&path);
+                io::Write::write_all(&mut file, bytes)?;
+                return Ok(recording_facts::FactSlice::File {
+                    read: Arc::new(file),
+                    offset: 0,
+                    length: bytes.len() as u64,
+                });
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not allocate facts spill file"))
+}
 
 pub const CODEC: Codec = recording_format::codec::CHOSEN;
 
@@ -272,9 +310,13 @@ fn records_chunk(records: &Records, runs: &[RunEntry]) -> io::Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-fn forms(pack: Option<&Arc<Vec<u8>>>, identity: Option<&Identity>) -> Box<dyn Forms> {
+fn forms(pack: Option<&recording_facts::FactSlice>, identity: Option<&Identity>) -> Box<dyn Forms> {
     let withheld = identity.and_then(|identity| recording_facts::unverified(identity, [identity]));
-    Box::new(recorder_forms::RecordedForms::new(recording_facts::facts(pack.map(|pack| (SESSION_FACTS_FORMAT, Arc::clone(pack))), identity, withheld.as_deref())))
+    Box::new(recorder_forms::RecordedForms::new(recording_facts::facts_from_slice(
+        pack.map(|pack| (SESSION_FACTS_FORMAT, pack.clone())),
+        identity,
+        withheld.as_deref(),
+    )))
 }
 
 fn hour_settings(mode: CaptureMode) -> HourSettings {
@@ -461,6 +503,14 @@ impl Sink for Disk {
         self.done(Wrote::Cut(length))?;
         Ok(())
     }
+
+    fn flush_sink(&mut self) -> io::Result<()> {
+        self.file.flush_sink()
+    }
+
+    fn reader(&self) -> Option<Arc<dyn ReadAt + Send + Sync>> {
+        self.file.reader()
+    }
 }
 
 pub struct LiveWriter {
@@ -494,12 +544,14 @@ pub struct LiveWriter {
     spent: Spent,
     saved: Option<Revision>,
     defined: bool,
-    pack: Option<Arc<Vec<u8>>>,
+    pack: Option<recording_facts::FactSlice>,
     kept: Option<Revision>,
     cycles: Cycles,
     defer_compactions: bool,
+    finalizing: bool,
     parallel_compression: bool,
     cadence: Cadence,
+    batch_hours: Option<Hour>,
     #[cfg(test)]
     codec: Codec,
     #[cfg(test)]
@@ -521,6 +573,10 @@ impl LiveWriter {
     }
 
     pub fn open_compacting(path: &Path, source: &str, capture: u32, writers: Writers, cycles: Cycles, kept: Kept) -> io::Result<Self> {
+        Self::open_for_session(path, source, capture, writers, cycles, kept, false)
+    }
+
+    pub fn open_for_session(path: &Path, source: &str, capture: u32, writers: Writers, cycles: Cycles, kept: Kept, finalizing: bool) -> io::Result<Self> {
         Self::open_configured(
             path,
             source,
@@ -528,6 +584,7 @@ impl LiveWriter {
             writers,
             cycles,
             kept,
+            finalizing,
             #[cfg(test)]
             TestConfig { codec: CODEC, with_forms: true, cadence: Cadence::RECORDING },
             #[cfg(test)]
@@ -545,7 +602,7 @@ impl LiveWriter {
         kept: Kept,
         config: TestConfig,
     ) -> io::Result<Self> {
-        Self::open_configured(path, source, capture, writers, cycles, kept, config, false)
+        Self::open_configured(path, source, capture, writers, cycles, kept, false, config, false)
     }
 
     fn open_configured(
@@ -555,6 +612,7 @@ impl LiveWriter {
         writers: Writers,
         cycles: Cycles,
         kept: Kept,
+        finalizing: bool,
         #[cfg(test)] config: TestConfig,
         #[cfg(test)] parallel_compression: bool,
     ) -> io::Result<Self> {
@@ -563,13 +621,51 @@ impl LiveWriter {
         #[cfg(test)]
         let TestConfig { codec, with_forms, cadence } = config;
         let kinds = schema()?;
-        let columns = kinds.iter().map(Vec::len).collect();
+        let columns: Vec<usize> = kinds.iter().map(Vec::len).collect();
         let derived = writers.tables();
         let mut store = {
             let _label = label("store");
             Store::new(kinds, replay_recording::schema::keeps_last().to_vec())
         };
         store.declare_logs(&replay_data::rows::logs())?;
+        let mut live_read = vec![false; columns.len()];
+        for table in recorder_forms::inline_input_tables() {
+            if let Some(slot) = live_read.get_mut(table.index()) {
+                *slot = true;
+            }
+        }
+        for &table in &derived {
+            if let Some(slot) = live_read.get_mut(table) {
+                *slot = true;
+            }
+        }
+        for table in [
+            TableId::Campaign,
+            TableId::Clock,
+            TableId::Players,
+            TableId::LocalPlayer,
+            TableId::TagHolders,
+            TableId::TagNames,
+            TableId::Countries,
+            TableId::Divisions,
+            TableId::DivisionMovement,
+            TableId::DivisionStatus,
+            TableId::DivisionTransportSpeeds,
+            TableId::LexicalTokens,
+            TableId::ModifierDefinitions,
+            TableId::NavalCombatDetails,
+            TableId::NavalCombatShips,
+            TableId::NavalModifierTrees,
+            TableId::NavalModifierTreeSamples,
+            TableId::PowerBalanceModifierBreakdowns,
+            TableId::SimulationFeatures,
+            TableId::WeatherProvinces,
+        ] {
+            if let Some(slot) = live_read.get_mut(table.index()) {
+                *slot = true;
+            }
+        }
+        store.set_freezeable(live_read.into_iter().map(|read| !read).collect());
         let mut writer = Self {
             path: path.to_path_buf(),
             source: source.to_owned(),
@@ -608,6 +704,8 @@ impl LiveWriter {
             },
             cycles,
             defer_compactions: false,
+            finalizing,
+            batch_hours: None,
             parallel_compression,
             cadence,
             #[cfg(test)]
@@ -665,6 +763,21 @@ impl LiveWriter {
         self.defer_compactions = defer;
     }
 
+    pub fn set_finalizing(&mut self, finalizing: bool) {
+        self.finalizing = finalizing;
+        if let Some(file) = &mut self.file {
+            file.set_finalizing(finalizing);
+        }
+    }
+
+    pub fn set_batch_hours(&mut self, hours: Hour) {
+        let hours = hours.max(1);
+        self.batch_hours = Some(hours);
+        if let Some(file) = &mut self.file {
+            file.set_batch_hours(hours);
+        }
+    }
+
     pub fn set_parallel_compression(&mut self, parallel: bool) {
         self.parallel_compression = parallel;
         if let Some(file) = &mut self.file {
@@ -703,6 +816,10 @@ impl LiveWriter {
         self.file.as_ref().map(HourWriter::resume_bytes)
     }
 
+    pub fn writer_memory_bytes(&self) -> Option<recording_format::writer::WriterMemoryBytes> {
+        self.file.as_ref().map(HourWriter::writer_memory_bytes)
+    }
+
     pub fn writer_blobs(&self) -> io::Result<Vec<(&'static str, usize)>> {
         self.writers.blob_sizes()
     }
@@ -720,12 +837,12 @@ impl LiveWriter {
         self.begun.as_ref().map(|(_, session)| session.capture_mode)
     }
 
-    fn make_forms(&self, identity: Option<&Identity>) -> Box<dyn Forms> {
+    fn make_forms(&self, pack: Option<&recording_facts::FactSlice>, identity: Option<&Identity>) -> Box<dyn Forms> {
         #[cfg(test)]
         if !self.with_forms {
             return Box::new(NoForms);
         }
-        forms(self.pack.as_ref(), identity)
+        forms(pack, identity)
     }
 
     fn settings(&self) -> io::Result<HourSettings> {
@@ -756,6 +873,7 @@ impl LiveWriter {
     }
 
     fn take_up(&mut self, newest_kept: bool) -> io::Result<()> {
+        let _lt = engine_allocation::labels::enter(engine_allocation::labels::owner("take_up_open"), engine_allocation::labels::Kind::Operator);
         let file = open_for_writing(&held(), &self.path)?;
         let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
         let recording = match RecordingFile::open(read) {
@@ -780,7 +898,7 @@ impl LiveWriter {
             gaps: records.gaps.iter().map(Gap::try_clone).collect::<io::Result<_>>()?,
             losses: records.controls.iter().filter(|control| matches!(control, ControlRecord::EventLoss { .. })).cloned().collect(),
             stops: records.stops.iter().map(|stop| (stop.spool.clone(), stop.capture)).collect(),
-            facts: recording.fact(SESSION_FACTS)?.is_some(),
+            facts: recording.facts().iter().any(|fact| fact.name == SESSION_FACTS),
         };
         for run in &runs {
             self.branches.entry(run.branch).or_default().admit = Some(true);
@@ -791,18 +909,41 @@ impl LiveWriter {
         if let Some(cursor) = &cursor {
             self.finished = cursor.finished;
         }
-        if let Some((_, pack)) = recording.fact(SESSION_FACTS)? {
-            let pack = Arc::new(pack);
-            self.pack = Some(Arc::clone(&pack));
-            if !self.writers.wanted().is_empty() {
+        let pack = if let Some(fact) = recording.facts().iter().find(|fact| fact.name == SESSION_FACTS) {
+            let settled_end = recording_format::writer::cycle::Settled::of(&recording).map_or(0, |s| s.settled);
+            let file_backed = fact.extent.codec == Codec::Packed && fact.extent.stored > 1 && fact.extent.end() <= settled_end;
+            let loaded_pack = if !file_backed || !self.writers.wanted().is_empty() {
+                recording.fact(SESSION_FACTS)?.map(|(_, pack)| Arc::new(pack))
+            } else {
+                None
+            };
+            let backing = if file_backed {
+                recording_facts::FactSlice::File {
+                    read: Arc::new(reading(&self.path)?),
+                    offset: fact.extent.offset + 1,
+                    length: u64::from(fact.extent.stored - 1),
+                }
+            } else {
+                let pack = loaded_pack.as_ref().expect("loaded session facts");
+                match spill_facts_pack(pack) {
+                    Ok(slice) => slice,
+                    Err(_) => recording_facts::FactSlice::Bytes(Arc::clone(pack)),
+                }
+            };
+            if !self.writers.wanted().is_empty()
+                && let Some(held_pack) = loaded_pack
+            {
                 let _label = label("definitions");
                 match self.known.sessions.last() {
-                    Some(session) => self.writers.define_from(&Facts::held(pack), &session.identity),
+                    Some(session) => self.writers.define_from(&Facts::held(held_pack), &session.identity),
                     None => self.writers.define(Definitions::absent("the recording's game facts name no session")),
                 }
             }
             self.defined = true;
-        }
+            Some(backing)
+        } else {
+            None
+        };
         let under_way = cursor.as_ref().is_some_and(|cursor| !cursor.finished);
         let mut settings = match self.known.sessions.last() {
             Some(session) => hour_settings(session.capture_mode),
@@ -813,8 +954,17 @@ impl LiveWriter {
         {
             settings.codec = self.codec;
         }
-        let (mut writer, caller) = HourWriter::resume(self.disk(file)?, &recording, settings, self.make_forms(self.known.sessions.last().map(|session| &session.identity)))?;
+        let forms_box = self.make_forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity));
+        drop(_lt);
+        let (mut writer, caller) = {
+            let _lr = engine_allocation::labels::enter(engine_allocation::labels::owner("take_up_resume"), engine_allocation::labels::Kind::Operator);
+            HourWriter::resume(self.disk(file)?, &recording, settings, forms_box)?
+        };
         writer.set_parallel_compression(self.parallel_compression);
+        writer.set_finalizing(self.finalizing);
+        if let Some(hours) = self.batch_hours {
+            writer.set_batch_hours(hours);
+        }
         let ResumeState { source, capture, at, saved, identity, campaign: _, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
         let own = source == self.source.as_bytes() && capture == self.capture;
         if self.finished && !own {
@@ -891,15 +1041,21 @@ impl LiveWriter {
                 derived.start_run();
                 derived.load(&writers, store)
             };
-            match writer.rebuild(&recording, &mut self.store, &mut pins) {
+            match {
+                let _lrb = engine_allocation::labels::enter(engine_allocation::labels::owner("take_up_rebuild"), engine_allocation::labels::Kind::Operator);
+                writer.rebuild(&recording, &mut self.store, &mut pins)
+            } {
                 Ok(Rebuilt::Continues) => {
                     self.writers.prime(&self.store, entry.branch, through);
+                    self.store.trim_tables();
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: false, started: true });
                     self.started = Some(entry);
                 }
                 Ok(Rebuilt::Retires(why)) => {
-                    writer.renew_forms(self.make_forms(self.known.sessions.last().map(|session| &session.identity)))?;
+                    writer.renew_forms(self.make_forms(pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
+                    writer.set_finalizing(self.finalizing);
                     self.writers.prime(&self.store, entry.branch, through);
+                    self.store.trim_tables();
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: through + 1, hours: 0, skipped: false, started: true });
                     self.started = Some(entry);
                     self.continuing = Some(RecoveryNote {
@@ -1351,9 +1507,25 @@ impl LiveWriter {
         let ending = Instant::now();
         let file = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
         file.timed(timings);
-        file.hour(&self.store, hour)?;
+        let batch_due = file.hour_deferred_batch(&self.store, hour)?;
+        let promoted = self.cycles.promoted();
+        if batch_due && !(promoted && !self.finalizing) {
+            if !self.finalizing && !promoted {
+                self.store.trim_tables();
+                self.adapter.shed(&mut self.store);
+                engine_allocation::collect_now();
+            }
+            self.file.as_mut().expect("open").flush_forms_batch()?;
+        }
         if run.hours == 0 && !continues {
             self.adapter.shed(&mut self.store);
+            if let Some(file) = self.file.as_mut() {
+                file.shed_forms(false, &engine_allocation::collect_now);
+            }
+            engine_allocation::collect_now();
+            if let Some(file) = self.file.as_mut() {
+                file.refresh_memory_pressure();
+            }
         }
         self.spent.ending += ending.elapsed();
         if let Some(witness) = witness {
@@ -1362,9 +1534,18 @@ impl LiveWriter {
         }
         self.hours += 1;
         host.hour(&Applied { store: &self.store, branch: run.branch, hour });
-        if !self.defer_compactions && self.file.as_ref().is_some_and(HourWriter::due) {
-            let at = Position { segment: self.segments, read: self.read + 1 };
-            self.publish(host, at, false)?;
+        if !(promoted && !self.finalizing) {
+            if self.file.as_ref().is_some_and(HourWriter::due) {
+                let at = Position { segment: self.segments, read: self.read + 1 };
+                self.publish(host, at, false)?;
+            } else if !self.finalizing && self.file.as_ref().is_some_and(HourWriter::due_trim) {
+                if let Some(file) = self.file.as_mut() {
+                    file.flush_deferred()?;
+                }
+                self.store.trim_tables();
+                self.adapter.shed(&mut self.store);
+                engine_allocation::collect_now();
+            }
         }
         Ok(Taken::Moved)
     }
@@ -1419,6 +1600,7 @@ impl LiveWriter {
     }
 
     fn begin_file_run(&mut self, run: Run) -> io::Result<()> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("begin_file_run"), engine_allocation::labels::Kind::Operator);
         self.file()?;
         let start = self.known.branches.get(&run.branch).cloned().ok_or_else(|| invalid("A run's branch has no start among its capture's records"))?;
         let reason = match self.last_branch {
@@ -1521,10 +1703,14 @@ impl LiveWriter {
 
     fn file(&mut self) -> io::Result<&mut HourWriter<Disk>> {
         if self.file.is_none() {
-            let forms = self.make_forms(self.session().ok().map(|session| &session.identity));
+            let forms = self.make_forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
             let file = open_for_writing(held().create_new(true), &self.path)?;
             let mut writer = HourWriter::create(self.disk(file)?, self.settings()?, forms)?;
             writer.set_parallel_compression(self.parallel_compression);
+            writer.set_finalizing(self.finalizing);
+            if let Some(hours) = self.batch_hours {
+                writer.set_batch_hours(hours);
+            }
             self.file = Some(writer);
         }
         Ok(self.file.as_mut().expect("created"))
@@ -1573,8 +1759,13 @@ impl LiveWriter {
         self.finished = finish.is_some();
         let revision = self.publish(host, at, ends_run)?;
         if self.finished {
+            if let Some(file) = self.file.as_mut() {
+                file.drop_forms();
+            }
+            engine_allocation::collect_now();
             self.cycle(revision, true)?;
             self.file = None;
+            engine_allocation::collect_now();
         }
         Ok(match finish {
             Some(_) => Taken::Finished,
@@ -1583,6 +1774,7 @@ impl LiveWriter {
     }
 
     fn publish(&mut self, host: &mut dyn Host, at: Position, ends_run: bool) -> io::Result<Revision> {
+        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("live_publish"), engine_allocation::labels::Kind::Operator);
         self.keep_session()?;
         let session = self.session()?.id;
         self.pending.cursors.push(Cursor { source: self.source.clone(), capture: self.capture, session, segments: at.segment, finished: self.finished });
@@ -1601,9 +1793,30 @@ impl LiveWriter {
         }
         let file = self.file()?;
         records::append(file.file(), &chunk)?;
+        drop(chunk);
+        let stopping = self.finalizing || self.cycles.promoted();
+        let tight = !stopping && self.file.as_ref().is_some_and(HourWriter::tight_memory);
+        if tight {
+            self.store.trim_tables();
+            self.adapter.shed(&mut self.store);
+            if let Some(file) = self.file.as_mut() {
+                file.shed_forms(false, &engine_allocation::collect_now);
+            }
+            engine_allocation::collect_now();
+        }
         let resume = self.resume_state(at, saves)?;
+        if finishing && self.finished {
+            self.store.release();
+            engine_allocation::collect_now();
+        }
         let file = self.file.as_mut().expect("created");
-        let revision = if finishing { file.finish_run(&resume)? } else { file.commit(Some(&self.store), &resume)? };
+        let revision = if finishing && self.finished {
+            file.finish_run_final(&resume)?
+        } else if finishing {
+            file.finish_run(&resume)?
+        } else {
+            file.commit(Some(&self.store), &resume)?
+        };
         if saves {
             self.saved = Some(revision);
         }
@@ -1612,6 +1825,18 @@ impl LiveWriter {
         self.pending_runs = Vec::new();
         let committed = Committed { revision, saved: saves, hours: std::mem::take(&mut self.hours), finished: self.finished };
         host.committed(&committed);
+        if !stopping {
+            if !tight {
+                self.store.trim_tables();
+                self.adapter.shed(&mut self.store);
+                if let Some(file) = self.file.as_mut() {
+                    file.shed_forms(false, &engine_allocation::collect);
+                }
+                engine_allocation::collect();
+            } else {
+                engine_allocation::collect_now();
+            }
+        }
         Ok(revision)
     }
 
@@ -1625,20 +1850,35 @@ impl LiveWriter {
     }
 
     fn cycle(&mut self, revision: Revision, end: bool) -> io::Result<Revision> {
-        if !end && self.defer_compactions {
+        if !end && (self.finalizing || self.cycles.promoted()) {
             return Ok(revision);
+        }
+        if !end && self.defer_compactions {
+            let overdue = self.file.as_mut().is_some_and(|file| {
+                let pending = file.file().pending().ok().flatten().is_some();
+                let settled_hours = file.file().settled().ok().map_or(0, |s| s.hours);
+                pending || file.file().hours().saturating_sub(settled_hours) >= 24 * 60
+            });
+            if !overdue {
+                return Ok(revision);
+            }
         }
         self.set_cycle_floor(revision, self.file.as_ref().map_or(0, HourWriter::facts_floor));
         let path = self.path.clone();
         let reader = move |_: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading(&path)?)) };
         let Some(file) = self.file.as_mut() else { return Ok(revision) };
+        let tight = file.tight_memory();
         let before = self.cycles.newest();
         if end {
             self.cycles.end(file, &reader)?;
         } else {
             self.cycles.at_commit(file, &reader)?;
         }
-        let Some(newest) = self.cycles.newest().filter(|newest| Some(*newest) != before) else { return Ok(revision) };
+        let newest = self.cycles.newest().filter(|newest| Some(*newest) != before);
+        if tight || newest.is_some() {
+            engine_allocation::collect_now();
+        }
+        let Some(newest) = newest else { return Ok(revision) };
         if self.saved == Some(revision) {
             self.saved = Some(newest);
         }
@@ -1656,26 +1896,38 @@ impl LiveWriter {
 
     fn put_facts(&mut self, pack: GivenFacts) -> io::Result<()> {
         let identity = self.session()?.identity.clone();
-        let pack = match pack {
-            GivenFacts::Held(pack) => pack,
+        let (pack, backing) = match pack {
+            GivenFacts::Held(pack) => {
+                let pack = Arc::new(pack);
+                let backing = match spill_facts_pack(&pack) {
+                    Ok(slice) => slice,
+                    Err(_) => recording_facts::FactSlice::Bytes(Arc::clone(&pack)),
+                };
+                (pack, backing)
+            }
             GivenFacts::Placed(FactsFile { mut file, offset, length }) => {
                 file.seek(SeekFrom::Start(offset))?;
                 let mut pack = Vec::new();
-                file.take(length).read_to_end(&mut pack)?;
+                file.by_ref().take(length).read_to_end(&mut pack)?;
                 if pack.len() as u64 != length {
                     return Err(invalid("A game facts pack was not copied whole"));
                 }
-                pack
+                let backing = recording_facts::FactSlice::File {
+                    read: Arc::new(file),
+                    offset,
+                    length,
+                };
+                (Arc::new(pack), backing)
             }
         };
-        let pack = Arc::new(pack);
-        self.pack = Some(Arc::clone(&pack));
+        self.pack = Some(backing);
         if !self.defined {
             let _label = label("definitions");
             self.writers.define_from(&Facts::held(Arc::clone(&pack)), &identity);
             self.defined = true;
         }
         self.file()?.file().fact(SESSION_FACTS, SESSION_FACTS_FORMAT, &pack)?;
+        self.pack = None;
         self.known.facts = true;
         Ok(())
     }

@@ -275,7 +275,7 @@ impl Totals {
             seen.insert(id);
             let rates: BTreeMap<String, Rate> = measured.iter().map(|&c| (table.columns()[c].key.to_string(), rate_of(table.cell(row, c).value()))).collect();
             let cells: Vec<Cell> = named.iter().map(|c| c.map_or(Cell::Empty, |c| table.cell(row, c).clone())).collect();
-            let key = keys.and_then(|k| k.get(&r.key)).map(dataset::keyed::NameKey::bytes);
+            let key = keys.and_then(|k| k.get_bytes(&r.key)).map(std::borrow::Cow::into_owned);
             if let Some(existing) = self.held.get(&id) {
                 let key_changed = key.is_some() && existing.key != key;
                 let rates_changed = existing.rates != rates;
@@ -342,10 +342,10 @@ impl Totals {
             (None, design) => format!("?>{}>{design}", held.to),
         };
         let row = RowKey::new(key);
-        if let Some(name) = held.key.as_deref().and_then(|bytes| dataset::keyed::NameKey::of(bytes).ok())
-            && keyed.get(&row) != Some(&name)
+        if let Some(bytes) = held.key.as_deref()
+            && dataset::keyed::NameKey::of(bytes).is_ok()
         {
-            keyed.set(&row, name);
+            keyed.set_encoded(&row, bytes.to_vec());
         }
         shown.set(id, row, cells);
     }
@@ -404,7 +404,9 @@ impl Fold for Totals {
             let why = why.to_owned();
             let ids = self.lower_all(at.hour, &why);
             self.refused = Some(why);
-            if !ids.is_empty() {
+            if std::mem::take(&mut self.rebuilding) {
+                self.emit();
+            } else if !ids.is_empty() {
                 self.emit_changed(Some(&ids));
             }
             return;
@@ -415,7 +417,7 @@ impl Fold for Totals {
         }
         let refused = self.refused.take().is_some();
         let (columns_changed, ids) = self.count(at);
-        if columns_changed || refused || rebuilding || self.shown.shown().table.columns().len() != self.columns().len() {
+        if columns_changed || refused || rebuilding || self.shown.columns().len() != self.columns().len() {
             self.emit();
         } else if !ids.is_empty() {
             self.emit_changed(Some(&ids));
@@ -488,6 +490,10 @@ impl Fold for Totals {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> Arc<State> {

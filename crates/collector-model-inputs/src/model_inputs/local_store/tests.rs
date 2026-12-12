@@ -162,3 +162,58 @@ fn a_failed_walk_forgets_the_store() {
     assert!(failed.rows.is_empty());
     assert!(store.quiet.is_none() && store.countries.is_empty());
 }
+
+#[test]
+fn quiet_design_capture_skips_when_not_forced_and_replays_when_forced() {
+    crate::local_subunit_changes::enable_equipment_for_tests();
+    let mut world = world();
+    let watches = Watches::enabled(16);
+    let mut store = LocalStore::default();
+    let run = |world: &World, store: &mut LocalStore, force_full: bool| {
+        let (mut rows, mut values, mut reqs, mut tokens, mut grants, mut gstats) = (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let walk = capture_designs(
+            world,
+            0,
+            STATE,
+            force_full,
+            store,
+            &watches,
+            &mut rows,
+            &mut values,
+            &mut reqs,
+            &mut tokens,
+            &mut grants,
+            &mut gstats,
+        );
+        rows.truncate(walk.outcome.len());
+        reqs.truncate(walk.written.requirements);
+        (walk.outcome, rows, reqs)
+    };
+    let (first_outcome, first_rows, first_reqs) = run(&world, &mut store, true);
+    assert_eq!(first_outcome, Outcome::Rows { len: 3 });
+    assert_eq!(first_rows.len(), 3);
+    assert_eq!(
+        run(&world, &mut store, false).0,
+        Outcome::Unavailable {
+            reason: replay_data::cadence::SKIPPED_REASON,
+        }
+    );
+    let (forced_outcome, forced_rows, forced_reqs) = run(&world, &mut store, true);
+    assert_eq!(forced_outcome, Outcome::Rows { len: 3 });
+    assert_eq!(forced_rows.len(), first_rows.len());
+    assert_eq!(forced_reqs, first_reqs);
+    world.subunit(World::clone_of(2), 350_000);
+    drop(watches.notify(Some(World::status(2)), 1));
+    let (dirty_outcome, dirty_rows, dirty_reqs) = run(&world, &mut store, false);
+    assert_eq!(dirty_outcome, Outcome::Rows { len: 3 });
+    assert_eq!(dirty_reqs[dirty_rows[0].requirements.start].amount_raw, 100_000);
+    assert_eq!(dirty_reqs[dirty_rows[1].requirements.start].amount_raw, 200_001);
+    assert_eq!(dirty_reqs[dirty_rows[2].requirements.start].amount_raw, 350_000);
+}

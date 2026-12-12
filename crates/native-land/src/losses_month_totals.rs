@@ -634,7 +634,7 @@ impl Carried {
     }
 
     fn drop_row(&mut self, id: Id) {
-        if let Some(row) = self.shown.row_key(id).cloned() {
+        if let Some(row) = self.shown.row_key(id) {
             self.shown.remove(id);
             self.keyed.forget(&row);
         }
@@ -643,7 +643,7 @@ impl Carried {
     }
 
     fn quiet_id(&self, id: Id) -> bool {
-        self.open_rows.get(&id).or_else(|| self.kept_rows.get(&id)).is_some_and(|entry| entry.1.key() == &NameKey::Code(QUIET_NAME))
+        self.open_rows.get(&id).or_else(|| self.kept_rows.get(&id)).is_some_and(|entry| entry.1 == quiet_shared_key())
     }
 
     fn add_quiet(&mut self, rows: &mut Rows, month: i32, since: i32, held: &Holding, only_slots: Option<&BTreeSet<u32>>) {
@@ -759,12 +759,13 @@ impl Carried {
             }
             cell
         };
-        let name = if let Some(cached) = name_cells.get(key.key()) {
+        let name_key = key.key();
+        let name = if let Some(cached) = name_cells.get(&name_key) {
             cached.clone()
         } else {
-            let cell = name_cell(names, key.key()).unwrap_or(Cell::Empty);
+            let cell = name_cell(names, &name_key).unwrap_or(Cell::Empty);
             if name_cells.len() < MAX_CELL_CACHE {
-                name_cells.insert(key.key().clone(), cell.clone());
+                name_cells.insert(name_key, cell.clone());
             }
             cell
         };
@@ -912,6 +913,16 @@ impl Carried {
         self.shown.shown()
     }
 
+    pub fn shrink_excess(&mut self) {
+        self.shown.shrink_excess();
+        self.part_cells.clear();
+        self.name_cells.clear();
+    }
+
+    pub fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
+    }
+
     pub fn state(&self) -> Arc<State> {
         self.shown.state()
     }
@@ -936,7 +947,7 @@ impl Carried {
         self.frozen.import(handover::OWN, records, |_| Ok(()))?;
         self.unlogged.import(UNLOGGED, records, |r| r.u8())?;
         self.keyed.import(records)?;
-        self.refused = self.shown.shown().missing.is_some();
+        self.refused = self.shown.is_missing();
         self.logged_month = None;
         Ok(())
     }
@@ -1027,6 +1038,7 @@ pub struct MonthTotals {
     manpower: Mirror<(u32, u32, u32), ManpowerRow>,
     undated: usize,
     stale: bool,
+    last_hour: Option<i32>,
     refused: bool,
     mp_cols: [usize; 4],
 }
@@ -1040,6 +1052,7 @@ impl MonthTotals {
             manpower: Mirror::default(),
             undated: 0,
             stale: true,
+            last_hour: None,
             refused: false,
             mp_cols: ["date", "losses_0", "losses_1", "losses_2"].map(|c| fold::column(TableId::CombatLogManpower, c)),
         }
@@ -1156,6 +1169,7 @@ impl MonthTotals {
 
 impl Fold for MonthTotals {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.last_hour = Some(at.hour);
         let held = at.holders();
         let (links, orders, groups, manpower) = (at.input(2), at.input(3), at.input(4), at.input(5));
         let checked = [&links, &orders, &groups, &manpower];
@@ -1269,6 +1283,26 @@ impl Fold for MonthTotals {
         self.carried.shown()
     }
 
+    fn shed(&mut self) {
+        self.carried.shrink_excess();
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        if self.stale || self.refused {
+            return Some(i32::MIN);
+        }
+        let Some(hour) = self.last_hour else {
+            return Some(i32::MIN);
+        };
+        let month = month_index(hour);
+        let last = month_last_hour(month);
+        Some(if hour < last { last } else { game_model::calendar::month_first_hour(month + 1) })
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.carried.shown_view()
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         self.carried.export(out) && self.armies.export(out)
     }
@@ -1276,7 +1310,7 @@ impl Fold for MonthTotals {
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
         self.carried.import(records)?;
         self.armies.import(records)?;
-        self.refused = self.carried.shown().missing.is_some();
+        self.refused = self.carried.shown_view().missing().is_some();
         self.stale = true;
         Ok(())
     }

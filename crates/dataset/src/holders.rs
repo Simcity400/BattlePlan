@@ -180,6 +180,10 @@ impl Fold for HolderHistory {
         self.shown.shown()
     }
 
+    fn shown_view(&self) -> crate::ShownView<'_> {
+        self.shown.view()
+    }
+
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }

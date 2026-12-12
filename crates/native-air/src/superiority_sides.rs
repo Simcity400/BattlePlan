@@ -205,6 +205,20 @@ pub struct AirSuperioritySides {
     war_end: usize,
     deadline: Option<i32>,
     refused: bool,
+    roster_valid: bool,
+    cached_tag_slot: HashMap<String, u32>,
+    cached_present: Arc<BTreeSet<String>>,
+    cached_by_id: HashMap<u32, String>,
+    cached_faction_leaders: BTreeMap<u64, (usize, String)>,
+    cached_sides: Vec<AssignedSide>,
+    scores_synced: bool,
+    scores_map: BTreeMap<(u32, u32), (Option<i64>, Option<i64>)>,
+    witnessed_counts: HashMap<String, u32>,
+    invalid_counts: HashMap<String, u32>,
+    unresolved_count: u32,
+    region_rows: HashMap<u32, Vec<RowId>>,
+    region_series: HashMap<u32, Vec<u64>>,
+    last_unkeyed: bool,
 }
 
 impl AirSuperioritySides {
@@ -228,6 +242,20 @@ impl AirSuperioritySides {
             war_end: fold::column(TableId::WarRelations, "end_hour"),
             deadline: None,
             refused: false,
+            roster_valid: false,
+            cached_tag_slot: HashMap::new(),
+            cached_present: Arc::new(BTreeSet::new()),
+            cached_by_id: HashMap::new(),
+            cached_faction_leaders: BTreeMap::new(),
+            cached_sides: Vec::new(),
+            scores_synced: false,
+            scores_map: BTreeMap::new(),
+            witnessed_counts: HashMap::new(),
+            invalid_counts: HashMap::new(),
+            unresolved_count: 0,
+            region_rows: HashMap::new(),
+            region_series: HashMap::new(),
+            last_unkeyed: false,
         }
     }
 
@@ -344,7 +372,16 @@ impl AirSuperioritySides {
     }
 
     fn refuse(&mut self, why: String) {
-        if self.refused && self.shown.shown().missing.as_deref() == Some(why.as_str()) {
+        self.roster_valid = false;
+        self.scores_synced = false;
+        self.scores_map.clear();
+        self.witnessed_counts.clear();
+        self.invalid_counts.clear();
+        self.unresolved_count = 0;
+        self.region_rows.clear();
+        self.region_series.clear();
+        self.last_unkeyed = false;
+        if self.refused && self.shown.missing() == Some(why.as_str()) {
             return;
         }
         self.series.dark(Dark::Blind(Arc::from(why.as_str())));
@@ -352,6 +389,52 @@ impl AirSuperioritySides {
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
+    }
+
+    fn track_score_delta(&mut self, raw: u32, vals: (Option<i64>, Option<i64>), add: bool) -> bool {
+        let invalid = vals.0.is_none_or(|v| v < 0) || vals.1.is_none_or(|v| v < 0);
+        let Some(tag) = self.cached_by_id.get(&raw) else {
+            let was = self.unresolved_count > 0;
+            if add {
+                self.unresolved_count += 1;
+            } else {
+                self.unresolved_count = self.unresolved_count.saturating_sub(1);
+            }
+            return was != (self.unresolved_count > 0);
+        };
+        let mut changed = false;
+        if add {
+            let c = self.witnessed_counts.entry(tag.clone()).or_insert(0);
+            if *c == 0 {
+                changed = true;
+            }
+            *c += 1;
+            if invalid {
+                let ic = self.invalid_counts.entry(tag.clone()).or_insert(0);
+                if *ic == 0 {
+                    changed = true;
+                }
+                *ic += 1;
+            }
+        } else {
+            if let Some(c) = self.witnessed_counts.get_mut(tag) {
+                *c -= 1;
+                if *c == 0 {
+                    self.witnessed_counts.remove(tag);
+                    changed = true;
+                }
+            }
+            if invalid
+                && let Some(ic) = self.invalid_counts.get_mut(tag)
+            {
+                *ic -= 1;
+                if *ic == 0 {
+                    self.invalid_counts.remove(tag);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 }
 
@@ -405,133 +488,154 @@ impl Fold for AirSuperioritySides {
             return;
         }
 
-        let mut slot_tag: HashMap<u32, String> = HashMap::new();
-        let mut tag_slot: HashMap<String, u32> = HashMap::new();
-        let mut present: BTreeSet<String> = BTreeSet::new();
-        for slot in holding.slots() {
-            match holding.holder(slot) {
-                Some(Holder::One { tag, .. }) => {
-                    let owned = tag.to_owned();
-                    slot_tag.insert(slot, owned.clone());
-                    tag_slot.entry(owned.clone()).and_modify(|prev| *prev = (*prev).min(slot)).or_insert(slot);
-                    present.insert(owned);
-                }
-                Some(Holder::Many(_)) => {
-                    self.refuse("Per-side air superiority is not known at this hour because two countries could not be told apart".to_owned());
-                    return;
-                }
-                None => {}
-            }
-        }
+        let roster_dirty = !self.roster_valid
+            || self.refused
+            || expired
+            || !links.quiet()
+            || links.moved
+            || !factions.quiet()
+            || factions.moved
+            || !members.quiet()
+            || members.moved
+            || !wars.quiet()
+            || wars.moved
+            || !tokens.quiet()
+            || tokens.moved
+            || held.whole()
+            || held.renamed()
+            || !held.changed().is_empty();
 
-        let mut by_id: HashMap<u32, String> = HashMap::new();
-        for (row, key) in links.rows() {
-            if let Some(canonical) = links.number(self.link_slot, row).and_then(|v| u32::try_from(v).ok()) {
-                if let Some(tag) = slot_tag.get(&canonical) {
-                    by_id.insert(key as u32, tag.clone());
-                }
-            }
-        }
-
-        let faction_ids: HashSet<u64> = factions.rows().into_iter().map(|(_, key)| key as u64).collect();
-        let mut faction_members: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
-        let mut faction_leaders: BTreeMap<u64, (usize, String)> = BTreeMap::new();
-        for (row, raw) in members.rows() {
-            let Some(faction) = members.number(self.member_faction, row).map(|v| v as u64).filter(|&id| id != 0) else {
-                continue;
-            };
-            if !faction_ids.contains(&faction) {
-                continue;
-            }
-            let Some(tag) = by_id.get(&(raw as u32)) else {
-                self.refuse(UNLINKED_MEMBER.to_owned());
-                return;
-            };
-            let ordinal = members.number(self.member_ordinal, row).unwrap_or(0) as usize;
-            faction_members.entry(faction).or_default().insert(tag.clone());
-            if ordinal == 0 {
-                faction_leaders
-                    .entry(faction)
-                    .and_modify(|(_, old)| {
-                        if tag.as_str() < old.as_str() {
-                            *old = tag.clone();
-                        }
-                    })
-                    .or_insert_with(|| (0, tag.clone()));
-            }
-        }
-
-        let mut next_deadline: Option<i32> = None;
-        let mut active_wars: Vec<(String, String)> = Vec::new();
-        for (row, key) in wars.rows() {
-            let (Some(start), Some(end)) = (wars.number(self.war_start, row), wars.number(self.war_end, row)) else {
-                continue;
-            };
-            let (start, end) = (start as i32, end as i32);
-            if end > start && end > at.hour {
-                next_deadline = Some(next_deadline.map_or(end, |old| old.min(end)));
-            }
-            if !ongoing(start, end, at.hour) {
-                continue;
-            }
-            let (first_raw, second_raw) = ((key >> 32) as u32, key as u32);
-            let (Some(first), Some(second)) = (by_id.get(&first_raw), by_id.get(&second_raw)) else {
-                self.refuse(UNLINKED_WAR.to_owned());
-                return;
-            };
-            active_wars.push((first.clone(), second.clone()));
-        }
-        self.deadline = next_deadline;
-
-        let leader_refs: BTreeMap<u64, (usize, &str)> = faction_leaders.iter().map(|(&id, (ord, tag))| (id, (*ord, tag.as_str()))).collect();
-        let Some(sides) = assignment::roster(faction_members, &leader_refs, active_wars, &present) else {
-            self.refuse(DUPLICATE_FACTION_MEMBER.to_owned());
-            return;
-        };
-
-        let mut operands = Operands {
-            identity_known: true,
-            present: Arc::new(present),
-            witnessed: HashSet::new(),
-            invalid: HashSet::new(),
-            complete: true,
-            unresolved: false,
-        };
-        let mut supplied: BTreeMap<(u32, String), (u32, i64, i64)> = BTreeMap::new();
-        let mut active_regions: BTreeSet<u32> = BTreeSet::new();
-        for (row, key) in scores.rows() {
-            let (raw, region) = ((key >> 32) as u32, key as u32);
-            let friendly = scores.number(self.friendly, row);
-            let enemy = scores.number(self.enemy, row);
-            let tag = by_id.get(&raw).cloned();
-            let invalid = friendly.is_none_or(|v| v < 0) || enemy.is_none_or(|v| v < 0);
-            let Some(tag) = tag else {
-                operands.unresolved = true;
-                continue;
-            };
-            operands.witnessed.insert(tag.clone());
-            if invalid {
-                operands.invalid.insert(tag);
-                active_regions.insert(region);
-                continue;
-            }
-            let (f, e) = (friendly.unwrap_or(0), enemy.unwrap_or(0));
-            if f > 0 || e > 0 {
-                active_regions.insert(region);
-            }
-            supplied
-                .entry((region, tag))
-                .and_modify(|old| {
-                    if raw > old.0 {
-                        *old = (raw, f, e);
+        if roster_dirty {
+            let mut slot_tag: HashMap<u32, String> = HashMap::new();
+            let mut tag_slot: HashMap<String, u32> = HashMap::new();
+            let mut present: BTreeSet<String> = BTreeSet::new();
+            for slot in holding.slots() {
+                match holding.holder(slot) {
+                    Some(Holder::One { tag, .. }) => {
+                        let owned = tag.to_owned();
+                        slot_tag.insert(slot, owned.clone());
+                        tag_slot.entry(owned.clone()).and_modify(|prev| *prev = (*prev).min(slot)).or_insert(slot);
+                        present.insert(owned);
                     }
-                })
-                .or_insert((raw, f, e));
+                    Some(Holder::Many(_)) => {
+                        self.refuse("Per-side air superiority is not known at this hour because two countries could not be told apart".to_owned());
+                        return;
+                    }
+                    None => {}
+                }
+            }
+
+            let mut by_id: HashMap<u32, String> = HashMap::new();
+            for (row, key) in links.rows() {
+                if let Some(canonical) = links.number(self.link_slot, row).and_then(|v| u32::try_from(v).ok()) {
+                    if let Some(tag) = slot_tag.get(&canonical) {
+                        by_id.insert(key as u32, tag.clone());
+                    }
+                }
+            }
+
+            let faction_ids: HashSet<u64> = factions.rows().into_iter().map(|(_, key)| key as u64).collect();
+            let mut faction_members: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+            let mut faction_leaders: BTreeMap<u64, (usize, String)> = BTreeMap::new();
+            for (row, raw) in members.rows() {
+                let Some(faction) = members.number(self.member_faction, row).map(|v| v as u64).filter(|&id| id != 0) else {
+                    continue;
+                };
+                if !faction_ids.contains(&faction) {
+                    continue;
+                }
+                let Some(tag) = by_id.get(&(raw as u32)) else {
+                    self.refuse(UNLINKED_MEMBER.to_owned());
+                    return;
+                };
+                let ordinal = members.number(self.member_ordinal, row).unwrap_or(0) as usize;
+                faction_members.entry(faction).or_default().insert(tag.clone());
+                if ordinal == 0 {
+                    faction_leaders
+                        .entry(faction)
+                        .and_modify(|(_, old)| {
+                            if tag.as_str() < old.as_str() {
+                                *old = tag.clone();
+                            }
+                        })
+                        .or_insert_with(|| (0, tag.clone()));
+                }
+            }
+
+            let mut next_deadline: Option<i32> = None;
+            let mut active_wars: Vec<(String, String)> = Vec::new();
+            for (row, key) in wars.rows() {
+                let (Some(start), Some(end)) = (wars.number(self.war_start, row), wars.number(self.war_end, row)) else {
+                    continue;
+                };
+                let (start, end) = (start as i32, end as i32);
+                if end > start && end > at.hour {
+                    next_deadline = Some(next_deadline.map_or(end, |old| old.min(end)));
+                }
+                if !ongoing(start, end, at.hour) {
+                    continue;
+                }
+                let (first_raw, second_raw) = ((key >> 32) as u32, key as u32);
+                let (Some(first), Some(second)) = (by_id.get(&first_raw), by_id.get(&second_raw)) else {
+                    self.refuse(UNLINKED_WAR.to_owned());
+                    return;
+                };
+                active_wars.push((first.clone(), second.clone()));
+            }
+            self.deadline = next_deadline;
+
+            let leader_refs: BTreeMap<u64, (usize, &str)> = faction_leaders.iter().map(|(&id, (ord, tag))| (id, (*ord, tag.as_str()))).collect();
+            let Some(sides) = assignment::roster(faction_members, &leader_refs, active_wars, &present) else {
+                self.refuse(DUPLICATE_FACTION_MEMBER.to_owned());
+                return;
+            };
+            self.cached_tag_slot = tag_slot;
+            self.cached_present = Arc::new(present);
+            self.cached_by_id = by_id;
+            self.cached_faction_leaders = faction_leaders;
+            self.cached_sides = sides;
+            self.roster_valid = true;
+            self.scores_synced = false;
         }
 
-        let mut region_pairs: BTreeMap<u32, Vec<Pair>> = BTreeMap::new();
-        for ((region, tag), (raw, friendly, enemy)) in supplied {
-            region_pairs.entry(region).or_default().push(Pair { tag, raw, friendly, enemy });
+        let mut all_regions = roster_dirty || !self.scores_synced || scores.whole || scores.moved || self.last_unkeyed;
+        let mut dirty_regions: BTreeSet<u32> = BTreeSet::new();
+        if all_regions {
+            self.scores_map.clear();
+            self.witnessed_counts.clear();
+            self.invalid_counts.clear();
+            self.unresolved_count = 0;
+            for (row, key) in scores.rows() {
+                let (raw, region) = ((key >> 32) as u32, key as u32);
+                let vals = (scores.number(self.friendly, row), scores.number(self.enemy, row));
+                self.scores_map.insert((region, raw), vals);
+                self.track_score_delta(raw, vals, true);
+            }
+            self.scores_synced = true;
+        } else {
+            let mut operands_changed = false;
+            for &(_, key) in scores.deleted() {
+                let (raw, region) = ((key >> 32) as u32, key as u32);
+                if let Some(old) = self.scores_map.remove(&(region, raw)) {
+                    operands_changed |= self.track_score_delta(raw, old, false);
+                    dirty_regions.insert(region);
+                }
+            }
+            for (row, key) in scores.touched() {
+                let (raw, region) = ((key >> 32) as u32, key as u32);
+                let vals = (scores.number(self.friendly, row), scores.number(self.enemy, row));
+                if let Some(old) = self.scores_map.insert((region, raw), vals) {
+                    if old == vals {
+                        continue;
+                    }
+                    operands_changed |= self.track_score_delta(raw, old, false);
+                }
+                operands_changed |= self.track_score_delta(raw, vals, true);
+                dirty_regions.insert(region);
+            }
+            if operands_changed {
+                all_regions = true;
+            }
         }
 
         if self.refused {
@@ -539,117 +643,347 @@ impl Fold for AirSuperioritySides {
             self.refused = false;
         }
 
+        let operands = Operands {
+            identity_known: true,
+            present: Arc::clone(&self.cached_present),
+            witnessed: self.witnessed_counts.keys().cloned().collect(),
+            invalid: self.invalid_counts.keys().cloned().collect(),
+            complete: true,
+            unresolved: self.unresolved_count > 0,
+        };
+
+        let sides = std::mem::take(&mut self.cached_sides);
+        let tag_slot = std::mem::take(&mut self.cached_tag_slot);
+        let faction_leaders = std::mem::take(&mut self.cached_faction_leaders);
         let roster = Roster::new(&sides);
         let composed = Compose::new(Some(&roster), &operands, View::Sides);
-        let mut next_rows: BTreeMap<RowId, (RowKey, Vec<Cell>)> = BTreeMap::new();
-        let mut side_meta: HashMap<u32, (TextValue, Cell)> = HashMap::new();
         let excluded = count(i64::try_from(composed.excluded()).ok(), None, None);
-        let mut readings: BTreeMap<RowId, Reading> = BTreeMap::new();
+        let mut side_meta: HashMap<u32, (TextValue, Cell)> = HashMap::new();
 
-        for region in active_regions {
-            let pairs = region_pairs.get(&region).map(Vec::as_slice);
-            let cell = composed.cell(pairs);
-            let region_label = Cell::Text(self.region_name_for(region));
-            match cell {
-                compose::Cell::Sides(sides_cell) => {
-                    let by_raw: HashMap<u32, &Pair> = pairs.into_iter().flatten().map(|p| (p.raw, p)).collect();
-                    for (pos, _, raw) in sides_cell.parts {
-                        let side = &sides[pos as usize];
-                        let (side_name, side_paint) = side_meta
-                            .entry(pos)
-                            .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
-                            .clone();
-                        let (score_cell, reading) = match by_raw.get(&raw) {
-                            Some(pair) => (Cell::Value(Fixed::from_i64(pair.friendly, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)), Reading::Value(pair.friendly)),
-                            None => (Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))), Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN))),
-                        };
-                        let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
-                        let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-                        let id = side_row_id(region, side, &tag_slot);
-                        let row_key = RowKey::new(format!("{region}>{}", side.key));
-                        readings.insert(id, reading);
-                        next_rows.insert(
-                            id,
-                            (row_key, vec![count(Some(i64::from(region)), None, None), region_label.clone(), key_cell, Cell::Text(side_name), side_paint, score_cell, faction_cell, excluded.clone(), series_cell(id)]),
-                        );
+        if all_regions {
+            let mut supplied: BTreeMap<(u32, String), (u32, i64, i64)> = BTreeMap::new();
+            let mut active_regions: BTreeSet<u32> = BTreeSet::new();
+            for (&(region, raw), &(friendly, enemy)) in &self.scores_map {
+                let invalid = friendly.is_none_or(|v| v < 0) || enemy.is_none_or(|v| v < 0);
+                let Some(tag) = self.cached_by_id.get(&raw).cloned() else {
+                    continue;
+                };
+                if invalid {
+                    active_regions.insert(region);
+                    continue;
+                }
+                let (f, e) = (friendly.unwrap_or(0), enemy.unwrap_or(0));
+                if f > 0 || e > 0 {
+                    active_regions.insert(region);
+                }
+                supplied
+                    .entry((region, tag))
+                    .and_modify(|old| {
+                        if raw > old.0 {
+                            *old = (raw, f, e);
+                        }
+                    })
+                    .or_insert((raw, f, e));
+            }
+            let mut region_pairs: BTreeMap<u32, Vec<Pair>> = BTreeMap::new();
+            for ((region, tag), (raw, friendly, enemy)) in supplied {
+                region_pairs.entry(region).or_default().push(Pair { tag, raw, friendly, enemy });
+            }
+            let mut next_rows: BTreeMap<RowId, (RowKey, Vec<Cell>)> = BTreeMap::new();
+            let mut readings: BTreeMap<RowId, Reading> = BTreeMap::new();
+            self.region_rows.clear();
+            self.region_series.clear();
+            for region in active_regions {
+                let pairs = region_pairs.get(&region).map(Vec::as_slice);
+                let cell = composed.cell(pairs);
+                let region_label = Cell::Text(self.region_name_for(region));
+                let mut r_ids = Vec::new();
+                match cell {
+                    compose::Cell::Sides(sides_cell) => {
+                        let by_raw: HashMap<u32, &Pair> = pairs.into_iter().flatten().map(|p| (p.raw, p)).collect();
+                        for (pos, _, raw) in sides_cell.parts {
+                            let side = &sides[pos as usize];
+                            let (side_name, side_paint) = side_meta
+                                .entry(pos)
+                                .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                .clone();
+                            let (score_cell, reading) = match by_raw.get(&raw) {
+                                Some(pair) => (Cell::Value(Fixed::from_i64(pair.friendly, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)), Reading::Value(pair.friendly)),
+                                None => (Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))), Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN))),
+                            };
+                            let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
+                            let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                            let id = side_row_id(region, side, &tag_slot);
+                            let row_key = RowKey::new(format!("{region}>{}", side.key));
+                            r_ids.push(id);
+                            readings.insert(id, reading);
+                            next_rows.insert(
+                                id,
+                                (row_key, vec![count(Some(i64::from(region)), None, None), region_label.clone(), key_cell, Cell::Text(side_name), side_paint, score_cell, faction_cell, excluded.clone(), series_cell(id)]),
+                            );
+                        }
+                        for pos in sides_cell.unknown {
+                            let side = &sides[pos as usize];
+                            let (side_name, side_paint) = side_meta
+                                .entry(pos)
+                                .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                .clone();
+                            let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
+                            let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                            let id = side_row_id(region, side, &tag_slot);
+                            let row_key = RowKey::new(format!("{region}>{}", side.key));
+                            r_ids.push(id);
+                            readings.insert(id, Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN)));
+                            next_rows.insert(
+                                id,
+                                (
+                                    row_key,
+                                    vec![
+                                        count(Some(i64::from(region)), None, None),
+                                        region_label.clone(),
+                                        key_cell,
+                                        Cell::Text(side_name),
+                                        side_paint,
+                                        Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))),
+                                        faction_cell,
+                                        excluded.clone(),
+                                        series_cell(id),
+                                    ],
+                                ),
+                            );
+                        }
                     }
-                    for pos in sides_cell.unknown {
-                        let side = &sides[pos as usize];
-                        let (side_name, side_paint) = side_meta
-                            .entry(pos)
-                            .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
-                            .clone();
-                        let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
-                        let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-                        let id = side_row_id(region, side, &tag_slot);
-                        let row_key = RowKey::new(format!("{region}>{}", side.key));
-                        readings.insert(id, Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN)));
+                    compose::Cell::Reason(why) => {
+                        let key_cell = Text::new("*").map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                        let id = (region, KIND_REASON, 0);
+                        r_ids.push(id);
+                        readings.insert(id, Reading::Missing(Arc::from(why)));
                         next_rows.insert(
                             id,
                             (
-                                row_key,
+                                RowKey::new(format!("{region}>*")),
                                 vec![
                                     count(Some(i64::from(region)), None, None),
-                                    region_label.clone(),
+                                    region_label,
                                     key_cell,
-                                    Cell::Text(side_name),
-                                    side_paint,
-                                    Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))),
-                                    faction_cell,
+                                    Cell::Empty,
+                                    Cell::Empty,
+                                    Cell::Value(Value::NotRecorded(reason(why))),
+                                    Cell::Empty,
                                     excluded.clone(),
                                     series_cell(id),
                                 ],
                             ),
                         );
                     }
+                    compose::Cell::View { .. } => {}
                 }
-                compose::Cell::Reason(why) => {
-                    let key_cell = Text::new("*").map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
-                    readings.insert((region, KIND_REASON, 0), Reading::Missing(Arc::from(why)));
-                    next_rows.insert(
-                        (region, KIND_REASON, 0),
-                        (
-                            RowKey::new(format!("{region}>*")),
-                            vec![
-                                count(Some(i64::from(region)), None, None),
-                                region_label,
-                                key_cell,
-                                Cell::Empty,
-                                Cell::Empty,
-                                Cell::Value(Value::NotRecorded(reason(why))),
-                                Cell::Empty,
-                                excluded.clone(),
-                                series_cell((region, KIND_REASON, 0)),
-                            ],
-                        ),
-                    );
+                if !r_ids.is_empty() {
+                    r_ids.sort_unstable();
+                    r_ids.dedup();
+                    self.region_rows.insert(region, r_ids);
                 }
-                compose::Cell::View { .. } => {}
             }
-        }
-
-        let gone: Vec<RowId> = self.shown.ids().filter(|id| !next_rows.contains_key(id)).collect();
-        for id in gone {
-            self.shown.remove(id);
-        }
-        for (id, (key, cells)) in next_rows {
-            self.shown.set(id, key, cells);
-        }
-        self.shown.populate(Population::default());
-        let keyed: Option<BTreeMap<u64, Reading>> = readings.into_iter().map(|((region, kind, id), reading)| series_key(region, kind, id).map(|key| (key, reading))).collect();
-        match keyed {
-            None => self.series.dark(Dark::Blind(Arc::from(UNKEYED))),
-            Some(keyed) => {
+            let gone: Vec<RowId> = self.shown.ids().filter(|id| !next_rows.contains_key(id)).collect();
+            for id in gone {
+                self.shown.remove(id);
+            }
+            for (id, (key, cells)) in next_rows {
+                self.shown.set(id, key, cells);
+            }
+            self.shown.populate(Population::default());
+            let keyed: Option<BTreeMap<u64, Reading>> = readings.into_iter().map(|((region, kind, id), reading)| series_key(region, kind, id).map(|key| (key, reading))).collect();
+            match keyed {
+                None => {
+                    self.last_unkeyed = true;
+                    self.series.dark(Dark::Blind(Arc::from(UNKEYED)));
+                }
+                Some(keyed) => {
+                    self.last_unkeyed = false;
+                    self.series.lit();
+                    let gone: Vec<u64> = self.series.keys().filter(|key| !keyed.contains_key(key)).collect();
+                    for key in gone {
+                        self.series.gone(key);
+                    }
+                    for (key, reading) in keyed {
+                        self.region_series.entry(split_series_key(key).0).or_default().push(key);
+                        self.series.set(key, reading);
+                    }
+                }
+            }
+        } else if !dirty_regions.is_empty() {
+            let mut unkeyed = false;
+            let mut region_updates: Vec<(u32, BTreeMap<RowId, (RowKey, Vec<Cell>)>, Vec<(u64, Reading)>)> = Vec::with_capacity(dirty_regions.len());
+            for region in dirty_regions {
+                let mut supplied: HashMap<String, (u32, i64, i64)> = HashMap::new();
+                let mut active = false;
+                for (&(_, raw), &(friendly, enemy)) in self.scores_map.range((region, 0)..=(region, u32::MAX)) {
+                    let invalid = friendly.is_none_or(|v| v < 0) || enemy.is_none_or(|v| v < 0);
+                    let Some(tag) = self.cached_by_id.get(&raw) else {
+                        continue;
+                    };
+                    if invalid {
+                        active = true;
+                        continue;
+                    }
+                    let (f, e) = (friendly.unwrap_or(0), enemy.unwrap_or(0));
+                    if f > 0 || e > 0 {
+                        active = true;
+                    }
+                    supplied
+                        .entry(tag.clone())
+                        .and_modify(|old| {
+                            if raw > old.0 {
+                                *old = (raw, f, e);
+                            }
+                        })
+                        .or_insert((raw, f, e));
+                }
+                let mut r_rows: BTreeMap<RowId, (RowKey, Vec<Cell>)> = BTreeMap::new();
+                let mut r_readings: BTreeMap<RowId, Reading> = BTreeMap::new();
+                if active {
+                    let mut pairs: Vec<Pair> = supplied.into_iter().map(|(tag, (raw, friendly, enemy))| Pair { tag, raw, friendly, enemy }).collect();
+                    pairs.sort_unstable_by(|a, b| a.tag.cmp(&b.tag));
+                    let pairs_opt = (!pairs.is_empty()).then_some(pairs.as_slice());
+                    let cell = composed.cell(pairs_opt);
+                    let region_label = Cell::Text(self.region_name_for(region));
+                    match cell {
+                        compose::Cell::Sides(sides_cell) => {
+                            let by_raw: HashMap<u32, &Pair> = pairs.iter().map(|p| (p.raw, p)).collect();
+                            for (pos, _, raw) in sides_cell.parts {
+                                let side = &sides[pos as usize];
+                                let (side_name, side_paint) = side_meta
+                                    .entry(pos)
+                                    .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                    .clone();
+                                let (score_cell, reading) = match by_raw.get(&raw) {
+                                    Some(pair) => (Cell::Value(Fixed::from_i64(pair.friendly, 5).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)), Reading::Value(pair.friendly)),
+                                    None => (Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))), Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN))),
+                                };
+                                let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
+                                let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                                let id = side_row_id(region, side, &tag_slot);
+                                let row_key = RowKey::new(format!("{region}>{}", side.key));
+                                r_readings.insert(id, reading);
+                                r_rows.insert(
+                                    id,
+                                    (row_key, vec![count(Some(i64::from(region)), None, None), region_label.clone(), key_cell, Cell::Text(side_name), side_paint, score_cell, faction_cell, excluded.clone(), series_cell(id)]),
+                                );
+                            }
+                            for pos in sides_cell.unknown {
+                                let side = &sides[pos as usize];
+                                let (side_name, side_paint) = side_meta
+                                    .entry(pos)
+                                    .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
+                                    .clone();
+                                let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
+                                let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                                let id = side_row_id(region, side, &tag_slot);
+                                let row_key = RowKey::new(format!("{region}>{}", side.key));
+                                r_readings.insert(id, Reading::Missing(Arc::from(SIDE_SCORE_UNKNOWN)));
+                                r_rows.insert(
+                                    id,
+                                    (
+                                        row_key,
+                                        vec![
+                                            count(Some(i64::from(region)), None, None),
+                                            region_label.clone(),
+                                            key_cell,
+                                            Cell::Text(side_name),
+                                            side_paint,
+                                            Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))),
+                                            faction_cell,
+                                            excluded.clone(),
+                                            series_cell(id),
+                                        ],
+                                    ),
+                                );
+                            }
+                        }
+                        compose::Cell::Reason(why) => {
+                            let key_cell = Text::new("*").map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                            let id = (region, KIND_REASON, 0);
+                            r_readings.insert(id, Reading::Missing(Arc::from(why)));
+                            r_rows.insert(
+                                id,
+                                (
+                                    RowKey::new(format!("{region}>*")),
+                                    vec![
+                                        count(Some(i64::from(region)), None, None),
+                                        region_label,
+                                        key_cell,
+                                        Cell::Empty,
+                                        Cell::Empty,
+                                        Cell::Value(Value::NotRecorded(reason(why))),
+                                        Cell::Empty,
+                                        excluded.clone(),
+                                        series_cell(id),
+                                    ],
+                                ),
+                            );
+                        }
+                        compose::Cell::View { .. } => {}
+                    }
+                }
+                let mut s_pairs = Vec::with_capacity(r_readings.len());
+                for ((r, kind, id), reading) in r_readings {
+                    match series_key(r, kind, id) {
+                        Some(k) => s_pairs.push((k, reading)),
+                        None => unkeyed = true,
+                    }
+                }
+                region_updates.push((region, r_rows, s_pairs));
+            }
+            if unkeyed {
+                self.last_unkeyed = true;
+                self.series.dark(Dark::Blind(Arc::from(UNKEYED)));
+                for (region, r_rows, _) in region_updates {
+                    for old_id in self.region_rows.remove(&region).unwrap_or_default() {
+                        if !r_rows.contains_key(&old_id) {
+                            self.shown.remove(old_id);
+                        }
+                    }
+                    let new_ids: Vec<RowId> = r_rows.keys().copied().collect();
+                    for (id, (key, cells)) in r_rows {
+                        self.shown.set(id, key, cells);
+                    }
+                    if !new_ids.is_empty() {
+                        self.region_rows.insert(region, new_ids);
+                    }
+                }
+            } else {
                 self.series.lit();
-                let gone: Vec<u64> = self.series.keys().filter(|key| !keyed.contains_key(key)).collect();
-                for key in gone {
-                    self.series.gone(key);
-                }
-                for (key, reading) in keyed {
-                    self.series.set(key, reading);
+                for (region, r_rows, s_pairs) in region_updates {
+                    for old_id in self.region_rows.remove(&region).unwrap_or_default() {
+                        if !r_rows.contains_key(&old_id) {
+                            self.shown.remove(old_id);
+                        }
+                    }
+                    let new_ids: Vec<RowId> = r_rows.keys().copied().collect();
+                    for (id, (key, cells)) in r_rows {
+                        self.shown.set(id, key, cells);
+                    }
+                    if !new_ids.is_empty() {
+                        self.region_rows.insert(region, new_ids);
+                    }
+                    let new_skeys: Vec<u64> = s_pairs.iter().map(|&(k, _)| k).collect();
+                    for old_k in self.region_series.remove(&region).unwrap_or_default() {
+                        if !new_skeys.contains(&old_k) {
+                            self.series.gone(old_k);
+                        }
+                    }
+                    for (k, reading) in s_pairs {
+                        self.series.set(k, reading);
+                    }
+                    if !new_skeys.is_empty() {
+                        self.region_series.insert(region, new_skeys);
+                    }
                 }
             }
         }
+        self.cached_sides = sides;
+        self.cached_tag_slot = tag_slot;
+        self.cached_faction_leaders = faction_leaders;
     }
 
     fn gap(&mut self, why: &str) {
@@ -705,6 +1039,10 @@ impl Fold for AirSuperioritySides {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

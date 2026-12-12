@@ -279,7 +279,7 @@ impl NavalSupremacy {
             region_names: HashMap::new(),
             region_minima: HashMap::new(),
             control_ratio: None,
-            shown: Shown::new(table_columns()),
+            shown: Shown::compact(table_columns()),
             series: SeriesOut::new(ABSENT),
             fields,
             control: HashMap::new(),
@@ -867,6 +867,10 @@ impl Fold for NavalSupremacy {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn shown_view(&self) -> dataset::ShownView<'_> {
+        self.shown.view()
     }
 
     fn state(&self) -> std::sync::Arc<State> {

@@ -518,7 +518,13 @@ struct TrackedNaval {
     last_who: Option<WhoSnapshot>,
     last_fleets: Option<[NavalFleetSide; 2]>,
     pending_children: Vec<Child>,
-    last_cells: Option<Vec<Cell>>,
+    last_digest: Option<[u8; 16]>,
+}
+
+fn cells_digest(cells: &[Cell]) -> [u8; 16] {
+    let mut w = Writer::default();
+    put_cells(&mut w, cells);
+    dataset::digest16(&w.bytes)
 }
 
 impl TrackedNaval {
@@ -718,7 +724,13 @@ fn put_battle(state: &TrackedNaval, w: &mut Writer) {
         put_cells(w, &child.cells);
         w.opt(&child.named, |w, key| key.put(w));
     });
-    w.opt(&state.last_cells, |w, cells| put_cells(w, cells));
+    match &state.last_digest {
+        None => w.u8(0),
+        Some(digest) => {
+            w.u8(2);
+            w.bytes.extend_from_slice(digest);
+        }
+    }
 }
 
 fn battle_of(r: &mut Reader<'_>) -> Result<TrackedNaval, CodecError> {
@@ -752,7 +764,18 @@ fn battle_of(r: &mut Reader<'_>) -> Result<TrackedNaval, CodecError> {
     let last_who = r.opt(|r| sides_read(r).map(|(countries, missing)| WhoSnapshot { countries, missing }))?;
     let last_fleets = r.opt(fleets_read)?;
     let pending_children = r.list(|r| Ok(Child { hour: i32_read(r)?, cells: cells_read(r)?, named: r.opt(NameKey::take)? }))?;
-    let last_cells = r.opt(cells_read)?;
+    let last_digest = match r.u8()? {
+        0 => None,
+        1 => Some(cells_digest(&cells_read(r)?)),
+        2 => {
+            let mut digest = [0u8; 16];
+            for slot in &mut digest {
+                *slot = r.u8()?;
+            }
+            Some(digest)
+        }
+        tag => return Err(CodecError::BadTag(tag)),
+    };
     Ok(TrackedNaval {
         key,
         born,
@@ -781,7 +804,7 @@ fn battle_of(r: &mut Reader<'_>) -> Result<TrackedNaval, CodecError> {
         last_who,
         last_fleets,
         pending_children,
-        last_cells,
+        last_digest,
     })
 }
 
@@ -977,7 +1000,8 @@ impl NavalBattleDetailsFold {
         let new_combats: Vec<u64> = state.desired_combats.difference(&state.indexed_combats).copied().collect();
         let new_results: Vec<u64> = state.desired_results.difference(&state.indexed_results).copied().collect();
 
-        if state.last_cells.is_none() {
+        let digest = cells_digest(&cells);
+        if state.last_digest.is_none() {
             let mut index = Vec::with_capacity(new_combats.len() + new_results.len());
             for c in &new_combats {
                 index.push((COL_COMBAT as u8, *c));
@@ -987,12 +1011,12 @@ impl NavalBattleDetailsFold {
                 index.push((COL_RESULT as u8, *r));
                 state.indexed_results.insert(*r);
             }
-            state.last_cells = Some(cells.clone());
+            state.last_digest = Some(digest);
             self.out.born(Birth { id, index, cells, children });
             return;
         }
 
-        let changed = state.last_cells.as_ref() != Some(&cells);
+        let changed = state.last_digest != Some(digest);
         if !changed && children.is_empty() && new_combats.is_empty() && new_results.is_empty() {
             return;
         }
@@ -1001,7 +1025,7 @@ impl NavalBattleDetailsFold {
         let index: Vec<IndexAdd> = IndexAdd::of(COL_COMBAT as u8, &prior_combats, &new_combats).into_iter().chain(IndexAdd::of(COL_RESULT as u8, &prior_results, &new_results)).collect();
         state.indexed_combats.extend(new_combats.iter().copied());
         state.indexed_results.extend(new_results.iter().copied());
-        state.last_cells = Some(cells.clone());
+        state.last_digest = Some(digest);
         self.out.amend(Amendment { index, born: state.born, id, cells, children });
     }
 }
@@ -1112,7 +1136,7 @@ impl Stream for NavalBattleDetailsFold {
                             last_who: None,
                             last_fleets: None,
                             pending_children: Vec::new(),
-                            last_cells: None,
+                            last_digest: None,
                         },
                     );
                     id
@@ -1372,7 +1396,7 @@ impl Stream for NavalBattleDetailsFold {
                         last_who: None,
                         last_fleets: None,
                         pending_children: Vec::new(),
-                        last_cells: None,
+                        last_digest: None,
                     },
                 );
                 id
@@ -1608,6 +1632,16 @@ impl Stream for NavalBattleDetailsFold {
 
     fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
         self.out.closed(out);
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        let mut wake: Option<i32> = None;
+        for id in &self.unread {
+            if let Some(state) = self.battles.get(id) {
+                wake = Some(wake.map_or(state.start_hour, |w| w.min(state.start_hour)));
+            }
+        }
+        wake
     }
 }
 
