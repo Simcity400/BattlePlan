@@ -26,6 +26,7 @@ use {
 
 #[test]
 fn combat_inline_air_and_close_tooltips_use_the_runtime_resources() {
+    crate::install_test_painters();
     viewer_foundation::test_support::enter_fixed_modifier_tables();
     let root = std::env::temp_dir().join(format!(
         "hoi4_combat_inline_sprite_{}_{:?}",
@@ -308,7 +309,7 @@ fn combat_inline_air_and_close_tooltips_use_the_runtime_resources() {
         .expect("the close button shows its shortcut after the normal delay");
     assert_eq!(text, "Shortcut: \u{13}ESCAPE");
     let mut batch = Batch::default();
-    let refused = tooltip_painter::draw(
+    let refused = viewer_native_gui::tooltip_state::draw_registered(
         &map_resources,
         &mut batch,
         text,

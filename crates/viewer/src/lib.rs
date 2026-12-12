@@ -60,6 +60,12 @@ use dashboard_core::config::Config;
 #[global_allocator]
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
+#[cfg(test)]
+fn install_test_painters() {
+    viewer_chrome::install();
+    viewer_tooltip::install();
+}
+
 use viewer_gpu::{camera::Camera, frame::DayNight};
 use replay_data::{BranchId, Hour};
 use std::{

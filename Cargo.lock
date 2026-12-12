@@ -11285,6 +11285,14 @@ dependencies = [
 name = "recorder-oracle-projects"
 version = "0.1.0"
 dependencies = [
+ "collector-certificates",
+ "collector-hooks",
+ "collector-lifetime",
+ "collector-observers",
+ "collector-primitives",
+ "collector-projects",
+ "collector-raw",
+ "collector-timing",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -11320,6 +11328,7 @@ dependencies = [
  "smallvec",
  "test-unify",
  "widget-models",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -12155,6 +12164,7 @@ dependencies = [
  "replay-identity",
  "replay-journal",
  "replay-recording",
+ "same-file",
  "serde_json",
  "smallvec",
  "test-unify",
@@ -14181,6 +14191,7 @@ dependencies = [
  "viewer-chrome",
  "viewer-playback",
  "viewer-scene-base",
+ "viewer-tooltip",
  "widget-models",
  "windows",
  "windows-sys 0.52.0",
@@ -15306,6 +15317,7 @@ dependencies = [
  "replay-derive",
  "replay-frame",
  "replay-identity",
+ "replay-recording",
  "shader-pipeline",
  "test-unify",
  "thiserror 2.0.20",
@@ -15354,6 +15366,7 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-identity",
+ "replay-recording",
  "serde",
  "shader-pipeline",
  "test-unify",
