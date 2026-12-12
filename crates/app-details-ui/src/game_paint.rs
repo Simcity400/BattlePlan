@@ -10,6 +10,9 @@ use crate::parts::{half, twice};
 
 pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::Build, Laid) {
     let Look { title, held, ppp, tokens, styles, text } = *look;
+    let pilled = widget_core::ctx::Measure::new(text, tokens);
+    let text: &dyn scene_marks::TextMeasure = &pilled;
+    let said = scene_marks::spoken(title);
     let chrome = &styles.chrome;
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let (w, h) = size;
@@ -32,13 +35,13 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     let shaped = text.shape(title, &title_style, Some(title_room));
     b.text(key(Hit::Title), Point::new(pad, widget_core::ctx::baseline(0.0, header, &shaped)), &shaped, ink(ColourRole::TextPrimary));
     let dated = held.shown_hour().map(hour_text);
-    nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: title.to_owned(), value: dated, bounds: Rect::new(0.0, 0.0, title_room, header) });
+    nodes.push(access::Node { key: key(Hit::Title), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: said.clone().into_owned(), value: dated, bounds: Rect::new(0.0, 0.0, title_room, header) });
     hits.push((Rect::new(0.0, 0.0, follow.x0, header), Hit::Title));
     let (node, follow_state) = controls::button(&mut b, &kit, &controls::Button { key: key(Hit::Follow), rect: follow, label: FOLLOW, name: FOLLOW_NAME, face: Face::Toggle { pressed: held.follow }, enabled: true, focused: held.ring(Hit::Follow) });
     hits.push((follow, Hit::Follow));
     nodes.push(node);
     controls.extend(follow_state);
-    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: &format!("Close {title}"), enabled: true, focused: held.ring(Hit::Close) }));
+    nodes.push(controls::icon_button(&mut b, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: &format!("Close {said}"), enabled: true, focused: held.ring(Hit::Close) }));
     hits.push((close, Hit::Close));
 
     let notes_line = Rect::new(0.0, (h - chrome.game_notes_height).max(header), w, h);
@@ -78,13 +81,13 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             if role(region) == egui::accesskit::Role::GenericContainer {
                 continue;
             }
-            nodes.push(access::Node { key: region_key(region), parent: None, role: role(region), actionable: actionable(region), name: region_name(region, title), value: region_value(region), bounds: rect });
+            nodes.push(access::Node { key: region_key(region), parent: None, role: role(region), actionable: actionable(region), name: region_name(region, &said), value: region_value(region), bounds: rect });
         }
         f.set_clip(scene_marks::ClipId::WIDGET);
         for (at, entry) in shown.composition.text.iter().enumerate() {
             let bounds = shown.composition.regions.iter().find(|region| region.path == entry.path).map_or(body, |region| place(region.rect));
             let value = match (&entry.value, &entry.missing) {
-                (Some(value), _) => Some(value.clone()),
+                (Some(value), _) => Some(scene_marks::spoken(value).into_owned()),
                 (None, Some(_)) => Some(app_base::missing::DASH.to_owned()),
                 (None, None) => None,
             };
@@ -104,7 +107,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     };
     let shaped = text.shape(&line, &label_style, Some((w - twice(pad)).max(0.0)));
     b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(if tip.is_some() { ColourRole::TextPrimary } else { ColourRole::TextTertiary }));
-    nodes.push(access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
+    nodes.push(access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: scene_marks::spoken(&line).into_owned(), value: None, bounds: notes_line });
     hits.push((notes_line, Hit::Notes));
     (b.finish(), f.finish(), Laid { hits, nodes, controls, body: laid_body })
 }
