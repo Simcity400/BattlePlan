@@ -325,11 +325,16 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
     assert_eq!(shared.parked_bytes(), 0);
     assert_eq!(pool.live_bytes(), pool.gauge().live_bytes);
     let reused = unsafe { shared.take_frame(&mut 0) }.unwrap();
-    let steady: Vec<_> = (1..STEADY)
+    let mut steady: Vec<_> = (1..STEADY)
         .map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap())
         .collect();
     let grown = unsafe { shared.take_frame(&mut 0) }.unwrap();
     assert_eq!(pool.live(), STEADY + 1);
+    for slot in steady.drain(..AHEAD) {
+        unsafe { shared.recycle_frame_prepared(slot) };
+    }
+    assert_eq!(pool.len(), AHEAD);
+    assert_eq!(shared.parked_bytes(), 0);
     let transfer_total = pool.live_bytes();
     let owned_total = shared.pool_owned();
     assert!(!pool.at_limit_with(usize::MAX, transfer_total + box_bytes + 1));
@@ -361,6 +366,7 @@ fn byte_and_frame_limits_stop_pool_growth_and_resume_when_frames_vacate() {
         assert_eq!(pool.live_bytes(), transfer_total + box_bytes);
         assert_eq!(shared.pool_owned(), owned_total + box_bytes);
         assert!(shared.parked_bytes() > box_bytes);
+        steady.extend((0..AHEAD).map(|_| unsafe { shared.take_frame(&mut 0) }.unwrap()));
         let restored = shared.frames.push(reused);
         assert!(restored.is_ok());
         let again = unsafe { shared.take_frame(&mut 0) }.unwrap();
