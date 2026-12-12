@@ -207,7 +207,7 @@ pub fn geometry(
                     length = 1 + (laid.text.len() - at - 1).min(2);
                     None
                 }
-                Special::Color(None) | Special::Flag(_) | Special::Number(_) => None,
+                Special::Color(None) | Special::Flag(_) | Special::Number(_) | Special::Unrecorded(_) => None,
             };
             if let Some(changed) = changed.filter(|word| *word != 0) {
                 color = changed & 0x00ff_ffff | alpha;
