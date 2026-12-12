@@ -317,18 +317,21 @@ impl Held {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Loaded {
     visual_mods: Vec<content_reader_layers::content::visual::Choice>,
     texture_quality: u8,
+    samples: u32,
 }
 
 impl Loaded {
     fn of(settings: Option<&dashboard_core::protocol::ResolvedMapSettings>) -> Self {
-        settings.map_or_else(Self::default, |settings| Self {
-            visual_mods: settings.visual_mods.clone().unwrap_or_default(),
+        let settings = settings.cloned().unwrap_or_default();
+        Self {
+            visual_mods: settings.visual_mods.unwrap_or_default(),
             texture_quality: settings.graphics.texture_quality,
-        })
+            samples: settings.graphics.samples,
+        }
     }
 }
 
@@ -907,6 +910,17 @@ fn within(primitives: &mut [egui::ClippedPrimitive], area: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_map_reloads_for_a_new_sample_count() {
+        let mut settings = dashboard_core::protocol::ResolvedMapSettings::default();
+        let loaded = Loaded::of(Some(&settings));
+        assert_eq!(loaded, Loaded::of(None));
+        settings.graphics.shadows = !settings.graphics.shadows;
+        assert_eq!(loaded, Loaded::of(Some(&settings)));
+        settings.graphics.samples = 1;
+        assert_ne!(loaded, Loaded::of(Some(&settings)));
+    }
 
     #[test]
     fn the_host_alone_sets_an_embedded_map_s_scale() {
