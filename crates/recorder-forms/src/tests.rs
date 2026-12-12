@@ -1200,6 +1200,13 @@ fn totals_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_1
 }
 
 #[test]
+fn recorder_oracle_a_war_starting_while_casualties_are_unread_is_seen_after_recovery_with_or_without_a_stop() {
+    let run = RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(23) };
+    let plan = Plan { start: 23, begin: Begin::Held, content: None, runs: vec![run] };
+    stopped_and_loaded(&plan, 11_316_382_057_126_684_578, 19).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn idea_names_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_15637897445088246307() {
     use dataset::testing::Coverage::{Truncated, Unavailable};
     let mut third = recorded_hours(15);

@@ -354,7 +354,7 @@ pub struct Follow {
     open: Kept<u64, Open>,
     view: Option<(u32, u32)>,
     told: Scalars,
-    cached: Option<(u64, Seen)>,
+    cached: Option<(i32, u64, Seen)>,
 }
 
 impl Follow {
@@ -408,14 +408,16 @@ impl Follow {
                     !input.moved && input.quiet()
                 });
         if quiet
-            && let Some((cached_version, cached)) = &self.cached
+            && let Some((previous, cached_version, cached)) = &mut self.cached
+            && previous.checked_add(1) == Some(at.hour)
             && *cached_version == version
         {
+            *previous = at.hour;
             return Ok(cached.clone());
         }
         let result = reader.read(at).map(|read| self.see(read, at.hour));
         self.cached = match (&result, all_complete) {
-            (Ok(seen), true) => Some((version, seen.clone())),
+            (Ok(seen), true) => Some((at.hour, version, seen.clone())),
             _ => None,
         };
         result
