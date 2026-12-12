@@ -973,7 +973,7 @@ pub enum ExportEvent {
     #[serde(skip)]
     Configure { recording: RecordingId, branch: u64, extent: Extent, target: Target, framed: Framed },
     #[serde(skip)]
-    Moved { recording: RecordingId, branch: u64, extent: Extent, hour: i32, reader: Option<Arc<ReaderBinding>> },
+    Moved { recording: RecordingId, branch: u64, extent: Extent, hour: i32, reader: Option<Arc<ReaderBinding>>, map: Box<crate::map::ViewerOptions> },
     Edit(ExportConfig),
     Drilled(Option<Drill>),
     Camera(CameraSpec),
@@ -1207,16 +1207,25 @@ impl Machine for Export {
                 let job = Job { recording, branch, extent, target, config: ExportConfig::opening(extent, framed.hour, framed.span), destination: None, framed };
                 self.leave_failed(Exporting::Configuring { job, preview: Preview::Stale, picking: None })
             }
-            (Exporting::Configuring { job, preview, picking }, ExportEvent::Moved { recording, branch, extent, hour, reader }) => {
-                if job.recording == recording && job.branch == branch && job.extent == extent && job.framed.reader == reader {
+            (Exporting::Configuring { job, preview, picking }, ExportEvent::Moved { recording, branch, extent, hour, reader, map }) => {
+                let same_source = job.recording == recording && job.branch == branch && job.extent == extent && job.framed.reader == reader;
+                if same_source && job.framed.map == map {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                let defaults = ExportConfig::opening(extent, hour, job.framed.span);
-                let config = ExportConfig { from: defaults.from, to: defaults.to, at: defaults.at, ..job.config };
-                let mut framed = Framed { reader, hour: hour.clamp(extent.first, extent.last), preview: None, pending: None, ..job.framed.clone() };
-                framed.camera.choose_country(None, None);
-                framed.camera.unit = None;
-                *job = Job { recording, branch, extent, target: job.target.clone(), config, destination: job.destination.clone(), framed };
+                if !same_source {
+                    let defaults = ExportConfig::opening(extent, hour, job.framed.span);
+                    job.config = ExportConfig { from: defaults.from, to: defaults.to, at: defaults.at, ..job.config };
+                    job.recording = recording;
+                    job.branch = branch;
+                    job.extent = extent;
+                    job.framed.reader = reader;
+                    job.framed.hour = hour.clamp(extent.first, extent.last);
+                    job.framed.preview = None;
+                    job.framed.pending = None;
+                    job.framed.camera.choose_country(None, None);
+                    job.framed.camera.unit = None;
+                }
+                job.framed.map = map;
                 *preview = Preview::Stale;
                 *picking = None;
                 Outcome::none()

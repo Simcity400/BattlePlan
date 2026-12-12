@@ -147,6 +147,7 @@ pub struct Shown<'a> {
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_data::Tooltip, egui::Rect, egui::Rect)],
     pub row_choices: Option<&'a RowChoices>,
+    pub widget_country_name: &'a dyn Fn(&Placement, &str) -> Option<String>,
     pub cells: Option<Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub map_still: Option<&'a MapStill>,

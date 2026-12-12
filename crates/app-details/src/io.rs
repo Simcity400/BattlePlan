@@ -19,12 +19,18 @@ pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     crate::native::campaign(path).map_err(io::Error::other)
 }
 
+#[derive(Clone)]
+pub struct BranchCountries {
+    pub table: Result<Arc<crate::header::Countries>, String>,
+    pub game_start: Option<i32>,
+}
+
 pub struct Reader {
     pub id: RecordingId,
     path: std::sync::RwLock<PathBuf>,
     identity: Vec<u8>,
     pub choices: std::collections::BTreeMap<u64, u64>,
-    countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
+    countries: Mutex<Option<(u64, BranchCountries)>>,
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
     feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
     pub unheld: Arc<unheld::Unheld>,
@@ -85,28 +91,31 @@ impl Reader {
 
     pub fn forget_failed_countries(&self) {
         let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.as_ref().is_some_and(|(_, countries)| countries.is_err()) {
+        if held.as_ref().is_some_and(|(_, countries)| countries.table.is_err()) {
             *held = None;
         }
     }
 
+    pub fn cached_countries(&self, branch: u64) -> Option<BranchCountries> {
+        self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(held, _)| *held == branch).map(|(_, countries)| countries.clone())
+    }
+
     pub fn countries(&self, branch: u64) -> Result<Arc<crate::header::Countries>, String> {
         off_frame();
-        if let Some((held, countries)) = self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
-            && *held == branch
-        {
-            return countries.clone();
+        if let Some(countries) = self.cached_countries(branch) {
+            return countries.table;
         }
-        let countries = self
-            .native
-            .facts(branch)
-            .and_then(|facts| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities)))))
-            .map(Arc::new);
-        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
-        countries
+        let facts = self.native.facts(branch);
+        let game_start = facts.as_ref().ok().and_then(|facts| facts.definitions.game_start().ok());
+        let table = facts.and_then(|facts| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities))))).map(Arc::new);
+        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start }));
+        table
     }
 
     pub fn game_start(&self, branch: u64) -> Option<i32> {
+        if let Some(countries) = self.cached_countries(branch) {
+            return countries.game_start;
+        }
         self.native.facts(branch).ok().and_then(|facts| facts.definitions.game_start().ok())
     }
 

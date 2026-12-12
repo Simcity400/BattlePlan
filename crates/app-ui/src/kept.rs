@@ -344,7 +344,6 @@ pub struct Frame {
 struct Header {
     role: app_state::session::Role,
     chosen: Option<crate::header::Country>,
-    player: Option<crate::header::Country>,
     gone: bool,
     pending: bool,
     error: Option<String>,
@@ -356,11 +355,10 @@ struct Header {
 
 impl Header {
     fn of(header: &HeaderShown) -> Self {
-        let HeaderShown { role, chosen, player, gone, pending, error, flag, campaign_flag, shield, list } = header;
+        let HeaderShown { role, chosen, gone, pending, error, flag, campaign_flag, shield, list } = header;
         Header {
             role: *role,
             chosen: chosen.clone(),
-            player: player.clone(),
             gone: *gone,
             pending: *pending,
             error: error.clone(),
@@ -374,7 +372,6 @@ impl Header {
     fn same(&self, header: &HeaderShown) -> bool {
         self.role == header.role
             && self.chosen == header.chosen
-            && self.player == header.player
             && self.gone == header.gone
             && self.pending == header.pending
             && self.error == header.error
@@ -446,6 +443,7 @@ impl Inputs {
             spots: _,
             tooltips,
             row_choices,
+            widget_country_name: _,
             cells,
             unavailable: _,
             map_still: _,

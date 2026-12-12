@@ -691,7 +691,7 @@ fn a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_wid
     };
     let before = render(&recording, 1, &[]);
     let pinned = render(&recording, 2, &[]);
-    let header = format!("{}: {}", app_shell::header::HEADER, app_shell::header::PLAYER);
+    let header = format!("{}: {}", app_shell::header::HEADER, app_shell::header::CHOOSE_COUNTRY);
     ok(&root, &["app", "click", &header, "--session", "default"]);
     ok(&root, &["app", "click", "Zedland (ZZA)", "--session", "default"]);
     assert_ne!(render(&recording, 1, &[]), before, "the following card now shows Zedland");

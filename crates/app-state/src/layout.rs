@@ -157,6 +157,15 @@ pub enum Reads {
     Role(Role),
 }
 
+impl Reads {
+    pub fn other_role(self, shown: Option<Role>) -> Option<Role> {
+        match self {
+            Reads::Role(role) if Some(role) != shown => Some(role),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placement {
     pub id: PlacementId,
@@ -405,7 +414,7 @@ impl OptionKind {
 fn following(header: crate::country::Followed<'_>, player: Option<&str>) -> BoundCountry {
     match header {
         crate::country::Followed::Country { tag, .. } => BoundCountry::Following(tag.to_owned()),
-        crate::country::Followed::Gone { tag } => BoundCountry::Gone(tag.to_owned()),
+        crate::country::Followed::Gone { tag, .. } => BoundCountry::Gone(tag.to_owned()),
         crate::country::Followed::Player => player.map_or(BoundCountry::Unset, |tag| BoundCountry::Following(tag.to_owned())),
     }
 }

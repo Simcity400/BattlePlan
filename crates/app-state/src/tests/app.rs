@@ -520,8 +520,27 @@ fn the_header_country_is_asked_again_as_the_hour_moves_and_reset_for_a_new_recor
         AppEffect::Header(r, HeaderEffect::Resolve { token, slot: 3, hour: 120, .. }) if *r == role => Some(*token),
         _ => None,
     }) else { panic!("{confirmed:?}") };
+    app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: Some("DDR".into()) }));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(121)));
+    let token = app.header(role).unwrap().awaiting()[0];
     app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: None }));
-    assert_eq!(app.followed(role), Followed::Gone { tag: "GER" });
+    assert_eq!(app.followed(role), Followed::Gone { tag: "DDR", slot: 3 });
+    let live = app.map_options();
+    assert_eq!((live.country.as_deref(), live.country_slot), (Some("DDR"), Some(3)), "a pinned map can still find GER in the original slot when the playhead reaches a vacancy");
+    app.step(AppEvent::ExportOf(Target::Map));
+    let Exporting::Configuring { job, .. } = app.export().state() else { panic!() };
+    assert_eq!(*job.framed.map, live, "earlier frames of an export also follow the slot across tag changes");
+    let other = open(&mut app, 1);
+    app.step(AppEvent::Show(other));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(100)));
+    let returned = app.step(AppEvent::Show(role)).effects();
+    let Some(token) = returned.iter().find_map(|effect| match effect {
+        AppEffect::Header(r, HeaderEffect::Resolve { token, slot: 3, hour: 100, .. }) if *r == role => Some(*token),
+        _ => None,
+    }) else { panic!("returning to this role must check the hour reached in the other campaign: {returned:?}") };
+    app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: Some("GER".into()) }));
+    let Exporting::Configuring { job, .. } = app.export().state() else { panic!() };
+    assert_eq!((job.framed.map.country.as_deref(), job.framed.map.country_slot), (Some("GER"), Some(3)));
     assert_eq!(app.step(AppEvent::Header(role, HeaderEvent::Reset)), Outcome::Ignored(Ignored::NotNow));
     let (_, token) = opening(&app.step(AppEvent::Campaign(role, CampaignEvent::Open(path(5)))).effects());
     app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(5), 1) }));
@@ -676,11 +695,16 @@ fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_th
     assert_eq!(dashboard.map_place(), Some(MapSurface::Widget(tile)));
     let page = dashboard.pages().shown().clone();
     let live = dashboard.map_options();
-    for target in [Target::Page(page.clone()), Target::Widget(page, tile)] {
+    let other = open(&mut dashboard, 1);
+    for target in [Target::Map, Target::Page(page.clone()), Target::Widget(page, tile)] {
         assert!(dashboard.step(AppEvent::ExportOf(target.clone())).applied());
         let Exporting::Configuring { job, .. } = dashboard.export().state() else { panic!() };
         assert_eq!(*job.framed.map, live, "{target:?} keeps the live map mode, observing country and fog");
         assert_eq!(job.framed.place, Some(place), "{target:?} keeps the live camera");
+        let mut switched = dashboard.clone();
+        switched.step(AppEvent::Show(other));
+        let Exporting::Configuring { job, .. } = switched.export().state() else { panic!() };
+        assert_eq!(*job.framed.map, switched.map_options(), "{target:?} follows the new campaign's player under fog");
     }
     app.step(AppEvent::Go(Location::Analytics));
     let back = app.step(AppEvent::Go(Location::Map)).effects();
@@ -1305,7 +1329,11 @@ fn clearing_the_folder_invalidates_its_listing() {
 #[test]
 fn an_export_identifies_its_branch() {
     let mut app = start();
-    let role = open(&mut app, 0);
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let mut campaign = recording(&path(0), 2);
+    campaign.branches[0].player_slot = Some(7);
+    campaign.branches[1].player_slot = Some(8);
+    app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: campaign }));
     app.step(AppEvent::TimelineSpan(Some(playback_clock::Extent { first: 110, last: 130 })));
     app.step(AppEvent::ExportOf(Target::Map));
     let [AppEffect::Export(ExportEffect::RenderPreview { token, ref job })] = app.step(AppEvent::Export(crate::export::ExportEvent::Preview)).effects()[..] else { panic!() };
@@ -1313,6 +1341,7 @@ fn an_export_identifies_its_branch() {
     assert_eq!((job.config.from, job.config.to), (110, 130), "the export opens on the timeline's visible span");
     let live = app.map_options();
     assert!(live.fog, "the live map draws its fog");
+    assert_eq!(live.country_slot, Some(8), "the map starts on the same country as the header");
     assert_eq!(*job.framed.map, live, "the map is exported with the options the live map shows");
     app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0)));
     assert_eq!(app.export().kind(), "configuring");
@@ -1320,10 +1349,12 @@ fn an_export_identifies_its_branch() {
     app.step(AppEvent::Export(crate::export::ExportEvent::Destination("/videos/out.mp4".into())));
     let [AppEffect::Export(ExportEffect::Start { ref job, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
     assert_eq!((job.branch, job.config.from, job.config.to), (0, 0, 50), "the job names the shown branch and covers its hours");
+    assert_eq!(job.framed.map.country_slot, Some(7), "switching histories also switches the default country");
 }
 
 #[test]
 fn an_export_follows_the_shown_revision_of_the_same_campaign() {
+    use crate::country::HeaderEvent;
     use crate::export::ExportEvent;
     let mut app = start();
     let first = open(&mut app, 0);
@@ -1333,6 +1364,9 @@ fn an_export_follows_the_shown_revision_of_the_same_campaign() {
     continued.revision = "continued".into();
     continued.branches[1].extent.last = 200;
     app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: continued }));
+    app.step(AppEvent::Show(second));
+    app.step(AppEvent::Header(second, HeaderEvent::Pick { tag: "GER".into(), slot: 3 }));
+    let observer = app.header(second).unwrap().awaiting()[0];
     app.step(AppEvent::Show(first));
     let opening_detail = super::details::sendable(app.details().shown().unwrap()).into_iter().find(|event| matches!(event, crate::details::DetailsEvent::Open(_))).unwrap();
     assert!(app.step(AppEvent::Details(opening_detail)).applied());
@@ -1344,6 +1378,13 @@ fn an_export_follows_the_shown_revision_of_the_same_campaign() {
     assert_eq!(app.step(AppEvent::Export(ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale));
     let Exporting::Configuring { job, .. } = app.export().state() else { panic!() };
     assert_eq!((job.extent.last, job.config.to, job.framed.preview), (200, 200, None));
+    assert_eq!(job.framed.map.country_slot, Some(3), "the other role can select a different observer of the same campaign");
+    app.step(AppEvent::Export(ExportEvent::Seek(140)));
+    let [AppEffect::Export(ExportEffect::RenderPreview { token, .. })] = app.step(AppEvent::Export(ExportEvent::Preview)).effects()[..] else { panic!() };
+    app.step(AppEvent::Header(second, HeaderEvent::Resolved { token: observer, holder: None }));
+    assert_eq!(app.step(AppEvent::Export(ExportEvent::PreviewShown { token })), Outcome::Ignored(Ignored::Stale));
+    let Exporting::Configuring { job, .. } = app.export().state() else { panic!() };
+    assert_eq!((job.framed.map.country_slot, job.framed.preview), (None, Some(140)), "a dropped pick updates the observer and keeps the preview date");
     let [AppEffect::Export(ExportEffect::Pick { token: picking, .. })] = app.step(AppEvent::Export(ExportEvent::Start)).effects()[..] else { panic!() };
     let (mut newest, token) = followed(&mut app, second);
     newest.revision = "refreshed".into();
@@ -2168,7 +2209,8 @@ fn map_tiles(app: &mut App, count: usize) -> Vec<crate::layout::PlacementId> {
         app.step(AppEvent::Pages(PagesEvent::Picker));
         assert!(app.step(AppEvent::Pages(PagesEvent::Add(view("map")))).applied());
     }
-    app.step(AppEvent::Pages(PagesEvent::Done));
+    app.step(AppEvent::Pages(PagesEvent::Back));
+    assert!(app.step(AppEvent::Pages(PagesEvent::Done)).applied());
     let catalogue = app.pages().catalogue().clone();
     app.pages().placements().iter().filter(|p| catalogue.view(&p.view).is_some_and(|entry| entry.map)).map(|p| p.id).collect()
 }
@@ -2206,6 +2248,19 @@ fn the_one_map_moves_between_the_map_page_tiles_the_battle_window_and_the_pop_ou
     let [first, second] = tiles[..] else { panic!("two map tiles: {tiles:?}") };
     step(&mut app, AppEvent::Go(Location::Analytics));
     assert_eq!(app.map_place(), Some(MapSurface::Widget(first)), "the first map tile in layout order has the map");
+    let mut assigned = app.clone();
+    let other = open(&mut assigned, 1);
+    let assign = |id| AppEvent::Frames(FramesEvent::Set(id, Change::Reads(Reads::Role(other))));
+    assigned.step(AppEvent::MapHere(second));
+    assigned.step(AppEvent::MapHere(first));
+    assert!(assigned.step(assign(first)).applied());
+    assert_eq!(assigned.pages().placement(first).unwrap().reads, Reads::Role(other));
+    assert_eq!(assigned.map_place(), Some(MapSurface::Widget(second)), "a chosen tile assigned elsewhere yields to the first eligible map");
+    assert_eq!(assigned.step(AppEvent::MapHere(first)), Outcome::Ignored(Ignored::NotNow));
+    assert!(assigned.step(assign(second)).applied());
+    assert_eq!(assigned.map_place(), None, "no tile can show this role's map");
+    assigned.step(AppEvent::Show(other));
+    assert_eq!(assigned.map_place(), Some(MapSurface::Widget(first)), "both tiles can show the other role's map");
     assert_eq!(app.map_shows(MapSurface::Widget(second)), Shows::Plate { at: MapSurface::Widget(first) }, "the second tile shows the plate, never refused");
     assert_eq!(app.map_shows(MapSurface::Page), Shows::Plate { at: MapSurface::Widget(first) });
     step(&mut app, AppEvent::MapHere(second));

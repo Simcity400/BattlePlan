@@ -42,6 +42,8 @@ pub struct Join {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branch {
     pub id: u64,
+    #[serde(default)]
+    pub player_slot: Option<u32>,
     #[serde(with = "crate::machine::ExtentDef")]
     pub extent: Extent,
     #[serde(with = "crate::machine::extents")]
@@ -76,8 +78,6 @@ pub struct Recording {
     pub revision: String,
     pub path: PathBuf,
     pub name: String,
-    #[serde(default)]
-    pub player_slot: Option<u32>,
     pub branches: Vec<Branch>,
     pub notices: Vec<Notice>,
     #[serde(default)]

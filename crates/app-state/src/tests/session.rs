@@ -17,10 +17,10 @@ pub fn recording(at: &PathBuf, branches: u32) -> Recording {
         revision: format!("revision-{}", at.display()),
         path: at.clone(),
         name: format!("Campaign {}", at.display()),
-        player_slot: None,
         branches: (0..u64::from(branches))
             .map(|id| Branch {
                 id,
+                player_slot: None,
                 extent: Extent { first: id as i32 * 100, last: id as i32 * 100 + 50 },
                 gaps: Vec::new(),
                 fork: None,

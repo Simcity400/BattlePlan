@@ -281,8 +281,7 @@ fn setup_close_saves_the_playhead_and_can_be_retried_when_it_is_saved() {
         revision: "first".into(),
         path,
         name: "Campaign".into(),
-        player_slot: None,
-        branches: vec![Branch { id: 1, extent: Extent { first: 0, last: 100 }, main: true, fork: None, gaps: vec![], joins: vec![] }],
+        branches: vec![Branch { id: 1, player_slot: None, extent: Extent { first: 0, last: 100 }, main: true, fork: None, gaps: vec![], joins: vec![] }],
         notices: vec![],
         map_levels: Default::default(),
     };

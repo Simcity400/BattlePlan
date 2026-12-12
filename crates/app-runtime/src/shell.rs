@@ -356,35 +356,11 @@ fn unopened(path: &Path) -> impl FnOnce(String) -> Unopened + '_ {
     move |why| Unopened { why, gone: !path.exists() }
 }
 
-enum OwnedFollowed {
-    Player,
-    Country(String, u32),
-    Gone(String),
-}
-
-impl OwnedFollowed {
-    fn from(followed: app_state::country::Followed<'_>) -> Self {
-        match followed {
-            app_state::country::Followed::Player => Self::Player,
-            app_state::country::Followed::Country { tag, slot } => Self::Country(tag.to_owned(), slot),
-            app_state::country::Followed::Gone { tag } => Self::Gone(tag.to_owned()),
-        }
-    }
-
-    fn as_ref(&self) -> app_state::country::Followed<'_> {
-        match self {
-            Self::Player => app_state::country::Followed::Player,
-            Self::Country(tag, slot) => app_state::country::Followed::Country { tag: tag.as_str(), slot: *slot },
-            Self::Gone(tag) => app_state::country::Followed::Gone { tag: tag.as_str() },
-        }
-    }
-}
-
 struct StartupPrewarm {
     placements: Vec<app_state::layout::Placement>,
     catalogue: app_state::layout::Catalogue,
     shown_role: Role,
-    followed: OwnedFollowed,
+    followed: crate::export::Follow,
     joins: app_state::session::Joins,
     notes: app_state::session::CampaignNotes,
     launch_branch: Option<u64>,
@@ -442,9 +418,9 @@ fn prewarm_analytics(
         .map(|h| h.clamp(branch.extent.first, branch.extent.last))
         .unwrap_or(branch.extent.first);
     let extent = timeline::Span::new(branch.extent.first, branch.extent.last)?;
-    let followed_owned = saved
+    let follow = saved
         .and_then(|s| s.place.as_ref().and_then(|p| p.header.as_ref()))
-        .map(|pick| OwnedFollowed::Country(pick.tag.clone(), pick.slot))
+        .map(|pick| crate::export::Follow::Country(pick.tag.clone(), pick.slot))
         .unwrap_or(prewarm.followed);
 
     let countries_handle = reader.countries(branch.id).ok();
@@ -480,15 +456,6 @@ fn prewarm_analytics(
         })
         .collect();
 
-    let player_tag = recording
-        .player_slot
-        .and_then(|slot| countries_handle.as_ref().and_then(|c| c.holder(slot, hour)));
-    let holders_empty = countries_handle.as_ref().is_none_or(|c| c.is_empty_at(hour));
-    let lookup = |tag: &str| {
-        let present = holders_empty || countries_handle.as_ref().is_none_or(|c| c.has_tag(tag, hour));
-        (tag.to_owned(), None, present)
-    };
-    let followed = |_placement: &app_state::layout::Placement| followed_owned.as_ref();
     let (groups_res, countries_res, deliveries, art_loader) = std::thread::scope(|scope| {
         let t_countries = countries_handle.as_ref().map(|c| {
             let c = Arc::clone(c);
@@ -496,8 +463,17 @@ fn prewarm_analytics(
         });
         let t_art = art_folders.take().map(|art_folders| scope.spawn(move || load_prewarmed_art(reader, art_folders)));
         let groups_res = prewarm.want_groups.then(|| reader.groups(branch.id));
-        let groups_fn = |_placement: &app_state::layout::Placement| (groups_res.as_ref(), hour);
-        let (effective_options, _, unavailable, waiting) = crate::export::presented(&prewarm.catalogue, &prewarm.placements, &followed, player_tag.as_deref(), &lookup, &groups_fn, false);
+        let source = crate::export::Source {
+            follow,
+            player: branch.player_slot,
+            countries: countries_handle,
+            memberships: groups_res.clone(),
+            hour,
+            extent: branch.extent,
+            game_start: reader.game_start(branch.id),
+            pending: false,
+        };
+        let (effective_options, _, unavailable, waiting) = crate::export::presented(&prewarm.catalogue, &prewarm.placements, |_| Some(&source), false);
 
         let mut engine_placements = Vec::new();
         let mut times = Vec::new();
@@ -604,7 +580,7 @@ pub enum Done {
     GameSettings { user: PathBuf, result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
-    Countries { scope: CountryScope, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
+    Countries { scope: CountryScope, picker: bool, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
     Moved { role: Role, event: CampaignEvent },
     FoldersChecked { token: Token, refused: Option<String> },
     ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
@@ -1031,7 +1007,8 @@ pub struct Shell {
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
-    countries_asked: Option<CountryScope>,
+    countries_asked: BTreeMap<Role, CountryScope>,
+    picker_countries: Option<(CountryScope, Arc<[crate::header::Country]>)>,
     pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
     groups_asked: std::collections::BTreeSet<(Role, u64)>,
     choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
@@ -1148,6 +1125,10 @@ pub struct CountryScope {
 }
 
 impl CountryScope {
+    fn at(role: Role, reader: &Arc<io::Reader>, branch: u64, hour: i32) -> Self {
+        Self { role, reader: Arc::downgrade(reader), branch, hour, first: hour, last: hour }
+    }
+
     fn covers(&self, other: &Self) -> bool {
         self.role == other.role
             && self.reader.ptr_eq(&other.reader)
@@ -1422,7 +1403,7 @@ impl Shell {
                             placements,
                             catalogue,
                             shown_role,
-                            followed: OwnedFollowed::from(app.followed(role)),
+                            followed: crate::export::Follow::at(&app, role),
                             joins: joins.clone(),
                             notes: app.notes().value().clone(),
                             launch_branch: (role == shown_role).then(|| launch_target.and_then(|l| l.branch)).flatten(),
@@ -1731,7 +1712,8 @@ impl Shell {
             draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
-            countries_asked: None,
+            countries_asked: BTreeMap::new(),
+            picker_countries: None,
             groups: BTreeMap::new(),
             groups_asked: std::collections::BTreeSet::new(),
             choice_rows: BTreeMap::new(),
@@ -2940,6 +2922,7 @@ impl Shell {
             spots: self.seen.spots(),
             tooltips: &tooltips,
             row_choices: row_choices.as_ref(),
+            widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
                 origin: self.central.min + egui::vec2(inset, inset - self.dashboard.offset() / self.pixels_per_point),
@@ -3013,7 +2996,11 @@ impl Shell {
                 }
                 Act::RetryMap => self.act(AppEvent::Map(self.app.map_place().unwrap_or(MapSurface::Page), MapEvent::Retry)),
                 Act::RetryCountries => {
-                    if let Some(role) = self.app.campaigns().shown_role() {
+                    let role = match self.app.frames() {
+                        app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::Countries, .. } => self.app.pages().placement(*placement).map(|placed| self.app.role_for(placed.reads)),
+                        _ => self.app.campaigns().shown_role(),
+                    };
+                    if let Some(role) = role {
                         self.countries_failed.remove(&role);
                         if let Some(reader) = self.readers.get(&role) {
                             reader.forget_failed_countries();
@@ -3370,7 +3357,7 @@ impl Shell {
         let (_, branch) = self.app.campaigns().shown()?;
         let hour = self.app.sample()?.hour();
         let reader = self.readers.get(&role).map(Arc::clone)?;
-        Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour, first: hour, last: hour }, reader))
+        Some((CountryScope::at(role, &reader, branch.id, hour), reader))
     }
 
     fn groups_source(&self, role: Role) -> Option<(&Arc<io::Reader>, u64)> {
@@ -3424,25 +3411,26 @@ impl Shell {
         self.replies();
     }
 
+    fn ask_countries(&mut self, scope: CountryScope, reader: Arc<io::Reader>, picker: bool) {
+        if self.countries_asked.contains_key(&scope.role) || self.countries_failed.get(&scope.role).is_some_and(|(at, _)| *at == scope) {
+            return;
+        }
+        self.countries_asked.insert(scope.role, scope.clone());
+        self.countries_requests += 1;
+        let (branch, hour) = (scope.branch, scope.hour);
+        let failed = scope.clone();
+        self.pool.run(
+            move || Done::Countries { result: reader.countries(branch).map(|countries| (countries.at(hour).into(), countries.valid_range(hour))), scope, picker },
+            move |why| Done::Countries { scope: failed, picker, result: Err(why) },
+        );
+    }
+
     fn await_startup_header_and_groups(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut waiting_countries = false;
         if self.countries_shown().is_none()
             && let Some((scope, reader)) = self.country_scope()
         {
-            let failed_here = self.countries_failed.get(&scope.role).is_some_and(|(at, _)| *at == scope);
-            if !failed_here && self.countries_asked.is_none() {
-                self.countries_asked = Some(scope.clone());
-                self.countries_requests += 1;
-                let (branch, hour) = (scope.branch, scope.hour);
-                let failed = scope.clone();
-                let asked = scope;
-                self.pool.run(
-                    move || Done::Countries { result: reader.countries(branch).map(|countries| (countries.at(hour).into(), countries.valid_range(hour))), scope: asked },
-                    move |why| Done::Countries { scope: failed, result: Err(why) },
-                );
-            }
-            waiting_countries = self.countries_asked.is_some();
+            self.ask_countries(scope, reader, false);
         }
         let wanted_groups: Vec<Role> = if self.app.page() == Location::Analytics {
             let catalogue = self.app.pages().catalogue();
@@ -3465,10 +3453,10 @@ impl Shell {
                 }
             }
         }
-        if !waiting_countries && !waiting_groups && !self.app.header_resolving() {
+        if self.countries_asked.is_empty() && !waiting_groups && !self.app.header_resolving() {
             return;
         }
-        while (waiting_countries && self.countries_asked.is_some())
+        while !self.countries_asked.is_empty()
             || (waiting_groups && wanted_groups.iter().any(|role| self.groups_of(*role).is_none() && self.groups_source(*role).is_some()))
             || self.app.header_resolving()
         {
@@ -3484,7 +3472,7 @@ impl Shell {
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
         let (scope, reader) = self.country_scope()?;
         self.art_pass(&reader);
-        let (role, branch, hour) = (scope.role, scope.branch, scope.hour);
+        let (role, hour) = (scope.role, scope.hour);
         let failed_here = self.countries_failed.get(&role).filter(|(at, _)| *at == scope).map(|(_, why)| why.clone());
         let covered = if let Some((at, _)) = self.countries.get_mut(&role).filter(|(at, _)| at.covers(&scope)) {
             at.hour = hour;
@@ -3492,36 +3480,24 @@ impl Shell {
         } else {
             false
         };
-        let fresh = covered || failed_here.is_some();
-        if !fresh && self.countries_asked.is_none() {
-            self.countries_asked = Some(scope.clone());
-            self.countries_requests += 1;
-            let failed = scope.clone();
-            let asked = scope;
-            self.pool.run(
-                move || Done::Countries { result: reader.countries(branch).map(|countries| (countries.at(hour).into(), countries.valid_range(hour))), scope: asked },
-                move |why| Done::Countries { scope: failed, result: Err(why) },
-            );
+        if !covered {
+            self.ask_countries(scope, reader, false);
         }
         let read = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let choosing = self.app.header_choosing(role);
         let pending = (read.is_none() && failed_here.is_none()) || choosing;
         let list = read.unwrap_or_else(|| Arc::from([]));
-        let player_slot = self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot);
-        let player = player_slot.and_then(|slot| list.iter().find(|country| country.slot == slot).cloned());
         let followed = if choosing {
             self.app.header(role).map_or(app_state::country::Followed::Player, app_state::country::Header::asked)
         } else {
             self.app.followed(role)
         };
         let gone = matches!(followed, app_state::country::Followed::Gone { .. });
-        let chosen = match followed {
-            app_state::country::Followed::Player => None,
-            app_state::country::Followed::Country { tag, slot } => Some((tag.to_owned(), slot)),
-            app_state::country::Followed::Gone { tag } => Some((tag.to_owned(), u32::MAX)),
-        }
-        .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, name_missing: None, art: None }));
-        let shown_art = chosen.as_ref().or(player.as_ref()).filter(|_| !pending).map(|country| country.art.clone());
+        let chosen = chosen_country(followed, &list).or_else(|| {
+            let slot = self.app.campaigns().shown()?.1.player_slot?;
+            list.iter().find(|country| country.slot == slot).cloned()
+        });
+        let shown_art = chosen.as_ref().filter(|_| !pending).map(|country| country.art.clone());
         let c = self.chrome.chrome_style();
         let header_size = crate::components::pixels(self.chrome.header_flag_size(), self.pixels_per_point);
         let campaign_size = crate::components::pixels(egui::vec2(c.campaign_flag_width, c.campaign_flag_height), self.pixels_per_point);
@@ -3568,7 +3544,7 @@ impl Shell {
                 campaign_flag = campaign_art.as_ref().and_then(|art| self.chrome_texture(art, campaign_size)).and_then(Result::ok);
             }
         }
-        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, campaign_flag, shield, list })
+        Some(crate::chrome::HeaderShown { role, chosen, gone, pending, error: failed_here, flag, campaign_flag, shield, list })
     }
 
     fn header_shield(&mut self, art: &Arc<str>, size: scene_marks::ArtSize) -> Option<crate::shield_flag::Shield> {
@@ -3612,11 +3588,29 @@ impl Shell {
         None
     }
 
+    fn widget_countries(&mut self, role: Role, hour: i32) -> app_base::ui_types::CountryChoices {
+        use app_base::ui_types::CountryChoices;
+
+        let Some((_, branch)) = self.app.campaigns().slot(role).and_then(app_state::session::Slot::shown) else { return CountryChoices::default() };
+        let Some(reader) = self.readers.get(&role) else { return CountryChoices::default() };
+        let scope = CountryScope::at(role, reader, branch.id, hour);
+        if let Some((_, list)) = self.countries.get(&role).into_iter().chain(&self.picker_countries).find(|(at, _)| at.covers(&scope)) {
+            let selected = self.app.header(role).and_then(|header| header.asked().selection()).map(|(_, slot)| slot).or(branch.player_slot);
+            let shown = selected.and_then(|slot| list.iter().find(|country| country.slot == slot)).map(|country| country.tag.clone());
+            return CountryChoices { list: Arc::clone(list), shown, ..CountryChoices::default() };
+        }
+        let error = self.countries_failed.get(&role).filter(|(at, _)| *at == scope).map(|(_, why)| why.clone());
+        self.ask_countries(scope, Arc::clone(reader), true);
+        CountryChoices { pending: error.is_none(), error, ..CountryChoices::default() }
+    }
+
     fn row_choices(&mut self) -> Option<crate::arrange::RowChoices> {
-        let app_state::frame::Frames::Open { placement, .. } = self.app.frames() else {
+        let app_state::frame::Frames::Open { placement, popover, .. } = self.app.frames() else {
             self.choice_rows.clear();
+            self.picker_countries = None;
             return None;
         };
+        let picking = *popover == app_state::frame::Popover::Countries;
         let placement = *placement;
         self.choice_rows.retain(|(at, _), _| *at == placement);
         let view = self.app.pages().placement(placement).and_then(|placed| crate::catalogue::find(&placed.view))?;
@@ -3644,10 +3638,12 @@ impl Shell {
             };
             options.insert(spec.name.to_owned(), listed);
         }
-        let placed = self.app.pages().placement(placement).map(|placed| (placed.reads, placed.time));
-        let groups = placed.and_then(|(reads, _)| self.groups_of(self.app.role_for(reads)).cloned());
-        let hour = placed.and_then(|(reads, time)| self.group_hour(reads, time)).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(0);
-        Some(crate::arrange::RowChoices { placement, options, groups, hour, within })
+        let placed = self.app.pages().placement(placement)?;
+        let role = self.app.role_for(placed.reads);
+        let groups = self.groups_of(role).cloned();
+        let hour = self.group_hour(placed.reads, placed.time).unwrap_or(0);
+        let countries = picking.then(|| self.widget_countries(role, hour));
+        Some(crate::arrange::RowChoices { placement, options, groups, countries, hour, within })
     }
 
     fn act(&mut self, event: AppEvent) {
@@ -3886,14 +3882,8 @@ impl Shell {
     }
 
     fn battle_map_options(&self) -> dashboard_core::protocol::MapOptions {
-        let role = self.app.campaigns().shown_role();
-        let player = self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot);
-        let (country, country_slot) = match role.map(|role| self.app.followed(role)) {
-            Some(app_state::country::Followed::Country { tag, slot }) => (Some(tag.to_owned()), Some(slot)),
-            Some(app_state::country::Followed::Gone { tag }) => (Some(tag.to_owned()), None),
-            Some(app_state::country::Followed::Player) | None => (None, player),
-        };
-        dashboard_core::protocol::MapOptions { country, country_slot, fog: false, picker_hidden: true, ..Default::default() }
+        let (country, country_slot) = self.app.map_observer();
+        dashboard_core::protocol::MapOptions { country: country.map(str::to_owned), country_slot, fog: false, picker_hidden: true, ..Default::default() }
     }
 
     fn keys_pass(&mut self) {
@@ -4265,12 +4255,36 @@ impl Shell {
         Some((companion, band))
     }
 
+    fn dashboard_source(&mut self, role: Role, hour: i32, grouped: bool) -> Option<crate::export::Source> {
+        let (_, branch) = self.app.campaigns().slot(role)?.shown()?;
+        let (branch, extent, player) = (branch.id, branch.extent, branch.player_slot);
+        let reader = self.readers.get(&role)?;
+        let cached = reader.cached_countries(branch);
+        if cached.is_none() {
+            let scope = CountryScope::at(role, reader, branch, hour);
+            self.ask_countries(scope, Arc::clone(reader), false);
+        }
+        let pending = self.app.header_choosing(role) || (cached.is_none() && self.countries_asked.contains_key(&role));
+        let selection = self.app.header(role).and_then(|header| header.asked().selection());
+        let follow = selection.map_or(crate::export::Follow::Player, |(tag, slot)| crate::export::Follow::Country(tag.to_owned(), slot));
+        Some(crate::export::Source {
+            follow,
+            player,
+            hour,
+            extent,
+            pending,
+            game_start: cached.as_ref().and_then(|data| data.game_start),
+            countries: cached.and_then(|data| data.table.ok()),
+            memberships: if grouped { self.groups_of(role).cloned() } else { None },
+        })
+    }
+
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
-        let Some((role, recording, player_slot, branch)) = self
+        let Some((role, recording, branch)) = self
             .app
             .campaigns()
             .shown_role()
-            .and_then(|role| self.app.campaigns().shown().map(|(recording, branch)| (role, recording.id.clone(), recording.player_slot, branch.clone())))
+            .and_then(|role| self.app.campaigns().shown().map(|(recording, branch)| (role, recording.id.clone(), branch.clone())))
         else {
             return;
         };
@@ -4320,8 +4334,6 @@ impl Shell {
         if let (Some((_, band)), Some(rects)) = (&companion, owned_rects.as_mut()) {
             rects.insert(crate::dashboard::COMPANION, *band);
         }
-        let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
-        let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let picked = match self.app.frames() {
             app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
             _ => None,
@@ -4349,6 +4361,15 @@ impl Shell {
         for wanted in &grouped {
             self.ask_groups(*wanted);
         }
+        let compared = self.compared_tracks(role);
+        let mut sources = BTreeMap::new();
+        let tracks = std::iter::once((role, 0)).chain(compared.iter().filter_map(|track| Some((track.role, track.offset?))));
+        for (assigned, offset) in tracks {
+            let hour = sample.hour().saturating_add(offset);
+            if let Some(source) = self.dashboard_source(assigned, hour, grouped.contains(&assigned)) {
+                sources.insert(assigned, source);
+            }
+        }
         let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if let Some((companion, _)) = &companion {
             let mut list = self.app.pages().placements().to_vec();
             list.push(companion.clone());
@@ -4367,21 +4388,13 @@ impl Shell {
         } else {
             std::borrow::Cow::Borrowed(self.app.pages().placements())
         };
-        let held_groups: BTreeMap<Role, crate::groups::Held> = grouped.iter().filter_map(|wanted| self.groups_of(*wanted).map(|held| (*wanted, held.clone()))).collect();
         let catalogue = self.app.pages().catalogue();
-        let group_hours: Vec<Option<i32>> = if grouped.is_empty() {
-            Vec::new()
-        } else {
-            placements.iter().map(|placement| crate::groups::wants(catalogue, placement).then(|| self.group_hour(placement.reads, placement.time)).flatten()).collect()
-        };
-        let compared = self.compared_tracks(role);
         let editing = crate::arrange::editing(&self.app).is_some();
         let expanded = self.app.expanded();
         let cut = match self.app.map_place() {
             Some(MapSurface::Widget(id)) if self.map.pane_cut() && expanded != Some(id) => Some(id),
             _ => None,
         };
-        let choosing: Vec<bool> = placements.iter().map(|placement| self.app.header_choosing(self.app.role_for(placement.reads))).collect();
         let shown = crate::dashboard::Shown {
             placements: &placements,
             page: self.app.pages().shown(),
@@ -4390,44 +4403,19 @@ impl Shell {
             branch: branch.id,
             extent: branch.extent,
             revision: self.revision,
-            player: player_tag.as_deref(),
-            countries: countries_list.as_ref(),
+            sources: &sources,
             editing,
             expanded,
             cut,
-            groups: &held_groups,
-            group_hours,
-            compared: compared.clone(),
-            choosing,
-        };
-        let followed = |placement: &app_state::layout::Placement| {
-            let role = self.app.role_for(placement.reads);
-            if self.app.header_choosing(role) {
-                self.app.header(role).map_or(app_state::country::Followed::Player, app_state::country::Header::asked)
-            } else {
-                self.app.followed(role)
-            }
+            compared: &compared,
         };
         let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").4);
         let header_reads = self.header_reads(&placements);
-        if self.dashboard.holds(&shown, followed) && header_reads == self.header_reads {
+        if self.dashboard.holds(&shown) && header_reads == self.header_reads {
             self.dashboard.show_held(rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer);
         } else {
-            let lookup = |tag: &str| {
-                let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
-                let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
-                let art = entry.and_then(|country| country.art.as_ref()).map(|handle| widget_core::Art { handle: Arc::clone(handle), short: Arc::from(tag) });
-                let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
-                (name, art, present)
-            };
-            let catalogue = self.app.pages().catalogue();
-            let groups = |placement: &app_state::layout::Placement| (held_groups.get(&self.app.role_for(placement.reads)), self.group_hour(placement.reads, placement.time).unwrap_or_else(|| sample.hour()));
-            let (effective_options, mut presentations, unavailable, mut waiting) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, &groups, editing);
-            for placement in placements.iter() {
-                if self.app.header_choosing(self.app.role_for(placement.reads)) && catalogue.follows_header(placement) && !unavailable.contains_key(&placement.id) {
-                    waiting.insert(placement.id);
-                }
-            }
+            let source = |placement: &app_state::layout::Placement| sources.get(&self.app.role_for(placement.reads));
+            let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, source, editing);
             for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);
@@ -4442,19 +4430,6 @@ impl Shell {
                 presentation.expand = None;
                 presentation.expand_key = None;
                 presentation.views = None;
-            }
-            let first = branch.extent.first;
-            let counted = self.readers.get(&role).and_then(|reader| reader.game_start(branch.id)).filter(|&start| first > start).map(|_| {
-                let (text, note) = dataset::counted::since_words(&widget_core::date::format_day(first));
-                widget_core::frame::Scope { text, note: Some(note) }
-            });
-            for placement in placements.iter() {
-                let reads = crate::catalogue::find(&placement.view).map(|view| view.reads).unwrap_or_default();
-                if let Some(presentation) = presentations.get_mut(&placement.id)
-                    && reads.iter().any(|read| dataset::counted::from_first_read(read.dataset.name))
-                {
-                    presentation.counted = counted.clone();
-                }
             }
             for placement in placements.iter() {
                 let Some((spec, _)) = crate::catalogue::header_rows(&placement.view) else { continue };
@@ -4503,13 +4478,13 @@ impl Shell {
                 branch: branch.id,
                 extent: branch.extent,
                 revision: self.revision,
-                compared,
+                compared: compared.clone(),
             };
             if let Err(why) = self.dashboard.show(content, &rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 return;
             }
-            self.dashboard.remember(&shown, followed);
+            self.dashboard.remember(&shown);
         }
         self.sync_dashboard_analytics_updating(role);
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
@@ -7264,7 +7239,7 @@ impl Shell {
             settings: self.app.settings().value(),
             mode: self.look.mode,
             follow: crate::export::Follow::at(&self.app, role),
-            player: recording.player_slot,
+            player: recording.branch(job.branch).and_then(|branch| branch.player_slot),
             role: Some(role),
             grid: self.grid,
             overwrite: crate::publish::Overwrite::Confirmed,
@@ -8718,9 +8693,9 @@ impl Shell {
                 }
                 self.redraw = true;
             }
-            Done::Countries { scope, result } => {
-                if self.countries_asked.as_ref() == Some(&scope) {
-                    self.countries_asked = None;
+            Done::Countries { scope, picker, result } => {
+                if self.countries_asked.get(&scope.role) == Some(&scope) {
+                    self.countries_asked.remove(&scope.role);
                 }
                 let current = self.readers.get(&scope.role).is_some_and(|reader| scope.reader.ptr_eq(&Arc::downgrade(reader)) && !reader.superseded());
                 match result {
@@ -8728,11 +8703,17 @@ impl Shell {
                     Ok((list, (first, last))) => {
                         self.countries_failed.remove(&scope.role);
                         let scope = CountryScope { first, last, ..scope };
-                        answered(&mut self.countries, scope, Some(list));
+                        if picker {
+                            self.picker_countries = Some((scope, list));
+                        } else {
+                            answered(&mut self.countries, scope, Some(list));
+                        }
                     }
                     Err(why) => {
                         self.countries_failed.insert(scope.role, (scope.clone(), why.clone()));
-                        answered(&mut self.countries, scope, None);
+                        if !picker {
+                            answered(&mut self.countries, scope, None);
+                        }
                         self.post(About::Fact(crate::header::HEADER.into()), why, Dismissal::ByUser);
                     }
                 }
@@ -8967,6 +8948,16 @@ impl Shell {
 }
 
 type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>;
+
+fn chosen_country(followed: app_state::country::Followed<'_>, list: &[crate::header::Country]) -> Option<crate::header::Country> {
+    let (tag, slot) = followed.selection()?;
+    if matches!(followed, app_state::country::Followed::Country { .. })
+        && let Some(holder) = list.iter().find(|country| country.slot == slot && country.tag == tag)
+    {
+        return Some(holder.clone());
+    }
+    Some(crate::header::Country { tag: tag.to_owned(), slot, name: None, name_missing: None, art: None })
+}
 
 fn answered(read: &mut CountriesRead, scope: CountryScope, list: Option<Arc<[crate::header::Country]>>) {
     match list {
@@ -9530,6 +9521,12 @@ mod tests {
         super::answered(&mut read, scope(11, 1), Some(list("DDR")));
         assert_eq!(shown(&read, &scope(11, 1)), Some((11, "DDR".into())), "the answer makes it hour 11's");
         assert_eq!(shown(&read, &scope(11, 2)), None, "another branch withdraws it at once");
+        let holder = crate::header::Country { name: Some("Another holder".into()), art: Some("flag.dds".into()), ..list("DDR")[0].clone() };
+        let countries = std::slice::from_ref(&holder);
+        let chosen = super::chosen_country(app_state::country::Followed::Gone { tag: "DDR", slot: 7 }, countries).unwrap();
+        assert_eq!((chosen.slot, chosen.name, chosen.art), (7, None, None), "a reused tag cannot lend its new holder's name and flag to a vacant slot");
+        let current = super::chosen_country(app_state::country::Followed::Country { tag: "DDR", slot: 3 }, countries);
+        assert_eq!(current.as_ref(), Some(&holder));
     }
 
     #[test]

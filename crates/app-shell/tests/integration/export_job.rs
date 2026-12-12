@@ -130,7 +130,7 @@ fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_
         settings: &settings,
         mode: scene_style::Mode::Dark,
         follow: Follow::Player,
-        player: recording.player_slot,
+        player: recording.branch(job.branch).and_then(|branch| branch.player_slot),
         role: Some(Role(0)),
         grid: app_shell::export::grid(),
         overwrite: Overwrite::Confirmed,
@@ -234,6 +234,24 @@ fn saved_profile(data: &Path, document: &PagesDocument) {
 fn command(args: &[&str]) -> app_shell::args::Export {
     let name = args[0];
     app_shell::args::parse_export(name, args[1..].iter().map(OsString::from)).unwrap_or_else(|why| panic!("{why}"))
+}
+
+#[test]
+fn an_export_keeps_the_counting_start_only_on_recording_derived_totals() {
+    let _serial = common::recording_readers();
+    let dir = Scratch::new("counted");
+    let path = dir.0.join("late.battleplan");
+    let start = common::player_campaign(&path, dashboard_core::test_fixtures::CAMPAIGN, "1939.4.14", 801);
+    let (recording, reader) = admit(&path);
+    let mut document = document();
+    let catalogue = app_shell::catalogue::build();
+    document.pages[0].layouts[0].placements = vec![placed(&catalogue, "naval-losses", "race", 1, 0), placed(&catalogue, "casualties", "race", 2, 1)];
+    let job = job(&recording, Target::Page(PageId(ALPHA.into())), picture(f64::from(start)), &dir.0.join("page.png"));
+    let recipe = gui(&job, &document, &recording, &reader).unwrap();
+    let Drawing::Page { content, .. } = recipe.drawing else { panic!("expected a page") };
+    assert_eq!(reader.game_start(job.branch), dataset::definitions::game_start_hour("1936.1.1.1"));
+    assert_eq!(content.presentations[&PlacementId(1)].counted.as_ref().map(|scope| scope.text.as_str()), Some("Counted Since 14 Apr 1939"));
+    assert!(content.presentations[&PlacementId(2)].counted.is_none());
 }
 
 #[test]

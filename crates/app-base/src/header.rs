@@ -3,14 +3,12 @@ use std::sync::Arc;
 
 use widget_data::TextValue;
 
-pub const FOLLOW_PLAYER: &str = "Follow The Player";
 pub const FIND_COUNTRY: &str = "Find A Country";
 pub const FIND_A_COUNTRY: &str = "Find A Country…";
 pub const LOADING_COUNTRIES: &str = "Loading Countries";
 pub const NO_CAMPAIGN_HEADER: &str = "No campaign";
 pub const CHOOSE_COUNTRY: &str = "Choose Country";
 pub const HEADER: &str = "Header Country";
-pub const PLAYER: &str = "The player";
 pub const NO_FLAG: &str = widget_core::flag::NOT_RECORDED;
 
 #[derive(Clone, Debug, PartialEq)]

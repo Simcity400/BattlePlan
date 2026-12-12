@@ -44,9 +44,9 @@ fn recording_with_gap() -> Recording {
         revision: "rev-1".into(),
         path: PathBuf::from("/recordings/campaign-1.battleplan"),
         name: "Synthetic Campaign".into(),
-        player_slot: None,
         branches: vec![Branch {
             id: 1,
+            player_slot: None,
             extent: Extent { first: 0, last: 100 },
             gaps: vec![Extent { first: 40, last: 49 }],
             fork: None,

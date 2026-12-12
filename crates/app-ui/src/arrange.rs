@@ -63,6 +63,7 @@ pub struct CountryChooser<'a> {
     pub list: &'a [crate::header::Country],
     pub rows: Option<&'a RowChoices>,
     pub shown: Option<&'a str>,
+    pub name: &'a dyn Fn(&Placement, &str) -> Option<String>,
 }
 
 pub use app_base::ui_types::Listed;
@@ -625,10 +626,11 @@ mod tests {
             placement: PlacementId(4),
             options: BTreeMap::new(),
             groups: None,
+            countries: None,
             hour: 0,
             within: BTreeMap::from([("leader".to_owned(), BTreeSet::from(["11".to_owned(), "12".to_owned()]))]),
         };
-        let chooser = CountryChooser { list: &[], rows: Some(&rows), shown: None };
+        let chooser = CountryChooser { list: &[], rows: Some(&rows), shown: None, name: &|_, _| None };
         let offered = |placement: u32, option: &str, key: &str, chosen: bool| chooser.offered(PlacementId(placement), option, &row(key), chosen);
         assert!(offered(4, "leader", "11", false), "a row of the scope's countries is offered");
         assert!(!offered(4, "leader", "31", false), "a row of another country is not");

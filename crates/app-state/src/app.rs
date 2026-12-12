@@ -650,15 +650,19 @@ impl App {
         self.timeline_span
     }
 
+    pub fn map_observer(&self) -> (Option<&str>, Option<u32>) {
+        let header = self.campaigns.shown_role().and_then(|role| self.header(role));
+        match header.and_then(|header| header.asked().selection()) {
+            Some((tag, slot)) => (Some(tag), Some(slot)),
+            None => (None, self.campaigns.shown().and_then(|(_, branch)| branch.player_slot)),
+        }
+    }
+
     pub fn map_options(&self) -> ViewerOptions {
         let kept = self.map.kept().options.clone().unwrap_or_default();
-        let (country, country_slot) = match self.campaigns.shown_role().and_then(|role| self.header(role)).map(Header::asked) {
-            Some(Followed::Country { tag, slot }) => (Some(tag.to_owned()), Some(slot)),
-            Some(Followed::Gone { tag }) => (Some(tag.to_owned()), None),
-            Some(Followed::Player) | None => (None, None),
-        };
+        let (country, country_slot) = self.map_observer();
         let observed = self.map.feedback().observed.as_ref().map(|observed| observed.sequence);
-        ViewerOptions { country, country_slot, fog: self.settings.value().map.fog, observed, ..kept }
+        ViewerOptions { country: country.map(str::to_owned), country_slot, fog: self.settings.value().map.fog, observed, ..kept }
     }
 
     pub fn map_write(&self) -> MapWrite {
@@ -801,7 +805,7 @@ impl App {
     fn apply(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         let shown = self.shown();
         let role = self.campaigns.shown_role();
-        let at = self.sample().map(|sample| (sample.branch, sample.hour()));
+        let mut at = self.sample().map(|sample| (sample.branch, sample.hour()));
         let settings = self.settings.value().clone();
         let from = self.location;
         let mut effects = match self.route(event).split() {
@@ -811,8 +815,11 @@ impl App {
         if matches!(self.location, Location::Settings(_)) && !matches!(from, Location::Settings(_)) {
             self.back = from;
         }
-        if role != self.campaigns.shown_role() && !self.details.windows().is_empty() {
-            effects.extend(self.detailed(DetailsEvent::Shown(None)).effects());
+        if role != self.campaigns.shown_role() {
+            at = None;
+            if !self.details.windows().is_empty() {
+                effects.extend(self.detailed(DetailsEvent::Shown(None)).effects());
+            }
         }
         self.settle(shown, at, &settings, &mut effects);
         Outcome::Applied(effects)
@@ -822,6 +829,8 @@ impl App {
         self.follow_settings(settings, effects);
         self.follow_shown(shown, effects);
         self.follow_details(effects);
+        self.follow_header(at, effects);
+        self.follow_maps(effects);
         self.follow_export(effects);
         loop {
             self.follow_layout_save(effects);
@@ -831,8 +840,6 @@ impl App {
             }
         }
         self.follow_expanded();
-        self.follow_header(at, effects);
-        self.follow_maps(effects);
         self.follow_grab(effects);
         self.follow_speed();
     }
@@ -1048,7 +1055,7 @@ impl App {
             AppEvent::PopOut(PopOutEvent::Open) if self.showing().is_none() => Outcome::refuse(NOTHING_TO_POP_OUT),
             AppEvent::PopOut(event) => self.popout.step(event).map(AppEffect::PopOut),
             AppEvent::MapHere(id) => {
-                let on_page = self.page() == Location::Analytics && self.map_tiles().contains(&id);
+                let on_page = self.page() == Location::Analytics && self.map_tiles().any(|tile| tile == id);
                 if !on_page || self.popout.open() || self.borrowed {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
@@ -1795,11 +1802,12 @@ impl App {
                 if job.branch == branch.id && job.extent == branch.extent
                     && let Some((role, _)) = job.bound_recording(&self.campaigns)
                     && self.campaigns.shown_role() == Some(role)
+                    && (job.framed.map.country.as_deref(), job.framed.map.country_slot) == self.map_observer()
                 {
                     return;
                 }
                 let reader = crate::export::ReaderBinding::shown(&self.campaigns);
-                ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour: self.playhead(branch.extent), reader }
+                ExportEvent::Moved { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, hour: self.playhead(branch.extent), reader, map: Box::new(self.map_options()) }
             }
             (Exporting::Running { job, .. }, _) if !open(&job.recording) => ExportEvent::Cancel,
             _ => return,
@@ -1901,9 +1909,14 @@ impl App {
         }
     }
 
-    fn map_tiles(&self) -> Vec<PlacementId> {
+    fn map_tiles(&self) -> impl Iterator<Item = PlacementId> + '_ {
         let catalogue = self.pages.catalogue();
-        self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| placement.id).collect()
+        let shown = self.campaigns.shown_role();
+        self.pages
+            .placements()
+            .iter()
+            .filter(move |placement| placement.reads.other_role(shown).is_none() && catalogue.view(&placement.view).is_some_and(|entry| entry.map))
+            .map(|placement| placement.id)
     }
 
     fn placed(&self) -> Option<MapSurface> {
@@ -1917,11 +1930,7 @@ impl App {
         }
         match self.page() {
             Location::Map => Some(MapSurface::Page),
-            Location::Analytics => {
-                let tiles = self.map_tiles();
-                let chosen = self.chosen.get(self.pages.shown()).filter(|id| tiles.contains(id));
-                chosen.or(tiles.first()).map(|id| MapSurface::Widget(*id))
-            }
+            Location::Analytics => self.chosen.get(self.pages.shown()).copied().or_else(|| self.map_tiles().next()).map(MapSurface::Widget),
             Location::Settings(_) => None,
         }
     }
@@ -1935,10 +1944,9 @@ impl App {
         if showing.is_none() && !self.popout.closed() {
             effects.extend(self.popout.step(PopOutEvent::Close).effects().into_iter().map(AppEffect::PopOut));
         }
-        let tiles = self.map_tiles();
-        let page = self.pages.shown().clone();
-        if self.chosen.get(&page).is_some_and(|id| !tiles.contains(id)) {
-            self.chosen.remove(&page);
+        let page = self.pages.shown();
+        if self.chosen.get(page).is_some_and(|id| !self.map_tiles().any(|tile| tile == *id)) {
+            self.chosen.remove(page);
         }
         let left = self.map_key();
         self.place = self.placed();

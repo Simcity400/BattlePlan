@@ -15,7 +15,7 @@ use super::app::start;
 use super::session::recording;
 
 fn branch(first: i32, last: i32, gaps: &[(i32, i32)]) -> Branch {
-    Branch { id: 0, extent: Extent { first, last }, gaps: gaps.iter().map(|&(first, last)| Extent { first, last }).collect(), fork: None, joins: Vec::new(), main: true }
+    Branch { id: 0, player_slot: None, extent: Extent { first, last }, gaps: gaps.iter().map(|&(first, last)| Extent { first, last }).collect(), fork: None, joins: Vec::new(), main: true }
 }
 
 const A: Role = Role(0);

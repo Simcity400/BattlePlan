@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::app::{App, Location};
-use crate::country::Followed;
 use crate::document::Persisted;
 use crate::export::Exporting;
 use crate::frame::{Frames, Popover};
@@ -346,11 +345,7 @@ impl App {
         let header_countries = self
             .headers()
             .map(|(role, header)| {
-                let (tag, slot) = match header.followed() {
-                    Followed::Player => (None, None),
-                    Followed::Country { tag, slot } => (Some(tag.to_owned()), Some(slot)),
-                    Followed::Gone { tag } => (Some(tag.to_owned()), None),
-                };
+                let (tag, slot) = header.followed().selection().map(|(tag, slot)| (tag.to_owned(), slot)).unzip();
                 HeaderCountry { role, state: header.kind(), tag, slot }
             })
             .collect();

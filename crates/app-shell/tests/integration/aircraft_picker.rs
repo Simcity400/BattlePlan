@@ -46,8 +46,7 @@ fn synthetic_recording(id: &str, revision: &str) -> Recording {
         revision: revision.to_owned(),
         path: PathBuf::from(format!("/recordings/{id}-{revision}.battleplan")),
         name: id.to_owned(),
-        player_slot: None,
-        branches: vec![Branch { id: 1, extent: Extent { first: 0, last: 240 }, main: true, fork: None, gaps: Vec::new(), joins: Vec::new() }],
+        branches: vec![Branch { id: 1, player_slot: None, extent: Extent { first: 0, last: 240 }, main: true, fork: None, gaps: Vec::new(), joins: Vec::new() }],
         notices: Vec::new(),
         map_levels: Default::default(),
     }
@@ -139,6 +138,7 @@ fn run_chrome(
         spots: &[],
         tooltips: &[],
         row_choices: None,
+        widget_country_name: &|_, _| None,
         cells: None,
         unavailable: &empty_unavailable,
         map_still: None,

@@ -559,7 +559,6 @@ fn an_open_popover_walks_tab_inside_closes_on_a_tab_from_outside_and_escape_hand
     let header = app_base::ui_types::HeaderShown {
         role: app_state::session::Role(0),
         chosen: None,
-        player: None,
         gone: false,
         pending: false,
         error: None,

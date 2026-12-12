@@ -45,7 +45,16 @@ pub enum HeaderEffect {
 pub enum Followed<'a> {
     Player,
     Country { tag: &'a str, slot: u32 },
-    Gone { tag: &'a str },
+    Gone { tag: &'a str, slot: u32 },
+}
+
+impl<'a> Followed<'a> {
+    pub fn selection(self) -> Option<(&'a str, u32)> {
+        match self {
+            Self::Player => None,
+            Self::Country { tag, slot } | Self::Gone { tag, slot } => Some((tag, slot)),
+        }
+    }
 }
 
 impl Kind for HeaderEvent {
@@ -113,7 +122,7 @@ impl HeaderCountry {
         match self {
             HeaderCountry::Player => Followed::Player,
             HeaderCountry::Picked { tag, slot, .. } => Followed::Country { tag, slot: *slot },
-            HeaderCountry::Gone { tag, .. } => Followed::Gone { tag },
+            HeaderCountry::Gone { tag, slot, .. } => Followed::Gone { tag, slot: *slot },
             HeaderCountry::Choosing { before, .. } => before.followed(),
         }
     }

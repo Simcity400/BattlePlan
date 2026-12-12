@@ -17,6 +17,31 @@ pub fn battleplan() -> String {
         .map_or_else(|| env!("CARGO_BIN_EXE_battleplan").to_owned(), |path| path.to_string_lossy().into_owned())
 }
 
+pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -> i32 {
+    use replay_data::rows::{LocalPlayerRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+
+    let first = dataset::definitions::game_start_hour(date).unwrap();
+    let files = [
+        ("common/defines/00_defines.lua", r#"NDefines = { NGame = { START_DATE = "1936.1.1.1" } }"#),
+        ("localisation/english/zz_l_english.yml", if country == 801 {
+            "\u{feff}l_english:\n ZZA:0 \"Alpha\"\n ZZB:0 \"Bravo\"\n ZZC:0 \"Charlie\"\n"
+        } else {
+            "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n ZZB:0 \"Bexmark\"\n"
+        }),
+    ];
+    dashboard_base::test_fixtures::fixture_loads_with_files(path, campaign, &[(first..first + 5, 0)], &files, &|hour, frame| {
+        frame.tables[TableId::LocalPlayer.index()] = TableView::Complete(TableRows::LocalPlayer(vec![LocalPlayerRow { country, observer_country: 0 }])).into();
+        if country == 801 && hour >= first + 2 {
+            let TableView::Complete(TableRows::Countries(rows)) = &*frame.tables[TableId::Countries.index()] else { unreachable!() };
+            let mut rows = rows.clone();
+            rows.iter_mut().find(|row| row.id == 701).unwrap().tag = b"ZZC".to_vec();
+            frame.tables[TableId::Countries.index()] = TableView::Complete(TableRows::Countries(rows)).into();
+        }
+    });
+    first
+}
+
 pub fn cached_fixture_recording(path: &Path, campaign: &[u8], hours: i32) {
     let Some(exe) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()) else {
         dashboard_base::test_fixtures::fixture_recording(path, campaign, hours);

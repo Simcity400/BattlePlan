@@ -61,16 +61,7 @@ pub enum Follow {
 
 impl Follow {
     pub fn at(app: &app_state::app::App, role: Role) -> Self {
-        use app_state::country::HeaderCountry;
-
-        fn selected(state: &HeaderCountry) -> Follow {
-            match state {
-                HeaderCountry::Player => Follow::Player,
-                HeaderCountry::Picked { tag, slot, .. } | HeaderCountry::Gone { tag, slot, .. } => Follow::Country(tag.clone(), *slot),
-                HeaderCountry::Choosing { before, .. } => selected(before),
-            }
-        }
-        app.header(role).map_or(Self::Player, |header| selected(header.state()))
+        app.followed(role).selection().map_or(Self::Player, |(tag, slot)| Self::Country(tag.to_owned(), slot))
     }
 
     fn resolved<'a>(&'a self, player: Option<u32>, countries: Option<&'a crate::header::Countries>, hour: i32) -> (app_state::country::Followed<'a>, Option<&'a str>) {
@@ -83,7 +74,7 @@ impl Follow {
                 Some(tag) => (Followed::Country { tag, slot: *slot }, None),
                 None => {
                     let tag = countries.and_then(|table| table.last_tag_before(*slot, hour)).unwrap_or(tag);
-                    (Followed::Gone { tag }, None)
+                    (Followed::Gone { tag, slot: *slot }, None)
                 }
             },
         }
@@ -179,8 +170,19 @@ impl Inputs {
         };
         let destination = job.destination.clone().ok_or("The export has no destination")?;
         let (backend, ffmpeg) = backend(chosen.settings);
+        let mut job = job.clone();
+        let map = &mut job.framed.map;
+        if chosen.profile == ValidationProfile::Cli && map.country.is_none() && map.country_slot.is_none() && !map.country_pinned {
+            match &chosen.follow {
+                Follow::Player => map.country_slot = chosen.player,
+                Follow::Country(tag, slot) => {
+                    map.country = Some(tag.clone());
+                    map.country_slot = Some(*slot);
+                }
+            }
+        }
         Ok(Inputs {
-            job: job.clone(),
+            job,
             placements,
             catalogue: chosen.pages.catalogue().clone(),
             grid: chosen.grid,
@@ -285,7 +287,7 @@ fn country_chip(
             let (name, art, present) = lookup(&tag);
             if present { chip(format!("{name} · Pinned"), art) } else { chip(format!("{name} · Not at this date"), None) }
         }
-        Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{} · Not at this date", lookup(&tag).0), None),
+        Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{tag} · Not at this date"), None),
         Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
         Some(app_state::layout::BoundCountry::Every) => chip(crate::shell::EVERY_COUNTRY.to_owned(), Some(widget_core::Icon::Globe.art())),
         None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
@@ -295,13 +297,33 @@ fn country_chip(
     }
 }
 
-pub fn presented<'f, 'g>(
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub follow: Follow,
+    pub player: Option<u32>,
+    pub countries: Option<Arc<crate::header::Countries>>,
+    pub memberships: Option<crate::groups::Held>,
+    pub hour: i32,
+    pub extent: playback_clock::Extent,
+    pub game_start: Option<i32>,
+    pub pending: bool,
+}
+
+impl Source {
+    fn counted(&self, placement: &Placement) -> Option<widget_core::frame::Scope> {
+        let first = self.extent.first;
+        if first <= self.game_start? || !crate::catalogue::find(&placement.view)?.reads.iter().any(|read| dataset::counted::from_first_read(read.dataset.name)) {
+            return None;
+        }
+        let (text, note) = dataset::counted::since_words(&widget_core::date::format_day(first));
+        Some(widget_core::frame::Scope { text, note: Some(note) })
+    }
+}
+
+pub(crate) fn presented<'a>(
     catalogue: &Catalogue,
     placements: &[Placement],
-    followed: &dyn Fn(&Placement) -> app_state::country::Followed<'f>,
-    player: Option<&str>,
-    lookup: &dyn Fn(&str) -> (String, Option<widget_core::Art>, bool),
-    groups: &dyn Fn(&Placement) -> (Option<&'g crate::groups::Held>, i32),
+    source: impl Fn(&Placement) -> Option<&'a Source>,
     editing: bool,
 ) -> Presented {
     let mut effective_options = BTreeMap::new();
@@ -309,23 +331,33 @@ pub fn presented<'f, 'g>(
     let mut waiting = std::collections::BTreeSet::new();
     let mut grouped_out = BTreeMap::new();
     for placement in placements {
-        let (held, hour) = groups(placement);
-        let followed = followed(placement);
-        let options = || catalogue.effective_options(placement, followed, player);
-        let effective = match crate::groups::resolve(catalogue, placement, options(), held, hour) {
-            crate::groups::Resolved::Options(options) => options,
-            crate::groups::Resolved::Waiting => {
+        let source = source(placement);
+        let country = if let Some(source) = source {
+            let hour = crate::groups::shown_hour(placement.time, source.hour, source.extent);
+            let countries = source.countries.as_deref();
+            let (followed, player) = source.follow.resolved(source.player, countries, hour);
+            let held = source.memberships.as_ref();
+            if source.pending && catalogue.follows_header(placement) {
                 waiting.insert(placement.id);
-                options()
             }
-            crate::groups::Resolved::Without(why) => {
-                grouped_out.insert(placement.id, why);
-                options()
-            }
+            let options = || catalogue.effective_options(placement, followed, player);
+            let effective = match crate::groups::resolve(catalogue, placement, options(), held, hour) {
+                crate::groups::Resolved::Options(options) => options,
+                crate::groups::Resolved::Waiting => {
+                    waiting.insert(placement.id);
+                    options()
+                }
+                crate::groups::Resolved::Without(why) => {
+                    grouped_out.insert(placement.id, why);
+                    options()
+                }
+            };
+            effective_options.insert(placement.id, effective);
+            country_chip(catalogue, placement, followed, player, &|tag| country_at(countries, tag, hour), held, hour)
+        } else {
+            None
         };
-        effective_options.insert(placement.id, effective);
         let display_title = placement.title.as_deref().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title)).unwrap_or(&placement.view.kind);
-        let country = country_chip(catalogue, placement, followed, player, lookup, held, hour);
         let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
         presentations.insert(
             placement.id,
@@ -344,7 +376,7 @@ pub fn presented<'f, 'g>(
                 expand: None,
                 expand_key: None,
                 expand_note: None,
-                counted: None,
+                counted: source.and_then(|source| source.counted(placement)),
                 campaign: None,
                 root: placement.root.clone(),
                 folded: placement.folded.clone(),
@@ -418,12 +450,17 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
         Output::Picture => config.at.floor() as i32,
         Output::Video | Output::Loop(_) => config.from,
     };
-    let countries = reader.countries(job.branch).ok();
-    let (followed, player) = inputs.follow.resolved(inputs.player, countries.as_deref(), start);
-    let lookup = |tag: &str| country_at(countries.as_deref(), tag, start);
-    let memberships = placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| reader.groups(job.branch));
-    let groups = |placement: &Placement| (memberships.as_ref(), crate::groups::shown_hour(placement.time, start, job.extent));
-    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, placements, &|_| followed, player, &lookup, &groups, false);
+    let source = Source {
+        follow: inputs.follow.clone(),
+        player: inputs.player,
+        countries: reader.countries(job.branch).ok(),
+        memberships: placements.iter().any(|placement| crate::groups::wants(&inputs.catalogue, placement)).then(|| reader.groups(job.branch)),
+        hour: start,
+        extent: job.extent,
+        game_start: reader.game_start(job.branch),
+        pending: false,
+    };
+    let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, placements, |placement| placement.reads.other_role(inputs.role).is_none().then_some(&source), false);
     let header = widget_core::Exported { title: config.header.title, country: config.header.country };
     let drill = match (&job.target, &job.framed.drill) {
         (Target::Widget(..), Some(drill)) => drill.path.clone(),
@@ -1590,7 +1627,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         settings: &settings,
         mode,
         follow,
-        player: recording.player_slot,
+        player: recording.branch(job.branch).and_then(|branch| branch.player_slot),
         role,
         grid,
         overwrite: if args.overwrite { Overwrite::Confirmed } else { Overwrite::CreateOnly },
@@ -1652,6 +1689,32 @@ mod layout_tests {
     }
 
     #[test]
+    fn a_session_render_uses_the_matched_header_as_the_default_map_observer() {
+        let pages = app_state::pages::Pages::new(crate::catalogue::build(), None);
+        let settings = Settings::default();
+        let mut chosen = Chosen {
+            pages: &pages, settings: &settings, mode: Mode::Dark, follow: Follow::Country("ZZA".into(), 7), player: Some(1), role: Some(Role(2)),
+            grid: grid(), overwrite: Overwrite::CreateOnly, profile: ValidationProfile::Cli, folders: settings.folders.clone(),
+            map: crate::map_settings::resolve(&Default::default(), &settings.map.choices), backdrop: None,
+        };
+        let extent = playback_clock::Extent { first: 0, last: 99 };
+        let mut job = Job {
+            recording: app_state::session::RecordingId("campaign".into()), branch: 1, extent, target: Target::Map,
+            config: app_state::export::ExportConfig::new(extent), destination: Some("picture.png".into()), framed: Default::default(),
+        };
+        let observer = |job: &Job, chosen: &Chosen<'_>| {
+            let map = Inputs::of(job, chosen).unwrap().job.framed.map;
+            (map.country, map.country_slot)
+        };
+        assert_eq!(observer(&job, &chosen), (Some("ZZA".into()), Some(7)));
+        job.framed.map.country = Some("ZZB".into());
+        assert_eq!(observer(&job, &chosen), (Some("ZZB".into()), None), "an explicit map observer wins");
+        job.framed.map.country = None;
+        chosen.follow = Follow::Player;
+        assert_eq!(observer(&job, &chosen), (None, Some(1)), "an unrelated history starts on its own player's country");
+    }
+
+    #[test]
     fn exported_groups_follow_each_participants_source_hour() {
         use app_state::layout::{Countries, Group, OptionValue};
         use dataset::tenures::{Tenure, Tenures};
@@ -1665,6 +1728,7 @@ mod layout_tests {
             Tenure { slot: 2, tag: Arc::from("ITA"), first: 0, last: 99 },
             Tenure { slot: 7, tag: Arc::from("ZZA"), first: 0, last: 39 },
             Tenure { slot: 7, tag: Arc::from("ZZB"), first: 40, last: 69 },
+            Tenure { slot: 9, tag: Arc::from("ZZB"), first: 70, last: 99 },
         ]);
         let run = RunSpans {
             first: 0, last: 99,
@@ -1692,9 +1756,28 @@ mod layout_tests {
         let country = |tag: &str| OptionValue::Country(Some(tag.to_owned()));
         pinned.options.insert("country".into(), country("ZZA"));
         placements.extend([card(5), timed, pinned]);
-        let groups = |placement: &Placement| (Some(&held), crate::groups::shown_hour(placement.time, 5, extent));
-        let followed = |_: &Placement| app_state::country::Followed::Country { tag: "ZZA", slot: 7 };
-        let (effective_options, presentations, unavailable, waiting) = presented(&catalogue, &placements, &followed, None, &|tag| (tag.to_owned(), None, true), &groups, false);
+        let mut identities = dataset::Identities::default();
+        identities.known(0, 99);
+        let mut renamed = dataset::Identity::unknown("ZZB", "no paint");
+        renamed.name = widget_core::TextValue::Known(widget_core::Text::new("Bexmark").unwrap());
+        renamed.art = Some(widget_core::Art { handle: Arc::from("flag/bexmark"), short: Arc::from("ZZB") });
+        identities.push("ZZB", 40, renamed.clone());
+        renamed.name = widget_core::TextValue::Known(widget_core::Text::new("New Bexmark").unwrap());
+        identities.push("ZZB", 52, renamed.clone());
+        renamed.name = widget_core::TextValue::Known(widget_core::Text::new("A different country").unwrap());
+        identities.push("ZZB", 70, renamed);
+        let countries = Arc::new(crate::header::Countries::of_tenures(&tenures, Arc::new(identities)).unwrap());
+        let source = Source {
+            follow: Follow::Country("ZZA".into(), 7),
+            player: Some(1),
+            countries: Some(Arc::clone(&countries)),
+            memberships: Some(held.clone()),
+            hour: 5,
+            extent,
+            game_start: Some(0),
+            pending: false,
+        };
+        let (effective_options, presentations, unavailable, waiting) = presented(&catalogue, &placements, |_| Some(&source), false);
         let content = Content {
             page: app_state::layout::PageId("land".into()), placements, effective_options, presentations, unavailable, waiting,
             recording: app_state::session::RecordingId("campaign".into()), role: Some(Role(0)), branch: 1, extent, revision: 0, compared: Vec::new(),
@@ -1709,15 +1792,6 @@ mod layout_tests {
         };
         let members = |tags: &[&str]| OptionValue::Countries(tags.iter().map(|tag| tag.to_string()).collect());
         let rects = content.placements.iter().map(|p| (p.id, Rect::new(0.0, 0.0, 300.0, 200.0))).collect();
-        let mut identities = dataset::Identities::default();
-        identities.known(0, 99);
-        let mut renamed = dataset::Identity::unknown("ZZB", "no paint");
-        renamed.name = widget_core::TextValue::Known(widget_core::Text::new("Bexmark").unwrap());
-        renamed.art = Some(widget_core::Art { handle: Arc::from("flag/bexmark"), short: Arc::from("ZZB") });
-        identities.push("ZZB", 40, renamed.clone());
-        renamed.name = widget_core::TextValue::Known(widget_core::Text::new("New Bexmark").unwrap());
-        identities.push("ZZB", 52, renamed);
-        let countries = Arc::new(crate::header::Countries::of_tenures(&tenures, Arc::new(identities)).unwrap());
         let bindings = |follow, player| FrameCountries::new(&catalogue, &content, &rects, Some(Arc::clone(&countries)), follow, player, || held.clone()).unwrap();
         let mut grouped = bindings(Follow::Country("ZZA".into(), 7), Some(1));
         assert_eq!(grouped.content.unavailable[&PlacementId(0)], recording_facts::memberships::NO_MEMBERS_HOUR);

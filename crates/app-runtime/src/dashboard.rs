@@ -115,75 +115,61 @@ pub struct Widget {
     pub map: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Follows {
-    Player,
-    Country(String, u32),
-    Gone(String),
+struct HeldSource {
+    source: crate::export::Source,
+    valid: (i32, i32),
 }
 
-impl Follows {
-    fn of(followed: &app_state::country::Followed<'_>) -> Self {
-        match followed {
-            app_state::country::Followed::Player => Follows::Player,
-            app_state::country::Followed::Country { tag, slot } => Follows::Country((*tag).to_owned(), *slot),
-            app_state::country::Followed::Gone { tag } => Follows::Gone((*tag).to_owned()),
-        }
+impl HeldSource {
+    fn new(source: &crate::export::Source) -> Self {
+        let valid = if source.memberships.is_some() {
+            (source.hour, source.hour)
+        } else {
+            source.countries.as_ref().map_or((i32::MIN, i32::MAX), |countries| countries.valid_range(source.hour))
+        };
+        Self { source: source.clone(), valid }
     }
 
-    fn is(&self, followed: &app_state::country::Followed<'_>) -> bool {
-        match (self, followed) {
-            (Follows::Player, app_state::country::Followed::Player) => true,
-            (Follows::Country(held, held_slot), app_state::country::Followed::Country { tag, slot }) => held == tag && held_slot == slot,
-            (Follows::Gone(held), app_state::country::Followed::Gone { tag }) => held == tag,
+    fn holds(&self, now: &crate::export::Source) -> bool {
+        let held = &self.source;
+        let countries = match (&held.countries, &now.countries) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
             _ => false,
-        }
+        };
+        let groups = match (&held.memberships, &now.memberships) {
+            (Some(Ok(a)), Some(Ok(b))) => Arc::ptr_eq(a, b),
+            (Some(Err(a)), Some(Err(b))) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        countries && groups && (self.valid.0..=self.valid.1).contains(&now.hour)
+            && held.follow == now.follow && held.player == now.player && held.pending == now.pending
+            && held.extent == now.extent && held.game_start == now.game_start
     }
-}
-
-fn same_groups(held: &BTreeMap<Role, crate::groups::Held>, now: &BTreeMap<Role, crate::groups::Held>) -> bool {
-    held.len() == now.len()
-        && held.iter().zip(now).all(|((a, x), (b, y))| {
-            a == b
-                && match (x, y) {
-                    (Ok(x), Ok(y)) => Arc::ptr_eq(x, y),
-                    (Err(x), Err(y)) => x == y,
-                    _ => false,
-                }
-        })
 }
 
 struct Inputs {
-    follows: Vec<Follows>,
-    choosing: Vec<bool>,
-    player: Option<String>,
-    countries: Option<Arc<[crate::header::Country]>>,
+    sources: BTreeMap<Role, HeldSource>,
     editing: bool,
     expanded: Option<PlacementId>,
     cut: Option<PlacementId>,
-    groups: BTreeMap<Role, crate::groups::Held>,
-    group_hours: Vec<Option<i32>>,
-    compared: Vec<Track>,
     lanes: Vec<Option<usize>>,
 }
 
-pub struct Shown<'a> {
+pub(crate) struct Shown<'a> {
     pub placements: &'a [Placement],
     pub page: &'a PageId,
     pub recording: &'a RecordingId,
-    pub role: app_state::session::Role,
+    pub role: Role,
     pub branch: u64,
     pub extent: Extent,
     pub revision: u64,
-    pub player: Option<&'a str>,
-    pub countries: Option<&'a Arc<[crate::header::Country]>>,
+    pub sources: &'a BTreeMap<Role, crate::export::Source>,
     pub editing: bool,
     pub expanded: Option<PlacementId>,
     pub cut: Option<PlacementId>,
-    pub groups: &'a BTreeMap<Role, crate::groups::Held>,
-    pub group_hours: Vec<Option<i32>>,
-    pub compared: Vec<Track>,
-    pub choosing: Vec<bool>,
+    pub compared: &'a [Track],
 }
 
 pub struct Asks {
@@ -344,21 +330,21 @@ enum Resolved {
 }
 
 fn part_of(content: &Content, placement: &Placement) -> Option<Option<usize>> {
-    match placement.reads {
-        app_state::layout::Reads::Role(role) if Some(role) != content.role => Some(content.compared.iter().position(|track| track.role == role)),
-        _ => None,
-    }
+    let role = placement.reads.other_role(content.role)?;
+    Some(content.compared.iter().position(|track| track.role == role))
 }
 
 pub(crate) fn map_tile(content: &Content, placement: &Placement) -> bool {
-    crate::catalogue::is_map(&placement.view) && part_of(content, placement).is_none()
+    crate::catalogue::is_map(&placement.view) && placement.reads.other_role(content.role).is_none()
 }
 
 fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Resolved) {
     let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
     let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
-    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, content.extent.last))));
-    let elsewhere = matches!(part_of(content, placement), Some(None));
+    let part = part_of(content, placement);
+    let extent = part.flatten().map_or(content.extent, |index| content.compared[index].extent);
+    let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, extent.last))));
+    let elsewhere = matches!(part, Some(None));
     let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
     let lone = |title: String, why: String| {
         let unsupported = why == app_state::layout::UNSUPPORTED_TIME;
@@ -510,6 +496,12 @@ impl Dashboard {
         self.content.as_ref()
     }
 
+    pub(crate) fn country_name(&self, role: Role, placement: &Placement, tag: &str) -> Option<String> {
+        let source = &self.inputs.as_ref()?.sources.get(&role)?.source;
+        let hour = crate::groups::shown_hour(placement.time, source.hour, source.extent);
+        source.countries.as_ref()?.by_tag(tag, hour)?.display_name().map(str::to_owned)
+    }
+
     pub fn sources(&self) -> Vec<(SourceId, Instance)> {
         self.page.as_ref().map(|page| page.sources().map(|(source, instance)| (source, instance.clone())).collect()).unwrap_or_default()
     }
@@ -641,28 +633,18 @@ impl Dashboard {
         Ok(((engine, presentations, times), parts))
     }
 
-    pub fn holds<'a>(&self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) -> bool {
+    pub(crate) fn holds(&self, shown: &Shown<'_>) -> bool {
         let (Some(content), Some(inputs)) = (self.content.as_ref(), self.inputs.as_ref()) else { return false };
-        let countries = match (inputs.countries.as_ref(), shown.countries) {
-            (Some(held), Some(now)) => Arc::ptr_eq(held, now) || **held == **now,
-            (None, None) => true,
-            _ => false,
-        };
         content.placements == shown.placements
             && content.page == *shown.page
             && content.recording == *shown.recording
             && (content.role, content.branch, content.extent, content.revision) == (Some(shown.role), shown.branch, shown.extent, shown.revision)
-            && inputs.player.as_deref() == shown.player
             && inputs.editing == shown.editing
             && inputs.expanded == shown.expanded
             && inputs.cut == shown.cut
-            && countries
-            && same_groups(&inputs.groups, shown.groups)
-            && inputs.group_hours == shown.group_hours
-            && inputs.compared == shown.compared
-            && inputs.choosing == shown.choosing
-            && inputs.follows.len() == shown.placements.len()
-            && inputs.follows.iter().zip(shown.placements).all(|(held, placement)| held.is(&followed(placement)))
+            && content.compared == shown.compared
+            && inputs.sources.len() == shown.sources.len()
+            && inputs.sources.iter().all(|(role, held)| shown.sources.get(role).is_some_and(|now| held.holds(now)))
             && self.same_lane_counts(shown.placements, &inputs.lanes)
     }
 
@@ -687,18 +669,12 @@ impl Dashboard {
         placements.iter().map(|placement| self.lanes_shown(placement.id)).collect()
     }
 
-    pub fn remember<'a>(&mut self, shown: &Shown<'_>, followed: impl Fn(&Placement) -> app_state::country::Followed<'a>) {
+    pub(crate) fn remember(&mut self, shown: &Shown<'_>) {
         self.inputs = Some(Inputs {
-            follows: shown.placements.iter().map(|placement| Follows::of(&followed(placement))).collect(),
-            choosing: shown.choosing.clone(),
-            player: shown.player.map(str::to_owned),
-            countries: shown.countries.map(Arc::clone),
+            sources: shown.sources.iter().map(|(&role, source)| (role, HeldSource::new(source))).collect(),
             editing: shown.editing,
             expanded: shown.expanded,
             cut: shown.cut,
-            groups: shown.groups.clone(),
-            group_hours: shown.group_hours.clone(),
-            compared: shown.compared.clone(),
             lanes: self.lane_counts(shown.placements),
         });
     }
@@ -1763,6 +1739,23 @@ mod tests {
         assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");
         assert!(!dashboard.same_base(&content(1, 50)), "fewer hours are another history");
         assert!(!dashboard.same_base(&content(2, 400)), "so is another branch");
+
+        use app_state::layout::{OptionValue, PlacementId, Reads, TimeMode, ViewRef};
+        use app_state::session::Role;
+        let mut compared = content(1, 100);
+        compared.compared.push(super::Track {
+            role: Role(1), recording: app_state::session::RecordingId("later".into()), revision: "one".into(), branch: 2,
+            extent: playback_clock::Extent { first: 300, last: 400 }, offset: Some(300),
+        });
+        let flow = ViewRef { kind: "trade-flows".into(), view: "flow".into() };
+        let mut trade = crate::catalogue::build().placement(&flow, PlacementId(1), None).unwrap();
+        trade.options.insert("measure".into(), OptionValue::Choice("ic".into()));
+        trade.reads = Reads::Role(Role(1));
+        for (time, end) in [(TimeMode::Campaign, 400), (TimeMode::Range { from: 350, to: 375 }, 375)] {
+            trade.time = time;
+            let (_, super::Resolved::Engine(placed)) = super::resolve(&compared, &trade, scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0)) else { panic!("the trade widget resolves") };
+            assert_eq!(placed.0.options.number(views::flow::UNTIL.name), Some(end), "flow totals end on the compared branch's clock");
+        }
     }
 
     #[test]

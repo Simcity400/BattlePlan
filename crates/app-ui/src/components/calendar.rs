@@ -1093,6 +1093,7 @@ mod tests {
     fn a_branch_marks_its_fork_and_every_join_as_a_load() {
         let branch = Branch {
             id: 2,
+            player_slot: None,
             extent: Extent { first: h(1936, 1, 1, 12), last: h(1943, 5, 25, 19) },
             gaps: Vec::new(),
             fork: Some(h(1939, 4, 14, 9)),

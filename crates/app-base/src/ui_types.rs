@@ -162,11 +162,20 @@ pub struct Lift {
 
 pub type Listed = Result<Arc<[views::choices::Listed]>, String>;
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CountryChoices {
+    pub list: Arc<[crate::header::Country]>,
+    pub shown: Option<String>,
+    pub pending: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowChoices {
     pub placement: PlacementId,
     pub options: BTreeMap<String, Listed>,
     pub groups: Option<crate::groups::Held>,
+    pub countries: Option<CountryChoices>,
     pub hour: i32,
     pub within: BTreeMap<String, BTreeSet<String>>,
 }
@@ -399,7 +408,6 @@ impl Act {
 pub struct HeaderShown {
     pub role: Role,
     pub chosen: Option<crate::header::Country>,
-    pub player: Option<crate::header::Country>,
     pub gone: bool,
     pub pending: bool,
     pub error: Option<String>,

@@ -227,11 +227,11 @@ mod tests {
     use playback_clock::Extent;
 
     fn branch(id: u64, main: bool, fork: Option<i32>, (first, last): (i32, i32), gaps: Vec<(i32, i32)>) -> Branch {
-        Branch { id, extent: Extent { first, last }, gaps: gaps.into_iter().map(|(first, last)| Extent { first, last }).collect(), fork, joins: Vec::new(), main }
+        Branch { id, player_slot: None, extent: Extent { first, last }, gaps: gaps.into_iter().map(|(first, last)| Extent { first, last }).collect(), fork, joins: Vec::new(), main }
     }
 
     fn recording(branches: Vec<Branch>, notices: Vec<Notice>) -> Recording {
-        Recording { id: RecordingId("a".into()), origin: "capture".into(), revision: "r".into(), path: "/recordings/north.battleplan".into(), name: "north".into(), player_slot: None, branches, notices, map_levels: Default::default() }
+        Recording { id: RecordingId("a".into()), origin: "capture".into(), revision: "r".into(), path: "/recordings/north.battleplan".into(), name: "north".into(), branches, notices, map_levels: Default::default() }
     }
 
     #[test]

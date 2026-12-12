@@ -501,18 +501,7 @@ fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChoo
         && tags.len() > 1
     {
         let limit = kit.c.country_tooltip_names_count as usize;
-        let names: Vec<String> = tags
-            .iter()
-            .take(limit)
-            .map(|tag| {
-                chooser
-                    .list
-                    .iter()
-                    .find(|c| c.tag == *tag)
-                    .and_then(|c| c.display_name().map(str::to_owned))
-                    .unwrap_or_else(|| tag.clone())
-            })
-            .collect();
+        let names: Vec<String> = tags.iter().take(limit).map(|tag| (chooser.name)(placement, tag).unwrap_or_else(|| tag.clone())).collect();
         let rest = tags.len().saturating_sub(limit);
         return Some(if rest > 0 { format!("{} and {rest} more", names.join(", ")) } else { names.join(", ") });
     }
@@ -537,7 +526,7 @@ fn folded_country(app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Optio
         OptionValue::Countries(tags) if tags.len() == 1 => tags.first(),
         _ => None,
     })?;
-    Some(chooser.list.iter().find(|country| country.tag == *tag).and_then(|country| country.display_name().map(str::to_owned)).unwrap_or_else(|| tag.clone()))
+    Some((chooser.name)(placement, tag).unwrap_or_else(|| tag.clone()))
 }
 
 fn time_tooltip_text(app: &App, spot: &Spot) -> String {

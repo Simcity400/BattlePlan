@@ -94,7 +94,8 @@ fn parting(own: &[Stretch], main: &[Stretch]) -> Option<i32> {
     shared.checked_sub(1).map(|at| own[at].last + 1)
 }
 
-fn branches(reader: &Reader, choices: &Choices) -> Result<(Vec<Branch>, Option<Stretch>), String> {
+fn branches(recorded: &Recorded, choices: &Choices) -> Result<Vec<Branch>, String> {
+    let reader = recorded.reader();
     let runs = &reader.branches().runs;
     let mut lines: Vec<(u64, Line)> = Vec::new();
     for branch in &reader.branches().tips(choices) {
@@ -107,9 +108,12 @@ fn branches(reader: &Reader, choices: &Choices) -> Result<(Vec<Branch>, Option<S
     let main = lines.iter().find(|(_, line)| line.stretches.iter().any(|stretch| Some(stretch.run) == latest)).or(lines.first()).map(|(id, _)| *id);
     let main_stretches = lines.iter().find(|(id, _)| Some(*id) == main).map(|(_, line)| line.stretches.as_ref());
     let extent_of = |run: RunId| runs.iter().find(|held| held.id == run).map(|held| Extent { first: held.first, last: held.last });
+    let mut players = HashMap::new();
     let mut out = Vec::with_capacity(lines.len());
     for (id, line) in &lines {
-        let (first, last) = (line.stretches[0].first, line.stretches[line.stretches.len() - 1].last);
+        let start = line.stretches[0];
+        let player_slot = *players.entry((start.run, start.first)).or_insert_with(|| player_slot(recorded, start));
+        let (first, last) = (start.first, line.stretches[line.stretches.len() - 1].last);
         let gaps = line.stretches.windows(2).map(|pair| Extent { first: pair[0].last + 1, last: pair[1].first - 1 }).filter(|gap| gap.first <= gap.last).collect();
         let joins = line
             .joins
@@ -132,10 +136,10 @@ fn branches(reader: &Reader, choices: &Choices) -> Result<(Vec<Branch>, Option<S
             (Some(main), false) => parting(&line.stretches, main),
             _ => None,
         };
-        out.push(Branch { id: *id, extent: Extent { first, last }, gaps, fork, joins, main: is_main });
+        out.push(Branch { id: *id, player_slot, extent: Extent { first, last }, gaps, fork, joins, main: is_main });
     }
     out.sort_by_key(|branch| (!branch.main, branch.id));
-    Ok((out, main_stretches.and_then(|stretches| stretches.first()).copied()))
+    Ok(out)
 }
 
 fn player_slot(recorded: &Recorded, stretch: Stretch) -> Option<u32> {
@@ -231,8 +235,7 @@ impl Native {
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
         let identity = dataset::revision_identity(recorded.reader().revision());
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
-        let (branches, first) = branches(recorded.reader(), &choices)?;
-        let player_slot = first.and_then(|stretch| player_slot(&recorded, stretch));
+        let branches = branches(&recorded, &choices)?;
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let main = branches.iter().find(|branch| branch.main).map(|branch| branch.id);
         let revision = blake3::hash(&identity).to_hex().to_string();
@@ -246,7 +249,7 @@ impl Native {
             }
             None => revision.clone(),
         };
-        let recording = Recording { id: campaign, origin: origin.into_boxed_str(), revision, path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded), map_levels: Box::default() };
+        let recording = Recording { id: campaign, origin: origin.into_boxed_str(), revision, path: path.to_owned(), name, branches, notices: notices(&recorded), map_levels: Box::default() };
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
@@ -428,10 +431,11 @@ mod map_branch_tests {
             }
         });
         let campaign = super::campaign(&path).unwrap();
-        for (parent, expected) in [("0", 7), ("1", 8)] {
+        for (parent, expected, alternate, other) in [("0", 7, 1, 8), ("1", 8, 0, 7)] {
             let joins = app_state::session::Joins::from([("2".to_owned(), parent.to_owned())]);
             let opened = super::Native::open(&path, campaign.clone(), &joins).unwrap();
-            assert_eq!(opened.recording.player_slot, Some(expected), "chosen parent {parent}");
+            assert_eq!(opened.recording.default_branch().unwrap().player_slot, Some(expected), "chosen parent {parent}");
+            assert_eq!(opened.recording.branch(alternate).unwrap().player_slot, Some(other), "alternate history {alternate}");
         }
     }
 

@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn a_failed_country_read_offers_try_again_and_reports_it() {
         let (kit, ctx) = harness();
-        let entries = [unset_entry("Follow The Player", Icon::Globe, true)];
+        let entries = [];
         let why = "Couldn’t read the recording’s countries: the file is busy";
         let pop = Id::new("failed picker");
         let run = |events: Vec<egui::Event>, retry: bool| {
@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn chosen_countries_missing_at_this_date_are_one_counted_status_and_a_search_with_no_match_is_named() {
         let (kit, ctx) = harness();
-        let entries = [unset_entry("Follow The Player", Icon::Globe, true)];
+        let entries = [];
         let gone = ["SPR".to_owned(), "GER".to_owned()];
         let pop = Id::new("stale picker");
         shown(&ctx, &kit, pop, Vec::new(), |m| picker(m, PickerConfig { gone: &gone, ..config(pop.with("body"), None, false, kit.c.picker_list_max_height) }, &entries));
@@ -596,7 +596,7 @@ mod tests {
             crate::header::Country { tag: "ZZB".into(), slot: 1, name: Some("Bexmark".into()), name_missing: None, art: None },
             crate::header::Country { tag: "ZZA".into(), slot: 2, name: Some("Zedland".into()), name_missing: None, art: None },
         ];
-        let entries: Vec<PickerEntry<'_>> = std::iter::once(unset_entry("Follow The Player", Icon::Globe, true)).chain(countries.iter().map(|c| country_entry(c, false))).collect();
+        let entries: Vec<PickerEntry<'_>> = countries.iter().map(|country| country_entry(country, country.slot == 2)).collect();
         let pop = Id::new("test_picker_pop");
         let run_in = |pop: Id, events: Vec<egui::Event>| shown(&ctx, &kit, pop, events, |m| picker(m, config(pop.with("body"), None, false, kit.c.picker_list_max_height), &entries)).0;
         let run = |events: Vec<egui::Event>| run_in(pop, events);
@@ -607,8 +607,6 @@ mod tests {
         assert_eq!(run(vec![key(egui::Key::Enter)]), Some(PickerAction::Choose("ZZA".into())), "Enter in the search picks the sole match");
         let walk = Id::new("test_picker_walk");
         run_in(walk, Vec::new());
-        run_in(walk, Vec::new());
-        run_in(walk, vec![key(egui::Key::ArrowDown)]);
         run_in(walk, Vec::new());
         run_in(walk, vec![key(egui::Key::ArrowDown)]);
         run_in(walk, Vec::new());

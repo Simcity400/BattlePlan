@@ -1760,6 +1760,73 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
 }
 
 #[test]
+fn compared_widgets_follow_their_campaign_player_slot_and_counting_start() {
+    use app_state::layout::{Reads, TimeMode};
+    use app_state::session::Role;
+
+    app_shell::install();
+    let run = Run::new("compared-countries");
+    let first = run.dir.join("first.battleplan");
+    let late = run.dir.join("late.battleplan");
+    let origin = i64::from(common::player_campaign(&first, dashboard_core::test_fixtures::CAMPAIGN, "1936.1.1", 701));
+    let start = common::player_campaign(&late, SECOND, "1939.4.14", 801);
+    let card = ("factories", "country");
+    let losses = ("naval-losses", "race");
+    let mut document = fixture::of(&[card, card, card, losses, losses, ("casualties", "race")]);
+    let layout = &mut document.pages[0].layouts[0];
+    layout.alignment = app_state::compare::Alignment::Anchors([(Role(0), 0), (Role(1), 0)].into());
+    for (placement, role) in layout.placements.iter_mut().zip([0, 1, 1, 0, 1, 1]) {
+        placement.reads = Reads::Role(Role(role));
+    }
+    layout.placements[2].time = TimeMode::Pin(start);
+    layout.placements[5].options.insert("countries".into(), app_state::layout::OptionValue::Countries(vec!["ZZA".into(), "ZZB".into()]));
+    pages_file(&run, &document);
+    run.play(script([
+        opened(&first.to_string_lossy()),
+        vec![app(json!({ "Load": late }))],
+        settled(run.path("players.json")),
+        vec![app(json!({ "Show": 1 })), frames(1), app(json!({ "Header": [1, { "Pick": { "tag": "ZZA", "slot": 7 } }] }))],
+        settled(run.path("reversed.json")),
+        vec![app(json!({ "Show": 0 })), seek(origin + 1)],
+        settled(run.path("picked.json")),
+        vec![seek(origin + 2)],
+        settled(run.path("changed.json")),
+        vec![app(json!({ "Frames": { "Open": [2, "Countries"] } }))],
+        settled(run.path("chooser.json")),
+        vec![app(json!({ "Frames": "Close" })), app(json!({ "Frames": { "Open": [3, "Countries"] } }))],
+        settled(run.path("pinned.json")),
+    ]), &[]);
+    let players = run.snapshot("players.json");
+    assert_eq!(widget(&players, 1)["resolved"]["country"], json!({"Country": "ZZA"}));
+    assert_eq!(widget(&players, 1)["country"], "Zedland");
+    assert_eq!(widget(&players, 2)["resolved"]["country"], json!({"Country": "ZZB"}));
+    assert_eq!(widget(&players, 2)["country"], "Bravo");
+    assert_eq!(widget(&run.snapshot("picked.json"), 2)["country"], "Alpha");
+    let changed = run.snapshot("changed.json");
+    assert_eq!(widget(&changed, 2)["resolved"]["country"], json!({"Country": "ZZC"}));
+    assert_eq!(widget(&changed, 2)["country"], "Charlie");
+    assert_eq!(widget(&changed, 3)["country"], "Alpha", "the pin stays on the previous holder");
+    assert!(find(&run.snapshot("chooser.json"), "Charlie (ZZC)").is_some());
+    assert!(find(&run.snapshot("pinned.json"), "Alpha (ZZA)").is_some());
+    let chip = widget(&players, 6)["semantics"].as_array().unwrap().iter().find(|node| node["name"].as_str().is_some_and(|name| name.ends_with(": choose countries"))).expect("the comparison's country chip");
+    let rect = &chip["shown"];
+    let x = (rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap()) / 2.0;
+    let y = (rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap()) / 2.0;
+    let hover = run.play(script([
+        opened(&first.to_string_lossy()),
+        vec![app(json!({ "Load": late })), json!("settle"), app(json!({ "Show": 0 })), seek(origin)],
+        settled(run.path("before-hover.json")),
+        vec![json!({ "move": { "x": x, "y": y } }), frames(15)],
+    ]), &[]);
+    assert!(find(&hover, "Alpha, Bravo").is_some(), "the closed chooser's tooltip uses the assigned campaign's names: {:?}", labels(&hover));
+    for snapshot in [players, run.snapshot("reversed.json")] {
+        assert!(widget(&snapshot, 4)["counted"].is_null());
+        assert_eq!(widget(&snapshot, 5)["counted"], "Counted Since 14 Apr 1939");
+        assert!(widget(&snapshot, 6)["counted"].is_null(), "the game supplies cumulative casualties");
+    }
+}
+
+#[test]
 fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
     app_shell::install();
     use std::collections::BTreeMap;
@@ -2306,7 +2373,7 @@ fn the_header_country_is_picked_from_the_recordings_countries_with_its_name() {
     let run = Run::new("header");
     let recording = run.recording("campaign");
     let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(30), json!("settle"), frames(30)]]), &[]);
-    assert!(find(&first, &format!("{HEADER}: {PLAYER}")).is_some(), "the header follows the player until one is picked");
+    assert!(find(&first, &format!("{HEADER}: {CHOOSE_COUNTRY}")).is_some(), "with no recorded player, the header invites a country choice");
     assert_eq!(first["countriesAsked"], 1, "the countries of one hour are asked for once, whatever the answer");
     let Some(country) = first["countries"]["list"].as_array().and_then(|list| list.first()).cloned() else {
         assert!(notices(&first).iter().any(|n| n.starts_with("Couldn’t reopen the recording")), "a recording whose countries can't be read says so by name: {:?}", notices(&first));
@@ -4185,7 +4252,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     assert!(labels(&probe).contains(&app_shell::chrome::loaded_a_save(fork)), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
 
     let hours = |branch: &Value, key: &str| i32::try_from(branch[key].as_i64().unwrap()).unwrap();
-    let listed: Vec<app_state::session::Branch> = held.iter().map(|branch| app_state::session::Branch { id: branch["id"].as_u64().unwrap(), extent: playback_clock::Extent { first: hours(branch, "first"), last: hours(branch, "last") }, gaps: Vec::new(), fork: branch["fork"].as_i64().map(|hour| i32::try_from(hour).unwrap()), joins: Vec::new(), main: branch["main"] == true }).collect();
+    let listed: Vec<app_state::session::Branch> = held.iter().map(|branch| app_state::session::Branch { id: branch["id"].as_u64().unwrap(), player_slot: None, extent: playback_clock::Extent { first: hours(branch, "first"), last: hours(branch, "last") }, gaps: Vec::new(), fork: branch["fork"].as_i64().map(|hour| i32::try_from(hour).unwrap()), joins: Vec::new(), main: branch["main"] == true }).collect();
     let rows = app_shell::chrome::history_labels(&listed);
     let left_row = rows[&left_id].clone();
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
@@ -4365,38 +4432,39 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
 #[test]
 fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_country() {
     app_shell::install();
-    use app_shell::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
+    use app_shell::header::{FIND_COUNTRY, HEADER};
     let run = Run::new("header-country-picker");
-    let recording = run.recording("campaign");
+    let recording = run.dir.join("campaign.battleplan");
+    let first = i64::from(common::player_campaign(&recording, dashboard_core::test_fixtures::CAMPAIGN, "1936.1.1", 801));
     let steps = script([
-        opened(&recording),
+        opened(&recording.to_string_lossy()),
         vec![
-            frames(2), json!("settle"), frames(2),
-            json!({ "press": format!("{HEADER}: {PLAYER}") }), frames(2),
+            seek(first), frames(2), json!("settle"), frames(2),
+            json!({ "press": format!("{HEADER}: Bravo (ZZB)") }), frames(2),
             json!({ "snapshot": run.path("opened.json") }),
-            json!({ "text": "Ze" }), frames(2),
+            json!({ "text": "Al" }), frames(2),
             json!({ "snapshot": run.path("searched.json") }),
             json!({ "key": { "name": "ArrowDown" } }), frames(2),
             json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("picked.json") }),
-            json!({ "press": format!("{HEADER}: Zedland (ZZA)") }), frames(2),
+            json!({ "press": format!("{HEADER}: Alpha (ZZA)") }), frames(2),
             json!({ "key": { "name": "Escape" } }), frames(2),
         ],
     ]);
     let end = run.play(steps, &[]);
     let opened_snap = run.snapshot("opened.json");
     assert!(find(&opened_snap, FIND_COUNTRY).is_some(), "opening header country focuses its search field");
-    assert!(find(&opened_snap, FOLLOW_PLAYER).is_some(), "Follow the player is offered as the first row");
-    assert!(find(&opened_snap, "Zedland (ZZA)").is_some() && find(&opened_snap, "Bexmark (ZZB)").is_some(), "countries at the hour are listed");
+    assert!(!labels(&opened_snap).iter().any(|label| label == "Follow The Player"));
+    assert!(find(&opened_snap, "Alpha (ZZA)").is_some() && find(&opened_snap, "Bravo (ZZB)").is_some(), "countries at the hour are listed");
 
     let searched = run.snapshot("searched.json");
-    assert!(find(&searched, "Zedland (ZZA)").is_some() && find(&searched, "Bexmark (ZZB)").is_none(), "search filters by country name");
+    assert!(find(&searched, "Alpha (ZZA)").is_some() && find(&searched, "Bravo (ZZB)").is_none(), "search filters by country name");
 
     let picked = run.snapshot("picked.json");
-    assert!(find(&picked, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "ArrowDown + Enter chooses Zedland in the header");
+    assert!(find(&picked, &format!("{HEADER}: Alpha (ZZA)")).is_some(), "ArrowDown + Enter chooses Alpha in the header");
     assert!(find(&picked, FIND_COUNTRY).is_none(), "choosing closes the header country popover");
 
-    assert!(find(&end, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "Escape keeps the picked country");
+    assert!(find(&end, &format!("{HEADER}: Alpha (ZZA)")).is_some(), "Escape keeps the picked country");
     assert!(find(&end, FIND_COUNTRY).is_none(), "Escape closes the header country popover");
 }
 

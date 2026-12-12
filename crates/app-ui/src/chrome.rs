@@ -599,7 +599,14 @@ impl Chrome {
             });
             let ctx = ui.ctx().clone();
             if analytics {
-                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), rows: shown.row_choices, shown: shown.header.and_then(|header| header.chosen.as_ref().or(header.player.as_ref())).map(|country| country.tag.as_str()) };
+                let (list, selected) = match shown.row_choices.and_then(|rows| rows.countries.as_ref()) {
+                    Some(choices) => {
+                        crate::components::picker::store_countries_status(&ctx, choices.pending, choices.error.clone());
+                        (&choices.list[..], choices.shown.as_deref())
+                    }
+                    None => (shown.header.map_or(&[][..], |header| &header.list), shown.header.and_then(|header| header.chosen.as_ref()).map(|country| country.tag.as_str())),
+                };
+                let chooser = crate::arrange::CountryChooser { list, rows: shown.row_choices, shown: selected, name: shown.widget_country_name };
                 let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), &offer, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
@@ -1118,23 +1125,19 @@ fn frame_plane(plane: crate::frame::paint::Plane) -> app_base::chrome_host::Fram
 pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, trigger: egui::Rect, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
     use crate::components::picker::{self, PickerAction, PickerConfig};
-    use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER};
-    use crate::icons::Icon;
+    use crate::header::FIND_COUNTRY;
 
     let pop_id = header_country_popover_id(header.role);
     if !kit_ui::popover_is_open(ctx, pop_id) {
         return;
     }
-    let mut entries = Vec::with_capacity(header.list.len() + 1);
-    let mut follow = picker::unset_entry(FOLLOW_PLAYER, Icon::Globe, header.chosen.is_none());
-    follow.note = header.player.as_ref().and_then(crate::header::Country::display_name);
-    entries.push(follow);
+    let mut entries = Vec::with_capacity(header.list.len());
     for country in header.list.iter() {
-        let selected = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
+        let selected = !header.gone && header.chosen.as_ref().is_some_and(|chosen| chosen.slot == country.slot && chosen.tag == country.tag);
         entries.push(picker::country_entry(country, selected));
     }
     let gone_notes: Vec<String> = if header.gone { header.chosen.as_ref().map(|chosen| chosen.tag.clone()).into_iter().collect() } else { Vec::new() };
-    let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), "Choose Country")
+    let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), COUNTRIES)
         .align(kit_ui::PopoverAlign::Start)
         .min_width(kit.c.country_menu_width)
         .padding(egui::Vec2::splat(kit.menu.picker_pad))
@@ -1146,7 +1149,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
                 id: pop_id.with("list"),
                 search_label: FIND_COUNTRY,
                 search_placeholder: FIND_COUNTRY,
-                max_height: kit.c.picker_list_max_height,
+                max_height: m.kit.menu.picker_row_height * kit.c.picker_shown_rows_count as f32,
                 multi: false,
                 loading: header.pending && header.list.is_empty(),
                 error: header.error.as_deref(),
@@ -1154,7 +1157,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
                 no_match: picker::NO_MATCHING_COUNTRIES,
                 gone: &gone_notes,
                 autofocus_search: true,
-                head: Some(COUNTRIES),
+                head: None,
                 retry: true,
             },
             &entries,
@@ -1163,7 +1166,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
             match action {
                 PickerAction::Retry => acts.push(Act::RetryCountries),
                 PickerAction::Details(detail) => acts.push(Act::ShowDetail(FailureDetail { title: picker::COUNTRIES_UNAVAILABLE.to_owned(), detail })),
-                PickerAction::Unset => acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Follow))),
+                PickerAction::Unset => return,
                 PickerAction::Choose(tag) => {
                     if let Some(country) = header.list.iter().find(|country| country.tag == tag) {
                         acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Pick { tag: country.tag.clone(), slot: country.slot })));
@@ -1179,11 +1182,11 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
 }
 
 pub fn country_chip(header: &HeaderShown, open: bool) -> crate::frame::CountryChip {
-    use crate::header::{HEADER, PLAYER};
-    let tail = header.chosen.as_ref().map_or_else(|| PLAYER.to_owned(), crate::header::Country::label);
-    let shown = header.chosen.as_ref().or(header.player.as_ref());
+    use crate::header::{CHOOSE_COUNTRY, HEADER};
+    let shown = header.chosen.as_ref();
+    let tail = shown.map_or_else(|| CHOOSE_COUNTRY.to_owned(), crate::header::Country::label);
     let (title, note) = match shown {
-        Some(country) if header.gone && header.chosen.is_some() => (country.tag.clone(), Some(NOT_AT_THIS_DATE.to_owned())),
+        Some(country) if header.gone => (country.tag.clone(), Some(NOT_AT_THIS_DATE.to_owned())),
         Some(country) => match country.display_name() {
             Some(name) => (name.to_owned(), None),
             None => {
@@ -1193,7 +1196,7 @@ pub fn country_chip(header: &HeaderShown, open: bool) -> crate::frame::CountryCh
                 (country.tag.clone(), None)
             }
         },
-        None => (PLAYER.to_owned(), None),
+        None => (CHOOSE_COUNTRY.to_owned(), None),
     };
     let flag = shown.filter(|_| !header.pending).map(|country| match &country.art {
         Some(art) => widget_core::art::Art::new(Arc::clone(art), country.tag.as_str()),
@@ -1422,7 +1425,7 @@ fn country_art(header: Option<&HeaderShown>, tag: &str) -> Option<widget_core::a
 fn shown_flag(app: &App, header: Option<&HeaderShown>, recording: Option<&app_state::session::RecordingId>) -> Option<widget_core::art::Art> {
     match recording.and_then(|recording| app.edits().flag(recording)) {
         Some(tag) => country_art(header, tag),
-        None => header.and_then(|header| header.chosen.as_ref().or(header.player.as_ref())).and_then(|country| country.art.as_ref().map(|art| widget_core::art::Art::new(Arc::clone(art), country.tag.as_str()))),
+        None => header.and_then(|header| header.chosen.as_ref()).and_then(|country| country.art.as_ref().map(|art| widget_core::art::Art::new(Arc::clone(art), country.tag.as_str()))),
     }
 }
 
@@ -2520,6 +2523,7 @@ pub(crate) mod tests {
             spots: &[],
             tooltips: &[],
             row_choices: None,
+            widget_country_name: &|_, _| None,
             cells: None,
             unavailable,
             map_still: None,
@@ -2584,8 +2588,8 @@ pub(crate) mod tests {
                     _ => None,
                 })
                 .expect("an open request");
-            let branch = Branch { id: 0, extent: playback_clock::Extent { first: 0, last: 10 }, gaps: Vec::new(), fork: None, joins: Vec::new(), main: true };
-            let recording = Recording { id: RecordingId(format!("id-{name}")), origin: (*name).into(), revision: String::new(), path: at(name), name: (*name).to_owned(), player_slot: None, branches: vec![branch], notices: Vec::new(), map_levels: Default::default() };
+            let branch = Branch { id: 0, player_slot: None, extent: playback_clock::Extent { first: 0, last: 10 }, gaps: Vec::new(), fork: None, joins: Vec::new(), main: true };
+            let recording = Recording { id: RecordingId(format!("id-{name}")), origin: (*name).into(), revision: String::new(), path: at(name), name: (*name).to_owned(), branches: vec![branch], notices: Vec::new(), map_levels: Default::default() };
             assert!(app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording })).applied());
         }
         app
@@ -3145,7 +3149,7 @@ pub(crate) mod tests {
 
     #[test]
     fn history_labels_are_title_case() {
-        let branch = |id, main, fork| Branch { id, extent: playback_clock::Extent { first: 0, last: 10_000 }, gaps: Vec::new(), fork, joins: Vec::new(), main };
+        let branch = |id, main, fork| Branch { id, player_slot: None, extent: playback_clock::Extent { first: 0, last: 10_000 }, gaps: Vec::new(), fork, joins: Vec::new(), main };
         let hour = widget_core::date::first_hour_of_month(1939, 4).expect("an hour") + 13 * 24;
         let labels = history_labels(&[branch(0, true, None), branch(1, false, Some(hour))]);
         assert_eq!(labels.get(&0).map(String::as_str), Some("Main History"));
