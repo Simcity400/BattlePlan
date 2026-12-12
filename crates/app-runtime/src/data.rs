@@ -358,7 +358,7 @@ fn header(instance: &Instance, ask: &Ask, header: &Header) -> Map<String, Value>
     out
 }
 
-fn check_columns(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
+fn check_selection(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
     let specs = reading_specs(instance.descriptor);
     for wanted in &ask.columns {
         if !specs.iter().any(|spec| spec.key == wanted || (spec.family && wanted.starts_with(spec.key))) {
@@ -369,6 +369,9 @@ fn check_columns(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
         && !specs.iter().any(|spec| spec.key == sort || (spec.family && sort.starts_with(spec.key)))
     {
         return Err(Failure::usage("column.unknown", format!("--sort names {sort}, which {} doesn't have.", instance.name())));
+    }
+    if instance.descriptor.shape == Shape::Log && (!ask.keys.is_empty() || ask.sort.is_some() || ask.desc) {
+        return Err(Failure::usage("args.invalid", format!("{} is a log. Logs return occurrences in recorded order and don't support --keys, --sort or --desc.", instance.name())));
     }
     Ok(())
 }
@@ -414,7 +417,7 @@ pub fn read(store: &mut dyn Reads, instance: &Instance, ask: &Ask, head: &Header
 }
 
 pub fn read_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, head: &Header, page_ask: PageAsk, progress: &dyn Fn(usize, usize)) -> Result<Value, Failure> {
-    check_columns(instance, ask)?;
+    check_selection(instance, ask)?;
     let mut reasons = Reasons::default();
     let mut out = header(instance, ask, head);
     let cut = match instance.descriptor.shape {
@@ -835,7 +838,7 @@ pub fn stream_json(
     out: &mut dyn Write,
     progress: &dyn Fn(usize, usize),
 ) -> Result<StreamSummary, StreamError> {
-    check_columns(instance, ask).map_err(StreamError::BeforeOutput)?;
+    check_selection(instance, ask).map_err(StreamError::BeforeOutput)?;
     let mut reasons = Reasons::default();
     let mut writer = BufWriter::with_capacity(64 << 10, out);
     let mut comma = false;
@@ -1040,7 +1043,7 @@ pub fn stream_csv(
     out: &mut dyn Write,
     progress: &dyn Fn(usize, usize),
 ) -> Result<StreamSummary, StreamError> {
-    check_columns(instance, ask).map_err(StreamError::BeforeOutput)?;
+    check_selection(instance, ask).map_err(StreamError::BeforeOutput)?;
     let mut writer = BufWriter::with_capacity(64 << 10, out);
     let mut summary = StreamSummary::default();
     let end = page_ask.end();

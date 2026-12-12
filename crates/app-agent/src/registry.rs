@@ -286,8 +286,8 @@ fn reading_args(paged: bool) -> Vec<Arg> {
         Arg::flag("every", Kind::Int, "in a range, one reading every this many hours (24 = daily); --to is always read"),
         Arg::flag("param", Kind::Pairs, "NAME=VALUE dataset parameter; `data describe` lists them").repeated(),
         Arg::flag("columns", Kind::List, "only these columns, comma separated (default all)"),
-        Arg::flag("keys", Kind::List, "only these rows, e.g. country tags (default all)"),
-        Arg::flag("sort", Kind::Text, "order rows by this value column; values not recorded sort last, never as zero"),
+        Arg::flag("keys", Kind::List, "filter tables, series and histories by row key, e.g. country tags (default all)"),
+        Arg::flag("sort", Kind::Text, "order table or series rows by this value column, with unrecorded values last"),
         Arg::switch("desc", "with --sort, highest first"),
     ];
     if paged {

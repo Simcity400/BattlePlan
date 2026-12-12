@@ -1613,7 +1613,7 @@
             "type": "array"
           },
           "keys": {
-            "description": "only these rows, e.g. country tags (default all)",
+            "description": "filter tables, series and histories by row key, e.g. country tags (default all)",
             "items": {
               "type": "string"
             },
@@ -1643,7 +1643,7 @@
             "type": "boolean"
           },
           "sort": {
-            "description": "order rows by this value column; values not recorded sort last, never as zero",
+            "description": "order table or series rows by this value column, with unrecorded values last",
             "type": "string"
           },
           "to": {
@@ -1973,7 +1973,7 @@
             "type": "array"
           },
           "keys": {
-            "description": "only these rows, e.g. country tags (default all)",
+            "description": "filter tables, series and histories by row key, e.g. country tags (default all)",
             "items": {
               "type": "string"
             },
@@ -2007,7 +2007,7 @@
             "type": "boolean"
           },
           "sort": {
-            "description": "order rows by this value column; values not recorded sort last, never as zero",
+            "description": "order table or series rows by this value column, with unrecorded values last",
             "type": "string"
           },
           "to": {

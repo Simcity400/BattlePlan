@@ -441,6 +441,20 @@ fn log_paged_and_streamed_reads_keep_exact_gaps_children_and_csv_without_fetchin
     let ask = super::Ask { from: 12, to: 19, ..Default::default() };
 
     let mut full_store = FakeLog { rows: rows.clone(), gaps: gaps.clone(), deep_asks: 0 };
+    let keyed = super::Ask { keys: vec!["no-such-key".into()], ..ask.clone() };
+    let sorted = super::Ask { sort: Some("date".into()), ..ask.clone() };
+    let descending = super::Ask { desc: true, ..ask.clone() };
+    let page = super::PageAsk { limit: 2, after: 1 };
+    let failure = super::read_paged(&mut full_store, &instance, &keyed, &head(), page, &|_, _| {}).unwrap_err();
+    assert_eq!(failure.code, "args.invalid");
+    assert!(failure.message.contains("--keys"));
+    let mut out = Vec::new();
+    let failure = super::stream_json(&mut full_store, &instance, &sorted, &head(), page, None, false, &mut out, &|_, _| {}).unwrap_err();
+    assert!(matches!(failure, super::StreamError::BeforeOutput(why) if why.code == "args.invalid" && why.message.contains("--sort")));
+    let failure = super::stream_csv(&mut full_store, &instance, &descending, page, &mut out, &|_, _| {}).unwrap_err();
+    assert!(matches!(failure, super::StreamError::BeforeOutput(why) if why.code == "args.invalid" && why.message.contains("--desc")));
+    assert!(out.is_empty());
+    assert_eq!(full_store.deep_asks, 0);
     let full = super::read_paged(&mut full_store, &instance, &ask, &head(), super::PageAsk::default(), &|_, _| {}).unwrap();
     assert_eq!(full["occurrences"].as_array().unwrap().len(), 8);
     assert_eq!(full["gaps"].as_array().unwrap().len(), 1);
