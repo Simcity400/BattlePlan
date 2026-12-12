@@ -177,6 +177,9 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     app_agent::sessions::write(&folder, &stale).unwrap();
     let restarted = ask(6, "tools/call", json!({ "name": "app_state", "arguments": { "session": "default" } }));
     assert_eq!(restarted["result"]["isError"], false, "{restarted}");
+    #[cfg(windows)]
+    assert_ne!(app_agent::sessions::read(&folder).unwrap().pipe, stale.pipe, "a client still holds the previous host's pipe");
+    drop(active);
     let reply: Value = serde_json::from_str(restarted["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(reply["warnings"][0]["code"], "session.restarted");
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);

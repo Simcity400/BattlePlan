@@ -126,7 +126,12 @@ pub fn list(agent: &Path) -> Vec<(String, Standing)> {
 }
 
 pub fn pipe_name(agent: &Path, id: &str) -> Result<String, Failure> {
-    crate::channel::endpoint("agent", &[agent.display().to_string().as_bytes(), id.as_bytes()]).map_err(|why| Failure::failed("session.pipe", why))
+    crate::channel::endpoint("agent", &[
+        agent.display().to_string().as_bytes(),
+        id.as_bytes(),
+        #[cfg(windows)]
+        &std::process::id().to_le_bytes(),
+    ]).map_err(|why| Failure::failed("session.pipe", why))
 }
 
 pub fn now() -> String {
