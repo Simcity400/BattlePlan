@@ -2423,9 +2423,22 @@ fn table_changes_matches_batch_changed_and_rows_since_matches_rows() {
 
 #[test]
 fn reopen_with_reuses_unchanged_runs_and_reads_appended_run() {
-    use recording_format::{Class, ColumnKind, Evidence as Written, FileWriter, Join, Refresh, RunStart, StartReason, TableSpec};
+    use recording_format::{Carry, Class, ColumnKind, Evidence as Written, FileWriter, FormDecl, FormKind, Join, Refresh, RunStart, Seed, StartReason, TableSpec};
+
+    struct Snapshot(std::sync::Mutex<Vec<u8>>);
+
+    impl crate::ReadAt for Snapshot {
+        fn len(&self) -> std::io::Result<u64> {
+            Ok(self.0.lock().unwrap().len() as u64)
+        }
+
+        fn read_at(&self, at: u64, out: &mut [u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().read_at(at, out)
+        }
+    }
 
     let mut writer = FileWriter::create(Vec::new()).expect("writer");
+    writer.fact("session facts", 1, b"campaign").unwrap();
     let spec = || TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]);
 
     let idx0 = {
@@ -2442,12 +2455,16 @@ fn reopen_with_reuses_unchanged_runs_and_reads_appended_run() {
         writer.end_hour(RunId(0), hour).expect("end hour 0");
     }
     writer.finish_run(RunId(0)).expect("finish 0");
-    let snap0 = writer.sink().clone();
-    let reader0 = Reader::open_with(Arc::new(snap0), Limits::ASSIGNED, Threads::Inline).expect("open run 0");
+    let snap0 = Arc::new(Snapshot(std::sync::Mutex::new(writer.sink().clone())));
+    let reader0 = Reader::open_with(snap0.clone(), Limits::ASSIGNED, Threads::Inline).expect("open run 0");
 
     let idx1 = {
+        let points = |name: &str| FormDecl::fact(name.to_owned(), FormKind::Points, Carry::Local, Seed::Run, false);
+        let score = writer.form(points("Score"));
+        writer.form(points("Score#table"));
         let join = Some(Join { parent: RunId(0), hour: 5, evidence: Written::Only, carried: false });
         let run = writer.begin_run(RunId(1), RunStart { first: 5, reason: StartReason::Load, join, candidates: Vec::new(), branch: Some(1), loaded: Some(5) }).expect("run 1");
+        run.declare(TableSpec::state(TableId::Form(score), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
         run.declare(spec())
     };
     for hour in 5..=8 {
@@ -2462,8 +2479,13 @@ fn reopen_with_reuses_unchanged_runs_and_reads_appended_run() {
     writer.finish_run(RunId(1)).expect("finish 1");
     let bytes1: Arc<dyn crate::ReadAt + Send + Sync> = Arc::new(writer.into_sink());
 
-    let reopened = reader0.reopen_with(Arc::clone(&bytes1), Threads::Inline).expect("reopen_with");
-    let fresh = Reader::open_with(bytes1, Limits::ASSIGNED, Threads::Inline).expect("fresh open");
+    let fresh = Reader::open_with(Arc::clone(&bytes1), Limits::ASSIGNED, Threads::Inline).expect("fresh open");
+    let reopened = reader0.reopen_with(bytes1, Threads::Inline).expect("reopen_with");
+    snap0.0.lock().unwrap().clear();
+    let (_, facts) = reopened.facts().slice("session facts").unwrap();
+    let mut bytes = [0; 8];
+    facts.read_at(0, &mut bytes).expect("reopened facts use the newer snapshot");
+    assert_eq!(&bytes, b"campaign");
     assert_eq!(reopened.branches(), fresh.branches());
 
     let line_re = reopened.line(1, &Choices::default()).expect("reopened line");
