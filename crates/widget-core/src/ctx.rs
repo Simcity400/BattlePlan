@@ -125,19 +125,11 @@ impl<'a> Ctx<'a> {
         FlagSet::all(flagged.into_iter().all(|(name, room)| self.names_fit(name, role, room)))
     }
 
-    pub fn flag_set_short<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, Option<&'t str>, f32)> + Clone, role: TypeRole) -> FlagSet {
-        if self.flag_set(flagged.clone().into_iter().map(|(name, _, room)| (name, room)), role).named() {
-            return FlagSet::Named;
-        }
-        let shorts = flagged.into_iter().all(|(_, short, room)| short.is_some_and(|short| !short.is_empty() && self.names_fit(short, role, room)));
-        if self.names && shorts { FlagSet::Short } else { FlagSet::Bare }
-    }
-
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
         match (flag, set) {
             (false, _) => self.fit_words(text, role, max_width),
             (true, FlagSet::Bare) => None,
-            (true, FlagSet::Named | FlagSet::Short) => self.fit_entire(text, role, max_width).filter(|_| self.names),
+            (true, FlagSet::Named) => self.fit_entire(text, role, max_width).filter(|_| self.names),
         }
     }
 
@@ -264,7 +256,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn wrap_beside(&self, text: &str, role: TypeRole, width: f32, most: usize, flag: bool, set: FlagSet) -> Vec<ShapedText> {
-        if flag && set != FlagSet::Named {
+        if flag && set == FlagSet::Bare {
             return Vec::new();
         }
         self.wrap_within(text, role, width, most)
@@ -430,7 +422,6 @@ impl TextMeasure for Measure<'_> {
 pub enum FlagSet {
     #[default]
     Named,
-    Short,
     Bare,
 }
 
@@ -440,7 +431,7 @@ impl FlagSet {
     }
 
     pub fn named(self) -> bool {
-        self != FlagSet::Bare
+        self == FlagSet::Named
     }
 }
 

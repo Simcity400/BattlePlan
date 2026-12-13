@@ -185,12 +185,6 @@ mod tests {
         assert_eq!(unnamed.fit_beside(name, TypeRole::Body, whole, false, FlagSet::Bare).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name with no flag is the row's only name, so it stays");
         assert!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Bare).is_empty(), "a set of flags alone wraps no name");
         assert_eq!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Named).len(), 2, "a named set wraps a name onto the lines its row has");
-        let tagged = [("Vessin", Some("VES"), whole - 1.0), (name, Some("SPR"), whole - 1.0)];
-        assert_eq!(cx.flag_set_short(tagged, TypeRole::Body), FlagSet::Short, "a set too narrow for its names but wide enough for every short name or tag shows those");
-        assert_eq!(cx.flag_set_short([("Vessin", Some("VES"), whole), (name, Some("SPR"), whole)], TypeRole::Body), FlagSet::Named, "names that fit whole win over short names");
-        assert_eq!(cx.flag_set_short([("Vessin", Some("VES"), whole - 1.0), (name, None, whole - 1.0)], TypeRole::Body), FlagSet::Bare, "a set with a row lacking a short name stands as flags alone");
-        assert_eq!(unnamed.flag_set_short(tagged, TypeRole::Body), FlagSet::Bare, "and with country names off, so does every set");
-        assert!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Short).is_empty(), "a short name never wraps");
         let short = |name: &str, room: &str| cx.fit_words(name, TypeRole::Body, cx.text.width(room, &cx.ty(TypeRole::Body))).map(|t| glyph_text(&t));
         let header = cx.fit_whole("Counter-Intelligence", TypeRole::Body, width("Counter\u{2026}"));
         assert!(header.truncated, "a header shortened at a word boundary needs its full label on hover");
