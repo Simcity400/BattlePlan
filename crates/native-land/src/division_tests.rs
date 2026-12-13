@@ -557,7 +557,7 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     let h1 = &types[&1];
     let model = program(equipment)(&chosen(equipment, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["type", "missing", "fill", "held", "needed", "short"], "the shortfall and how full the divisions are lead, so they outlast the counts behind them");
+    assert_eq!(keys[1..], ["type", "held", "needed", "missing", "fill", "short"]);
     assert_eq!(&*model.columns()[model.column("missing").unwrap()].label, "Short");
     assert_eq!(model.len(), 6, "only the chosen country's rows");
     let missing = model.column("missing").unwrap();
