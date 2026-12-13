@@ -617,7 +617,7 @@ impl Chrome {
                         crate::popovers::header_tooltips(&ctx, &kit, app, shown.spots, &chooser, shown.pointer);
                     }
                     for (at, (tip, anchor, within)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, *within, shown.pointer);
+                        kit_ui::tooltip(&ctx, &kit, app_base::chrome_host::tooltip_id(at), tip, *anchor, *within, shown.pointer);
                     }
                 }
             } else {

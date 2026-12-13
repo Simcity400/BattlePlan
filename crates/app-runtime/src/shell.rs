@@ -1916,6 +1916,10 @@ impl Shell {
         self.pool.in_flight()
     }
 
+    pub(crate) fn still(&self) -> bool {
+        !self.redraw && !self.dashboard.turning() && !self.chrome.moving()
+    }
+
     pub fn settle(&mut self) {
         while self.pool.in_flight() > 0 {
             match self.pool.wait_one() {
