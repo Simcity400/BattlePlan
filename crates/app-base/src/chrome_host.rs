@@ -219,6 +219,7 @@ pub trait ChromeHost: PreparedPass {
     fn reduced(&self) -> bool;
     fn header_flag_size(&self) -> egui::Vec2;
     fn any_popover_open(&self) -> bool;
+    fn plate_holds_escape(&self) -> bool;
     fn note_input(&self, events: &[egui::Event]);
     fn catalogue_previews(&self) -> &[Preview];
     fn scroll_to(&mut self, points: f32);

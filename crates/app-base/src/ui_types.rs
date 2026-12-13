@@ -110,6 +110,7 @@ pub struct Preview {
     pub placement: PlacementId,
     pub view: ViewRef,
     pub rect: egui::Rect,
+    pub clip: egui::Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

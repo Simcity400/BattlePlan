@@ -206,6 +206,13 @@ impl Driver {
                     shell.popout_drawn += 1;
                 }
             }
+            let main = shell.take_window_asks().into_iter().map(|ask| (crate::shell::FullScreen::Main, ask));
+            let popout = shell.take_popout_window_asks().into_iter().map(|ask| (crate::shell::FullScreen::PopOut, ask));
+            for (full, ask) in main.chain(popout) {
+                if let crate::chrome::WindowAsk::FullScreen(on) = ask {
+                    shell.set_full_screen(on.then_some(full));
+                }
+            }
             if !app.is_empty() {
                 dt = 0.0;
                 continue;

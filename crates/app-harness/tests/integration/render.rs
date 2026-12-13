@@ -1047,6 +1047,33 @@ fn a_widget_fade_multiplies_its_scene_opacity_and_outlasts_the_scene_s_patches()
     assert!(shoot(1.0, 0.0, false) == shoot(0.0, 1.0, false), "a widget faded out still drew");
 }
 
+fn a_widget_clip_hides_what_lies_outside_it_on_every_layer_until_it_is_cleared() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let empty = off.shot(&gpu);
+    let at = |shot: &Shot, x: usize, y: usize| {
+        let i = (y * shot.width as usize + x) * 4;
+        shot.rgba[i..i + 4].to_vec()
+    };
+    for layer in [Layer::Page, Layer::Overlay] {
+        let id = off.renderer.add_widget(Placement { layer, ..full() }).expect("a widget handle");
+        let mut s = Scene::new();
+        s.reconcile(paint(0xd23c3c), Fades::NONE);
+        off.renderer.apply(id, &s.patch()).expect("the patch applies");
+        off.renderer.set_clip(id, Some(Rect::new(0.0, 40.0, SIZE.0 as f32, 60.0))).expect("a live handle");
+        let clipped = off.shot(&gpu);
+        assert!(at(&clipped, 50, 50) != at(&empty, 50, 50), "{layer:?}: the widget still draws inside its clip");
+        assert_eq!(at(&clipped, 50, 30), at(&empty, 50, 30), "{layer:?}: the widget drew above its clip");
+        assert_eq!(at(&clipped, 50, 70), at(&empty, 50, 70), "{layer:?}: the widget drew below its clip");
+        off.renderer.set_clip(id, None).expect("a live handle");
+        let whole = off.shot(&gpu);
+        assert!(at(&whole, 50, 30) != at(&empty, 50, 30) && at(&whole, 50, 70) != at(&empty, 50, 70), "{layer:?}: clearing the clip left part of the widget hidden");
+        off.renderer.remove_widget(id).expect("a live handle");
+    }
+}
+
 fn culled_live_glass_asks_for_no_capture() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
@@ -1177,9 +1204,9 @@ fn what_fits_is_rounded_down_and_fixed_bindings_are_checked_at_construction() {
             Ok(_) => added += 1,
             Err(e) => break e,
         }
-        assert!(added <= 100_003 / 48, "the widget table grew past the binding limit");
+        assert!(added <= 100_003 / 64, "the widget table grew past the binding limit");
     };
-    assert_eq!(refused, RenderError::BeyondDevice { buffer: Buffer::WidgetTable, required: (added + 1) * 48, limit: 100_003 / 48 * 48 });
+    assert_eq!(refused, RenderError::BeyondDevice { buffer: Buffer::WidgetTable, required: (added + 1) * 64, limit: 100_003 / 64 * 64 });
     let _ = off.shot(&odd);
     let small = Gpu::with_limits(wgpu::Limits { max_storage_buffer_binding_size: 69_000, ..wgpu::Limits::default() }).expect("a device with a small binding limit");
     let want = OptionsError::BindingBeyondDevice { binding: "ramps", required: 69_632, limit: 69_000 / 16 * 16 };
@@ -1890,6 +1917,7 @@ fn marks_order_clips_clocks_and_fades() {
     a_turning_arc_turns_by_the_renderer_clock_with_no_patch_and_keeps_its_host_drawing_while_shown();
     a_hatch_composites_at_authored_alpha_then_takes_the_widget_opacity_once();
     a_widget_fade_multiplies_its_scene_opacity_and_outlasts_the_scene_s_patches();
+    a_widget_clip_hides_what_lies_outside_it_on_every_layer_until_it_is_cleared();
 }
 
 #[test]

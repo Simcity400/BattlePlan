@@ -340,10 +340,6 @@ pub fn column_faces(chosen: GalleryColumns, fits: usize) -> Vec<ColumnFace> {
         .collect()
 }
 
-fn inside(rect: egui::Rect, view: egui::Rect) -> bool {
-    rect.width() >= 1.0 && rect.height() >= 1.0 && view.contains_rect(rect)
-}
-
 pub(crate) fn search_id() -> Id {
     Id::new("picker query")
 }
@@ -621,13 +617,13 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     if gallery {
         if let Some(view) = out.rect_of(body_key) {
             for card in shown.iter().filter(|card| card.available(unavailable) && !card.views[0].map) {
-                if let Some(rect) = out.whole_rect_of(tile_key(card.kind)).filter(|rect| inside(*rect, view)) {
-                    live.push(Preview { placement: crate::dashboard::preview(slot(card.kind)), view: card.first(unavailable).view.clone(), rect });
+                if let Some(rect) = out.whole_rect_of(tile_key(card.kind)).filter(|rect| rect.intersect(view).is_positive()) {
+                    live.push(Preview { placement: crate::dashboard::preview(slot(card.kind)), view: card.first(unavailable).view.clone(), rect, clip: view });
                 }
             }
         }
     } else if let (Some(view), Some(rect)) = (selected_view.filter(|view| (shape.details || pane == Pane::Details) && addable(view, unavailable) && !view.map), out.rect_of(preview_key)) {
-        live.push(Preview { placement: crate::dashboard::preview(0), view: view.view.clone(), rect });
+        live.push(Preview { placement: crate::dashboard::preview(0), view: view.view.clone(), rect, clip: rect });
     }
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| data.insert_temp(previews_id(), Shown { previews: live, pass }));

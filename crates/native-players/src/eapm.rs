@@ -78,64 +78,46 @@ pub static GRAPH: View = View {
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };
 
-macro_rules! orders {
+macro_rules! counted {
     () => {
-        "Orders are the gameplay commands players give the game, such as moving units, starting production or picking a focus; clicks, selection and camera moves are not orders."
-    };
-}
-
-macro_rules! left_out {
-    () => {
-        "Orders given while paused and time spent paused are left out; time is real time while the game runs unpaused. Turn on Include Paused for plain APM: every order, paused or not, over all real time present."
-    };
-}
-
-macro_rules! counted_in {
-    () => {
-        "Orders given while paused count, and time is all real time present, paused or not. Turn off Include Paused for eAPM, which leaves out paused orders and paused time."
-    };
-}
-
-macro_rules! axis {
-    () => {
-        "On the graph, Time picks real time, where each point is the rate over the last minute of play so the line reads the same at every game speed, or game time, where each point is one game hour's own rate."
+        "Only actions that reach the server count, like moving a unit; clicks and camera moves don't."
     };
 }
 
 macro_rules! bound {
     () => {
-        "Orders that cannot be confirmed as player gameplay orders are left out, and the figure is then shown as at least its value."
+        "\u{2265} means some orders couldn't be confirmed."
     };
 }
 
 const COUNTRY_HINTS: &[(&str, &str)] = &[
-    (EAPM.key, concat!("Effective actions per minute: the country's orders per minute of play since the stretch began. ", orders!(), " ", left_out!(), " Co-op players on one country are added together and their time counts once. ", axis!(), " ", bound!())),
-    (ORDERS.key, concat!("Orders the country's players gave while unpaused since the stretch began. ", orders!(), " ", bound!())),
-    (PAUSED.key, "Orders the country's players gave while the game was paused. eAPM leaves them out; Include Paused counts them."),
-    (PLAYED.key, "Real time the game ran unpaused while a player of this country was present, since the stretch began. Co-op players count once."),
+    (EAPM.key, concat!("Orders per minute of unpaused play since the stretch began, co-op players combined. ", counted!(), " ", bound!())),
+    (ORDERS.key, concat!("Orders given while unpaused since the stretch began. ", counted!(), " ", bound!())),
+    (PAUSED.key, "Orders given while paused. Counted only with Include Paused."),
+    (PLAYED.key, "Unpaused time with a player present since the stretch began."),
 ];
 
 const COUNTRY_HINTS_PAUSED: &[(&str, &str)] = &[
-    (EAPM.key, concat!("Actions per minute: every order the country's players gave, paused or not, per minute a player was present since the stretch began. ", orders!(), " ", counted_in!(), " Co-op players on one country are added together and their time counts once. ", axis!(), " ", bound!())),
-    (ORDERS.key, concat!("Every order the country's players gave since the stretch began, paused or not. ", orders!(), " ", bound!())),
-    (PAUSED.key, "The orders among Actions given while the game was paused."),
-    (PLAYED.key, "All recorded real time a player of this country was present since the stretch began, paused or not. Co-op players count once."),
+    (EAPM.key, concat!("Orders per minute with a player present since the stretch began, paused or not, co-op players combined. ", counted!(), " ", bound!())),
+    (ORDERS.key, concat!("Orders since the stretch began, paused or not. ", counted!(), " ", bound!())),
+    (PAUSED.key, "Orders given while paused."),
+    (PLAYED.key, "Time with a player present since the stretch began, paused or not."),
 ];
 
 const PLAYER_HINTS: &[(&str, &str)] = &[
-    (PLAYER.key, "The player's in-game name. Co-op players on one country each have their own row."),
-    (EAPM.key, concat!("Effective actions per minute: this player's orders per minute they played since the stretch began. ", orders!(), " ", left_out!(), " ", bound!())),
-    (ORDERS.key, concat!("Orders this player gave while unpaused since the stretch began. ", orders!(), " ", bound!())),
-    (PAUSED.key, "Orders this player gave while the game was paused. eAPM leaves them out; Include Paused counts them."),
-    (PLAYED.key, "Real time the game ran unpaused while this player was present for the country, since the stretch began."),
+    (PLAYER.key, "The player's in-game name. Co-op players each get their own row."),
+    (EAPM.key, concat!("This player's orders per minute of unpaused play since the stretch began. ", counted!(), " ", bound!())),
+    (ORDERS.key, concat!("Orders this player gave while unpaused since the stretch began. ", counted!(), " ", bound!())),
+    (PAUSED.key, "Orders this player gave while paused. Counted only with Include Paused."),
+    (PLAYED.key, "Unpaused time this player was present since the stretch began."),
 ];
 
 const PLAYER_HINTS_PAUSED: &[(&str, &str)] = &[
-    (PLAYER.key, "The player's in-game name. Co-op players on one country each have their own row."),
-    (EAPM.key, concat!("Actions per minute: every order this player gave, paused or not, per minute they were present since the stretch began. ", orders!(), " ", counted_in!(), " ", bound!())),
-    (ORDERS.key, concat!("Every order this player gave since the stretch began, paused or not. ", orders!(), " ", bound!())),
-    (PAUSED.key, "The orders among Actions given while the game was paused."),
-    (PLAYED.key, "All recorded real time this player was present for the country since the stretch began, paused or not."),
+    (PLAYER.key, "The player's in-game name. Co-op players each get their own row."),
+    (EAPM.key, concat!("This player's orders per minute they were present since the stretch began, paused or not. ", counted!(), " ", bound!())),
+    (ORDERS.key, concat!("Orders this player gave since the stretch began, paused or not. ", counted!(), " ", bound!())),
+    (PAUSED.key, "Orders this player gave while paused."),
+    (PLAYED.key, "Time this player was present since the stretch began, paused or not."),
 ];
 
 const TABLE_LOOK: TableLook = TableLook {

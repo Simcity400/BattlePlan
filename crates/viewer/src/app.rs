@@ -794,6 +794,8 @@ pub struct Viewer {
     map_mode: viewer_map_modes::map_mode::MapMode,
     diplomatic_selected: Option<u32>,
     ground_selection: Option<ground_click::Outline>,
+    escape_kept: bool,
+    escape_find: bool,
     map_click_at: Option<[f32; 2]>,
     picker: picker::PickerState,
     picker_error: Option<String>,
@@ -1472,6 +1474,8 @@ impl Viewer {
             map_mode,
             diplomatic_selected: None,
             ground_selection: None,
+            escape_kept: false,
+            escape_find: false,
             map_click_at: None,
             picker: Default::default(),
             picker_error: None,
@@ -5003,14 +5007,19 @@ impl Viewer {
         if escape && !held_pointer && !self.start_pick.choosing() && !find_visible {
             if self.combat.tactics_open {
                 self.combat.tactics_open = false;
+                self.escape_kept = true;
             } else {
+                let open = self.combat.is_open();
                 self.combat.close();
-                self.unit_selection.clear();
-                self.ground_selection = None;
-                self.air_selection.clear();
-                self.fleet_selection.clear();
+                let units = self.unit_selection.clear();
+                let ground = self.ground_selection.take().is_some();
+                let air = self.air_selection.clear();
+                let fleets = self.fleet_selection.clear();
+                self.escape_kept |= open || units || ground || air || fleets;
             }
         }
+        self.escape_kept |= escape && (held_pointer || self.start_pick.choosing());
+        self.escape_find |= escape && find_visible;
         let paused_motion = self.paused_motion();
         let presentation_time = self
             .capture
@@ -7615,6 +7624,11 @@ impl Viewer {
 
     pub(crate) fn pointer_grabbed(&self) -> bool {
         self.pointer_grabbed
+    }
+
+    pub(crate) fn take_escape_kept(&mut self) -> bool {
+        let closed_find = std::mem::take(&mut self.escape_find) && !self.picker.find.open;
+        std::mem::take(&mut self.escape_kept) || closed_find
     }
 
     pub(crate) fn release_input(&mut self, ctx: &egui::Context) {
