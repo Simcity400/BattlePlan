@@ -20,6 +20,7 @@ pub const RANK_CHANGES: &str = "Rank Changes";
 pub const ALWAYS: &str = "Always Shown";
 pub const NAMES: &str = "Names";
 pub const NO_ROOM: &str = "Widen the widget to show this column";
+pub const HIDDEN_FOR_ROOM: &str = "Hidden For Room";
 
 pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every Column"), (BarsMode::Sorted, "Sorted Column"), (BarsMode::Off, "Off")];
 pub const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
@@ -69,9 +70,8 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
             let key = egui::Id::new(("table column", &*column.key));
             let (rect, handle) = line(m, key, label, column.locked, |m| {
                 if column.cramped {
-                    m.status_icon(key.with("cramped"), Icon::Info, NO_ROOM);
-                }
-                if !column.locked && let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
+                    hidden_for_room(m, key.with("cramped"));
+                } else if !column.locked && let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
                     acts.push(put(menu, set, menu.shown(&column.key, shown)));
                 }
             });
@@ -195,6 +195,13 @@ fn line(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, locked: bool, control
         controls,
     );
     (rect, handle)
+}
+
+fn hidden_for_room(m: &mut menu::Menu<'_>, id: egui::Id) {
+    let ink = m.kit.c.overlay_quiet_ink;
+    let (response, ()) = m.hit(id, menu::Look::Bare, egui::Sense::hover() | egui::Sense::focusable_noninteractive(), build::centred(build::row(0.0)), |m, _| m.text(HIDDEN_FOR_ROOM, TypeRole::Body, ink));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, HIDDEN_FOR_ROOM));
+    kit_ui::reason_tip(response, &m.kit, NO_ROOM);
 }
 
 fn under(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, controls: impl FnOnce(&mut menu::Menu<'_>)) {
