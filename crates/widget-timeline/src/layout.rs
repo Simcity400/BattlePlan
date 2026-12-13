@@ -1685,17 +1685,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
                 let w = edge.min(xe0 - x0);
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(xe0 - w, y0, xe0, y1)), radius: 0.0 });
             }
-            let stroke = (f64::from(st.mark_stroke) * scale.grain) as f32;
-            if !it.open && last.until == Until::Seen {
-                let cap = if lane.kind == Kind::Group { c.cx.ink(st.chevron_mark) } else { ink_of(drawn(c.series, first.paint), cx) };
-                out.push(Mark::Rect { rect: Tween::from(Rect::new(xe0 - stroke.min(xe0 - x0), y0, xe0, y1)), radius: 0.0, ink: cap });
-            }
-            if first.since == Since::HeldBefore {
-                let lead = (f64::from(st.event_size) * scale.grain) as f32;
-                let rule = st.group_rule_height.min(bar_h);
-                let r0 = (mid - f32::midpoint(rule, 0.0)).round();
-                out.push(Mark::Rect { rect: Tween::from(Rect::new(x0 - lead, r0, x0, r0 + rule)), radius: 0.0, ink: faded(ink, st.lighter_opacity) });
-            }
             (y0, y1)
         }
     };
@@ -1706,6 +1695,11 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         out.push(Mark::Text { origin: Tween::from(Point::new(lx, y)), text: shown, ink: on });
         let id = last.id;
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("label {id}"), shown: Shown::of(said.look) });
+    }
+    if it.shape == Shape::Bar && hours >= tick_hours && !it.open && last.until == Until::Seen {
+        let stroke = (f64::from(st.mark_stroke) * scale.grain) as f32;
+        let cap = if lane.kind == Kind::Group { cx.ink(st.chevron_mark) } else { ink_of(drawn(c.series, first.paint), cx) };
+        out.push(Mark::Rect { rect: Tween::from(Rect::new(xe0 - stroke.min(xe0 - x0), y0, xe0, y1)), radius: 0.0, ink: cap });
     }
     if place == Place::After
         && let Some((text, look)) = label_of(it, caches)

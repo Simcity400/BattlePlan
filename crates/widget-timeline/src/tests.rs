@@ -112,7 +112,7 @@ fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_t
 }
 
 #[test]
-fn ended_runs_end_in_a_cap_held_runs_lead_in_points_take_their_colour_and_spread_apart() {
+fn ended_runs_end_in_a_cap_points_take_their_colour_and_spread_apart() {
     let kit = Kit::new();
     let st = &kit.styles.timeline;
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
@@ -133,7 +133,6 @@ fn ended_runs_end_in_a_cap_held_runs_lead_in_points_take_their_colour_and_spread
     let end = l.x(FIRST + YEAR + 1);
     let colour = Paint::Series(0).resolve(&kit.tokens);
     assert!(rects.iter().any(|(r, ink)| (r.x1 - end).abs() < 0.5 && r.width() > 0.0 && ink.a() == colour.a()), "the ended run closes with a cap in its full colour: {rects:?}");
-    assert!(rects.iter().any(|(r, _)| r.x1 <= l.x(FIRST) + 0.5 && r.x0 < l.x(FIRST) - 1.0 && r.height() < st.bar_height), "a run held when the recording began leads in from before it: {rects:?}");
     let traits = l.placed(&RowKey::from("traits")).unwrap();
     let diamonds: Vec<(f32, Color)> = traits.points.iter().flat_map(|p| p.marks.iter().filter_map(move |mk| if let Mark::Diamond { centre, fill, .. } = mk { Some((p.at, centre.x, *fill)) } else { None })).map(|(at, dx, fill)| (l.to_panel(traits, Rect::new(at, 0.0, at, 0.0), true).x0 + dx, fill)).collect();
     assert_eq!(diamonds.len(), 2);
