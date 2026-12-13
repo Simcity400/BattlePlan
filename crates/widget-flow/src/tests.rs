@@ -90,6 +90,11 @@ fn of_two_senders_the_recording_paints_alike_the_later_s_links_are_striped_and_a
     let d = draw(&kit, &m, 640.0, 320.0);
     let striped = |from: &str| placed(&d.layout, &ribbon(from, "ARV")).marks.iter().any(|mk| matches!(mk, Mark::Stripes { .. }));
     assert_eq!((striped("BEL"), striped("COR"), striped("DRA")), (false, true, false), "the later of two senders the recording paints alike takes stripes across its links");
+    let keys: Vec<(String, widget_core::paint::Pattern)> = d.layout.fixed.legend.as_ref().expect("a sender-tinted flow keys its colours").1.iter().map(|e| (e.label.clone(), e.pattern)).collect();
+    let solid = widget_core::paint::Pattern::Solid;
+    assert_eq!(keys, [("Belmont".to_owned(), solid), ("Cordia".to_owned(), widget_core::paint::Pattern::Striped), ("Dravia".to_owned(), solid)], "each sender's colour has a key, the striped one striped");
+    let link_ink = placed(&d.layout, &ribbon("DRA", "ARV")).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.with_alpha(1.0)) } else { None }).unwrap();
+    assert_eq!(d.layout.fixed.legend.as_ref().unwrap().1[2].colour.with_alpha(1.0), link_ink, "a key is its sender's link colour");
 
     let edge = cx.ink(cx.styles.flow.lit_edge_mark);
     for how in ["hovered", "focused"] {

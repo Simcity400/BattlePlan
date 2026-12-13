@@ -840,10 +840,29 @@ fn ends_names(c: &Ctxs<'_, '_>, link: &crate::plan::Link) -> (String, String) {
     (end_name(c.model, c.cols, c.plan, &link.from), end_name(c.model, c.cols, c.plan, &link.to))
 }
 
-fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], alike: &[RowKey], cx: &Ctx<'_>) -> Vec<LegendEntry> {
+fn sender_keys(c: &Ctxs<'_, '_>) -> Vec<LegendEntry> {
+    let mut keys: Vec<(&RowKey, f64)> = Vec::new();
+    for (link, value) in c.plan.links.iter().zip(&c.now.links) {
+        let End::Node(k) = &link.from else { continue };
+        let amount = value.measured().map_or(0.0, |v| v.approx_f64().abs());
+        match keys.iter_mut().find(|(seen, _)| *seen == k) {
+            Some((_, sum)) => *sum += amount,
+            None => keys.push((k, amount)),
+        }
+    }
+    keys.into_iter()
+        .map(|(k, size)| {
+            let from = End::Node(k.clone());
+            let pattern = if c.alike.contains(k) { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
+            LegendEntry { pattern, ..LegendEntry::new(end_name(c.model, c.cols, c.plan, &from), band_ink(c, &from)) }.sized(Some(size))
+        })
+        .collect()
+}
+
+fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], alike: &[RowKey], senders: Vec<LegendEntry>, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let shown = |fields: &[&str], s: &[Shown]| nodes.iter().chain(links).any(|p| p.marks.iter().any(|m| matches!(m, Mark::Shown { field, shown } if fields.contains(field) && s.contains(shown))));
     let spec = &model.spec.0;
-    let mut entries = Vec::new();
+    let mut entries = senders;
     if spec.legend.is_some() && spec.tint == Tint::Own && cols.parts.len() > 1 {
         let size = |c: usize| (0..model.edges.rows().len()).filter_map(|e| model.edges.cell(e, c).value().and_then(widget_core::Value::measured)).map(|f| f.approx_f64().abs()).sum::<f64>();
         for &(c, p) in &cols.parts {
@@ -1087,13 +1106,14 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
         let side_w = cx.styles.legend.side_width;
-        let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
+        let senders = if model.spec.0.tint == Tint::Sender { sender_keys(&c) } else { Vec::new() };
+        let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, senders, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };
         let striped_parts = if model.spec.0.tint == Tint::Own { alike } else { Vec::new() };
         (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend, striped_parts)
     };
-    let guess = if parts || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
+    let guess = if parts || model.spec.0.tint == Tint::Sender || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
     let first = pass(guess);
     let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts) = if first.6 == guess { first } else { pass(first.6) };
     let legend_rect = match at {
