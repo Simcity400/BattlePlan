@@ -5462,6 +5462,7 @@ pub struct HeatMatrixStyle {
     pub margin_max_width: f32,
     pub figure_digits: u32,
     pub square_least_count: u32,
+    pub ramp_mid_width: f32,
     pub own_dot: f32,
     pub hover_stroke: f32,
     pub cell_text_pad: f32,
@@ -5519,6 +5520,7 @@ impl HeatMatrixStyle {
         margin_max_width: 48.0,
         figure_digits: 3,
         square_least_count: 3,
+        ramp_mid_width: 2.0,
         own_dot: 4.0,
         hover_stroke: 1.5,
         cell_text_pad: 4.0,
@@ -5576,6 +5578,7 @@ impl HeatMatrixStyle {
             margin_max_width: scale.px(d.margin_max_width),
             figure_digits: d.figure_digits,
             square_least_count: d.square_least_count,
+            ramp_mid_width: scale.px(d.ramp_mid_width),
             own_dot: scale.px(d.own_dot),
             hover_stroke: scale.px(d.hover_stroke),
             cell_text_pad: scale.px(d.cell_text_pad),
@@ -5607,7 +5610,7 @@ impl HeatMatrixStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "squareLeastCount", "ownDot", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "marginRule", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "emptyMark", "blankGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "squareLeastCount", "rampMidWidth", "ownDot", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "marginRule", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "emptyMark", "blankGround", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5635,6 +5638,7 @@ impl HeatMatrixStyle {
             margin_max_width: t.real("marginMaxWidth")?,
             figure_digits: t.whole("figureDigits")?,
             square_least_count: t.whole("squareLeastCount")?,
+            ramp_mid_width: t.real("rampMidWidth")?,
             own_dot: t.real("ownDot")?,
             hover_stroke: t.real("hoverStroke")?,
             cell_text_pad: t.real("cellTextPad")?,

@@ -956,6 +956,7 @@
    "marginMaxWidth",
    "figureDigits",
    "squareLeastCount",
+   "rampMidWidth",
    "ownDot",
    "hoverStroke",
    "cellTextPad",

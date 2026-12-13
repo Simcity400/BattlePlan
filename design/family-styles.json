@@ -1089,6 +1089,7 @@
   "marginMaxWidth": 48,
   "figureDigits": 3,
   "squareLeastCount": 3,
+  "rampMidWidth": 2,
   "ownDot": 4,
   "hoverStroke": 1.5,
   "cellTextPad": 4,

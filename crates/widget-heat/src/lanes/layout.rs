@@ -839,6 +839,18 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         }
         None => legend::Placed::default(),
     };
+    let window_lanes: Vec<&RowKey> = {
+        let first = order.partition_point(|&i| tops[i].0 + tops[i].1 <= scroll);
+        let end = order.partition_point(|&i| tops[i].0 < scroll + whole).max(first);
+        order[first..end].iter().filter(|&&i| !facts::is_section(model, i)).map(|&i| &model.lanes.rows()[i].key).collect()
+    };
+    let (legend, legend_marks) = match (geo.legend, shown_first(model, &index, &window_lanes, &legend, geo.start)) {
+        (Some((r, at)), Some(lead)) if at != LegendAt::Side && legend_marks.hits.iter().any(|(_, id, _)| widget_core::legend_toggle::is_more(id)) => {
+            let placed = legend::place(&lead, r, widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx), st.legend_step_width, st.legend_ramp_radius, cx);
+            (lead, placed)
+        }
+        _ => (legend, legend_marks),
+    };
     let next_index = next.map(|n| Index::of(n, None));
     let frame = Frame { model, next, next_index, geo: &geo, census: &census, series: &series };
     let mut chrome = Stamp::fresh();
@@ -892,13 +904,6 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         }
         visible.push(placed);
     }
-    let (legend, legend_marks) = match (geo.legend, shown_first(model, &index, &visible, &legend, geo.start)) {
-        (Some((r, at)), Some(lead)) if at != LegendAt::Side && legend_marks.hits.iter().any(|(_, id, _)| widget_core::legend_toggle::is_more(id)) => {
-            let placed = legend::place(&lead, r, widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx), st.legend_step_width, st.legend_ramp_radius, cx);
-            (lead, placed)
-        }
-        _ => (legend, legend_marks),
-    };
     let gap_bridges = gap_bridges(model, &geo, cx);
     let next_scores = next.map(|n| Index::of_scores(n, None));
     let detail = detail_area.zip(model.lanes.rows().first()).and_then(|(area, lane)| crate::lanes::scores::place(model, next, &scores, next_scores.as_ref(), &lane.key, &geo, area, cx));
@@ -953,10 +958,10 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     }
 }
 
-fn shown_first(model: &LanesModel, index: &Index, visible: &[PlacedLane], legend: &Legend, from: i32) -> Option<Legend> {
+fn shown_first(model: &LanesModel, index: &Index, lanes: &[&RowKey], legend: &Legend, from: i32) -> Option<Legend> {
     let mut seen: Vec<&Arc<str>> = Vec::new();
-    for p in visible.iter().filter(|p| p.section.is_none()) {
-        for r in index.runs(model, &p.key).filter(|r| r.last(model.hour) >= from) {
+    for key in lanes {
+        for r in index.runs(model, key).filter(|r| r.last(model.hour) >= from) {
             let keys: Vec<&Arc<str>> = match &r.tile {
                 crate::lanes::model::Tile::Category(k) => vec![k],
                 crate::lanes::model::Tile::Parts(parts) => parts.iter().map(|(k, _)| k).collect(),

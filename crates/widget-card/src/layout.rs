@@ -690,6 +690,8 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
         let n = spec.heroes.len();
         let avail = (right - x0).max(0.0);
         let per = if n == 0 { 1 } else { ((avail / st.hero_min_width).floor() as usize).clamp(1, n) };
+        let two = model.rows.is_empty() && n >= 4 && n % 2 == 0 && per >= n / 2 && body.height() - st.pad_top >= st.hero_height + st.hero_height;
+        let per = if two { n / 2 } else { per };
         let column = avail / per as f32;
         let lines = n.div_ceil(per);
         let height = if n == 0 && flag.is_none() { 0.0 } else { (lines.max(1) as f32 * st.hero_height).max(st.flag_top + st.flag_h) };

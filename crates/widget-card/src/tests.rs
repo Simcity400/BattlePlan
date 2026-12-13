@@ -583,6 +583,24 @@ fn a_list_of_one_leading_section_draws_no_head_and_its_count_goes_to_the_foot_an
     assert!(tip.sub.is_none(), "and its hover card no longer repeats it");
 }
 
+#[test]
+fn a_card_of_four_figures_and_nothing_else_lays_them_two_by_two_when_it_has_the_height() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    for (k, label) in [("rec", "Recorded"), ("play", "Playing"), ("pause", "Paused"), ("count", "Pauses")] {
+        b.hero(k, label, Format::Integer, known(30));
+    }
+    let m = b.build().unwrap().into_model();
+    let rows = |w: f32, h: f32| {
+        let d = draw(&kit, &m, w, h);
+        let mut tops: Vec<i32> = d.layout.head.heroes.iter().map(|h| h.rect.y0 as i32).collect();
+        tops.dedup();
+        tops.len()
+    };
+    assert_eq!(rows(800.0, 260.0), 2, "with room for two rows the four figures sit two by two, not in a thin strip");
+    assert_eq!(rows(800.0, 120.0), 1, "a short card keeps them in one row");
+}
+
 fn focus_card() -> CardModel {
     let mut b = CardBuilder::new(HOUR, "Progress", Format::Number(NumberFormat::new(2).percent(Percent::Fraction)));
     b.art_shape(ArtShape::Square);
