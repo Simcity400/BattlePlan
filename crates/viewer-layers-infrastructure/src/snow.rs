@@ -519,7 +519,7 @@ impl Snow {
             target.begin(grid, continuity)?;
             (self.parting, self.reset) = (Some(continuity), false);
         }
-        while let Some((rows, columns)) = self.owed.run_in(size, self.in_view.as_ref()) {
+        while let Some((rows, columns)) = self.owed.run_in(size, None) {
             let started = Instant::now();
             let bytes = rows.len() * columns.len() * 4;
             target.rect(grid, rows.clone(), columns)?;

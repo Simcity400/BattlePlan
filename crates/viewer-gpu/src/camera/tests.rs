@@ -575,3 +575,29 @@ fn fixed5_camera_distances_convert_the_stored_integer_before_dividing_in_single_
     );
     assert_eq!(fixed5_camera_distance(90_000_000), 900.0);
 }
+
+#[test]
+fn reference_height_keeps_world_scale_constant_across_window_sizes() {
+    let mut defines = MapDefines::test();
+    defines.reference_height = 1080.0;
+    let cam = Camera {
+        center: [2800.0, 1000.0],
+        height: 400.0,
+        map: MapSize::TEST,
+        defines,
+        pose: Pose::Map,
+    };
+    let a = [2800.0, WATER_HEIGHT, 1000.0];
+    let b = [2810.0, WATER_HEIGHT, 1000.0];
+    let span = |vp: [u32; 2]| {
+        let p0 = cam.project(a, vp).unwrap();
+        let p1 = cam.project(b, vp).unwrap();
+        (p1[0] - p0[0]).hypot(p1[1] - p0[1])
+    };
+    let full = span([1920, 1080]);
+    let small = span([600, 400]);
+    assert!(
+        (full - small).abs() < 1e-3,
+        "world pixels per unit stay constant when resizing the map window: full={full}, small={small}"
+    );
+}

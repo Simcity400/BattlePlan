@@ -227,12 +227,12 @@ impl Presentation {
     }
 
     pub fn takes_parts(&self, snow: &SnowMud, continuity: Continuity) -> bool {
-        continuity == Continuity::Reset
-            || (self.size == [snow.width, snow.height]
-                && !self.texels.is_empty()
-                && self.refresh.is_none()
-                && snow.refresh.is_none()
-                && !self.dirty)
+        continuity == Continuity::Continue
+            && self.size == [snow.width, snow.height]
+            && !self.texels.is_empty()
+            && self.refresh.is_none()
+            && snow.refresh.is_none()
+            && !self.dirty
     }
 
     pub fn begin_parts(&mut self, snow: &SnowMud, continuity: Continuity) -> io::Result<()> {
@@ -1072,5 +1072,20 @@ mod tests {
         assert!(player.changing());
         player.advance(33.5, 1.0).unwrap();
         assert!(!player.changing());
+    }
+
+    #[test]
+    fn takes_parts_refuses_reset_and_refresh_grids() {
+        let mut player = Presentation::default();
+        let refreshed = snapshot(10, 20, 1);
+        assert!(
+            !player.takes_parts(&refreshed, Reset),
+            "Reset must upload the whole snow grid so bands outside the initial view are never stranded"
+        );
+        player.set_shared(&refreshed, Reset).unwrap();
+        assert!(
+            !player.takes_parts(&refreshed, Continue),
+            "refreshed weather grids must stay on the whole-grid fade path"
+        );
     }
 }

@@ -79,6 +79,7 @@ pub struct MapDefines {
     pub map_objects_cutoff: f32,
     pub railway_cutoff: f32,
     pub railway_cutoff_speed: f32,
+    pub reference_height: f32,
 }
 
 impl MapDefines {
@@ -176,6 +177,7 @@ impl MapDefines {
             map_objects_cutoff: number("DRAW_MAP_OBJECTS_CUTOFF")?,
             railway_cutoff: number("RAILWAY_CAMERA_CUTOFF")?,
             railway_cutoff_speed: number("RAILWAY_CAMERA_CUTOFF_SPEED")?,
+            reference_height: 0.0,
         })
     }
 
@@ -218,6 +220,7 @@ impl MapDefines {
             map_objects_cutoff: 1050.0,
             railway_cutoff: 315.0,
             railway_cutoff_speed: 3.5,
+            reference_height: 0.0,
         }
     }
 }
@@ -317,6 +320,19 @@ impl Camera {
         self.free().map_or(Lens::MAP, |free| free.lens)
     }
 
+    pub fn lens_for(&self, viewport: [u32; 2]) -> Lens {
+        let mut lens = self.lens();
+        if self.free().is_none()
+            && self.defines.reference_height.is_finite()
+            && self.defines.reference_height > 0.0
+        {
+            let half_tan = (lens.fov_y * 0.5).tan()
+                * (viewport[1].max(1) as f32 / self.defines.reference_height);
+            lens.fov_y = (2.0 * half_tan.atan()).clamp(0.05, 1.25);
+        }
+        lens
+    }
+
     pub fn eye(&self) -> [f32; 3] {
         match self.pose {
             Pose::Map => [
@@ -390,11 +406,11 @@ impl Camera {
     }
 
     pub fn view_projection(&self, viewport: [u32; 2]) -> [[f32; 4]; 4] {
-        multiply(self.view(), projection(self.lens(), aspect(viewport)))
+        multiply(self.view(), projection(self.lens_for(viewport), aspect(viewport)))
     }
 
     pub fn projection(&self, viewport: [u32; 2]) -> [[f32; 4]; 4] {
-        projection(self.lens(), aspect(viewport))
+        projection(self.lens_for(viewport), aspect(viewport))
     }
 
     pub fn inverse(&self, viewport: [u32; 2]) -> Option<[[f32; 4]; 4]> {
@@ -522,7 +538,7 @@ impl Camera {
         let height = viewport[1].max(1) as f32;
         let ndc_x = screen[0] / width * 2.0 - 1.0;
         let ndc_y = 1.0 - screen[1] / height * 2.0;
-        let y_scale = 1.0 / (self.lens().fov_y * 0.5).tan();
+        let y_scale = 1.0 / (self.lens_for(viewport).fov_y * 0.5).tan();
         let view = [ndc_x * aspect(viewport) / y_scale, ndc_y / y_scale, 1.0];
         let Basis { right, up, forward } = self.basis();
         [
@@ -552,7 +568,7 @@ impl Camera {
     }
 
     pub fn ray_at_ndc(&self, [x, y]: [f32; 2], viewport: [u32; 2]) -> [f32; 3] {
-        let lens = self.lens();
+        let lens = self.lens_for(viewport);
         let tangent = (lens.fov_y * 0.5).tan();
         let reciprocal_w = 1.0 / (1.0 / lens.near);
         let view = [
@@ -615,7 +631,12 @@ impl Camera {
             defines,
             pose: Pose::Map,
         };
-        let span = |height: f32| at(height).visible_ground(viewport, 0.0).map(|rect| [rect[1], rect[3]]);
+        let opening_viewport = if defines.reference_height.is_finite() && defines.reference_height > 0.0 {
+            [viewport[0], viewport[1].max(defines.reference_height.round() as u32)]
+        } else {
+            viewport
+        };
+        let span = |height: f32| at(height).visible_ground(opening_viewport, 0.0).map(|rect| [rect[1], rect[3]]);
         let deep = |height: f32| span(height).is_some_and(|[south, north]| north - south >= map.y());
         let [mut low, mut high] = defines.heights;
         if deep(low) {
@@ -885,9 +906,26 @@ impl Hold {
         if let Some((held, held_viewport, slack)) = self.held
             && slack != Slack::NONE
             && held_viewport == viewport
-            && held.turned_from(&camera).is_some_and(|moved| slack.covers(moved))
         {
-            return (held, slack);
+            let covered = held.turned_from(&camera).is_some_and(|moved| slack.covers(moved))
+                || (held.pose == Pose::Map
+                    && camera.pose == Pose::Map
+                    && held.map == camera.map
+                    && held.defines == camera.defines
+                    && camera.height <= held.height
+                    && camera.height >= held.height * 0.7
+                    && held
+                        .visible_ground(held_viewport, slack.pad)
+                        .zip(camera.visible_ground(viewport, 0.0))
+                        .is_some_and(|(outer, inner)| {
+                            outer[0] <= inner[0]
+                                && outer[1] <= inner[1]
+                                && inner[2] <= outer[2]
+                                && inner[3] <= outer[3]
+                        }));
+            if covered {
+                return (held, slack);
+            }
         }
         let turned = last
             .filter(|(_, last_viewport)| *last_viewport == viewport)

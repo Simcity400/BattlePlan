@@ -95,6 +95,7 @@ fn matching_the_game_multiplies_its_scale_by_its_stretch() {
     );
     assert_eq!(note, None);
     assert_eq!(raster.screen_scale(), 2.0);
+    assert_eq!(raster.stretch, 1.0, "MatchGame renders at full native physical pixels without stretch");
 }
 
 #[test]

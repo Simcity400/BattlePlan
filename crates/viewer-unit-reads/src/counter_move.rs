@@ -1629,8 +1629,9 @@ impl MovementHistory {
             self.placed.clear();
         } else if clock_missing {
             self.units.clear();
-        } else if let Some(previous) = previous_hour.filter(|&previous| previous != frame_hour) {
-            self.units.retain(|_, state| state.hour == previous);
+        } else if previous_hour.is_some_and(|previous| previous != frame_hour) {
+            self.units
+                .retain(|_, state| (frame_hour - state.hour).abs() <= KEPT_HOURS);
             self.placed
                 .retain(|_, places| places.newest().is_some_and(|place| (frame_hour - place.hour).abs() <= KEPT_HOURS));
         }

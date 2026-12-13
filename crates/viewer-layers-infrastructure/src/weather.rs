@@ -206,6 +206,11 @@ impl Layer for Weather {
             (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, false)), false);
             return Ok(());
         }
+        if !gpu.whole && !content.weather_effects.is_ready() {
+            content.weather_effects.warm(|| {});
+            self.staged = Some(field);
+            return Ok(());
+        }
         let assets = content.weather_effects.try_load()?;
         let prepared = viewer_weather_effects::weather_effects::prepare(assets, field, camera, viewport);
         let continuity = if self.installed.is_some_and(|(_, pushed)| pushed) { viewer_runtime::presentation::Continuity::Continue } else { viewer_runtime::presentation::Continuity::Reset };

@@ -137,9 +137,10 @@ impl Clocks for ReaderClock {
             lock(&self.pace).0 = speed;
         }
         let mut clock = lock(&self.clock);
-        if sought {
+        let clamped = self.clamp(position.floor() as Hour);
+        if sought || clock.held_hour().is_some_and(|held| held > clamped) {
             let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
-            clock.seek(self.clamp(position.floor() as Hour), epoch);
+            clock.seek(clamped, epoch);
         }
         clock.anchor(position, playing, speed, at);
     }

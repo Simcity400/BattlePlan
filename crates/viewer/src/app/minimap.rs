@@ -154,11 +154,11 @@ impl Viewer {
                 .events
                 .iter()
                 .filter_map(|event| match event {
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Line,
-                        delta,
-                        ..
-                    } => Some(delta.y),
+                    egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Line => Some(delta.y),
+                        egui::MouseWheelUnit::Point => Some(delta.y / 40.0),
+                        egui::MouseWheelUnit::Page => Some(delta.y * 3.0),
+                    },
                     _ => None,
                 })
                 .collect()

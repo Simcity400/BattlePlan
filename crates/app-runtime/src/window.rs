@@ -1176,8 +1176,10 @@ fn pending_frame(pending: &mut FrameInput, dt: f64, stepped: bool) -> FrameInput
 }
 
 fn drawing_state(main: &Window, popped: Option<&Popped>) -> Window {
-    let popout_visible = popped.is_some_and(|held| held.state.visible());
-    Window { minimised: main.minimised && !popout_visible, occluded: main.occluded && !popout_visible, size: main.size }
+    let popout = popped.filter(|held| held.state.visible());
+    let popout_visible = popout.is_some();
+    let size = if main.size[0] > 0 && main.size[1] > 0 { main.size } else { popout.map_or(main.size, |held| held.state.size) };
+    Window { minimised: main.minimised && !popout_visible, occluded: main.occluded && !popout_visible, size }
 }
 
 fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped: &mut Option<Popped>, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {

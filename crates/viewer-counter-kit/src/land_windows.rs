@@ -227,7 +227,12 @@ impl PreparedCombats {
             return;
         }
         let mut drawn: Vec<_> = view.pool.drawn_generations().collect();
-        drawn.sort_by(|(a, _), (b, _)| placed[&b.owner].depth.total_cmp(&placed[&a.owner].depth));
+        drawn.sort_by(|(a, _), (b, _)| {
+            placed[&b.owner]
+                .depth
+                .total_cmp(&placed[&a.owner].depth)
+                .then_with(|| a.owner.cmp(&b.owner))
+        });
         let root = inputs.windows.gui_type(LAND_COMBAT_WINDOW.as_bytes());
         let painted = &mut view.painted;
         for (drawn, generation) in drawn {

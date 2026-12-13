@@ -59,7 +59,7 @@ pub enum SceneInput<'a> {
     },
     ShareProvinceSchedule(&'a Shared),
     AdvanceProvinces {
-        camera: Camera,
+        camera: &'a Camera,
         size: [u32; 2],
     },
     SetMovementArrows {
@@ -218,7 +218,7 @@ impl Scene {
                 self.share_province_schedule(schedule);
             }
             SceneInput::AdvanceProvinces { camera, size } => {
-                self.advance_provinces(camera, size);
+                self.advance_provinces(*camera, size);
             }
             SceneInput::SetMovementArrows {
                 epoch,

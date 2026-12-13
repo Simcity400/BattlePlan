@@ -1903,24 +1903,24 @@ impl Viewer {
         let Some(sample) = self.head_sample() else { return };
         let (Some(hosted), Some(side)) = (self.hosted.as_mut(), self.playhead_map.as_ref()) else { return };
         let hour = sample.hour();
-        let forward_scrub = self.scrubbing && hosted.last_hour.is_some_and(|(branch, prev)| branch == sample.branch && hour >= prev && hour - prev <= 240);
-        let sought = hosted.reader != Some(sample.generation) && !forward_scrub;
+        let generation_changed = hosted.reader != Some(sample.generation);
+        let jumped = hosted.last_hour.is_some_and(|(branch, prev)| {
+            branch != sample.branch
+                || hour < prev
+                || (!sample.playing && ((self.scrubbing && hour - prev > 240) || (!self.scrubbing && hour != prev)))
+        });
+        let sought = generation_changed || jumped;
         let playing = sample.playing || self.scrubbing;
         let speed = if self.scrubbing { 1.0 } else { sample.hours_per_second };
+        let before = side.clock().epoch();
         let epoch = side.clock().follow(sample.position, playing, speed, Instant::now(), sought);
-        if sought {
+        if sought || epoch != before {
             hosted.generations.push((epoch, sample.generation));
             hosted.reader = Some(sample.generation);
             self.animation_seek = true;
             self.frame_head.forget();
             self.scene_target.request = None;
             self.presented.seek = side.on_screen().map(|on| on.resets);
-        } else if hosted.reader != Some(sample.generation) {
-            match hosted.generations.last_mut() {
-                Some((first, generation)) if *first == epoch => *generation = sample.generation,
-                _ => hosted.generations.push((epoch, sample.generation)),
-            }
-            hosted.reader = Some(sample.generation);
         }
         hosted.last_hour = Some((sample.branch, hour));
     }
@@ -2390,6 +2390,7 @@ impl Viewer {
         pixels: [u32; 2],
         ui_scale: f32,
         at: viewer_gpu::icon_tracks::Head,
+        allow_zoom: bool,
     ) -> Result<bool, String> {
         let moved = self.overlay_camera_before.is_some_and(|before| before != camera);
         self.overlay_camera_before = Some(camera);
@@ -2417,10 +2418,14 @@ impl Viewer {
         };
         let extent = viewer_native_gui::gui_resources::viewport(pixels, ui_scale);
         let _span = viewer_runtime::profiling::span("overlay_move");
-        match self
-            .overlay_shifts
-            .move_to(batch, &placed, &camera, pixels, extent, at, check_anchor())
-        {
+        let shift_result = if allow_zoom {
+            self.overlay_shifts
+                .move_to_zoom(batch, &placed, &camera, pixels, extent, at, check_anchor())
+        } else {
+            self.overlay_shifts
+                .move_to(batch, &placed, &camera, pixels, extent, at, check_anchor())
+        };
+        match shift_result {
             Ok(moved) => {
                 viewer_runtime::redraws::note("made.moved", 1);
                 viewer_runtime::redraws::note("moved.movers", moved.movers as u64);
@@ -2806,8 +2811,13 @@ impl Viewer {
         self.document.as_ref().map(|document| document.map_defines.heights)
     }
 
-    pub(crate) fn set_interface_scale(&mut self, scale: Option<f32>) {
-        self.ui_scale = scale.map_or(Setting::MatchGame, Setting::Manual);
+    pub(crate) fn set_interface_scale(&mut self, scale: Option<f32>) -> bool {
+        let next = scale.map_or(Setting::MatchGame, Setting::Manual);
+        if self.ui_scale == next {
+            return false;
+        }
+        self.ui_scale = next;
+        true
     }
 
     pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
@@ -3485,7 +3495,7 @@ impl Viewer {
                     let base_vp = source_viewport.unwrap_or(self.options.size);
                     let base = match self.camera {
                         Some(placement) => placement,
-                        None => self.opening_camera(&document, base_vp).placement(),
+                        None => self.opening_camera(&document, document.map_defines, base_vp).placement(),
                     };
                     let cropped = crate::video_export::apply_crop_to_placement(
                         base,
@@ -3545,8 +3555,8 @@ impl Viewer {
                 }
             }
         };
-        let pixels = match pinned {
-            Some((size, _)) => size,
+        let (pixels, opening_ppp) = match pinned {
+            Some((size, _)) => (size, None),
             None => {
                 let (size, ppp) = self.known_pane_size.unwrap_or_else(|| {
                     let rect = ctx.content_rect().size();
@@ -3562,17 +3572,23 @@ impl Viewer {
                 if size.x <= 0.0 || size.y <= 0.0 {
                     return None;
                 }
-                raster.target([
-                    (size.x * ppp).round() as u32,
-                    (size.y * ppp).round() as u32,
-                ])
+                (
+                    raster.target([
+                        (size.x * ppp).round() as u32,
+                        (size.y * ppp).round() as u32,
+                    ]),
+                    Some(ppp),
+                )
             }
         };
         let map_size = MapSize::of(&document.map);
-        let defines = document.map_defines;
+        let mut defines = document.map_defines;
+        if let Some(ppp) = opening_ppp {
+            defines.reference_height = 1080.0 * ppp;
+        }
         let camera = match self.camera {
             Some(placement) => placement.on(map_size, defines),
-            None => self.opening_camera(document, pixels),
+            None => self.opening_camera(document, defines, pixels),
         };
         Some(View {
             camera,
@@ -4721,7 +4737,7 @@ impl Viewer {
                         let settled = side.on_screen().is_some_and(|on| {
                             !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
                         });
-                        let wait = if settled || (playing && !self.scrubbing) {
+                        let wait = if settled || (playing && !self.scrubbing) || (drawing && self.zoom.target().is_some()) {
                             Duration::ZERO
                         } else {
                             Duration::from_millis(4)
@@ -4742,7 +4758,7 @@ impl Viewer {
                         let _f1 = initial_load.then(|| viewer_runtime::load_record::stage("frame1.upload"));
                         let upload_start = Instant::now();
                         let gpu_before = shader_pipeline::gpu::stats::peek();
-                        let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || !self.playing };
+                        let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || (!self.playing && self.zoom.target().is_none()) };
                         window.upload(&mut gpu);
                         if shader_pipeline::gpu::stats::peek() != gpu_before {
                             self.full_upload_seq = self.full_upload_seq.wrapping_add(1);
@@ -4938,10 +4954,13 @@ impl Viewer {
         if !self.camera_manual {
             self.camera = None;
         }
-        let defines = document.map_defines;
+        let mut defines = document.map_defines;
+        if pinned.is_none() {
+            defines.reference_height = 1080.0 * ctx.pixels_per_point();
+        }
         let mut camera = match self.camera {
             Some(placement) => placement.on(map_size, defines),
-            None => self.opening_camera(document, pixels),
+            None => self.opening_camera(document, defines, pixels),
         };
         let camera = &mut camera;
         let held_pointer = self.input.captured();
@@ -5292,7 +5311,7 @@ impl Viewer {
         }
         let frame_delta = self
             .camera_step
-            .unwrap_or_else(|| self.last_frame.elapsed().as_secs_f32());
+            .unwrap_or_else(|| self.last_frame.elapsed().as_secs_f32().min(1.0 / 20.0));
         self.last_frame = Instant::now();
         let owner = egui::Id::new(MAP_INPUT_OWNER);
         if slot.pressed_on {
@@ -5393,13 +5412,13 @@ impl Viewer {
             let mut zoom_keys = Vec::new();
             for event in &input.raw.events {
                 match event {
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Line,
-                        delta,
-                        ..
-                    } => lines.push(delta.y),
-                    event if self.keys.pressed(crate::keys::ZOOM_IN, std::slice::from_ref(event)) => zoom_keys.push(true),
-                    event if self.keys.pressed(crate::keys::ZOOM_OUT, std::slice::from_ref(event)) => zoom_keys.push(false),
+                    egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Line => lines.push(delta.y),
+                        egui::MouseWheelUnit::Point => lines.push(delta.y / 40.0),
+                        egui::MouseWheelUnit::Page => lines.push(delta.y * 3.0),
+                    },
+                    event if self.keys.pressed_or_repeat(crate::keys::ZOOM_IN, std::slice::from_ref(event)) => zoom_keys.push(true),
+                    event if self.keys.pressed_or_repeat(crate::keys::ZOOM_OUT, std::slice::from_ref(event)) => zoom_keys.push(false),
                     _ => {}
                 }
             }
@@ -5440,15 +5459,24 @@ impl Viewer {
         } else {
             Pan::default()
         };
+        let wheel_stepped = if !notches.is_empty() {
+            let wheel_frame = self.camera_step.unwrap_or(1.0 / 60.0);
+            let before = self.zoom.target();
+            self.zoom.wheel(camera, law, wheel_frame, &notches, ground, &floor);
+            self.zoom.target() != before
+        } else {
+            false
+        };
         let input = MotionInput {
             cursor: pointer.filter(|_| focused && pointed && native),
-            notches: &notches,
-            ground,
+            notches: &[],
+            ground: None,
             keys: if native { held } else { Pan::default() },
         };
-        let stepped = self
-            .zoom
-            .step(camera, law, frame_delta, pixels, &input, &floor);
+        let stepped = wheel_stepped
+            || self
+                .zoom
+                .step(camera, law, frame_delta, pixels, &input, &floor);
         let moved = self.zoom.ease(camera, law, frame_delta, pixels, &floor);
         if stepped || moved {
             self.camera_manual = true;
@@ -5807,7 +5835,9 @@ impl Viewer {
             .ok()
             .flatten()
         });
-        if let Some(prepared) = self.prepared_overlay.as_mut()
+        if !slot.middle_dragged
+            && !moved
+            && let Some(prepared) = self.prepared_overlay.as_mut()
             && prepared.pointed_province() != pointed_province
         {
             prepared.set_pointed_province(pointed_province);
@@ -5932,8 +5962,9 @@ impl Viewer {
                 && self.overlay_placed == Some(overlay_camera)
                 && self.overlay_placed_view == Some((pixels, ui_scale.to_bits()))
                 && self.overlay_paced_skips < if full_map_upload_busy { 3 } else { 2 };
+            let allow_zoom_shift = (stepped || moved) && !saved;
             let moved_now = !(clock_lost || clock_recovered || saved || pace_overlay)
-                && self.move_overlay(overlay_camera, pixels, ui_scale, at)?;
+                && self.move_overlay(overlay_camera, pixels, ui_scale, at, allow_zoom_shift)?;
             let place_outcome = if moved_now || pace_overlay {
                 OverlayPlaced::Unchanged
             } else {
@@ -6017,7 +6048,7 @@ impl Viewer {
                         &state.device,
                         &state.queue,
                         SceneInput::AdvanceProvinces {
-                            camera,
+                            camera: &camera,
                             size: pixels,
                         },
                     )
@@ -6073,8 +6104,9 @@ impl Viewer {
                 } else if quiet {
                     self.overlay_paced_skips = 0;
                     viewer_runtime::redraws::note("made.quiet", 1);
+                    let draw_camera = self.overlay_placed.unwrap_or(overlay_camera);
                     prepared
-                        .draw_quiet(&now, overlay_camera, pixels, ui_scale, &self.overlay_layers, animation_time, self.overlay_pools)
+                        .draw_quiet(&now, draw_camera, pixels, ui_scale, &self.overlay_layers, animation_time, self.overlay_pools)
                         .map_err(|error| error.to_string())?;
                     self.overlay_fraction = Some(document.hour_fraction);
                     self.overlay_drawn_fraction = Some(document.hour_fraction);
@@ -6119,13 +6151,14 @@ impl Viewer {
                             break;
                         }
                         let prev_report = Arc::clone(&self.counter_report);
+                        let draw_camera = self.overlay_placed.unwrap_or(overlay_camera);
                         let prepared = self.prepared_overlay.as_mut().expect("held above");
                         {
                             let _s = initial_load.then(|| viewer_runtime::load_record::stage("overlay1.draw"));
                             prepared
                                 .draw_into(
                                     &held,
-                                    overlay_camera,
+                                    draw_camera,
                                     pixels,
                                     ui_scale,
                                     &self.overlay_layers,
@@ -7071,8 +7104,35 @@ impl Viewer {
                     SceneInput::SetGraphics(graphics),
                 )
                 .map_err(|error| error.to_string())?;
+            if pinned.is_none() && camera.height <= defines.map_objects_cutoff * 1.5 {
+                let wake = ctx.clone();
+                document.trees.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.sprawl.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.content.map_buildings.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.content.weather_effects.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.content.trains.warm(move || wake.request_repaint());
+                let wake = ctx.clone();
+                document.content.aircraft.warm(move || wake.request_repaint());
+            }
             if !scene.has_trees() && camera.height <= defines.tree_fade[1] {
-                if let Ok(trees) = document.trees.try_load() {
+                let loaded = if pinned.is_some() {
+                    document.trees.try_load().ok()
+                } else {
+                    match document.trees.try_get() {
+                        Some(Ok(trees)) => Some(trees),
+                        Some(Err(_)) => None,
+                        None => {
+                            let wake = ctx.clone();
+                            document.trees.warm(move || wake.request_repaint());
+                            None
+                        }
+                    }
+                };
+                if let Some(trees) = loaded {
                     scene
                         .apply(
                             &state.device,
@@ -7089,7 +7149,20 @@ impl Viewer {
             if !scene.has_sprawl()
                 && camera.height - viewer_gpu::camera::WATER_HEIGHT < defines.sprawl_cutoff
             {
-                if let Ok(sprawl) = document.sprawl.try_load() {
+                let loaded = if pinned.is_some() {
+                    document.sprawl.try_load().ok()
+                } else {
+                    match document.sprawl.try_get() {
+                        Some(Ok(sprawl)) => Some(sprawl),
+                        Some(Err(_)) => None,
+                        None => {
+                            let wake = ctx.clone();
+                            document.sprawl.warm(move || wake.request_repaint());
+                            None
+                        }
+                    }
+                };
+                if let Some(sprawl) = loaded {
                     scene
                         .apply(&state.device, &state.queue, SceneInput::SetSprawl(sprawl))
                         .map_err(|error| error.to_string())?;
@@ -7860,15 +7933,13 @@ fn schedule_after_render(
     }
 }
 
-fn request_animation_frame(ctx: &egui::Context, elapsed: Duration) {
-    request_frame_after(ctx, Duration::ZERO, elapsed);
+fn request_animation_frame(ctx: &egui::Context, _elapsed: Duration) {
+    ctx.request_repaint();
 }
 
 fn request_frame_after(ctx: &egui::Context, delay: Duration, elapsed: Duration) {
     let interval = Duration::from_secs_f64(1.0 / viewer_runtime::display_refresh::rate());
-    let prediction =
-        ctx.input(|input| Duration::try_from_secs_f32(input.predicted_dt).unwrap_or_default());
-    ctx.request_repaint_after(delay.max(interval).saturating_sub(elapsed) + prediction);
+    ctx.request_repaint_after(delay.max(interval).saturating_sub(elapsed));
 }
 
 fn build_audio_frame(

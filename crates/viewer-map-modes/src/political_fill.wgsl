@@ -108,7 +108,6 @@ fn nearest(x: u32, y: u32, radius: u32, limit: u32) -> u32 {
             let cell = u32(row) * p.columns + column;
             if distance_at(cell) != 0u { continue; }
             if best != 0xffffffffu && bucket_distance(x, y, column, u32(row)) >= best { continue; }
-            var stop = false;
             for (var word = 0u; word < 8u; word++) {
                 var bits = cells[cell].bits[word];
                 while bits != 0u {
@@ -119,9 +118,7 @@ fn nearest(x: u32, y: u32, radius: u32, limit: u32) -> u32 {
                     let dy = u32(abs(i32(y) - (row * 16 + i32(index / 16u))));
                     let d = dx * dx + dy * dy;
                     if d < best { best = d; if best == 0u { return 0u; } }
-                    else if best + 512u < d { stop = true; break; }
                 }
-                if stop { break; }
             }
         }
     }

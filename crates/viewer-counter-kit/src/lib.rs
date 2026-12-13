@@ -74,7 +74,6 @@ use viewer_gpu::province_schedule::Shared;
 use viewer_gpu::stack_anchors::seed_default_anchors;
 use viewer_gpu::terrain_content::TerrainContent;
 use viewer_gpu::ui_scale::extent as ui_scale_extent;
-use viewer_gpu::ui_scale::project;
 use viewer_native_gui::counter_hovers::land::CounterHover;
 use viewer_native_gui::gui_resources::viewport as gui_resources_viewport;
 use viewer_native_gui::lazy_icons::LazyFlags;
@@ -614,7 +613,13 @@ impl CounterInputs<'_> {
 
 impl CounterInputs<'_> {
     pub fn screen(&self, world: [f32; 3]) -> Option<[f32; 2]> {
-        project(&self.camera, world, self.viewport, self.ui_scale)
+        self.camera
+            .project_map_icon(
+                world,
+                self.viewport,
+                gui_resources_viewport(self.viewport, self.ui_scale),
+            )
+            .map(|projection| projection.position)
     }
 
     pub fn navy_size(&self) -> Result<[f32; 2], String> {

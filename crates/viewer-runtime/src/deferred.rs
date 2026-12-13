@@ -1,12 +1,16 @@
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 type Init<T> = Box<dyn FnOnce() -> T + Send>;
 
 struct Inner<T> {
     value: OnceLock<T>,
     init: Mutex<Option<Init<T>>>,
+    warming: AtomicBool,
 }
 
 pub struct Deferred<T>(Arc<Inner<T>>);
@@ -24,6 +28,7 @@ impl<T> Deferred<T> {
         Self(Arc::new(Inner {
             value: cell,
             init: Mutex::new(None),
+            warming: AtomicBool::new(false),
         }))
     }
 
@@ -31,6 +36,7 @@ impl<T> Deferred<T> {
         Self(Arc::new(Inner {
             value: OnceLock::new(),
             init: Mutex::new(Some(Box::new(init))),
+            warming: AtomicBool::new(false),
         }))
     }
 
@@ -61,6 +67,26 @@ impl<T> Deferred<T> {
 
     pub fn is_ready(&self) -> bool {
         self.0.value.get().is_some()
+    }
+
+    pub fn warm(&self, wake: impl FnOnce() + Send + 'static)
+    where
+        T: Send + Sync + 'static,
+    {
+        if self.is_ready() || self.0.warming.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let deferred = self.clone();
+        if std::thread::Builder::new()
+            .name("deferred-warm".into())
+            .spawn(move || {
+                let _ = deferred.get();
+                wake();
+            })
+            .is_err()
+        {
+            self.0.warming.store(false, Ordering::Release);
+        }
     }
 }
 

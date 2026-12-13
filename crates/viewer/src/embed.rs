@@ -585,8 +585,9 @@ impl Map {
 
     pub fn interface_scale(&mut self, scale: Option<f32>) {
         let held = self.held();
-        held.viewer.set_interface_scale(scale);
-        held.ctx.request_repaint();
+        if held.viewer.set_interface_scale(scale) {
+            held.ctx.request_repaint();
+        }
     }
 
     pub fn crop(&mut self, viewport: [u32; 2], crop: crate::video_export::CropRect) {

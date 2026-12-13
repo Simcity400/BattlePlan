@@ -1650,6 +1650,10 @@ impl Layer for Buildings {
         if self.uploaded() {
             return Ok(());
         }
+        if !gpu.whole && !gpu.content.map_buildings.is_ready() {
+            gpu.content.map_buildings.warm(|| {});
+            return Ok(());
+        }
         let Some(install) = self.make(gpu.content.products.display_binding()?, thresholds)? else { return Ok(()) };
         let started = Instant::now();
         self::install(gpu, install)?;

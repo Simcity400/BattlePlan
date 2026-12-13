@@ -71,9 +71,48 @@ impl Shifts {
         at: Head,
         judge: bool,
     ) -> Result<Moved, Refused> {
-        if !moved_over_the_map(placed, camera) {
+        self.move_with(batch, placed, camera, viewport, extent, at, judge, false)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the two cameras, the frame's head and the view")]
+    pub fn move_to_zoom(
+        &mut self,
+        batch: &mut Batch,
+        placed: &Camera,
+        camera: &Camera,
+        viewport: [u32; 2],
+        extent: [i32; 2],
+        at: Head,
+        judge: bool,
+    ) -> Result<Moved, Refused> {
+        self.move_with(batch, placed, camera, viewport, extent, at, judge, true)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the two cameras, the frame's head and the view")]
+    fn move_with(
+        &mut self,
+        batch: &mut Batch,
+        placed: &Camera,
+        camera: &Camera,
+        viewport: [u32; 2],
+        extent: [i32; 2],
+        at: Head,
+        judge: bool,
+        allow_zoom: bool,
+    ) -> Result<Moved, Refused> {
+        let allowed = if allow_zoom {
+            zoomed_over_the_map(placed, camera)
+        } else {
+            moved_over_the_map(placed, camera)
+        };
+        if !allowed {
             return Err(Refused::NotAMove);
         }
+        let pad = if allow_zoom && placed.height != camera.height {
+            PAD * 3.0
+        } else {
+            PAD
+        };
         if self.painting != batch.painting() {
             self.clear();
             self.painting = batch.painting();
@@ -97,15 +136,27 @@ impl Shifts {
             if wanted.contains_key(&key) {
                 continue;
             }
-            let (step, by_the_camera) = step(placed, camera, &anchor, batch.track_of(&anchor), at, viewport, extent)?;
+            if allow_zoom
+                && placed.height != camera.height
+                && (placed.height <= anchor.cutoff) != (camera.height <= anchor.cutoff)
+            {
+                return Err(Refused::PastThePad);
+            }
+            let (step, by_the_camera, whole) = match step(placed, camera, &anchor, batch.track_of(&anchor), at, viewport, extent) {
+                Ok(values) => values,
+                Err(Refused::Unprojected) => {
+                    wanted.insert(key, [-100_000, -100_000]);
+                    continue;
+                }
+                Err(other) => return Err(other),
+            };
             largest = largest.max(by_the_camera[0].hypot(by_the_camera[1]));
-            if largest > PAD {
+            if largest > pad {
                 return Err(Refused::PastThePad);
             }
             if step != [0.0; 2] {
                 moving += 1;
             }
-            let whole = [whole(step[0]), whole(step[1])];
             let before = self.applied.get(&key).copied().unwrap_or([0; 2]);
             let moved_by = (whole[0] - before[0]).abs().max((whole[1] - before[1]).abs());
             step_max = step_max.max(moved_by);
@@ -262,6 +313,14 @@ fn moved_over_the_map(placed: &Camera, camera: &Camera) -> bool {
             }
 }
 
+fn zoomed_over_the_map(placed: &Camera, camera: &Camera) -> bool {
+    placed.free().is_none()
+        && camera.free().is_none()
+        && placed.map == camera.map
+        && placed.defines == camera.defines
+        && (camera.height - placed.height).abs() <= placed.height.max(1.0) * 0.25
+}
+
 fn step(
     placed: &Camera,
     camera: &Camera,
@@ -270,7 +329,7 @@ fn step(
     at: Head,
     viewport: [u32; 2],
     extent: [i32; 2],
-) -> Result<([f32; 2], [f32; 2]), Refused> {
+) -> Result<([f32; 2], [f32; 2], [i32; 2]), Refused> {
     let project = |camera: &Camera, world: [f32; 3]| {
         camera
             .project_map_icon(world, viewport, extent)
@@ -288,7 +347,8 @@ fn step(
     if step.iter().chain(&by_the_camera).any(|value| !value.is_finite()) {
         return Err(Refused::Unprojected);
     }
-    Ok((step, by_the_camera))
+    let shifted = [whole(now[0]) - whole(was[0]), whole(now[1]) - whole(was[1])];
+    Ok((step, by_the_camera, shifted))
 }
 
 fn whole(value: f32) -> i32 {
@@ -440,7 +500,7 @@ mod tests {
                 .expect("the anchor projects")
                 .position
         };
-        let by_the_camera = [0, 1].map(|axis| whole(project(&now)[axis] - project(&placed)[axis]));
+        let by_the_camera = [0, 1].map(|axis| whole(project(&now)[axis]) - whole(project(&placed)[axis]));
         assert_ne!(by_the_camera, [0, 0], "the camera moved the anchor whole pixels");
         let mut shifts = Shifts::default();
         let mut batch = Batch::default();
@@ -541,6 +601,50 @@ mod tests {
         assert_eq!(quad.rect, [13.0, 18.0, 4.0, 4.0]);
         assert_eq!(exact.corners, [[13.0, 18.0], [17.0, 18.0], [17.0, 22.0], [13.0, 22.0]]);
         assert_eq!(exact.scissor, Some([13, 18, 17, 22]));
+    }
+
+    #[test]
+    fn an_unprojected_anchor_parks_only_itself_without_blanking_other_icons() {
+        let placed = looking_at(1000.0);
+        let moved = looking_at(1000.5);
+        let mut shifts = Shifts::default();
+        let mut batch = Batch::default();
+        paint(&mut batch, [100.0, 200.0, 4.0, 4.0]);
+        batch.quads.push(Quad {
+            anchor: Some(IconAnchor {
+                world: [1000.0, 10.0, -5000.0],
+                cutoff: f32::INFINITY,
+                family: IconFamily::Columns,
+                moves: None,
+            }),
+            ..batch.quads[0].clone()
+        });
+        shifts
+            .move_to(&mut batch, &placed, &moved, VIEWPORT, EXTENT, Head::default(), false)
+            .expect("a single behind-camera anchor must not abort the entire overlay batch");
+        assert!(batch.quads[0].rect[0] > 0.0, "visible anchor stays on screen");
+        assert!(batch.quads[1].rect[0] < -10_000.0, "behind-camera anchor is parked off-screen");
+    }
+
+    #[test]
+    fn zoom_easing_shifts_anchors_without_rebuilding_until_cutoff_or_band() {
+        let placed = looking_at(1000.0);
+        let zoomed = Placement::map([1000.0, 500.0], 120.0).on(MapSize::TEST, MapDefines::test());
+        let far = Placement::map([1000.0, 500.0], 200.0).on(MapSize::TEST, MapDefines::test());
+        let mut shifts = Shifts::default();
+        let mut batch = Batch::default();
+        paint(&mut batch, [100.0, 200.0, 4.0, 4.0]);
+        assert_eq!(
+            shifts.move_to(&mut batch, &placed, &zoomed, VIEWPORT, EXTENT, Head::default(), false).err(),
+            Some(Refused::NotAMove)
+        );
+        shifts
+            .move_to_zoom(&mut batch, &placed, &zoomed, VIEWPORT, EXTENT, Head::default(), false)
+            .expect("small zoom step shifts existing quads on GPU");
+        assert_eq!(
+            shifts.move_to_zoom(&mut batch, &placed, &far, VIEWPORT, EXTENT, Head::default(), false).err(),
+            Some(Refused::NotAMove)
+        );
     }
 
 }
