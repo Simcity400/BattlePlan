@@ -317,7 +317,9 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
     let open = crate::tooltip(&m, &l, &ChartTarget::Hour(head)).unwrap();
     assert_eq!(open.title, "1942 \u{b7} So Far");
     assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "440".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 110");
-    assert!(months.so_far.is_some(), "a wide open column says So Far");
+    let totals: Vec<&str> = months.totals.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(totals, ["1,320", "440 So Far"], "each year's total stands above its column, the open year's saying So Far beside it; a year with a part not recorded gives none");
+    assert!(months.so_far.is_none(), "So Far is said once, on the open year's total");
 
     let closed = war_years(true, at(1941, 12, 31, 24));
     let l = draw(&kit, &closed, None, &ChartState::default(), 700.0, 300.0).layout;

@@ -1063,7 +1063,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 prior_years.clone_from(&m.cols);
             }
             let monthly = m.months.unwrap_or(m.cols);
-            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far });
+            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far, totals: m.totals });
             reuse.then_some((monthly, hour))
         });
         let monthly = months::columns(model, shown, &month_colours, kept);

@@ -325,11 +325,12 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
             }
         }
     });
-    for (key, note) in [("month-so-far", &m.so_far), ("month-from", &m.from_note)] {
+    let notes = [("month-so-far", 0, m.so_far.as_ref()), ("month-from", 0, m.from_note.as_ref())].into_iter().chain(m.totals.iter().enumerate().map(|(i, t)| ("month-total", i, Some(t))));
+    for (key, i, note) in notes {
         if let Some(note) = note {
-            let y = (l.y_px(note.value) - st.month_so_far_gap).round();
+            let y = (l.y_px(note.value) - st.month_so_far_gap).max(l.plot.y0 - st.plot_pad_top + note.shaped.ascent).round();
             let at = Point::new((note.centre - f32::midpoint(note.shaped.width, 0.0)).max(l.plot.x0).round(), y);
-            out.b.text(Key::of((l.stacked.ns, key)), at, &note.shaped, cx.ink(st.month_so_far_ink));
+            out.b.text(Key::of((l.stacked.ns, key, i)), at, &note.shaped, cx.ink(st.month_so_far_ink));
         }
     }
     if let Some((rect, entries, placed)) = &l.legend {
