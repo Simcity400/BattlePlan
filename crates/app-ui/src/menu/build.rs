@@ -392,6 +392,9 @@ impl<'u> Menu<'u> {
     }
 
     pub fn separator(&mut self) {
+        if self.nodes.last().is_some_and(|node| node.parent == self.stack.last().copied() && matches!(node.kind, Kind::Rule)) {
+            return;
+        }
         self.rule();
     }
 
@@ -494,23 +497,33 @@ impl<'u> Menu<'u> {
         };
         let mut pressed = None;
         let spacing = self.kit.menu;
-        self.boxed(Style { padding: pad(spacing.pad_x, spacing.pad_y), align_items: AlignItems::FLEX_START, ..row(spacing.gap) }, |m| {
+        let busy = shown.tone == StatusTone::Busy;
+        let align_items = if busy { AlignItems::CENTER } else { AlignItems::FLEX_START };
+        self.boxed(Style { padding: pad(spacing.pad_x, spacing.pad_y), align_items, ..row(spacing.gap) }, |m| {
             if let Some(ink) = mark {
                 m.icon(Icon::Alert, spacing.icon, ink, false);
+            } else if busy {
+                m.add(fixed(c.menu_icon_size, c.menu_icon_size), Kind::Spinner { reduced: m.kit.reduced });
+                if !m.kit.reduced {
+                    m.ctx().request_repaint();
+                }
             }
             m.boxed(grow(column(c.menu_item_gap)), |m| {
                 let sense = if shown.reason.is_some() { Sense::hover() | Sense::focusable_noninteractive() } else { Sense::hover() };
                 let (title, ()) = m.hit(id.with("title"), Look::Bare, sense, Style { align_items: AlignItems::BASELINE, ..row(spacing.gap) }, |m, _| {
-                    m.text(shown.title, TypeRole::BodyStrong, c.overlay_ink);
+                    m.label(shown.title, TypeRole::BodyStrong, c.overlay_ink, false);
                     if let Some(quantity) = shown.quantity {
                         m.text(quantity, TypeRole::Label, c.overlay_quiet_ink);
                     }
                 });
                 let spoken = shown.spoken();
                 title.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, spoken.as_str()));
-                let alert = shown.tone == StatusTone::Error;
                 m.ctx().accesskit_node_builder(title.id, |node| {
-                    node.set_role(if alert { egui::accesskit::Role::Alert } else { egui::accesskit::Role::Status });
+                    node.set_role(match shown.tone {
+                        StatusTone::Error => egui::accesskit::Role::Alert,
+                        StatusTone::Busy => egui::accesskit::Role::ProgressIndicator,
+                        StatusTone::Warning | StatusTone::Quiet => egui::accesskit::Role::Status,
+                    });
                     node.set_label(spoken.as_str());
                     if let Some(reason) = shown.reason {
                         node.set_description(reason);

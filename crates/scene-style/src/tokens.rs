@@ -7,7 +7,7 @@ use crate::generated::{
     Strokes, TYPE_MIN_SIZE, TypeScale, glass_finish,
 };
 use crate::library::BackdropStyle;
-use crate::glass::{Backdrop, GlassRecipe, GlassTier, LiquidGlass, Material, legible_window};
+use crate::glass::{Backdrop, FloatingSurface, GlassRecipe, GlassTier, LiquidGlass, Material, legible_window};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
 use crate::theme::{Mode, ModeDesign, Theme};
@@ -40,6 +40,7 @@ pub struct Tokens {
     pub followers: Followers,
     pub appearance: Appearance,
     pub materials: [Material; GlassSurface::COUNT],
+    pub floating_materials: [Material; FloatingSurface::ALL.len()],
     pub lens: LiquidGlass,
     pub marks: MarkGround,
 }
@@ -53,7 +54,8 @@ impl Tokens {
         let appearance = *theme.appearance();
         let stroke = Strokes::at(scale);
         let radius = appearance.radii(scale);
-        let blur = appearance.blurs(Blurs::at(scale));
+        let design_blur = Blurs::at(scale);
+        let blur = appearance.blurs(design_blur);
         let colour = appearance.panels.applied(theme.colour());
         let elevation = Elevations::at(theme.mode(), scale, &colour);
         let inks = GLASS_LEGIBLE.map(|role| colour.get(role));
@@ -81,6 +83,25 @@ impl Tokens {
                 shadow: elevation.get(spec.elevation),
             }
         });
+        let floating_materials = FloatingSurface::ALL.map(|kind| {
+            let surface = kind.surface();
+            let base = materials[surface as usize];
+            let alpha = f32::from(appearance.opacity[kind as usize]) / 100.0;
+            let tint = base.tint.with_alpha(alpha);
+            let (window, legible) = legible_window(tint, &inks, GATE.text);
+            if !legible {
+                return base;
+            }
+            let flat = theme.tints()[surface as usize][1];
+            Material {
+                tint,
+                flat_tint: base.flat_tint.with_alpha(flat.max(alpha)),
+                blur: if alpha == 1.0 { 0.0 } else { design_blur.get(surface.spec().blur) },
+                window,
+                legible,
+                ..base
+            }
+        });
         Self {
             mode: theme.mode(),
             scale,
@@ -104,6 +125,7 @@ impl Tokens {
             followers: appearance.followers(live.map_or(FOLLOWERS, |live| live.followers)),
             appearance,
             materials,
+            floating_materials,
             lens: LiquidGlass::resolve(live.map_or(&LENS, |live| &live.lens), theme.mode(), scale, &colour, &elevation),
             marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)),
         }
@@ -169,6 +191,10 @@ impl Tokens {
 
     pub fn material(&self, surface: GlassSurface) -> Material {
         self.materials[surface as usize]
+    }
+
+    pub fn floating_material(&self, kind: FloatingSurface) -> Material {
+        self.floating_materials[kind as usize]
     }
 
     pub fn backdrop(&self) -> Backdrop {

@@ -172,23 +172,30 @@ fn the_theme_editor_holds_one_draft_and_saves_only_a_change() {
 #[test]
 fn a_theme_s_style_round_trips_and_is_refused_by_name_outside_what_the_app_draws() {
     use crate::document::{Document, Stored};
-    use crate::settings::{Backdrop, Corner, CornerRole, Panels, Pattern};
+    use crate::settings::{Backdrop, Corner, CornerRole, Panels, Pattern, SurfaceOpacity};
     let mut atlas = crate::look::built_in_theme(crate::look::built_in("atlas").unwrap());
     atlas.id = "theme-1".into();
     atlas.name = "Atlas Copy".into();
     atlas.style.backdrop = Backdrop::Image("abc.png".into());
+    atlas.style.opacity = SurfaceOpacity { menus: 93, hovers: 50, popups: 75, dialogs: 100 };
     atlas.dark.colours.insert("negative".into(), "rgba(200,40,40,0.9)".into());
     atlas.light.series.insert(19, "#123456".into());
     assert_eq!((atlas.style.pattern, atlas.style.panels, atlas.style.fonts.titles.as_str()), (Pattern::Contours, Panels::Flat, "Fraunces"));
     let value = Settings::default().with_theme(atlas.clone(), None);
     let text = serde_json::to_string(&Stored(value.clone())).unwrap();
     assert_eq!(serde_json::from_str::<Stored<Settings>>(&text).unwrap().0, value);
+    let mut older = serde_json::to_value(&atlas.style).unwrap();
+    older.as_object_mut().unwrap().remove("opacity");
+    let style: crate::settings::ThemeStyle = serde_json::from_value(older).unwrap();
+    assert_eq!(style.opacity, SurfaceOpacity::default());
     let refused = |edit: &dyn Fn(&mut Theme)| {
         let mut bad = atlas.clone();
         edit(&mut bad);
         Settings::default().with_theme(bad, None).check().unwrap_err().0
     };
     assert_eq!(refused(&|theme| theme.style.glass = 20), "The theme “Atlas Copy”: glass runs from 40 to 100");
+    assert_eq!(refused(&|theme| theme.style.opacity.hovers = 49), "The theme “Atlas Copy”: hover opacity runs from 50% to 100%");
+    assert_eq!(refused(&|theme| theme.style.opacity.dialogs = 101), "The theme “Atlas Copy”: dialog opacity runs from 50% to 100%");
     assert_eq!(refused(&|theme| theme.style.corners.scale = 201), "The theme “Atlas Copy”: the corner scale runs from 0% to 200%");
     assert_eq!(refused(&|theme| theme.style.corners = theme.style.corners.with(CornerRole::Chip, Corner::Points(29))), "The theme “Atlas Copy”: Chips And Buttons corners run from 0 to 28 points, or round");
     assert_eq!(value.without_theme("theme-1").themes, Vec::new());

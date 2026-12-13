@@ -1,19 +1,15 @@
 use app_state::layout::Change;
-use scene_style::TypeRole;
 use widget_models::table::{BarsMode, Choices, Density, Menu};
 
 use app_base::ui_types::Act;
 use crate::components::{self as kit_ui, Availability, Kind, Size};
 use crate::icons::Icon;
-use crate::menu::build::Segments;
 use crate::menu::{self, build};
 
 pub const BARS: &str = "Bars Behind Figures";
 pub const ROW_HEIGHT: &str = "Row Height";
 pub const RESET_WIDTHS: &str = "Reset Widths";
 pub const COLUMNS: &str = "Columns";
-pub const TABLE: &str = "Table";
-pub const ROWS: &str = "Rows";
 pub const DRAG: &str = "Drag To Reorder";
 pub const RESET_ORDER: &str = "Reset Order";
 pub const RANK_CHANGES: &str = "Rank Changes";
@@ -46,18 +42,11 @@ fn padded<R>(m: &mut menu::Menu<'_>, add: impl FnOnce(&mut menu::Menu<'_>) -> R)
 }
 
 pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    if !menu.heads {
-        return;
-    }
     let c = m.kit.c;
     let id = egui::Id::new(("table columns", menu.columns.len()));
-    m.separator();
-    m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(m.kit.menu.gap) }, |m| {
-        m.label(COLUMNS, c.group_font, c.group_ink, false);
-        if menu.order_changed && m.icon_button(id.with("reset order"), Icon::Undo, RESET_ORDER, false, Availability::Open).clicked() {
-            acts.push(put(menu, set, menu.choices().reset_order()));
-        }
-    });
+    if menu.order_changed && padded(m, |m| m.button_as(id.with("reset order"), Kind::Quiet, Size::Small, Some(Icon::Undo), RESET_ORDER, true)).clicked() {
+        acts.push(put(menu, set, menu.choices().reset_order()));
+    }
     let list = id.with("list");
     let mut lifted = None;
     let mut rows = Vec::with_capacity(menu.columns.len());
@@ -116,7 +105,7 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
     });
 }
 
-fn named<T: PartialEq + Copy>(all: &[(T, &'static str)], value: T) -> &'static str {
+fn named<'a, T: PartialEq + Copy>(all: &[(T, &'a str)], value: T) -> &'a str {
     all.iter().find(|(at, _)| *at == value).map_or("", |(_, label)| *label)
 }
 
@@ -124,26 +113,24 @@ fn use_default(own: bool, label: &str) -> Option<String> {
     own.then(|| crate::popovers::use_default(label))
 }
 
+fn choice<T: PartialEq + Copy>(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, options: &[(T, &str)], value: T, default: T, overridden: bool) -> Option<Option<T>> {
+    let tip = use_default(overridden, named(options, default));
+    let items: Vec<_> = options.iter().map(|(value, text)| (*value, (*text).to_owned())).collect();
+    let (reset, selected) = m.setting_row_edited(id.with("default"), label, tip.as_deref(), |m| m.select(id, label, &value, &items, 0.0));
+    if reset {
+        return Some(None);
+    }
+    selected.map(|picked| (picked != default).then_some(picked))
+}
+
 pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act, extra: impl FnOnce(&mut menu::Menu<'_>, &mut Vec<Act>), trailing: impl FnOnce(&mut menu::Menu<'_>, &mut Vec<Act>)) {
-    let c = m.kit.c;
     let id = egui::Id::new("table look");
     let (density_default, bars_default, rank_default) = menu.defaults;
     let own = menu.choices();
     m.separator();
-    m.caption(if menu.heads { TABLE } else { ROWS });
-    padded(m, |m| {
-        if m.edited_label(id.with("height default"), ROW_HEIGHT, TypeRole::Body, c.overlay_ink, use_default(own.density.is_some(), named(&ROW_HEIGHTS, density_default)).as_deref()) {
-            acts.push(put(menu, set, Choices { density: None, ..own.clone() }));
-        }
-        let labels: Vec<&str> = ROW_HEIGHTS.iter().map(|(_, label)| *label).collect();
-        let at = ROW_HEIGHTS.iter().position(|(density, _)| *density == menu.density);
-        if let Some(chosen) = m.segments(id.with("height"), &Segments::new(ROW_HEIGHT, &labels, at))
-            && ROW_HEIGHTS[chosen].0 != menu.density
-        {
-            let density = ROW_HEIGHTS[chosen].0;
-            acts.push(put(menu, set, Choices { density: (density != density_default).then_some(density), ..own.clone() }));
-        }
-    });
+    if let Some(density) = choice(m, id.with("height"), ROW_HEIGHT, &ROW_HEIGHTS, menu.density, density_default, own.density.is_some()) {
+        acts.push(put(menu, set, Choices { density, ..own.clone() }));
+    }
     extra(m, acts);
     if menu.ranked {
         let switched = crate::popovers::value_label_of_switch(rank_default);
@@ -154,20 +141,10 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
             acts.push(put(menu, set, Choices { rank: (on != rank_default).then_some(on), ..own.clone() }));
         }
     }
-    if menu.bars_offered {
-        padded(m, |m| {
-            if m.edited_label(id.with("bars default"), BARS, TypeRole::Body, c.overlay_ink, use_default(own.bars.is_some(), named(&BARS_CHOICES, bars_default)).as_deref()) {
-                acts.push(put(menu, set, Choices { bars: None, ..own.clone() }));
-            }
-            let labels: Vec<&str> = BARS_CHOICES.iter().map(|(_, label)| *label).collect();
-            let at = BARS_CHOICES.iter().position(|(mode, _)| *mode == menu.bars);
-            if let Some(chosen) = m.segments(id.with("bars"), &Segments::new(BARS, &labels, at))
-                && BARS_CHOICES[chosen].0 != menu.bars
-            {
-                let bars = BARS_CHOICES[chosen].0;
-                acts.push(put(menu, set, Choices { bars: (bars != bars_default).then_some(bars), ..own.clone() }));
-            }
-        });
+    if menu.bars_offered
+        && let Some(bars) = choice(m, id.with("bars"), BARS, &BARS_CHOICES, menu.bars, bars_default, own.bars.is_some())
+    {
+        acts.push(put(menu, set, Choices { bars, ..own.clone() }));
     }
     trailing(m, acts);
     if menu.widths_set && padded(m, |m| m.boxed(build::row(0.0), |m| m.button_as(id.with("widths"), Kind::Secondary, Size::Small, None, RESET_WIDTHS, true))).clicked() {

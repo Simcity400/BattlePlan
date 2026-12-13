@@ -82,6 +82,7 @@ pub struct PopoverConfig<'a> {
     pub width: Option<f32>,
     pub min_width: Option<f32>,
     pub max_height: Option<f32>,
+    pub expand_in_place: bool,
     pub padding: Option<Vec2>,
     pub opener: Option<egui::Id>,
     pub label: &'a str,
@@ -98,6 +99,7 @@ impl<'a> PopoverConfig<'a> {
             width: None,
             min_width: None,
             max_height: None,
+            expand_in_place: false,
             padding: None,
             opener: None,
             label,
@@ -123,6 +125,11 @@ impl<'a> PopoverConfig<'a> {
 
     pub fn max_height(mut self, max_height: f32) -> Self {
         self.max_height = Some(max_height);
+        self
+    }
+
+    pub fn expand_in_place(mut self) -> Self {
+        self.expand_in_place = true;
         self
     }
 
@@ -190,6 +197,15 @@ impl PopoverScope {
         self.escape_consumed = true;
     }
 
+    pub fn child<R>(&mut self, ctx: &egui::Context, child: &PopoverResponse<R>) {
+        if ctx.input(|input| input.pointer.interact_pos().is_some_and(|at| child.rect.contains(at))) {
+            self.keep_open();
+        }
+        if child.close_reason == Some(CloseReason::Escape) {
+            self.consume_escape();
+        }
+    }
+
     pub fn keep_open(&mut self) {
         self.keep_open = true;
     }
@@ -208,6 +224,8 @@ pub struct PopoverResponse<R> {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PopoverHeadingActions<'a> {
+    pub export: Option<&'a str>,
+    pub add: Option<&'a str>,
     pub reset: Option<&'a str>,
     pub delete: Option<&'a str>,
     pub close: &'a str,
@@ -215,6 +233,8 @@ pub struct PopoverHeadingActions<'a> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PopoverHeadingOutcome {
+    pub export: bool,
+    pub add: bool,
     pub reset: bool,
     pub delete: bool,
     pub close: bool,
@@ -330,29 +350,6 @@ struct ManagedPopover {
 }
 
 pub use app_base::style::colour;
-pub use chrome_controls::style::shadow_of;
-
-pub fn panel_plate(kit: &Kit) -> egui::Frame {
-    let c = &kit.c;
-    let surface = scene_style::GlassSurface::Panel;
-    let tier = if kit.tokens.material(surface).solid { scene_style::GlassTier::Solid } else { scene_style::GlassTier::Flat };
-    let glass = kit.tokens.glass(tier, surface);
-    let fill = Color32::from_rgba_unmultiplied(glass.tint.srgb.r, glass.tint.srgb.g, glass.tint.srgb.b, scene_style::pack_alpha(glass.tint.alpha));
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(c.control_stroke, kit.ink(c.divider_line)))
-        .corner_radius(kit.radius(c.overlay_radius))
-        .shadow(shadow_of(&glass.shadow[0]))
-}
-
-pub fn floating_plate(kit: &Kit) -> egui::Frame {
-    let c = &kit.c;
-    egui::Frame::new()
-        .fill(chrome_controls::menu::plate(c, &kit.tokens))
-        .stroke(Stroke::new(c.control_stroke, kit.ink(c.overlay_edge)))
-        .corner_radius(kit.radius(c.overlay_radius))
-        .shadow(shadow_of(&kit.tokens.material(scene_style::GlassSurface::Overlay).shadow[0]))
-}
 
 impl Kit {
     pub fn new(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> Self {
@@ -792,7 +789,7 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
     let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
     let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
     let on = kit.floating();
-    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.tooltip_elevation) };
+    let shape = crate::menu::Surface { id, label: "", order: egui::Order::Tooltip, padding: Vec2::new(c.text_tooltip_pad_x, pad_y), width: None, min_width: 0.0, max_height: None, interactable: false, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Hover, elevation: Some(c.tooltip_elevation) };
     let scope = PopoverScope::opened(held.is_none(), false);
     let place = |size: Vec2| tooltip_origin(c, anchor, surface, size, viewport);
     let _ = crate::menu::surface(ctx, &on, &shape, scope, opacity, place, |m| {
@@ -971,7 +968,7 @@ pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) 
         ui.add_space(top_pad + offset_y);
         ui.horizontal_top(|ui| {
             ui.add_space(left_pad);
-            let plate = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
+            let plate = chrome_controls::menu::surface_frame(c, &kit.tokens, kit.tokens.material(scene_style::GlassSurface::Panel)).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
             let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
             let card = plate.show(ui, |ui| {
                 ui.set_width(inner_w);
@@ -1056,37 +1053,11 @@ pub fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rec
     } else {
         (faded, 0.0)
     };
-    let most_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
-    let inner_w = (most_w - c.notice_pad_x - c.notice_pad_x).max(c.popover_min_size);
-    let shown_area = egui::Area::new(id)
-        .order(egui::Order::Middle)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .fixed_pos(area.center() + Vec2::new(0.0, offset_y))
-        .constrain(false)
-        .interactable(true)
-        .show(ctx, |ui| {
-            ui.multiply_opacity(opacity);
-            floating_plate(kit)
-                .inner_margin(Kit::margin(c.notice_pad_x, c.notice_pad_y))
-                .show(ui, |ui| {
-                    ui.set_max_width(inner_w);
-                    status(ui, kit, id.with("status"), &held.status(), StatusLayout::Inline, Disclosure::Host)
-                })
-                .inner
-        });
-    let plate = shown_area.response.rect;
-    let fit = (area.width() / plate.width()).min(area.height() / plate.height()).min(1.0);
-    if !kit.reduced && (!active || faded < 1.0 || fit < 1.0) {
-        ctx.request_repaint();
+    if !area.is_positive() {
+        return None;
     }
-    let transform = if fit < 1.0 && fit > 0.0 {
-        let centre = area.center().to_vec2();
-        egui::emath::TSTransform::from_translation(centre) * egui::emath::TSTransform::from_scaling(fit) * egui::emath::TSTransform::from_translation(-centre)
-    } else {
-        egui::emath::TSTransform::IDENTITY
-    };
-    ctx.set_transform_layer(shown_area.response.layer_id, transform);
-    shown_area.inner
+    let bounds = area.translate(Vec2::new(0.0, offset_y));
+    crate::menu::host::notice(ctx, kit, id, bounds, egui::Align2::CENTER_CENTER, opacity, |m| m.status(id.with("status"), &held.status())).inner
 }
 
 fn turning_arc(ui: &Ui, kit: &Kit, rect: egui::Rect) {
@@ -1271,6 +1242,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         interactable: false,
         scrim: false,
         radius: Some(c.tooltip_radius),
+        material: scene_style::FloatingSurface::Hover,
         elevation: Some(c.tooltip_elevation),
     };
     let place = |size: Vec2| {

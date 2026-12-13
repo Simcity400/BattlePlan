@@ -2688,6 +2688,13 @@
     ],
     "use?": "text"
    },
+   "floatingOpacity": {
+    "menus": "number",
+    "hovers": "number",
+    "popups": "number",
+    "dialogs": "number",
+    "use?": "text"
+   },
    "chromeGlass": {
     "reference": "number",
     "min": "number",

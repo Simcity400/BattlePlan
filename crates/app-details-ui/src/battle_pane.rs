@@ -410,7 +410,7 @@ fn draw_overflow(pen: &mut Pen<'_, '_>, menu: &Overflow, view: Rect) {
     let below = menu.anchor.y1 + c.tab_track_pad;
     let y0 = if below + height <= view.y1 { below } else { (menu.anchor.y0 - c.tab_track_pad - height).max(view.y0) };
     let rect = Rect::new(x0, y0, x0 + width, y0 + height);
-    crate::plate::plate(pen.b, Key::of(("battle overflow menu", menu.section as u8)), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), true);
+    crate::plate::plate(pen.b, Key::of(("battle overflow menu", menu.section as u8)), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), scene_style::FloatingSurface::Menu, true);
     pen.hits.push((rect, Hit::Pane));
     let kit = pen.kit;
     let mut y = y0 + pad;
@@ -1501,7 +1501,7 @@ fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
     let plate = Rect::new(x, y, x + width, y + height);
     let radius = pen.tokens.radius.get(c.overlay_radius);
     pen.b.rect(Key::of("battle card ground"), plate, &RectStyle::fill(pen.ink(ColourRole::SurfaceCanvas)).radius(radius));
-    crate::plate::plate(pen.b, Key::of("battle card plate"), plate, pen.tokens, radius, true);
+    crate::plate::plate(pen.b, Key::of("battle card plate"), plate, pen.tokens, radius, scene_style::FloatingSurface::Hover, true);
     let saved = (pen.x0, pen.x1, pen.view);
     pen.x0 = plate.x0 + pad;
     pen.x1 = plate.x1 - pad;

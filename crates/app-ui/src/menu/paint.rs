@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scene_marks::{ArtSize, Build, ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, Shadow};
-use scene_style::{ChromeStyle, ColourRole, GlassSurface, RadiusRole, TypeRole};
+use scene_style::{ChromeStyle, ColourRole, RadiusRole, TypeRole};
 use widget_core::Ctx;
 use widget_core::out::Out;
 
@@ -291,9 +291,8 @@ impl Painter<'_> {
             let key = Key::of(("menu", n, k));
             let rect = at.r(placed.rect);
             if k == 0 {
-                let surface = if sheet.scrim.is_some() { GlassSurface::Window } else { GlassSurface::Overlay };
                 let radius = sheet.radius.map_or(0.0, |role| at.radius(role));
-                chrome_controls::scene::floating_surface(&mut out.b, &at.kit(), key, rect, surface, radius, sheet.elevation);
+                chrome_controls::scene::floating_surface(&mut out.b, &at.kit(), key, rect, sheet.surface, radius, sheet.elevation);
                 continue;
             }
             let clip = placed.clip.map(|clip| out.b.clip(at.r(clip)));
@@ -363,6 +362,13 @@ impl Painter<'_> {
                     out.b.rect(key, Rect::new(x0, y - half, x1.max(x0 + self.s), y + half), &RectStyle::fill(at.ink(*role)).radius(radius));
                 }
                 Kind::Focus { radius } => at.ring(&mut out.b, key, rect, radius * self.s, false),
+                Kind::Spinner { reduced } => {
+                    let outer = f32::midpoint(rect.width().min(rect.height()), 0.0);
+                    let radii = ((outer - c.bar_ring_stroke * self.s).max(0.0), outer);
+                    let turn = if *reduced { 0.0 } else { widget_core::pose::seconds(self.frame.spinner_turn_ms) };
+                    out.b.sector(key.child("track"), rect.centre(), radii, (0.0, std::f32::consts::TAU), 0.0, at.ink(c.shell_track));
+                    out.b.turning_arc(key, rect.centre(), radii, std::f32::consts::FRAC_PI_2, turn, at.ink(c.shell_accent_tint));
+                }
                 Kind::Ring { left, role } => {
                     let centre = Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1));
                     let width = c.focus_stroke * self.s;

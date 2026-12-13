@@ -365,7 +365,6 @@ impl Theme {
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
         self.tints
     }

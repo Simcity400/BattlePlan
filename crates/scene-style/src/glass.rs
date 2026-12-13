@@ -17,6 +17,25 @@ impl GlassTier {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatingSurface {
+    Menu,
+    Hover,
+    Popup,
+    Dialog,
+}
+
+impl FloatingSurface {
+    pub const ALL: [Self; 4] = [Self::Menu, Self::Hover, Self::Popup, Self::Dialog];
+
+    pub(crate) fn surface(self) -> GlassSurface {
+        match self {
+            Self::Menu | Self::Hover | Self::Popup => GlassSurface::Overlay,
+            Self::Dialog => GlassSurface::Window,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowLayer {
     pub x: f32,

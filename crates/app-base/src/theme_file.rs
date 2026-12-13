@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use app_state::settings::{Backdrop, Corner, CornerRole, Corners, Half, Panels, Pattern, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
+use app_state::settings::{Backdrop, Corner, CornerRole, Corners, Half, Panels, Pattern, SurfaceOpacity, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
 use scene_style::Mode;
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,8 @@ struct FileStyle {
     pattern: String,
     panels: String,
     glass: u8,
+    #[serde(default)]
+    opacity: SurfaceOpacity,
     corners: FileCorners,
     fonts: FileFonts,
 }
@@ -154,6 +156,7 @@ fn to_file(theme: &Theme) -> File {
             pattern: words(&PATTERNS, s.pattern),
             panels: words(&PANELS, s.panels),
             glass: s.glass,
+            opacity: s.opacity,
             corners: FileCorners { scale: c.scale, panel: file_corner(c.panel), overlay: file_corner(c.overlay), control: file_corner(c.control), chip: file_corner(c.chip), mark: file_corner(c.mark), round: file_corner(c.round) },
             fonts: FileFonts { titles: s.fonts.titles.clone(), text: s.fonts.text.clone(), figures: s.fonts.figures.clone() },
         },
@@ -207,6 +210,7 @@ fn from_file(file: File) -> Result<Theme, String> {
         pattern: word(&PATTERNS, &s.pattern, "pattern")?,
         panels: word(&PANELS, &s.panels, "panels")?,
         glass: s.glass,
+        opacity: s.opacity,
         corners,
         fonts: ThemeFonts { titles: s.fonts.titles, text: s.fonts.text, figures: s.fonts.figures },
     };
@@ -365,12 +369,15 @@ mod tests {
         theme.dark.colours.insert("negative".into(), "#ff6b78".into());
         theme.light.series.insert(19, "#a4480a".into());
         theme.style.backdrop = Backdrop::Image("abc.png".into());
+        theme.style.opacity = SurfaceOpacity { menus: 91, hovers: 75, popups: 82, dialogs: 100 };
         theme.style.corners = theme.style.corners.with(CornerRole::Mark, Corner::Points(0));
         theme.style.fonts.figures = "IBM Plex Mono".into();
         let text = text(&theme).unwrap();
         assert!(text.contains("\"format\": \"battleplan-theme\"") && text.contains("\"version\": 1") && text.contains("\"20\": \"#a4480a\""), "{text}");
         let read = parse(text.as_bytes(), "file").unwrap();
         assert_eq!(Theme { id: theme.id.clone(), ..read.clone() }, theme);
+        let drawn = app_state::look::derive(&read, Mode::Dark, app_state::settings::ChartMotion::Smooth).unwrap();
+        assert_eq!(drawn.appearance().opacity, [91, 75, 82, 100]);
         assert_eq!(read.id, parse(text.as_bytes(), "other").unwrap().id, "the id comes from the bytes");
     }
 
@@ -383,9 +390,11 @@ mod tests {
         assert!(edited("\"pattern\": \"none\"", "\"pattern\": \"stripes\"").contains("its pattern is “stripes”"));
         assert!(edited("\"glass\": 78", "\"glass\": 12").contains("glass runs from 40 to 100"));
         assert!(edited("\"contrast\": 75", "\"contrast\": 30").contains("can’t be used"));
-        let mut clear: serde_json::Value = serde_json::from_str(&good).unwrap();
-        clear["style"]["backdrop"] = "clear".into();
-        assert!(parse(clear.to_string().as_bytes(), "file").unwrap_err().contains(app_state::settings::CLEAR_NOT_AVAILABLE), "a clear backdrop is refused until one can be drawn");
+        let mut file: serde_json::Value = serde_json::from_str(&good).unwrap();
+        file["style"].as_object_mut().unwrap().remove("opacity");
+        assert_eq!(parse(file.to_string().as_bytes(), "file").unwrap().style.opacity, SurfaceOpacity::default());
+        file["style"]["backdrop"] = "clear".into();
+        assert!(parse(file.to_string().as_bytes(), "file").unwrap_err().contains(app_state::settings::CLEAR_NOT_AVAILABLE), "a clear backdrop is refused until one can be drawn");
         let grey = good.replacen("\"1\": \"", "\"1\": \"#808080\", \"2\": \"", 1);
         assert!(parse(grey.as_bytes(), "file").unwrap_err().contains("series slot 1"), "a chart colour the colour-blind gate refuses is named");
         let old = r##"{"name":"Dusk","themeInputs":{"dark":{"mode":"dark","canvas":"#101010","accent":"#ff8800","glow":"#ff8800"},"light":{"mode":"light","canvas":"#fafafa","accent":"#aa5500","glow":"#aa5500"}}}"##;

@@ -511,7 +511,7 @@ impl Chrome {
             && keepable
             && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
         {
-            self.menus.retain(|sheet| sheet.layer.order == egui::Order::Tooltip);
+            self.menus.retain(|sheet| matches!(sheet.layer.order, egui::Order::Middle | egui::Order::Tooltip));
             self.previews.clear();
             return out;
         }
@@ -2333,7 +2333,13 @@ pub(crate) struct FailedSave<'a> {
 }
 
 impl FailedSave<'_> {
-    pub(crate) fn status(&self) -> chrome_controls::status::Status<'_> {
+    pub(crate) fn row(&self, m: &mut crate::menu::Menu<'_>, acts: &mut Vec<Act>) {
+        let shown = self.status();
+        let press = m.status(egui::Id::new(("failed save", self.key)), &shown);
+        acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(self.retry.clone()))));
+    }
+
+    fn status(&self) -> chrome_controls::status::Status<'_> {
         match self.why {
             Some(why) => {
                 let shown = chrome_controls::status::failure(self.title, TRY_AGAIN, why);
@@ -2375,29 +2381,21 @@ pub(crate) fn unsaved_page(app: &App, page: &app_state::layout::Page) -> bool {
 
 pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     let failed = failed_saves(app);
-    if failed.is_empty() || matches!(app.page(), Location::Settings(_)) {
+    if failed.is_empty() || matches!(app.location(), Location::Settings(_)) {
         crate::menu::toast::hold_lane(ctx, 0.0);
         return;
     }
     let c = &kit.c;
-    let view = ctx.content_rect();
-    let card = egui::Area::new(egui::Id::new("failed saves"))
-        .order(egui::Order::Middle)
-        .pivot(egui::Align2::CENTER_BOTTOM)
-        .fixed_pos(egui::pos2(view.center().x, view.bottom() - c.toast_edge))
-        .constrain(false)
-        .interactable(true)
-        .show(ctx, |ui| {
-            kit_ui::floating_plate(kit).inner_margin(Kit::margin(c.notice_pad_x, kit.menu.compact_pad)).show(ui, |ui| {
-                ui.set_max_width(c.modal_width);
-                for save in &failed {
-                    let shown = save.status();
-                    let press = kit_ui::status(ui, kit, egui::Id::new(("failed save", save.key)), &shown, kit_ui::StatusLayout::Inline, kit_ui::Disclosure::Host);
-                    acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(save.retry.clone()))));
-                }
-            });
-        });
-    crate::menu::toast::hold_lane(ctx, card.response.rect.height() + c.notice_gap);
+    let bounds = ctx.content_rect().shrink(c.toast_edge);
+    let card = crate::menu::host::notice(ctx, kit, egui::Id::new("failed saves"), bounds, egui::Align2::CENTER_BOTTOM, 1.0, |m| {
+        for (at, save) in failed.iter().enumerate() {
+            if at > 0 {
+                m.rule();
+            }
+            save.row(m, acts);
+        }
+    });
+    crate::menu::toast::hold_lane(ctx, card.rect.height() + c.notice_gap);
 }
 
 fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, window_edge): (f32, f32, f32), scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
@@ -3510,6 +3508,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
         interactable: true,
         scrim: false,
         radius: None,
+        material: scene_style::FloatingSurface::Menu,
         elevation: Some(scene_style::ElevationRole::Chrome),
     };
     let scope = kit_ui::PopoverScope::opened(false, kit_ui::keyboard_led(ctx));

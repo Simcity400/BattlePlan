@@ -2614,6 +2614,7 @@ fn a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_val
         followers: plain.followers,
         appearance: plain.appearance,
         materials: plain.materials,
+        floating_materials: plain.floating_materials,
         marks: plain.marks,
         ..styled
     };

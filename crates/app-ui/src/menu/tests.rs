@@ -679,7 +679,7 @@ fn an_open_popover_walks_tab_inside_closes_on_a_tab_from_outside_and_escape_hand
             }
             Opened::SettingsSelect => {
                 let id = Id::new("settings select");
-                let page = Surface { id: Id::new("settings page"), label: "Settings", order: egui::Order::Middle, padding: egui::Vec2::ZERO, width: Some(320.0), min_width: 320.0, max_height: None, interactable: true, scrim: false, radius: None, elevation: None };
+                let page = Surface { id: Id::new("settings page"), label: "Settings", order: egui::Order::Middle, padding: egui::Vec2::ZERO, width: Some(320.0), min_width: 320.0, max_height: None, interactable: true, scrim: false, radius: None, material: scene_style::FloatingSurface::Dialog, elevation: None };
                 let _ = super::surface(&ctx, &kit, &page, PopoverScope::opened(false, false), 1.0, |_| chip.min, |m| m.select(id, "Units", &0u8, &options, 200.0));
                 (id.with("trigger"), id)
             }

@@ -72,7 +72,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32), _ppp: f32, tokens: &Tokens, text: 
     };
     let full = arranged.form == Form::Narrow;
     let radius = if full { 0.0 } else { tokens.radius.get(c.overlay_radius) };
-    plate(&mut b, Key::of("battle plate"), Rect::new(0.0, 0.0, w, h), tokens, radius, !full);
+    plate(&mut b, Key::of("battle plate"), Rect::new(0.0, 0.0, w, h), tokens, radius, scene_style::FloatingSurface::Popup, !full);
     let shape = |s: &str, role: TypeRole, room: Option<f32>| text.shape(s, &tokens.type_scale.get(role), room);
     let kit = Kit { tokens, styles: &styles, text };
     let mut states: Vec<access::Control> = Vec::new();
@@ -309,7 +309,7 @@ fn tooltip(b: &mut SceneBuilder, key: Key, label: &str, anchor: Rect, (width, ga
     } else {
         below
     };
-    plate(b, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), false);
+    plate(b, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), scene_style::FloatingSurface::Hover, false);
     b.text(key, Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + shaped.ascent), &shaped, tokens.colour(c.overlay_ink).into());
 }
 
