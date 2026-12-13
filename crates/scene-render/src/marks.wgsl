@@ -29,6 +29,7 @@ struct Rec {
 
 struct Widget {
     rect: vec4f,
+    shown: vec4f,
     fraction: f32,
     opacity: f32,
     slot_base: u32,
@@ -202,7 +203,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         a = mix(r.f, r.a, w.fraction);
     }
     a = a + s.nudge;
-    var clip = w.rect;
+    var clip = w.shown;
     if (clip_i > w.clip_count) {
         clip = vec4f(0.0);
     } else if (clip_i != 0u) {

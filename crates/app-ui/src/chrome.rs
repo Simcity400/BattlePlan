@@ -953,6 +953,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         crate::components::any_popover_open(&self.ctx)
     }
 
+    fn plate_holds_escape(&self) -> bool {
+        self.overlay.holds_escape(&self.ctx)
+    }
+
     fn note_input(&self, events: &[egui::Event]) {
         crate::components::note_input(&self.ctx, events);
     }

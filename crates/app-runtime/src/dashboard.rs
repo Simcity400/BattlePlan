@@ -498,6 +498,12 @@ impl Dashboard {
         }
     }
 
+    pub fn clip_previews(&self, clips: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) {
+        for widget in self.widgets.iter().filter(|widget| is_preview(widget.placement)) {
+            let _ = renderer.set_clip(widget.id, clips.get(&widget.placement).copied());
+        }
+    }
+
     fn laid(&self, placement: PlacementId, rect: Rect) -> scene_render::Placement {
         if is_preview(placement) {
             scene_render::Placement { rect, layer: Layer::Overlay }

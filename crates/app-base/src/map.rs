@@ -149,6 +149,7 @@ pub struct Frame {
     pub grab: Option<bool>,
     pub captured: bool,
     pub close: bool,
+    pub escape_kept: bool,
     pub cursor: egui::CursorIcon,
 }
 
@@ -427,6 +428,7 @@ impl MapView {
             grab: output.grab,
             captured: output.captured,
             close: output.close,
+            escape_kept: output.escape_kept,
             cursor: output.platform.cursor_icon,
             ..Frame::default()
         };

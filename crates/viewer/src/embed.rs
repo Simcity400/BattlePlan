@@ -283,6 +283,7 @@ pub struct Output {
     pub repaint: Option<Duration>,
     pub grab: Option<bool>,
     pub close: bool,
+    pub escape_kept: bool,
     pub focus_ring: Option<egui::Rect>,
     pub platform: egui::PlatformOutput,
 }
@@ -652,6 +653,7 @@ impl Map {
             place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),
             captured,
             aircraft,
+            escape_kept: held.viewer.take_escape_kept(),
             focus_ring: held.viewer.map_keys.ring_rect(),
             platform: output.platform_output,
             ..Output::default()

@@ -561,9 +561,36 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
         json!("settle"),
         json!({ "snapshot": run.path("shown.json") }),
         json!({ "shot": shown }),
+        json!({ "press": app_shell::map_gear::MAP_SETTINGS }),
+        frames(3),
+        json!({ "press": app_shell::map_gear::ALL_MAP_SETTINGS }),
+        frames(3),
+        json!({ "snapshot": run.path("settings.json") }),
+        json!({ "key": { "name": "Escape" } }),
+        frames(3),
+        json!({ "snapshot": run.path("settings-closed.json") }),
+        json!({ "press": app_shell::map_gear::MAP_SETTINGS }),
+        frames(3),
+        json!({ "snapshot": run.path("gear.json") }),
+        json!({ "key": { "name": "Escape" } }),
+        frames(3),
+        json!({ "snapshot": run.path("closed.json") }),
+        json!({ "key": { "name": "Escape" } }),
+        frames(3),
+        json!({ "snapshot": run.path("escaped.json") }),
     ]]);
     run.play(steps, &["--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     assert!(labels(&run.snapshot("shown.json")).iter().any(|label| label == app_shell::frame::input::EXIT_FULL_SCREEN), "the plate is shown when the second frame is taken");
+    assert_eq!(run.snapshot("shown.json")["map"]["fullScreen"], "Main");
+    assert_ne!(run.snapshot("settings.json")["app"]["location"], "Map", "All Map Settings… opens Settings over the full-screen map");
+    let closed = run.snapshot("settings-closed.json");
+    assert_eq!((closed["app"]["location"].as_str(), closed["map"]["fullScreen"].as_str()), (Some("Map"), Some("Main")), "Escape closes Settings and stays in full screen");
+    let popover = |name: &str| labels(&run.snapshot(name)).iter().any(|label| label == app_shell::map_gear::ALL_MAP_SETTINGS);
+    assert!(popover("gear.json"), "Map Settings opens from the plate");
+    let closed = run.snapshot("closed.json");
+    assert!(!popover("closed.json") && closed["map"]["fullScreen"] == "Main", "the first Escape closes the plate's popover and stays in full screen");
+    let escaped = run.snapshot("escaped.json");
+    assert_eq!(escaped["map"]["fullScreen"], serde_json::Value::Null, "the next Escape leaves full screen: Escape went to {} with focus {}", escaped["keysGiven"], escaped["focus"]);
     let read = |path: &str| app_harness::Shot::read_png(std::path::Path::new(path)).expect("the frame reads back");
     let (before, after) = (read(&hidden), read(&shown));
     assert!(before == after, "the controls plate never reaches the map window's frame, so a capture of it is pixel-equal with and without the plate");
@@ -2494,15 +2521,26 @@ fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops
     let (Some(_), Some(game), Some(user)) = (std::env::var_os("BATTLEPLAN_SHELL_RECORDING"), std::env::var("BATTLEPLAN_SHELL_GAME").ok(), std::env::var("BATTLEPLAN_SHELL_USER").ok()) else {
         return;
     };
+    let walk = app(json!({ "Map": ["Page", { "Camera": { "mode": "Walk", "overlays": false, "aircraft": null } }] }));
     let map = script([opened(&recording), vec![
-        app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(30), json!("settle"), frames(30),
+        app(json!({ "Go": "Map" })), json!({ "draw": true }), frames(2), json!({ "until-pictured": { "name": "map", "seconds": 120 } }), frames(30), json!({ "snapshot": run.path("pictured.json") }),
         json!({ "click": { "x": 640.0, "y": 500.0 } }), frames(1), key("ArrowLeft"), frames(1), json!({ "snapshot": run.path("map.json") }),
+        key("Escape"), frames(2), json!({ "full-screen": true }), frames(2), walk, frames(5), json!({ "snapshot": run.path("choosing.json") }),
+        key("Escape"), frames(3), json!({ "snapshot": run.path("cancelled.json") }),
+        key("Escape"), frames(3), json!({ "snapshot": run.path("left.json") }),
     ]]);
     run.play(map, &["--game", &game, "--user", &user]);
     let end = run.snapshot("map.json");
     assert!(end["map"]["showing"].is_object(), "the map opened: {:#} {:?}", end["map"], notices(&end));
+    assert!(find(&run.snapshot("pictured.json"), app_shell::map::LOADING_MAP).is_none(), "the loading plate, which takes clicks over the map's middle, has faded before the click");
     let given: Vec<&str> = end["keysGiven"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
     assert_eq!(given, ["map Left"], "a key after a click on the map goes to the map");
+    let choosing = run.snapshot("choosing.json");
+    assert_eq!((choosing["map"]["fullScreen"].as_str(), choosing["app"]["map"]["camera"].as_str()), (Some("Main"), Some("Walk")), "full screen, choosing where to start walking: {:#}", choosing["app"]["map"]);
+    let cancelled = run.snapshot("cancelled.json");
+    assert_eq!((cancelled["map"]["fullScreen"].as_str(), cancelled["app"]["map"]["camera"].as_str()), (Some("Main"), Some("Map")), "the map takes the first Escape to cancel the start, and full screen stays: {}", cancelled["keysGiven"]);
+    let left = run.snapshot("left.json");
+    assert_eq!(left["map"]["fullScreen"], Value::Null, "with nothing left for the map, the next Escape leaves full screen: {}", left["keysGiven"]);
 }
 
 #[test]

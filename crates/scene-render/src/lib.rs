@@ -287,6 +287,14 @@ struct Widget {
     wave_rects: Vec<Rect>,
     wave_slots: Vec<u16>,
     fade: f32,
+    clip: Option<Rect>,
+}
+
+impl Widget {
+    fn shown(&self) -> Rect {
+        let r = self.placement.rect;
+        self.clip.map_or(r, |c| Rect::new(r.x0.max(c.x0), r.y0.max(c.y0), r.x1.min(c.x1), r.y1.min(c.y1)))
+    }
 }
 
 struct Entry {
@@ -726,6 +734,7 @@ impl Renderer {
             wave_rects: Vec::new(),
             wave_slots: Vec::new(),
             fade: 1.0,
+            clip: None,
         };
         let index = match self.widgets.iter().position(|e| e.widget.is_none() && !e.retired) {
             Some(i) => i,
@@ -846,6 +855,22 @@ impl Renderer {
         if let Some(placement) = changed
             && placement.layer == Layer::Page
         {
+            self.mark_page_dirty(placement.rect);
+        }
+        Ok(())
+    }
+
+    pub fn set_clip(&mut self, id: WidgetId, clip: Option<Rect>) -> Result<(), RenderError> {
+        let i = self.live(id)?;
+        let w = self.widgets[i].widget.as_mut().expect("live widget");
+        if w.clip == clip {
+            return Ok(());
+        }
+        w.clip = clip;
+        self.table_dirty = true;
+        let placement = w.placement;
+        self.gens[placement.layer.band()] += 1;
+        if placement.layer == Layer::Page {
             self.mark_page_dirty(placement.rect);
         }
         Ok(())
@@ -1274,6 +1299,7 @@ impl Renderer {
                         let r = w.placement.rect;
                         WidgetGpu {
                             rect: [r.x0, r.y0, r.x1, r.y1],
+                            shown: w.shown().to_array(),
                             fraction: w.mirror.fraction,
                             opacity: w.mirror.opacity * w.fade,
                             slot_base: w.slots.base,
@@ -2070,7 +2096,8 @@ fn live_glass(w: &Widget, target: Rect) -> impl Iterator<Item = (Rect, f32)> + '
         let at = |x: f32, y: f32| (org.x0 + x * s.scale[0] + s.translate[0], org.y0 + y * s.scale[1] + s.translate[1]);
         let (p, q) = (at(r.a[0], r.a[1]), at(r.a[2], r.a[3]));
         let mut quad = Rect::new(p.0.min(q.0) - 1.0, p.1.min(q.1) - 1.0, p.0.max(q.0) + 1.0, p.1.max(q.1) + 1.0);
-        let mut clip = Rect::new(org.x0.max(target.x0), org.y0.max(target.y0), org.x1.min(target.x1), org.y1.min(target.y1));
+        let shown = w.shown();
+        let mut clip = Rect::new(shown.x0.max(target.x0), shown.y0.max(target.y0), shown.x1.min(target.x1), shown.y1.min(target.y1));
         match usize::from(r.clip) {
             0 => {}
             c if c > m.clips.len() => return None,
