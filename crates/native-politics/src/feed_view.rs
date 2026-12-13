@@ -364,20 +364,21 @@ fn moments(page: &Page, select: impl Fn(&FeedGroup) -> Option<u64>) -> Vec<Momen
         let first = at(group.rows[0]);
         let class = class_of(group.kind);
         let side = select(&group);
-        let received = |o: &&Occurrence| slot(&o.cells[column::ACTOR]) == side;
-        let source = match class {
-            Class::News => group.rows.iter().copied().map(at).find(received),
+        let recipient = match class {
+            Class::News => side.and_then(|id| group.rows.iter().copied().map(at).find(|o| slot(&o.cells[column::ACTOR]) == Some(id))),
             _ => Some(first),
         };
-        let mut item = text(&source.unwrap_or(first).cells[column::EVENT]);
-        let mut art = picture(&source.unwrap_or(first).cells[column::ART]);
-        let mut description = source.and_then(|o| said(o, DESCRIPTION).next());
-        let chosen = source.and_then(|o| said(o, CHOSEN_OPTION).next());
+        let content = recipient.unwrap_or(first);
+        let actor = slot(&content.cells[column::ACTOR]);
+        let mut item = text(&content.cells[column::EVENT]);
+        let mut art = picture(&content.cells[column::ART]);
+        let mut description = said(content, DESCRIPTION).next();
+        let chosen = recipient.and_then(|o| said(o, CHOSEN_OPTION).next());
         let mut offered = Vec::new();
-        let windows = group.windows.iter().copied().map(at).filter(received);
+        let windows = group.windows.iter().copied().map(at).filter(|w| slot(&w.cells[column::ACTOR]) == actor);
         let mut matching = windows.filter(|w| match &item {
             TextValue::Known(title) => words(&w.cells[column::EVENT]) == Some(title.as_str()),
-            _ => fired.get(&(group.hour, side)) == Some(&1),
+            _ => fired.get(&(group.hour, actor)) == Some(&1),
         });
         if let (Some(w), None) = (matching.next(), matching.next()) {
             if matches!(w.cells[column::EVENT], Cell::Text(TextValue::Known(_))) {
@@ -387,7 +388,9 @@ fn moments(page: &Page, select: impl Fn(&FeedGroup) -> Option<u64>) -> Vec<Momen
             if let Some(value @ TextValue::Known(_)) = said(w, DESCRIPTION).next() {
                 description = Some(value);
             }
-            offered = said(w, OPTION_OFFERED).collect();
+            if recipient.is_some() {
+                offered = said(w, OPTION_OFFERED).collect();
+            }
         }
         Moment {
             key: format!("{}-{}", first.born, first.id),

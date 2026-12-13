@@ -1178,10 +1178,12 @@ fn a_description_the_game_picks_by_triggers_reads_as_the_window_it_showed_or_nev
     let beside = Beside::new(DEFAULT.beside(), &sides);
     for project in [feed_table, feed_cards] {
         for (tag, countries, answer, description) in [
-            ("ZAR#0", vec![], "Evacuate the shore", "The Zarovian coast floods."),
-            ("VOS#2", vec![Arc::from("ZAR#0"), Arc::from("VOS#2")], "Brace the dikes", "The sea rises along Glass Coast."),
+            (Some("ZAR#0"), vec![], Some("Evacuate the shore"), "The Zarovian coast floods."),
+            (Some("VOS#2"), vec![Arc::from("ZAR#0"), Arc::from("VOS#2")], Some("Brace the dikes"), "The sea rises along Glass Coast."),
+            (None, vec![Arc::from("ZAR#0"), Arc::from("VOS#2")], None, "The Zarovian coast floods."),
+            (Some("QEL#1"), vec![], None, "The Zarovian coast floods."),
         ] {
-            let selected = DEFAULT.options([("follow".into(), OptionValue::Country(Some(Arc::from(tag)))), ("countries".into(), OptionValue::Countries(countries))]).unwrap();
+            let selected = DEFAULT.options([("follow".into(), OptionValue::Country(tag.map(Arc::from))), ("countries".into(), OptionValue::Countries(countries))]).unwrap();
             let model = project(&selected, &page, &beside, 1).unwrap();
             let news: Vec<_> = (0..model.len()).filter_map(|r| {
                 let shown = EventShown::of(&model.rows().info(r).detail.as_ref()?.subject)?;
@@ -1189,8 +1191,12 @@ fn a_description_the_game_picks_by_triggers_reads_as_the_window_it_showed_or_nev
             }).collect();
             assert_eq!(news.len(), 1, "one dispatch even when the recipients made different decisions");
             let (row, shown) = &news[0];
-            assert_eq!(shown.options, vec![(Ok(answer.to_owned()), true)], "only the response for {tag}");
-            assert_eq!(widget_models::table::exact_text(&model, *row, model.column(key::CHOSEN).unwrap()), answer);
+            if let Some(answer) = answer {
+                assert_eq!(shown.options, vec![(Ok(answer.to_owned()), true)], "only the response for {tag:?}");
+                assert_eq!(widget_models::table::exact_text(&model, *row, model.column(key::CHOSEN).unwrap()), answer);
+            } else {
+                assert!(shown.options.is_empty() && !shown.offered, "a shared dispatch cannot supply a different country's response");
+            }
             assert_eq!(shown.seen.len(), 2, "a perspective is independent of the recipient list");
             assert_eq!(shown.description.as_deref(), Ok(description));
             let other = model.rows().position(&RowKey::from("1-1")).unwrap();

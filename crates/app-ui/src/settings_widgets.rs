@@ -54,8 +54,8 @@ pub fn search_id(key: Key) -> &'static str {
 pub fn reaches(key: Key) -> &'static str {
     match key {
         Key::Footers => "Counts, units and totals below each widget",
-        Key::Highlight | Key::AlwaysShow => "Race, Mix, Butterfly, Tables, Lines",
-        Key::Top => "Race, Mix, Butterfly, Tables, Lines",
+        Key::Highlight | Key::Top => "Race, Mix, Butterfly, Tables, Lines",
+        Key::AlwaysShow => "Race, Mix, Butterfly, Tables, Lines, Event Feed",
         Key::RankChanges => "Race, and Tables with Bars And Tables",
         Key::RowHeight | Key::Bars => "Tables",
         Key::Legend => "Mix, Race splits, Lines, Breakdowns",
