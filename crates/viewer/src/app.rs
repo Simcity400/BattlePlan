@@ -8003,7 +8003,7 @@ fn schedule_after_render(
 }
 
 fn request_animation_frame(ctx: &egui::Context, _elapsed: Duration) {
-    ctx.request_repaint();
+    ctx.request_repaint_after(Duration::from_micros(1));
 }
 
 fn request_frame_after(ctx: &egui::Context, delay: Duration, elapsed: Duration) {

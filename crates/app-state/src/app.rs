@@ -1852,7 +1852,15 @@ impl App {
             return;
         }
         let followed = match (&before, self.campaigns.shown(), axis) {
-            (Some((id, _, held)), Some((recording, branch)), Some(axis)) if *id == recording.id && *held == branch.id && self.playback.sample().is_some_and(|sample| sample.branch == branch.id) => Some(PlaybackEvent::Follow { branch: branch.id, extent: axis }),
+            (Some((id, revision, held)), Some((recording, branch)), Some(axis))
+                if *id == recording.id && *held == branch.id && self.playback.sample().is_some_and(|sample| sample.branch == branch.id) =>
+            {
+                Some(if *revision == recording.revision {
+                    PlaybackEvent::Extend { branch: branch.id, extent: axis }
+                } else {
+                    PlaybackEvent::Follow { branch: branch.id, extent: axis }
+                })
+            }
             _ => None,
         };
         if let Some(follow) = followed

@@ -20,7 +20,7 @@ fn playback_keeps_its_sample_inside_the_branch_and_never_sticks() {
         start: Playback::default,
         decode: |_, choice, pick| {
             let hour = 90 + (pick % 80) as i32;
-            match choice % 14 {
+            match choice % 15 {
                 0 => PlaybackEvent::Open { branch: u64::from(pick % 3), extent: EXTENT, at: hour },
                 1 => PlaybackEvent::Close,
                 2 => PlaybackEvent::Play,
@@ -33,6 +33,7 @@ fn playback_keeps_its_sample_inside_the_branch_and_never_sticks() {
                 9 => PlaybackEvent::ScrubMove(f64::from(pick % 200) * 0.5),
                 10 => PlaybackEvent::ScrubEnd,
                 13 => PlaybackEvent::Follow { branch: u64::from(pick % 3), extent: EXTENT },
+                14 => PlaybackEvent::Extend { branch: u64::from(pick % 3), extent: EXTENT },
                 _ => PlaybackEvent::Tick([0.016, 0.1, 0.05, -1.0, f64::NAN, 2.0][pick as usize % 6]),
             }
         },
