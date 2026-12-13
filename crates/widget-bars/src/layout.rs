@@ -1187,13 +1187,15 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let height_of = |geo: &Geo, i: usize, row_h: f32| if is_section(t, &cols, i) { st.section_height } else if wraps(geo, i) { wrapped - st.row_height + row_h } else { row_h };
     let rows_h: f32 = drawn.iter().map(|&i| height_of(&geo, i, st.row_height)).sum();
     let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h - info_h;
+    let unit_h = if form == Form::Race && spec.unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
+    let axis_full = st.axis_height + unit_h;
     let want_axis = match spec.axis {
         AxisChoice::On => true,
         AxisChoice::Off => false,
         AxisChoice::Auto => form == Form::Race,
     } && w >= st.axis_min_width
-        && (rows_h <= room_beside(st.axis_height) || room_beside(st.axis_height) >= st.row_height * st.axis_min_rows_count as f32);
-    let axis_h = if want_axis { st.axis_height } else { 0.0 };
+        && (rows_h <= room_beside(axis_full) || room_beside(axis_full) >= st.row_height * st.axis_min_rows_count as f32);
+    let axis_h = if want_axis { axis_full } else { 0.0 };
     widget_core::states::withhold(&spec.warnings, Some(model.hour));
     let caption_top = body.y0 + st.pad_top;
     let legend_top = caption_top + caption_h;
@@ -1208,6 +1210,9 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         let spare = ((viewport - rows_h) / row_h).floor();
         (spare >= 1.0).then(|| top.saturating_add(spare as u32).min(u32::try_from(contenders).unwrap_or(u32::MAX)))
     });
+    let fit_whole = |rows: &[usize]| rows.iter().map(|&i| height_of(&geo, i, row_h)).sum::<f32>() <= viewport + rows.len() as f32 * cx.styles.frame.row_tighten;
+    let cut = spec.top.filter(|_| grown.is_none() && !fit_whole(&drawn)).map(|top| (1..top).rev().find(|&n| fit_whole(&drawn_rows(t, &cols, Some(n), followed))).unwrap_or(1));
+    let grown = grown.or(cut);
     if let Some(n) = grown {
         drawn = drawn_rows(t, &cols, Some(n), followed);
         let head_lines = geo.head_lines;
@@ -1345,21 +1350,20 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         let a = axes[0];
         let earlier = prior.as_mut().and_then(|p| {
             let same = p.axes.first().is_some_and(|b| b.target == a.target && b.scale() == a.scale());
-            p.ticks.take_if(|t| same && t.top == rows_end && t.height == axis_h)
+            p.ticks.take_if(|t| same && t.top == rows_end && t.height == st.axis_height)
         });
         ticks_kept = earlier.is_some();
         earlier.unwrap_or_else(|| {
             let at = ticks(0.0, f64::from(a.target), tick_count, whole);
             let list: Vec<(Decimal, ShapedText)> = at.iter().zip(tick_labels(&at, &spec.axis_format)).map(|(d, label)| (*d, cx.shape(&label, TypeRole::Label, None))).collect();
             let every = label_every(&list, &a, st.value_gap);
-            AxisTicks { top: rows_end, height: axis_h, ticks: list, every }
+            AxisTicks { top: rows_end, height: st.axis_height, ticks: list, every }
         })
     });
-    let axis_unit = ticks.as_ref().zip(spec.unit.as_deref()).and_then(|(ticks, unit)| {
-        let unit = cx.shape(unit, TypeRole::Label, None);
-        let first = ticks.ticks.first().map_or(0.0, |(_, label)| f32::midpoint(label.width, 0.0));
-        let x = geo.plot_left - first - st.value_gap - unit.width;
-        (x >= geo.left).then(|| (x.round(), unit))
+    let axis_unit = ticks.as_ref().zip(spec.unit.as_deref()).filter(|_| unit_h > 0.0).map(|(_, unit)| {
+        let unit = cx.fit_whole(unit, TypeRole::Label, (geo.plot_right - geo.plot_left).max(0.0));
+        let x = (f32::midpoint(geo.plot_left, geo.plot_right) - f32::midpoint(unit.width, 0.0)).max(geo.plot_left);
+        (x.round(), unit)
     });
     let caption = has_caption.then(|| Rect::new(geo.left, caption_top, geo.right, legend_top));
     let band_rect = Rect::new(geo.left, legend_top, geo.right, legend_top + legend_h);

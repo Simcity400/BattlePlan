@@ -1336,7 +1336,9 @@ fn a_cut_ranked_table_keeps_its_scope_and_followed_row_while_scrolling() {
     let top = build(Some(10));
     assert_eq!(seen(&top, &draw(&kit, &top, None, &state, body(500.0, 800.0)), &state).as_deref(), Some("Top 10 Of 1,500 Countries"), "a table showing every row it holds keeps its foot as it is");
     let short = draw(&kit, &top, None, &state, body(500.0, three));
-    assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 10 Of 1,500 Countries"));
+    assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 2 Of 1,500 Countries"), "a Top the tile cannot hold draws the rows that fit whole and its foot counts them");
+    assert_eq!(TableFamily::drawn_view(&top, &short.layout).and_then(|d| d.shown), Some(2), "and its chip says the count drawn");
+    assert!(short.layout.extent <= short.layout.viewport + 0.5, "so nothing scrolls: {} in {}", short.layout.extent, short.layout.viewport);
     assert!(short.layout.placed.iter().any(|p| p.key.as_str() == "r0039" && !p.ghost), "the followed row keeps its place");
 
     let all = build(None);

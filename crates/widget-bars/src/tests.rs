@@ -3397,7 +3397,10 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     };
     let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 900.0));
     assert_eq!(seen(&tall).as_deref(), None, "where the value axis names the unit, the foot does not say it again");
-    assert!(tall.layout.axis_unit.is_some());
+    let (unit_x, _) = tall.layout.axis_unit.as_ref().expect("the race's value axis names its unit");
+    let ticks = tall.layout.ticks.as_ref().expect("a value axis");
+    assert!(*unit_x >= tall.layout.geo.plot_left && ticks.height == kit.styles.bars.axis_height, "the axis caption sits on its own line under the axis, never inline before its first tick");
+    assert!(ticks.top + ticks.height + kit.cx().ty(scene_style::TypeRole::Label).line_height <= tall.layout.body.y1 + 0.5, "and the body holds that line");
     let l = &tall.layout;
     let followed = RowKey::from("R40");
     assert_eq!(l.index_of(&m, &followed), Some(10), "Always Show adds a navigable row after the top ten");
@@ -3407,6 +3410,8 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     let short = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, l.rows_top + 3.0 * l.tops[0].1 + room));
     let placed = short.layout.visible.len();
     assert!((2..10).contains(&placed), "the short race is cut: {placed} rows placed");
+    assert!(short.layout.extent <= short.layout.viewport + 0.5, "a Top it cannot hold draws the rows that fit whole, so nothing scrolls: {} in {}", short.layout.extent, short.layout.viewport);
+    assert_eq!(Bars::drawn_view(&m, &short.layout).and_then(|d| d.shown), u32::try_from(placed - 1).ok(), "and its chip says the count drawn beside the followed row");
     assert_eq!(seen(&short).as_deref(), Some("Manpower"));
     let mut end = BarsState::default();
     end.list.scroll = widget_core::Scroll::new(1_000_000.0);

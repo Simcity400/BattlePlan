@@ -105,7 +105,7 @@ pub struct Measured {
     widths: Vec<(String, f32)>,
 }
 
-pub fn time_ticks(start: i32, end: i32, plot_w: f32, sliding: bool, cx: &Ctx<'_>, carried: &Measured) -> (Vec<TimeTick>, Measured) {
+pub fn time_ticks(start: i32, end: i32, plot_w: f32, (sliding, chip): (bool, Option<widget_core::date_axis::Chip>), cx: &Ctx<'_>, carried: &Measured) -> (Vec<TimeTick>, Measured) {
     let font = cx.ty(cx.styles.time_chart.tick_font);
     let known = |s: &str| carried.widths.iter().find(|(text, _)| text == s).map(|&(_, w)| w).filter(|_| carried.style == Some(font));
     let widths = std::cell::RefCell::new(Vec::new());
@@ -117,7 +117,7 @@ pub fn time_ticks(start: i32, end: i32, plot_w: f32, sliding: bool, cx: &Ctx<'_>
         widths.borrow_mut().push((s.to_owned(), w));
         w
     };
-    let axis = widget_core::date_axis::Axis { from: start, to: end, width: plot_w, finest: widget_core::date_axis::Unit::Day, short: false, clear: &[] };
+    let axis = widget_core::date_axis::Axis { from: start, to: end, width: plot_w, finest: widget_core::date_axis::Unit::Day, short: false, clear: &[], chip };
     let ticks = if sliding { widget_core::date_axis::sliding_ticks(axis, &measure, &cx.styles.date_axis) } else { widget_core::date_axis::ticks(axis, &measure, &cx.styles.date_axis) };
     (ticks, Measured { style: Some(font), widths: widths.into_inner() })
 }
