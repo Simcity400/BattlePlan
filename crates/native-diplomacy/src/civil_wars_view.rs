@@ -93,10 +93,6 @@ fn worded(name: TextValue, words: impl Fn(&str) -> String) -> TextValue {
     }
 }
 
-fn war_title(lead_name: TextValue) -> TextValue {
-    worded(lead_name, |name| format!("Civil war in {name}"))
-}
-
 fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(UNREASONED)), TextValue::Known)
 }
@@ -245,7 +241,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let lead = episode.order.first().copied().unwrap_or(0);
         let (lead_name, lead_paint, lead_art) = countries.who_at(u64::from(lead), episode.first);
         let lead_paint = data_paint(lead_paint);
-        let title = war_title(lead_name);
+        let title = lead_name;
         let outcome = if episode.ongoing { known("Ongoing") } else { outcome(&episode, &annexations, &countries) };
         let sides = episode.sides.len();
         let sub = worded(outcome.clone(), |status| format!("{status} \u{00b7} {sides} sides"));
@@ -508,7 +504,7 @@ mod tests {
         assert!(pos_b < pos_a, "ongoing civil wars sort before ended ones: {lane_keys:?}");
         assert_eq!(kind_of(&model.lanes.rows()[pos_b]), Some(Kind::Group));
         assert_eq!(kind_of(&model.lanes.rows()[pos_a]), Some(Kind::Group));
-        assert_eq!(model.lanes.cell(pos_a, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Civil war in Qarn Union"));
+        assert_eq!(model.lanes.cell(pos_a, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Qarn Union"), "a civil war is named by the country it broke out in, the widget already saying it is a civil war");
         assert!(matches!(model.lanes.cell(pos_a, L::Sub.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == OUTCOME_UNREAD), "an ended war from an index that read no annexations keeps its outcome not recorded, saying why");
         assert_eq!(model.lanes.cell(pos_b, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ongoing · 2 sides"));
 
@@ -540,7 +536,7 @@ mod tests {
         let held = [Side::Read(Arc::new(moved))];
         let earlier = project(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &Beside::new(DEFAULT.beside(), &held), 6).unwrap();
         let at = earlier.lanes.position(&RowKey::from("cw:1:1")).expect("war A");
-        assert_eq!(earlier.lanes.cell(at, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Civil war in Ortavia"), "a war begun while KQZ held slot 1 is named for KQZ, not for KQA who took the slot later");
+        assert_eq!(earlier.lanes.cell(at, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ortavia"), "a war begun while KQZ held slot 1 is named for KQZ, not for KQA who took the slot later");
         let side = earlier.lanes.position(&RowKey::from("cw:1:1:s:1")).expect("side 1");
         assert_eq!(earlier.lanes.cell(side, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ortavia"));
         assert_eq!(tag(&earlier, "cw:1:1:s:1", "s:1"), Some(known("KQZ")), "the tag is the one the side held when it joined");
