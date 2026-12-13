@@ -137,7 +137,7 @@ impl Measure<'_, '_> {
         let chip_slot = scene_controls::chip::widget(self.cx.tokens, f);
         let art = country_art_size(c, form, self.cx).or_else(|| (form == Form::Icon).then_some((chip_slot.glyph, chip_slot.glyph)));
         if form != Form::Full && let Some((aw, _)) = art {
-            let counted = c.count.map_or(f.country_compact_gap, |n| f.country_gap + self.w(&n.to_string(), chip_slot.font) + f.country_chevron_gap);
+            let counted = c.shown.or(c.count).map_or(f.country_compact_gap, |n| f.country_gap + self.w(&n.to_string(), chip_slot.font) + f.country_chevron_gap);
             return (f.country_pad_left + aw + counted + chip_slot.chevron + f.country_compact_pad_right).ceil();
         }
         let pad_l = if art.is_some() { f.country_pad_left } else { chip_slot.pad_left };
@@ -491,7 +491,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
             let compact = st.country != Form::Full;
             let flag = country_art_size(c, st.country, cx).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
             let glyph = (st.country == Form::Icon && flag.is_none()).then(|| (centred_box(rect.x0 + f.country_pad_left, chip_slot.glyph, chip_slot.glyph), Icon::Flag));
-            let label = match (compact && (flag.is_some() || glyph.is_some()), c.count) {
+            let label = match (compact && (flag.is_some() || glyph.is_some()), c.shown.or(c.count)) {
                 (false, _) => Some(c.label.clone()),
                 (true, Some(n)) => Some(n.to_string()),
                 (true, None) => None,
