@@ -356,7 +356,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert_eq!(view.options(Vec::new()).unwrap().choice("rank"), "defense", "counter-intelligence by default");
 
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
-    assert!(matches!(model.rows().cell(row_k, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
+    assert!(matches!(model.rows().cell(row_k, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.30"), "every level at the same two places, so the column reads down");
     let order: Vec<String> = widget_models::table::default_sorted_keys(&model).iter().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(order, ["KRR#0", "ZYY#4", "VXX#3"], "counter-intelligence sorts by the recorded level, not its text, and an unrecorded level sorts last");
     assert!(
