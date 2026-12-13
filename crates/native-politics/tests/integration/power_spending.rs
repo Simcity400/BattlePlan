@@ -1067,7 +1067,7 @@ fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
     assert_eq!(model.rows().len(), 4);
     let spent_col = model.columns().iter().position(|c| &*c.key == "spent").unwrap();
     let share_col = model.columns().iter().position(|c| &*c.key == "share").unwrap();
-    assert_eq!(model.spec().total.as_ref().and_then(|t| t.unit.as_deref()), Some("CP"), "the foot gives the total in CP");
+    assert_eq!((model.look(spent_col).unit.as_deref(), model.spec().total.as_ref().and_then(|t| t.unit.as_deref())), (None, Some("CP")), "the head says Spent once and the foot gives the total in CP");
     assert!(
         model
             .spec()
