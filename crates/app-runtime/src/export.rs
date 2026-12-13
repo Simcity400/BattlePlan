@@ -166,7 +166,7 @@ impl Inputs {
             Target::Page(page) => chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?.to_vec(),
             Target::Widget(page, placement) => {
                 let held = chosen.pages.placements_of(page).ok_or_else(|| format!("{NO_PAGE}: {}", page.0))?;
-                vec![held.iter().find(|held| held.id == *placement).cloned().ok_or_else(|| format!("{NO_PLACEMENT}: {}/{}", page.0, placement.0))?]
+                vec![job.widget(held, *placement).cloned().ok_or_else(|| format!("{NO_PLACEMENT}: {}/{}", page.0, placement.0))?]
             }
         };
         let destination = job.destination.clone().ok_or("The export has no destination")?;
@@ -465,7 +465,7 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
     let (effective_options, mut presentations, unavailable, waiting) = presented(&inputs.catalogue, placements, |placement| placement.reads.other_role(inputs.role).is_none().then_some(&source), false);
     let header = widget_core::Exported { title: config.header.title, country: config.header.country };
     let drill = match (&job.target, &job.framed.drill) {
-        (Target::Widget(..), Some(drill)) => drill.path.clone(),
+        (Target::Widget(..), Some(drill)) if drill.drawn.is_none() => drill.path.clone(),
         _ => Vec::new(),
     };
     for presentation in presentations.values_mut() {

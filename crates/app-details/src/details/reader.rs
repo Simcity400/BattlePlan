@@ -208,6 +208,7 @@ pub struct Job {
 struct Held {
     hour: i32,
     ticket: u64,
+    waiting: bool,
     handle: Option<Arc<Handle>>,
     links: Vec<(usize, super::projects::Link)>,
 }
@@ -224,12 +225,12 @@ impl Readers {
         self.held.retain(|id, _| open.iter().any(|window| window.id == *id));
         let mut jobs = Vec::new();
         for window in open {
-            if self.held.get(&window.id).is_some_and(|held| held.hour == window.hour) {
+            if self.held.get(&window.id).is_some_and(|held| held.hour == window.hour || held.waiting) {
                 continue;
             }
             self.next += 1;
-            let handle = self.held.get(&window.id).and_then(|held| held.handle.clone());
-            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, handle: handle.clone(), links: Vec::new() });
+            let (handle, links) = self.held.remove(&window.id).map_or((None, Vec::new()), |held| (held.handle, held.links));
+            self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, waiting: true, handle: handle.clone(), links });
             jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle });
         }
         jobs
@@ -237,6 +238,7 @@ impl Readers {
 
     pub fn loaded(&mut self, id: DetailId, ticket: u64, handle: Option<Arc<Handle>>, links: Vec<(usize, super::projects::Link)>) -> bool {
         let Some(held) = self.held.get_mut(&id).filter(|held| held.ticket == ticket) else { return false };
+        held.waiting = false;
         if held.handle.is_none() {
             held.handle = handle;
         }
@@ -328,6 +330,23 @@ mod tests {
                 assert!(!said.is_empty() && said.split_whitespace().count() <= widget_data::value::SHORT_REASON_WORDS, "{}: a missing value is said in a few words, never a sentence: {said}", row.label);
             }
         }
+    }
+
+    #[test]
+    fn a_following_window_keeps_its_read_in_flight_as_the_hour_moves_and_asks_the_latest_once_it_lands() {
+        let shown = Shown { recording: app_state::session::RecordingId("recording".into()), revision: "r1".into(), branch: 1 };
+        let mut details = Details::default();
+        let _ = details.step(DetailsEvent::Viewport(Area::new(0.0, 0.0, 1600.0, 900.0)));
+        let _ = details.step(DetailsEvent::Shown(Some(shown.clone())));
+        let (endpoint, subject) = SUBJECTS[0];
+        let _ = details.step(DetailsEvent::Open(Opening { clock: app_state::details::Clock::Playhead, ..opening(endpoint, subject, &shown, 12) }));
+        let mut readers = Readers::default();
+        let first = readers.follow(&details).pop().expect("the window asks for its first picture");
+        let _ = details.step(DetailsEvent::Playhead(13));
+        assert!(readers.follow(&details).is_empty(), "the hour moving on while a read is in flight asks nothing more");
+        assert!(readers.loaded(first.id, first.ticket, None, Vec::new()), "the read in flight is never superseded");
+        let next = readers.follow(&details);
+        assert_eq!(next.iter().map(|job| job.hour).collect::<Vec<_>>(), [13], "once it lands the latest hour is asked");
     }
 
     #[test]

@@ -976,7 +976,7 @@ impl Dashboard {
     }
 
     fn entering_unready(&self) -> bool {
-        self.widgets.iter().enumerate().filter(|(_, widget)| self.turn.entering.iter().any(|(id, shown)| *id == widget.id && *shown == 0.0)).any(|(at, _)| self.body(at).is_none_or(|body| matches!(body, Body::Loading { .. } | Body::Waiting)))
+        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && self.turn.entering.iter().any(|(id, shown)| *id == widget.id && *shown == 0.0)).any(|(at, _)| self.body(at).is_none_or(|body| matches!(body, Body::Loading { .. } | Body::Waiting)))
     }
 
     pub fn turn_counts(&self) -> (usize, usize) {

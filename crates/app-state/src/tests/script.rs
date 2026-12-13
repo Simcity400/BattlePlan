@@ -282,7 +282,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             ExportEvent::Refix(crate::map::Place { x: 110.0, z: 210.0, height: 280.0 }),
             ExportEvent::Reframe(crate::export::Gesture { from: crate::map::Place { x: 110.0, z: 210.0, height: 280.0 }, drag: Some(([10.0, 10.0], [20.0, 15.0])), notches: 1, at: [20.0, 15.0], frame: [1600, 900] }),
             ExportEvent::ResetFraming,
-            ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into() })),
+            ExportEvent::Drilled(Some(crate::export::Drill { path: vec!["r:land".into(), "n:Land".into()], title: "Land Spending".into(), drawn: None })),
             ExportEvent::Camera(crate::export::CameraSpec { mode: crate::export::CameraMode::Scripted, framings: vec![crate::export::KeyFraming { hour: 40, place: crate::map::Place { x: 2775.0, z: 1240.0, height: 380.0 } }], ..crate::export::CameraSpec::default() }),
             ExportEvent::Layout(crate::export::LayoutSpec { template: crate::export::Template::Beside, slots: vec![Some((crate::layout::PageId("army".into()), crate::layout::PlacementId(2)))], corner: crate::export::Corner::TopRight, widgets: Vec::new(), placed: Vec::new() }),
             ExportEvent::Widgets(vec![crate::layout::PlacementId(1), crate::layout::PlacementId(2)]),

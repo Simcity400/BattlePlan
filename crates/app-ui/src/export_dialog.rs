@@ -129,7 +129,7 @@ fn pinned(app: &App, job: &Job) -> Option<&'static str> {
     let placements: Vec<&app_state::layout::Placement> = match &job.target {
         Target::Map => return None,
         Target::Page(page) => app_state::export::page_widgets(app.pages().placements_of(page)?, &job.framed.layout.widgets, job.config.shape),
-        Target::Widget(page, id) => app.pages().placements_of(page)?.iter().filter(|placement| placement.id == *id).collect(),
+        Target::Widget(page, id) => job.widget(app.pages().placements_of(page)?, *id).into_iter().collect(),
     };
     placements.iter().any(|placement| matches!(placement.time, TimeMode::Pin(_))).then_some(if matches!(job.target, Target::Widget(..)) { PINNED_WIDGET } else { PINNED_PAGE })
 }
@@ -914,7 +914,7 @@ mod tests {
     #[test]
     fn match_the_view_is_the_widget_as_drawn_so_an_expanded_widget_exports_at_its_expanded_size() {
         use app_state::layout::{PageId, PlacementId};
-        let spot = |placement: u32, size: Vec2| crate::arrange::Spot { placement: PlacementId(placement), title: "Army Size".into(), rect: egui::Rect::from_min_size(egui::pos2(244.0, 142.0), size), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None };
+        let spot = |placement: u32, size: Vec2| crate::arrange::Spot { placement: PlacementId(placement), title: "Army Size".into(), rect: egui::Rect::from_min_size(egui::pos2(244.0, 142.0), size), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None, sibling: None };
         let view = Vec2::new(1380.0, 882.0);
         let widget = Target::Widget(PageId("army".into()), PlacementId(3));
         let tile = [spot(2, Vec2::new(300.0, 200.0)), spot(3, Vec2::new(442.0, 268.0))];
@@ -951,6 +951,11 @@ mod tests {
         assert_eq!(pinned(&app, &job), Some(PINNED_PAGE));
         job.framed.layout.widgets = vec![moving];
         assert_eq!(pinned(&app, &job), None);
+        job.target = Target::Widget(app.pages().shown().clone(), moving);
+        assert_eq!(pinned(&app, &job), None);
+        let drawn = app_state::layout::Placement { time: TimeMode::Pin(9), ..app.pages().placements().iter().find(|placement| placement.id == moving).expect("the moving widget").clone() };
+        job.framed.drill = Some(app_state::export::Drill { path: vec!["h:9".into()], title: "9 Jan".into(), drawn: Some(drawn) });
+        assert_eq!(pinned(&app, &job), Some(PINNED_WIDGET), "a drill drawn by another view at a pinned hour is what the export draws, so it warns");
     }
 
     fn drawn(ctx: &egui::Context, kit: &Kit, app: &App, shown: &Shown<'_>, size: (f32, f32), events: Vec<egui::Event>) -> (Vec<Act>, Vec<Node>) {
@@ -1050,7 +1055,7 @@ mod tests {
         assert_eq!(shown.len(), 1, "{shown:?}: a widget's crumb goes from Export straight to its title");
         assert!(!shown.contains(&page.id.0), "{shown:?} names the raw id");
         assert!(file_name(&pages, &widget).starts_with(&format!("{} - ", page.label)));
-        let drill = app_state::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() };
+        let drill = app_state::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into(), drawn: None };
         let drilled = Job { framed: app_state::export::Framed { drill: Some(drill), ..widget.framed.clone() }, ..widget };
         assert_eq!(crumbs(&pages, &drilled), vec!["Land Spending".to_owned()], "a drilled widget's export is named by its drilled title");
         assert_eq!(file_name(&pages, &drilled), format!("{} - Land Spending.mp4", page.label));

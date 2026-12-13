@@ -385,7 +385,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held, spot.sibling.as_ref()), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
             Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
             Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, spot.drawn_view.as_ref(), acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -844,7 +844,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, sibling): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], Option<&Placement>), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = m.kit.c;
     let id = placement.id;
     let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
@@ -958,13 +958,16 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     if let (Some(button), Some((root, title))) = (rooted, drilled)
         && button.clicked()
     {
-        acts.push(pages(PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() }));
+        acts.push(pages(match sibling {
+            Some(drawn) => PagesEvent::AddDrawn(Box::new(drawn.clone())),
+            None => PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() },
+        }));
         m.scope.close();
     }
     if export.is_some_and(|button| button.clicked()) {
         acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
         if let Some((path, title)) = drilled {
-            let drill = app_state::export::Drill { path: path.clone(), title: title.clone() };
+            let drill = app_state::export::Drill { path: path.clone(), title: title.clone(), drawn: sibling.cloned() };
             acts.push(Act::app(AppEvent::Export(app_state::export::ExportEvent::Drilled(Some(drill)))));
         }
         m.scope.close();
@@ -2268,6 +2271,7 @@ pub(crate) mod tests {
             drilled: None,
             held: Vec::new(),
             drawn_view: None,
+            sibling: None,
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),

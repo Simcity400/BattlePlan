@@ -216,6 +216,7 @@ pub struct Spot {
     pub drilled: Option<(Vec<String>, String)>,
     pub held: Vec<widget_data::HeldOption>,
     pub drawn_view: Option<widget_data::ViewDrawn>,
+    pub sibling: Option<app_state::layout::Placement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

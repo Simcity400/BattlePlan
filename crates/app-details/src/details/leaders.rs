@@ -363,6 +363,7 @@ pub struct Held {
     pub pointer: Option<[f32; 2]>,
     laid_columns: Option<DossierColumns>,
     asked: Option<ReadKey>,
+    shown: Option<ReadKey>,
     retry: bool,
     widget: Option<WidgetId>,
     scene: Scene,
@@ -386,6 +387,7 @@ impl Held {
             pointer: None,
             laid_columns: None,
             asked: None,
+            shown: None,
             retry: false,
             widget: None,
             scene: Scene::new(),
@@ -462,9 +464,7 @@ impl Leaders {
     }
 
     pub fn read_of(&self, id: DetailId) -> Option<&Read<CommanderDossier>> {
-        let held = self.held.get(&id)?;
-        let key = held.read_key(id);
-        self.reads.get(&key)
+        showing(&self.reads, self.held.get(&id)?, id)
     }
 
     pub fn dossier(&self, id: DetailId) -> Option<&Arc<CommanderDossier>> {
@@ -506,6 +506,7 @@ impl Leaders {
         held.subject = subject;
         held.pin_notice = None;
         held.asked = None;
+        held.shown = None;
         held.retry = false;
         held.drawn = None;
         true
@@ -614,8 +615,14 @@ impl Leaders {
                 held.drawn = None;
             }
             let key = held.read_key(window.id);
-            let ask = held.asked.as_ref() != Some(&key) || held.retry;
+            let in_flight = held.asked.as_ref().is_some_and(|asked| *asked != key && matches!(self.reads.get(asked), Some(Read::Loading)));
+            let ask = !in_flight && (held.asked.as_ref() != Some(&key) || held.retry);
             if ask {
+                if let Some(done) = held.asked.take().filter(|asked| *asked != key && self.reads.get(asked).is_some())
+                    && let Some(old) = held.shown.replace(done)
+                {
+                    self.reads.forget(&old);
+                }
                 held.asked = Some(key.clone());
                 held.retry = false;
                 if let Some(ticket) = self.reads.want(key) {
@@ -689,8 +696,7 @@ impl Leaders {
                 }
                 held.laid_columns = Some(self.columns);
             }
-            let read_key = held.read_key(window.id);
-            let read = self.reads.get(&read_key);
+            let read = showing(&self.reads, held, window.id);
             let pin_result = pin_state(window, held);
             let pin_refused = pin_result.err();
             let size = (rect.width(), rect.height());
@@ -829,6 +835,12 @@ pub fn window_title(read: Option<&Read<CommanderDossier>>) -> String {
         Some(Read::Ready(dossier)) => dossier.name.text().map_or_else(|| TITLE.to_owned(), |t| t.as_str().to_owned()),
         _ => TITLE.to_owned(),
     }
+}
+
+fn showing<'a>(reads: &'a Reads<CommanderDossier>, held: &Held, id: DetailId) -> Option<&'a Read<CommanderDossier>> {
+    let current = reads.get(&held.read_key(id));
+    let finished = |key: Option<&ReadKey>| key.and_then(|key| reads.get(key)).filter(|read| !matches!(read, Read::Loading));
+    current.filter(|read| !matches!(read, Read::Loading)).or_else(|| finished(held.asked.as_ref())).or_else(|| finished(held.shown.as_ref())).or(current)
 }
 
 fn stamp_of(

@@ -972,9 +972,9 @@ fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone
     let expanded = run.snapshot("expanded.json");
     let area: Vec<f64> = expanded["dashboard"]["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     let gap = tile[0] - area[0];
-    assert!(gap > 0.0 && (tile[1] - area[1] - gap).abs() < 0.5, "the first tile sits inside the grid's padding: {tile:?} in {area:?}");
+    assert!(gap > 0.0 && (tile[1] - area[1]).abs() < 0.5, "the first tile sits inside the grid's side padding at the top of the viewport, which itself stops short of the header by that padding: {tile:?} in {area:?}");
     assert_eq!(expanded["app"]["page"]["expanded"], 1, "Ctrl+Enter on the focused widget expands it");
-    assert_eq!(rect(&expanded, 1), vec![area[0] + gap, area[1] + gap, area[2] - gap, area[3] - gap], "the expanded widget fills the widget area inside the grid's own padding");
+    assert_eq!(rect(&expanded, 1), vec![area[0] + gap, area[1], area[2] - gap, area[3]], "the expanded widget fills the viewport inside the grid's side padding");
     let others: Vec<&Value> = expanded["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["placement"] != 1).collect();
     assert!(!others.is_empty() && others.iter().all(|w| w["excluded"] == true && w["hidden"] == true), "no other widget is laid out or drawn: {others:?}");
     assert!(expanded["focus"].as_str().unwrap().contains("Widget(PlacementId(1))"), "the keys go to the expanded widget: {}", expanded["focus"]);
