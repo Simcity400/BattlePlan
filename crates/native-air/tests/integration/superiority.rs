@@ -330,9 +330,10 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let keys: Vec<&str> = per_side.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["8", "7"], "default mode is Per side and default order is Most contested first (region 8 310/290 before region 7 850/150)");
     let readout = per_side.rows.column(col::READOUT).unwrap();
-    assert_eq!(per_side.spec.0.readout_header.as_deref(), Some("State"));
+    assert_eq!(per_side.spec.0.readout_header.as_deref(), Some("Superiority"));
+    assert_eq!(per_side.spec.0.foot.as_deref(), Some(format!("{} Regions \u{b7} Every Theatre", per_side.rows.len()).as_str()), "the foot says how many regions it lists and over which theatres");
     assert_eq!(per_side.rows.cell(0, readout), &known("Contested"));
-    assert_eq!(per_side.rows.cell(1, readout), &known("North Pact: Air Superiority"));
+    assert_eq!(per_side.rows.cell(1, readout), &known("North Pact"), "a region held reads as the side that holds it");
     let f7_col = per_side.rows.column("part:f:7").expect("North Pact faction side part");
     let c_kqc_col = per_side.rows.column("part:c:KQC").expect("KQC lone side part");
     assert_eq!(per_side.rows.cell(1, f7_col), &fixed5(850_000), "leader KQA's score represents North Pact; member KQB adds no second part");
@@ -362,11 +363,11 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(vp_keys, ["8", "7", "12"], "Most contested first: 8 (52.5%) before 7 (75%), unrecorded 12 last");
     let vp_readout = vp_contested.rows.column(col::READOUT).unwrap();
     assert_eq!(vp_contested.rows.cell(0, vp_readout), &known("Contested"));
-    assert_eq!(vp_contested.rows.cell(1, vp_readout), &known("Air Superiority"));
+    assert_eq!(vp_contested.rows.cell(1, vp_readout), &known("Zedland"));
     assert!(matches!(vp_contested.rows.cell(2, vp_readout), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains(NEGATIVE_SCORE)));
 
     let vp_enemy = superiority_region::project(&vp_opts("KQB", "contested"), &view_hours[&0], &Population::default(), &beside, 0).unwrap();
-    assert_eq!(vp_enemy.rows.cell(0, vp_enemy.rows.column(col::READOUT).unwrap()), &known("Enemy Superiority"));
+    assert_eq!(vp_enemy.rows.cell(0, vp_enemy.rows.column(col::READOUT).unwrap()), &known("Enemies"));
 
     let mut named = Table::new(vec![Column::new("name", "Region")]);
     named.push(RowKey::from("30"), vec![known("Far Coast")]).unwrap();
@@ -427,7 +428,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let pact_keys: Vec<&str> = pact.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(pact_keys, ["7", "8"], "both regions stay listed; shares are of the compared sides only (region 7: North Pact alone)");
     let pact_readout = pact.rows.column(col::READOUT).unwrap();
-    assert_eq!(pact.rows.cell(0, pact_readout), &known("North Pact: Air Superiority"));
+    assert_eq!(pact.rows.cell(0, pact_readout), &known("North Pact"));
     assert_eq!(pact.rows.cell(0, pact.rows.column(col::WHOLE).unwrap()), &fixed5(850_000), "the whole is the compared sides' total");
     let lone = superiority_region::project(&sides_opts(&["c:KQC", "f:99"]), &view_hours[&0], &Population::default(), &beside, 0).unwrap();
     assert!(lone.spec.0.warnings.iter().any(|w| w.contains("f:99")), "a chosen side the hour does not hold is named");

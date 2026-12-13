@@ -27,19 +27,11 @@ const NOTHING: &str = "No Bombing Damage";
 const SUFFERED: Look = Look::country(TITLE, "Suffered", CHOOSE, NONE).unit("Building Levels").nothing(NOTHING);
 const INFLICTED: Look = Look::country(TITLE, "Inflicted", CHOOSE, NONE).unit("Building Levels").nothing(NOTHING);
 
-pub const BOMBING_DAMAGE: &str = "Bombing Damage";
-
 pub fn bombing(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let dealt = options.choice(DIRECTION.name) == "dealt";
     let look = if dealt { &INFLICTED } else { &SUFFERED };
     let mut parts = breakdown::read(look, options, state)?;
     parts.format = Format::Number(NumberFormat::new(2));
-    for p in &mut parts.parts {
-        let name = p.who.name.text().map(|t| t.as_str().to_owned());
-        if let Some(name) = name {
-            p.title = Some(format!("{name} {BOMBING_DAMAGE}"));
-        }
-    }
     let done = if dealt { "dealt" } else { "suffered" };
     parts.why = options.country(COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag)).map(|name| format!("{name} has {done} no bombing damage up to this date"));
     let basis = format!("{}:{}", options.country(COUNTRY.name).unwrap_or(""), options.choice(DIRECTION.name));
