@@ -438,13 +438,7 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
     if model.is_empty() || crate::feed::of(model).is_some() {
         return Foot::total(spec.total.clone());
     }
-    let store = &model.rows;
-    let rows = (0..store.len())
-        .filter(|&i| {
-            let info = store.info(i);
-            !info.total && info.parent.as_ref().is_none_or(|p| store.position(p).is_none())
-        })
-        .count();
+    let rows = (0..model.rows.len()).filter(|&row| counted(model, row)).count();
     let sorted = order::effective_sort(spec, order::wanted(model, &state.sort)).map(|(c, _)| usize::from(c));
     let (words, unit) = foot_words(model, rows, sorted, top);
     let words = match &spec.end_note {
@@ -461,6 +455,23 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
         None => Scope { text, note },
     };
     Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None, dash: None }
+}
+
+fn counted(model: &TableModel, row: usize) -> bool {
+    let store = &model.rows;
+    if store.info(row).total || model.heading(row) {
+        return false;
+    }
+    let mut parent = store.info(row).parent.as_ref().and_then(|key| store.position(key));
+    let mut depth = 0;
+    while let Some(at) = parent.filter(|_| depth < store.len()) {
+        if !model.heading(at) {
+            return false;
+        }
+        parent = store.info(at).parent.as_ref().and_then(|key| store.position(key));
+        depth += 1;
+    }
+    true
 }
 
 pub fn folded(model: &TableModel, choices: &Choices) -> Option<(String, Vec<String>)> {
@@ -1208,6 +1219,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_shown: next_shown.as_deref(),
         digits: order.lines.len().max(1).to_string().len(),
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
+        treed: fit::treed(model, &measured),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
         cx,
     };
@@ -1407,6 +1419,7 @@ fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
 fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
+    let treed = fit::treed(model, drawn);
     let acting = acts_in(model, fit.cols.iter().map(|c| c.column));
     for (ci, c) in fit.cols.iter_mut().enumerate() {
         let kind = model.look(c.column).kind;
@@ -1432,7 +1445,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: 
             let Some(art) = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some()) else { return false };
             flagged += 1;
             let info = model.rows.info(row);
-            let indent = if Some(ci) == tree && (l.level > 1 || info.branch) { st.tree_indent * l.level as f32 } else { 0.0 };
+            let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
             let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
             let acts = if acting == Some(c.column) { actions_width(model, row, cx) } else { 0.0 };
             let facts = crate::facts::compose(model, row, c.column, None);
@@ -1550,6 +1563,7 @@ struct Step<'a, 'b> {
     next_shown: Option<&'a [bool]>,
     digits: usize,
     tree: Option<usize>,
+    treed: bool,
     acting: Option<usize>,
     cx: &'a Ctx<'b>,
 }
@@ -1938,7 +1952,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let height = r.height;
     let shift = if c.pinned { 0.0 } else { g.scroll_x };
     let (a, b) = c.inner(st.cell_pad_x);
-    let tree_cell = Some(ci) == g.tree && (l.level > 1 || info.branch);
+    let tree_cell = Some(ci) == g.tree && g.treed;
     let open = r.open == Some(true);
     let (x0c, x1c, cx0, cx1) = (x0 + a - shift, x0 + b - shift, x0 + c.x - shift, x0 + c.x + c.width - shift);
     let cell_rect = Rect::new(cx0, 0.0, cx1, height);
@@ -1971,7 +1985,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     };
     if tree_cell {
         let lane = st.tree_indent;
-        let indent = lane * l.level.saturating_sub(1) as f32;
+        let indent = fit::tree_offset(model, row, c.column, cx);
         if info.branch {
             let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
             let my = f32::midpoint(height, 0.0);

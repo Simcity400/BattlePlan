@@ -685,6 +685,39 @@ fn tree() -> TableModel {
 }
 
 #[test]
+fn a_tree_aligns_its_rows_indents_children_past_their_parents_name_and_counts_what_its_groups_hold() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("d", "Division").id();
+    let training = t.figure("t", "Training", Format::Integer).id();
+    let men = t.figure("m", "Manpower", Format::Integer).id();
+    let na = || Value::NotApplicable(reason("A group trains nothing itself"));
+    t.row("order").who(who, Who::named("Copy of División").art(Art::new("unit:inf", "I"))).value(training, na()).value(men, known(17_200)).open();
+    for k in ["order/a", "order/b"] {
+        t.row(k).who(who, Who::named(k)).value(training, known(1)).value(men, known(8_600)).parent("order");
+    }
+    t.row("old").who(who, Who::named("Obsolete")).value(training, na()).value(men, na()).open();
+    for k in ["old/a", "old/b"] {
+        t.row(k).who(who, Who::named(k)).value(training, known(1)).value(men, known(1)).parent("old");
+    }
+    t.row("lone").who(who, Who::named("Lone")).value(training, known(1)).value(men, known(1));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    let start = |k: &str| marks_of(placed_row(&d, k), who.index()).into_iter().filter_map(|m| match m {
+        Mark::Text { origin, .. } => Some(origin.x),
+        Mark::Art { rect, .. } => Some(rect.x0),
+        _ => None,
+    }).fold(f32::MAX, f32::min);
+    let name = |k: &str| marks_of(placed_row(&d, k), who.index()).into_iter().find_map(|m| if let Mark::Text { origin, .. } = m { Some(origin.x) } else { None }).unwrap();
+    assert!(!texts(placed_row(&d, "old")).iter().any(|t| t == "None"), "a group heading draws no cell that does not apply to it: {:?}", texts(placed_row(&d, "old")));
+    assert_eq!(start("lone"), start("order"), "a row with no children keeps the chevron's slot, so it lines up with its expandable siblings");
+    assert!(name("order/a") > name("order"), "a child starts right of its parent's name, past the parent's picture: {} vs {}", name("order/a"), name("order"));
+    assert_eq!(name("old/a") - name("old"), name("order/a") - name("order"), "by the same step under every parent");
+    let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap().text;
+    assert!(foot.starts_with("4 Rows"), "the foot counts the order, the two rows the Obsolete heading holds and the lone row, not the heading: {foot}");
+}
+
+#[test]
 fn a_crowded_tree_column_keeps_room_only_for_the_levels_it_places() {
     let kit = Kit::new();
     let cx = kit.cx();

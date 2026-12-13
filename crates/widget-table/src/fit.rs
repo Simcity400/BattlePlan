@@ -474,22 +474,28 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     (content + lanes + pad2).max(head).max(floor).ceil()
 }
 
-fn tree_lanes(model: &TableModel, placed: &[usize], st: &TableStyle) -> f32 {
+pub(crate) fn treed(model: &TableModel, placed: &[usize]) -> bool {
+    placed.iter().any(|&row| model.rows.info(row).branch || model.rows.info(row).parent.is_some())
+}
+
+pub(crate) fn tree_offset(model: &TableModel, row: usize, column: usize, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
     let rows = model.rows();
-    let mut deepest = 0u32;
-    for &row in placed {
-        let info = rows.info(row);
-        let mut depth = 1u32;
-        let mut parent = info.parent.as_ref().and_then(|key| rows.position(key));
-        while let Some(at) = parent.filter(|_| depth as usize <= rows.len()) {
-            depth += 1;
-            parent = rows.info(at).parent.as_ref().and_then(|key| rows.position(key));
-        }
-        if info.branch || depth > 1 {
-            deepest = deepest.max(depth);
-        }
+    let pictured = |at: usize| matches!(rows.cell(at, column), TableCell::Who(w) if w.art.is_some());
+    let mut offset = 0.0;
+    let mut parent = rows.info(row).parent.as_ref().and_then(|key| rows.position(key));
+    let mut depth = 0;
+    while let Some(at) = parent.filter(|_| depth < rows.len()) {
+        offset += st.tree_indent + if pictured(at) { who_art(model, st) + st.flag_gap } else { 0.0 };
+        parent = rows.info(at).parent.as_ref().and_then(|key| rows.position(key));
+        depth += 1;
     }
-    st.tree_indent * deepest as f32
+    offset
+}
+
+fn tree_lanes(model: &TableModel, placed: &[usize], column: Option<usize>, cx: &Ctx<'_>) -> f32 {
+    let Some(column) = column.filter(|_| treed(model, placed)) else { return 0.0 };
+    placed.iter().map(|&row| tree_offset(model, row, column, cx) + cx.styles.table.tree_indent).fold(0.0, f32::max)
 }
 
 fn give_way(sized: &mut [(usize, f32)], least: &[Option<f32>], over: f32) -> bool {
@@ -573,7 +579,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let identity = candidates.first().copied();
     let logged = model.spec().log.and_then(|_| candidates.iter().skip(1).copied().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)));
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
-    let lanes = tree_lanes(model, placed, st);
+    let lanes = tree_lanes(model, placed, tree, cx);
     let acting = crate::layout::acts_in(model, candidates.iter().copied());
     let acts = if acting.is_some() { crate::layout::actions_room(model, placed, cx) } else { 0.0 };
     let named = |c: usize| choices.names(model, c);

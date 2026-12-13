@@ -312,8 +312,9 @@ fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, right: f32, top: f32, height: 
     if m.targets.is_empty() {
         return right;
     }
-    let cap = if wide { st.feed_target_wide_count } else { st.feed_target_narrow_count } as usize;
-    let shown = m.targets.len().min(cap);
+    let cap = (if wide { st.feed_target_wide_count } else { st.feed_target_narrow_count } as usize).max(1);
+    let slot = right - (cap as f32 * st.flag_w + cap.saturating_sub(1) as f32 * st.flags_gap);
+    let shown = if m.targets.len() > cap { cap - 1 } else { m.targets.len() };
     let more = m.targets.len() - shown;
     let mut x = right;
     if more > 0 {
@@ -329,7 +330,7 @@ fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, right: f32, top: f32, height: 
             x -= st.flags_gap;
         }
     }
-    x -= st.feed_part_gap;
+    x = x.min(slot) - st.feed_part_gap;
     let s = pen.cx.styles.frame.chevron_size;
     let rect = Rect::from_size((x - s).round(), (top + f32::midpoint(height, -s)).round(), s, s);
     pen.icon(rect, Icon::ChevronRight, pen.cx.ink(st.tertiary_ink));
