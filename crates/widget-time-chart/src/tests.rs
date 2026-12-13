@@ -759,6 +759,8 @@ fn markers_leave_playback_alone_and_an_end_label_focuses_its_series() {
     let rest = kit.styles.time_chart.follow_rest_opacity;
     assert!(rest < 1.0 && esp.top && esp.width == focus && esp.opacity == 1.0, "the followed country is on top at full strength with the focus stroke");
     assert!(l.lines.iter().filter(|x| x.key.as_str() != "ESP").all(|x| x.opacity == rest), "and every other line is muted, so one line always reads");
+    let strong: Vec<(&str, bool)> = l.labels.iter().map(|e| (e.key.as_str(), e.strong)).collect();
+    assert_eq!(strong, [("ESP", true), ("GER", false)], "and its end label alone is set strong");
     let l = hovered_in(&kit, &followed, ChartTarget::Label(RowKey::from("GER")));
     assert!(l.line(&RowKey::from("GER")).unwrap().opacity == 1.0 && l.line(&RowKey::from("ESP")).unwrap().opacity < 1.0, "a hovered series takes the full strength from the followed one");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);

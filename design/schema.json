@@ -636,6 +636,7 @@
    "markRing",
    "crosshair",
    "endLabelFont",
+   "endLabelFocusFont",
    "playheadRule",
    "bandOpacity",
    "bandAltOpacity",

@@ -191,6 +191,7 @@ pub struct EndLabel {
     pub key: RowKey,
     pub colour: Color,
     pub also: Vec<Color>,
+    pub strong: bool,
     pub value_only: bool,
     pub sample: Option<Sample>,
     pub art: Option<Art>,
@@ -211,12 +212,12 @@ pub struct EndLabel {
     pub stamp: Stamp,
 }
 
-fn named(before: Option<&EndLabel>, name: &str, room: f32) -> Option<ShapedText> {
-    before.filter(|e| e.full_name == name && e.name_room == room).and_then(|e| e.name.clone())
+fn named(before: Option<&EndLabel>, name: &str, room: f32, strong: bool) -> Option<ShapedText> {
+    before.filter(|e| e.full_name == name && e.name_room == room && e.strong == strong).and_then(|e| e.name.clone())
 }
 
 fn same_room(a: &EndLabel, b: &EndLabel) -> bool {
-    a.value_only == b.value_only && a.colour == b.colour && a.also == b.also && a.sample == b.sample && a.name_room == b.name_room && a.opacity == b.opacity && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
+    a.value_only == b.value_only && a.colour == b.colour && a.also == b.also && a.strong == b.strong && a.sample == b.sample && a.name_room == b.name_room && a.opacity == b.opacity && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
 }
 
 fn same_reading(a: &EndLabel, b: &EndLabel) -> bool {
@@ -901,15 +902,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 },
                 _ => printed.clone(),
             };
-            let (value, value_ink) = match before.filter(|e| e.reading == p && e.printed == printed && e.drawn == drawn) {
+            let strong = lit(state).map_or_else(|| spec.emphasis && followed(model, k), |active| active == k);
+            let (value, value_ink) = match before.filter(|e| e.reading == p && e.printed == printed && e.drawn == drawn && e.strong == strong) {
                 Some(e) => (e.value.clone(), e.value_ink),
-                None => (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if v < 0.0 { st.negative_value_ink } else { st.value_ink })),
+                None => (cx.shape(&drawn, if strong { st.end_label_focus_font } else { TypeRole::Data }, None), cx.ink(if v < 0.0 { st.negative_value_ink } else { st.value_ink })),
             };
             let sample = paints.paired.then(|| paints.dash(k, st).map_or(Sample::Solid, Sample::Dashed));
             let full_name = before.filter(|e| e.also.is_empty()).map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let colour = paints.line(model, k).resolve(cx.tokens);
             let opacity = if lit(state).is_some_and(|lit| lit != k) { st.dim_opacity } else { 1.0 };
-            labels.push(EndLabel { key: k.clone(), colour, also: Vec::new(), value_only: false, sample, art: None, unshown: None, full_name, name: None, width: value.width, value, value_ink, opacity, anchor: Tween::new(anchor_now, next_v), shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, also: Vec::new(), strong, value_only: false, sample, art: None, unshown: None, full_name, name: None, width: value.width, value, value_ink, opacity, anchor: Tween::new(anchor_now, next_v), shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
     }
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
@@ -1045,7 +1047,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     if !keyed && form == Form::Lines {
         let mut merged: Vec<EndLabel> = Vec::with_capacity(labels.len());
         for label in std::mem::take(&mut labels) {
-            let alike = |m: &EndLabel| model.art(&m.key).is_none() && model.art(&label.key).is_none() && m.drawn == label.drawn && m.anchor == label.anchor && m.sample == label.sample && m.value_ink == label.value_ink;
+            let alike = |m: &EndLabel| model.art(&m.key).is_none() && model.art(&label.key).is_none() && m.drawn == label.drawn && m.anchor == label.anchor && m.sample == label.sample && m.value_ink == label.value_ink && m.strong == label.strong;
             match merged.iter_mut().find(|m| alike(m)) {
                 Some(m) => {
                     m.full_name = format!("{} \u{b7} {}", m.full_name, label.full_name);
@@ -1069,7 +1071,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         if label.art.is_none() || form == Form::Lines || !small {
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| e.key == label.key));
-            let name = named(before, &label.full_name, f32::INFINITY).unwrap_or_else(|| cx.shape(&label.full_name, st.end_label_font, None));
+            let font = if label.strong { st.end_label_focus_font } else { st.end_label_font };
+            let name = named(before, &label.full_name, f32::INFINITY, label.strong).unwrap_or_else(|| cx.shape(&label.full_name, font, None));
             label.width += name.width + st.end_label_inner_gap;
             label.name = Some(name);
         }
@@ -1180,7 +1183,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         {
             l.width -= n.width + st.end_label_inner_gap;
             let room = (budget - l.width - st.end_label_inner_gap).max(0.0);
-            l.name = cx.fit_beside(&l.full_name, st.end_label_font, room, flagged(l), set);
+            l.name = cx.fit_beside(&l.full_name, if l.strong { st.end_label_focus_font } else { st.end_label_font }, room, flagged(l), set);
             l.name_room = if l.name.is_some() { room } else { 0.0 };
             l.width += l.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap);
         }
