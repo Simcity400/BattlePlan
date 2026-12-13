@@ -1980,3 +1980,27 @@ fn a_section_says_its_count_beside_its_title_and_heads_a_shared_figure_word_once
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Since" && r.value == TipValue::Text("6 Jun 1939".into())), "the hover says the label once: {:?}", tip.rows);
 }
+
+#[test]
+fn a_wide_card_list_lays_its_sections_in_two_columns() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.section("rules", text("Rules")).tally(text("3"));
+    for k in 0..3 {
+        b.item(&format!("rule:{k}"), text(&format!("Rule {k}"))).figure("Since", text("Since 1 Jan 1936"));
+    }
+    b.section("upgrades", text("Upgrades")).tally(text("4"));
+    for k in 0..4 {
+        b.item(&format!("upgrade:{k}"), text(&format!("Upgrade {k}"))).sub(text("Manpower Contribution"));
+    }
+    let m = b.build().unwrap().into_model();
+    let wide = draw(&kit, &m, 1600.0, 500.0);
+    let (rules, upgrades) = (placed(&wide.layout, "rules").slot, placed(&wide.layout, "upgrades").slot);
+    assert_eq!(rules.top, upgrades.top, "the second section starts its own column at the top");
+    assert!(upgrades.x0 > rules.x1, "beside the first: {rules:?} {upgrades:?}");
+    assert!(placed(&wide.layout, "upgrade:3").slot.x0 == upgrades.x0, "and its rows follow it");
+    let at = |l: &CardLayout, key: &str| l.row_rect(m.rows.position(&RowKey::from(key)).unwrap());
+    assert!(at(&wide.layout, "upgrade:0").x0 > at(&wide.layout, "rule:0").x1, "a hover lands on the row drawn there");
+    let narrow = draw(&kit, &m, 560.0, 500.0);
+    assert!(placed(&narrow.layout, "upgrades").slot.top > placed(&narrow.layout, "rule:2").slot.top, "a tile keeps one column");
+}

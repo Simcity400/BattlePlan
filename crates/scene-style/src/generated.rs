@@ -6583,6 +6583,8 @@ pub struct CardStyle {
     pub date_width: f32,
     pub date_max_width: f32,
     pub row_max_width: f32,
+    pub two_column_min: f32,
+    pub column_gap: f32,
     pub item_flag_w: f32,
     pub item_flag_h: f32,
     pub art_icon: f32,
@@ -6750,6 +6752,8 @@ impl CardStyle {
         date_width: 50.0,
         date_max_width: 92.0,
         row_max_width: 960.0,
+        two_column_min: 560.0,
+        column_gap: 40.0,
         item_flag_w: 20.0,
         item_flag_h: 13.0,
         art_icon: 18.0,
@@ -6917,6 +6921,8 @@ impl CardStyle {
             date_width: scale.px(d.date_width),
             date_max_width: scale.px(d.date_max_width),
             row_max_width: scale.px(d.row_max_width),
+            two_column_min: scale.px(d.two_column_min),
+            column_gap: scale.px(d.column_gap),
             item_flag_w: scale.px(d.item_flag_w),
             item_flag_h: scale.px(d.item_flag_h),
             art_icon: scale.px(d.art_icon),
@@ -7053,7 +7059,7 @@ impl CardStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
+        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "twoColumnMin", "columnGap", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -7086,6 +7092,8 @@ impl CardStyle {
             date_width: t.real("dateWidth")?,
             date_max_width: t.real("dateMaxWidth")?,
             row_max_width: t.real("rowMaxWidth")?,
+            two_column_min: t.real("twoColumnMin")?,
+            column_gap: t.real("columnGap")?,
             item_flag_w: t.real("itemFlagW")?,
             item_flag_h: t.real("itemFlagH")?,
             art_icon: t.real("artIcon")?,

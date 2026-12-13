@@ -1223,6 +1223,8 @@
    "dateWidth",
    "dateMaxWidth",
    "rowMaxWidth",
+   "twoColumnMin",
+   "columnGap",
    "itemFlagW",
    "itemFlagH",
    "artIcon",

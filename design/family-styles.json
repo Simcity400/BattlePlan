@@ -1561,6 +1561,8 @@
   "dateWidth": 50,
   "dateMaxWidth": 92,
   "rowMaxWidth": 960,
+  "twoColumnMin": 560,
+  "columnGap": 40,
   "itemFlagW": 20,
   "itemFlagH": 13,
   "artIcon": 18,
