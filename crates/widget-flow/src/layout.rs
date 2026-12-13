@@ -450,32 +450,19 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
             }
         }
     };
-    match side {
-        Side::Left => {
-            let mut x = bar_x - st.label_gap;
-            x -= figure.width;
-            pen.text(x, row, figure, fig_ink);
-            if name.width > 0.0 {
-                x -= st.label_gap + name.width;
-                pen.text(x, row, name, name_ink);
-                x -= st.flag_gap;
-            } else {
-                x -= st.label_gap;
-            }
-            picture(pen, x - st.flag_w);
-        }
-        _ => {
-            let mut x = bar_x + width_of(side, cx) + st.label_gap;
-            if l.art.is_some() {
-                picture(pen, x);
-                x += st.flag_w + st.flag_gap;
-            }
-            if name.width > 0.0 {
-                x += pen.text(x, row, name, name_ink) + st.label_gap;
-            }
-            pen.text(x, row, figure, fig_ink);
-        }
+    let (start, end) = match side {
+        Side::Left => (bar_x - room + st.label_gap, bar_x - st.label_gap),
+        _ => (bar_x + width_of(side, cx) + st.label_gap, bar_x + width_of(side, cx) + room - st.label_gap),
+    };
+    let mut x = start;
+    if l.art.is_some() {
+        picture(pen, x);
+        x += st.flag_w + st.flag_gap;
     }
+    if name.width > 0.0 {
+        pen.text(x, row, name, name_ink);
+    }
+    pen.text(end - figure.width, row, figure, fig_ink);
     pen.shows("name", Shown::of(l.name.look));
     pen.shows("figure", Shown::of(l.figure.look));
 }
@@ -884,6 +871,10 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], al
     }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
         entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
+    }
+    let keyed = |e: &LegendEntry| e.label != widget_core::missing::NOT_RECORDED && e.label != crate::facts::UNACCOUNTED && (e.hidden || e.size != Some(0.0));
+    if entries.iter().filter(|e| keyed(e)).count() == 1 {
+        entries.retain(|e| !keyed(e));
     }
     entries
 }

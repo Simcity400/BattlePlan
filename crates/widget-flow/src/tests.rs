@@ -1964,6 +1964,29 @@ fn a_folded_legend_opens_from_its_more_key_and_keeps_it_hovered() {
 }
 
 #[test]
+fn a_flow_of_one_colour_draws_no_key_and_each_sides_figures_stand_in_a_column() {
+    let kit = Kit::new();
+    let mut b = FlowBuilder::bipartite(10, "Divisions", Format::Integer);
+    b.headers("Senders", "Hosts").unit("Divisions").legend(widget_core::legend_at::LegendAt::Top, true);
+    b.part("volunteers", text("Volunteers"), Some(Paint::Series(0)));
+    b.part("expeditionaries", text("Expeditionary Forces"), Some(Paint::Series(1)));
+    b.node("s:mex", Side::Left, Who::named("Mexican Junta"));
+    b.node("h:boh", Side::Right, Who::named("Protektorat Bohmen-Mahren"));
+    b.node("h:ita", Side::Right, Who::named("Italy"));
+    b.edge("s:mex", "h:boh", known(2)).part("volunteers", known(2)).part("expeditionaries", known(0));
+    b.edge("s:mex", "h:ita", known(12)).part("volunteers", known(12)).part("expeditionaries", known(0));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 800.0, 300.0);
+    assert!(d.layout.fixed.legend.is_none(), "one colour drawn needs no key");
+    let figure_end = |k: &str| placed(&d.layout, &node(k)).marks.iter().filter_map(|mk| match mk {
+        Mark::Text { origin, text, .. } if text.glyphs.iter().all(|g| char::from_u32(g.id.0).is_some_and(|c| c.is_ascii_digit())) => Some(origin.x + text.width),
+        _ => None,
+    }).last();
+    let (boh, ita) = (figure_end("h:boh").expect("a figure"), figure_end("h:ita").expect("a figure"));
+    assert!((boh - ita).abs() <= 0.5, "the hosts' figures end in one column, apart from their names: {boh} {ita}");
+}
+
+#[test]
 fn a_top_cut_by_the_room_says_how_many_are_drawn() {
     let kit = Kit::new();
     let mut topped = many(40, None);
