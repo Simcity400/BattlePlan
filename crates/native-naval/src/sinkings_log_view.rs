@@ -95,7 +95,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
             .text(sea_zone, text(&cells[COL_SEA_ZONE]))
             .text(cause, text(&cells[COL_CAUSE]))
             .tips(later.into_iter().collect())
-            .detail(DETAIL, &subject);
+            .detail(DETAIL, "Ship Sunk", &subject);
     }
 
     t.counted(page.total, "Sunk", "Sunk");

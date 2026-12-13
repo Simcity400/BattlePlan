@@ -49,6 +49,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
             }
         }
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
+        Mark::Sector { centre, radius, angles, colour } => out.b.sector(key, *centre, (0.0, *radius), *angles, 0.0, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
         Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, key, *rect, *icon, *ink),
         Mark::Shown { .. } => {}
@@ -88,6 +89,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Patch { .. } => "patch",
         Mark::Art { .. } => "art",
         Mark::Line { .. } => "line",
+        Mark::Sector { .. } => "sector",
         Mark::Text { .. } => "text",
         Mark::Icon { .. } => "icon",
         Mark::Shown { .. } => "shown",
@@ -175,7 +177,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         let base = Key::of(("table", "line", &p.id));
         let cue = ranked(p).then(|| {
             let (up, down) = (base.child("up"), base.child("down"));
-            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie: None });
+            let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
+            let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
+            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
             (up, down)
         });
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };
@@ -221,7 +225,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         out.b.set_slot(slot);
         let before = model.spec().paged.map_or(0, |paged| paged.newer);
         let index = l.nav_of(p.line).map(|at| u32::try_from(before.saturating_add(at as u64)).unwrap_or(u32::MAX));
-        out.group(base.child(("nodes", index)), p.stamp, |out| nodes(l, p, index, base, out));
+        out.group(base.child(("nodes", index)), p.stamp, |out| nodes(model, l, p, index, base, out));
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
@@ -284,6 +288,9 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             }
             if let Some(d) = head.sorted {
                 widget_core::paint::sort_arrow(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
+            } else if let Some(d) = head.rest {
+                let ink = cx.ink(st.tertiary_mark);
+                widget_core::paint::sort_arrow_inked(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, ink, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 let y = parts_y.map_or(h.y1 - t.descent - cx.hairline(), |top| baseline(top, parts_h, t));
@@ -467,12 +474,14 @@ fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rec
         return;
     }
     let hovered = match &state.list.hover {
-        Some(TableTarget::Head(c) | TableTarget::HeadTool(c, _)) => c.clone(),
-        _ => return,
+        Some(TableTarget::Head(c) | TableTarget::HeadTool(c, _)) => Some(c.clone()),
+        _ => None,
     };
     let st = &cx.styles.table;
     let subjects: Vec<usize> = (0..model.columns().len()).filter(|&c| model.look(c).subject.is_some()).collect();
-    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.columns()[head.column].key == hovered && model.look(head.column).subject.is_some()) {
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.look(head.column).subject.is_some()) {
+        let column = model.columns()[head.column].key.clone();
+        let hot = hovered.as_ref() == Some(&column);
         let pane = i / l.fit.cols.len().max(1);
         let clip = head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
         out.b.set_clip(clip);
@@ -483,15 +492,18 @@ fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rec
         for &tool in tools {
             let rect = Rect::from_size(x.round(), y.round(), size, size);
             let key = Key::of(("table", "head-tool", head.column, tool.label()));
-            let pressed = state.list.hover.as_ref() == Some(&TableTarget::HeadTool(hovered.clone(), tool));
-            band(out, key.child("band"), rect, if pressed { st.head_tool_band } else { st.control_band }, cx);
+            let pressed = state.list.hover.as_ref() == Some(&TableTarget::HeadTool(column.clone(), tool));
+            if hot {
+                band(out, key.child("band"), rect, if pressed { st.head_tool_band } else { st.control_band }, cx);
+            }
             let s = st.glyph_size;
             let icon = match tool {
                 crate::layout::HeadTool::Baseline => widget_core::icons::Icon::Pin,
                 crate::layout::HeadTool::Remove => widget_core::icons::Icon::Close,
             };
-            widget_core::icons::draw(out, key.child("icon"), Rect::from_size((rect.x0 + f32::midpoint(size, -s)).round(), (rect.y0 + f32::midpoint(size, -s)).round(), s, s), icon, cx.ink(st.secondary_ink));
-            out.area(TableTarget::HeadTool(hovered.clone(), tool), rect);
+            let ink = cx.ink(if hot { st.secondary_ink } else { st.tertiary_ink });
+            widget_core::icons::draw(out, key.child("icon"), Rect::from_size((rect.x0 + f32::midpoint(size, -s)).round(), (rect.y0 + f32::midpoint(size, -s)).round(), s, s), icon, ink);
+            out.area(TableTarget::HeadTool(column.clone(), tool), rect);
             out.b.node_in(Node::new(key, Role::Button, rect).name(tool.label()), table_key());
             x += size + st.action_gap;
         }
@@ -523,7 +535,7 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
     if p.ghost {
         return;
     }
-    for (target, rect) in &p.areas {
+    for (target, rect) in p.areas.iter().filter(|(t, _)| !t.is_action()) {
         out.area(target.clone(), *rect);
     }
     for c in &p.outs {
@@ -532,9 +544,13 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
             out.area(target.clone(), *rect);
         }
     }
+    out.b.set_clip(clip);
+    for (target, rect) in p.areas.iter().filter(|(t, _)| t.is_action()) {
+        out.area(target.clone(), *rect);
+    }
 }
 
-fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut Out<TableTarget>) {
+fn nodes(model: &TableModel, l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut Out<TableTarget>) {
     let rect = p.row_band(&l.panes[p.pane]);
     let node_key = base.child("node");
     let mut node = Node::new(node_key, Role::Row, rect).name(p.name.clone());
@@ -570,8 +586,8 @@ fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut O
         node = node.grid(Grid::Row { index, level: tree.then_some(p.level.max(1)), expanded: p.open });
     }
     let id = out.b.node_in(node, table_key());
-    if let Some(view) = p.view {
-        out.node(Node::new(base.child("view"), Role::Button, view).parent(id).name(crate::layout::VIEW_DETAILS));
+    if let Some((view, detail)) = p.view.zip(p.row.and_then(|row| model.rows.info(row).detail.as_ref())) {
+        out.node(Node::new(base.child("view"), Role::Button, view).parent(id).name(crate::layout::opens_label(detail)));
     }
     if let Some((rect, on)) = p.collect {
         out.node(Node::new(base.child("collect"), Role::Button, rect).parent(id).name(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }));
@@ -579,5 +595,13 @@ fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut O
     for c in p.cells() {
         let key = base.child(("cell-node", c.column));
         out.node(Node::new(key, Role::Cell, c.rect).parent(id).name(c.label.clone()).value(c.printed.clone(), c.spoken.clone()));
+    }
+    let under = p.cells().find(|c| Some(c.column) == l.fit.anchor).map(|c| c.rect);
+    if let (Some(rect), Some(row)) = (under, p.row) {
+        for &column in &l.fit.stacked {
+            let facts = crate::facts::compose(model, row, column, None);
+            let printed = crate::cells::stacked_line(model, row, &[column]);
+            out.node(Node::new(base.child(("cell-node", column)), Role::Cell, rect).parent(id).name(model.columns()[column].label.to_string()).value(printed, facts.speech()));
+        }
     }
 }

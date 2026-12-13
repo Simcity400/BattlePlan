@@ -97,11 +97,13 @@ fn hour_of(cell: &Cell, born: i32) -> i32 {
 fn status(cell: &Cell) -> Status {
     let word = text(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(feed_logs::ACTIVE) => (StatusMark::Dot, Tone::Positive),
-        Some(feed_logs::AVAILABLE_WORD) => (StatusMark::Dot, Tone::Plain),
+        Some(feed_logs::ACTIVE) => (StatusMark::Half, Tone::Positive),
+        Some(feed_logs::AVAILABLE_WORD) => (StatusMark::Outline, Tone::Plain),
         Some(feed_logs::TAKEN | feed_logs::DONE | feed_logs::CHOSEN) => (StatusMark::Fill, Tone::Plain),
-        Some(feed_logs::FAILED_WORD) => (StatusMark::Outline, Tone::Negative),
-        Some(feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD | feed_logs::REMOVED_WORD | feed_logs::REENABLE_COOLDOWN_WORD) => (StatusMark::Outline, Tone::Grey),
+        Some(feed_logs::FAILED_WORD) => (StatusMark::Cross, Tone::Negative),
+        Some(feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD) => (StatusMark::Cross, Tone::Grey),
+        Some(feed_logs::REMOVED_WORD) => (StatusMark::Dash, Tone::Grey),
+        Some(feed_logs::REENABLE_COOLDOWN_WORD) => (StatusMark::Outline, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -453,7 +455,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .text(description, text(&cells[choice::DESCRIPTION]))
             .tips(tips);
         let r = match event_shown(cells, &state, &labels) {
-            Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, &shown.subject()),
+            Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, "Event", &shown.subject()),
             None => r,
         };
         let r = match (&state, &cells[choice::RESOLVED]) {

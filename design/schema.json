@@ -497,6 +497,7 @@
    "twoWaySlot",
    "twoWayBarHeight",
    "trackWidth",
+   "trackMinWidth",
    "trackHeight",
    "barGap",
    "shadedHeight",

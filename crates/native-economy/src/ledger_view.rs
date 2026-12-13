@@ -61,9 +61,10 @@ fn who(labels: &Labels, cell: &Cell) -> Option<Who> {
 fn status(cell: &Cell) -> Status {
     let word = text(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(ledger::CONTRACT_STARTED) => (StatusMark::Dot, Tone::Positive),
+        Some(ledger::CONTRACT_STARTED) => (StatusMark::Half, Tone::Positive),
         Some(ledger::REQUEST_POSTED) => (StatusMark::Outline, Tone::Accent),
         Some(ledger::DELIVERY | ledger::PAYMENT) => (StatusMark::Fill, Tone::Plain),
+        Some(ledger::CONTRACT_ENDED | ledger::REQUEST_ENDED) => (StatusMark::Dash, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }

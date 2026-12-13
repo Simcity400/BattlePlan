@@ -845,8 +845,8 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     };
     let follow = |tag: &str| view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
     use widget_models::table::{StatusMark, Tone};
-    assert_eq!(outcome(&follow("KRR#0")), (StatusMark::Fill, Tone::Positive), "Korr attacked and won");
-    assert_eq!(outcome(&follow("MNN#1")), (StatusMark::Fill, Tone::Negative), "Menn defended and lost");
+    assert_eq!(outcome(&follow("KRR#0")), (StatusMark::Won, Tone::Positive), "Korr attacked and won");
+    assert_eq!(outcome(&follow("MNN#1")), (StatusMark::Lost, Tone::Negative), "Menn defended and lost");
     assert_eq!(outcome(&none), (StatusMark::Fill, Tone::Plain), "with no country chosen a result is neither win nor loss");
 
     let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 99)) });

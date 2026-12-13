@@ -51,6 +51,7 @@ pub struct CellCx<'a, 'b> {
     pub marks: Vec<Mark>,
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
     pub partial: bool,
+    pub under: Option<String>,
 }
 
 fn magnitude(kind: Kind, v: &Value) -> Option<f64> {
@@ -389,15 +390,19 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
                 && let Some(m) = measured
                 && let Some(n) = now.or(zero.then_some(0.0))
             {
-                let f_now = n * if m.is_negative() { -1.0 } else { 1.0 };
+                let sign = if m.is_negative() { -1.0 } else { 1.0 };
                 let half = f32::midpoint(st.two_way_slot, 0.0);
-                let centre = left + half;
-                let h = st.two_way_bar_height;
-                let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
-                cc.marks.push(Mark::Rule { rect: Rect::new(centre, y, centre + cc.cx.hairline(), y + h), role: st.axis_rule });
-                let r = |f: f32| if f >= 0.0 { Rect::new(centre, y, centre + half * f, y + h) } else { Rect::new(centre + half * f, y, centre, y + h) };
-                let colour = if f_now == 0.0 { cc.ink(st.track_ground) } else { cc.ink(st.tertiary_mark) };
-                cc.marks.push(Mark::Fill { rect: Tween::from(r(f_now)), colour, radius: cc.cx.radius(RadiusRole::Mark), is_bar: true });
+                let centre = (left + half).round();
+                cc.marks.push(Mark::Rule { rect: Rect::new(centre, 0.0, centre + cc.cx.hairline(), cc.height), role: st.axis_rule });
+                if !zero {
+                    let h = st.behind_bar_height.get(cc.density).min(cc.height);
+                    let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
+                    let reach = |f: f32| if f > 0.0 { (half * f).max(st.behind_bar_min_width.min(half)) } else { 0.0 };
+                    let r = |f: f32| if sign > 0.0 { Rect::new(centre + cc.cx.hairline(), y, centre + cc.cx.hairline() + reach(f), y + h) } else { Rect::new(centre - reach(f), y, centre, y + h) };
+                    let colour = if sign > 0.0 { cc.ink(st.positive_mark) } else { cc.ink(st.negative_mark) };
+                    let later = cc.later(n, f.bar.is_some());
+                    cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+                }
             }
         }
         Kind::Shaded => {
@@ -430,7 +435,20 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         cc.shown(Field::Prefix, Shown::Exact);
         head = format!("{p} ");
     }
+    let progress = crate::fit::progress(cc.model, cc.column);
+    if progress && let Some(fill) = measured.map(|m| (m.approx_f64() as f32).clamp(0.0, 1.0)) {
+        let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
+        let tw = st.track_width.min(right_edge - left - figure - st.bar_gap);
+        if tw >= st.track_min_width {
+            let colour = if f.alert { cc.ink(st.negative_mark) } else { cc.fill_tone(cc.model.look(cc.column).tone) };
+            let later = cc.later(fill, true);
+            cc.track(left, tw.floor(), fill, later, colour);
+        } else {
+            cc.partial = true;
+        }
+    }
     if st.show_behind_bars
+        && !progress
         && cc.col.bars
         && (!cc.strong || f.mark.is_some())
         && measured.is_some_and(|m| !m.is_zero())
@@ -444,11 +462,12 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
             Some(tone) => cc.fill_tone(tone),
         }
         .with_alpha(st.behind_bar_opacity);
-        let pad = f32::midpoint(st.cell_pad_x, 0.0).min((cc.cell_x1 - right).max(0.0));
-        let end = right + pad;
-        let span = (end - left + pad).clamp(0.0, st.behind_bar_max_width);
-        let r = |f: f32| Rect::new(end - if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 }, y, end, y + h);
-        cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+        let end = (right_edge - cc.col.slot - st.bar_gap).floor();
+        let span = (end - left).clamp(0.0, st.behind_bar_max_width);
+        if span >= st.track_min_width {
+            let r = |f: f32| Rect::new(end - if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 }, y, end, y + h);
+            cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+        }
     }
     let value = if v.look.is_missing() {
         cc.missing(Field::Value, v, cc.col.end, left, right_edge);
@@ -516,10 +535,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         let colour = cc.fill_tone(s.tone);
         let d = st.status_dot;
         let r = Rect::from_size(x, (cc.mid() - f32::midpoint(d, 0.0)).round(), d, d);
-        match s.mark {
-            StatusMark::Dot | StatusMark::Fill => cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: f32::midpoint(d, 0.0), is_bar: false }),
-            StatusMark::Outline => cc.marks.push(Mark::Ring { rect: r, colour, width: cc.cx.hairline() + cc.cx.hairline(), radius: f32::midpoint(d, 0.0) }),
-        }
+        status_mark(&mut cc.marks, s.mark, r, colour, cc.cx.hairline() + cc.cx.hairline());
         x += d + st.status_gap;
     }
     let ink = match (who, status) {
@@ -538,6 +554,18 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
     let sub_style = cc.cx.ty(st.sub_font);
     let name_h = cc.cx.ty(role).line_height;
+    if let Some(under) = cc.under.clone().filter(|_| name_h + sub_style.line_height <= cc.height) {
+        let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
+        if !flag_only && let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
+            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
+        }
+        cc.partial |= flag_only || note.is_some() || sub.is_some();
+        if let Some(line) = cc.fits(&under, st.sub_font, (right - x).max(0.0)) {
+            let quiet = cc.secondary();
+            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &line)), text: line, ink: quiet });
+        }
+        return format!("{}, {under}", f.drawn);
+    }
     if let Some(sub) = sub.filter(|_| !flag_only && name_h + sub_style.line_height <= cc.height) {
         let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
         if let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
@@ -573,6 +601,56 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         printed.push_str(&s);
     }
     printed
+}
+
+pub(crate) fn stacked_line(model: &TableModel, row: usize, columns: &[usize]) -> String {
+    let said = |c: usize| {
+        let facts = facts::compose(model, row, c, None);
+        let f = facts.item(Field::Value)?.text().clone();
+        if f.look == Look::NotApplicable {
+            return None;
+        }
+        let drawn = match model.rows.cell(row, c) {
+            crate::model::TableCell::Hour(v) if !f.look.is_missing() => day_of(v).unwrap_or(f.drawn),
+            _ => f.drawn,
+        };
+        Some(if model.look(c).kind.numeric() { format!("{} {drawn}", model.columns()[c].label) } else { drawn })
+    };
+    columns.iter().filter_map(|&c| said(c)).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
+pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colour: Color, stroke: f32) {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
+    let radius = f32::midpoint(r.width(), 0.0);
+    let centre = r.centre();
+    let ring = Mark::Ring { rect: r, colour, width: stroke, radius };
+    match mark {
+        StatusMark::Dot | StatusMark::Fill => marks.push(Mark::Fill { rect: Tween::from(r), colour, radius, is_bar: false }),
+        StatusMark::Outline => marks.push(ring),
+        StatusMark::Half => {
+            marks.push(ring);
+            marks.push(Mark::Sector { centre, radius, angles: (FRAC_PI_2, FRAC_PI_2 + PI), colour });
+        }
+        StatusMark::Cross => {
+            let k = radius * std::f32::consts::FRAC_1_SQRT_2;
+            let (a, b) = (Point::new(centre.x - k, centre.y - k), Point::new(centre.x + k, centre.y + k));
+            let (c, e) = (Point::new(centre.x - k, centre.y + k), Point::new(centre.x + k, centre.y - k));
+            marks.push(Mark::Line { from: a, to: b, width: stroke, colour });
+            marks.push(Mark::Line { from: c, to: e, width: stroke, colour });
+        }
+        StatusMark::Dash => {
+            let h = stroke.max(f32::midpoint(radius, 0.0)).round();
+            let y = (centre.y - f32::midpoint(h, 0.0)).round();
+            marks.push(Mark::Fill { rect: Tween::from(Rect::new(r.x0, y, r.x1, y + h)), colour, radius: f32::midpoint(h, 0.0), is_bar: false });
+        }
+        StatusMark::Won | StatusMark::Lost => {
+            let up = mark == StatusMark::Won;
+            let reach = r.height() * 0.9;
+            let apex = Point::new(centre.x, if up { centre.y - f32::midpoint(reach, 0.0) } else { centre.y + f32::midpoint(reach, 0.0) });
+            let towards = if up { FRAC_PI_2 } else { -FRAC_PI_2 };
+            marks.push(Mark::Sector { centre: apex, radius: reach, angles: (towards - FRAC_PI_6, towards + FRAC_PI_6), colour });
+        }
+    }
 }
 
 fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, who: bool, (x, right): (f32, f32), role: TypeRole, ink: Color) -> Option<String> {

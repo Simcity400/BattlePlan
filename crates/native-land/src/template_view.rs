@@ -237,7 +237,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             .value(training_col, chosen::value(t, row, training))
             .tips(tips(t, row, &details));
         if let Some(shown) = shown {
-            r = r.detail(DETAIL, &shown.subject());
+            r = r.detail(DETAIL, "Division Designer", &shown.subject());
         }
         if let Some(parent) = parent {
             r = r.parent(parent);

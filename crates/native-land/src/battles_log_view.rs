@@ -138,12 +138,12 @@ fn status(cells: &[Cell], chosen: Option<&Filter>) -> (Status, bool) {
     let word = text(&cells[battles_log::RESULT]);
     let live = word.text().is_some_and(|t| t.as_str() == battles_log::ONGOING);
     let side = |at: usize| chosen.is_some_and(|chosen| fought_on(&cells[at], chosen));
-    let outcome = |won: bool| if won { Tone::Positive } else { Tone::Negative };
+    let outcome = |won: bool| if won { (StatusMark::Won, Tone::Positive) } else { (StatusMark::Lost, Tone::Negative) };
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(battles_log::ONGOING) => (StatusMark::Dot, Tone::Accent),
+        Some(battles_log::ONGOING) => (StatusMark::Half, Tone::Accent),
         Some(won @ (battles_log::ATTACKER_WON | battles_log::DEFENDER_WON)) => match (side(battles_log::ATTACKERS), side(battles_log::DEFENDERS)) {
-            (true, false) => (StatusMark::Fill, outcome(won == battles_log::ATTACKER_WON)),
-            (false, true) => (StatusMark::Fill, outcome(won == battles_log::DEFENDER_WON)),
+            (true, false) => outcome(won == battles_log::ATTACKER_WON),
+            (false, true) => outcome(won == battles_log::DEFENDER_WON),
             _ => (StatusMark::Fill, Tone::Plain),
         },
         _ => (StatusMark::Outline, Tone::Grey),
@@ -190,7 +190,7 @@ pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, ho
             .status(result, st)
             .tips(tips(&labels, cells, o.born));
         let r = match battles_log::battle_key(o) {
-            Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
+            Some(battle) => r.detail(DETAIL, "Land Battle", &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,
         };
         if live {

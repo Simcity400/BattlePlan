@@ -105,7 +105,7 @@ pub fn event_feed(reply: &EventFeedReply) -> Result<Valid<TableModel>, BuildErro
         t.gap(*first, *last, widget_core::model::Darkness::Gap, reason(why));
     }
     for e in &reply.events {
-        let mut r = t.row(&e.id).at(date, e.hour).mark(kind, MarkCell::Glyph(Glyph::Place)).label(event, &e.title).detail("event", &e.id).action(open, "View");
+        let mut r = t.row(&e.id).at(date, e.hour).mark(kind, MarkCell::Glyph(Glyph::Place)).label(event, &e.title).detail("event", "Event", &e.id).action(open, "View");
         if let Some(c) = &e.country {
             r = r.who(country, Who::named(c));
         }

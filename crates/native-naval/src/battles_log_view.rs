@@ -158,17 +158,17 @@ fn led_by(cell: &Cell, chosen: &Filter) -> bool {
 fn status_cell(cells: &[Cell], chosen: Option<&Filter>) -> (Status, bool) {
     let word = text(&cells[COL_RESULT]);
     let led = |at: usize| chosen.is_some_and(|chosen| led_by(&cells[at], chosen));
-    let outcome = |won: bool| if won { Tone::Positive } else { Tone::Negative };
-    let tone = match word.text().map(|t| t.as_str()) {
-        Some(STATUS_ONGOING) => return (Status { word, mark: StatusMark::Dot, tone: Tone::Accent }, true),
+    let outcome = |won: bool| if won { (StatusMark::Won, Tone::Positive) } else { (StatusMark::Lost, Tone::Negative) };
+    let (mark, tone) = match word.text().map(|t| t.as_str()) {
+        Some(STATUS_ONGOING) => return (Status { word, mark: StatusMark::Half, tone: Tone::Accent }, true),
         Some(won @ (STATUS_ATTACKER_WON | STATUS_DEFENDER_WON)) => match (led(COL_ATTACKER), led(COL_DEFENDER)) {
             (true, false) => outcome(won == STATUS_ATTACKER_WON),
             (false, true) => outcome(won == STATUS_DEFENDER_WON),
-            _ => Tone::Plain,
+            _ => (StatusMark::Fill, Tone::Plain),
         },
         _ => return (Status { word, mark: StatusMark::Outline, tone: Tone::Grey }, false),
     };
-    (Status { word, mark: StatusMark::Fill, tone }, false)
+    (Status { word, mark, tone }, false)
 }
 
 pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
@@ -237,7 +237,7 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .status(result, status)
             .tips(tips);
         let r = match crate::battles_log::battle_key(o) {
-            Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
+            Some(battle) => r.detail(DETAIL, "Naval Battle", &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,
         };
         if is_live {
@@ -381,8 +381,8 @@ mod tests {
             other => panic!("a result is a status: {other:?}"),
         };
         let chosen = |tag: &str| NAVAL_BATTLES.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
-        assert_eq!(tone(&chosen("KQA#1")), (StatusMark::Fill, Tone::Positive), "the chosen country led the winning side");
-        assert_eq!(tone(&chosen("KQB#2")), (StatusMark::Fill, Tone::Negative), "the chosen country led the losing side");
+        assert_eq!(tone(&chosen("KQA#1")), (StatusMark::Won, Tone::Positive), "the chosen country led the winning side");
+        assert_eq!(tone(&chosen("KQB#2")), (StatusMark::Lost, Tone::Negative), "the chosen country led the losing side");
         assert_eq!(tone(&options), (StatusMark::Fill, Tone::Plain), "with no country chosen a result is neither");
     }
 }

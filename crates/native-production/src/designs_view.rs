@@ -141,7 +141,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
             }
             r = r.collect(crate::design_comparison::KIND, crate::design_comparison::DESIGNS_OPTION.name);
             if let Some(id) = id_after_slot(key).filter(|_| row.editable) {
-                r.detail(DETAIL, &format!("{SUBJECT}{id}"));
+                r.detail(DETAIL, "Equipment Designer", &format!("{SUBJECT}{id}"));
             }
         }
     }

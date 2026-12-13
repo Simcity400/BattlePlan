@@ -223,7 +223,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             .value(fought_col, f)
             .value(unresolved_col, open)
             .tips(tips)
-            .detail(DETAIL, key);
+            .detail(DETAIL, "Dossier", key);
         if let Some(owner) = owner {
             r.country(&owner);
         }

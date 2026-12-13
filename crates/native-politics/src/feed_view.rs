@@ -646,7 +646,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 options: offered_options(m).iter().map(|(option, picked)| (shown_text(option), *picked)).collect(),
                 seen: m.seen.iter().map(|&s| name(&labels, s, m.hour).0).collect(),
             };
-            let _ = r.detail(DETAIL, &shown.subject());
+            let _ = r.detail(DETAIL, "Event", &shown.subject());
         }
     }
     let older = page.rows.iter().map(|row| row.position).min().unwrap_or(0);

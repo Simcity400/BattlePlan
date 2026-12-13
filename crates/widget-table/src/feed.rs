@@ -298,7 +298,10 @@ pub fn row_marks(model: &TableModel, order: &Ordered, line: usize, start: usize,
         Feed::Day => {
             let half = f32::midpoint(band_h, 0.0);
             let first_visible = (-half..half).contains(&viewport_top);
-            day_row(&m, band, lead.year.is_some() || lead.gap || first_visible, &mut pen);
+            let opens = crate::layout::opens(model, r, cx).then_some(hovered);
+            if let Some(eye) = day_row(&m, band, (lead.year.is_some() || lead.gap || first_visible, opens), &mut pen) {
+                areas.push((TableTarget::View(m.key.clone()), eye));
+            }
         }
         Feed::Cards => card_row(&m, band, density, &mut pen),
     }
@@ -307,16 +310,29 @@ pub fn row_marks(model: &TableModel, order: &Ordered, line: usize, start: usize,
     }
 }
 
-fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, right: f32, top: f32, height: f32, wide: bool) -> f32 {
-    let st = &pen.cx.styles.table;
+fn targets_width(m: &Moment<'_>, wide: bool, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
     if m.targets.is_empty() {
-        return right;
+        return 0.0;
     }
     let cap = (if wide { st.feed_target_wide_count } else { st.feed_target_narrow_count } as usize).max(1);
-    let slot = right - (cap as f32 * st.flag_w + cap.saturating_sub(1) as f32 * st.flags_gap);
+    let shown = m.targets.len().min(cap);
+    let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
+    let more = if m.targets.len() > cap { cx.text.width(&format!("+{}", m.targets.len() - (cap - 1)), &cx.ty(TypeRole::Label)) } else { 0.0 };
+    st.feed_part_gap + arrow + shown as f32 * (st.flag_w + st.flags_gap) - st.flags_gap + more
+}
+
+fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, top: f32, height: f32, wide: bool) {
+    let st = &pen.cx.styles.table;
+    if m.targets.is_empty() {
+        return;
+    }
+    let cap = (if wide { st.feed_target_wide_count } else { st.feed_target_narrow_count } as usize).max(1);
     let shown = if m.targets.len() > cap { cap - 1 } else { m.targets.len() };
     let more = m.targets.len() - shown;
-    let mut x = slot;
+    let arrow = pen.cx.shape(crate::cells::ARROW, TypeRole::Label, None);
+    let mut x = x + st.feed_part_gap;
+    x += pen.text(x, top, height, arrow, pen.cx.ink(st.tertiary_ink)) + st.feed_part_gap;
     for w in &m.targets[..shown] {
         pen.flag(Rect::from_size(x, top + f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h), w);
         x += st.flag_w + st.flags_gap;
@@ -325,11 +341,6 @@ fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, right: f32, top: f32, height: 
         let t = pen.cx.shape(&format!("+{more}"), TypeRole::Label, None);
         pen.text(x, top, height, t, pen.cx.ink(st.tertiary_ink));
     }
-    let x = slot - st.feed_part_gap;
-    let s = pen.cx.styles.frame.chevron_size;
-    let rect = Rect::from_size((x - s).round(), (top + f32::midpoint(height, -s)).round(), s, s);
-    pen.icon(rect, Icon::ChevronRight, pen.cx.ink(st.tertiary_ink));
-    x - s - st.feed_part_gap
 }
 
 fn lead_mark(pen: &mut Pen<'_, '_>, m: &Moment<'_>, rect: Rect) {
@@ -342,7 +353,7 @@ fn lead_mark(pen: &mut Pen<'_, '_>, m: &Moment<'_>, rect: Rect) {
     }
 }
 
-fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) {
+fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) -> f32 {
     let st = &pen.cx.styles.table;
     let title = m.title();
     let dot = partial(&title).map_or(0.0, |_| pen.cx.styles.card.partial_dot + pen.cx.styles.card.partial_dot_gap);
@@ -351,7 +362,9 @@ fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f3
     let end = x + pen.text(x, top, height, t, ink);
     if dot > 0.0 {
         pen.dot(end, top, height);
+        return end + dot;
     }
+    end
 }
 
 fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) {
@@ -369,7 +382,7 @@ fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f
     }
 }
 
-fn day_row(m: &Moment<'_>, band: Rect, first: bool, pen: &mut Pen<'_, '_>) {
+fn day_row(m: &Moment<'_>, band: Rect, (first, opens): (bool, Option<bool>), pen: &mut Pen<'_, '_>) -> Option<Rect> {
     let cx = pen.cx;
     let st = &cx.styles.table;
     let size = size(band.width(), cx);
@@ -391,15 +404,24 @@ fn day_row(m: &Moment<'_>, band: Rect, first: bool, pen: &mut Pen<'_, '_>) {
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
     }
+    let eye = opens.map(|hot| {
+        let w = crate::layout::view_width(cx);
+        let s = st.glyph_size;
+        right -= w;
+        let rect = Rect::new(right, top, right + w, top + h);
+        pen.icon(Rect::from_size((rect.x0 + f32::midpoint(w, -s)).round(), (top + f32::midpoint(h, -s)).round(), s, s), Icon::Eye, cx.ink(if hot { st.primary_ink } else { st.tertiary_ink }));
+        right -= st.feed_part_gap;
+        rect
+    });
     if m.news() && size >= Size::Medium {
         let n = m.seen.len();
         let t = cx.shape(&countries(n), TypeRole::Label, None);
         right -= t.width;
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
-    } else if m.war() {
-        right = targets(pen, m, right, top, h, size == Size::Wide);
     }
+    let after = if m.war() { targets_width(m, size == Size::Wide, cx) } else { 0.0 };
+    right -= after;
     if size == Size::Wide && m.chosen.is_some() {
         let col = (band.width() * st.feed_chosen_ratio).round();
         let cx0 = right - col;
@@ -415,7 +437,11 @@ fn day_row(m: &Moment<'_>, band: Rect, first: bool, pen: &mut Pen<'_, '_>) {
             right -= spare;
         }
     }
-    title_marks(pen, m, x, (right - x).max(0.0), top, h);
+    let end = title_marks(pen, m, x, (right - x).max(0.0), top, h);
+    if m.war() {
+        targets(pen, m, end, top, h, size == Size::Wide);
+    }
+    eye
 }
 
 fn countries(n: usize) -> String {

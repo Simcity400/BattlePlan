@@ -14,7 +14,7 @@ const CHOOSE: &str = "Choose a country to see its organisations.";
 
 pub const DETAIL: &str = "game:industrial-organisation";
 pub const SUBJECT: &str = "mio:";
-pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Key(|key| crate::organisations::id_after_slot(key).map(|id| format!("{SUBJECT}{id}"))) };
+pub const LINK: Link = Link { detail: DETAIL, name: "Military Industrial Organisation", subject: Subject::Key(|key| crate::organisations::id_after_slot(key).map(|id| format!("{SUBJECT}{id}"))) };
 
 const LOOK: TableLook = TableLook {
     who: "Organisation",

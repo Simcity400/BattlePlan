@@ -113,7 +113,7 @@ impl Family for TableFamily {
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let anchor = posed.map(|r| match target {
-            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) | TableTarget::Columns => r,
+            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) | TableTarget::View(_) | TableTarget::Columns => r,
             _ => Rect::new(layout.body.x0, r.y0, layout.body.x1, r.y1),
         });
         tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
@@ -154,9 +154,9 @@ fn row_of(model: &TableModel, target: &TableTarget) -> Option<usize> {
     target.row().and_then(|k| model.rows.position(k))
 }
 
-fn toggle(model: &TableModel, state: &mut TableState, key: &RowKey) {
+fn toggle(model: &TableModel, l: &TableLayout, state: &mut TableState, key: &RowKey) {
     let Some(row) = model.rows.position(key) else { return };
-    let open = order::is_open(&model.rows, row, &state.open);
+    let open = l.is_open(model, row, &state.open);
     Arc::make_mut(&mut state.open).insert(key.clone(), !open);
 }
 
@@ -232,17 +232,21 @@ fn page(l: &TableLayout, at: usize, down: bool) -> usize {
 fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &TableTarget, intents: &mut Vec<Intent>, cx: &Ctx<'_>) {
     match target {
         TableTarget::Head(c) => {
-            let _ = l;
             match model.spec().drill.as_ref().and_then(|d| d.part(c)) {
                 Some(into) => intents.push(Intent::Drill(into.clone())),
                 None => s.sort = sort_after_click(model, order::effective_sort(model.spec(), order::wanted(model, &s.sort)), c),
             }
         }
-        TableTarget::Toggle(k) => toggle(model, s, k),
+        TableTarget::Toggle(k) => toggle(model, l, s, k),
         TableTarget::HeadTool(column, tool) => intents.extend(picked(model, column, *tool)),
         TableTarget::Collect(k) => {
             if let Some(collect) = model.rows.position(k).and_then(|row| model.rows.info(row).collect.clone()) {
                 intents.push(Intent::Collect { into: collect.into, option: collect.option, key: k.0.clone() });
+            }
+        }
+        TableTarget::View(k) => {
+            if let Some(d) = model.rows.position(k).and_then(|row| model.rows.info(row).detail.as_ref()).filter(|d| cx.offers(&d.detail)) {
+                intents.push(Intent::OpenDetail(widget_core::family::Open::new(d.detail.clone(), d.subject.clone())));
             }
         }
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
@@ -256,7 +260,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             let info = model.rows.info(row);
             let action = matches!(target, TableTarget::Cell(_, c) if model.column(c).is_some_and(|c| model.look(c).kind == Kind::Action && matches!(model.rows.cell(row, c), TableCell::Action(_))));
             if info.branch && !action {
-                toggle(model, s, k);
+                toggle(model, l, s, k);
                 return;
             }
             if let Some(d) = info.detail.as_ref().filter(|d| cx.offers(&d.detail)) {
@@ -324,8 +328,8 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
             Nav::Right => {
                 if let Some(r) = focus_row {
                     let key = model.rows.key(r).clone();
-                    if s.cell.is_none() && !order::is_open(&model.rows, r, &s.open) && model.rows.info(r).branch {
-                        toggle(model, &mut s, &key);
+                    if s.cell.is_none() && !l.is_open(model, r, &s.open) && model.rows.info(r).branch {
+                        toggle(model, l, &mut s, &key);
                     } else {
                         let next = cell_at(&s).map_or(0, |i| (i + 1).min(columns.len().saturating_sub(1)));
                         s.cell = columns.get(next).and_then(|c| column_key(model, c.column));
@@ -344,7 +348,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
                             reveal_column(model, l, &mut s);
                         }
                         Some(_) => s.cell = None,
-                        None if order::is_open(&model.rows, r, &s.open) => toggle(model, &mut s, &key),
+                        None if l.is_open(model, r, &s.open) => toggle(model, l, &mut s, &key),
                         None => {
                             if let Some(p) = &model.rows.info(r).parent {
                                 s.list.focus = Some(TableTarget::Row(p.clone()));
@@ -437,6 +441,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         TableTarget::Collect(k) => {
             let (anchor, on) = l.placed(k).and_then(|p| p.collect)?;
             return Some(Tooltip::new(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }, None, Vec::new(), anchor));
+        }
+        TableTarget::View(k) => {
+            let anchor = l.placed(k).and_then(|p| p.view)?;
+            let detail = model.rows.position(k).and_then(|row| model.rows.info(row).detail.clone())?;
+            return Some(Tooltip::new(crate::layout::opens_label(&detail), None, Vec::new(), anchor));
         }
         TableTarget::Edge(_) => return None,
         TableTarget::Columns => {
@@ -534,7 +543,7 @@ pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
             }
         }
         let Some(row) = p.row else { continue };
-        let said_elsewhere = l.fit.folded.iter().chain(l.fit.hidden.iter().filter(|&&c| model.idle(c)));
+        let said_elsewhere = l.fit.folded.iter().chain(&l.fit.idle).chain(&l.fit.stacked);
         for &column in said_elsewhere {
             let key = &model.columns()[column].key;
             for item in facts::compose(model, row, column, None).items() {

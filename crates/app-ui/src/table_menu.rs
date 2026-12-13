@@ -19,8 +19,8 @@ pub const RESET_ORDER: &str = "Reset Order";
 pub const RANK_CHANGES: &str = "Rank Changes";
 pub const ALWAYS: &str = "Always Shown";
 pub const NAMES: &str = "Names";
-pub const NO_ROOM: &str = "Widen the widget to show this column";
-pub const HIDDEN_FOR_ROOM: &str = "Hidden For Room";
+pub const NOT_RECORDED: &str = widget_core::body::STATE_NOT_RECORDED;
+pub const NOT_RECORDED_WHY: &str = "The recording holds this column for no row";
 
 pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every Column"), (BarsMode::Sorted, "Sorted Column"), (BarsMode::Off, "Off")];
 pub const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
@@ -69,8 +69,12 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
             let label = &*column.label;
             let key = egui::Id::new(("table column", &*column.key));
             let (rect, handle) = line(m, key, label, column.locked, |m| {
-                if column.cramped {
-                    hidden_for_room(m, key.with("cramped"));
+                if column.unrecorded {
+                    state_word(m, key.with("unrecorded"), (NOT_RECORDED, NOT_RECORDED_WHY));
+                } else if column.cramped {
+                    if let Some(true) = m.switch(key.with("kept"), false, &column_switch(label, false), Availability::Open).to {
+                        acts.push(put(menu, set, menu.kept(&column.key)));
+                    }
                 } else if !column.locked && let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
                     acts.push(put(menu, set, menu.shown(&column.key, shown)));
                 }
@@ -197,11 +201,11 @@ fn line(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, locked: bool, control
     (rect, handle)
 }
 
-fn hidden_for_room(m: &mut menu::Menu<'_>, id: egui::Id) {
+fn state_word(m: &mut menu::Menu<'_>, id: egui::Id, (word, why): (&'static str, &'static str)) {
     let ink = m.kit.c.overlay_quiet_ink;
-    let (response, ()) = m.hit(id, menu::Look::Bare, egui::Sense::hover() | egui::Sense::focusable_noninteractive(), build::centred(build::row(0.0)), |m, _| m.text(HIDDEN_FOR_ROOM, TypeRole::Body, ink));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, HIDDEN_FOR_ROOM));
-    kit_ui::reason_tip(response, &m.kit, NO_ROOM);
+    let (response, ()) = m.hit(id, menu::Look::Bare, egui::Sense::hover() | egui::Sense::focusable_noninteractive(), build::centred(build::row(0.0)), |m, _| m.text(word, TypeRole::Body, ink));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, word));
+    kit_ui::reason_tip(response, &m.kit, why);
 }
 
 fn under(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, controls: impl FnOnce(&mut menu::Menu<'_>)) {
