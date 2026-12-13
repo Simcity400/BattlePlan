@@ -763,6 +763,7 @@ struct MapStillKey {
     selection: app_state::session::Selection,
     hour: i32,
     place: Option<app_state::map::Place>,
+    projection_scale: Option<f32>,
     options: app_state::map::ViewerOptions,
     settings: dashboard_core::protocol::ResolvedMapSettings,
     folders: app_state::settings::Folders,
@@ -2731,6 +2732,7 @@ impl Shell {
             selection: app_state::session::Selection { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id, joins: joins.clone() },
             hour,
             place: self.app.map().kept().place,
+            projection_scale: self.app.map().kept().projection_scale,
             options: self.app.map_options(),
             settings: self.map_settings(),
             folders: self.app.folders(),
@@ -2743,7 +2745,7 @@ impl Shell {
             reader.native().release_dashboard();
         }
         let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: f64::from(hour), width: MAP_STILL_SIZE[0], height: MAP_STILL_SIZE[1], date_stamp: false, ..app_state::export::ExportConfig::new(extent) };
-        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(campaigns), hour, place: key.place, map: Box::new(key.options.clone()), ..app_state::export::Framed::default() };
+        let framed = app_state::export::Framed { reader: app_state::export::ReaderBinding::shown(campaigns), hour, place: key.place, projection_scale: key.projection_scale, map: Box::new(key.options.clone()), ..app_state::export::Framed::default() };
         let job = app_state::export::Job { recording: key.selection.recording.clone(), branch: key.selection.branch, extent, target: app_state::export::Target::Map, config, destination: Some(std::env::temp_dir().join("catalogue-map.png")), framed };
         self.export_jobs += 1;
         let work = video_export::Work { job: self.export_jobs, generation: 1 };
@@ -7497,18 +7499,19 @@ impl Shell {
     fn reframed(&self, gesture: &app_state::export::Gesture, job: &app_state::export::Job) -> Option<ExportEvent> {
         use app_state::export::{CameraMode, Crop};
         let g = gesture;
+        let scale = job.framed.projection_scale;
         match job.framed.camera.mode {
             CameraMode::Fixed => {
                 let (reference, view) = (job.framed.place?, job.framed.viewport?);
                 let crop = job.config.crop.normalized();
-                let from = self.map.crop_camera(reference, view, [crop.x, crop.y, crop.width, crop.height])?;
-                let to = self.map.reframed(from, g.frame, g.drag, g.notches, g.at)?;
-                let [x, y, width, height] = self.map.camera_crop(reference, view, to, g.frame)?;
+                let from = self.map.crop_camera(reference, view, [crop.x, crop.y, crop.width, crop.height], scale)?;
+                let to = self.map.reframed(from, g.frame, g.drag, g.notches, g.at, scale)?;
+                let [x, y, width, height] = self.map.camera_crop(reference, view, to, g.frame, scale)?;
                 Some(job.fixed_framing(Crop { x, y, width, height }, to, job.default_crop().height))
             }
-            CameraMode::Scripted => self.map.reframed(g.from, g.frame, g.drag, g.notches, g.at).map(ExportEvent::Frame),
+            CameraMode::Scripted => self.map.reframed(g.from, g.frame, g.drag, g.notches, g.at, scale).map(ExportEvent::Frame),
             CameraMode::Follow => {
-                let to = self.map.reframed(g.from, g.frame, None, g.notches, g.at)?;
+                let to = self.map.reframed(g.from, g.frame, None, g.notches, g.at, None)?;
                 let ratio = to.height / g.from.height.max(f32::MIN_POSITIVE);
                 let mut camera = (*job.framed.camera).clone();
                 camera.zoom = (camera.zoom * ratio).clamp(FOLLOW_ZOOM[0], FOLLOW_ZOOM[1]);
@@ -9594,7 +9597,7 @@ mod tests {
 
     fn picker_still() -> super::MapStillHeld {
         let selection = app_state::session::Selection { recording: super::RecordingId("campaign".into()), revision: "saved".into(), branch: 2, joins: Default::default() };
-        let key = super::MapStillKey { role: super::Role(0), selection, hour: 40, place: None, options: Default::default(), settings: Default::default(), folders: Default::default(), style: 0 };
+        let key = super::MapStillKey { role: super::Role(0), selection, hour: 40, place: None, projection_scale: None, options: Default::default(), settings: Default::default(), folders: Default::default(), style: 0 };
         super::MapStillHeld { key, work: video_export::Work { job: 5, generation: 1 }, shown: crate::add_widgets::MapStill::Drawing, texture: None }
     }
 

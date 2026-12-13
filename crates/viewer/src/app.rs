@@ -805,7 +805,7 @@ pub struct Viewer {
     capture: Option<Capture>,
     capture_note: Option<String>,
     private_playhead: bool,
-    export_surface: bool,
+    export_projection: Option<viewer_gpu::camera::Projection>,
     zoom_moving: bool,
     pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
     video_preload: Option<(
@@ -1503,7 +1503,7 @@ impl Viewer {
             capture,
             capture_note: None,
             private_playhead: false,
-            export_surface: false,
+            export_projection: None,
             zoom_moving: false,
             video_crop: None,
             video_preload: None,
@@ -1864,12 +1864,20 @@ impl Viewer {
         self.tile_map = tile;
     }
 
-    pub(crate) fn set_export(&mut self, export: bool) {
-        self.export_surface = export;
+    pub(crate) fn set_export(&mut self, projection: Option<f32>) {
+        self.export_projection = Some(projection.map_or(
+            viewer_gpu::camera::Projection::FitHeight,
+            viewer_gpu::camera::Projection::FixedScale,
+        ));
+    }
+
+    pub(crate) fn projection_scale(&self) -> Option<f32> {
+        let view = self.last_view.as_ref()?;
+        view.camera.defines.projection.scale_for(view.viewport)
     }
 
     fn for_export(&self) -> bool {
-        self.export_surface || self.exported.is_some()
+        self.export_projection.is_some() || self.exported.is_some()
     }
 
     pub(crate) fn holds_playback_keys(&self) -> bool {
@@ -2775,10 +2783,20 @@ impl Viewer {
         Some(Ok(Provinces { links, bounds }))
     }
 
+    fn defines_with_scale(&self, document: &Document, projection_scale: Option<f32>) -> viewer_gpu::camera::MapDefines {
+        let mut defines = document.map_defines;
+        if let Some(scale) = projection_scale {
+            defines.projection = viewer_gpu::camera::Projection::FixedScale(scale);
+        } else if let Some(projection) = self.export_projection {
+            defines.projection = projection;
+        }
+        defines
+    }
+
     pub(crate) fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Placement> {
         let document = self.document.as_ref()?;
         let map = viewer_gpu::camera::MapSize::of(&document.map);
-        let defines = document.map_defines;
+        let defines = self.defines_with_scale(document, None);
         let pad = |low: f32, high: f32| ((high - low) * margin).max(8.0);
         let (pad_x, pad_z) = (pad(bounds[0], bounds[2]), pad(bounds[1], bounds[3]));
         let wanted = [bounds[0] - pad_x, bounds[1] - pad_z, bounds[2] + pad_x, bounds[3] + pad_z];
@@ -2797,10 +2815,11 @@ impl Viewer {
         Some(Placement::map(center, high))
     }
 
-    pub(crate) fn reframed(&self, from: Placement, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Placement> {
+    pub(crate) fn reframed(&self, from: Placement, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2], projection_scale: Option<f32>) -> Option<Placement> {
         let document = self.document.as_ref()?;
         let map = viewer_gpu::camera::MapSize::of(&document.map);
-        let mut camera = Placement::map(from.center, from.height).on(map, document.map_defines);
+        let defines = self.defines_with_scale(document, projection_scale);
+        let mut camera = Placement::map(from.center, from.height).on(map, defines);
         if let Some((start, end)) = drag {
             camera.pan(start, end, frame);
         }
@@ -2816,21 +2835,21 @@ impl Viewer {
                 (camera.center, camera.height) = (target.center, target.height);
             }
         }
-        let [low, high] = document.map_defines.heights;
+        let [low, high] = defines.heights;
         camera.height = camera.height.clamp(low, high);
         camera.clamp_center(frame);
         Some(camera.placement())
     }
 
-    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::video_export::CropRect) -> Option<Placement> {
+    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::video_export::CropRect, projection_scale: Option<f32>) -> Option<Placement> {
         let document = self.document.as_ref()?;
-        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), self.defines_with_scale(document, projection_scale));
         Some(crate::video_export::cropped_placement(&camera, view, crop))
     }
 
-    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2]) -> Option<crate::video_export::CropRect> {
+    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2], projection_scale: Option<f32>) -> Option<crate::video_export::CropRect> {
         let document = self.document.as_ref()?;
-        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), document.map_defines);
+        let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), self.defines_with_scale(document, projection_scale));
         let [sx, sy] = camera.project([framing.center[0], 0.0, framing.center[1]], view)?;
         let height = framing.height / reference.height.max(f32::MIN_POSITIVE);
         let aspect = (output[0].max(1) as f32 / output[1].max(1) as f32) * (view[1].max(1) as f32 / view[0].max(1) as f32);
@@ -3525,15 +3544,16 @@ impl Viewer {
                 self.revealed_at = None;
                 if let Some((source_viewport, crop)) = self.video_crop.take() {
                     let map_size = MapSize::of(&document.map);
+                    let crop_defines = self.defines_with_scale(&document, None);
                     let base_vp = source_viewport.unwrap_or(self.options.size);
                     let base = match self.camera {
                         Some(placement) => placement,
-                        None => self.opening_camera(&document, document.map_defines, base_vp).placement(),
+                        None => self.opening_camera(&document, crop_defines, base_vp).placement(),
                     };
                     let cropped = crate::video_export::apply_crop_to_placement(
                         base,
                         map_size,
-                        document.map_defines,
+                        crop_defines,
                         source_viewport,
                         crop,
                     );
@@ -3616,10 +3636,12 @@ impl Viewer {
         };
         let map_size = MapSize::of(&document.map);
         let mut defines = document.map_defines;
-        if let Some(ppp) = opening_ppp
+        if let Some(projection) = self.export_projection {
+            defines.projection = projection;
+        } else if let Some(ppp) = opening_ppp
             && !self.for_export()
         {
-            defines.reference_height = 1080.0 * ppp;
+            defines.projection = viewer_gpu::camera::Projection::ReferenceHeight(1080.0 * ppp);
         }
         let camera = match self.camera {
             Some(placement) => placement.on(map_size, defines),
@@ -4543,7 +4565,7 @@ impl Viewer {
             camera: view.map(|view| view.camera.placement()),
             target: self.zoom.target(),
             viewport: view.map_or([0, 0], |view| view.viewport),
-            reference_height: view.map_or(0.0, |view| view.camera.defines.reference_height),
+            projection: view.map_or(viewer_gpu::camera::Projection::FitHeight, |view| view.camera.defines.projection),
             fog: self.perspective.fog,
             graphics: self.graphics,
             sound: self.audio_focus,
@@ -4992,8 +5014,10 @@ impl Viewer {
             self.camera = None;
         }
         let mut defines = document.map_defines;
-        if pinned.is_none() && !self.for_export() {
-            defines.reference_height = 1080.0 * ctx.pixels_per_point();
+        if let Some(projection) = self.export_projection {
+            defines.projection = projection;
+        } else if pinned.is_none() && !self.for_export() {
+            defines.projection = viewer_gpu::camera::Projection::ReferenceHeight(1080.0 * ctx.pixels_per_point());
         }
         let mut camera = match self.camera {
             Some(placement) => placement.on(map_size, defines),
@@ -7149,7 +7173,7 @@ impl Viewer {
                     SceneInput::SetGraphics(graphics),
                 )
                 .map_err(|error| error.to_string())?;
-            let sync_scenery = pinned.is_some() || self.export_surface || self.exported.is_some();
+            let sync_scenery = pinned.is_some() || self.export_projection.is_some() || self.exported.is_some();
             if !sync_scenery && camera.height <= defines.map_objects_cutoff * 1.5 {
                 let wake = ctx.clone();
                 document.trees.warm(move || wake.request_repaint());

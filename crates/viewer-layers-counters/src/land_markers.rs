@@ -23,7 +23,7 @@ use viewer_engagements::{
     icon_frames::Kept,
     land_combat_math::{Condition, ScoreDetail, ScoreJoins, side_scores_of},
 };
-use viewer_gpu::camera::{Placement, Pose};
+use viewer_gpu::camera::{Placement, Pose, Projection};
 use viewer_unit_reads::counter_move::UnitRoute;
 use viewer_foundation::{perspective::{Choice, SharingUnknown, Vision}, unit_rules::STANDSTILL};
 use viewer_runtime::unit_class::CounterClass;
@@ -33,7 +33,7 @@ pub trait Front: Send + Sync {
     fn movement(&self) -> Option<&MovementMap>;
     fn defines(&self) -> LandCombatDefines;
     fn cutoff(&self) -> f32;
-    fn admits(&self, placement: Placement, viewport: [u32; 2], reference_height: f32) -> Option<Admits>;
+    fn admits(&self, placement: Placement, viewport: [u32; 2], projection: Projection) -> Option<Admits>;
 }
 
 
@@ -422,7 +422,7 @@ pub struct LandMarkers {
     statuses: HashMap<usize, Status>,
     frame: u64,
     marked: usize,
-    camera: Option<(Placement, [u32; 2], f32)>,
+    camera: Option<(Placement, [u32; 2], Projection)>,
     camera_dirty: bool,
     admits: Option<Admits>,
     asked: Vec<u64>,
@@ -602,7 +602,7 @@ impl LandMarkers {
         self.camera_dirty = false;
         let admitted = |layer: &Self| -> Vec<u64> { layer.outcomes.iter().flatten().filter(|made| layer.admitted(made.province)).map(|made| made.id).collect() };
         let before = admitted(self);
-        self.admits = self.camera.and_then(|(placement, viewport, reference_height)| self.field.admits(placement, viewport, reference_height));
+        self.admits = self.camera.and_then(|(placement, viewport, projection)| self.field.admits(placement, viewport, projection));
         self.asked.clear();
         self.admitted.clear();
         if admitted(self) != before {
@@ -1043,7 +1043,7 @@ impl Layer for LandMarkers {
     }
 
     fn placed(&mut self, view: &viewer_layer_core::layers::View) -> Option<u64> {
-        let camera = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;
@@ -1052,7 +1052,7 @@ impl Layer for LandMarkers {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        let camera = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;

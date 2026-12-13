@@ -285,7 +285,7 @@ pub struct Units {
     every: bool,
     dirty_stacks: Dirty,
     figures: Dirty,
-    camera: Option<(Placement, [u32; 2], f32)>,
+    camera: Option<(Placement, [u32; 2], viewer_gpu::camera::Projection)>,
     admission: Option<Admission>,
     camera_dirty: bool,
     showing: bool,
@@ -587,9 +587,9 @@ impl Units {
     fn readmit(&mut self, mirrors: &Mirrors) {
         self.camera_dirty = false;
         let (size, defines) = self.ground.map();
-        self.admission = self.camera.filter(|(_, viewport, _)| *viewport != [0, 0]).map(|(placement, viewport, reference_height)| {
+        self.admission = self.camera.filter(|(_, viewport, _)| *viewport != [0, 0]).map(|(placement, viewport, projection)| {
             let mut defines = defines;
-            defines.reference_height = reference_height;
+            defines.projection = projection;
             Admission::new(placement.on(size, defines), viewport)
         });
         self.province_known.clear();
@@ -1388,7 +1388,7 @@ impl Units {
     }
 
     fn place(&mut self, view: &View) {
-        let camera = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;

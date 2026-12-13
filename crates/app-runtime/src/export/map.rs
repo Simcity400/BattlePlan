@@ -207,9 +207,13 @@ impl Surface {
         let showing = app_state::map::Showing { recording: job.recording.clone(), path: run.reader.path(), branch: job.branch, revision: run.reader.revision(), joins: app_state::session::Joins::new() };
         let source = (native.map_reader(job.branch)?, run.reader.revision());
         let token = app_state::machine::Mint::default().next();
-        let kept = Kept { place: job.framed.place, options: None };
+        let kept = Kept { place: job.framed.place, projection_scale: job.framed.projection_scale, options: None };
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &inputs.map, Host { muted: true, diagnostics: false }))?;
-        map.set_export(true);
+        let projection = match job.framed.camera.mode {
+            app_state::export::CameraMode::Follow => None,
+            app_state::export::CameraMode::Fixed | app_state::export::CameraMode::Scripted => job.framed.projection_scale,
+        };
+        map.set_export(projection);
         map.options(&ViewerOptions { picker_hidden: true, ..(*job.framed.map).clone() });
         map.interface_scale(Some(app_state::export::map_interface_scale(run.recipe.size, job.config.interface)));
         let area = embed::Area { x: rect.x0 as u32, y: rect.y0 as u32, width: rect.width() as u32, height: rect.height() as u32 };

@@ -1273,7 +1273,7 @@ impl App {
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
                 let hour = self.playhead(branch.extent);
-                let framed = crate::export::Framed { reader: crate::export::ReaderBinding::shown(&self.campaigns), hour, place: self.map.kept().place, map: Box::new(self.map_options()), span: self.timeline_span, ..crate::export::Framed::default() };
+                let framed = crate::export::Framed { reader: crate::export::ReaderBinding::shown(&self.campaigns), hour, place: self.map.kept().place, projection_scale: self.map.kept().projection_scale, map: Box::new(self.map_options()), span: self.timeline_span, ..crate::export::Framed::default() };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }

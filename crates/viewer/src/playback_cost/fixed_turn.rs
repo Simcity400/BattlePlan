@@ -643,7 +643,7 @@ fn synthetic_map_defines() -> MapDefines {
         map_objects_cutoff: 1050.0,
         railway_cutoff: 315.0,
         railway_cutoff_speed: 3.5,
-        reference_height: 0.0,
+        projection: viewer_gpu::camera::Projection::FitHeight,
     }
 }
 

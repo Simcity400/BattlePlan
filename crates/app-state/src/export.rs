@@ -560,6 +560,8 @@ pub struct Framed {
     pub reader: Option<Arc<ReaderBinding>>,
     pub hour: i32,
     pub place: Option<Place>,
+    #[serde(default)]
+    pub projection_scale: Option<f32>,
     pub viewport: Option<[u32; 2]>,
     #[serde(default)]
     pub drill: Option<Drill>,

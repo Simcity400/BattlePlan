@@ -26,7 +26,7 @@ pub struct View {
     pub target: Option<viewer_gpu::camera::Placement>,
     pub fog: bool,
     pub viewport: [u32; 2],
-    pub reference_height: f32,
+    pub projection: viewer_gpu::camera::Projection,
     pub graphics: dashboard_core::protocol::MapGraphics,
     pub sound: bool,
     pub audio: dashboard_core::protocol::MapAudio,
@@ -37,12 +37,12 @@ pub struct View {
 
 impl View {
     pub fn same_declaration(&self, other: &Self) -> bool {
-        let unplaced = |view: &Self| Self { camera_height: 0.0, camera: None, target: None, viewport: [0; 2], reference_height: 0.0, ..view.clone() };
+        let unplaced = |view: &Self| Self { camera_height: 0.0, camera: None, target: None, viewport: [0; 2], projection: viewer_gpu::camera::Projection::FitHeight, ..view.clone() };
         unplaced(self) == unplaced(other)
     }
 
     pub fn defines(&self, mut defines: viewer_gpu::camera::MapDefines) -> viewer_gpu::camera::MapDefines {
-        defines.reference_height = self.reference_height;
+        defines.projection = self.projection;
         defines
     }
 
@@ -60,7 +60,7 @@ impl Default for View {
             camera: None,
             target: None,
             viewport: [0, 0],
-            reference_height: 0.0,
+            projection: viewer_gpu::camera::Projection::FitHeight,
             fog: true,
             graphics: Default::default(),
             sound: true,

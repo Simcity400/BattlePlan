@@ -432,15 +432,19 @@ impl ReaderFeed {
                 }
             }
         }
-        if self.stride_boost != old_boost
+        let partial_essential = matches!(&fed, Fed::Took { essential_behind: true, .. });
+        if (self.stride_boost != old_boost || partial_essential)
             && playing
             && !self.blocking
             && !self.strict
-            && let (Some(scope), Some(ahead), Some(anchor)) = (scope.as_ref(), self.ahead.as_ref(), self.tables.read_hour().or(applied.0))
+            && let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref())
         {
-            let essential_decl = self.essential_declared(scope.essential);
-            let moving_list = moving_columns(moving);
-            ahead.follow(self.tables.reader().revision(), self.tables.line().id, anchor, self.effective_stride(), &essential_decl, &moving_list);
+            let uniform = self.tables.uniform_hour(scope.essential);
+            if let Some(anchor) = uniform.or(applied.0) {
+                let essential_decl = self.essential_declared(scope.essential);
+                let moving_list = moving_columns(moving);
+                ahead.follow(self.tables.reader().revision(), self.tables.line().id, anchor, self.effective_stride(), &essential_decl, &moving_list, uniform.is_none());
+            }
         }
         Ok(fed)
     }
@@ -540,7 +544,7 @@ impl ReaderFeed {
             if self.tables.hour() == Some(head) {
                 if let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref()) {
                     let essential_decl = self.essential_declared(scope.essential);
-                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
+                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                 }
                 return Ok(Fed::Nothing);
             }
@@ -554,7 +558,7 @@ impl ReaderFeed {
                     }
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
-                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
                     return Ok(Fed::Nothing);
                 }
@@ -570,9 +574,10 @@ impl ReaderFeed {
             }
         }
         if let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
+            let require_snapshot = self.tables.uniform_hour(scope.essential) != Some(from);
             let essential_decl = self.essential_declared(scope.essential);
             let (rev, line_id) = (self.tables.reader().revision(), self.tables.line().id);
-            if let Some(prepared) = ahead.take(rev, line_id, from, head, stride, &essential_decl, &moving_list, deadline) {
+            if let Some(prepared) = ahead.take(rev, line_id, from, head, stride, &essential_decl, &moving_list, require_snapshot, deadline) {
                 let mut steps = Vec::with_capacity(prepared.len() + 1);
                 let mut reset = BTreeSet::new();
                 let mut moved = MovedHours::default();
@@ -600,7 +605,7 @@ impl ReaderFeed {
                     self.ahead_hits += 1;
                 }
                 if let Some(ahead) = self.ahead.as_ref() {
-                    ahead.follow(rev, line_id, head, stride, &essential_decl, &moving_list);
+                    ahead.follow(rev, line_id, head, stride, &essential_decl, &moving_list, false);
                 }
                 let mut widened = BTreeSet::new();
                 self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
@@ -654,7 +659,7 @@ impl ReaderFeed {
                 if let Some(scope) = scope.as_ref() {
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
-                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
                     let mut steps = Vec::new();
                     let mut reset = BTreeSet::new();
@@ -682,7 +687,7 @@ impl ReaderFeed {
                 let next_epoch = if same || essential_behind { epoch } else { self.clock.taken(decided, held) };
                 if let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref()) {
                     let essential_decl = self.essential_declared(scope.essential);
-                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
+                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                 }
                 Fed::Took {
                     steps: vec![Arc::new(Step::reset_at(next_epoch, head))],
@@ -716,7 +721,7 @@ impl ReaderFeed {
                 if let Some(scope) = scope.as_ref().filter(|_| !essential_behind) {
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
-                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
                     self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
                 }

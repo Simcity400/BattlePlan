@@ -52,6 +52,27 @@ pub fn stored_tilt(value: f32) -> f32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Projection {
+    #[default]
+    FitHeight,
+    ReferenceHeight(f32),
+    FixedScale(f32),
+}
+
+impl Projection {
+    pub fn scale_for(self, viewport: [u32; 2]) -> Option<f32> {
+        match self {
+            Self::FitHeight => None,
+            Self::ReferenceHeight(height) if height.is_finite() && height > 0.0 => {
+                Some(viewport[1].max(1) as f32 / height)
+            }
+            Self::FixedScale(scale) if scale.is_finite() && scale > 0.0 => Some(scale),
+            Self::ReferenceHeight(_) | Self::FixedScale(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MapDefines {
     pub tilt_lead: f32,
@@ -79,7 +100,7 @@ pub struct MapDefines {
     pub map_objects_cutoff: f32,
     pub railway_cutoff: f32,
     pub railway_cutoff_speed: f32,
-    pub reference_height: f32,
+    pub projection: Projection,
 }
 
 impl MapDefines {
@@ -177,7 +198,7 @@ impl MapDefines {
             map_objects_cutoff: number("DRAW_MAP_OBJECTS_CUTOFF")?,
             railway_cutoff: number("RAILWAY_CAMERA_CUTOFF")?,
             railway_cutoff_speed: number("RAILWAY_CAMERA_CUTOFF_SPEED")?,
-            reference_height: 0.0,
+            projection: Projection::FitHeight,
         })
     }
 
@@ -220,7 +241,7 @@ impl MapDefines {
             map_objects_cutoff: 1050.0,
             railway_cutoff: 315.0,
             railway_cutoff_speed: 3.5,
-            reference_height: 0.0,
+            projection: Projection::FitHeight,
         }
     }
 }
@@ -323,11 +344,9 @@ impl Camera {
     pub fn lens_for(&self, viewport: [u32; 2]) -> Lens {
         let mut lens = self.lens();
         if self.free().is_none()
-            && self.defines.reference_height.is_finite()
-            && self.defines.reference_height > 0.0
+            && let Some(scale) = self.defines.projection.scale_for(viewport)
         {
-            let half_tan = (lens.fov_y * 0.5).tan()
-                * (viewport[1].max(1) as f32 / self.defines.reference_height);
+            let half_tan = (lens.fov_y * 0.5).tan() * scale;
             lens.fov_y = (2.0 * half_tan.atan()).clamp(0.05, 1.25);
         }
         lens

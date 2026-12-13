@@ -28,7 +28,7 @@ pub struct Weather {
     installed: Option<(replay_data::Hour, bool)>,
     kinds_changed: bool,
     hour: Option<replay_data::Hour>,
-    view: Option<(viewer_gpu::camera::Placement, [u32; 2], f32)>,
+    view: Option<(viewer_gpu::camera::Placement, [u32; 2], viewer_gpu::camera::Projection)>,
     staged: Option<map_display_data::WeatherField>,
 }
 
@@ -115,19 +115,19 @@ impl Layer for Weather {
     }
 
     fn placed(&mut self, view: &viewer_layer_core::layers::View) -> Option<u64> {
-        self.view = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
+        self.view = view.camera.map(|camera| (camera, view.viewport, view.projection));
         Some(0)
     }
 
     fn viewed(&mut self, view: &View, _mirrors: &Mirrors) {
-        self.view = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
+        self.view = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if self.installed.is_some_and(|(_, pushed)| !pushed) {
             self.kinds_changed = true;
         }
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        self.view = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
+        self.view = view.camera.map(|camera| (camera, view.viewport, view.projection));
         let table = TableId::WeatherRegions;
         inputs.table(table, true)?;
         self.columns = Some(Columns {
@@ -193,10 +193,10 @@ impl Layer for Weather {
 
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         let Some(field) = self.staged.take() else { return Ok(()) };
-        let Some((placement, viewport, reference_height)) = self.view else { return Ok(()) };
+        let Some((placement, viewport, projection)) = self.view else { return Ok(()) };
         let content = gpu.content;
         let mut defines = content.map_defines;
-        defines.reference_height = reference_height;
+        defines.projection = projection;
         let camera = viewer_gpu::camera::Camera {
             center: placement.center,
             height: placement.height,

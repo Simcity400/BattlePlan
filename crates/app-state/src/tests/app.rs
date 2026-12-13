@@ -709,7 +709,7 @@ fn leaving_the_map_page_and_returning_finds_its_place_map_mode_and_country_as_th
     app.step(AppEvent::Go(Location::Analytics));
     let back = app.step(AppEvent::Go(Location::Map)).effects();
     let (_, kept) = made(&back).unwrap_or_else(|| panic!("{back:?}"));
-    assert_eq!(kept, Kept { place: Some(place), options: Some(options.clone()) }, "the map made again is given the place and map mode it was left with");
+    assert_eq!(kept, Kept { place: Some(place), projection_scale: None, options: Some(options.clone()) }, "the map made again is given the place and map mode it was left with");
     let given = app.map_options();
     assert_eq!(given, ViewerOptions { country: Some("AAA".into()), country_slot: Some(7), fog: true, ..options }, "and the country it was left with, which the header holds");
     let second = open(&mut app, 1);

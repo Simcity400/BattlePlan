@@ -29,7 +29,7 @@ impl Front for Bare {
         f32::INFINITY
     }
 
-    fn admits(&self, _placement: Placement, _viewport: [u32; 2], _reference_height: f32) -> Option<Admits> {
+    fn admits(&self, _placement: Placement, _viewport: [u32; 2], _projection: viewer_gpu::camera::Projection) -> Option<Admits> {
         None
     }
 }

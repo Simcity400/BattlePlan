@@ -1,6 +1,6 @@
 use viewer_layers_counters::naval_counters::{Waters, Admits};
 use std::sync::Arc;
-use viewer_gpu::camera::Placement;
+use viewer_gpu::camera::{Placement, Projection};
 use viewer_unit_reads::{counter_move::UnitRoute, task_force_visual};
 
 impl Waters for crate::document::Content {
@@ -24,13 +24,13 @@ impl Waters for crate::document::Content {
         self.counters.defines.icons_cutoff
     }
 
-    fn admits(&self, placement: Placement, viewport: [u32; 2], reference_height: f32) -> Option<Admits> {
+    fn admits(&self, placement: Placement, viewport: [u32; 2], projection: Projection) -> Option<Admits> {
         if viewport == [0, 0] {
             return None;
         }
         let map = viewer_gpu::camera::MapSize::of(&self.map);
         let mut defines = self.map_defines;
-        defines.reference_height = reference_height;
+        defines.projection = projection;
         let admission = viewer_gpu::province_admission::Admission::new(placement.on(map, defines), viewport);
         let counters = Arc::clone(&self.counters);
         Some(Arc::new(move |province| admission.admits_province(&counters.bounds, province)))

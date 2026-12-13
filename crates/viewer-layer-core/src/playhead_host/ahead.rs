@@ -62,6 +62,7 @@ pub(super) struct Prepared {
     pub reset_indices: Vec<usize>,
     pub moved: Option<MovedHours>,
     pub tables: BTreeSet<usize>,
+    pub snapshot: bool,
 }
 
 struct Config {
@@ -98,6 +99,7 @@ struct State {
     tail: Option<Hour>,
     generation: Generation,
     blocked: bool,
+    snapshot_first: bool,
     produced: u64,
 }
 
@@ -140,20 +142,24 @@ impl Worker {
             };
             let ticket = state.ticket;
             let from = state.tail.unwrap_or(state.anchor);
+            let snapshot = state.snapshot_first && from == state.anchor;
             let Some(next) = next_grid(from, stride, state.last) else {
                 state.blocked = true;
                 return false;
             };
             state.building = Some(next);
-            (ticket, state.anchor, from, next, declared, moving, state.generation.clone())
+            (ticket, state.anchor, from, next, snapshot, declared, moving, state.generation.clone())
         };
-        let (ticket, anchor, from, next, declared, moving, generation) = job;
-        let result = self.build(ticket, anchor, from, next, &declared, &moving, &generation);
+        let (ticket, anchor, from, next, snapshot, declared, moving, generation) = job;
+        let result = self.build(ticket, anchor, from, next, snapshot, &declared, &moving, &generation);
         let mut state = lock(&shared.state);
         state.building = None;
         if state.ticket == ticket {
             match result {
                 Some(prepared) => {
+                    if prepared.snapshot {
+                        state.snapshot_first = false;
+                    }
                     state.tail = Some(prepared.to);
                     state.ready.push_back(prepared);
                     state.produced += 1;
@@ -167,8 +173,8 @@ impl Worker {
         true
     }
 
-    #[expect(clippy::too_many_arguments, reason = "ticket, anchor, span bounds, essential declaration, moving list and generation are one look-ahead step")]
-    fn build(&mut self, ticket: u64, anchor: Hour, from: Hour, next: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving], generation: &Generation) -> Option<Prepared> {
+    #[expect(clippy::too_many_arguments, reason = "ticket, anchor, span bounds, snapshot flag, essential declaration, moving list and generation are one look-ahead step")]
+    fn build(&mut self, ticket: u64, anchor: Hour, from: Hour, next: Hour, snapshot: bool, declared: &BTreeMap<usize, Read>, moving: &[Moving], generation: &Generation) -> Option<Prepared> {
         if self.declared != *declared {
             self.tables.declare(declared);
             self.tables.declare_interest();
@@ -187,21 +193,50 @@ impl Worker {
             }
         }
         let table_set: BTreeSet<usize> = declared.keys().copied().collect();
+        let all_mirrors = |tables: &HourTables| {
+            let mirrors = tables.mirrors();
+            let mut resets = Vec::with_capacity(declared.len());
+            let mut reset_indices = Vec::with_capacity(declared.len());
+            for &index in declared.keys() {
+                if let Some(&table) = TableId::ALL.get(index)
+                    && let Some(mirror) = mirrors.get(table)
+                {
+                    resets.push(Box::new(mirror.clone()));
+                    reset_indices.push(index);
+                }
+            }
+            (resets, reset_indices)
+        };
         match self.tables.advance_with(next, generation, None, &mut (), None, moving, false).ok()? {
             Moved::Same => {
                 self.at = Some(next);
+                let (resets, reset_indices) = if snapshot { all_mirrors(&self.tables) } else { (Vec::new(), Vec::new()) };
                 Some(Prepared {
                     from,
                     to: next,
                     step: Arc::new(Step::made(self.tables.seek(), from + 1, next, Vec::new(), Vec::new())),
-                    resets: Vec::new(),
-                    reset_indices: Vec::new(),
+                    resets,
+                    reset_indices,
                     moved: Some(MovedHours::default()),
                     tables: table_set,
+                    snapshot,
                 })
             }
             Moved::Step { step, reset, behind, moved, .. } if behind.is_empty() => {
                 self.at = Some(next);
+                if snapshot {
+                    let (resets, reset_indices) = all_mirrors(&self.tables);
+                    return Some(Prepared {
+                        from,
+                        to: next,
+                        step: Arc::new(Step::made(self.tables.seek(), from + 1, next, Vec::new(), Vec::new())),
+                        resets,
+                        reset_indices,
+                        moved,
+                        tables: table_set,
+                        snapshot: true,
+                    });
+                }
                 let mirrors = self.tables.mirrors();
                 let mut resets = Vec::with_capacity(reset.len());
                 let mut reset_indices = Vec::with_capacity(reset.len());
@@ -213,7 +248,21 @@ impl Worker {
                         reset_indices.push(index);
                     }
                 }
-                Some(Prepared { from, to: next, step, resets, reset_indices, moved, tables: table_set })
+                Some(Prepared { from, to: next, step, resets, reset_indices, moved, tables: table_set, snapshot: false })
+            }
+            Moved::Whole { behind } if snapshot && behind.is_empty() => {
+                self.at = Some(next);
+                let (resets, reset_indices) = all_mirrors(&self.tables);
+                Some(Prepared {
+                    from,
+                    to: next,
+                    step: Arc::new(Step::made(self.tables.seek(), from + 1, next, Vec::new(), Vec::new())),
+                    resets,
+                    reset_indices,
+                    moved: None,
+                    tables: table_set,
+                    snapshot: true,
+                })
             }
             Moved::Whole { .. } | Moved::Step { .. } => {
                 self.at = None;
@@ -287,6 +336,7 @@ impl LookAhead {
                 tail: None,
                 generation: Generation::new(1),
                 blocked: false,
+                snapshot_first: false,
                 produced: 0,
             }),
             wake: Condvar::new(),
@@ -316,10 +366,12 @@ impl LookAhead {
         state.ready.clear();
         state.tail = None;
         state.blocked = false;
+        state.snapshot_first = false;
         self.shared.wake.notify_one();
     }
 
-    pub(super) fn follow(&self, revision: Revision, line: LineId, anchor: Hour, stride: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving]) {
+    #[expect(clippy::too_many_arguments, reason = "revision, line, anchor, cadence stride, declaration, moving list and snapshot policy define one look-ahead stream")]
+    pub(super) fn follow(&self, revision: Revision, line: LineId, anchor: Hour, stride: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving], snapshot_first: bool) {
         let mut state = lock(&self.shared.state);
         let next_config = Config { revision, line, declared: declared.clone(), moving: moving.to_vec(), stride: stride.max(1) };
         let same = state.active && state.config.as_ref().is_some_and(|held| held.same(&next_config));
@@ -327,11 +379,15 @@ impl LookAhead {
             if let Some(pos) = state.ready.iter().position(|item| item.to == anchor) {
                 state.ready.drain(..=pos);
             }
-            let continuous = state.ready.front().is_some_and(|front| front.from == anchor)
-                || (state.ready.is_empty() && state.tail.unwrap_or(state.anchor) == anchor)
-                || (state.ready.is_empty()
-                    && state.building.is_some()
-                    && state.building == next_grid(anchor, stride.max(1), state.last));
+            let snapshot_ok = !snapshot_first
+                || state.ready.front().is_some_and(|front| front.from == anchor && front.snapshot)
+                || (state.ready.is_empty() && state.snapshot_first && state.tail.unwrap_or(state.anchor) == anchor);
+            let continuous = snapshot_ok
+                && (state.ready.front().is_some_and(|front| front.from == anchor)
+                    || (state.ready.is_empty() && state.tail.unwrap_or(state.anchor) == anchor)
+                    || (state.ready.is_empty()
+                        && state.building.is_some()
+                        && state.building == next_grid(anchor, stride.max(1), state.last)));
             if continuous {
                 state.anchor = anchor;
                 if state.ready.len() < DEPTH && !state.blocked {
@@ -349,10 +405,11 @@ impl LookAhead {
         state.ready.clear();
         state.tail = None;
         state.blocked = false;
+        state.snapshot_first = snapshot_first;
         self.shared.wake.notify_one();
     }
 
-    #[expect(clippy::too_many_arguments, reason = "revision, line, span, cadence stride, declaration, moving list and optional deadline define one cache lookup")]
+    #[expect(clippy::too_many_arguments, reason = "revision, line, span, cadence stride, declaration, moving list, snapshot requirement and optional deadline define one cache lookup")]
     pub(super) fn take(
         &self,
         revision: Revision,
@@ -362,6 +419,7 @@ impl LookAhead {
         stride: Hour,
         declared: &BTreeMap<usize, Read>,
         moving: &[Moving],
+        require_snapshot: bool,
         deadline: Option<Instant>,
     ) -> Option<Vec<Prepared>> {
         let mut state = lock(&self.shared.state);
@@ -377,7 +435,7 @@ impl LookAhead {
             if !matches {
                 return None;
             }
-            if let Some(count) = prefix_reaching(&state.ready, from, to) {
+            if let Some(count) = prefix_reaching(&state.ready, from, to, require_snapshot) {
                 let drained: Vec<Prepared> = state.ready.drain(..count).collect();
                 state.anchor = to;
                 if state.ready.is_empty() {
@@ -386,7 +444,10 @@ impl LookAhead {
                 self.shared.wake.notify_one();
                 return Some(drained);
             }
-            let wait_for = state.building.filter(|&hour| hour <= to && self.thread.is_some());
+            let can_satisfy = !require_snapshot
+                || state.ready.front().is_some_and(|first| first.snapshot)
+                || (state.ready.is_empty() && state.snapshot_first);
+            let wait_for = can_satisfy.then(|| state.building.filter(|&hour| hour <= to && self.thread.is_some())).flatten();
             if wait_for.is_none() {
                 return None;
             }
@@ -400,14 +461,17 @@ impl LookAhead {
             }
             let (next_state, timed) = self.shared.done.wait_timeout(state, slice).unwrap_or_else(std::sync::PoisonError::into_inner);
             state = next_state;
-            if timed.timed_out() && prefix_reaching(&state.ready, from, to).is_none() {
+            if timed.timed_out() && prefix_reaching(&state.ready, from, to, require_snapshot).is_none() {
                 return None;
             }
         }
     }
 }
 
-fn prefix_reaching(ready: &VecDeque<Prepared>, from: Hour, to: Hour) -> Option<usize> {
+fn prefix_reaching(ready: &VecDeque<Prepared>, from: Hour, to: Hour, require_snapshot: bool) -> Option<usize> {
+    if require_snapshot && !ready.front().is_some_and(|first| first.snapshot) {
+        return None;
+    }
     let mut cursor = from;
     for (index, item) in ready.iter().enumerate() {
         if item.from != cursor || item.to > to {
@@ -460,13 +524,13 @@ fn discarded_look_ahead_names_reach_the_foreground_after_reseeding() {
     let anchor = foreground.read(0, &Generation::new(0), None).unwrap().get(table).unwrap();
     let mut hourly = Table::from_mirror(anchor, &Shape::new(table, &[], &[]).with_texts(&[column]));
     let mut ahead = LookAhead::manual(foreground.reading(), 11);
-    ahead.follow(revision, line, 0, 12, &declared, &[]);
+    ahead.follow(revision, line, 0, 12, &declared, &[], false);
     assert!(ahead.pump());
     ahead.pause();
     ahead.manual.as_mut().unwrap().release_while_paused();
-    ahead.follow(revision, line, 0, 12, &declared, &[]);
+    ahead.follow(revision, line, 0, 12, &declared, &[], false);
     assert!(ahead.pump());
-    let prepared = ahead.take(revision, line, 0, 11, 12, &declared, &[], None).unwrap().pop().unwrap();
+    let prepared = ahead.take(revision, line, 0, 11, 12, &declared, &[], false, None).unwrap().pop().unwrap();
     assert!(prepared.resets.is_empty());
     let hours = prepared.step.hours_of(table.index());
     assert!(!hours.is_empty());
