@@ -451,7 +451,11 @@ impl TimelineEntry {
 struct Career {
     standing: Option<String>,
     battles: Option<TextValue>,
-    training: Option<TextValue>,
+    training: Vec<(TextValue, TextValue)>,
+}
+
+fn training_key(at: usize) -> String {
+    format!("{TRAINING_LANE}:{at}")
 }
 
 fn decided_share(won: i64, lost: i64) -> Option<i64> {
@@ -483,20 +487,20 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
         _ => at(FOUGHT.key).and_then(Cell::value).and_then(Value::reason).map(|why| TextValue::NotRecorded(why.clone())),
     };
     let (parent, kind, name, xp, req) = (t.column(PARENT.key), t.column(ROW_KIND.key), t.column(NAME.key), t.column(EXPERIENCE.key), t.column(REQUIRED.key));
-    let training: Vec<String> = match (parent, kind, name, xp, req) {
+    let training: Vec<(TextValue, TextValue)> = match (parent, kind, name, xp, req) {
         (Some(parent), Some(kind), Some(name), Some(xp), Some(req)) => (0..t.len())
             .filter(|&r| known_str(t.cell(r, parent)) == Some(key) && known_str(t.cell(r, kind)) == Some(ROW_TRAINING))
             .map(|r| {
-                let named = cell_text(t.cell(r, name), UNNAMED_TRAIT).text().map_or_else(|| widget_data::missing::DASH.to_owned(), |n| n.as_str().to_owned());
-                match (whole_i64(t.cell(r, xp)), whole_i64(t.cell(r, req))) {
-                    (Some(x), Some(q)) if q > 0 => format!("{named} {}%", ((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64),
-                    _ => format!("{named} {}", widget_data::missing::DASH),
-                }
+                let progress = match (whole_i64(t.cell(r, xp)), whole_i64(t.cell(r, req))) {
+                    (Some(x), Some(q)) if q > 0 => known_text(&format!("{}%", ((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64)),
+                    _ => TextValue::NotRecorded(dataset::rows::reason("Training experience was not recorded")),
+                };
+                (cell_text(t.cell(r, name), UNNAMED_TRAIT), progress)
             })
             .collect(),
         _ => Vec::new(),
     };
-    Career { standing: (!standing.is_empty()).then_some(standing), battles, training: (!training.is_empty()).then(|| known_text(&training.join(" \u{00b7} "))) }
+    Career { standing: (!standing.is_empty()).then_some(standing), battles, training }
 }
 
 fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (TextValue, Option<widget_data::Art>, Option<TextValue>) {
@@ -593,8 +597,11 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     }
     let _ = b.lane("command", known_text("Command"));
     let _ = b.lane("traits", known_text("Traits"));
-    if let Some(training) = career.training {
-        let _ = b.lane(TRAINING_LANE, known_text("Training")).sub(training);
+    if !career.training.is_empty() {
+        let _ = b.group(TRAINING_LANE, known_text("Training")).opens(true);
+        for (at, (name, progress)) in career.training.iter().enumerate() {
+            let _ = b.lane(&training_key(at), name.clone()).note(progress.clone()).within(TRAINING_LANE);
+        }
     }
     if entries.is_empty() {
         b.empty(Text::new("No Commands Or Traits Yet").expect("fixed text"));
@@ -656,7 +663,9 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
             && model.lanes.cell(pos, L::Icon.at()) == &portrait.map_or(Cell::Empty, Cell::Art)
             && model.lanes.cell(pos, L::Sub.at()) == &sub.map_or(Cell::Empty, Cell::Text)
             && model.lanes.cell(pos, L::Outcome.at()) == &career.battles.map_or(Cell::Empty, Cell::Text)
-    }) && model.lanes.position(&RowKey::from(TRAINING_LANE)).map(|pos| model.lanes.cell(pos, L::Sub.at()).clone()) == career.training.map(Cell::Text);
+    }) && career.training.iter().enumerate().all(|(at, (name, progress))| {
+        model.lanes.position(&RowKey::from(training_key(at).as_str())).is_some_and(|pos| model.lanes.cell(pos, L::Name.at()) == &Cell::Text(name.clone()) && model.lanes.cell(pos, L::Note.at()) == &Cell::Text(progress.clone()))
+    }) && model.lanes.position(&RowKey::from(training_key(career.training.len()).as_str())).is_none();
     let has_open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
     let quiet = same_heading
         && target >= base

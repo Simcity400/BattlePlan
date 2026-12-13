@@ -16,6 +16,7 @@ const READS: &[Read] = &[Read { dataset: &DIVISION_LOG, params: &[] }, HOLDERS];
 
 pub const EMPTY: &str = "No Matching Division Events";
 const MISSING_CELL: &str = "The division log holds no reading here";
+const NO_REMOVAL: &str = "Not a removal in combat";
 
 pub const EVENTS: OptionSpec = OptionSpec {
     name: "events",
@@ -103,8 +104,8 @@ pub fn division_log_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     let division = t.who("division", "Division").id();
     let country = t.flags("country", "Country").named().id();
     let place = t.text("place", "Place").id();
-    let event = t.status("event", "Event").id();
-    let killer = t.flags("killer", "Removal").named().id();
+    let event = t.status("event", "Event").keep().id();
+    let killer = t.flags("killer", "Removal").named().absent_as(Value::NotApplicable(reason(NO_REMOVAL))).id();
     t.title(DIVISION_LOG.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -123,16 +124,22 @@ pub fn division_log_table(options: &Options, page: &Page, beside: &Beside<'_>, h
             who = who.note(tpl.as_str());
         }
         let owner_flags: Vec<Who> = who_at(&labels, &cells[division_log::COUNTRY], o.born).into_iter().collect();
-        let killer_flags: Vec<Who> = who_at(&labels, &cells[division_log::KILLER], o.born).into_iter().collect();
-        t.row(&key)
+        let killer_flags: Option<Vec<Who>> = match &cells[division_log::KILLER] {
+            Cell::Value(Value::NotRecorded(why)) => Some(vec![Who::new(TextValue::NotRecorded(why.clone()))]),
+            cell => who_at(&labels, cell, o.born).map(|who| vec![who]),
+        };
+        let r = t
+            .row(&key)
             .hour(when)
             .at(date, when)
             .who(division, who)
             .flags(country, owner_flags)
             .text(place, text(&cells[division_log::PLACE]))
             .status(event, status(&cells[division_log::EVENT]))
-            .flags(killer, killer_flags)
             .tips(tips(cells, o.born));
+        if let Some(flags) = killer_flags {
+            r.flags(killer, flags);
+        }
     }
     t.counted(page.total, "Division Event", "Division Events");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));

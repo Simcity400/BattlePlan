@@ -318,6 +318,9 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     };
     assert_eq!(flag_name(model.rows().cell(0, country_col)).as_deref(), Some("Korr Republic"));
     assert_eq!(flag_name(model.rows().cell(3, country_col)).as_deref(), Some("Peqq Union"));
+    let killer_col = model.column("killer").unwrap();
+    assert!(matches!(model.rows().cell(0, killer_col), TableCell::Flags(FlagList::Absent(Value::NotApplicable(_)))), "a division raised has no removal, which does not apply rather than reading None, so the column hides when nothing applies: {:?}", model.rows().cell(0, killer_col));
+    assert!(!model.look(model.column("event").unwrap()).hideable, "what happened stays in sight when the table narrows");
     let tips = |row: usize| -> Vec<(String, TipFigure)> { model.rows().info(row).tips.iter().map(|t| (t.label.to_string(), t.figure.clone())).collect() };
     let date = |hour: i32| TipFigure::Text(known(&format_date_time(hour)));
     assert_eq!(tips(0), [(division_log_view::OBSERVED.to_owned(), date(2))]);
@@ -832,6 +835,19 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
         assert_eq!(&*detail.detail, battles_log_view::DETAIL);
         assert_eq!(&*detail.subject, format!("{}@{}.{}", key.encode(), row.occurrence.born, row.occurrence.id));
     }
+
+    assert!(matches!(model.rows().cell(0, battle_col), TableCell::Who(who) if who.art.is_none()), "no battle icon repeated on every row");
+    let result_col = model.column("result").unwrap();
+    assert!(!model.look(result_col).hideable, "who won is kept when the table narrows");
+    let outcome = |options: &views::Options| match (program.project)(options, &page, &beside, 26).unwrap().rows().cell(0, result_col) {
+        TableCell::Status(status) => (status.mark, status.tone),
+        other => panic!("a result is a status: {other:?}"),
+    };
+    let follow = |tag: &str| view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    use widget_models::table::{StatusMark, Tone};
+    assert_eq!(outcome(&follow("KRR#0")), (StatusMark::Fill, Tone::Positive), "Korr attacked and won");
+    assert_eq!(outcome(&follow("MNN#1")), (StatusMark::Fill, Tone::Negative), "Menn defended and lost");
+    assert_eq!(outcome(&none), (StatusMark::Fill, Tone::Plain), "with no country chosen a result is neither win nor loss");
 
     let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 99)) });
     let empty_model = (program.project)(&none, &empty_page, &beside, 26).unwrap();

@@ -250,6 +250,11 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     assert_eq!((&*detail.detail, shown.template, shown.hour, shown.stats.len()), (crate::template_view::DETAIL, 501, 1, designer.len()));
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["501", "500", "obsolete", "505"], "current templates in roster order, then the obsolete ones under their own row");
+    let fielded = model.column("fielded").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(fielded).unwrap(), widget_data::Direction::Descending)), "the templates in use lead, the roster order breaking ties");
+    let priority = model.column("priority").unwrap();
+    assert!(matches!(model.rows().cell(1, priority), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Zmedium"), "a priority reads as the game names it, not a glyph");
+    assert!(matches!(model.rows().cell(0, priority), widget_models::table::TableCell::Text(TextValue::NotRecorded(_), _)), "a priority the game holds no name for is not recorded");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("obsolete"));
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 template")), "{:?}", model.spec().warnings);
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();

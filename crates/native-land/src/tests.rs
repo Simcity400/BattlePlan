@@ -249,9 +249,10 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         "the old Leaders switch, Generals by default"
     );
     let career_instance = crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults());
-    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army"), career_instance.clone()], "the commanders' table, and their careers for the battle counts");
+    let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    assert_eq!(view.sources(&view.options(Vec::new()).unwrap()).unwrap(), [force("army"), career_instance.clone(), countries.clone()], "the commanders' table, their careers for the battle counts, and the country names");
     let admirals = view.options([("leaders".to_owned(), OptionValue::Choice(Arc::from("navy")))]).unwrap();
-    assert_eq!(view.sources(&admirals).unwrap(), [force("navy"), career_instance.clone()], "Admirals reads the navy's commanders");
+    assert_eq!(view.sources(&admirals).unwrap(), [force("navy"), career_instance.clone(), countries], "Admirals reads the navy's commanders");
     let career = dataset_fixtures::states(&campaign, Registration::Chain(&crate::leader_career::DATASET), &career_instance);
     let sides = [views::Side::Read(Arc::new(state.clone())), views::Side::Read(Arc::new(career[&55].clone()))];
     let beside = views::Beside::new(view.reads, &sides);
@@ -267,6 +268,16 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
         other => panic!("{key} is a figure: {other:?}"),
     };
     assert_eq!((figure("fought"), figure("unresolved")), (whole(11), whole(4)), "fought as the career carries it, and unresolved is fought less won and lost (11 - 5 - 2)");
+    let flag_name = |model: &widget_models::table::TableModel| match model.rows().cell(first, model.column("country").unwrap()) {
+        TableCell::Flags(widget_models::table::FlagList::Listed(items, _)) => items[0].name.text().map(|t| t.as_str().to_owned()),
+        other => panic!("the country is a flag: {other:?}"),
+    };
+    let mut countries = widget_data::model::Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| widget_data::model::Column::new(c.key, c.label)).collect());
+    let text = |s: &str| Cell::Text(TextValue::Known(widget_data::Text::new(s).unwrap()));
+    countries.push(RowKey::from("K00#0"), vec![text("Korr Republic"), Cell::Empty, Cell::Empty, text("K00")]).unwrap();
+    let named = [views::Side::Read(Arc::new(state.clone())), views::Side::Read(Arc::new(career[&55].clone())), views::Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
+    let named = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::new(view.reads, &named), 55).unwrap();
+    assert_eq!(flag_name(&named).as_deref(), Some("Korr Republic"), "the flag is named as the country, never its tag (ADR 0301)");
     let unread = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
     let first_unread = unread.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
     assert!(matches!(unread.rows().cell(first_unread, unread.column("won").unwrap()), TableCell::Figure(f) if matches!(&f.value, Value::NotRecorded(_))), "without the careers the battle counts are not recorded, never zero");

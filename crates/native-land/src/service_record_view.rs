@@ -101,7 +101,7 @@ fn summary_figures_text(medals: &Value, killed: &Value, casualties: &Value) -> T
     let mut missing: Vec<String> = Vec::new();
     let mut push_figure = |val: &Value, singular: &str, plural: &str, label: &str| match val.measured().and_then(|v| i64::try_from(v.trunc()).ok()) {
         Some(1) => parts.push(format!("1 {singular}")),
-        Some(n) => parts.push(format!("{n} {plural}")),
+        Some(n) => parts.push(format!("{} {plural}", widget_data::format::format_shown(widget_data::Fixed::integer(i128::from(n)), &Format::Integer).unwrap_or_else(|_| n.to_string()))),
         None => {
             let why = val.reason().map_or("not recorded", |r| r.as_str());
             missing.push(format!("{label}: {why}"));
@@ -274,3 +274,17 @@ pub static DEFAULT: View = View {
     choose: Some(Choose { option: DIVISION_OPTION.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter })),
 };
+
+#[cfg(test)]
+mod tests {
+    use widget_data::Fixed;
+
+    use super::*;
+
+    #[test]
+    fn the_summary_groups_thousands_as_every_other_count_does() {
+        let whole = |n: i128| Value::known(Fixed::integer(n));
+        let said = summary_figures_text(&whole(1), &whole(1_204), &whole(163_939));
+        assert_eq!(said.text().map(Text::as_str), Some("1 medal \u{b7} 1,204 kills \u{b7} 163,939 casualties"));
+    }
+}
