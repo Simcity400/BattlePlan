@@ -254,6 +254,8 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
         }
     }
     folded.extend(unshown.iter().map(|stat| (*stat, Vec::new())));
+    let named: std::collections::BTreeSet<String> = lines.iter().map(|(_, line)| text(&line.stat.name)).collect();
+    folded.retain(|(stat, _)| !named.contains(&text(&stat.name)));
     let who = b.who("stat", STAT).pinned().unsortable().fixed().id();
     let baseline = present.first().copied();
     let mut columns = Vec::with_capacity(sheet.items.len());
@@ -381,6 +383,12 @@ mod tests {
         let model = build(&sheet).unwrap();
         let keys: Vec<&str> = (0..model.rows().len()).map(|row| model.rows().key(row).as_str()).collect();
         assert_eq!(keys, ["stat:width", "stat:manpower", "band:speed"], "the recorded values lead and the two the recording lacks read as one block, never a hatched column beside each stat");
+        let twin = Stat { key: "naval_width".into(), ..stat("width") };
+        let sheet = Sheet { stats: vec![stat("width"), twin, stat("speed")], ..sheet };
+        let value = |_: usize, stat: &Stat| if stat.key == "width" { v(200_000) } else { nr() };
+        let model = build(&Sheet { value: &value, ..sheet }).unwrap();
+        let band = (0..model.rows().len()).find(|&row| model.rows().key(row).as_str().starts_with("band:")).expect("speed is still folded");
+        assert_eq!(model.rows().key(band).as_str(), "band:speed", "a stat sharing the name of one compared above is not listed as not recorded beside it");
     }
 
     #[test]
