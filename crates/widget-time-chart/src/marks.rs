@@ -176,7 +176,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     let lane = (!l.markers.is_empty() || !l.marker_gaps.is_empty()).then(|| {
         let key = Key::of((l.stacked.ns, "marker-lane"));
         out.project(Projection { x: Some(window(l, l.x_origin)), ..plain(key) });
-        (key, out.b.clip(l.marker_lane))
+        (key, out.b.clip(Rect::new(l.marker_lane.x0, l.marker_lane.y0, l.body.x1, l.marker_lane.y1)))
     });
     let icons = l
         .markers

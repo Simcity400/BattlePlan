@@ -202,7 +202,11 @@ fn placed(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateA
     let all = ladder(st);
     let (from, to) = (f64::from(axis.from), f64::from(axis.to));
     let edge = from - 1.0 / per_hour;
-    let labelled = boundaries(step, edge, to);
+    let mut labelled = boundaries(step, edge, to);
+    let opening = game_date(from.ceil() as i32).and_then(|d| first_hour_of_month(d.year, 1)).map(f64::from).filter(|&h| h >= edge && h <= to);
+    if let Some(h) = opening.filter(|h| step.unit == Unit::Year && !labelled.contains(h)) {
+        labelled.insert(0, h);
+    }
     let marks = mark_step(step, per_hour, &all, st.min_mark_spacing).map_or_else(Vec::new, |m| boundaries(m, from, to));
     let mut hours: Vec<i32> = labelled.iter().chain(&marks).map(|h| h.round() as i32).collect();
     hours.sort_unstable();
@@ -261,7 +265,7 @@ mod tests {
         let crowded = Axis { from: hour(1936, 3, 1), to: hour(1940, 12, 1), width: 340.0, finest: Unit::Day, short: false, clear: &[] };
         let labels: Vec<String> = ticks(crowded, &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert!(["1937", "1938", "1939", "1940"].iter().all(|y| labels.iter().any(|l| l == y)), "a first label's year never crowds out the next January: {labels:?}");
-        for width in [240.0, 520.0] {
+        for width in [120.0, 240.0, 520.0] {
             let campaign = Axis { from: hour(1936, 1, 1) + 11, to: hour(1942, 1, 4), width, finest: Unit::Day, short: false, clear: &[] };
             let first = ticks(campaign, &measure, &st).into_iter().find(|t| t.label.is_some()).map(|t| (t.hour, t.label));
             assert_eq!(first, Some((hour(1936, 1, 1), Some("1936".to_owned()))), "at {width} px a window opening hours after a year boundary, less than a pixel, still names its first year");

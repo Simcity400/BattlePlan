@@ -4070,9 +4070,11 @@ fn crowded_event_markers_never_overlap_their_tags_and_fold_into_one_that_names_t
         b.marker(&format!("e{i}"), end - i32::try_from(i).unwrap(), &format!("{tag} acts")).art(Art::missing(*tag, widget_core::flag::NOT_RECORDED));
     }
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 560.0, 300.0);
-    let lane = d.layout.marker_lane;
+    let (lane, st) = (d.layout.marker_lane, &kit.styles.time_chart);
     for m in &d.layout.markers {
-        assert!(m.hit.x0 >= lane.x0 - 1e-3 && m.hit.x1 <= lane.x1 + 1e-3, "the events at the playhead draw whole, count and all, inside their strip: {:?} in {lane:?}", m.hit);
+        let centre = d.layout.to_px(m.at);
+        assert!(centre - st.marker_icon / 2.0 >= lane.x0 - 1e-3 && centre + st.marker_icon / 2.0 <= lane.x1 + 1e-3, "the events at the playhead draw their icon whole inside the strip: {centre} in {lane:?}");
+        assert!(m.hit.x1 <= d.layout.body.x1 + 1e-3, "and a count beside it stays inside the widget, beside the end labels: {:?}", m.hit);
     }
 }
 

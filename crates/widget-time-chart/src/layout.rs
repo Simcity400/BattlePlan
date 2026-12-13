@@ -833,7 +833,7 @@ pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::F
         return Foot { scope: unit.map(str::to_owned).and_then(scope), ..Foot::default() };
     }
     match spec.form {
-        Form::Stacked if percents(&spec.format) => Foot { scope: unit.map(str::to_owned).and_then(scope), ..Foot::default() },
+        Form::Stacked if percents(&spec.format) => Foot::default(),
         Form::Stacked => Foot::total(Some(Total { value: crate::facts::stack_total(model), format: spec.format.clone(), unit: spec.unit.clone(), out: None })),
         Form::Share => {
             let words: Vec<String> = unit.map(|u| format!("{SHARE_OF} {u}")).into_iter().chain(since(model)).collect();
@@ -1540,9 +1540,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 let centre = plot.x0 + (into.at - window.0) * px_per_hour;
                 let mark = if into.icon.is_some() { st.marker_icon } else { tick };
                 into.hit.x1 = into.hit.x1.max(centre + f32::midpoint(mark, 0.0) + edge_gap + count.width);
-                let over = (into.hit.x1 - plot.x1).min(into.hit.x0 - plot.x0).max(0.0);
-                into.hit = into.hit.translate(-over, 0.0);
-                into.at -= over / px_per_hour.max(f32::MIN_POSITIVE);
                 *last_right = last_right.max(into.hit.x1);
                 into.count = Some(count);
                 continue;
