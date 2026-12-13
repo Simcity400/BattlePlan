@@ -1,7 +1,7 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Key, Rect};
+use scene_marks::{Key, Rect, RectStyle};
 
 use crate::ctx::Ctx;
 use crate::out::Out;
@@ -53,6 +53,17 @@ pub fn art_alone<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &
     if !art.short.is_empty() && missing(art, cx) {
         crate::frame::tag(key.child("tag"), rect, &art.short, cx, out);
     }
+}
+
+pub fn plate_inset(rect: Rect, cx: &Ctx<'_>) -> Rect {
+    let pad = cx.styles.frame.art_plate_pad;
+    Rect::new(rect.x0 + pad, rect.y0 + pad, rect.x1 - pad, rect.y1 - pad)
+}
+
+pub fn plated<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {
+    let f = &cx.styles.frame;
+    out.b.rect(key.child("plate"), rect, &RectStyle::fill(cx.ink(f.art_plate)).radius(f.art_plate_radius));
+    art_alone(out, key, plate_inset(rect, cx), art, 0.0, cx);
 }
 
 pub fn flag_radius(cx: &Ctx<'_>) -> f32 {

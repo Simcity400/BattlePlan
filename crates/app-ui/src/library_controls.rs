@@ -205,7 +205,7 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
     entries.sort_by_key(|entry| !entry.selected);
     let config = kit_ui::PopoverConfig::new(id, anchor, CAMPAIGN_FLAG)
         .align(kit_ui::PopoverAlign::Start)
-        .min_width(kit.c.country_menu_width)
+        .width(kit.c.country_menu_width)
         .padding(egui::Vec2::splat(kit.menu.picker_pad))
         .opener(kit_ui::popover_opener(ctx, id));
     let out = crate::menu::popover(ctx, kit, config, |m| {

@@ -370,8 +370,7 @@ fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unatt
     let m_only = project(&only_opts, h0, &dataset::rows::population(h0), &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&m_only), vec!["MNN#1", "PQQ#2"]);
     assert_eq!(bar_cell(&m_only, "PQQ#2", bars_col::WHOLE), &Cell::Value(Value::known(Fixed::new(0, 5).unwrap())), "a country that lost no aircraft draws a recorded zero");
-    assert_eq!(bar_cell(&m_only, "MNN#1", bars_col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some(losses_view::DETAIL), "a country row with recorded losses opens its loss causes");
-    assert_eq!(bar_cell(&m_only, "PQQ#2", bars_col::ACTION).text().and_then(TextValue::text).map(|t| t.as_str()), Some(losses_view::DETAIL), "a recorded zero opens its causes, each zero, like any recorded row");
+    assert!(["MNN#1", "PQQ#2"].iter().all(|key| bar_cell(&m_only, key, bars_col::ACTION).text().is_none()), "a row opens no popup: its bar and hover already show the loss causes, so a click shows the country");
 }
 
 #[test]

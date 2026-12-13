@@ -7,7 +7,7 @@ use widget_core::{Art, Ctx, ListState, Previous, Rows, TextValue};
 use crate::meter::facts::{Cols, Facts, cell, compose, heading, is_heading, line_of};
 use crate::meter::family::Meters;
 use crate::meter::model::MeterModel;
-use crate::meter::row::{ChipLook, ChipSpot, Columns, Presence, Row, chip_width, figure_width, flagged_name, name_fits, place, place_chip, place_heading};
+use crate::meter::row::{ChipLook, ChipSpot, Columns, Presence, Row, Widths, chip_width, flagged_name, name_fits, place, place_chip, place_heading};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MeterTarget {
@@ -216,7 +216,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let spec = &model.spec.0;
     let lane = Rect::new(body.x0, body.y0, body.x1.min(body.x0 + st.pad_x + cx.styles.card.row_max_width + st.pad_x), body.y1);
     let width = lane.width();
-    let base = Columns::fit(presence, 0.0, width, spec, cx);
+    let base = Columns::fit(presence, Widths::default(), width, spec, cx);
     let x0 = (lane.x0 + st.pad_x).min(lane.x1);
     let x1 = (lane.x1 - st.pad_x).max(x0);
     let look = ChipLook::at(x1 - x0, cx);
@@ -273,7 +273,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let rows_top = body.y0 + st.pad_y;
     let viewport = (body.height() - st.pad_y - st.pad_y).max(0.0);
     let frame = &cx.styles.frame;
-    let (extent, _) = widget_core::list::stack(&mut tops, extent, viewport, frame.row_tighten, Some((widget_core::natural::Rules::of(frame), base.height)));
+    let (extent, _) = widget_core::list::stack(&mut tops, extent, viewport, frame.row_tighten);
     let (scroll, window) = {
         let track = widget_core::list::spans(&tops, extent, viewport);
         let scroll = track.clamp(state.list.scroll.at());
@@ -285,8 +285,8 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut all: Vec<Option<Facts<'_>>> = (0..t.len()).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
     let facts = &all[first..last];
-    let widest = facts.iter().flatten().filter(|f| f.chip.is_none()).map(|f| figure_width(f, cx)).fold(0.0f32, f32::max);
-    let mut columns = Columns::fit(presence, widest, width, spec, cx);
+    let plain = || facts.iter().flatten().filter(|f| f.chip.is_none());
+    let mut columns = Columns::fit(presence, Widths::of(plain(), cx), width, spec, cx);
     columns.short = columns.note > 0.0 && facts.iter().flatten().any(|f| crate::meter::row::note_too_wide(f, columns.note, cx));
     let chip_of = |i: usize| chips.get(i).copied().flatten();
     let listed = all.iter().enumerate().filter(|&(i, _)| chip_of(i).is_none()).filter_map(|(_, f)| f.as_ref().and_then(flagged_name));
@@ -321,8 +321,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         }
         let shut = state.is_folded(key);
         let head = facts[k].is_none();
-        let focused = (state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key))
-            || state.list.pinned.as_ref().is_some_and(|p| p.row() == key);
+        let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key);
         let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key);
         let chip = chips.get(i).copied().flatten();
         let reused = before.and_then(|(pm, pn, same_next)| {

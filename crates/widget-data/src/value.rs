@@ -46,7 +46,15 @@ struct ReasonInner {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Reason(Arc<ReasonInner>);
 
+pub const SHORT_REASON_WORDS: usize = 3;
+
 impl Reason {
+    pub fn short(&self) -> Option<&str> {
+        let short = self.as_str().trim().trim_end_matches('.');
+        let plain = short.chars().next().is_some_and(|first| first.is_uppercase() || first.is_ascii_digit()) && !short.contains(['\\', '/', ':', '(', ')', '[', ']', '_', '.']);
+        (plain && short.split_whitespace().count() <= SHORT_REASON_WORDS).then_some(short)
+    }
+
     pub fn new(text: impl Into<Arc<str>>) -> Result<Reason, ValueError> {
         let text = text.into();
         if text.trim().is_empty() {

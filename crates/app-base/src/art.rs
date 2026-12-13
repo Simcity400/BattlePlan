@@ -388,6 +388,20 @@ fn session_pack(recorded: &Recorded) -> Result<Arc<Pack>, String> {
     Pack::open_shared(key, Arc::new(SliceSource(slice)), 0, length).map_err(|error| format!("Art cannot be drawn: the recording's game facts cannot be read: {error}"))
 }
 
+fn dlc_label(layers: &[content_reader_layers::content::facts::PackLayer], id: &str, hash: [u8; 32]) -> String {
+    layers
+        .iter()
+        .find(|layer| layer.role == content_reader_layers::content::LayerRole::Dlc && layer.id == id && layer.hash == hash)
+        .and_then(|layer| layer.dlc_name.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn dlc_names(recorded: &Recorded) -> Vec<String> {
+    let pack = session_pack(recorded).ok();
+    let layers = pack.as_deref().map_or(&[][..], |pack| pack.layers.as_slice());
+    recorded.identity.dlc.iter().map(|dlc| dlc_label(layers, &dlc.id, dlc.hash)).collect()
+}
+
 pub fn play(recorded: &Recorded, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
     let pack = session_pack(recorded);
     let played = pack.clone().and_then(|pack| content_reader_layers::playback_shared(&recorded.identity, Ok(pack), &content.options).map_err(|error| format!("Couldn’t read the art of the installation: {error}")));
@@ -765,6 +779,19 @@ mod tests {
         let px = |x: usize, y: usize| image.rgba[(y * 5 + x) * 4..(y * 5 + x) * 4 + 4].to_vec();
         assert_eq!(px(2, 2), [40, 10, 10, 255], "the hole takes the rim's colour, opaque");
         assert_eq!(px(0, 0)[3], 0, "the outside stays clear");
+    }
+
+    #[test]
+    fn a_recorded_dlc_shows_the_name_its_recording_gives_and_its_folder_when_it_gives_none() {
+        use content_reader_layers::content::LayerRole;
+        use content_reader_layers::content::facts::{LayerFacts, PackLayer};
+        let layer = |role, id: &str, hash: u8, name: Option<&str>| PackLayer { role, id: id.into(), archive: false, hash: [hash; 32], replace_paths: Vec::new(), dlc_name: name.map(str::to_owned), facts: LayerFacts::Withheld(String::new()) };
+        let layers = [layer(LayerRole::Dlc, "dlc014_wtt", 1, Some("Waking the Tiger")), layer(LayerRole::Dlc, "dlc020_unnamed", 2, None), layer(LayerRole::Mod, "dlc099_mod", 3, Some("A Mod"))];
+        assert_eq!(dlc_label(&layers, "dlc014_wtt", [1; 32]), "Waking the Tiger");
+        assert_eq!(dlc_label(&layers, "dlc020_unnamed", [2; 32]), "dlc020_unnamed", "a DLC the recording does not name keeps its folder, never a guess");
+        assert_eq!(dlc_label(&layers, "dlc014_wtt", [9; 32]), "dlc014_wtt", "another build of the DLC is not the recorded one");
+        assert_eq!(dlc_label(&layers, "dlc099_mod", [3; 32]), "dlc099_mod", "a mod layer names no DLC");
+        assert_eq!(dlc_label(&[], "dlc001_x", [0; 32]), "dlc001_x");
     }
 
     struct Stub;

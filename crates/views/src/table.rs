@@ -66,6 +66,7 @@ pub const LOOK: &[&str] = &[EFFICIENCY_BAR];
 pub mod kinds {
     pub const COUNTRY_EVENTS: &str = "countryEvents";
     pub const WORLD_NEWS: &str = "worldNews";
+    pub const AIR_ACE_EVENTS: &str = "airAceEvents";
     pub const WAR_DECLARED: &str = "warDeclared";
     pub const WAR_STARTED: &str = "warStarted";
     pub const JOINED_WAR: &str = "joinedWar";
@@ -84,7 +85,7 @@ pub mod kinds {
     pub const GUARANTEED: &str = "guaranteed";
 
     pub const SECTIONS: &[(&str, &[&str])] = &[
-        ("Events", &[COUNTRY_EVENTS, WORLD_NEWS]),
+        ("Events", &[COUNTRY_EVENTS, WORLD_NEWS, AIR_ACE_EVENTS]),
         ("War And Peace", &[WAR_DECLARED, WAR_STARTED, JOINED_WAR, CAPITULATED, ANNEXED, CEASED_TO_EXIST, PEACE, PEACE_CONFERENCE, STATE_TRANSFERRED, RELEASED, CIVIL_WAR, NUCLEAR_STRIKE]),
         ("Diplomacy And Factions", &[JOINED_FACTION, LEFT_FACTION, BECAME_SUBJECT, GUARANTEED]),
     ];

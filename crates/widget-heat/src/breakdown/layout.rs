@@ -281,7 +281,7 @@ pub fn key(kind: &'static str, p: &Piece) -> Key {
 }
 
 pub fn hovered(state: &BreakdownState) -> Option<&Piece> {
-    state.list.pinned.as_ref().or(state.list.hover.as_ref()).or(if state.list.keyboard { state.list.focus.as_ref() } else { None })
+    state.list.hover.as_ref().or(if state.list.keyboard { state.list.focus.as_ref() } else { None })
 }
 
 pub fn share_drawn(s: &Shown) -> Option<String> {
@@ -693,7 +693,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         tops.push((y, h));
         y += h;
     }
-    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten, None);
+    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten);
     let (scroll, whole) = {
         let track = widget_core::list::spans(&tops, extent, rect.height());
         let scroll = track.clamp(c.state.list.scroll.at());

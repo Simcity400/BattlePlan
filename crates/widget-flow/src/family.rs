@@ -13,7 +13,6 @@ use crate::plan::End;
 
 pub struct Flow;
 
-pub const OTHERS: &str = "flow:others";
 
 impl Family for Flow {
     type Model = FlowModel;
@@ -49,6 +48,7 @@ impl Family for Flow {
         let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         list.scroll = widget_core::Scroll::default();
         let mut legend_open = state.legend_open;
+        let mut others = state.others;
         let mut intents = Vec::new();
         for e in events {
             match e {
@@ -69,11 +69,8 @@ impl Family for Flow {
                         intents.push(Intent::ShowCountry { tag: Arc::from(tag.as_str()) });
                     }
                 }
-                ListEvent::Activate(target @ FlowTarget::Node(End::Others(_))) => {
-                    if let Some(facts) = tooltip(model, layout, &target) {
-                        let anchor = facts.anchor;
-                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(OTHERS, target.id()).with_facts(facts).from(anchor)));
-                    }
+                ListEvent::Activate(FlowTarget::Node(End::Others(side))) => {
+                    others = Some((side, others.filter(|(open, _)| *open == side).map_or(1, |(_, pages)| pages.saturating_add(1))));
                 }
                 ListEvent::Activate(_) => {}
                 ListEvent::Menu { target, at } => {
@@ -81,7 +78,7 @@ impl Family for Flow {
                 }
             }
         }
-        (FlowState { list, legend_open }, intents)
+        (FlowState { list, legend_open, others }, intents)
     }
 
     fn hover(state: &FlowState) -> Option<FlowTarget> {
@@ -106,12 +103,17 @@ impl Family for Flow {
         FlowState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
     }
 
-    fn pinned(state: &FlowState, target: &FlowTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
-    }
-
     fn drillable(model: &FlowModel) -> Option<&widget_core::Drillable> {
         model.spec.0.drill.as_ref()
+    }
+
+    fn back(model: Option<&FlowModel>, state: &FlowState) -> Option<widget_core::Drill> {
+        let others = model.map_or("", |model| &*model.spec.0.others);
+        state.others.map(|_| widget_core::Drill { title: None, suffix: format!(" \u{b7} {others}"), parent: None, path: vec![others.to_owned()] })
+    }
+
+    fn leave(state: &FlowState) -> FlowState {
+        FlowState { others: None, ..state.clone() }
     }
 
     fn foot(model: &FlowModel, _: &FlowState, _: &Ctx<'_>) -> widget_core::frame::Foot {

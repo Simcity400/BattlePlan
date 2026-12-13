@@ -417,7 +417,7 @@ const INTERNAL: [(&str, &[&str]); 19] = [
     ("pop-out window", &[]),
     ("notices", &["raise", "applied"]),
     ("campaign notes", &["change"]),
-    ("detail windows", &["shown", "transport"]),
+    ("detail windows", &["shown", "transport", "playhead"]),
 ];
 
 fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {

@@ -32,9 +32,8 @@ pub const CHOOSE_LIBRARY: &str = "Choose Recordings Folder";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
-pub const FAILURE_DETAILS: &str = "Failure Details";
 pub const COPY_DETAILS: &str = "Copy Details";
-pub const CLOSE_DETAILS: &str = "Close Details";
+pub const CLOSE_DETAILS: &str = "Close";
 
 pub use app_base::ui_types::FailureDetail;
 
@@ -323,10 +322,6 @@ impl Chrome {
         (&self.frame, self.model.as_ref())
     }
 
-    pub fn frame_mut(&mut self) -> &mut crate::frame::Frame {
-        &mut self.frame
-    }
-
     pub fn context(&self) -> &egui::Context {
         &self.ctx
     }
@@ -576,7 +571,7 @@ impl Chrome {
                             empty_analytics_page(ui, &kit, &mut acts);
                             central = ui.max_rect();
                         } else {
-                            let (rect, offset) = grid(ui, app.pages().shown(), shown.grid_height, scroll_by, scroll_to, app.expanded().is_some());
+                            let (rect, offset) = grid(ui, app.pages().shown(), (shown.grid_height, shown.grid_inset), scroll_by, scroll_to, app.expanded().is_some());
                             central = rect;
                             scroll = offset;
                             crate::access::join(ui, editing);
@@ -625,18 +620,6 @@ impl Chrome {
             {
                 crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, shown.header.map_or(&[][..], |header| &header.list[..]), &mut acts);
             }
-            if let Some(pin) = shown.pin_calendar {
-                let bounds = crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: pin.first, last: pin.last }, &pin.gaps);
-                let (width, gap) = (kit.c.calendar_width, kit.c.popover_gap);
-                let x0 = if pin.window.left() - gap - width >= central.left() { pin.window.left() - gap - width } else { (pin.window.right() + gap).min(central.right() - width) };
-                let anchor = egui::Rect::from_min_max(egui::pos2(x0, pin.chip.top()), egui::pos2(x0 + width, pin.chip.bottom()));
-                if let Some(hour) = crate::components::calendar::pin_picker(&ctx, &kit, pin.id.0, anchor, pin.hour, &bounds) {
-                    acts.push(Act::PinDossier { id: pin.id, hour });
-                }
-            }
-            if let Some(detail) = shown.detail {
-                detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
-            }
             let size = crate::export::dialog::match_view(crate::export::dialog::job_of(app).map(|job| &job.target), shown.spots, view.size()) * pixels_per_point * zoom;
             crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), &mut acts);
             if let Some(text) = shown.announcement {
@@ -656,6 +639,9 @@ impl Chrome {
             }
             crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
+            if let Some(detail) = shown.detail {
+                detail_modal(&ctx, &kit, (detail, shown.app.settings().value().typography.word_wrap), &mut acts);
+            }
             if model.full_screen {
                 let overlay_shown = crate::overlay::Shown { app, transport: model.bar.transport.as_ref(), timeline: model.timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: false, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
@@ -1009,8 +995,8 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         Chrome::run_popout(self, shown, events, size, scale, focused)
     }
 
-    fn main_rect(&self) -> Option<scene_marks::Rect> {
-        self.frame.laid.as_ref().map(|laid| laid.main)
+    fn main_corner(&self) -> f32 {
+        self.frame.laid.as_ref().filter(|laid| laid.rule.is_some() && laid.edge.is_some()).map_or(0.0, |_| self.kit.c.shell_join_radius)
     }
 
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<app_base::chrome_host::BuiltFrame> {
@@ -1143,7 +1129,7 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
     let gone_notes: Vec<String> = if header.gone { header.chosen.as_ref().map(|chosen| chosen.tag.clone()).into_iter().collect() } else { Vec::new() };
     let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger), COUNTRIES)
         .align(kit_ui::PopoverAlign::Start)
-        .min_width(kit.c.country_menu_width)
+        .width(kit.c.country_menu_width)
         .padding(egui::Vec2::splat(kit.menu.picker_pad))
         .opener(kit_ui::popover_opener(ctx, pop_id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
@@ -1209,7 +1195,6 @@ pub fn country_chip(header: &HeaderShown, open: bool) -> crate::frame::CountryCh
 pub const SETTINGS: &str = "Settings";
 pub const CAMPAIGN_MAP: &str = "Campaign Map";
 pub const ANALYTICS: &str = "Analytics";
-pub const CAMPAIGNS: &str = "Campaigns";
 pub const COUNTRIES: &str = "Countries";
 pub const LIBRARY: &str = "Library";
 pub const HIDE_SIDEBAR: &str = "Hide Sidebar";
@@ -1843,19 +1828,34 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
     let notes: Vec<&Join> = branch.joins.iter().filter(|join| matches!(join.evidence, Evidence::Unconfirmed | Evidence::Unrecorded | Evidence::Chosen)).collect();
     let first = recording.branches.iter().map(|other| other.extent.first).min().unwrap_or(branch.extent.first);
     let last = recording.branches.iter().map(|other| other.extent.last).max().unwrap_or(branch.extent.last);
-    let config = kit_ui::PopoverConfig::new(id, anchor, HISTORY).align(kit_ui::PopoverAlign::Start).min_width(c.history_popover_width).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = kit_ui::PopoverConfig::new(id, anchor, HISTORY).align(kit_ui::PopoverAlign::Start).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let branch_ids: Vec<egui::Id> = recording.branches.iter().map(|other| id.with(("branch", other.id))).collect();
+    let choice_ids: Vec<egui::Id> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, join)| join.choices.len() > 1 || join.evidence == Evidence::Chosen)
+        .flat_map(|(at, join)| (0..join.choices.len()).map(move |k| id.with(("join", at, k))).chain((join.evidence == Evidence::Chosen).then(|| id.with(("as recorded", at)))))
+        .collect();
     let out = crate::menu::popover(ctx, kit, config, |m| {
         use crate::menu::build::{column, fixed, grow, pad, row};
         let c = m.kit.c;
         let track_width = c.history_track_width;
+        let list = id.with("branches");
+        let lines = (c.history_row_height, c.history_row_height * c.picker_shown_rows_count as f32);
+        if m.scope.just_opened
+            && let Some(at) = recording.branches.iter().position(|other| other.id == branch.id)
+        {
+            crate::menu::build::set_offset(ctx, list, (at as f32 * lines.0 - f32::midpoint(lines.1 - lines.0, 0.0)).max(0.0));
+        }
+        history_keys(ctx, list, &branch_ids, &choice_ids, lines);
         m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) }, |m| m.group(HISTORY));
-        let mut rows = Vec::new();
-        for other in &recording.branches {
+        m.list(list, recording.branches.len(), lines.0, lines.1, |m, at| {
+            let other = &recording.branches[at];
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) };
             let state = crate::menu::build::RowState { selected: current, check: true, ..Default::default() };
-            let (response, ()) = m.menu_row(id.with(("branch", other.id)), &state, style, |m, _| {
+            let (response, ()) = m.menu_row(branch_ids[at], &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
                     m.label(&name, TypeRole::BodyStrong, c.row_ink, false);
                     m.text(&history_span(other), TypeRole::Label, c.quiet_ink);
@@ -1867,7 +1867,6 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 info.selected = Some(current);
                 info
             });
-            rows.push(response.id);
             if current {
                 m.scope.autofocus(&response);
             }
@@ -1877,7 +1876,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 }
                 m.scope.close();
             }
-        }
+        });
         m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_years_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) }, |m| {
             m.filler();
             m.boxed(fixed(track_width, c.history_years_height), |m| history_years(m, track_width, (first, last)));
@@ -1895,7 +1894,6 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             }
             for (k, choice) in join.choices.iter().enumerate() {
                 let response = m.choice(id.with(("join", at, k)), &choice_row(choice.extent.first, choice.extent.last), join.parent == choice.segment);
-                rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: Some(choice.segment.clone()) }));
                     m.scope.close();
@@ -1903,18 +1901,33 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             }
             if join.evidence == Evidence::Chosen {
                 let response = m.choice(id.with(("as recorded", at)), AS_RECORDED, false);
-                rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));
                     m.scope.close();
                 }
             }
         }
-        kit_ui::menu_keys(&m.ctx(), &rows);
     });
     if out.closed {
         kit_ui::popover_close(ctx, id, false);
     }
+}
+
+fn history_keys(ctx: &egui::Context, list: egui::Id, branches: &[egui::Id], choices: &[egui::Id], (row_height, view): (f32, f32)) {
+    use crate::components::picker::{move_index, reveal_scroll};
+    let walked: Vec<egui::Id> = branches.iter().chain(choices).copied().collect();
+    let focused = ctx.memory(|memory| memory.focused());
+    let current = focused.and_then(|held| walked.iter().position(|id| *id == held));
+    if let Some(at) = current {
+        ctx.memory_mut(|memory| memory.set_focus_lock_filter(walked[at], egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+    }
+    let page = (view / row_height).floor().max(1.0) as usize;
+    let key = ctx.input(|input| [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::Home, egui::Key::End, egui::Key::PageDown, egui::Key::PageUp].into_iter().find(|&key| input.key_pressed(key)));
+    let Some(next) = key.and_then(|key| move_index(key, current, walked.len(), page)) else { return };
+    if next < branches.len() {
+        crate::menu::build::set_offset(ctx, list, reveal_scroll(next, crate::menu::build::offset_of(ctx, list), view, row_height));
+    }
+    ctx.memory_mut(|memory| memory.request_focus(walked[next]));
 }
 
 fn history_span(branch: &Branch) -> String {
@@ -1951,7 +1964,7 @@ fn history_years(m: &mut crate::menu::Menu<'_>, track_width: f32, (first, last):
         let left = x - f32::midpoint(width, 0.0);
         if left > right_edge + m.kit.menu.gap {
             right_edge = left + width;
-            m.text_at(&text, TypeRole::Label, c.quiet_ink, left);
+            m.text_at(&text, TypeRole::Label, c.quiet_ink, (left, c.history_years_height));
         }
     }
 }
@@ -1959,9 +1972,6 @@ fn history_years(m: &mut crate::menu::Menu<'_>, track_width: f32, (first, last):
 pub const NOT_AT_THIS_DATE: &str = "Not at this date";
 pub const MUTE: &str = "Mute Map Audio";
 pub const UNMUTE: &str = "Unmute Map Audio";
-pub const MUTE_FAILED: &str = "Couldn’t change map audio";
-
-pub const PLAYBACK: &str = "Playback";
 
 pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
     let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
@@ -2035,21 +2045,25 @@ pub struct WithRow {
     pub label: &'static str,
     pub value: String,
     pub hover: Option<String>,
+    pub names: Option<String>,
+    pub one_line: bool,
 }
 
 pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<WithRow> {
-    let row = |label, value: String, hover: Option<String>| WithRow { label, value, hover };
+    let row = |label, value: String, hover: Option<String>| WithRow { label, value, hover, names: None, one_line: false };
     let not_recorded = || crate::missing::NOT_RECORDED.to_owned();
     let mut rows = vec![
         row(GAME, with.game_version.clone(), None),
         row(FORMAT, with.format.map_or_else(not_recorded, |format| format.to_string()), Some("Every recording opens in every later version".to_owned())),
         row(RECORDER, with.recorder.clone().unwrap_or_else(not_recorded), Some(RECORDER_HOVER.to_owned())),
     ];
-    if !with.mods.is_empty() {
-        rows.push(row(MODS, shown_names(&with.mods, limit).join(", "), None));
+    match with.mods.as_slice() {
+        [] => {}
+        [only] => rows.push(WithRow { one_line: true, ..row(MODS, only.clone(), Some(only.clone())) }),
+        mods => rows.push(WithRow { names: Some(shown_names(mods, limit).join(", ")), ..row(MODS, mods.len().to_string(), Some(mods.join("\n"))) }),
     }
     if !with.dlc.is_empty() {
-        rows.push(row(DLC, with.dlc.len().to_string(), None));
+        rows.push(row(DLC, with.dlc.len().to_string(), Some(with.dlc.join("\n"))));
     }
     rows.push(row(HISTORIES, with.histories.to_string(), None));
     rows
@@ -2083,13 +2097,19 @@ pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &Detai
     if let Some(with) = reader.map(|reader| &reader.recorded_with) {
         m.caption(RECORDED_WITH);
         for shown in recorded_with_rows(with, limit) {
-            let style = taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..row(m.kit.menu.gap) };
+            let style = taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(0.0) };
             let (response, ()) = m.hit(egui::Id::new(("recorded with", shown.label)), crate::menu::Look::Bare, egui::Sense::hover(), style, |m, _| {
-                m.text(shown.label, TypeRole::Body, c.overlay_quiet_ink);
-                m.filler();
-                m.wrapped(&shown.value, TypeRole::Body, c.overlay_ink);
+                m.boxed(row(m.kit.menu.gap), |m| {
+                    m.text(shown.label, TypeRole::Body, c.overlay_quiet_ink);
+                    m.filler();
+                    m.lines(&shown.value, TypeRole::Body, c.overlay_ink, if shown.one_line { 1 } else { usize::MAX });
+                });
+                if let Some(names) = &shown.names {
+                    m.lines(names, TypeRole::Label, c.overlay_quiet_ink, c.recording_details_names_lines_count as usize);
+                }
             });
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{}: {}", shown.label, shown.value)));
+            let said = shown.hover.as_ref().filter(|_| shown.names.is_some()).map_or_else(|| shown.value.clone(), |all| all.replace('\n', ", "));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{}: {said}", shown.label)));
             if let Some(hover) = &shown.hover {
                 let _ = kit_ui::on_hover_tooltip(response, &m.kit, hover, false);
             }
@@ -2295,7 +2315,7 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts:
     crate::menu::toast::hold_lane(ctx, card.response.rect.height() + c.notice_gap);
 }
 
-fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, height: f32, scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset): (f32, f32), scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
@@ -2309,7 +2329,9 @@ fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, height: f32, scroll
         Some(offset) => area.vertical_scroll_offset(offset),
         None => area,
     };
-    let output = area.show(ui, |ui| {
+    let viewport = ui.max_rect().shrink2(egui::vec2(0.0, inset));
+    let mut framed = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+    let output = area.show(&mut framed, |ui| {
         if scroll_by != 0.0 {
             ui.scroll_with_delta(egui::vec2(0.0, -scroll_by));
         }
@@ -2454,15 +2476,14 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
 }
 
 fn detail_modal(ctx: &egui::Context, kit: &Kit, (detail, wrap): (&FailureDetail, bool), acts: &mut Vec<Act>) {
-    let title = format!("{} · {FAILURE_DETAILS}", detail.title);
-    let out = crate::menu::modal::dialog(ctx, kit, egui::Id::new("failure details"), &title, |m| {
+    let out = crate::menu::modal::dialog(ctx, kit, egui::Id::new("failure details"), &detail.title, |m| {
         crate::settings_page::report(m, egui::Id::new("failure details report"), wrap, &detail.detail);
         m.buttons(|m| {
-            if m.button(Kind::Secondary, Size::Regular, CLOSE_DETAILS).clicked() {
-                acts.push(Act::CloseDetail);
-            }
-            if m.button(Kind::Primary, Size::Regular, COPY_DETAILS).clicked() {
+            if m.button(Kind::Secondary, Size::Regular, COPY_DETAILS).clicked() {
                 acts.push(Act::CopyText(detail.detail.clone()));
+            }
+            if m.button(Kind::Primary, Size::Regular, CLOSE_DETAILS).clicked() {
+                acts.push(Act::CloseDetail);
             }
         });
     });
@@ -2516,10 +2537,10 @@ pub(crate) mod tests {
             map_loading: None,
             page_note: None,
             map_pane_cut: None,
-            pin_calendar: None,
             updating: None,
             map_tile: None,
             grid_height: 0.0,
+            grid_inset: 0.0,
             semantics: &[],
             spots: &[],
             tooltips: &[],
@@ -2613,11 +2634,17 @@ pub(crate) mod tests {
         let shown = |with: &crate::io::RecordedWith| recorded_with_rows(with, 5).into_iter().map(|row| (row.label, row.value)).collect::<Vec<_>>();
         let row = |label: &'static str, value: &str| (label, value.to_owned());
         assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(HISTORIES, "3")]);
+        let mods = |with: &crate::io::RecordedWith| recorded_with_rows(with, 5).into_iter().find(|row| row.label == MODS).map(|row| (row.names, row.hover));
+        assert_eq!(mods(&with), Some((None, Some("Overhaul".into()))), "one mod is named on its row, and in full on hover");
+        let many = crate::io::RecordedWith { mods: (0..8).map(|at| format!("Mod {at}")).collect(), ..with.clone() };
+        assert_eq!(shown(&many)[3], row(MODS, "8"));
+        assert_eq!(mods(&many), Some((Some("Mod 0, Mod 1, Mod 2, Mod 3, Mod 4, +3".into()), Some("Mod 0\nMod 1\nMod 2\nMod 3\nMod 4\nMod 5\nMod 6\nMod 7".into()))), "a long list collapses under its count and reads in full on hover");
         assert_eq!(recorded_with_rows(&with, 5)[1].hover.as_deref(), Some("Every recording opens in every later version"), "the format's meaning is on hover, never inline");
         let unread = crate::io::RecordedWith { format: None, recorder: None, ..with.clone() };
         assert_eq!(shown(&unread)[1..3], [row(FORMAT, crate::missing::NOT_RECORDED), row(RECORDER, crate::missing::NOT_RECORDED)], "a header or identity without the fact says Not Recorded, never a guess");
         let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
-        assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(DLC, "24"), row(HISTORIES, "3")], "DLC folder identifiers are for the log; the panel counts them");
+        assert_eq!(shown(&with), [row(GAME, "v1"), row(FORMAT, "42"), row(RECORDER, "1.4.2"), row(MODS, "Overhaul"), row(DLC, "24"), row(HISTORIES, "3")], "the panel counts the DLC");
+        assert_eq!(recorded_with_rows(&with, 5)[4].hover.as_deref().map(|all| all.lines().count()), Some(24), "every DLC is named on hover");
         let sentence = unheld::Group { cause: None, reason: "This recording holds no localisation.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
         assert_eq!(unheld_row(&sentence, 5), unheld(&["Name", "Commander"], "This recording holds no localisation"));
     }
@@ -2725,6 +2752,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_revealed_widget_scrolls_into_the_grid_wherever_the_grid_sits_this_frame() {
+        const INSET: f32 = 6.0;
         let within = egui::Rect::from_min_max(egui::pos2(0.0, 1176.0), egui::pos2(452.0, 1502.0));
         for top in [126.0, 204.0] {
             let ctx = egui::Context::default();
@@ -2736,11 +2764,11 @@ pub(crate) mod tests {
                     if at == 1 {
                         ui.data_mut(|data| data.insert_temp(egui::Id::new(crate::arrange::GRID_REVEAL), within));
                     }
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, &app_state::layout::PageId("overview".into()), 1600.0, 0.0, None, false).1);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, &app_state::layout::PageId("overview".into()), (1600.0, INSET), 0.0, None, false).1);
                 }).textures_delta.clear();
             }
-            let shown = within.translate(egui::vec2(0.0, top - offset));
-            assert!(shown.top() >= top && shown.bottom() <= 1000.0 + 0.5, "with the grid from {top} the widget and its margin come fully into view: {shown:?} at offset {offset}");
+            let shown = within.translate(egui::vec2(0.0, top + INSET - offset));
+            assert!(shown.top() >= top + INSET && shown.bottom() <= 1000.0 - INSET + 0.5, "with the grid from {top} the widget and its margin come fully into the viewport, which stops short of the header and the window's foot by the grid's inset: {shown:?} at offset {offset}");
         }
     }
 
@@ -2755,7 +2783,7 @@ pub(crate) mod tests {
             frame += 0.1;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), time: Some(frame), ..Default::default() };
             ctx.run_ui(input, |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, page, 3000.0, 0.0, scroll_to, false).1);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| offset = grid(ui, page, (3000.0, 0.0), 0.0, scroll_to, false).1);
             })
             .textures_delta
             .clear();
@@ -2816,6 +2844,26 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(widths, [app_state::settings::Settings::default().sidebar.width], "a double-click puts the sidebar back to its default width: {twice:?}");
+    }
+
+    #[test]
+    fn every_window_edge_resizes_even_where_the_widgets_area_reaches_it() {
+        use winit::window::ResizeDirection as D;
+        let app = test_app(320);
+        shown_for!(&app, shown);
+        let (w, h) = (1200.0, 700.0);
+        let mut drive = Drive::new((w, h));
+        drive.settle(&shown);
+        let edge = drive.kit.c.caption_resize_edge / 2.0;
+        for (direction, at) in [(D::East, egui::pos2(w - edge, h / 2.0)), (D::South, egui::pos2(w / 2.0, h - edge)), (D::SouthEast, egui::pos2(w - edge, h - edge)), (D::West, egui::pos2(edge, h / 2.0))] {
+            let layer = drive.ctx.layer_id_at(at);
+            assert!(layer.is_some_and(|layer| layer.order != egui::Order::Background), "{direction:?}: the edge lies above the page, so the shell hands its press to the window: {layer:?}");
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            let mut acts = drive.run(&shown, vec![egui::Event::PointerMoved(at), press(true)]).0;
+            acts.extend(drive.run(&shown, vec![egui::Event::PointerMoved(at - egui::vec2(12.0, 12.0))]).0);
+            acts.extend(drive.run(&shown, vec![press(false)]).0);
+            assert!(acts.iter().any(|act| matches!(act, Act::Window(WindowAsk::Resize(asked)) if *asked == direction)), "{direction:?}: a drag on the edge resizes the window: {acts:?}");
+        }
     }
 
     #[test]

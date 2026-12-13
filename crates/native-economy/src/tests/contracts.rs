@@ -112,9 +112,5 @@ fn market_contracts_view_leads_with_the_seller_and_sorts_by_payment_collected() 
     let widget_models::table::TableCell::Figure(figure) = model.rows().cell(one, convoys) else { panic!("convoys is a figure") };
     assert_eq!((&figure.value, &figure.of), (&Value::known(widget_data::Fixed::from_i64(3, 0).unwrap()), &Some(Value::known(widget_data::Fixed::from_i64(5, 0).unwrap()))));
     assert_eq!(model.spec().sort, Some((u16::try_from(model.column("collected").unwrap()).unwrap(), Direction::Descending)));
-    for row in 0..model.len() {
-        let info = model.rows().info(row);
-        let detail = info.detail.as_ref().expect("every contract row opens the market window");
-        assert_eq!((&*detail.detail, &*detail.subject), (crate::market::DETAIL, format!("{}{}", crate::market::CONTRACT_SUBJECT, model.rows().key(row).as_str()).as_str()));
-    }
+    assert!((0..model.len()).all(|row| model.rows().info(row).detail.is_none()), "a contract row opens no popup: the row and its hover show the contract");
 }

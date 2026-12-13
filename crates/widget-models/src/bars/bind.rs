@@ -35,6 +35,7 @@ pub struct Bind {
     pub name: Arc<str>,
     pub paint: Arc<str>,
     pub art: Arc<str>,
+    pub pair_art: Option<Arc<str>>,
     pub country: Arc<str>,
     pub label: Option<Arc<str>>,
     pub format: Option<Format>,
@@ -76,6 +77,7 @@ impl Bind {
             name: Arc::from("name"),
             paint: Arc::from("paint"),
             art: Arc::from("art"),
+            pair_art: None,
             country: Arc::from("tag"),
             label: None,
             format: None,
@@ -506,6 +508,9 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                     Pick::Row(i) => {
                         let row = &table.rows()[i];
                         let mut r = b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
+                        if let Some(pair) = bind.pair_art.as_ref().and_then(|k| table.column(k)).and_then(|c| table.cell(i, c).art().cloned()) {
+                            r = r.pair_art(pair);
+                        }
                         if let Some(need) = need {
                             r = r.target(value_of(&row.cells[need]));
                         }

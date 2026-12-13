@@ -131,10 +131,10 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         map_loading,
         page_note: None,
         map_pane_cut: None,
-        pin_calendar: None,
         updating: None,
         map_tile: None,
         grid_height: 0.0,
+        grid_inset: 0.0,
         semantics: &[],
         spots: &[],
         tooltips: &[],
@@ -872,8 +872,8 @@ fn loading_node(tree: &[app_shell::chrome::A11y]) -> Option<egui::Rect> {
 
 fn centred(title: egui::Rect, area: egui::Rect) -> bool {
     let c = FamilyStyles::at(Scale::new(1.0).unwrap()).chrome;
-    let below_mark = f32::midpoint(c.empty_icon_tile_size + c.settings_row_pad_y, 0.0);
-    (title.center().x - area.center().x).abs() <= 1.0 && (title.center().y - below_mark - area.center().y).abs() <= 1.0
+    let beside_mark = f32::midpoint(c.menu_icon_size + c.button_gap, 0.0);
+    (title.center().x - beside_mark - area.center().x).abs() <= 1.0 && (title.center().y - area.center().y).abs() <= 1.0
 }
 
 fn names_parts(tree: &[app_shell::chrome::A11y]) -> bool {
@@ -892,7 +892,7 @@ fn a_loading_map_shows_its_loading_state_centred_in_the_map_area_with_the_parts_
     let tree = chrome.tree();
     let plate = loading_node(&tree).unwrap_or_else(|| panic!("the loading state is shown: {tree:?}"));
     let map = out.central;
-    assert!(centred(plate, map), "the loading state sits at the centre of the map area, its title under its spinner: {plate:?} in {map:?}");
+    assert!(centred(plate, map), "the loading state is one compact line at the centre of the map area, its title beside its spinner: {plate:?} in {map:?}");
     assert!(tree.iter().filter(|node| node.label.as_deref() == Some(app_shell::map::LOADING_MAP)).all(|node| node.bounds.is_none_or(|bounds| bounds.top() >= map.top())), "nothing of the loading state is in the top bar: {tree:?}");
     assert!(!names_parts(&tree), "the parts still loading are not shown until the pointer is on the plate");
     let on = plate.center();

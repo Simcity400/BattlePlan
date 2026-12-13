@@ -126,6 +126,7 @@ pub struct Geo {
     pub span: (f32, f32),
     pub meter_room: f32,
     pub meter_figure: f32,
+    pub meter_widths: crate::meter::row::Widths,
     pub item_meter_figure: f32,
     pub tile_names: FlagSet,
     pub meter_names: FlagSet,
@@ -200,6 +201,7 @@ impl Geo {
             span,
             meter_room,
             meter_figure: figures.0,
+            meter_widths: crate::meter::row::Widths::default(),
             item_meter_figure: figures.1,
             tile_names: FlagSet::Named,
             meter_names: FlagSet::Named,
@@ -698,8 +700,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
         .iter()
         .zip(parts.heroes)
         .map(|(h, rect)| {
-            let focused = (state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Hero(f)) if *f == h.key))
-                || matches!(&state.list.pinned, Some(CardTarget::Hero(f)) if *f == h.key);
+            let focused = state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Hero(f)) if *f == h.key);
             let hovered = matches!(&state.list.hover, Some(CardTarget::Hero(f)) if *f == h.key);
             let then = crate::model::then_key(&h.key);
             let reused = prior.and_then(|p| {
@@ -818,7 +819,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let extent = {
         let mut spans: Vec<(f32, f32)> = tops.iter().map(|s| (s.top, s.height)).collect();
         let frame = &cx.styles.frame;
-        let (extent, _) = widget_core::list::stack(&mut spans, end + st.pad_bottom, viewport, frame.row_tighten, Some((widget_core::natural::Rules::of(frame), base_geo.item_height)));
+        let (extent, _) = widget_core::list::stack(&mut spans, end + st.pad_bottom, viewport, frame.row_tighten);
         for (slot, (top, height)) in tops.iter_mut().zip(spans) {
             (slot.top, slot.height) = (top, height);
         }
@@ -834,7 +835,8 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let meters = Meters { model: &model.meters, cols: &meter_cols };
     let mut facts: Vec<(usize, RowFacts<'_>)> = shown.iter().map(|&i| (i, compose(t, &cols, i, &meters))).collect();
     let figures = (widest(&facts, RowKind::Meter, st.meter_figure, cx), widest(&facts, RowKind::Item, st.item_meter_figure, cx));
-    let geo = Geo { meter_figure: figures.0, item_meter_figure: figures.1, ..base_geo };
+    let meter_widths = crate::meter::row::Widths::of(facts.iter().filter_map(|(_, f)| if let RowFacts::Meter(r) = f { Some(&r.meter) } else { None }), cx);
+    let geo = Geo { meter_figure: figures.0, item_meter_figure: figures.1, meter_widths, ..base_geo };
     let geo = Geo { tile_names: tile_names(model, &cols, &geo, &tops, &meters, cx), meter_names: meter_names(model, &cols, &geo, &tops, &meters, cx), ..geo };
 
     let next_cols = next.map(|n| crate::meter::Cols::of(&n.meters.rows));
@@ -852,8 +854,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         let row_kind = kind(t, &cols, i);
         let folded = row_kind == RowKind::Section && state.is_folded(key);
         let ruled = row_kind == RowKind::Section && (i > 0 || head.height > 0.0);
-        let focused = (state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key))
-            || matches!(&state.list.pinned, Some(CardTarget::Row(k)) if k == key);
+        let focused = state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key);
         let hovered = matches!(&state.list.hover, Some(CardTarget::Row(k)) if k == key);
         let mk = meter_key(t, &cols, i);
         let reused = before.and_then(|(pm, pn)| {

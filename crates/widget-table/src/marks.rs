@@ -129,9 +129,14 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
     let body = Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom);
     let clip = out.b.clip(body);
+    let offset = l.rows_top - l.scroll;
+    let unheld: Vec<(f32, f32)> = l.panes.iter().map(|pane| widget_core::list::beside_held(l.placed.iter().find(|p| p.held && p.pane == pane.index).map(|p| (offset + p.top, p.height)), (l.rows_top, rows_bottom))).collect();
     let pinned: Vec<Rect> = l.panes.iter().map(|p| Rect::new(p.x, l.rows_top, p.x + p.width, rows_bottom)).collect();
     let scrolled: Vec<Rect> = l.panes.iter().map(|p| Rect::new(p.x + l.fit.pinned_w, l.rows_top, p.x + p.width, rows_bottom)).collect();
-    for &r in pinned.iter().chain(&scrolled) {
+    let beside = |r: &Rect, pane: usize| unheld.get(pane).map_or(*r, |&(y0, y1)| Rect::new(r.x0, y0, r.x1, y1));
+    let pinned_beside: Vec<Rect> = pinned.iter().enumerate().map(|(i, r)| beside(r, i)).collect();
+    let scrolled_beside: Vec<Rect> = scrolled.iter().enumerate().map(|(i, r)| beside(r, i)).collect();
+    for &r in pinned.iter().chain(&scrolled).chain(&pinned_beside).chain(&scrolled_beside) {
         out.b.clip(r);
     }
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, &head_clips, cx, out));
@@ -142,7 +147,6 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         more_columns(model, l, more, state.list.hover.as_ref() == Some(&TableTarget::Columns), cx, out);
     }
 
-    let offset = l.rows_top - l.scroll;
     let mut paint: Vec<usize> = (0..l.placed.len()).collect();
     paint.sort_by_key(|&i| {
         let p = &l.placed[i];
@@ -152,7 +156,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     for &i in &paint {
         let p = &l.placed[i];
         let opacity = if p.ghost { 0.0 } else { 1.0 };
-        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity });
+        slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity });
     }
     let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
     let below = (l.extent <= l.viewport).then_some(l.extent);
@@ -169,10 +173,11 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down });
             (up, down)
         });
+        let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         if let Some(rect) = p.selected.filter(|_| !p.ghost) {
             let st = &cx.styles.table;
-            out.moving(Moving { key: base.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+            out.moving(Moving { key: base.child("selected"), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
             let within = out.b.clip(fixed);
             out.b.set_clip(within);
             let (fill, edge) = (cx.ink(st.selected_band), cx.ink(st.accent_mark));
@@ -183,7 +188,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             });
         }
         out.b.set_slot(slots[i]);
-        out.group(base.child("group"), p.stamp, |out| row(p, base, fixed, moving, cx, out));
+        out.group(base.child("group"), drawn_stamp((p.stamp, rect_bits(fixed), rect_bits(moving))), |out| row(p, base, fixed, moving, cx, out));
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
             let x = l.panes[p.pane].x + crate::fit::rank_right(cx) + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);

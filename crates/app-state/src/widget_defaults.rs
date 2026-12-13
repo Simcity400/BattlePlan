@@ -20,6 +20,7 @@ pub enum Key {
     Art,
     Ended,
     CountFor,
+    Names,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +96,8 @@ pub struct WidgetDefaults {
     pub ended: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_for: Option<CountFor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<bool>,
 }
 
 const ON: &str = "on";
@@ -158,10 +161,11 @@ pub const BINDINGS: &[Binding] = &[
         names: &["countFor", "ownership"],
         values: &[("owner", &[Candidate::Choice("owner"), Candidate::Choice("roster")]), ("host", &[Candidate::Choice("host"), Candidate::Choice("effective"), Candidate::Choice("logical")])],
     },
+    Binding { key: Key::Names, names: &["countryNames"], values: SWITCHED },
 ];
 
 impl Key {
-    pub const ALL: [Key; 15] = [
+    pub const ALL: [Key; 16] = [
         Key::Highlight,
         Key::AlwaysShow,
         Key::Top,
@@ -177,6 +181,7 @@ impl Key {
         Key::Art,
         Key::Ended,
         Key::CountFor,
+        Key::Names,
     ];
 
     pub fn id(self) -> &'static str {
@@ -196,6 +201,7 @@ impl Key {
             Key::Art => "art",
             Key::Ended => "ended",
             Key::CountFor => "count_for",
+            Key::Names => "country_names",
         }
     }
 
@@ -220,6 +226,7 @@ impl Key {
             Key::Art => "Game Artwork",
             Key::Ended => "Ended Items",
             Key::CountFor => "Expeditionary Forces Count For",
+            Key::Names => "Country Names",
         }
     }
 
@@ -233,7 +240,7 @@ impl Key {
             Key::Legend => &[("top", "Top"), ("bottom", "Bottom"), ("side", "Side")],
             Key::TimeAxis => &[("fold", "Fold Unrecorded Months"), ("true-time", "True Time")],
             Key::CountFor => &[("owner", "Owner"), ("host", "Host")],
-            Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended => SWITCH,
+            Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended | Key::Names => SWITCH,
         }
     }
 
@@ -251,7 +258,7 @@ impl Key {
             Key::Legend => "top",
             Key::TimeAxis => "fold",
             Key::CountFor => "owner",
-            Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended => ON,
+            Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended | Key::Names => ON,
         }
     }
 
@@ -328,6 +335,7 @@ impl WidgetDefaults {
             Key::Art => switch(self.art),
             Key::Ended => switch(self.ended),
             Key::CountFor => named(self.count_for, &COUNTED),
+            Key::Names => switch(self.names),
         }
     }
 
@@ -354,6 +362,7 @@ impl WidgetDefaults {
             Key::Art => next.art = on(token),
             Key::Ended => next.ended = on(token),
             Key::CountFor => next.count_for = pick(token, &COUNTED),
+            Key::Names => next.names = on(token),
         }
         next
     }

@@ -20,7 +20,7 @@ BattlePlan records your Hearts of Iron IV campaign while you play, then replays 
 
 - **Your whole campaign, hour by hour.** Rewind, pause or fast-forward through every recorded hour.
 - **The game's map, redrawn.** Units, fronts, battles, weather, day and night, and over a dozen map modes, from any country's point of view and with its fog of war.
-- **A dashboard you build.** Charts, races, tables, timelines and breakdowns for armies, economies, research, diplomacy and more. Tooltips and drill-downs show the detail behind each value.
+- **A dashboard you build.** Charts, races, tables, timelines and breakdowns for armies, economies, research, diplomacy and more. Tooltips and popups show the detail behind each value.
 - **Mod Compatibility.** I can't guarantee that all mods will work but I'm trying hard to make sure they do.
 - **Read-only.** The recorder only reads the game. It never pauses, saves or controls it.
 - **Open.** Completely free and Open Source. Always 
@@ -133,7 +133,7 @@ Damaged recordings open up to their last intact save point, with a notice about 
 - **Research and intelligence:** research, doctrines, special projects, intelligence agencies, operatives, decryption.
 - **Units and leaders:** division templates, equipment and training, unit histories, generals, admirals, air aces.
 
-Tooltips and drill-downs show the detail behind each value.
+Tooltips and popups show the detail behind each value.
 
 ## Mods
 

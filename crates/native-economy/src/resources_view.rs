@@ -9,7 +9,7 @@ use widget_data::model::{Cell, Paint, RowKey, Valid};
 use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::resources::{COL_EXPORTED, COL_IMPORTED, COL_NET, COL_PRODUCED, COL_PRODUCTION, COL_PROJECTS, COL_RESOURCE, COL_SLOT, FIGURES, RESOURCES};
-use crate::trade_view::chosen_slot;
+use views::common::chosen_slot;
 
 pub const NO_COUNTRY: &str = "Choose a country to see its resource balance";
 pub const NO_ROW: &str = "This resource was not recorded for this country at this hour";

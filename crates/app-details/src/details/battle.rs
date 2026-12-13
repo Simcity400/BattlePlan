@@ -21,9 +21,9 @@ pub const LAND: &str = native_land::battles_log_view::DETAIL;
 pub const NAVAL: &str = native_naval::battles_log_view::DETAIL;
 pub const SINKING: &str = native_naval::sinkings_log_view::DETAIL;
 pub const SIZE: (f32, f32) = (1080.0, 709.0);
-pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
-pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
-pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
+pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true };
+pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true };
+pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true };
 
 pub const DAY: i32 = 24;
 pub const PLAY_SECONDS: f64 = 12.0;

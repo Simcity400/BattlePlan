@@ -103,6 +103,14 @@ inputs = ["design/**", "crates/scene-style/src/generated.rs", "tools/design.py"]
 command = ["{python}", "tools/design.py", "check"]
 
 [[job]]
+name = "design-tokens"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["design/family-styles.json", "crates/**/*.rs", "tools/check-design-tokens.py"]
+command = ["{python}", "tools/check-design-tokens.py"]
+
+[[job]]
 name = "label-case"
 group = "linux"
 tier = "check"

@@ -76,6 +76,13 @@ pub enum Fit {
     Popup,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Clock {
+    #[default]
+    Fixed,
+    Playhead,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Opening {
     pub endpoint: String,
@@ -92,6 +99,8 @@ pub struct Opening {
     pub pauses: bool,
     #[serde(default)]
     pub playing: bool,
+    #[serde(default)]
+    pub clock: Clock,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,6 +117,8 @@ pub struct Window {
     pub stamp: u64,
     pub parent: Option<DetailId>,
     pub pauses: bool,
+    #[serde(default)]
+    pub clock: Clock,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,6 +140,8 @@ pub enum DetailsEvent {
     Close(DetailId),
     Escape,
     Viewport(Area),
+    #[serde(skip)]
+    Playhead(i32),
     #[serde(skip)]
     Shown(Option<Shown>),
     #[serde(skip)]
@@ -154,6 +167,7 @@ impl Kind for DetailsEvent {
             DetailsEvent::Close(_) => "close",
             DetailsEvent::Escape => "escape",
             DetailsEvent::Viewport(_) => "viewport",
+            DetailsEvent::Playhead(_) => "playhead",
             DetailsEvent::Shown(_) => "shown",
             DetailsEvent::Transport => "transport",
         }
@@ -299,6 +313,7 @@ impl Details {
             stamp: opening.stamp,
             parent: opening.parent,
             pauses: opening.pauses,
+            clock: opening.clock,
         });
         out.push(DetailsEffect::Focus(id));
         Outcome::Applied(out)
@@ -336,6 +351,8 @@ impl Machine for Details {
         "closed", "viewport" => "closed";
         "open", "viewport" => "open";
         "holding", "viewport" => "holding";
+        "open", "playhead" => "open";
+        "holding", "playhead" => "holding";
         "closed", "shown" => "closed";
         "open", "shown" => "closed" ["closed"];
         "holding", "shown" => "closed" ["closed"];
@@ -399,6 +416,14 @@ impl Machine for Details {
                     Some(id) => self.close(id),
                     None => Outcome::Ignored(Ignored::NotNow),
                 }
+            }
+            DetailsEvent::Playhead(hour) => {
+                let mut moved = false;
+                for window in self.windows.iter_mut().filter(|window| window.clock == Clock::Playhead && window.hour != hour) {
+                    window.hour = hour;
+                    moved = true;
+                }
+                if moved { Outcome::none() } else { Outcome::Ignored(Ignored::Unchanged) }
             }
             DetailsEvent::Viewport(viewport) => {
                 if !viewport.finite() || viewport.w <= 0.0 || viewport.h <= 0.0 {

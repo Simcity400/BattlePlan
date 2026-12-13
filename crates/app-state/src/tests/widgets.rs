@@ -200,7 +200,7 @@ fn pages_ids(pages: &Pages, key: Key) -> Vec<u32> {
 #[test]
 fn every_global_value_and_label_is_named_and_its_id_finds_it() {
     let labels: BTreeMap<Key, &str> = Key::ALL.into_iter().map(|key| (key, key.label())).collect();
-    assert_eq!(labels.len(), 15);
+    assert_eq!(labels.len(), 16);
     for key in Key::ALL {
         assert_eq!(Key::of(key.id()), Some(key));
         assert!(key.values().iter().any(|(token, _)| *token == key.code_default()), "{key:?}'s code default is one of its values");

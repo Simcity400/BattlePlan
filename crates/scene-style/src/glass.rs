@@ -163,7 +163,6 @@ pub struct LensFace {
 pub struct LensHover {
     pub glow: Colour,
     pub lift: f32,
-    pub raise: f32,
     pub shadow: [ShadowLayer; SHADOW_LAYERS],
     pub press_scale: f32,
     pub press_lift: f32,
@@ -250,7 +249,7 @@ impl LiquidGlass {
             refraction: Refraction { fraction: design.refraction.fraction, min: scale.px(design.refraction.min), max: scale.px(design.refraction.max) },
             frost: frost(design.frost.blur, design.frost.saturation[m], design.frost.brightness[m]),
             faces,
-            hover: LensHover { glow: colour.get(h.glow), lift: h.lift[m], raise: scale.px(h.raise), shadow: elevation.get(h.shadow), press_scale: h.press_scale, press_lift: h.press_lift },
+            hover: LensHover { glow: colour.get(h.glow), lift: h.lift[m], shadow: elevation.get(h.shadow), press_scale: h.press_scale, press_lift: h.press_lift },
             veil: Veil { fill: colour.get(v.fill), frost: frost(v.blur, v.saturation, v.brightness), fade: v.fade, reach: scale.px(v.reach) },
             flat: colour.get(design.flat),
         }
@@ -282,7 +281,6 @@ pub(crate) struct FaceDesign {
 pub(crate) struct HoverDesign {
     pub glow: ColourRole,
     pub lift: [f32; 2],
-    pub raise: f32,
     pub shadow: ElevationRole,
     pub press_scale: f32,
     pub press_lift: f32,

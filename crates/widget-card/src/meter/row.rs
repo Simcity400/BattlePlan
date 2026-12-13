@@ -63,8 +63,44 @@ pub fn note_too_wide(facts: &Facts<'_>, room: f32, cx: &Ctx<'_>) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Widths {
+    pub figure: f32,
+    pub name: f32,
+    pub sub: f32,
+    pub flags: bool,
+}
+
+impl Widths {
+    pub fn of<'f>(facts: impl Iterator<Item = &'f Facts<'f>> + Clone, cx: &Ctx<'_>) -> Self {
+        let widest = |w: &dyn Fn(&Facts<'_>) -> f32| facts.clone().map(w).fold(0.0f32, f32::max);
+        let mut named = facts.clone().filter(|f| f.pair.or(f.name).is_some()).peekable();
+        let flags = named.peek().is_some() && named.all(|f| flagged_name(f).is_some());
+        Widths { figure: widest(&|f| figure_width(f, cx)), name: widest(&|f| name_width(f, cx)), sub: widest(&|f| sub_width(f, cx)), flags }
+    }
+
+    pub fn name_column(&self, room: f32, cx: &Ctx<'_>) -> f32 {
+        let named = !self.flags || (cx.names && self.name.ceil() <= room - cx.styles.frame.named_plot_least);
+        let wanted = if named { self.name.max(self.sub) } else { self.sub };
+        widget_core::fit::label_beside(room, wanted, cx.styles.frame.plot_least)
+    }
+}
+
+pub fn name_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.meter;
+    facts.pair.or(facts.name).map_or(0.0, |n| {
+        let f = text_of(n, "Name");
+        let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
+        cx.text.width(&f.drawn, &cx.ty(st.name_font)) + dot
+    })
+}
+
+pub fn sub_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
+    facts.sub.map_or(0.0, |s| cx.text.width(&text_of(s, "Detail").drawn, &cx.ty(cx.styles.meter.sub_font)))
+}
+
 impl Columns {
-    pub fn fit(presence: Presence, widest_figure: f32, width: f32, spec: &MeterSpec, cx: &Ctx<'_>) -> Self {
+    pub fn fit(presence: Presence, widths: Widths, width: f32, spec: &MeterSpec, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.meter;
         let media = match (presence.media, spec.media) {
             (false, _) => (0.0, 0.0),
@@ -73,15 +109,12 @@ impl Columns {
         };
         let pair = if presence.pair { st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + media.0 } else { 0.0 };
         let note = if presence.note && width >= st.note_min_width { st.note_width } else { 0.0 };
-        let figure = st.figure_width.max(widest_figure.ceil());
+        let figure = st.figure_width.max(widths.figure.ceil());
         let media_room = if media.0 > 0.0 { media.0 + st.media_gap } else { 0.0 };
         let note_room = if note > 0.0 { note + st.note_gap } else { 0.0 };
         let inner = (width - st.pad_x - st.pad_x).max(0.0);
         let room = inner - media_room - pair - st.name_gap - st.figure_gap - figure - note_room;
-        let min_name = (inner * st.name_ratio).clamp(st.name_width, st.name_max);
-        let desired_track = (inner * st.track_ratio).round().clamp(st.track_min, st.track_max);
-        let max_name = (room - st.track_min).max(0.0);
-        let name = (room - desired_track).max(min_name).min(max_name).max(0.0);
+        let name = widths.name_column(room, cx);
         let sub = presence.sub && spec.height == crate::meter::model::Height::Regular;
         let height = match spec.height {
             crate::meter::model::Height::Compact => st.compact_row_height,
@@ -175,7 +208,7 @@ pub fn name_fits(t: &TextValue, width: f32, cx: &Ctx<'_>) -> bool {
     let st = &cx.styles.meter;
     let f = text_of(t, "Name");
     let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-    cx.shows_a_word(&f.drawn, st.name_font, (width - dot).max(0.0))
+    cx.names_fit(&f.drawn, st.name_font, (width - dot).max(0.0))
 }
 
 pub fn flagged_name<'f>(facts: &Facts<'f>) -> Option<&'f TextValue> {
@@ -252,8 +285,9 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         x += columns.pair + st.media_gap;
     }
     let lines = columns.sub && facts.sub.is_some();
-    let (name_dy, sub_dy) = if lines { (-st.name_rise, st.sub_drop) } else { (0.0, 0.0) };
     let named = facts.pair.or(facts.name);
+    let unnamed = named.is_some() && flagged_name(facts).is_some() && !(columns.names.named() && cx.names);
+    let (name_dy, sub_dy) = if lines && !unnamed { (-st.name_rise, st.sub_drop) } else { (0.0, 0.0) };
     if let Some(n) = named {
         let field = if facts.pair.is_some() { Field::Pair } else { Field::Name };
         let flag = if facts.pair.is_some() { facts.pair_picture } else { facts.picture }.is_some_and(widget_core::Art::is_flag);

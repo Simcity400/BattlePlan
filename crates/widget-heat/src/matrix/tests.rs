@@ -533,7 +533,7 @@ fn steps_of(mut spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next
         }
         plan.push((s, revision, size, gives, pokes.clone()));
     }
-    let navs = [widget_core::Nav::Down, widget_core::Nav::Right, widget_core::Nav::Left, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Pin];
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Right, widget_core::Nav::Left, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Escape];
     (0..plan.len())
         .map(|k| {
             let (s, revision, size, gives, pokes) = &plan[k];
@@ -707,20 +707,6 @@ fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
     probe.set_body(widget_core::Body::Picture);
     probe.set_model(first.clone(), None);
     probe.rebuild(&kit.cx(), Fades::NONE);
-    let l = probe.layout().expect("laid out");
-    let target = l.cell_rect(&first, &RowKey::from("ENG"), "FRA").unwrap().centre();
-    let reversed = {
-        let mut b = MatrixBuilder::new(240, Scale::diverging(Format::Integer).fixed(Fixed::integer(-100), Fixed::integer(100)));
-        for (k, n) in [("GER", "German Reich"), ("FRA", "France"), ("ENG", "United Kingdom")] {
-            b.column(k, Head::named(n));
-        }
-        b.row("ENG", Head::named("United Kingdom")).cell("FRA", Entry::value(known(50))).cell("GER", Entry::value(known(-80)));
-        b.build().unwrap()
-    };
-    let pinned = |p: &Panel<HeatMatrix>| {
-        let tip = p.tooltip().ok_or("no tooltip")?;
-        if tip.title == "United Kingdom → France" && tip.rows[0].value == TipValue::Figure("50".into()) { Ok(()) } else { Err(format!("{tip:?}")) }
-    };
     let unread_not_lowest = |p: &Panel<HeatMatrix>| {
         let l = p.layout().ok_or("no layout")?;
         let r = l.placed(&RowKey::from("GER")).ok_or("no row")?;
@@ -743,7 +729,6 @@ fn independent_matrix_facts_hold_on_kept_and_rebuilt_panels() {
         }
     };
     let facts = [
-        Expected { name: "a pinned cell still names its pair after the columns reverse", steps: vec![step(first.clone(), Vec::new()), step(first.clone(), vec![Poke::Click(target), Poke::Key(widget_core::Nav::Pin)]), step(reversed, Vec::new())], holds: &pinned },
         Expected { name: "an unread pair is the neutral ground, not the lowest colour", steps: vec![step(first, Vec::new())], holds: &unread_not_lowest },
         Expected { name: "zero on a diverging ramp is its neutral middle", steps: vec![step(midpoint, Vec::new())], holds: &neutral },
     ];
@@ -1004,6 +989,31 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     assert_eq!(wrong.build().unwrap_err().to_string(), widget_core::model::Refusal::new(crate::matrix::model::UNKNOWN_COLUMN).row(RowKey::from("A")).column("Z").to_string(), "a fact on a column the matrix lacks is refused by name");
 }
 
+#[test]
+fn a_followed_row_held_at_the_foot_stays_put_while_the_rows_scroll() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel_of(big_following(30, Some("C0029")), (700.0, 320.0), &cx);
+    let frame = widget_core::Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    p.pose(&cx, &widget_core::Clock::still(0.0));
+    let l = p.layout().unwrap();
+    let _ = p.wheel(&cx, Point::new(l.geo.grid.x0 + 4.0, l.geo.grid.y0 + 4.0), Point::new(0.0, 0.0), widget_core::Step::Notches(3));
+    let slot = Key::of(("heat-matrix", "row-slot", "C0029"));
+    let mut held = 0;
+    for step in 0..90 {
+        p.pose(&cx, &frame);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &widget_core::Clock { dt: 0.0, ..frame });
+        let l = p.layout().unwrap();
+        let Some(row) = l.visible.iter().find(|r| r.key.as_str() == "C0029") else { continue };
+        let drawn = p.scene().transform(slot).unwrap().translate.y + row.y;
+        let wanted = l.geo.grid.y0 - l.scroll_y + row.y;
+        assert!((drawn - wanted).abs() < 1.0, "frame {step}: the followed row is drawn where it is held, not carried by the scroll: drawn {drawn}, held {wanted}");
+        held += 1;
+    }
+    assert!(held > 30, "the followed row stays held through the scroll: {held}");
+}
+
 fn panel_of(m: Valid<MatrixModel>, size: (f32, f32), cx: &widget_core::Ctx<'_>) -> Panel<HeatMatrix> {
     widget_frame::install();
     let mut p = Panel::<HeatMatrix>::new(widget_core::FrameContent { title: "Trade Flows".into(), ..widget_core::FrameContent::default() }, widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, size);
@@ -1094,9 +1104,12 @@ fn the_cross_removes_a_country_from_both_axes_and_add_opens_the_countries_picker
     });
     assert_eq!(kept.as_deref(), Some(&["GER".to_owned(), "ITA".to_owned(), "ENG".to_owned()][..]), "the shown countries less the removed one become the chosen ones: {intents:?}");
     let l = p.layout().unwrap();
-    let (y, text) = l.add.clone().expect("the add row");
-    let at = Point::new(l.geo.body.x0 + f32::midpoint(text.width, 0.0), l.geo.grid.y0 - l.scroll_y + y + f32::midpoint(l.geo.ch, 0.0));
+    let plus = l.add.expect("a plus in the corner above the row heads");
+    assert!(plus.y1 <= l.geo.grid.y0 && plus.x1 <= l.geo.grid.x0, "the plus sits in the empty corner, so the grid keeps every row: {plus:?}");
+    assert_eq!(l.geo.extent_y, l.geo.rows_extent, "no row below the countries is kept for adding one");
+    let at = Point::new(f32::midpoint(plus.x0, plus.x1), f32::midpoint(plus.y0, plus.y1));
     let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.tooltip().map(|t| t.title).as_deref(), Some(crate::matrix::layout::ADD), "its hover says what it does");
     let _ = p.press(&cx, at, widget_core::Button::Primary);
     let intents = p.release(&cx, at, widget_core::Button::Primary);
     assert!(intents.contains(&widget_core::Intent::Control(widget_core::FrameControl::Country)), "{intents:?}");
@@ -1189,16 +1202,16 @@ fn hovering_a_cell_lights_its_row_and_column_and_gives_its_card() {
 }
 
 #[test]
-fn a_matrix_fits_its_rows_and_add_row_or_ends_on_a_whole_row() {
+fn a_matrix_keeps_its_row_height_whatever_its_row_count_and_ends_on_a_whole_row() {
     let kit = Kit::new();
     let st = &kit.styles.heat_matrix;
-    let m = big(10);
-    let roomy = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(700.0, 300.0));
-    let g = roomy.layout.geo;
-    assert!(g.extent_y <= g.grid.height() + 0.5 && g.ch >= st.row_min, "ten rows and Add Country fit by trimming rows toward their minimum: {g:?}");
-    let cramped = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(700.0, 170.0));
-    let g = cramped.layout.geo;
-    assert!(g.ch <= st.row_min && g.ch >= st.row_min - kit.styles.frame.row_tighten, "rows stop at their minimum, less at most the frame's row tighten to fit one more: {}", g.ch);
+    let tighten = kit.styles.frame.row_tighten;
+    let pitch = |rows: usize, h: f32| draw::<HeatMatrix>(&kit, &big(rows), None, &MatrixState::default(), body(700.0, h)).layout.geo.ch;
+    for (rows, h) in [(3, 300.0), (10, 300.0), (10, 170.0)] {
+        let ch = pitch(rows, h);
+        assert!(ch <= st.row_height && ch >= st.row_height - tighten, "{rows} rows in {h} px keep the matrix's row height, less at most the row tighten: {ch}");
+    }
+    let g = draw::<HeatMatrix>(&kit, &big(10), None, &MatrixState::default(), body(700.0, 170.0)).layout.geo;
     let whole = g.grid.height() / g.ch;
     assert!((whole - whole.round()).abs() < 1e-3 && g.extent_y > g.grid.height(), "the grid ends on a row boundary and scrolls for the rest: {g:?}");
 }
@@ -1311,17 +1324,20 @@ fn whole_figures_print_with_separators_and_a_column_turns_compact_only_together(
         }
         b.build().unwrap()
     };
-    let printed = |m: &MatrixModel| {
-        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(700.0, 140.0));
+    let printed_at = |m: &MatrixModel, w: f32| {
+        let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(w, 140.0));
         let total = |r: &str| d.layout.placed(&RowKey::from(r)).and_then(|p| p.margin.as_ref()).and_then(|m| m.text.as_ref()).map(|t| glyphs(&t.1)).unwrap_or_default();
         let cell = |r: &str, c: &str| d.layout.placed(&RowKey::from(r)).and_then(|p| p.cells.iter().find(|x| &*x.column == c)).and_then(|x| x.label.as_ref()).map(|l| glyphs(&l.1)).unwrap_or_default();
         (["A", "B", "C"].map(total), cell("A", "B"), cell("B", "A"), cell("A", "C"), cell("B", "C"))
     };
+    let printed = |m: &MatrixModel| printed_at(m, 700.0);
     let (totals, a_b, b_a, ..) = printed(&build([1_072, 768, 572], [4, 3, 2]));
     assert_eq!(totals, ["1,072", "768", "572"], "whole figures read in full with a thousands separator");
     assert_eq!((a_b.as_str(), b_a.as_str()), ("1,072", "8"), "and so do cells that fit");
-    let (totals, .., a_c, b_c) = printed(&build([6_570_000, 768, 572], [5_233_838, 239_000, 2]));
-    assert_eq!(totals, ["6.57M", "768", "572"], "in a matrix that fills its frame, so its cells do not grow, a Total too wide for its column turns the whole column compact");
+    let (totals, ..) = printed(&build([6_570_000, 768, 572], [5_233_838, 239_000, 2]));
+    assert_eq!(totals, ["6,570,000", "768", "572"], "a wide matrix gives its Total the room to read in full");
+    let (totals, .., a_c, b_c) = printed_at(&build([6_570_000, 768, 572], [5_233_838, 239_000, 2]), 300.0);
+    assert_eq!(totals, ["6.57M", "768", "572"], "a Total too wide for its column turns the whole column compact");
     assert_eq!((a_c.as_str(), b_c.as_str()), ("5.23M", "239K"), "a cell column too narrow for one figure is compact throughout");
 }
 
@@ -1411,33 +1427,44 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
 }
 
 #[test]
-fn row_heads_keep_a_word_of_every_country_name_and_show_flags_alone_only_when_a_first_word_cannot_fit() {
+fn row_heads_name_their_flags_whole_or_not_at_all_and_a_gutter_of_flags_alone_is_only_as_wide_as_its_flags() {
     let kit = Kit::new();
+    let st = &kit.styles.heat_matrix;
     let long = "Grand Duchy of the Western Marches and Isles";
     let flagged = |name: &str, tag: &str| Head::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
-    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
-    let tags: Vec<String> = (0..10).map(|i| format!("C{i}")).collect();
-    for t in &tags {
-        b.column(t, flagged("Vessin", t));
-    }
-    b.row("VES", flagged("Vessin", "VES")).cell("C0", Entry::value(known(12)));
-    b.row("GDW", flagged(long, "GDW")).cell("C1", Entry::value(known(3)));
-    let m = b.build().unwrap();
-    let mut cut = 0;
-    for w in [900.0, 600.0, 420.0, 330.0] {
-        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 220.0));
-        let named = |k: &str| d.layout.placed(&RowKey::from(k)).and_then(|r| r.name.as_ref()).map(|(_, t, _)| glyphs(t)).unwrap_or_default();
-        let (ves, gdw) = (named("VES"), named("GDW"));
-        if d.layout.geo.names.named() {
-            assert_eq!(ves, "Vessin", "at {w} px a name that fits stays whole beside a long one");
-            let kept = gdw.trim_end_matches('\u{2026}');
-            assert!(gdw == long || (gdw.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px the long name is whole or cut after a whole word: {gdw:?}");
-            cut += usize::from(gdw.ends_with('\u{2026}'));
-        } else {
-            assert!(ves.is_empty() && gdw.is_empty(), "at {w} px a gutter too narrow for a first word shows every flag alone");
+    let matrix = |second: &str| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+        for t in (0..10).map(|i| format!("C{i}")) {
+            b.column(&t, flagged("Vessin", &t));
+        }
+        b.row("VES", flagged("Vessin", "VES")).cell("C0", Entry::value(known(12)));
+        b.row("GDW", flagged(second, "GDW")).cell("C1", Entry::value(known(3)));
+        b.build().unwrap()
+    };
+    let (short, with_long) = (matrix("Korrland"), matrix(long));
+    let (mut named, mut bare) = (0, 0);
+    for m in [&short, &with_long] {
+        for w in [1400.0, 900.0, 600.0, 420.0, 330.0] {
+            let d = draw::<HeatMatrix>(&kit, m, None, &MatrixState::default(), body(w, 220.0));
+            let said = |k: &str| d.layout.placed(&RowKey::from(k)).and_then(|r| r.name.as_ref()).map(|(_, t, _)| glyphs(t)).unwrap_or_default();
+            let (ves, gdw) = (said("VES"), said("GDW"));
+            assert!(!ves.contains('\u{2026}') && !gdw.contains('\u{2026}'), "at {w} px no row head is cut: {ves:?} {gdw:?}");
+            if d.layout.geo.names.named() {
+                assert!(ves == "Vessin" && !gdw.is_empty(), "at {w} px named row heads are whole: {ves:?} {gdw:?}");
+                named += 1;
+            } else {
+                assert!(ves.is_empty() && gdw.is_empty(), "at {w} px the flags stand alone together");
+                assert!(d.layout.geo.gutter <= st.flag_w + st.head_gap + 0.5, "at {w} px a gutter of flags alone leaves no empty room before the cells: {}", d.layout.geo.gutter);
+                let row_flag = d.layout.placed(&RowKey::from("VES")).and_then(|r| r.art.as_ref()).map(|(r, _)| r.x1).unwrap();
+                let column_flag = d.layout.columns.iter().find_map(|c| c.art.as_ref()).map(|(r, _)| r.y1).unwrap();
+                assert!(((d.layout.geo.grid.x0 - row_flag) - (d.layout.geo.grid.y0 - column_flag)).abs() < 1.0, "at {w} px the row flags and the column flags keep the same gap to the grid: {} and {}", d.layout.geo.grid.x0 - row_flag, d.layout.geo.grid.y0 - column_flag);
+                bare += 1;
+            }
         }
     }
-    assert!(cut > 0, "some width shortens the long name rather than dropping every name");
+    assert!(named > 0 && bare > 0, "names that fit are shown, and flags stand alone where they do not: {named} {bare}");
+    let unnamed = HeatMatrix::layout(&short, None, &MatrixState::default(), body(1400.0, 220.0), &kit.cx().naming(false));
+    assert!(!unnamed.geo.names.named() && unnamed.geo.gutter <= st.flag_w + st.head_gap + 0.5, "with country names off the gutter holds the flags alone");
 }
 
 #[test]

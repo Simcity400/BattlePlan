@@ -33,14 +33,9 @@ pub const TITLE: &str = "General Career";
 pub const NAVY_TITLE: &str = "Admiral Career";
 pub const SIZE: (f32, f32) = (560.0, 820.0);
 pub const TWO_SIZE: (f32, f32) = (900.0, 640.0);
-pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false, facts: false };
+pub const SPEC: Spec = Spec { endpoint: DETAIL, size: SIZE, fit: Fit::Anchored, pauses: false };
 
-pub const FOLLOW_NEAR_HOURS: i32 = 45 * 24;
 
-pub const LIVE: &str = "Live";
-pub const PIN_DATE: &str = "Pin To A Date…";
-pub const PINNED_AT: &str = "Pinned To";
-pub const TIME_NAME: &str = "Time";
 pub const SETTINGS_NAME: &str = "Window Settings";
 pub const PIN_NAME: &str = "Add Widget";
 pub const CLOSE_NAME: &str = "Close";
@@ -98,7 +93,6 @@ pub enum Fold {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Menu {
-    Time,
     Gear,
 }
 
@@ -107,9 +101,6 @@ pub enum Hit {
     Title,
     Prev,
     Next,
-    Time,
-    Live,
-    PinDate,
     Pin,
     Gear,
     Columns(DossierColumns),
@@ -130,9 +121,6 @@ pub fn key(hit: Hit) -> Key {
         Hit::Title => Key::of("leader dossier title"),
         Hit::Prev => Key::of("leader dossier prev"),
         Hit::Next => Key::of("leader dossier next"),
-        Hit::Time => Key::of("leader dossier time"),
-        Hit::Live => Key::of("leader dossier live"),
-        Hit::PinDate => Key::of("leader dossier pin date"),
         Hit::Pin => Key::of("leader dossier pin"),
         Hit::Gear => Key::of("leader dossier gear"),
         Hit::Columns(columns) => Key::of(("leader dossier columns", columns as u8)),
@@ -143,12 +131,9 @@ pub fn key(hit: Hit) -> Key {
     }
 }
 
-const FOCUS_ORDER: [Hit; 15] = [
+const FOCUS_ORDER: [Hit; 12] = [
     Hit::Prev,
     Hit::Next,
-    Hit::Time,
-    Hit::Live,
-    Hit::PinDate,
     Hit::Pin,
     Hit::Gear,
     Hit::Columns(DossierColumns::One),
@@ -170,11 +155,6 @@ pub struct PinPlan {
     pub countries: Countries,
     pub zoom: u16,
     pub reads: LayoutReads,
-}
-
-pub fn opens_following(source_time: Option<TimeMode>, hour: i32, playing: bool, playhead: i32) -> bool {
-    let source_follows = matches!(source_time, None | Some(TimeMode::Follow));
-    source_follows && (playing || hour.abs_diff(playhead) <= FOLLOW_NEAR_HOURS as u32)
 }
 
 pub fn plan_pin(
@@ -374,7 +354,6 @@ fn lay(
 pub struct Held {
     pub subject: String,
     pub hour: i32,
-    pub following: bool,
     pub focus: Option<Hit>,
     pub keys: bool,
     pub scroll: f32,
@@ -394,11 +373,10 @@ pub struct Held {
 }
 
 impl Held {
-    fn new(subject: String, hour: i32, following: bool) -> Self {
+    fn new(subject: String, hour: i32) -> Self {
         Self {
             subject,
             hour,
-            following,
             focus: None,
             keys: false,
             scroll: 0.0,
@@ -457,7 +435,6 @@ impl Held {
 pub struct Leaders {
     held: BTreeMap<DetailId, Held>,
     reads: Reads<CommanderDossier>,
-    initial_follow: BTreeMap<DetailId, bool>,
     viewport: Option<Rect>,
     columns: DossierColumns,
     resizes: Vec<(DetailId, Area)>,
@@ -517,30 +494,16 @@ impl Leaders {
         Some(made().inspect(|live| held.reading = Some((branch, Arc::clone(live)))))
     }
 
-    pub fn set_initial_follow(&mut self, id: DetailId, following: bool) {
-        if let Some(held) = self.held.get_mut(&id) {
-            held.following = following;
-        } else {
-            self.initial_follow.insert(id, following);
-        }
-    }
-
-    pub fn switch_commander(&mut self, id: DetailId, subject: String, hour: Option<i32>, following: Option<bool>) -> bool {
+    pub fn switch_commander(&mut self, id: DetailId, subject: String) -> bool {
         let Some(held) = self.held.get_mut(&id) else {
             return false;
         };
-        let next_hour = hour.unwrap_or(held.hour);
-        let next_follow = following.unwrap_or(held.following);
-        if held.subject == subject && held.hour == next_hour && held.following == next_follow {
+        if held.subject == subject {
             return false;
         }
-        if held.subject != subject {
-            self.reads.release(&Owner::Detail(id));
-            held.scroll = 0.0;
-        }
+        self.reads.release(&Owner::Detail(id));
+        held.scroll = 0.0;
         held.subject = subject;
-        held.hour = next_hour;
-        held.following = next_follow;
         held.pin_notice = None;
         held.asked = None;
         held.retry = false;
@@ -548,25 +511,10 @@ impl Leaders {
         true
     }
 
-    pub fn toggle_follow(&mut self, id: DetailId, playhead: Option<i32>) -> bool {
-        let Some(held) = self.held.get_mut(&id) else {
-            return false;
-        };
-        held.following = !held.following;
-        if held.following
-            && let Some(hour) = playhead
-        {
-            held.hour = hour;
-        }
-        held.pin_notice = None;
-        held.drawn = None;
-        true
-    }
-
     pub fn step_commander(&mut self, id: DetailId, delta: isize) -> bool {
         let next = self.dossier(id).and_then(|dossier| dossier.adjacent(delta)).map(str::to_owned);
         match next {
-            Some(reference) => self.switch_commander(id, reference, None, None),
+            Some(reference) => self.switch_commander(id, reference),
             None => false,
         }
     }
@@ -583,21 +531,6 @@ impl Leaders {
             held.pin_notice = notice;
             held.drawn = None;
         }
-    }
-
-    pub fn pin_at(&mut self, id: DetailId, hour: i32) {
-        if let Some(held) = self.held.get_mut(&id) {
-            held.following = false;
-            held.hour = hour;
-            held.pin_notice = None;
-            held.drawn = None;
-        }
-    }
-
-    pub fn hit_rect(&self, id: DetailId, hit: Hit) -> Option<Rect> {
-        let held = self.held.get(&id)?;
-        let local = held.laid.as_ref()?.hits.iter().find(|(_, h)| *h == hit).map(|(rect, _)| *rect)?;
-        Some(Rect::new(held.rect.x0 + local.x0, held.rect.y0 + local.y0, held.rect.x0 + local.x1, held.rect.y0 + local.y1))
     }
 
     pub fn toggle_menu(&mut self, id: DetailId, menu: Menu) {
@@ -661,7 +594,7 @@ impl Leaders {
         }
     }
 
-    pub fn follow(&mut self, details: &Details, playhead: Option<i32>, renderer: &mut Renderer) -> Vec<Wanted> {
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer) -> Vec<Wanted> {
         let open: Vec<&Window> = details.windows().iter().filter(|window| window.endpoint == DETAIL).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
@@ -671,20 +604,13 @@ impl Leaders {
                 let _ = renderer.remove_widget(widget);
             }
             self.reads.release(&Owner::Detail(id));
-            self.initial_follow.remove(&id);
         }
 
         let mut wanted = Vec::new();
         for window in open {
-            let held = self.held.entry(window.id).or_insert_with(|| {
-                let follow = self.initial_follow.remove(&window.id).unwrap_or(false);
-                Held::new(window.subject.clone(), window.hour, follow)
-            });
-            if held.following
-                && let Some(hour) = playhead
-                && held.hour != hour
-            {
-                held.hour = hour;
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
+            if held.hour != window.hour {
+                held.hour = window.hour;
                 held.drawn = None;
             }
             let key = held.read_key(window.id);
@@ -920,7 +846,6 @@ fn stamp_of(
     size.1.to_bits().hash(&mut h);
     held.subject.hash(&mut h);
     held.hour.hash(&mut h);
-    held.following.hash(&mut h);
     held.focus.hash(&mut h);
     held.scroll.to_bits().hash(&mut h);
     held.pin_notice.hash(&mut h);

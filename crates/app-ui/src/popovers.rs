@@ -363,12 +363,12 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let config = match popover {
         Popover::Settings => base.min_width(c.widget_settings_width),
         Popover::View => base.min_width(c.widget_menu_min_width),
-        Popover::Countries => base.min_width(c.widget_countries_width),
+        Popover::Countries => base.width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
             (TimeMode::Range { .. }, Some(entry)) if entry.times_for(&placement.options).contains(&TimeKind::Range) => base.width(c.time_popover_width),
             _ => base.min_width(c.widget_menu_min_width),
         },
-        Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).min_width(c.widget_countries_width),
+        Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).width(c.widget_countries_width),
         Popover::Measure => base.align(PopoverAlign::Start).min_width(c.widget_menu_min_width),
     };
     let out = crate::menu::popover(ctx, kit, config, |m| {
@@ -718,7 +718,7 @@ fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
 }
 
 fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
-    let rank = |option: &&OptionEntry| [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::chart::LEGEND.name].iter().position(|name| *name == option.name).unwrap_or(usize::MAX);
+    let rank = |option: &&OptionEntry| [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::common::NAMES.name, views::chart::LEGEND.name].iter().position(|name| *name == option.name).unwrap_or(usize::MAX);
     chart.sort_by_key(rank);
     chart
 }
@@ -767,7 +767,7 @@ pub fn inherit(catalogue: &app_state::layout::Catalogue, placement: &Placement, 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
     let produced = native_production::produced_view::widget(&view.kind).is_some() && option.name == native_production::produced_view::SPLIT.name;
     let breakdown = crate::catalogue::find(view).is_some_and(|found| found.family == views::Family::Breakdown) && views::breakdown::CHART.contains(&option.name.as_str());
-    let look = option.name == views::common::HIGHLIGHT.name || option.name == views::common::RANK_CHANGES.name;
+    let look = [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::common::NAMES.name].contains(&option.name.as_str());
     look || produced || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
@@ -1058,7 +1058,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
     }
     let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| (*key).to_owned()).collect() };
     let head = chosen_head(&option.label, chosen.len());
-    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).min_width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
     let picker_height = m.kit.menu.picker_row_height * c.picker_shown_rows_count as f32;
     sub_popover(m, config, |s| {
         let action = picker::picker(

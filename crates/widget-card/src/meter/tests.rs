@@ -586,7 +586,7 @@ fn one_meter_is_placed_and_drawn_inside_the_span_it_is_given() {
     let cols = Cols::of(&m.rows);
     let mut f = compose(&m.rows, &cols, &m.spec.0, 1);
     let widest = figure_width(&f, &cx);
-    let columns = Columns { height: kit.styles.card.meter_height, name: kit.styles.card.meter_name, ..Columns::fit(Presence::of(&m), widest, 360.0, &m.spec.0, &cx) };
+    let columns = Columns { height: kit.styles.card.meter_height, ..Columns::fit(Presence::of(&m), crate::meter::row::Widths { figure: widest, name: crate::meter::row::name_width(&f, &cx), ..Default::default() }, 360.0, &m.spec.0, &cx) };
     let row = place(&mut f, None, (40.0, 400.0), &columns, &m.spec.0, &cx);
     let mut out: Out<()> = Out::new();
     crate::meter::row::draw(&mut out, scene_marks::Key::of("card meter"), &row, None, &cx);
@@ -785,7 +785,7 @@ fn steps_of(spec: MeterSpecGen, changes: &[(Change, Vec<u8>)], with_next: bool, 
         }
         plan.push((s, revision, size, gives, pokes.clone()));
     }
-    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::PageDown, widget_core::Nav::Pin];
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::PageDown, widget_core::Nav::Escape];
     (0..plan.len())
         .map(|k| {
             let (s, revision, size, gives, pokes) = &plan[k];
@@ -797,7 +797,7 @@ fn steps_of(spec: MeterSpecGen, changes: &[(Change, Vec<u8>)], with_next: bool, 
                     3 => Poke::Move(Point::new(size.0 * 0.5, size.1 * 0.4)),
                     4 => Poke::Leave,
                     5 => Poke::Wheel(Point::new(0.0, 60.0)),
-                    _ => Poke::Key(widget_core::Nav::Pin),
+                    _ => Poke::Key(widget_core::Nav::Escape),
                 })
                 .collect();
             Step { model: gives.then(|| (v(model_of(s)), next.map(v))), revision: *revision, size: *size, pokes }
@@ -949,23 +949,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let check = meter_kit(&kit, &summary, &refused, 0);
     let size = (600.0, 260.0);
     let step = |m: MeterModel, next: Option<MeterModel>, pokes: Vec<Poke>| Step { model: Some((v(m), next.map(v))), revision: 0, size, pokes };
-    let two = |order: [(&str, &str); 2]| {
-        let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
-        for (k, n) in order {
-            b.meter(k, Who::named(n), known(30), known(100));
-        }
-        b.build().unwrap().into_model()
-    };
-    let first = two([("a", "Alpha"), ("b", "Beta")]);
-    let mut probe = panel(size);
-    probe.set_model(v(first.clone()), None);
-    probe.rebuild(&kit.cx(), Fades::NONE);
-    let beta = probe.layout().unwrap().row_rect(1).centre();
     let shown_in = |p: &Panel<Meters>, key: &str, fact: &str| p.drawn().into_iter().find(|d| &*d.subject == key && d.fact == fact).map(|d| d.shown);
-    let pinned_beta = |p: &Panel<Meters>| match p.tooltip() {
-        Some(t) if t.title == "Beta" => Ok(()),
-        other => Err(format!("{:?}", other.map(|t| t.title))),
-    };
     let bound = move |p: &Panel<Meters>| match (shown_in(p, "r", "fill"), shown_in(p, "r", "value")) {
         (Some(Shown::Exact), Some(Shown::Exact)) => Ok(()),
         other => Err(format!("{other:?}")),
@@ -979,7 +963,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         if r.row.spoken.spoken.contains("125") && shown_in(p, "r", "fill") == Some(Shown::Exact) { Ok(()) } else { Err(r.row.spoken.spoken.clone()) }
     };
     let facts = [
-        Expected { name: "Beta, clicked and pinned, is still named after the rows swap with the pointer resting on Alpha", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(beta), Poke::Click(beta), Poke::Key(widget_core::Nav::Pin)]), step(two([("b", "Beta"), ("a", "Alpha")]), None, Vec::new())], holds: &pinned_beta },
         Expected { name: "a lower bound shows its fill and its figure plain", steps: vec![step(one(at_least(30), known(100)), None, Vec::new())], holds: &bound },
         Expected { name: "an unread meter prints no digit and leaves its track empty", steps: vec![step(one(known(30), known(100)), Some(one(unread(), known(100))), Vec::new()), step(one(unread(), known(100)), None, Vec::new())], holds: &unread_no_digit },
         Expected { name: "125 of 100 fills the track and says 125", steps: vec![step(one(known(125), known(100)), None, Vec::new())], holds: &over },
@@ -1356,7 +1339,7 @@ fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
     let m = b.build().unwrap().into_model();
     let cols = Cols::of(&m.rows);
     let mut f = compose(&m.rows, &cols, &m.spec.0, 0);
-    let columns = Columns::fit(Presence::of(&m), figure_width(&f, &cx), 400.0, &m.spec.0, &cx);
+    let columns = Columns::fit(Presence::of(&m), crate::meter::row::Widths { figure: figure_width(&f, &cx), name: crate::meter::row::name_width(&f, &cx), ..Default::default() }, 400.0, &m.spec.0, &cx);
     let row = place(&mut f, None, (0.0, 400.0), &columns, &m.spec.0, &cx);
     let mut out: Out<()> = Out::new();
     let key = scene_marks::Key::of("pair meter");
@@ -1368,7 +1351,7 @@ fn a_pair_flag_with_no_name_beside_it_carries_its_tag_when_its_picture_fails() {
 }
 
 #[test]
-fn meter_rows_show_a_name_whole_or_cut_after_whole_words_beside_its_flag() {
+fn meter_rows_show_names_beside_flags_whole_or_not_at_all_and_flags_alone_give_the_track_their_room() {
     let kit = Kit::new();
     let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
     let long = "Grand Duchy of the Western Marches and Isles";
@@ -1376,25 +1359,27 @@ fn meter_rows_show_a_name_whole_or_cut_after_whole_words_beside_its_flag() {
     b.meter("VES", flag("VES", "Vessin"), Value::known(Fixed::integer(4)), Value::known(Fixed::integer(10)));
     b.meter("GDW", flag("GDW", long), Value::known(Fixed::integer(6)), Value::known(Fixed::integer(10)));
     let m = b.build().unwrap().into_model();
-    let mut cut = 0;
-    for w in [900.0, 600.0, 420.0, 330.0] {
+    let said = |d: &Drawn, k: &str| -> String {
+        placed(&d.layout, k).row.marks.iter().filter_map(|mk| match mk {
+            crate::meter::row::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+            _ => None,
+        }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
+    };
+    let (mut named, mut bare) = (0, 0);
+    for w in [1200.0, 900.0, 600.0, 420.0, 330.0] {
         let d = draw(&kit, &m, w, 300.0);
-        let said = |k: &str| -> String {
-            placed(&d.layout, k).row.marks.iter().filter_map(|mk| match mk {
-                crate::meter::row::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
-                _ => None,
-            }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
-        };
-        let (ves, gdw) = (said("VES"), said("GDW"));
+        let (ves, gdw) = (said(&d, "VES"), said(&d, "GDW"));
         if d.layout.columns.names.named() {
-            assert_eq!(ves, "Vessin", "at {w} px a name that fits stays whole beside a long one");
-            let kept = gdw.trim_end_matches('\u{2026}');
-            assert!(gdw == long || (gdw.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px the long name is whole or cut after a whole word: {gdw:?}");
-            cut += usize::from(gdw.ends_with('\u{2026}'));
+            assert_eq!((ves.as_str(), gdw.as_str()), ("Vessin", long), "at {w} px names beside flags are whole");
+            named += 1;
         } else {
-            assert!(ves.is_empty() && gdw.is_empty(), "at {w} px a list too narrow for a first word shows every flag alone");
+            assert!(ves.is_empty() && gdw.is_empty(), "at {w} px the flags stand alone together: {ves:?} {gdw:?}");
+            assert_eq!(d.layout.columns.name, 0.0, "at {w} px flags alone keep no empty name column, so the track has the room");
+            bare += 1;
         }
         assert_eq!(placed(&d.layout, "GDW").row.spoken.name, long, "at {w} px the whole name is spoken");
     }
-    assert!(cut > 0, "some width shortens the long name rather than dropping it");
+    assert!(named > 0 && bare > 0, "a wide meter names its flags and a narrow one shows them alone: {named} {bare}");
+    let unnamed = draw_with(&kit, &kit.cx().naming(false), &m, None, &MeterState::default(), Rect::new(0.0, 0.0, 1200.0, 300.0));
+    assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "GDW").is_empty(), "with country names off the flags stand alone however wide the meter");
 }

@@ -291,8 +291,15 @@ pub fn game_dev_master(keys: &content_reader_settings::settings::SettingsKeys) -
         .map_or(0.5, |value| value.clamp(0.0, 100.0) / 100.0)
 }
 
+pub const NO_GAME_FOLDER: &str = "Choose the game folder so BattlePlan can read your game’s settings.";
+
 pub fn read_game(user: &std::path::Path) -> io::Result<Game> {
     parse_game_keys(&content_reader_settings::settings::read_keys(user)?)
+}
+
+pub fn read_installed(user: &std::path::Path, game: Option<&std::path::Path>) -> io::Result<Game> {
+    let game = game.ok_or_else(|| io::Error::other(NO_GAME_FOLDER))?;
+    engine_executable::executable_tables::or_installed(game, || read_game(user))
 }
 fn parse_game_keys(keys: &content_reader_settings::settings::SettingsKeys) -> io::Result<Game> {
     if keys.is_absent() {
@@ -366,10 +373,39 @@ mod tests {
     use crate::protocol::MapAudioOverrides;
 
     fn parse_game(bytes: &[u8]) -> io::Result<Game> {
-        use engine_executable::executable_tables::{self, Tables};
+        engine_executable::executable_tables::enter(Some(settings_tables()));
+        parse_game_keys(&content_reader_settings::settings::SettingsKeys::read(bytes))
+    }
+
+    #[test]
+    fn the_game_settings_read_off_the_frame_through_the_games_tables_and_are_refused_by_name_without_a_game_folder() {
+        let root = std::env::temp_dir().join(format!("bp-game-settings-{}", std::process::id()));
+        let (user, game) = (root.join("user"), root.join("game"));
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(user.join("settings.txt"), b"graphics={ shadows=yes }\nmapRenderingOptions={ draw_trees=yes }\ntemplate_counter=1\n").unwrap();
+        let off_frame = |user: std::path::PathBuf, game: Option<std::path::PathBuf>, tables: bool| {
+            std::thread::spawn(move || {
+                if tables {
+                    engine_executable::executable_tables::enter(Some(settings_tables()));
+                }
+                read_installed(&user, game.as_deref()).map_err(|error| error.to_string())
+            })
+            .join()
+            .unwrap()
+        };
+        assert_eq!(off_frame(user.clone(), None, false).unwrap_err(), NO_GAME_FOLDER, "with no game folder the read says what to choose");
+        assert!(off_frame(user.clone(), Some(game.clone()), false).unwrap_err().contains("hoi4.exe"), "a game folder without the game names the executable it reads");
+        let read = off_frame(user, Some(game), true).expect("the game's tables read its settings on any thread");
+        assert_eq!(read.graphics.nato_counters, Some(true), "NATO counters come from the game's own settings, never unknown");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn settings_tables() -> engine_executable::executable_tables::Tables {
+        use engine_executable::executable_tables::Tables;
 
         static TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
-        let tables = TABLES.get_or_init(|| {
+        *TABLES.get_or_init(|| {
             crate::test_fixtures::game::executable()
                 .words([
                     "ambient_volume", "counter_color_mode", "dev_master_volume", "draw_buildings",
@@ -380,9 +416,7 @@ mod tests {
                     "sound_fx_volume", "template_counter", "texture_quality", "voice_volume",
                 ])
                 .build()
-        });
-        executable_tables::enter(Some(*tables));
-        parse_game_keys(&content_reader_settings::settings::SettingsKeys::read(bytes))
+        })
     }
 
     fn parse_game_graphics(bytes: &[u8]) -> io::Result<MapGraphics> {

@@ -200,17 +200,6 @@ pub struct Who {
 
 pub const NO_NAME: &str = "This recording does not hold this name";
 
-pub fn linked(model: Valid<BarsModel>, detail: &str, offered: impl Fn(&RowKey) -> bool) -> Result<Valid<BarsModel>, Refusal> {
-    let mut model = model.into_model();
-    if let (Some(at), Ok(text)) = (model.rows.column(col::ACTION), Text::new(detail)) {
-        let rows: Vec<usize> = model.rows.rows().iter().enumerate().filter(|(_, row)| offered(&row.key)).map(|(row, _)| row).collect();
-        for row in rows {
-            model.rows.set(row, at, Cell::Text(TextValue::Known(text.clone())));
-        }
-    }
-    Valid::new(model)
-}
-
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
         Self { name, paint: Some(paint), art: None }
@@ -340,6 +329,10 @@ impl RowMut<'_> {
 
     pub fn target(self, need: Value) -> Self {
         self.set(col::TARGET, Cell::Value(need), "target")
+    }
+
+    pub fn pair_art(self, art: Art) -> Self {
+        self.set(col::OPP_ART, Cell::Art(art), "pair_art")
     }
 
     pub fn readout(self, readout: Readout) -> Self {
@@ -629,7 +622,7 @@ impl BarsBuilder {
 
     pub fn race(hour: i32, label: &str, format: Format) -> Self {
         let mut extra = vec![Column::new(col::VALUE, label).format(format.clone()), Column::new(col::TARGET, "Need").format(format.clone())];
-        extra.extend([col::READOUT, col::READOUT_NOTE, col::SHORTFALL].into_iter().map(|k| Column::new(k, k)));
+        extra.extend([col::READOUT, col::READOUT_NOTE, col::SHORTFALL, col::OPP_ART].into_iter().map(|k| Column::new(k, k)));
         let mut b = Self::with(Form::Race, hour, extra);
         b.spec.axis_format = format;
         b

@@ -298,7 +298,7 @@ fn the_war_histories_are_keyed_by_slot_a_function_of_the_recording_and_pinned() 
     }
 }
 
-fn gains(history: &dataset_fixtures::HistoryHours, last: i32) -> Vec<(i32, Gain)> {
+pub(crate) fn gains(history: &dataset_fixtures::HistoryHours, last: i32) -> Vec<(i32, Gain)> {
     let mut out = HistoryOut::new();
     let mut decoder = Decoder::default();
     let mut placed: BTreeSet<u64> = BTreeSet::new();

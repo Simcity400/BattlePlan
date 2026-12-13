@@ -176,9 +176,9 @@ impl Pen<'_, '_> {
             self.art(rect, a, st.art_radius, "Picture", Field::Art, names);
             return;
         }
-        self.marks.push(Mark::Fill { rect, radius: st.art_radius, ink: self.cx.ink(st.art_plate) });
-        let pad = st.art_plate_pad;
-        self.art(Rect::new(rect.x0 + pad, rect.y0 + pad, rect.x1 - pad, rect.y1 - pad), a, 0.0, "Picture", Field::Art, names);
+        let f = &self.cx.styles.frame;
+        self.marks.push(Mark::Fill { rect, radius: f.art_plate_radius, ink: self.cx.ink(f.art_plate) });
+        self.art(widget_core::art::plate_inset(rect, self.cx), a, 0.0, "Picture", Field::Art, names);
     }
 
     fn art(&mut self, rect: Rect, a: &Art, radius: f32, label: &'static str, field: Field, names: &mut Vec<(&'static str, Arc<str>)>) {
@@ -795,16 +795,15 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
 }
 
 pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> Columns {
-    let st = &cx.styles.card;
     let (x0, x1) = geo.span;
     let presence = Presence { media: m.picture.is_some() || m.pair_picture.is_some(), pair: m.pair.is_some(), sub: false, note: m.note.is_some() };
-    let own = Columns::fit(presence, 0.0, geo.meter_room, meter_spec, cx);
+    let own = Columns::fit(presence, crate::meter::row::Widths::default(), geo.meter_room, meter_spec, cx);
     let fits = if own.media.1 > height { height / own.media.1 } else { 1.0 };
     let media = (own.media.0 * fits, own.media.1 * fits);
     let ms = &cx.styles.meter;
     let beside = |w: f32, gap: f32| if w > 0.0 { w + gap } else { 0.0 };
-    let room = (x1 - x0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - geo.meter_figure - ms.track_min;
-    let name = st.meter_name.min(((x1 - x0) * st.meter_name_ratio).round()).min(room).max(0.0);
+    let room = (x1 - x0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - geo.meter_figure;
+    let name = geo.meter_widths.name_column(room, cx);
     Columns { media, pair: own.pair, note: own.note, names: geo.meter_names, ..columns(name, geo.meter_figure, height) }
 }
 

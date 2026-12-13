@@ -19,6 +19,7 @@ Use these words for these things.
 - **collector** is `collector.dll`, loaded into the game; it only reads game memory. **recorder** is the tray app (`battleplan-recorder.exe`) that attaches the collector and writes the recording. **recorder CLI** is `battleplan-cli dev record --out DIR`; agents record with it, never the tray app.
 - **spool** is the recoverable file written while recording. **recording** (or **replay**) is the published, indexed `.battleplan` file. **branch** is a continuous stretch of history; a load, a new session or a jump in time starts a new one.
 - **viewer** is the map. **dashboard** is the chart, table and timeline overview; `dashboard-core` is its contract and names no product. **desktop app** is the native program around both (`battleplan.exe`, package `app-shell`).
+- **popup** is a separate window that opens over the page from a widget, the map or another popup. It uses the time setting of the widget it came from (a popup's popup inherits it; with no widget behind it, it follows the timeline) and has no time control of its own; to show it independently, add it as its own widget. **drill-down** keeps the widget's own area and changes what that widget shows in place.
 
 ## Ways to hurt yourself
 

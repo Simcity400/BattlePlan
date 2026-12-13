@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
 use widget_core::legend_toggle;
-use widget_core::paint::{band, focus_ring, legend, legend_at, legend_places, rank_cues, sort_arrow};
+use widget_core::paint::{band, drawn_stamp, focus_ring, legend, legend_at, legend_places, rank_cues, rect_bits, sort_arrow};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -79,6 +79,10 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         out.node(Node::new(Key::of(("bars", "info")), Role::Label, *rect).name(line.to_string()));
     }
     let offset = l.rows_top - l.scroll;
+    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom);
+    let (y0, y1) = widget_core::list::beside_held(l.visible.iter().find(|p| p.held).map(|p| (offset + p.top, p.height)), (l.rows_top, rows_bottom));
+    let beside = Rect::new(rows.x0, y0, rows.x1, y1);
+    let beside_clip = out.b.clip(beside);
     let st = &cx.styles.bars;
     let ranking = spec.ranks && spec.form == Form::Race || matches!(spec.form, Form::Shares | Form::Paired);
     let cued = st.show_rank_cues && spec.cues && spec.form == Form::Race && l.geo.ranked;
@@ -87,16 +91,16 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
         if let Some(rect) = p.selected {
-            out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+            out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
             band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
             out.b.rect(p.ids.slot.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
         }
-        let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: true, axis: None, opacity: 1.0 });
+        let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
             if p.axes & (1 << ai) != 0 {
                 let key = p.ids.bar.child(ai);
-                out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: true, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
+                out.moving(Moving { key, x: a.origin, y: p.top, offset, glide: !p.held, axis: Some((axis_key(ai), a.sign)), opacity: 1.0 });
                 if !segmented(&p.marks, ai)
                     && let Some(length) = length(&p.marks, ai)
                 {
@@ -119,11 +123,13 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
             let _ = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
             keys
         });
+        let rows = if p.held { rows } else { beside };
+        out.b.set_clip(if p.held { clip } else { beside_clip });
         out.b.set_slot(row_slot);
         if p.head > 0 {
-            out.group(p.ids.head, p.head_stamp, |out| head(p, cx, out));
+            out.group(p.ids.head, drawn_stamp((p.head_stamp, rect_bits(rows))), |out| head(p, cx, out));
         }
-        out.group(p.ids.group, p.stamp, |out| row(l, p, &bars, cx, out));
+        out.group(p.ids.group, drawn_stamp((p.stamp, rect_bits(rows))), |out| row(l, p, &bars, rows, cx, out));
         if let Some(keys) = cue.filter(|_| cued) {
             let size = st.rank_cue_size;
             let x = l.geo.rank_x + cx.styles.ranked_row.rank_width + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
@@ -274,7 +280,7 @@ fn row_node(l: &BarsLayout, p: &Placed) -> Node {
     if p.section { node } else { node.value(p.spoken.printed.clone(), p.spoken.spoken.clone()) }
 }
 
-fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], rows: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let rk = p.key.as_str();
     let mut n = p.head as u32;
     for m in &p.marks[p.head..] {
@@ -287,8 +293,6 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], cx: &Ctx<'_>, out: &mut
     for (target, rect) in &p.areas {
         out.area(target.clone(), *rect);
     }
-    let rows = Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_end());
-
     for (ai, key) in bars.iter().enumerate().take(l.axes.len()) {
         let Some(key) = *key else { continue };
         let slot = out.b.select_slot(key);
@@ -333,8 +337,8 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
             let a = l.axes[ai];
             let half = match (*sign, a.sign > 0.0) {
                 (Sign::Any, _) => None,
-                (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, l.rows_top, l.body.x1, l.rows_end())),
-                (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(l.body.x0, l.rows_top, a.origin, l.rows_end())),
+                (Sign::Positive, true) | (Sign::Negative, false) => Some(Rect::new(a.origin, rows.y0, rows.x1, rows.y1)),
+                (Sign::Positive, false) | (Sign::Negative, true) => Some(Rect::new(rows.x0, rows.y0, a.origin, rows.y1)),
             };
             if let Some(h) = half {
                 let c = out.b.clip(h);

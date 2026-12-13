@@ -603,6 +603,22 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     assert_eq!(kept + folded, 40, "every sender is either shown or folded");
     let first: Vec<_> = d.layout.plan.entries.iter().take(3).map(|e| e.end.id()).collect();
     assert_eq!(first, vec!["C0000", "C0001", "C0002"], "the largest first, by the product's rule");
+    let cx = kit.cx();
+    let body = Rect::new(0.0, 0.0, 846.0, 360.0);
+    let mut focused = FlowState::default();
+    focused.list.focus = Some(others.clone());
+    focused.list.keyboard = true;
+    focused.list.focused = true;
+    let activate = widget_core::Input::Key { nav: widget_core::Nav::Activate, mods: widget_core::Mods::default(), time_ms: 0 };
+    let (opened, intents) = Flow::reduce(&m, &d.layout, &focused, &activate, &cx);
+    assert!(intents.is_empty() && opened.others == Some((Side::Left, 1)), "Others opens in place: {:?} {intents:?}", opened.others);
+    assert_eq!(Flow::back(Some(&m), &opened).map(|drill| drill.path), Some(vec!["other partners".to_owned()]), "with a way back");
+    let inside = draw_with(&kit, &m, None, &opened, body);
+    let lefts: Vec<String> = inside.layout.plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| e.end.id()).collect();
+    assert_eq!(lefts.first().map(String::as_str), Some(format!("C{kept:04}").as_str()), "the largest folded partner leads, the shown ones gone: {lefts:?}");
+    let again = inside.layout.plan.entries.iter().find(|e| e.end == End::Others(Side::Left)).map_or(0, |e| e.members.len());
+    assert_eq!(lefts.len() - usize::from(again > 0) + again, folded, "every folded partner is shown or folded again");
+    assert_eq!(Flow::leave(&opened).others, None, "Back returns to the largest");
     for w in (200..=440).step_by(20).map(|w| w as f32) {
         let d = draw(&kit, &m, w, 360.0);
         let Some(entry) = d.layout.plan.entries.iter().find(|e| e.end == End::Others(Side::Left)) else { continue };
@@ -620,34 +636,6 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
         assert!(d.layout.extent <= d.layout.viewport + 0.5, "at {w}x{h} the nodes fit the height ({} of {}), Others taking the rest", d.layout.extent, d.layout.viewport);
         assert!(d.layout.plan.entries.iter().any(|e| e.end == End::Others(Side::Left)), "and the rest fold into Others");
     }
-}
-
-#[test]
-fn activating_others_opens_its_folded_members_with_the_diagrams_own_total() {
-    let kit = Kit::new();
-    let m = many(40, None);
-    let d = draw(&kit, &m, 846.0, 360.0);
-    let cx = kit.cx();
-    let others = FlowTarget::Node(End::Others(Side::Left));
-    let key = |nav| widget_core::Input::Key { nav, mods: widget_core::Mods::default(), time_ms: 0 };
-    let mut state = FlowState::default();
-    for _ in 0..d.layout.stops.len() {
-        if Flow::pointed(&m, &state, &d.layout).as_ref() == Some(&others) {
-            break;
-        }
-        state = Flow::reduce(&m, &d.layout, &state, &key(widget_core::Nav::Down), &cx).0;
-    }
-    assert_eq!(Flow::pointed(&m, &state, &d.layout), Some(others.clone()));
-    let (_, intents) = Flow::reduce(&m, &d.layout, &state, &key(widget_core::Nav::Activate), &cx);
-    let [widget_core::Intent::OpenDetail(open)] = intents.as_slice() else { panic!("Others opens one detail: {intents:?}") };
-    assert_eq!(&*open.endpoint.0, crate::family::OTHERS);
-    assert_eq!(open.subject.0, others.id());
-    let facts = open.facts.as_ref().expect("the folded members travel with the activation");
-    let drawn = Flow::tooltip(&m, &d.layout, &others, None).unwrap();
-    assert_eq!(**facts, drawn, "the window shows what the diagram folded, with its own total and precision");
-    let folded = d.layout.plan.entries.iter().find(|e| e.end == End::Others(Side::Left)).unwrap().members.len();
-    assert_eq!(facts.rows.iter().filter(|r| r.indent).count(), folded);
-    assert_eq!(open.source, Some(drawn.anchor));
 }
 
 #[test]
@@ -1037,7 +1025,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
         }
         plan.push((g, revision, size, gives, pokes.clone()));
     }
-    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::PageDown, widget_core::Nav::Pin];
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::PageDown, widget_core::Nav::Escape];
     (0..plan.len())
         .map(|k| {
             let (g, revision, size, gives, pokes) = &plan[k];
@@ -1191,21 +1179,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let check = flow_kit(&kit, &summary, &refused, 0);
     let size = (846.0, 360.0);
     let step = |m: FlowModel, next: Option<FlowModel>, pokes: Vec<Poke>| Step { model: Some((v(m), next.map(v))), revision: 0, size, pokes };
-    let first = centred(known(26), known(14), known(74));
-    let mut probe = panel(size);
-    probe.set_model(v(first.clone()), None);
-    probe.rebuild(&kit.cx(), Fades::NONE);
-    let raj = {
-        let l = probe.layout().unwrap();
-        let p = l.placed(&ribbon("RAJ", "USA")).unwrap();
-        let c = inside(p)[0];
-        Point::new(c.x, c.y + l.offset())
-    };
     let shown_in = |p: &Panel<Flow>, s: &str, f: &str| p.drawn().into_iter().find(|d| &*d.subject == s && d.fact == f).map(|d| d.shown);
-    let pinned_raj = |p: &Panel<Flow>| match p.tooltip() {
-        Some(t) if t.title.contains("Raj") => Ok(()),
-        other => Err(format!("{:?}", other.map(|t| t.title))),
-    };
     let missing = move |p: &Panel<Flow>| match shown_in(p, "RAJ>USA", "amount") {
         Some(Shown::Missing) => Ok(()),
         other => Err(format!("{other:?}")),
@@ -1227,7 +1201,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         b.build().unwrap().into_model()
     };
     let facts = [
-        Expected { name: "pinning Raj's ribbon still names Raj after the senders reorder", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(raj), Poke::Key(widget_core::Nav::Pin)]), step(centred(known(5), known(90), known(74)), None, Vec::new())], holds: &pinned_raj },
         Expected { name: "an unread edge arriving as the next reading is drawn as missing", steps: vec![step(centred(known(26), known(14), known(74)), Some(centred(known(26), unread(), known(74))), Vec::new()), step(centred(known(26), unread(), known(74)), None, Vec::new())], holds: &missing },
         Expected { name: "a total above its flows is unaccounted", steps: vec![step(with_total, None, Vec::new())], holds: &unaccounted },
         Expected { name: "forty senders fold into Others, which lists them", steps: vec![step(many(40, None), None, Vec::new())], holds: &folded },
@@ -1624,7 +1597,7 @@ fn ribbons_and_bars_ease_on_the_shared_follower_and_each_label_follows_its_bar()
 
 fn countries(pairs: &[(&str, &str)], drilled: Option<&str>) -> Valid<FlowModel> {
     let mut b = if drilled.is_some() { FlowBuilder::centred(1, "Amount", Format::Integer) } else { FlowBuilder::bipartite(1, "Amount", Format::Integer) };
-    let into = |c: &str| widget_core::drill::Into { ids: vec![c.into()], name: c.into(), title: c.into() };
+    let into = |c: &str| widget_core::drill::Into { ids: vec![c.into()], name: c.into(), title: c.into(), view: None };
     let mut drill = widget_core::Drillable::default();
     if let Some(c) = drilled {
         b.node(&format!("c:{c}"), Side::Centre, Who::named(c)).country(text(c));
@@ -1813,7 +1786,7 @@ fn a_figure_without_room_takes_a_shorter_form_and_is_never_cut() {
 }
 
 #[test]
-fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_with_full_accessible_name() {
+fn flow_expands_label_columns_and_a_side_of_flags_shows_its_names_whole_or_its_flags_alone() {
     let kit = Kit::new();
     let cx = kit.cx();
     let long = "Democratic Republic of the Very Long Federation Name";
@@ -1884,13 +1857,13 @@ fn flow_expands_label_columns_and_keeps_every_country_name_when_one_overflows_wi
         Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
         _ => None,
     }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
-    assert!(named.len() == 1 && named[0].ends_with('\u{2026}') && long.starts_with(&format!("{} ", named[0].trim_end_matches('\u{2026}'))), "a country whose name does not fit whole beside its flag keeps its whole words that fit, with the ellipsis: {named:?}");
+    assert!(named.is_empty(), "a country whose name does not fit whole beside its flag shows the flag alone, never a cut name: {named:?}");
     assert_eq!(placed(l3, &node("l:long")).sem.name, long, "and still names itself");
     let russia: Vec<String> = placed(l3, &node("l:ru")).marks.iter().filter_map(|mk| match mk {
         Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
         _ => None,
-    }).filter(|s| s.chars().any(char::is_alphabetic)).collect();
-    assert_eq!(russia, ["Russia"], "a short name on the same side stays whole beside it");
+    }).filter(|s| s.chars().next().is_some_and(char::is_alphabetic)).collect();
+    assert!(russia.is_empty(), "and the flags on its side stand alone together, so no name looks missing: {russia:?}");
     let mut p4 = panel((900.0, 220.0));
     p4.set_model(m3, None);
     p4.rebuild(&cx, Fades::NONE);

@@ -106,35 +106,9 @@ fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_t
     let outcome_w = cx.text.width(outcome, &cx.ty(st.outcome_font));
     assert!(wide.label.1 - wide.label.0 >= sub_w, "a wide frame shows the lane's whole line: {:?} for {sub_w}", wide.label);
     assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
-    assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.plot_keep_width, "while the plot keeps its reading width: {:?}", wide.plot);
+    assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.time_plot_least, "while the plot keeps its least: {:?}", wide.plot);
     let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
-    assert!(tile.label.1 - tile.label.0 <= (540.0 * st.label_grow_ratio).floor() && tile.plot.1 - tile.plot.0 + tile.outcome.map_or(0.0, |o| o.1 - o.0 + st.outcome_gap) >= 540.0 * (1.0 - st.label_grow_ratio) - st.plot_gap - 1.0, "a tile's label column grows toward its widest line but never past its share, so the plot keeps half: {:?} {:?}", tile.label, tile.plot);
-}
-
-#[test]
-fn a_lane_line_too_long_for_its_column_wraps_into_the_height_a_fitted_body_gives_it() {
-    let kit = Kit::new();
-    let scale = Scale::new(2.4).unwrap();
-    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, kit.styles.frame.title_font, kit.styles.frame.fit_type_title_ratio);
-    let styles = FamilyStyles::at(scale);
-    let fitted = Ctx::new(&tokens, &styles, &kit.text, 0);
-    let sub = "Invader 0% · Cavalry Leader 0% · Urban Assault Specialist 19% · Skilled Staffer 53% · Ranger 47%";
-    let outcome = "241 fought · 99 won · 142 lost";
-    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
-    b.lane("career", text("Training")).sub(text(sub)).outcome(text(outcome));
-    b.run("career", "c", FIRST + 100 * DAY, None).label(text("Army 1")).paint(Paint::Series(0));
-    let m = b.build().unwrap().into_model();
-    let said = |cx: &Ctx<'_>, w: f32, h: f32| {
-        let d = draw_with(&kit, cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, h));
-        let p = d.layout.placed(&RowKey::from("career")).unwrap();
-        p.head.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).collect::<Vec<_>>()
-    };
-    let lines = said(&fitted, 1500.0, 700.0);
-    assert!(lines.iter().filter(|l| sub.contains(l.as_str())).count() >= 2, "the line wraps instead of being cut: {lines:?}");
-    assert_eq!(lines.iter().filter(|l| sub.contains(l.as_str())).cloned().collect::<Vec<_>>().join(" "), sub, "and reads whole: {lines:?}");
-    assert!(lines.iter().filter(|l| outcome.contains(l.as_str())).cloned().collect::<Vec<_>>().join(" ") == outcome, "the outcome reads whole too: {lines:?}");
-    let tile = said(&kit.cx(), 540.0, 300.0);
-    assert!(tile.iter().any(|l| l.ends_with('\u{2026}')), "a tile lane at one keeps one line, cut after a word: {tile:?}");
+    assert!(tile.plot.1 - tile.plot.0 >= kit.styles.frame.time_plot_least - 1.0, "a tile's label column takes what its line needs while the plot keeps its least: {:?} {:?}", tile.label, tile.plot);
 }
 
 #[test]
@@ -1542,7 +1516,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
         }
         plan.push((s, revision, size, gives, pokes.clone()));
     }
-    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Pin, Nav::Activate, Nav::Left, Nav::Right];
+    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Escape, Nav::Activate, Nav::Left, Nav::Right];
     (0..plan.len())
         .map(|k| {
             let (s, revision, size, gives, pokes) = &plan[k];
@@ -1755,19 +1729,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     probe.set_model(v(wars(h)), None);
     probe.rebuild(&kit.cx(), Fades::NONE);
     let summer = probe.layout().unwrap().lane_rect(&probe.layout().unwrap().lines[1]).centre();
-    let label = Point::new(probe.layout().unwrap().body.x0 + 4.0, summer.y);
-    let reordered = || {
-        let mut b = TimelineBuilder::new(h, FIRST);
-        b.lane("summer", text("Summer War")).flag(Art::new("flag:1", "BEL"));
-        b.lane("winter", text("Winter War")).flag(Art::new("flag:0", "ARV")).sub(text("Arvenia against Belmont"));
-        b.run("winter", "w", FIRST + 100 * DAY, Some(FIRST + 200 * DAY)).label(text("Winter War")).paint(Paint::Series(0));
-        b.run("summer", "s", FIRST + 300 * DAY, None).label(text("Summer War")).paint(Paint::Series(1));
-        b.build().unwrap().into_model()
-    };
-    let pinned_summer = |p: &Panel<Timeline>| match p.tooltip() {
-        Some(t) if t.title == "Summer War" => Ok(()),
-        other => Err(format!("{:?}", other.map(|t| t.title))),
-    };
     let ends_at_hour = move |p: &Panel<Timeline>| {
         let l = p.layout().ok_or("no layout")?;
         let live = &l.placed(&RowKey::from("summer")).ok_or("no lane")?.live;
@@ -1780,7 +1741,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     };
     let seeks = |p: &Panel<Timeline>| if p.state().flipped.is_empty() { Ok(()) } else { Err("a click changed state".to_owned()) };
     let facts = [
-        Expected { name: "pinning Summer War still names it after the lanes swap", steps: vec![step(wars(h), None, Vec::new()), step(wars(h), None, vec![Poke::Click(label), Poke::Key(Nav::Pin)]), step(reordered(), None, Vec::new())], holds: &pinned_summer },
         Expected { name: "an ongoing run ends at the displayed hour even when the next reading is far later", steps: vec![step(wars(h), Some(wars(h + YEAR)), Vec::new())], holds: &ends_at_hour },
         Expected { name: "a run through a recording gap draws plain", steps: vec![step(gapped(h, Since::Seen, Until::Seen), None, Vec::new())], holds: &gap_partial },
         Expected { name: "a click on a run acts by intent, not state", steps: vec![step(wars(h), None, Vec::new()), step(wars(h), None, vec![Poke::Click(summer)])], holds: &seeks },
@@ -1976,7 +1936,8 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
         _ => None,
     }).collect();
-    assert!(drawn.len() == 1 && drawn[0].ends_with('\u{2026}') && very_long.starts_with(&format!("{} ", drawn[0].trim_end_matches('\u{2026}'))), "a country lane whose name does not fit whole beside its flag keeps its whole words that fit and the ellipsis: {drawn:?}");
+    assert!(drawn.iter().all(|t| !t.chars().any(char::is_alphabetic)), "a country lane whose name does not fit whole beside its flag shows the flag alone, never a cut name: {drawn:?}");
+    assert!(d.scene.semantics().into_iter().any(|n| n.role == Role::ListItem && n.name == very_long), "and its whole name is still spoken");
 }
 
 #[test]
@@ -2046,7 +2007,7 @@ fn no_two_keyed_colours_one_timeline_draws_look_alike_and_each_run_is_drawn_in_i
 }
 
 #[test]
-fn lane_names_and_pair_names_show_whole_or_cut_after_whole_words_and_flags_alone_only_when_no_word_fits() {
+fn lane_names_and_pair_names_beside_flags_show_whole_together_or_leave_their_flags_alone() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
@@ -2058,27 +2019,23 @@ fn lane_names_and_pair_names_show_whole_or_cut_after_whole_words_and_flags_alone
     let m = b.build().unwrap().into_model();
     let whole = ["Civil war in Arvenia", "Civil war in the Grand Duchy of the Western Marches", "Arvenia", "Grand Duchy of the Western Marches"];
     let cx = kit.cx();
-    let mut cut = 0;
-    for w in [1400.0, 900.0, 640.0, 480.0] {
+    let (mut named, mut bare) = (0, 0);
+    for w in [1800.0, 1400.0, 900.0, 640.0, 480.0] {
         let d = draw_with(&kit, &cx, &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, w, 200.0));
-        for k in ["a", "b"] {
-            let said: Vec<String> = d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
+        let said = |k: &str| -> Vec<String> {
+            d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
                 Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
                 _ => None,
-            }).filter(|t| t.chars().any(char::is_alphabetic)).collect();
-            assert!(!said.is_empty(), "at {w} px lane {k} keeps a word of its name beside its flag: {said:?}");
-            for t in &said {
-                let kept = t.trim_end_matches('\u{2026}');
-                assert!(whole.contains(&t.as_str()) || (t.ends_with('\u{2026}') && whole.iter().any(|n| n.starts_with(&format!("{kept} ")))), "at {w} px {t:?} is whole or cut after a whole word with the ellipsis");
-                cut += usize::from(t.ends_with('\u{2026}'));
-            }
-        }
-        if w >= 1400.0 {
-            let a: Vec<String> = d.layout.placed(&RowKey::from("a")).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).collect();
-            assert!(a.contains(&"Civil war in Arvenia".to_owned()), "a short title stays whole beside a long one: {a:?}");
-        }
+            }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
+        };
+        let (a, b) = (said("a"), said("b"));
+        assert!(a.iter().chain(&b).all(|t| whole.contains(&t.as_str())), "at {w} px every name beside a flag is whole: {a:?} {b:?}");
+        assert_eq!(a.is_empty(), b.is_empty(), "at {w} px the lanes are named together or show their flags alone together: {a:?} {b:?}");
+        if a.is_empty() { bare += 1 } else { named += 1 }
     }
-    assert!(cut > 0, "some width shortens the long names after whole words");
+    assert!(named > 0 && bare > 0, "a wide timeline names its flags and a narrow one shows them alone: {named} {bare}");
+    let unnamed = draw_with(&kit, &kit.cx().naming(false), &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 1800.0, 200.0));
+    assert!(unnamed.layout.placed.iter().all(|p| p.head.iter().all(|mk| !matches!(mk, Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).any(char::is_alphabetic)))), "with country names off the flags stand alone however wide the timeline");
 }
 
 #[test]
@@ -2137,8 +2094,9 @@ fn war_titles_beside_their_flags_take_the_plots_spare_room_and_show_whole_at_the
 }
 
 #[test]
-fn a_compact_timeline_gives_its_names_room_from_the_plot_before_its_flags_stand_alone() {
+fn a_compact_timeline_shows_its_flags_alone_and_gives_their_names_room_to_the_plot() {
     let kit = Kit::new();
+    let st = &kit.styles.timeline;
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
     for (i, t) in ["Civil war in Arvenia", "Civil war in Free Belmont"].iter().enumerate() {
@@ -2153,7 +2111,21 @@ fn a_compact_timeline_gives_its_names_room_from_the_plot_before_its_flags_stand_
         let said: Vec<String> = d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk {
             Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
             _ => None,
-        }).filter(|t| t.starts_with("Civil")).collect();
-        assert!(!said.is_empty(), "at the compact size lane {k} keeps a word of its title: {said:?}");
+        }).filter(|t| t.chars().any(char::is_alphabetic)).collect();
+        assert!(said.is_empty(), "at the compact size lane {k} shows its flags alone rather than squeezing the plot: {said:?}");
     }
+    let flags = st.flag_w + st.media_gap + st.pair_gap + kit.cx().text.width("\u{2013}", &kit.cx().ty(st.sub_font)) + st.pair_gap + st.flag_w + st.media_gap;
+    assert!(d.layout.geo.label.1 - d.layout.geo.label.0 <= flags.max(st.label_min) + 1.0, "and the label column holds only the flags: {:?}", d.layout.geo.label);
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.group("axis", text("Axis")).opens(true).flag(flag("GER"));
+    b.run("axis", "r", FIRST + 10 * DAY, None).label(text("Axis"));
+    for (k, name) in [("ger", "German Reich"), ("boh", "Protektorat B\u{f6}hmen-M\u{e4}hren")] {
+        b.lane(k, text(name)).within("axis").flag(flag(&k.to_uppercase()));
+        b.run(k, "r", FIRST + 10 * DAY, None).label(text("Member"));
+    }
+    let factions = b.build().unwrap().into_model();
+    let d = draw(&kit, &factions, 330.0, 220.0);
+    let said = |k: &str| -> Vec<String> { d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).collect() };
+    assert!(said("ger").is_empty() && said("boh").is_empty(), "member countries show their flags alone at the compact size");
+    assert!(said("axis").iter().any(|t| t == "Axis"), "and an alliance under its leader's flag keeps its own name, which no flag says: {:?}", said("axis"));
 }

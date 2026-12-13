@@ -151,10 +151,6 @@ impl Family for HeatLanes {
         LanesState { list: state.list.settled(&layout.rows(model)), order, ..state.clone() }
     }
 
-    fn pinned(state: &LanesState, target: &LaneTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
-    }
-
     fn natural(model: &LanesModel, layout: &LanesLayout, _: &LanesState) -> Option<widget_core::natural::Natural> {
         (!crate::lanes::marks::says_nothing(model, layout)).then_some(layout.geo.natural)
     }
@@ -268,7 +264,7 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
     }
     if matches!(target, LaneTarget::Add) {
-        return None;
+        return layout.add.map(|r| Tooltip::new(crate::lanes::layout::ADD.to_owned(), None, Vec::new(), r));
     }
     if let (Some((hour, x)), LaneTarget::Run(..) | LaneTarget::Hole(..) | LaneTarget::Lane(_)) = (layout.hover, target) {
         return Some(crosshair(model, layout, target.lane(), hour, x));

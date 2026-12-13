@@ -253,7 +253,8 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("event-feed", &["default", "cards"]),
     ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
     ("faction-strength", &["race", "lines"]),
-    ("factories", &["race", "lines", "mix"]),
+    ("factories", &["race", "lines", "mix", "country", "sources"]),
+    ("fuel", &["default", "day"]),
     ("fuel-branches", &["bars", "time"]),
     ("game-score", &["table", "race", "lines"]),
     ("general-career", &["timeline", "dossier"]),
@@ -270,6 +271,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("raid-tally", &["race", "lines"]),
     ("resource-balance", &["bars", "time"]),
     ("special-projects", &["live", "history"]),
+    ("stability", &["default", "factors"]),
     ("territory", &["race", "lines", "share"]),
     ("trade-flows", &["flow", "table", "matrix"]),
     ("war-contribution", &["sides", "measure"]),
@@ -631,6 +633,44 @@ pub fn companion(view: &ViewRef) -> Option<ViewRef> {
     kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other))
 }
 
+pub fn over_time(view: &ViewRef) -> Option<&'static views::View> {
+    let kin = kin(&view.kind);
+    let shown = kin.iter().find(|other| other.view == view.view)?;
+    let ranked = shown.family == views::Family::Bars && shown.choose.is_none() && !spans_time(shown.program);
+    kin.iter().find(|other| ranked && spans_time(other.program) && other.options.iter().any(|spec| spec.name == views::common::COUNTRIES.name)).copied()
+}
+
+pub fn drawn(catalogue: &Catalogue, placement: &app_state::layout::Placement, sibling: &widget_data::drill::Sibling) -> Option<app_state::layout::Placement> {
+    let view = ViewRef { kind: placement.view.kind.clone(), view: sibling.view.to_string() };
+    let mut drawn = catalogue.placement(&view, placement.id, Some(placement.cell))?;
+    for (name, value) in &placement.options {
+        if let Some(kept) = drawn.options.get_mut(name) {
+            kept.clone_from(value);
+        }
+    }
+    for (name, value) in &sibling.options {
+        let value = value.to_string();
+        match drawn.options.get_mut(&**name) {
+            Some(held @ (OptionValue::Country(_) | OptionValue::NoCountry)) => *held = OptionValue::Country(Some(value)),
+            Some(held @ OptionValue::Countries(_)) => *held = OptionValue::Countries(vec![value]),
+            Some(held @ OptionValue::Choice(_)) => *held = OptionValue::Choice(value),
+            _ => {}
+        }
+    }
+    drawn.countries = placement.countries.clone();
+    drawn.reads = placement.reads;
+    drawn.zoom = placement.zoom;
+    drawn.time = sibling.hour.map_or(placement.time, app_state::layout::TimeMode::Pin);
+    drawn.title.clone_from(&placement.title);
+    Some(drawn)
+}
+
+pub fn unused_below(view: &ViewRef, drawn: &str) -> Vec<&'static str> {
+    let kin = kin(&view.kind);
+    let (Some(shown), Some(drawn)) = (kin.iter().find(|other| other.view == view.view), kin.iter().find(|other| other.view == drawn)) else { return Vec::new() };
+    shown.options.iter().map(|spec| spec.name).filter(|name| drawn.options.iter().all(|spec| spec.name != *name)).collect()
+}
+
 fn spans_time(program: views::Program) -> bool {
     matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HistoryTable(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
 }
@@ -762,6 +802,29 @@ mod tests {
         assert_eq!(of("war-contribution", "sides"), None, "a kind whose views are all at the hour has none");
         assert_eq!(of("political-power-spending-breakdown", "parts"), None, "a mosaic is the same hour laid otherwise, not more of the reading");
         assert_eq!(of("campaign-clock", "default"), None, "a kind of one view has none");
+    }
+
+    #[test]
+    fn a_drill_step_drawn_by_a_sibling_view_keeps_the_widgets_place_and_takes_the_steps_options() {
+        use app_state::layout::{Cell, OptionValue, PlacementId, Share, ViewRef};
+        use widget_data::drill::Sibling;
+        let catalogue = super::build();
+        let cell = Cell { x: Share::new(1, 3), y: 4, w: Share::new(1, 3), h: 9 };
+        let mut race = catalogue.placement(&ViewRef { kind: "factories".to_owned(), view: "race".to_owned() }, PlacementId(7), Some(cell)).unwrap();
+        race.options.insert("mode".to_owned(), OptionValue::Choice("built".to_owned()));
+        race.zoom = 125;
+        let lines = super::drawn(&catalogue, &race, &Sibling::new("lines", &[("countries", "GER")])).unwrap();
+        assert_eq!((lines.view.view.as_str(), lines.id, lines.cell, lines.zoom), ("lines", PlacementId(7), cell, 125), "the sibling view is drawn in the widget's own place");
+        assert_eq!(lines.options.get("mode"), Some(&OptionValue::Choice("built".to_owned())), "an option both views have keeps the widget's value");
+        assert_eq!(lines.options.get("countries"), Some(&OptionValue::Countries(vec!["GER".to_owned()])), "and the step names the country it shows");
+        let sources = super::drawn(&catalogue, &race, &Sibling::new("sources", &[("country", "GER#3"), ("group", "naval"), ("side", "From")])).unwrap();
+        assert_eq!((sources.options.get("country"), sources.options.get("group")), (Some(&OptionValue::Country(Some("GER#3".to_owned()))), Some(&OptionValue::Choice("naval".to_owned()))));
+        assert!(super::drawn(&catalogue, &race, &Sibling::new("nowhere", &[])).is_none(), "a view the kind does not have draws nothing");
+        assert_eq!((lines.time, super::drawn(&catalogue, &race, &Sibling::new("country", &[]).at(900)).map(|day| day.time)), (race.time, Some(app_state::layout::TimeMode::Pin(900))), "a step into one hour shows that hour; any other keeps the widget's time");
+        let of = |view: &str| super::over_time(&ViewRef { kind: "factories".to_owned(), view: view.to_owned() }).map(|sibling| sibling.view);
+        assert_eq!(of("race"), Some("lines"), "a country's bar opens the kind's over-time view for that country");
+        assert_eq!((of("lines"), of("country")), (None, None), "a view over time or of one country has no bar of a country to open");
+        assert_eq!(super::unused_below(&race.view, "sources"), ["mode", "types", "split", "top", "follow", "countries"], "the settings the sibling view does not have are held while it is drawn");
     }
 
     #[test]
@@ -910,13 +973,13 @@ mod tests {
         let race = |kind: &str| ViewRef { kind: kind.into(), view: "race".into() };
         let measures = |kind: &str| super::measure(&race(kind)).map(|spec| super::labelled(&race(kind), spec.name).into_iter().map(|(_, label)| label).collect::<Vec<_>>());
         assert_eq!(measures("army-size"), Some(vec!["Fielded Manpower", "Divisions", "Line Battalions", "Support Companies", "Strength", "Equipment Value"]));
-        assert_eq!(measures("factories"), Some(vec!["Available", "Built", "Top Bar"]));
+        assert_eq!(measures("factories"), Some(vec!["Available", "Built"]));
         assert_eq!(measures("air-force-size"), Some(vec!["Aircraft", "Air Wings", "Manpower", "Equipment Value"]));
         assert_eq!(measures("territory"), Some(vec!["States", "Provinces", "Victory Points", "Map Area"]));
         let none = std::collections::BTreeMap::new();
         assert_eq!(["army-size", "factories", "air-force-size", "territory"].map(|kind| super::measure_label(&race(kind), &none)), [Some("Fielded Manpower"), Some("Available"), Some("Aircraft"), Some("States")], "an unset measure reads its default");
-        let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("top-bar".to_owned()))]);
-        assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Top Bar"));
+        let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("built".to_owned()))]);
+        assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Built"));
         assert_eq!(super::measure(&ViewRef { kind: "ruling-party".into(), view: "default".into() }), None, "a view without a measure has no dropdown");
     }
 

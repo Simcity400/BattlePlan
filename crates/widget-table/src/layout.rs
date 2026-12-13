@@ -267,6 +267,7 @@ pub struct Placed {
     pub top: f32,
     pub height: f32,
     pub ghost: bool,
+    pub held: bool,
     pub marks: Vec<(u16, Mark)>,
     pub scrolled: Vec<(u16, Mark)>,
     pub areas: Vec<(TableTarget, Rect)>,
@@ -297,7 +298,6 @@ pub struct RowCx {
     pub open: Option<bool>,
     pub followed: bool,
     pub hovered: bool,
-    pub pinned: bool,
     pub focused: bool,
     pub cell_focus: Option<usize>,
     pub show_date: bool,
@@ -1034,7 +1034,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         && spec.paged.is_none()
         && pane.ghost.is_some()
         && extent + base <= viewport
-        && widget_core::natural::held(cx)
+        && widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()))
     {
         let (range, x, width) = (pane.lines.clone(), pane.x, pane.width);
         let mut more = n.saturating_add(((viewport - extent) / base).floor() as u32);
@@ -1056,8 +1056,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let frame = &cx.styles.frame;
     let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, titled, extent, y)).tighten(0.0, frame.row_tighten) };
-    let lines = if stacked { panes.iter().map(|p| p.geo.count).sum() } else { panes.iter().map(|p| p.geo.count).max().unwrap_or(0) };
-    let trim = if trim > 0.0 || feed.is_some() || spec.paged.is_some() { trim } else { -widget_core::natural::Rules::of(frame).grow(base, extent, lines, viewport) };
     if trim != 0.0 {
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (base, trim), &heights);
@@ -1095,11 +1093,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         (_, Some(beside)) => beside,
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
     };
-    let fit = if fit_reused { fit } else { names_beside_flags(model, fit, &order, &measured, cx) };
+    let fit = if fit_reused { fit } else { names_beside_flags(model, fit, &order, (&measured, sorted), cx) };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall).typed(),
+        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall),
     };
     let max_scroll_x = (fit.content - fit.room).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
@@ -1246,7 +1244,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 }
             }
             match kept {
-                Some((at, f, kept_top)) if at == i => placed.push(place_line(&g, was.as_mut(), p, p.line(f), kept_top, p.geo.height(f), false)),
+                Some((at, f, kept_top)) if at == i => placed.push(Placed { held: true, ..place_line(&g, was.as_mut(), p, p.line(f), kept_top, p.geo.height(f), false) }),
                 Some((_, f, _)) if f == i => {}
                 _ => placed.push(place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false)),
             }
@@ -1390,7 +1388,38 @@ pub fn view_width(cx: &Ctx<'_>) -> f32 {
     st.glyph_size + st.cell_pad_x + st.cell_pad_x
 }
 
-fn names_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
+fn names_beside_flags(model: &TableModel, fit: Fit, order: &Ordered, (drawn, sorted): (&[usize], Option<usize>), cx: &Ctx<'_>) -> Fit {
+    let mut out = named_beside_flags(model, fit, order, drawn, cx);
+    let mut shift = 0.0;
+    for c in &mut out.cols {
+        c.x -= shift;
+        let kind = model.look(c.column).kind;
+        if c.names || c.set || !matches!(kind, Kind::Who | Kind::Flags) || !flagged_column(model, c.column, drawn) {
+            continue;
+        }
+        let alone = fit::flags_alone(model, c.column, sorted, cx).ceil();
+        let less = (c.width - alone).max(0.0);
+        c.width -= less;
+        shift += less;
+        if c.pinned {
+            out.pinned_w -= less;
+        }
+    }
+    out.content -= shift;
+    out
+}
+
+fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
+    let flag = |row: usize| match model.rows.cell(row, column) {
+        TableCell::Who(w) => w.art.as_ref().map(|a| a.is_flag() || model.rows.info(row).country.as_deref() == Some(&*a.short)),
+        TableCell::Flags(_) => Some(true),
+        _ => None,
+    };
+    let mut seen = drawn.iter().filter_map(|&row| flag(row)).peekable();
+    seen.peek().is_some() && seen.all(|f| f)
+}
+
+fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
     for (ci, c) in fit.cols.iter_mut().enumerate() {
@@ -1403,28 +1432,30 @@ fn names_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: 
         if kind == Kind::Flags {
             c.names = shown.iter().all(|&row| match model.rows.cell(row, c.column) {
                 TableCell::Flags(crate::model::FlagList::Listed(items, _)) if items.len() == 1 => {
-                    items[0].name.text().is_none_or(|t| cx.shows_a_word(t.as_str(), st.name_font, b - a - st.flag_w - st.flag_gap))
+                    items[0].name.text().is_none_or(|t| cx.names_fit(t.as_str(), st.name_font, b - a - st.flag_w - st.flag_gap))
                 }
                 _ => true,
             });
             continue;
         }
-        let whole = order.lines.iter().filter(|l| l.is_row() && shown.contains(&(l.row as usize))).all(|l| {
+        let mut flagged = 0usize;
+        let some = order.lines.iter().filter(|l| l.is_row() && shown.contains(&(l.row as usize))).any(|l| {
             let row = l.row as usize;
-            let TableCell::Who(w) = model.rows.cell(row, c.column) else { return true };
+            let TableCell::Who(w) = model.rows.cell(row, c.column) else { return false };
             let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
-            let Some(art) = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some()) else { return true };
+            let Some(art) = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some()) else { return false };
+            flagged += 1;
             let info = model.rows.info(row);
             let indent = if Some(ci) == tree && (l.level > 1 || info.branch) { st.tree_indent * l.level as f32 } else { 0.0 };
             let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
             let facts = crate::facts::compose(model, row, c.column, None);
-            let Some(value) = facts.item(Field::Value) else { return true };
+            let Some(value) = facts.item(Field::Value) else { return false };
             let named = widget_core::format::name_or_tag(value.text().clone(), tag);
             let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
             let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-            cx.shows_a_word(&named.drawn, role, b - a - indent - art_w)
+            cx.names_fit(&named.drawn, role, b - a - indent - art_w)
         });
-        c.names = whole;
+        c.names = some || (flagged == 0 && cx.names);
     }
     fit
 }
@@ -1574,6 +1605,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         top,
         height,
         ghost,
+        held: false,
         marks: Vec::new(),
         scrolled: Vec::new(),
         areas: Vec::new(),
@@ -1651,6 +1683,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     q.stamp = row_stamp(now, before, q.stamp, context);
     q.line = line;
     q.top = top;
+    q.held = false;
     q.row = Some(row);
     q
 }
@@ -1819,7 +1852,6 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         open: info.branch.then(|| order::is_open(&model.rows, row, &g.state.open)),
         followed: model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
-        pinned: list.pinned.as_ref().and_then(TableTarget::row) == Some(key),
         focused,
         cell_focus,
         show_date,
@@ -1852,7 +1884,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     if info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.head_rule }));
     }
-    if (r.focused && r.cell_focus.is_none()) || (r.pinned && !r.focused) {
+    if r.focused && r.cell_focus.is_none() {
         p.marks.push((ROW, Mark::Focus { rect: band }));
     }
     p.areas.push((TableTarget::Row(l.key.clone()), band));

@@ -18,7 +18,7 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
-pub const WEAKER: f64 = 4.0;
+pub const UPDATE_SHARE: f64 = 0.5;
 pub const AFTER_UPDATE_NS: u64 = 1_250_000;
 pub const PROJECTION_THREADS: usize = 2;
 pub const UNDRAWN: &str = "couldn’t be drawn";
@@ -228,6 +228,7 @@ pub struct Dashboard {
 struct Turn {
     leaving: Vec<(WidgetId, f32)>,
     entering: Vec<(WidgetId, f32)>,
+    held: f32,
 }
 
 impl Turn {
@@ -246,6 +247,7 @@ impl Turn {
 
     fn enter(&mut self, id: WidgetId) {
         self.entering.push((id, 0.0));
+        self.held = 0.0;
     }
 
     fn shown(&self, id: WidgetId) -> f32 {
@@ -273,6 +275,7 @@ impl Turn {
             let _ = renderer.remove_widget(id);
         }
         self.entering.clear();
+        self.held = 0.0;
     }
 }
 
@@ -395,7 +398,7 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
 }
 
 pub fn update_budget(frame_rate: f64, spent: u64) -> u64 {
-    let frame = (1e9 / frame_rate / WEAKER) as u64;
+    let frame = (1e9 / frame_rate * UPDATE_SHARE) as u64;
     frame.saturating_sub(AFTER_UPDATE_NS).saturating_sub(spent)
 }
 
@@ -449,10 +452,6 @@ impl Dashboard {
         }
         self.scrubbed = Some((sample.generation, sample.branch, sample.position));
         Clock { generation: plain.generation.wrapping_add(self.epoch.wrapping_mul(EPOCH)), ..plain }
-    }
-
-    pub fn ask_again(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub fn set_analytics_updating(&mut self, role: Role, updating: Option<(Option<String>, String)>) {
@@ -976,16 +975,23 @@ impl Dashboard {
         !self.turn.is_empty()
     }
 
+    fn entering_unready(&self) -> bool {
+        self.widgets.iter().enumerate().filter(|(_, widget)| self.turn.entering.iter().any(|(id, shown)| *id == widget.id && *shown == 0.0)).any(|(at, _)| self.body(at).is_none_or(|body| matches!(body, Body::Loading { .. } | Body::Waiting)))
+    }
+
     pub fn turn_counts(&self) -> (usize, usize) {
         (self.turn.leaving.len(), self.turn.entering.len())
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, turn: f32, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, (turn, hold): (f32, f32), reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
         if !self.turn.is_empty() {
-            self.turn.step(if turn > 0.0 { dt / turn } else { 1.0 }, renderer);
-            self.apply_solo(renderer);
-            self.turn.entering.retain(|(_, shown)| *shown < 1.0);
+            self.turn.held += dt;
+            if self.turn.held >= hold || !self.entering_unready() {
+                self.turn.step(if turn > 0.0 { dt / turn } else { 1.0 }, renderer);
+                self.apply_solo(renderer);
+                self.turn.entering.retain(|(_, shown)| *shown < 1.0);
+            }
         }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
@@ -1156,6 +1162,27 @@ impl Dashboard {
 
     pub fn drilled(&self, at: usize) -> Option<(Vec<String>, String)> {
         self.hosted(at)?.drilled()
+    }
+
+    pub fn drilling(&self, placement: PlacementId) -> Option<widget_core::Drilling> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        Some(self.hosted(at)?.drilling())
+    }
+
+    pub fn drawn_by(&self) -> Vec<(PlacementId, widget_core::drill::Into)> {
+        (0..self.widgets.len()).filter_map(|at| Some((self.widgets[at].placement, self.drawn_by_at(at)?))).collect()
+    }
+
+    pub fn drawn_by_at(&self, at: usize) -> Option<widget_core::drill::Into> {
+        self.hosted(at)?.drilling().steps.pop().filter(|step| step.view.is_some())
+    }
+
+    pub fn drill(&mut self, placement: PlacementId, into: widget_core::drill::Into) {
+        if let Some(hosted) = self.hosted_of_mut(placement) {
+            let mut drilling = hosted.drilling();
+            drilling.drill(into);
+            hosted.set_drilling(drilling);
+        }
     }
 
     pub fn moves(&self) -> Vec<(PlacementId, String)> {

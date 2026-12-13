@@ -287,6 +287,24 @@ pub fn nav(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, current: b
     }
 }
 
+pub fn nav_item(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, current: bool, live: Live) {
+    let c = p.c;
+    let radius = c.nav_item_radius;
+    let fill = if current {
+        Some(c.shell_tint_band)
+    } else if live.active() || live.pressed {
+        Some(c.side_hover_band)
+    } else {
+        None
+    };
+    if let Some(role) = fill {
+        b.rect(key, rect, &RectStyle::fill(p.ink(role)).radius(radius));
+    }
+    if live.ring {
+        ring(b, p, key, rect, radius, true);
+    }
+}
+
 pub fn swatch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, colour: Option<Color>, radius: f32, live: Live) {
     let c = p.c;
     let rim = p.line();

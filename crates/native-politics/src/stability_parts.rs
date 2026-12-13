@@ -25,8 +25,8 @@ pub const REMAINDER: i64 = 2;
 pub const CLAMP: i64 = 3;
 pub const TOTAL: i64 = 4;
 
-pub const UNRECORDED: &str = "The measure's terms were not recorded at this read, so its parts are not known";
-pub const NO_KEY: &str = "This stability factor's name was not recorded";
+pub const UNRECORDED: &str = "Factors not recorded";
+pub const NO_KEY: &str = "Factor name not recorded";
 const OUT_OF_RANGE: &str = "The recorded part is out of range";
 const UNHELD: &str = "Some stability parts belong to a country that holds no tag at this hour; they are left out";
 
@@ -63,13 +63,13 @@ const INPUTS: [Input; 5] = [
     Input { table: TableId::CountryAppearance, columns: &APPEARANCE_FIELDS, keyed: false },
 ];
 
-pub static QUERY: Dataset = Dataset {
+pub static DATASET: Dataset = Dataset {
     descriptor: &STABILITY_PARTS,
     inputs: &INPUTS,
     stored: Stored::Chain,
     seed: Seed::Hour,
     series: false,
-    open: |_, facts| fold::lent(StabilityParts::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
+    open: |_, facts| fold::lent(StabilityParts::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 pub fn row_key(slot: u32, measure: u8, part: &str) -> RowKey {

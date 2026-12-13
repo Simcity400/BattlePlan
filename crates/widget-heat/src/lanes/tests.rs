@@ -107,7 +107,7 @@ fn scored(hour: i32, drilled: bool) -> Valid<LanesModel> {
     if hour > 119 {
         b.score("10", s + 120, None, known(900), known(0));
     }
-    let channel = widget_core::drill::Into { ids: vec![Arc::from("10")], name: Arc::from("English Channel"), title: Arc::from("English Channel Air Superiority") };
+    let channel = widget_core::drill::Into { ids: vec![Arc::from("10")], name: Arc::from("English Channel"), title: Arc::from("English Channel Air Superiority"), view: None };
     match drilled {
         true => b.drill(widget_core::Drillable { trail: vec![channel], ..widget_core::Drillable::default() }).ships(known(0), known(452)),
         false => b.drill(widget_core::Drillable { parts: vec![(Arc::from("10"), channel)], ..widget_core::Drillable::default() }),
@@ -304,7 +304,7 @@ fn a_finished_run_is_a_kept_group_and_only_the_open_run_moves() {
 }
 
 #[test]
-fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one() {
+fn a_region_name_is_whole_or_cut_after_a_whole_word_and_a_country_name_beside_its_flag_is_whole_or_left_out() {
     let kit = Kit::new();
     let s = jan_1936();
     let names = ["Strait of Gibraltar Approaches", "Western Mediterranean Sea", "Bay of Biscay"];
@@ -331,25 +331,34 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         }
     }
     assert!(cut > 0, "some width is narrow enough to shorten a name");
-    let mut flagged = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
-    for (tag, name) in [("GDW", "Grand Duchy of the Western Marches and the Northern Coastal Isles"), ("VES", "Vessin")] {
-        flagged.lane(tag, LaneHead::named(name).art(widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)));
-        flagged.run(tag, s, None, level(known(40)));
-    }
-    let flagged = flagged.build().unwrap();
-    let mut bare = 0;
-    for w in [520.0, 360.0, 300.0, 280.0, 250.0, 220.0, 200.0, 180.0] {
-        let d = draw::<HeatLanes>(&kit, &flagged, None, &LanesState::default(), body(w, 220.0));
-        let named: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect();
-        let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
-        for t in &named {
-            let kept = t.trim_end_matches('\u{2026}');
-            assert!(t.is_empty() || t == long || t == "Vessin" || (t.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} px a country's name {t:?} is whole or cut after a whole word");
+    let st = &kit.styles.heat_lanes;
+    let flagged = |pairs: &[(&str, &str)]| {
+        let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)));
+        for &(tag, name) in pairs {
+            b.lane(tag, LaneHead::named(name).art(widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)));
+            b.run(tag, s, None, level(known(40)));
         }
-        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px one lane is named and another shows its flag alone: {named:?}");
-        bare += usize::from(named.iter().any(|t| t.ends_with('\u{2026}')));
+        b.build().unwrap()
+    };
+    let countries = flagged(&[("KOR", "Korrland of the Upper Valleys"), ("VES", "Vessin")]);
+    let said = |l: &LanesLayout| -> Vec<String> { l.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()).collect() };
+    let (mut named_at, mut bare_at) = (0, 0);
+    for w in [1400.0, 900.0, 520.0, 360.0, 280.0, 220.0, 180.0] {
+        let d = draw::<HeatLanes>(&kit, &countries, None, &LanesState::default(), body(w, 220.0));
+        let named = said(&d.layout);
+        assert!(named.iter().all(|t| !t.contains('\u{2026}')), "at {w} px no country name beside its flag is cut: {named:?}");
+        assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px the lanes are named together or show their flags alone together: {named:?}");
+        let beside = d.layout.geo.name_x1 <= d.layout.geo.plot.x0;
+        if named.iter().all(String::is_empty) {
+            assert!(!beside || d.layout.geo.name_x1 - d.layout.geo.body.x0 <= st.flag_w + st.flag_gap + st.remove_size + st.pad + 0.5, "at {w} px flags alone keep no empty name column, so the lanes have the room");
+            bare_at += 1;
+        } else {
+            named_at += 1;
+        }
     }
-    assert!(bare > 0, "some width shortens the long name rather than dropping Vessin's with it");
+    assert!(named_at > 0 && bare_at > 0, "a wide frame names its flags and a narrow one shows them alone: {named_at} {bare_at}");
+    let unnamed = HeatLanes::layout(&countries, None, &LanesState::default(), body(1400.0, 220.0), &kit.cx().naming(false));
+    assert!(said(&unnamed).iter().all(String::is_empty), "with country names off the flags stand alone however wide the frame");
     let tile = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.name_x1;
     let wide = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(1600.0, 600.0));
     for p in &wide.layout.visible {
@@ -357,8 +366,9 @@ fn a_narrow_lane_name_shows_whole_or_cut_after_a_whole_word_and_never_inside_one
         let t: String = t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect();
         assert!(names.contains(&t.as_str()), "a wide frame has room for every lane's whole name: {t:?}");
     }
-    assert!(wide.layout.geo.plot.width() >= kit.styles.frame.plot_keep_width, "and its plot keeps its reading width");
-    assert!(tile > body(520.0, 220.0).x0 + kit.styles.heat_lanes.name_width, "a tile's name column grows past its standard width toward its longest name while the plot keeps its least");
+    assert!(wide.layout.geo.plot.width() >= kit.styles.frame.time_plot_least, "and its plot keeps its least");
+    let tile_plot = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.plot.width();
+    assert!(tile > body(520.0, 220.0).x0 && tile_plot >= kit.styles.frame.time_plot_least - 1.0, "a tile's name column grows toward its longest name while the plot keeps its least");
 }
 
 #[test]
@@ -636,7 +646,7 @@ fn steps_of(spec: Spec, changes: &[(Change, Vec<(u8, f32, f32)>)], with_next: bo
         }
         plan.push((s, revision, size, gives, pokes.clone(), names));
     }
-    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Pin, widget_core::Nav::Activate];
+    let navs = [widget_core::Nav::Down, widget_core::Nav::Up, widget_core::Nav::End, widget_core::Nav::Home, widget_core::Nav::Escape, widget_core::Nav::Activate];
     let build = |s: &Spec, names: &[String]| {
         let mut m = model_of(s);
         if !names.is_empty() && !m.lanes.is_empty() {
@@ -1120,7 +1130,7 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
     assert_eq!(ph.date.label, "1 Jan 1940");
     assert!(ph.rect.x1 <= rest.layout.geo.plot.x1, "playhead chip stays within the plot column");
     assert!(!rest.layout.gap_bridges.is_empty(), "shared recording gap bridges across visible lanes");
-    let clear = kit.styles.heat_lanes.date_chip_clear;
+    let clear = kit.styles.date_chip.clear;
     for t in &rest.layout.ticks {
         assert!(t.x + t.text.width <= ph.rect.x0 - clear || t.x >= ph.rect.x1 + clear, "axis tick overlaps playhead chip");
     }
@@ -1200,14 +1210,16 @@ fn a_lane_dragged_down_saves_the_order_its_cross_removes_it_and_add_region_opens
             assert_eq!(intents, [Intent::Rows { option: crate::PICKS.into(), keys: keys(&["1", "3"]) }], "removing a lane picks the remaining regions, in their order");
         }
     }
-    let (top, text) = l.add.as_ref().expect("+ Add Region ends the lanes");
-    let add = Rect::new(l.geo.body.x0, l.geo.rows_top + top, l.geo.body.x0 + text.width, l.geo.rows_top + top + kit.styles.heat_lanes.add_height);
+    let add = l.add.expect("a plus beside the time axis adds a region");
+    assert!(add.y0 >= l.geo.axis.y0 && add.y1 <= l.geo.axis.y1 && add.x1 <= l.geo.axis.x0, "it sits in the empty corner beside the axis, so no row below the lanes is kept for it: {add:?}");
+    assert_eq!(l.geo.extent, l.geo.lanes_extent, "the lanes end at their last lane");
+    assert_eq!(super::family::tooltip(&m, l, &LaneTarget::Add).map(|t| t.title).as_deref(), Some(crate::lanes::layout::ADD), "its hover says what it does");
     let mut state = LanesState::default();
     for input in [Input::Press { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }, Input::Release { at: add.centre(), over: hit(LaneTarget::Add, add), button: Button::Primary }] {
         let (next, intents) = HeatLanes::reduce(&m, l, &state, &input, &cx);
         state = next;
         if matches!(input, Input::Release { .. }) {
-            assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Measure)], "+ Add Region opens the Regions picker");
+            assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Measure)], "the plus opens the Regions picker");
         }
     }
 }
@@ -1385,7 +1397,7 @@ fn regions(drilled: bool) -> Valid<LanesModel> {
     let hour = s + 140;
     let mut b = LanesBuilder::new(hour, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
     b.scored("Air Score");
-    let into = |k: &str, n: &str| widget_core::drill::Into { ids: vec![Arc::from(k)], name: Arc::from(n), title: Arc::from(format!("{n} Air Superiority")) };
+    let into = |k: &str, n: &str| widget_core::drill::Into { ids: vec![Arc::from(k)], name: Arc::from(n), title: Arc::from(format!("{n} Air Superiority")), view: None };
     let lanes: &[(&str, &str)] = if drilled { &[("2", "Belarus")] } else { &[("1", "Northern France"), ("2", "Belarus"), ("3", "Novgorod")] };
     for (k, n) in lanes {
         b.lane(k, LaneHead::named(n));
@@ -1480,12 +1492,12 @@ fn a_lane_name_column_grows_to_its_longest_name_before_the_plot_shrinks_below_it
         b.run(&k, s, None, level(known(40)));
     }
     let m = b.build().unwrap();
-    let st = &kit.styles.heat_lanes;
     for w in [560.0, 420.0, 360.0] {
         let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(w, 220.0));
         let plot = d.layout.geo.plot.width();
         let cut: Vec<String> = d.layout.visible.iter().filter_map(|p| p.name.as_ref()).map(|(_, _, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()).filter(|t| t.ends_with('\u{2026}')).collect();
-        assert!(cut.is_empty() || plot <= st.plot_min + 1.0, "at {w} px a name is cut ({cut:?}) while the plot keeps {plot} pt, more than its least {}", st.plot_min);
-        assert!(plot >= st.plot_min - 1.0 || d.layout.geo.stacked, "at {w} px the plot keeps its least width: {plot}");
+        let least = kit.styles.frame.time_plot_least;
+        assert!(cut.is_empty() || plot <= least + 1.0, "at {w} px a name is cut ({cut:?}) while the plot keeps {plot} pt, more than its least {least}");
+        assert!(plot >= least - 1.0 || d.layout.geo.stacked, "at {w} px the plot keeps its least width: {plot}");
     }
 }

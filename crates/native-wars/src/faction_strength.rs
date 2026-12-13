@@ -5,7 +5,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape, handover};
-use game_model::factories::{Group, Unknown, available, built, top_bar};
+use game_model::factories::{Group, Unknown, available, built};
 use replay_data::rows::TableId;
 
 use crate::factions::link;
@@ -64,7 +64,6 @@ pub static FACTION_STRENGTH: Descriptor = Descriptor {
 pub enum Count {
     Free,
     Built,
-    TopBar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +78,6 @@ pub const fn measure(measure: &str, count: &str, territory: &str, rule: &str) ->
     let owned = matches!(rule.as_bytes(), b"owned");
     let (count, factories) = match count.as_bytes() {
         b"built" => (Count::Built, "Built Factories"),
-        b"topBar" => (Count::TopBar, "Top Bar Factories"),
         _ => (Count::Free, "Available Factories"),
     };
     let (field, label, unit) = match (measure.as_bytes(), territory.as_bytes(), owned) {
@@ -135,7 +133,6 @@ pub fn member_count(count: Count, figures: [Option<i64>; 17]) -> Result<i64, Unk
     match count {
         Count::Free => available(groups, [figures[12], figures[13], figures[14], figures[15], figures[16]]),
         Count::Built => summed(built),
-        Count::TopBar => summed(top_bar),
     }
 }
 

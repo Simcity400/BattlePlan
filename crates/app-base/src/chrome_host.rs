@@ -139,10 +139,10 @@ pub struct Shown<'a> {
     pub map_loading: Option<String>,
     pub page_note: Option<PageNote>,
     pub map_pane_cut: Option<String>,
-    pub pin_calendar: Option<&'a crate::ui_types::PinCalendar>,
     pub updating: Option<&'a UpdatingRecording>,
     pub map_tile: Option<egui::Rect>,
     pub grid_height: f32,
+    pub grid_inset: f32,
     pub semantics: &'a [crate::access::Frame],
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_data::Tooltip, egui::Rect, egui::Rect)],
@@ -234,7 +234,7 @@ pub trait ChromeHost: PreparedPass {
     fn causes(&self) -> &[String];
     fn run(&mut self, shown: &Shown<'_>, events: Vec<egui::Event>, size: Pixels, pixels_per_point: f32, zoom: f32, dt: f64, focused: bool) -> Out;
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: Pixels, scale: (f32, f32), focused: bool) -> Out;
-    fn main_rect(&self) -> Option<scene_marks::Rect>;
+    fn main_corner(&self) -> f32;
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
     fn drawn_bounds(&self) -> Option<scene_marks::Rect>;

@@ -80,7 +80,6 @@ struct PickerSession {
     scroll_target: Option<f32>,
     reveal_selected: bool,
     last_frame: u64,
-    widest: Option<(usize, f32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -165,7 +164,9 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
         None => Style { size: Size { width: auto(), height: length(m.kit.menu.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) },
     };
     let state = crate::menu::build::RowState { selected: entry.selected, check: true, ..Default::default() };
+    let mut cut = false;
     let (response, ()) = m.menu_row(id, &state, style, |m, response| {
+        cut = response.rect.width() > 0.0 && row_width(m, entry) > response.rect.width() + 0.5;
         let highlighted = response.hovered() || response.has_focus() || active || sole;
         if entry.tag.is_some() || entry.art.is_some() {
             let art = flag_art(entry.art, entry.tag.unwrap_or(entry.key));
@@ -201,6 +202,10 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
         }
     });
     m.light(id, active || sole);
+    let response = match entry.name {
+        Some(name) if cut => kit_ui::on_hover_tooltip(response, &m.kit, name, false),
+        _ => response,
+    };
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::Button, true, entry.accessible.as_ref());
         info.selected = entry.selected.then_some(true);
@@ -220,17 +225,9 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     let mut state = ctx.data(|data| data.get_temp::<PickerSession>(session_key)).unwrap_or_default();
     let fresh = m.scope.just_opened || state.last_frame.saturating_add(1) < frame_nr;
     if fresh {
-        state = PickerSession { query: String::new(), active: None, list_focused: false, scroll_top: 0.0, scroll_target: None, reveal_selected: !config.multi, last_frame: frame_nr, widest: None };
+        state = PickerSession { query: String::new(), active: None, list_focused: false, scroll_top: 0.0, scroll_target: None, reveal_selected: !config.multi, last_frame: frame_nr };
     }
     state.last_frame = frame_nr;
-    let widest = match state.widest {
-        Some((count, width)) if count == entries.len() => width,
-        _ => {
-            let width = widest_row(m, entries);
-            state.widest = Some((entries.len(), width));
-            width
-        }
-    };
 
     let before_query = state.query.clone();
     let (search, cleared) = search_row(m, &mut state.query, config.search_placeholder, config.search_label, search_id);
@@ -346,7 +343,7 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     } else if filtered.is_empty() && config.error.is_none() {
         quiet(m, &kit_ui::Status::new(kit_ui::StatusTone::Quiet, if state.query.trim().is_empty() { config.empty_message } else { config.no_match }));
     } else if !filtered.is_empty() {
-        m.boxed(Style { min_size: Size { width: length(widest), height: auto() }, ..build::column(0.0) }, |m| {
+        m.column(0.0, |m| {
             for (idx, entry) in filtered.iter().enumerate().take(lead) {
                 if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
                     picked = Some(action_of(entry));
@@ -380,17 +377,15 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     picked
 }
 
-fn widest_row(m: &Menu<'_>, entries: &[PickerEntry<'_>]) -> f32 {
+fn row_width(m: &Menu<'_>, entry: &PickerEntry<'_>) -> f32 {
     let c = m.kit.c;
-    let words = entries
-        .iter()
-        .map(|entry| match (entry.name, entry.tag) {
-            (Some(name), Some(tag)) => m.width(name, TypeRole::Body) + c.picker_row_gap + m.width(tag, TypeRole::LabelStrong),
-            (Some(name), None) => m.width(name, TypeRole::Body),
-            (None, tag) => m.width(tag.unwrap_or(entry.key), TypeRole::BodyStrong),
-        })
-        .fold(0.0, f32::max);
-    (c.picker_row_pad_x + c.picker_row_flag_width + c.picker_row_gap + words + c.picker_row_gap + c.picker_icon_size + c.picker_row_pad_x).ceil()
+    let words = match (entry.name, entry.tag) {
+        (Some(name), Some(tag)) => m.width(name, TypeRole::Body) + c.picker_row_gap + m.width(tag, TypeRole::LabelStrong),
+        (Some(name), None) => m.width(name, TypeRole::Body).max(entry.note.map_or(0.0, |note| m.width(note, TypeRole::Label))),
+        (None, tag) => m.width(tag.unwrap_or(entry.key), TypeRole::BodyStrong),
+    };
+    let lead = if entry.tag.is_some() || entry.art.is_some() || entry.leading_icon.is_some() { c.picker_row_flag_width + c.picker_row_gap } else { 0.0 };
+    (c.picker_row_pad_x + lead + words + c.picker_row_gap + m.kit.menu.icon + c.picker_row_pad_x).ceil()
 }
 
 pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> Option<String> {
@@ -535,7 +530,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
             let anchor = kit_ui::AnchorRect::of(egui::Rect::from_min_size(egui::pos2(16.0, 16.0), Vec2::new(120.0, 32.0)));
-            let config = kit_ui::PopoverConfig::new(pop, anchor, "Choose Country").width(kit.c.header_picker_width);
+            let config = kit_ui::PopoverConfig::new(pop, anchor, "Choose Country").width(kit.c.country_menu_width);
             if let Some(body) = body.take() {
                 let _ = crate::menu::popover(ui.ctx(), kit, config, |m| chosen = body(m));
             }
@@ -617,10 +612,16 @@ mod tests {
     }
 
     #[test]
-    fn picker_virtualizes_1500_countries_and_names_missing_art() {
+    fn picker_virtualizes_1500_countries_names_missing_art_and_cuts_a_long_name_instead_of_widening() {
         let (kit, ctx) = harness();
+        let long = "Federal Republic of Kabardins and Karachay-Balkars";
+        let named = |i: usize| match i {
+            0 => None,
+            3 => Some(long.to_owned()),
+            i => Some(format!("Country {i:04}")),
+        };
         let countries: Vec<crate::header::Country> = (0..1_500)
-            .map(|i| crate::header::Country { selectable: true, tag: format!("Z{i:02}"), slot: i as u32, name: (i > 0).then(|| format!("Country {i:04}")), name_missing: (i == 0).then(|| "No recorded name".into()), art: (i > 0).then(|| Arc::from(format!("flag-chain/1/Z{i:02}"))) })
+            .map(|i| crate::header::Country { selectable: true, tag: format!("Z{i:02}"), slot: i as u32, name: named(i), name_missing: (i == 0).then(|| "No recorded name".into()), art: (i > 0).then(|| Arc::from(format!("flag-chain/1/Z{i:02}"))) })
             .collect();
         let entries: Vec<PickerEntry<'_>> = countries.iter().filter_map(|c| country_entry(c, false)).collect();
         let pop = Id::new("big_picker");
@@ -649,5 +650,12 @@ mod tests {
             })
             .collect();
         assert!(texts.contains(&"Z00") && !texts.iter().any(|text| text.contains("not recorded")), "an unnamed country row shows its tag and no note");
+        let sheet = sheets.iter().find(|sheet| sheet.laid.items.iter().any(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == long))).expect("the long name is in sight");
+        let cut = sheet.laid.items.iter().find_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } if text == long => Some(placed.rect),
+            _ => None,
+        });
+        let whole = crate::menu::measure(&ctx).width(long, &kit.tokens.type_scale.get(TypeRole::Body));
+        assert!(cut.is_some_and(|cut| cut.width() < whole && cut.x1 <= sheet.laid.size.0), "the long name is cut inside the menu's width rather than widening it: {cut:?} of {whole} in {}", sheet.laid.size.0);
     }
 }

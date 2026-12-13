@@ -7,7 +7,7 @@ use views::series::Labels;
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Slice, Stepping, View};
 use widget_data::date::format_day;
 use widget_data::model::Valid;
-use widget_data::{Direction, Fixed, Format, Text, TextValue, Value};
+use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
 use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::active_research_view::FOLDERS_OPTION;
@@ -15,8 +15,9 @@ use crate::history::{TECHNOLOGIES, lane_slot_index, run_tech_id, spot, Spot};
 use crate::research_view::{CHOOSE, COMPLETED, IN_PROGRESS, Journal, NO_HOLDERS, NOT_HISTORY, clip_run_to_stints, day, first_observed, live_slots_for, replay_gains, resolve_viewer, tech_folders_map};
 
 pub const RESEARCHING: &str = "Researching";
-pub const NOT_EXACT: &str = "The recording saw this research start or finish only between readings, so its days are not known exactly.";
-const NO_OUTCOME: &str = "The recording holds no outcome for this research.";
+pub const BETWEEN_READS: &str = "Between reads";
+pub const BEFORE_RECORDING: &str = "Before recording";
+const NO_OUTCOME: &str = "No outcome";
 const EMPTY: &str = "No Research Yet";
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
 
@@ -25,6 +26,7 @@ struct Researched {
     tech: u64,
     slot: u32,
     started: i32,
+    before: bool,
     completed: Option<i32>,
     days: Value,
 }
@@ -78,21 +80,32 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             continue;
         }
         let started = journal.origin(run.id).map_or(head.start, |(origin, _)| first_observed(origin).max(first));
+        let began = journal.origin(run.id).map_or(run.id, |(origin, _)| origin);
+        let seen_starting = journal.endings.get(&began).is_some_and(|ended| ended.ending.start_exact);
+        let before = !seen_starting && day(started) == day(first);
         let (completed, days) = match status {
             COMPLETED => {
                 let by = journal.endings.get(&run.id).map_or(tail.end.unwrap_or(hour), |ended| ended.by);
-                (Some(by), journal.took(run.id).map_or_else(|| Value::NotRecorded(reason(NOT_EXACT)), whole))
+                let span = day(by) - day(started);
+                let days = match journal.took(run.id) {
+                    Some(took) => whole(took),
+                    None if before => Value::partial(Fixed::integer(i128::from(span)), reason(BEFORE_RECORDING), Bound::AtLeast),
+                    None => Value::partial(Fixed::integer(i128::from(span)), reason(BETWEEN_READS), Bound::Partial),
+                };
+                (Some(by), days)
             }
+            _ if before => (None, Value::partial(Fixed::integer(i128::from(day(hour) - day(started))), reason(BEFORE_RECORDING), Bound::AtLeast)),
             _ => (None, whole(day(hour) - day(started))),
         };
-        researched.push(Researched { key: format!("{}#{}", run.key, run.id), tech, slot: lane_slot_index(run.lane), started, completed, days });
+        researched.push(Researched { key: format!("{}#{}", run.key, run.id), tech, slot: lane_slot_index(run.lane), started, before, completed, days });
     }
     let (_, live_progress) = live_slots_for(beside, &tag);
     let tech_labels = Labels::from(beside, &TECHNOLOGIES);
     let mut b = TableBuilder::new(hour);
     let who = b.who("technology", "Technology").pinned().id();
     let slot = b.figure("slot", "Slot", Format::Integer).priority(2).id();
-    let started = b.date("started", "Started").priority(1).id();
+    let started_order = b.figure("sort:started", "Started", Format::Integer).hidden().keep().unsortable().id();
+    let started = b.text("started", "Started").sort_by(started_order).priority(1).id();
     let order = b.figure("sort:completed", "Completed", Format::Integer).hidden().keep().unsortable().id();
     let completed = b.text("completed", "Completed").sort_by(order).id();
     let days = b.figure("days", "Days", Format::Integer).priority(3).id();
@@ -121,7 +134,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let row = b.row(&r.key)
             .who(who, named)
             .value(slot, whole(i32::try_from(r.slot).unwrap_or(i32::MAX).saturating_add(1)))
-            .date(started, whole(r.started))
+            .text(started, said(if r.before { format!("< {}", format_day(first)) } else { format_day(r.started) }))
+            .value(started_order, whole(r.started))
             .value(order, whole(r.completed.unwrap_or(i32::MAX)));
         let row = match progress {
             Some(progress) => row.text_note(completed, shown, progress),

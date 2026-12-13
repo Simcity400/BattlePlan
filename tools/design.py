@@ -1146,7 +1146,7 @@ class Gen:
         self.w("    ],")
         self.w(
             f"    hover: HoverDesign {{ glow: {colour(hover['glow'], 'lens.hover.glow')}, lift: {per_mode(hover['lift'], 'lens.hover.lift', unit)}, "
-            f"raise: {real(hover['raise'], 'lens.hover.raise')}, shadow: {self.role('ElevationRole', hover['shadow'], 'lens.hover.shadow')}, "
+            f"shadow: {self.role('ElevationRole', hover['shadow'], 'lens.hover.shadow')}, "
             f"press_scale: {positive(hover['pressScale'], 'lens.hover.pressScale')}, press_lift: {unit(hover['pressLift'], 'lens.hover.pressLift')} }},"
         )
         self.w(

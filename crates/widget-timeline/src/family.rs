@@ -113,6 +113,10 @@ impl Family for Timeline {
         rest.over.as_ref().map(|h| h.target.clone())
     }
 
+    fn wheels(layout: &TimelineLayout, at: Point) -> bool {
+        over_axis(layout, at)
+    }
+
     fn pointed(model: &TimelineModel, state: &TimelineState, layout: &TimelineLayout) -> Option<TimelineTarget> {
         state.list.pointed(&layout.rows(model))
     }
@@ -124,10 +128,6 @@ impl Family for Timeline {
     fn settle(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState) -> TimelineState {
         let flipped = state.flipped.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
         TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref()), flipped, legend_open: state.legend_open }
-    }
-
-    fn pinned(state: &TimelineState, target: &TimelineTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
     }
 
     fn natural(_: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<widget_core::natural::Natural> {

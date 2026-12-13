@@ -439,6 +439,8 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     assert_eq!(&*model.rows.columns()[chip_col].label, "Broken");
     assert_eq!((text_at("0>2", fact_col("Started")), text_at("0>2", chip_col)), (Some(day(0)), Some(day(0))), "its hover dates the attempt and the break");
     assert_eq!((text_at("0>1", fact_col("Started")), text_at("0>1", chip_col)), (Some(day(0)), None), "a cipher not broken has no break date");
+    let sub_col = model.rows.column(mcol::SUB);
+    assert!(sub_col.is_none_or(|c| text_at("0>1", c).is_none() && text_at("1>0", c).is_none()), "a cipher under its status heading does not repeat the status beneath its name");
 
     let chosen = |tag: &str, role: Option<&str>| {
         let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];

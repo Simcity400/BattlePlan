@@ -14,7 +14,7 @@ use crate::templates::TEMPLATES;
 pub const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
     label: "Expeditionary Forces Count For",
-    kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
+    kind: OptionKind::Choice { choices: &[("host", "Commanding Country"), ("owner", "Sending Country")], default: "host" },
 };
 
 pub const DETAIL: &str = "game:division-designer";

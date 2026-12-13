@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use app_details::details::leaders::{
-    self, BATTLES, CLOSE_NAME, COLUMNS, COMMAND, COMMANDER, COMMANDING_SINCE, COUNTRY, EARLIER_COMMAND, EXPERIENCE, Fold, Hit, IN_SERVICE, LIVE, LOST, Laid, Menu,
-    NEXT_NAME, NO_COMMAND, NO_TRAINING, NO_TRAITS, ONE, PIN_DATE, PIN_NAME, PINNED_AT, PORTRAIT, PREV_NAME, Paint, RANK, READING_DOSSIER, SERVICE, SETTINGS_NAME,
-    SKILL, STATUS, TIME_NAME, TRAIT_EXPERIENCE, TRAITS, TRY_AGAIN, TWO, WON, assignment_dates, career_of, contains, experience_figure, format_int, key,
+    self, BATTLES, CLOSE_NAME, COLUMNS, COMMAND, COMMANDER, COMMANDING_SINCE, COUNTRY, EARLIER_COMMAND, EXPERIENCE, Fold, Hit, IN_SERVICE, LOST, Laid, Menu,
+    NEXT_NAME, NO_COMMAND, NO_TRAINING, NO_TRAITS, ONE, PIN_NAME, PORTRAIT, PREV_NAME, Paint, RANK, READING_DOSSIER, SERVICE, SETTINGS_NAME,
+    SKILL, STATUS, TRAIT_EXPERIENCE, TRAITS, TRY_AGAIN, TWO, WON, assignment_dates, career_of, contains, experience_figure, format_int, key,
     service_start, spoken_experience, text_shown, whole_of, window_title,
 };
 use app_details::missing::{BUSY, NOT_RECORDED};
@@ -124,7 +124,6 @@ struct Header {
 
 fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leaders::Held, read: Option<&Read<CommanderDossier>>, pin_refused: Option<&str>, w: f32) -> Header {
     let f = &styles.frame;
-    let c = &styles.chrome;
     let height = f.header_height;
     let control = f.control_height;
     let cy = half(height - control);
@@ -153,31 +152,9 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leader
     pen.hits.push((pin, Hit::Pin));
     right -= f.title_gap;
 
-    let chip_label = if held.following { LIVE.to_owned() } else { format_day(held.hour) };
-    let shaped = pen.shape(&chip_label, TypeRole::Ui, None);
-    let dot = f.live_dot_size;
-    let chevron = f.chevron_size;
-    let chip_w = c.tab_pad_x + dot + c.tab_gap + shaped.width + c.tab_gap + chevron + c.tab_pad_x;
-    let chip = Rect::new(right - chip_w, cy, right, cy + control);
-    let open = held.menu == Some(Menu::Time);
-    let kit = pen.kit;
-    kit.chip(&mut pen.b, key(Hit::Time), chip, Pointer { hovered: frame.hovered(chip), pressed: open }, frame.ring(Hit::Time));
-    let dx = chip.x0 + c.tab_pad_x;
-    let dot_rect = Rect::new(dx, chip.y0 + half(control - dot), dx + dot, chip.y0 + half(control + dot));
-    let accent = pen.ink(ColourRole::Accent);
-    if held.following {
-        pen.b.rect(key(Hit::Time).child("dot"), dot_rect, &RectStyle::fill(accent).radius(half(dot)));
-    } else {
-        pen.b.rect(key(Hit::Time).child("dot"), dot_rect, &RectStyle::fill(Color::TRANSPARENT).radius(half(dot)).stroke(c.control_stroke, accent));
-    }
-    let primary = pen.ink(ColourRole::TextPrimary);
-    pen.b.text(key(Hit::Time), Point::new(dot_rect.x1 + c.tab_gap, baseline(chip.y0, control, &shaped)), &shaped, primary);
-    let cx = chip.x1 - c.tab_pad_x - chevron;
-    let tertiary = pen.ink(ColourRole::TextTertiary);
-    icons::draw_marks(&mut pen.b, key(Hit::Time).child("chevron"), Rect::new(cx, chip.y0 + half(control - chevron), cx + chevron, chip.y0 + half(control + chevron)), Icon::ChevronDown, tertiary);
-    pen.hits.push((chip, Hit::Time));
-    pen.node(key(Hit::Time), egui::accesskit::Role::ComboBox, true, TIME_NAME, Some(chip_label), chip);
-    right = chip.x0 - f.title_gap;
+    let day = format_day(held.hour);
+    let used = pen.right(Key::of("leader dossier date"), &day, f.summary_font, f.summary_ink, right, 0.0, height);
+    right -= used + f.title_gap;
 
     if matches!(read, Some(Read::Ready(d)) if d.choices.len() > 1) {
         let next = place(&mut right);
@@ -217,11 +194,9 @@ fn menu(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leaders:
     let width = c.dossier_menu_width;
     let x1 = w - styles.frame.header_pad_right;
     let x0 = (x1 - width).max(0.0);
-    let (heading, rows) = match which {
-        Menu::Time => (TIME_NAME, [Hit::Live, Hit::PinDate].len() as f32),
-        Menu::Gear => (career, 1.0),
-    };
-    let rect = Rect::new(x0, top, x1, top + twice(pad) + row * (rows + 1.0));
+    let Menu::Gear = which;
+    let heading = career;
+    let rect = Rect::new(x0, top, x1, top + twice(pad) + twice(row));
     plate(&mut pen.b, Key::of("leader dossier menu"), rect, pen.tokens, pen.tokens.radius.get(c.overlay_radius), true);
     pen.hits.push((rect, Hit::Body));
     let inner_x = x0 + pad + c.widget_menu_row_pad_x;
@@ -229,43 +204,26 @@ fn menu(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leaders:
     let mut y = top + pad;
     pen.line(Key::of("leader dossier menu heading"), heading, c.group_font, c.group_ink, inner_x, y, row, Some(inner_x1 - inner_x));
     y += row;
-    match which {
-        Menu::Time => {
-            for (hit, label, on) in [(Hit::Live, LIVE, held.following), (Hit::PinDate, PIN_DATE, !held.following)] {
-                let r = Rect::new(x0 + pad, y, x1 - pad, y + row);
-                let shown = if hit == Hit::PinDate && !held.following { format!("{PINNED_AT} {}", format_day(held.hour)) } else { label.to_owned() };
-                let kit = pen.kit;
-                let (mut node, state) = kit.row(&mut pen.b, key(hit), r, &shown, on, frame.hovered(r), frame.ring(hit));
-                node.value = on.then(|| "selected".to_owned());
-                pen.nodes.push(node);
-                pen.states.push(state);
-                pen.hits.push((r, hit));
-                y += row;
-            }
-        }
-        Menu::Gear => {
-            pen.line(Key::of("leader dossier columns label"), COLUMNS, c.button_font, c.row_ink, inner_x, y, row, None);
-            let labels = [(DossierColumns::One, ONE), (DossierColumns::Two, TWO)];
-            let widths: Vec<f32> = labels.iter().map(|(_, label)| pen.shape(label, c.tab_font, None).width + twice(c.tab_pad_x)).collect();
-            let total = widths.iter().sum::<f32>() + c.tab_gap + twice(c.tab_track_pad);
-            let seg = row - twice(c.tab_track_pad);
-            let track = Rect::new(inner_x1 - total, y, inner_x1, y + row);
-            let kit = pen.kit;
-            kit.track(&mut pen.b, Key::of("leader dossier columns track"), track);
-            let mut x = track.x0 + c.tab_track_pad;
-            for ((which, label), width) in labels.into_iter().zip(widths) {
-                let r = Rect::new(x, track.y0 + c.tab_track_pad, x + width, track.y0 + c.tab_track_pad + seg);
-                let hit = Hit::Columns(which);
-                let on = columns == which;
-                let (mut node, state) = kit.segment(&mut pen.b, key(hit), r, label, label, on, true, frame.hovered(r), frame.ring(hit));
-                node.role = egui::accesskit::Role::RadioButton;
-                node.value = on.then(|| "selected".to_owned());
-                pen.nodes.push(node);
-                pen.states.push(state);
-                pen.hits.push((r, hit));
-                x += width + c.tab_gap;
-            }
-        }
+    pen.line(Key::of("leader dossier columns label"), COLUMNS, c.button_font, c.row_ink, inner_x, y, row, None);
+    let labels = [(DossierColumns::One, ONE), (DossierColumns::Two, TWO)];
+    let widths: Vec<f32> = labels.iter().map(|(_, label)| pen.shape(label, c.tab_font, None).width + twice(c.tab_pad_x)).collect();
+    let total = widths.iter().sum::<f32>() + c.tab_gap + twice(c.tab_track_pad);
+    let seg = row - twice(c.tab_track_pad);
+    let track = Rect::new(inner_x1 - total, y, inner_x1, y + row);
+    let kit = pen.kit;
+    kit.track(&mut pen.b, Key::of("leader dossier columns track"), track);
+    let mut x = track.x0 + c.tab_track_pad;
+    for ((which, label), width) in labels.into_iter().zip(widths) {
+        let r = Rect::new(x, track.y0 + c.tab_track_pad, x + width, track.y0 + c.tab_track_pad + seg);
+        let hit = Hit::Columns(which);
+        let on = columns == which;
+        let (mut node, state) = kit.segment(&mut pen.b, key(hit), r, label, label, on, true, frame.hovered(r), frame.ring(hit));
+        node.role = egui::accesskit::Role::RadioButton;
+        node.value = on.then(|| "selected".to_owned());
+        pen.nodes.push(node);
+        pen.states.push(state);
+        pen.hits.push((r, hit));
+        x += width + c.tab_gap;
     }
 }
 
