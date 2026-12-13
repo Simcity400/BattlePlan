@@ -133,14 +133,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     b.build().map_err(views::not_built)
 }
 
-fn step(options: &Options, _slice: &Slice, beside: &Beside<'_>, _model: &mut Valid<TableModel>, gains: &[(i32, Gain)], _hour: i32) -> Result<(), views::Blocked> {
-    if gains.is_empty()
-        && let Ok((tag, _, _)) = resolve_viewer(options, beside)
-        && live_slots_for(beside, &tag).1.is_empty()
-    {
-        return Ok(());
-    }
-    Err(views::not_recorded("technologies changed"))
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TableModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
+    *model = project(options, slice, beside, hour)?;
+    Ok(())
 }
 
 pub static TECHNOLOGIES_VIEW: View = View {

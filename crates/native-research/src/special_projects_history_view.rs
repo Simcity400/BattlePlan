@@ -365,6 +365,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
     let quiet = target >= base
         && !has_open_gap
         && live.is_empty()
+        && model.lanes.is_empty()
         && !tenancy.changes_in(base, target)
         && gains.iter().filter(|(h, _)| *h > base && *h <= target).all(|(_, gain)| match gain {
             Gain::History { records, .. } => records.iter().all(|record| match record {

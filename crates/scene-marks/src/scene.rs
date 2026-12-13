@@ -446,6 +446,7 @@ impl Scene {
             let before = if placed { st.need() as usize } else { 0 };
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
+                self.pool[i as usize] = Record::default();
                 self.free.push(i);
             }
             while st.pool.len() < recs.len() {
@@ -1014,6 +1015,7 @@ impl Scene {
         let slots = &self.slots;
         self.fading.retain(|f| slots[usize::from(f.hit.slot)].is_some());
         let marks = &mut self.marks;
+        let pool = &mut self.pool;
         let free = &mut self.free;
         let order = &mut self.order;
         let dirty = &mut self.dirty_order;
@@ -1031,7 +1033,10 @@ impl Scene {
                         put(order, dirty, p, BLANK);
                     }
                 }
-                free.extend(st.pool);
+                for i in st.pool {
+                    pool[i as usize] = Record::default();
+                    free.push(i);
+                }
             }
             alive
         });
@@ -1045,7 +1050,10 @@ impl Scene {
                 put(&mut self.order, &mut self.dirty_order, p, BLANK);
             }
         }
-        self.free.extend(st.pool);
+        for i in st.pool {
+            self.pool[i as usize] = Record::default();
+            self.free.push(i);
+        }
     }
 
     fn retire(&mut self, keys: &KeyMap<()>) {
@@ -1151,6 +1159,7 @@ impl Scene {
             st.base = transform;
             self.dirty_slots.push(u32::from(idx));
             self.pick_epoch = fresh_epoch();
+            self.semantics_epoch = fresh_epoch();
             if let Some(owned) = self.owned.get_mut()
                 && owned.slot_used.get(usize::from(idx)).copied().unwrap_or(false)
             {

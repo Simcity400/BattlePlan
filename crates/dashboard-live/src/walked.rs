@@ -75,6 +75,21 @@ impl Walks {
         Walking { hours: self.hours.load(Ordering::Relaxed), checkpoints: self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner).len(), kept: *self.kept.lock().unwrap_or_else(PoisonError::into_inner) }
     }
 
+    pub fn clear_walks(&self) {
+        self.walks.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_walks(&self) -> usize {
+        self.walks.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    fn store_walk(&self, walk: Walk) {
+        let mut walks = self.walks.lock().unwrap_or_else(PoisonError::into_inner);
+        walks.retain(|held| !(held.name == walk.name && held.stretch == walk.stretch));
+        walks.push(walk);
+    }
+
     fn step(&self, walk: &mut Walk) {
         let (first, _) = walk.stretch;
         walk.at += 1;
@@ -178,7 +193,7 @@ impl Walks {
                 None => Ok(Some(walk.fold.state())),
             }
         };
-        self.walks.lock().unwrap_or_else(PoisonError::into_inner).push(walk);
+        self.store_walk(walk);
         answer
     }
 
@@ -249,7 +264,7 @@ impl Walks {
                         }
                     };
                     if walk.at < hour - 1 && !self.walk_to_until(&mut walk, hour - 1, &cancelled) {
-                        self.walks.lock().unwrap_or_else(PoisonError::into_inner).push(walk);
+                        self.store_walk(walk);
                         return Ok(None);
                     }
                     if walk.at == hour {
@@ -257,7 +272,7 @@ impl Walks {
                     }
                     while walk.at < end {
                         if steps & 0xff == 0 && cancelled() {
-                            self.walks.lock().unwrap_or_else(PoisonError::into_inner).push(walk);
+                            self.store_walk(walk);
                             return Ok(None);
                         }
                         self.step(&mut walk);
@@ -270,7 +285,7 @@ impl Walks {
                         return Err(format!("{instance} could not be read at hour {}: {why}", walk.at));
                     }
                     if end == through {
-                        self.walks.lock().unwrap_or_else(PoisonError::into_inner).push(walk);
+                        self.store_walk(walk);
                     } else {
                         held = Some(walk.fold);
                     }

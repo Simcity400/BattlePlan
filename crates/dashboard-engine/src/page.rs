@@ -161,6 +161,7 @@ pub struct Page {
     frames: u64,
     pending: Vec<(u64, u64)>,
     costs: Vec<(u64, u64)>,
+    admitted_at: Vec<(u64, u64)>,
     spawn: Option<Spawn>,
     measure: Option<crate::hosted::Measure>,
     analytics_updating: Option<(Option<String>, String)>,
@@ -312,7 +313,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), spawn: None, measure: None, analytics_updating: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -375,6 +376,9 @@ impl Page {
         }
         let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
         self.hidden.retain(|key| keys.contains(key));
+        self.pending.retain(|(key, _)| keys.contains(key));
+        self.costs.retain(|(key, _)| keys.contains(key));
+        self.admitted_at.retain(|(key, _)| keys.contains(key));
         self.refilter_all = true;
         self.settle();
         Ok(())
@@ -661,6 +665,10 @@ impl Page {
         self.engine.set_extent(extent);
     }
 
+    pub fn cancel_pending(&mut self) {
+        self.engine.cancel_pending();
+    }
+
     pub fn reset_gpu(&mut self) {
         for widget in &mut self.widgets {
             widget.reset_gpu();
@@ -918,20 +926,20 @@ impl Page {
                 if task.admitted { task.run(&cx, fades, due, allow_late) } else { task.defer(&cx, allow_late) }
             };
             if playing && budget < u64::MAX {
-                let mut heavy_indices: Vec<(u64, usize, usize, u64)> = tasks
+                let mut heavy_indices: Vec<(u64, u64, usize, usize, u64)> = tasks
                     .iter()
                     .enumerate()
                     .filter(|(_, task)| task.heavy && task.admitted)
-                    .map(|(pos, task)| (task.since, task.index, pos, task.estimate))
+                    .map(|(pos, task)| (task.last_admitted, task.since, task.index, pos, task.estimate))
                     .collect();
                 if !heavy_indices.is_empty() {
                     const MAX_HEAVY_PER_FRAME: usize = 16;
-                    heavy_indices.sort_unstable_by_key(|&(since, idx, _, _)| (since, idx));
+                    heavy_indices.sort_unstable_by_key(|&(last_admitted, since, idx, _, _)| (last_admitted, since, idx));
                     let workers = job_priority::usable_processors().saturating_sub(1).clamp(1, 4) as u64;
                     let total_budget = budget.saturating_mul(workers);
                     let mut used = 0u64;
                     let mut kept = 0usize;
-                    for &(_, _, pos, estimate) in &heavy_indices {
+                    for &(_, _, _, pos, estimate) in &heavy_indices {
                         let cost = if estimate == 0 { 350_000 } else { estimate.clamp(60_000, 4_000_000) };
                         let waited = tasks[pos].frame.saturating_sub(tasks[pos].since);
                         let fits = (kept == 0 && (budget > 0 || waited >= 2))
@@ -1196,8 +1204,9 @@ impl Page {
                 || due[readings.clone()].iter().any(|(_, reading)| widget.takes(reading))
                 || !widget.settled(&decision);
             let since = if heavy { self.pending.iter().find(|(held, _)| *held == key).map_or(frame, |(_, since)| *since) } else { frame };
+            let last_admitted = self.admitted_at.iter().find(|(held, _)| *held == key).map_or(0, |(_, at)| *at);
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
-            tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, frame, estimate });
+            tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, last_admitted, frame, estimate });
         }
         let done = build(tasks, &due, began);
         let mut deferred: Vec<SourceId> = Vec::new();
@@ -1215,6 +1224,11 @@ impl Page {
                 (false, _) => {}
             }
             if done.heavy && !done.deferred {
+                let stamped = frame.saturating_add(1);
+                match self.admitted_at.iter_mut().find(|(key, _)| *key == done.key) {
+                    Some((_, at)) => *at = stamped,
+                    None => self.admitted_at.push((done.key, stamped)),
+                }
                 match self.costs.iter_mut().find(|(key, _)| *key == done.key) {
                     Some((_, cost)) => *cost = done.cost.max(*cost / 4 * 3),
                     None => self.costs.push((done.key, done.cost)),
@@ -1268,6 +1282,7 @@ impl Page {
         let shown: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).filter(|key| !self.hidden.contains(key)).collect();
         self.pending.retain(|(key, _)| shown.contains(key));
         self.costs.retain(|(key, _)| shown.contains(key));
+        self.admitted_at.retain(|(key, _)| shown.contains(key));
         self.engine.presented();
         stats
     }
@@ -1296,6 +1311,7 @@ struct Task<'a> {
     admitted: bool,
     heavy: bool,
     since: u64,
+    last_admitted: u64,
     frame: u64,
     estimate: u64,
 }

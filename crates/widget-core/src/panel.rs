@@ -769,15 +769,14 @@ impl<F: Family> Panel<F> {
         self.built_size = Some(self.size);
         let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
         if stale {
-            let full_reset = self.env.is_none_or(|held| held.revision != env.revision || held.art_reset != env.art_reset);
             self.env = Some(env);
             self.out.forget();
-            if full_reset {
-                if let Some(laid) = self.laid.take() {
-                    self.retire(laid.inputs);
-                }
-                self.frame_inputs = None;
+            if let Some(laid) = self.laid.take() {
+                self.retire(laid.inputs);
             }
+            self.frame_inputs = None;
+        } else {
+            self.env = Some(env);
         }
         self.ensure_zoom(cx);
         self.out.begin();

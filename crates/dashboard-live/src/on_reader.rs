@@ -174,6 +174,7 @@ impl OnReader {
         kept.followed.clear();
         kept.formed.clear();
         kept.countries = None;
+        self.walks.clear_walks();
     }
 
     pub fn standings_bytes(&self) -> usize {

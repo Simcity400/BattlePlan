@@ -485,6 +485,16 @@ impl Dashboard {
                 part.page.set_analytics_updating(updating.clone());
             }
         }
+        for parked in &mut self.parked {
+            if parked.content.role == Some(role) {
+                parked.page.set_analytics_updating(updating.clone());
+            }
+            for part in &mut parked.parts {
+                if part.track.role == role {
+                    part.page.set_analytics_updating(updating.clone());
+                }
+            }
+        }
     }
 
     pub fn refresh_not_up_to_date(&mut self, role: Role) -> bool {
@@ -497,6 +507,16 @@ impl Dashboard {
         for part in &mut self.parts {
             if part.track.role == role {
                 retried |= part.page.retry_not_up_to_date();
+            }
+        }
+        for parked in &mut self.parked {
+            if parked.content.role == Some(role) {
+                retried |= parked.page.retry_not_up_to_date();
+            }
+            for part in &mut parked.parts {
+                if part.track.role == role {
+                    retried |= part.page.retry_not_up_to_date();
+                }
             }
         }
         retried
@@ -802,12 +822,19 @@ impl Dashboard {
             self.generation += 1;
         }
         let has_previews = content.placements.iter().any(|p| is_preview(p.id));
-        if turning && !has_previews && !self.widgets.iter().any(|w| is_preview(w.placement)) {
-            if let (Some(held_content), Some(held_page)) = (self.content.take(), self.page.take()) {
-                let held_parts = std::mem::take(&mut self.parts);
+        let shares_widget = self.content.as_ref().is_some_and(|held| {
+            held.placements.iter().any(|a| content.placements.iter().any(|b| a.id == b.id && a.view == b.view))
+        });
+        if turning && !has_previews && !shares_widget && !self.widgets.iter().any(|w| is_preview(w.placement)) {
+            if let (Some(held_content), Some(mut held_page)) = (self.content.take(), self.page.take()) {
+                let mut held_parts = std::mem::take(&mut self.parts);
                 let held_widgets = std::mem::take(&mut self.widgets);
                 self.hovered = None;
                 self.waiting.clear();
+                held_page.cancel_pending();
+                for part in &mut held_parts {
+                    part.page.cancel_pending();
+                }
                 for widget in &held_widgets {
                     self.turn.retire(widget.id, renderer);
                 }
@@ -826,8 +853,12 @@ impl Dashboard {
                     && p.content.extent.last <= content.extent.last
                     && p.content.revision == content.revision
             }) {
-                let parked = self.parked.remove(at);
+                let mut parked = self.parked.remove(at);
                 self.generation += 1;
+                for part in &mut parked.parts {
+                    self.minted += 1;
+                    part.generation = PARTS | self.minted;
+                }
                 self.page = Some(parked.page);
                 self.parts = parked.parts;
                 self.widgets = parked.widgets;

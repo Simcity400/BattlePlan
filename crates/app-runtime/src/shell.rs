@@ -623,7 +623,7 @@ pub enum Done {
     EncoderPicked(Option<PathBuf>),
     ExportSummarized { job: Box<Option<app_state::export::Job>>, summary: Option<video_export::schedule::ScheduleSummary> },
     ExportRevealed(Result<(), String>),
-    TabWarmed { key: (RecordingId, u64, i32), page: app_state::layout::PageId, completed: bool },
+    TabWarmed { id: u64, key: (RecordingId, u64, i32), page: app_state::layout::PageId, completed: bool },
 }
 
 #[derive(Default)]
@@ -631,12 +631,13 @@ struct TabPrewarm {
     key: Option<(RecordingId, u64, i32)>,
     warmed: std::collections::HashSet<app_state::layout::PageId>,
     settled_since: Option<std::time::Instant>,
-    in_flight: Option<(app_state::layout::PageId, Arc<std::sync::atomic::AtomicBool>, dataset::live::Generation)>,
+    next_id: u64,
+    in_flight: Option<(u64, app_state::layout::PageId, Arc<std::sync::atomic::AtomicBool>, dataset::live::Generation)>,
 }
 
 impl TabPrewarm {
     fn cancel(&mut self) {
-        if let Some((_, flag, generation)) = self.in_flight.take() {
+        if let Some((_, _, flag, generation)) = self.in_flight.take() {
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
             generation.move_to(u64::MAX);
         }
@@ -3941,9 +3942,14 @@ impl Shell {
 
     fn follow_resources(&mut self) {
         self.follow_library();
+        if self.app.page() != Location::Analytics {
+            self.tab_prewarm.cancel();
+        }
         if self.app.campaigns().shown().is_none() {
+            self.tab_prewarm.reset(None);
             self.dashboard.clear(&mut self.renderer);
         } else if self.app.page() == Location::Map && self.dashboard.shown().is_some() {
+            self.tab_prewarm.reset(None);
             self.dashboard.clear(&mut self.renderer);
             for reader in self.readers.values() {
                 reader.native().release_dashboard();
@@ -4206,7 +4212,6 @@ impl Shell {
     }
 
     fn compared_asks(&mut self, clock: &dashboard_engine::Clock) -> Vec<u64> {
-        self.tab_prewarm.cancel();
         let mut waits = Vec::new();
         let speed = if clock.playing { clock.speed } else { 0.0 };
         for crate::dashboard::Compared { role, branch, mut asks } in self.dashboard.compared(clock) {
@@ -4716,7 +4721,7 @@ impl Shell {
                         if clock.playing {
                             std::time::Duration::from_millis(5)
                         } else if cold_turn {
-                            std::time::Duration::from_millis(50)
+                            std::time::Duration::from_millis(12)
                         } else {
                             std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate))
                         }
@@ -4872,11 +4877,14 @@ impl Shell {
             self.tab_prewarm.warmed.insert(page_id);
             return;
         }
-        let wanted = page.wanted();
-        let cancel_gen = wanted.generation().clone();
         let asks: Vec<(Instance, dashboard_engine::Request)> = frame.requests.into_iter().map(|req| (page.engine().instance(req.source).clone(), req)).collect();
+        let wanted = dashboard_engine::Wanted::with_generation(asks.iter().map(|(_, req)| req.serial), prewarm_clock.generation);
+        let cancel_gen = wanted.generation().clone();
+        drop(page);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.tab_prewarm.in_flight = Some((page_id.clone(), Arc::clone(&cancel), cancel_gen));
+        self.tab_prewarm.next_id = self.tab_prewarm.next_id.wrapping_add(1);
+        let job_id = self.tab_prewarm.next_id;
+        self.tab_prewarm.in_flight = Some((job_id, page_id.clone(), Arc::clone(&cancel), cancel_gen));
         let reader = Arc::clone(reader);
         let branch_id = branch.id;
         let done_key = key.clone();
@@ -4898,9 +4906,9 @@ impl Shell {
                     }
                     completed = !cancel.load(std::sync::atomic::Ordering::Relaxed);
                 }
-                Done::TabWarmed { key: done_key, page: done_page, completed }
+                Done::TabWarmed { id: job_id, key: done_key, page: done_page, completed }
             },
-            move |_| Done::TabWarmed { key: fail_key, page: fail_page, completed: false },
+            move |_| Done::TabWarmed { id: job_id, key: fail_key, page: fail_page, completed: false },
         );
     }
 
@@ -8892,11 +8900,12 @@ impl Shell {
                     self.caches_releasing.remove(&ptr);
                 }
             }
-            Done::TabWarmed { key, page, completed } => {
-                if self.tab_prewarm.in_flight.as_ref().is_some_and(|(p, _, _)| *p == page) {
+            Done::TabWarmed { id, key, page, completed } => {
+                let is_current = self.tab_prewarm.in_flight.as_ref().is_some_and(|(cur, ..)| *cur == id);
+                if is_current {
                     self.tab_prewarm.in_flight = None;
                 }
-                if completed && self.tab_prewarm.key.as_ref() == Some(&key) {
+                if is_current && completed && self.tab_prewarm.key.as_ref() == Some(&key) {
                     self.tab_prewarm.warmed.insert(page);
                     self.due_for("tab prewarm", 0.15);
                 }

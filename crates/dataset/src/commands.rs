@@ -396,12 +396,12 @@ impl Timeline {
             return None;
         }
         let sub = &self.spans[bounds.from..bounds.to];
-        let from = if from_qpc <= bounds.from_qpc {
+        let from = if from_qpc < bounds.from_qpc {
             bounds.from
         } else {
             bounds.from + sub.partition_point(|span| span.to_qpc <= from_qpc)
         };
-        let to = if to_qpc >= bounds.to_qpc {
+        let to = if to_qpc > bounds.to_qpc {
             bounds.to
         } else {
             bounds.from + sub.partition_point(|span| span.from_qpc < to_qpc)
@@ -862,7 +862,7 @@ impl Commands {
     }
 
     pub fn for_each_country_apm<'a>(&'a self, hour: i32, mut f: impl FnMut(CountryKey<'a>, Counts, bool, &[Ticks], bool)) {
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         enum Key {
             Placed(u32),
             Unplaced(u32),
@@ -879,6 +879,7 @@ impl Commands {
         let inner = self.inner();
         let mut placements: Option<&'a Placements> = None;
         let mut entries: Vec<Acc<'a>> = Vec::new();
+        let mut index: std::collections::HashMap<Key, usize> = std::collections::HashMap::new();
         for timeline in &inner.timelines {
             if !timeline.contains(hour) {
                 continue;
@@ -898,21 +899,19 @@ impl Commands {
                         ActorCountry::Placed { slot, tag } => (Key::Placed(slot), CountryKey::Placed { slot, tag }),
                         ActorCountry::Unplaced { raw, tag, reason } => (Key::Unplaced(raw), CountryKey::Unplaced { raw, tag, reason }),
                     };
-                    let idx = match entries.iter().position(|e| e.key == group_key) {
-                        Some(idx) => idx,
-                        None => {
-                            entries.push(Acc {
-                                key: group_key,
-                                country: country_key,
-                                counts: Counts::default(),
-                                counts_incomplete: false,
-                                unpaused: Vec::new(),
-                                pause_unknown: false,
-                                ranges: Vec::new(),
-                            });
-                            entries.len() - 1
-                        }
-                    };
+                    let idx = *index.entry(group_key).or_insert_with(|| {
+                        let idx = entries.len();
+                        entries.push(Acc {
+                            key: group_key,
+                            country: country_key,
+                            counts: Counts::default(),
+                            counts_incomplete: false,
+                            unpaused: Vec::new(),
+                            pause_unknown: false,
+                            ranges: Vec::new(),
+                        });
+                        idx
+                    });
                     let entry = &mut entries[idx];
                     if let (CountryKey::Placed { tag: held, .. }, CountryKey::Placed { tag: Some(tag), .. }) = (&mut entry.country, country_key)
                         && held.is_none()
@@ -1268,5 +1267,40 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(lazy.recorded());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn zero_duration_incomplete_span_at_boundary_does_not_contaminate_following_complete_span() {
+        let t = TimelineInput {
+            hours: (100, 100),
+            session: 1,
+            capture: 1,
+            world: 1,
+            frequency: 1,
+            spans: vec![
+                span(100, 100, 100, false, false),
+                span(100, 200, 100, false, true),
+            ],
+            actors: vec![ActorTimeline {
+                actor: 1,
+                player_id: "p1".into(),
+                observations: vec![Observation {
+                    at_qpc: 100,
+                    end_qpc: 200,
+                    country: 300,
+                    player: 1,
+                    tag: Some("KRR".into()),
+                    name: PlayerName::Set("Vexil".into()),
+                    counts: vec![],
+                }],
+            }],
+            unknown_hours: vec![],
+            paused_unknown_hours: vec![],
+            clock: vec![],
+        };
+        let commands = Commands::new(true, vec![t], vec![(300, vec![(100, Placement::Placed(5))])]);
+        let countries = commands.countries(100);
+        assert_eq!(countries.len(), 1);
+        assert_eq!(countries[0].unpaused, vec![Ticks { ticks: 100, present: 100, frequency: 1, complete: true }]);
     }
 }

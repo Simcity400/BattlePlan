@@ -1119,10 +1119,14 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shell.retire_gpu_async(old, Some(old_instance), prev_shared);
             }
             Turn::Drawn | Turn::Hidden | Turn::Idle if recycled.is_some() => {
+                if let SurfaceAction::End(why) = action {
+                    return Err(format!("The window can’t be drawn any more: {why}"));
+                }
                 if let Some((gpu, cache)) = recycled {
                     let (old, prev_shared) = shell.replace_gpu(gpu, cache.as_deref())?;
                     let next_instance = shell.gpu().instance().clone();
-                    if configure(&surface, shell.gpu(), state.size, shell.vsync()).is_err() {
+                    let needs_recreate = matches!(action, SurfaceAction::Recreate);
+                    if needs_recreate || configure(&surface, shell.gpu(), state.size, shell.vsync()).is_err() {
                         surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
                         configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                     }

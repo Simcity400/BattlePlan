@@ -122,4 +122,19 @@ fn a_cancelled_walk_preserves_partial_progress_for_the_next_ask() {
     assert_eq!(walks.walking().hours, u64::try_from(hours).unwrap(), "resuming reuses the partial walk without refolding earlier hours");
     let unbroken = Walks::default().state(dataset, &instance, &facts, (first, last), last).expect("unbroken walk");
     assert_eq!(*finished, *unbroken, "resumed state matches an unbroken walk");
+
+    for _ in 0..4 {
+        let checks = std::cell::Cell::new(0u32);
+        let res = walks
+            .timeline_until(dataset, &instance, &facts, &[(0, first, last)], first, last, || {
+                let n = checks.get();
+                checks.set(n + 1);
+                n >= 2
+            })
+            .expect("cancelled timeline is not an error");
+        assert!(res.is_none());
+        assert!(walks.retained_walks() <= 1, "repeated cancellations keep at most one walk per instance and stretch");
+    }
+    walks.clear_walks();
+    assert_eq!(walks.retained_walks(), 0, "clear_walks releases retained live cursors");
 }

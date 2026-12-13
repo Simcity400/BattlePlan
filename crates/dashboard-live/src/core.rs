@@ -88,6 +88,12 @@ impl Wanted {
         wanted
     }
 
+    pub fn with_generation(serials: impl IntoIterator<Item = u64>, generation: u64) -> Self {
+        let wanted = Self { serials: Arc::new(Mutex::new(HashSet::new())), generation: dataset::live::Generation::new(generation) };
+        wanted.set(serials);
+        wanted
+    }
+
     pub fn wants(&self, request: &Request) -> bool {
         self.serials.lock().unwrap_or_else(PoisonError::into_inner).contains(&request.serial)
     }
@@ -587,6 +593,15 @@ impl Engine {
         self.wanted.clone()
     }
 
+    pub fn cancel_pending(&mut self) {
+        for source in &mut self.sources {
+            source.asked.clear();
+            source.stale.clear();
+            source.read = None;
+        }
+        self.wanted.set([]);
+    }
+
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -920,8 +935,7 @@ impl Engine {
         let asked = source.asked.swap_remove(at);
         source.taken = source.taken.max(asked.serial);
         self.wanted.drop_serial(asked.serial);
-        let lag = self.shown.saturating_sub(asked.shown);
-        source.late = if lag >= source.late { lag } else { ((source.late * 3 + lag) / 4).max(self.floor) };
+        source.late = source.late.max(self.shown - asked.shown);
         let source_gen = if source.bind == TimeBind::Follow { generation } else { 0 };
         let answer = match found {
             Found::Reading { shows, quality, content } => {
