@@ -1619,9 +1619,9 @@ impl Dashboard {
         }
     }
 
-    pub fn companion_room(&self, placement: PlacementId, gap: f32) -> Option<widget_core::natural::Reserve> {
+    pub fn plate(&self, placement: PlacementId, room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
-        self.hosted(at)?.companion_room(gap)
+        self.hosted(at)?.plate(room)
     }
 
     pub fn set_reserve(&mut self, placement: PlacementId, reserve: Option<widget_core::natural::Reserve>) {

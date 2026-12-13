@@ -996,10 +996,9 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     stack(&mut panes, titled);
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let tall = rows_top - body.y0 + extent;
+    let grows = top_n.is_some() && feed.is_none() && spec.paged.is_none() && matches!(panes.as_slice(), [pane] if pane.ghost.is_some());
     if let (Some(n), [pane]) = (top_n, panes.as_slice())
-        && feed.is_none()
-        && spec.paged.is_none()
-        && pane.ghost.is_some()
+        && grows
         && extent + base <= viewport
         && widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()))
     {
@@ -1069,7 +1068,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall),
+        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall).growing(grows),
     };
     let max_scroll_x = (fit.content - fit.room).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
