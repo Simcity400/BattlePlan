@@ -108,7 +108,41 @@ fn a_wide_frame_gives_long_lane_labels_and_outcomes_the_room_they_need_while_a_t
     assert!(wide.outcome.is_some_and(|o| o.1 - o.0 >= outcome_w), "and its whole outcome: {:?} for {outcome_w}", wide.outcome);
     assert!(wide.plot.1 - wide.plot.0 >= kit.styles.frame.time_plot_least, "while the plot keeps its least: {:?}", wide.plot);
     let tile = draw(&kit, &m, 540.0, 300.0).layout.geo;
-    assert!(tile.plot.1 - tile.plot.0 >= kit.styles.frame.time_plot_least - 1.0, "a tile's label column takes what its line needs while the plot keeps its least: {:?} {:?}", tile.label, tile.plot);
+    assert!(tile.plot.1 - tile.plot.0 >= kit.styles.frame.named_time_plot_least - 1.0, "in a tile the long second line gives way to its title's width, so the plot keeps room to read: {:?} {:?}", tile.label, tile.plot);
+}
+
+#[test]
+fn ended_runs_end_in_a_cap_held_runs_lead_in_points_take_their_colour_and_spread_apart() {
+    let kit = Kit::new();
+    let st = &kit.styles.timeline;
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.lane("cmd", text("Command"));
+    b.run("cmd", "a", FIRST, Some(FIRST + YEAR)).label(text("First Army")).paint(Paint::Series(0)).since(Since::HeldBefore);
+    b.run("cmd", "b", FIRST + YEAR + 1, None).label(text("Second Army")).paint(Paint::Series(0));
+    b.lane("traits", text("Traits"));
+    b.event("traits", "x", FIRST + 300 * DAY).label(text("Invader")).paint(Paint::Series(1));
+    b.event("traits", "y", FIRST + 300 * DAY).label(text("Trickster")).paint(Paint::Series(1));
+    b.lane("war", text("Civil war in Arvenia")).flag(flag("ARV")).pair(text("Arvenia"), Some(flag("ARW"))).sub(text("Won by Arvenia"));
+    b.run("war", "r", FIRST + 10 * DAY, Some(FIRST + 100 * DAY));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 1200.0, 300.0);
+    let l = &d.layout;
+    let cmd = l.placed(&RowKey::from("cmd")).unwrap();
+    let rects: Vec<(Rect, Color)> = cmd.runs.iter().chain(&cmd.live).filter_map(|mk| if let Mark::Rect { rect, ink, .. } = mk { Some((l.to_panel(cmd, rect.from, true), *ink)) } else { None }).collect();
+    let end = l.x(FIRST + YEAR + 1);
+    let colour = Paint::Series(0).resolve(&kit.tokens);
+    assert!(rects.iter().any(|(r, ink)| (r.x1 - end).abs() < 0.5 && r.width() > 0.0 && ink.a() == colour.a()), "the ended run closes with a cap in its full colour: {rects:?}");
+    assert!(rects.iter().any(|(r, _)| r.x1 <= l.x(FIRST) + 0.5 && r.x0 < l.x(FIRST) - 1.0 && r.height() < st.bar_height), "a run held when the recording began leads in from before it: {rects:?}");
+    let traits = l.placed(&RowKey::from("traits")).unwrap();
+    let diamonds: Vec<(f32, Color)> = traits.points.iter().flat_map(|p| p.marks.iter().filter_map(move |mk| if let Mark::Diamond { centre, fill, .. } = mk { Some((p.at, centre.x, *fill)) } else { None })).map(|(at, dx, fill)| (l.to_panel(traits, Rect::new(at, 0.0, at, 0.0), true).x0 + dx, fill)).collect();
+    assert_eq!(diamonds.len(), 2);
+    assert!(diamonds.iter().all(|(_, fill)| *fill == Paint::Series(1).resolve(&kit.tokens)), "a keyed event is drawn in its key's colour: {diamonds:?}");
+    assert!((diamonds[1].0 - diamonds[0].0).abs() >= st.event_size * std::f32::consts::SQRT_2, "two events of one hour sit side by side, not over each other: {diamonds:?}");
+    let war = l.placed(&RowKey::from("war")).unwrap();
+    let flags: Vec<Rect> = war.head.iter().filter_map(|mk| if let Mark::Art { rect, .. } = mk { Some(*rect) } else { None }).collect();
+    assert_eq!(flags.len(), 2);
+    assert!(flags[1].centre().y < flags[0].centre().y, "the second flag sits on the title line, above the second line, while the first centres on the row: {flags:?}");
 }
 
 #[test]
@@ -481,6 +515,8 @@ fn a_tiny_run_keeps_the_gap_edge_of_a_start_or_end_in_a_gap() {
     let from = |start: i32, since: Since, until: Until, event: bool| {
         let mut b = TimelineBuilder::new(FIRST + 50 * YEAR, FIRST);
         b.lane("l", text("Lane"));
+        b.lane("span", text("Campaign"));
+        b.run("span", "s", FIRST, None);
         let run = if event { b.event("l", "r", start) } else { b.run("l", "r", start, Some(start)) };
         let _ = run.since(since).until(until);
         b.build().unwrap().into_model()
@@ -1821,9 +1857,9 @@ fn a_label_is_drawn_only_where_no_other_run_or_label_lies() {
             let Mark::Text { origin, text, .. } = mk else { continue };
             let at = d.layout.to_panel(p, Rect::new(origin.from.x, 0.0, origin.from.x, 0.0), true).x0;
             let (x0, x1) = (at + text.glyphs.first().map_or(0, |g| g.x) as f32, at + text.glyphs.first().map_or(0, |g| g.x) as f32 + text.width);
-            let own = spans.iter().rfind(|(j, ..)| *j < i).map(|(j, ..)| *j);
+            let owner = marks[..i].iter().rposition(|mk| matches!(mk, Mark::Own(Some(_)))).unwrap_or(0);
             for &(j, a, b) in &spans {
-                assert!(Some(j) == own || b <= x0 || a >= x1, "a label in lane {} lies over another run: label {x0}..{x1}, run {a}..{b}", p.key.as_str());
+                assert!((owner..i).contains(&j) || b <= x0 || a >= x1, "a label in lane {} lies over another run: label {x0}..{x1}, run {a}..{b}", p.key.as_str());
             }
         }
     }
