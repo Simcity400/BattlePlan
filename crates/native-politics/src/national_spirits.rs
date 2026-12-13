@@ -15,6 +15,7 @@ pub const NONE: &str = "No National Spirits";
 const NO_NAME: &str = "This recording does not hold this idea's name";
 const NO_SINCE: &str = "When this was taken was not recorded";
 pub const SECTION: &str = "spirits";
+const ACTIVE_SECTION: &str = "Active";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &ACTIVE, params: &[] }, LABELS];
@@ -76,9 +77,9 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         .collect();
     spirits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
     let mut builder = CardBuilder::new(hour, "Held", Format::Number(NumberFormat::new(0)));
-    builder.art_shape(ArtShape::Square).strong_titles();
+    builder.art_shape(ArtShape::Square);
     if !spirits.is_empty() {
-        builder.section(SECTION, widget_models::card::named("National Spirits")).tally(widget_models::card::named(&spirits.len().to_string()));
+        builder.section(SECTION, widget_models::card::named(ACTIVE_SECTION)).tally(widget_models::card::named(&spirits.len().to_string()));
     }
     for (_, _, key, row) in &spirits {
         let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).figure("Since", since(row));

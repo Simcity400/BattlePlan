@@ -159,7 +159,6 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     }
 
     let mut b = CardBuilder::new(hour, "Since", Format::Integer);
-    b.strong_titles();
     let members: Vec<(String, TextValue, Option<widget_data::Art>)> = match beside.of(&FACTIONS) {
         Some(Side::Read(m)) if m.missing.is_none() => {
             let t = &m.table;
