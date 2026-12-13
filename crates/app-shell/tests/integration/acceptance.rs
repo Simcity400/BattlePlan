@@ -1960,9 +1960,18 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     dashboard_base::test_fixtures::fixture_loads(&folder.join("second.battleplan"), SECOND, &[(0..96, 0)]);
     fixture::install(&run);
     let lib = folder.to_string_lossy().into_owned();
-    let open = app(json!({ "Frames": { "Open": [COMPARED, "Settings"] } }));
-    let choose = |label: &str, then: &str| vec![open.clone(), frames(2), json!({ "press": campaign_control(THIS_CAMPAIGN) }), frames(2), json!({ "snapshot": run.path(&format!("{then}-menu.json")) }), json!({ "press": label }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(&format!("{then}.json")) })];
-    let steps = script([opened(&first.to_string_lossy()), choose("second", "library")]);
+    let steps = script([
+        opened(&first.to_string_lossy()),
+        vec![
+            app(json!({ "Frames": { "Open": [COMPARED, "Settings"] } })),
+            frames(2),
+            json!({ "press": campaign_control(THIS_CAMPAIGN) }),
+            frames(2),
+            json!({ "snapshot": run.path("library-menu.json") }),
+            json!({ "press": "second" }),
+        ],
+        pictured(run.path("library.json")),
+    ]);
     run.play(steps, &["--library", &lib]);
     let menu = run.snapshot("library-menu.json");
     assert!(find(&menu, THIS_CAMPAIGN).is_some(), "the chooser lists this campaign: {:?}", labels(&menu));
@@ -1970,7 +1979,9 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     let chosen = run.snapshot("library.json");
     assert_eq!(chosen["app"]["campaigns"].as_array().unwrap().len(), 2, "choosing a library recording opens it");
     assert_eq!(chosen["app"]["shown"]["role"], 0, "without showing it");
-    assert_eq!(widget(&chosen, COMPARED)["campaign"], 1, "and the widget reads it: {:#}", widget(&chosen, COMPARED));
+    let factories = widget(&chosen, COMPARED);
+    assert_eq!(factories["campaign"], 1, "and the widget reads it: {factories:#}");
+    assert_eq!(factories["body"], "picture", "the assigned recording supplies the chart: {factories:#}");
     assert_eq!(chosen["resources"]["recordingReaders"], 2);
 }
 
