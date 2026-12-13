@@ -636,7 +636,7 @@ fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readou
     Some(Readout { rect: body, figure, said, spoken, stamp: Stamp::fresh() })
 }
 
-fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
+pub(crate) fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
     let Some(trace) = model.trace(key) else { return false };
     let held = trace.scaled(Scale::Linear).range(lo.max(0.0) as u64, (hi.max(0.0) as u64).saturating_add(1), 0);
     held.has_value() && (held.drawn_min() != 0.0 || held.drawn_max() != 0.0)
