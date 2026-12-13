@@ -240,10 +240,6 @@ impl Family for HeatMatrix {
         MatrixState { list: s.list.settled(&layout.rows(model)), scroll_x: s.scroll_x.clamp(0.0, (g.extent_x - g.grid.width()).max(0.0)), ..s }
     }
 
-    fn drawn_view(_: &MatrixModel, layout: &MatrixLayout) -> Option<widget_core::ViewDrawn> {
-        layout.squared.map(|n| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
-    }
-
     fn natural(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<widget_core::natural::Natural> {
         (!marks::says_nothing(model, layout)).then_some(layout.geo.natural)
     }
@@ -343,10 +339,13 @@ impl Family for HeatMatrix {
         Some(rows.min(columns).floor().max(0.0) as u32)
     }
 
-    fn drawn_view(model: &MatrixModel, _: &MatrixLayout) -> Option<widget_core::ViewDrawn> {
-        let chosen = model.spec.0.chosen?;
-        let rows = u32::try_from(model.rows.len()).ok()?;
-        (rows > chosen).then(|| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(rows) })
+    fn drawn_view(model: &MatrixModel, layout: &MatrixLayout) -> Option<widget_core::ViewDrawn> {
+        let grown = || {
+            let chosen = model.spec.0.chosen?;
+            let rows = u32::try_from(model.rows.len()).ok()?;
+            (rows > chosen).then_some(rows)
+        };
+        layout.squared.or_else(grown).map(|n| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
     }
 
     fn resting(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<MatrixTarget> {
