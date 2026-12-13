@@ -94,7 +94,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("naval.battles-log", Shape::Log, Carry::Concatenate),
     ("naval.battle-links", Shape::Log, Carry::Concatenate),
     ("naval.battle-details", Shape::Log, Carry::Concatenate),
-    ("naval.sinkings-log", Shape::Log, Carry::Concatenate),
+    ("naval.sinkings-log", Shape::Log, Carry::None),
     ("politics.feed", Shape::Log, Carry::Concatenate),
     ("politics.decisions", Shape::Log, Carry::Concatenate),
     ("politics.event-choices", Shape::Log, Carry::None),
