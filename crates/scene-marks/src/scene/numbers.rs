@@ -80,8 +80,7 @@ impl Scene {
             let Some(mark) = self.marks.get_mut(key) else { return false };
             change.elapsed += dt;
             let fade = motion.filter(|m| !mark.exiting && change.elapsed < m.seconds());
-            let half = fade.map(|m| Motion { duration_ms: m.duration_ms / 2, ..m });
-            let (gone, mix) = half.map_or((1.0, 1.0), |h| (h.progress(change.elapsed), h.progress(change.elapsed - h.seconds())));
+            let mix = fade.map_or(1.0, |m| m.progress(change.elapsed));
             let count = mark.pool.len() - change.outgoing.len();
             let mut paint = |i: u32, opacity: f32| {
                 let color = change.ink.with_alpha(opacity * f32::from(change.ink.a()) / 255.0).0;
@@ -96,7 +95,7 @@ impl Scene {
             }
             if fade.is_some() {
                 for &i in &mark.pool[count..] {
-                    paint(i, 1.0 - gone);
+                    paint(i, 1.0 - mix);
                 }
                 return true;
             }

@@ -1445,7 +1445,7 @@ fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shr
 }
 
 #[test]
-fn playback_fades_changed_digits_out_then_in_and_cuts_a_change_that_lands_mid_fade() {
+fn playback_crossfades_only_changed_digits_and_cuts_a_change_that_lands_mid_fade() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -1471,10 +1471,8 @@ fn playback_fades_changed_digits_out_then_in_and_cuts_a_change_that_lands_mid_fa
     let settle = Clock { dt: 1.0, ..tick };
     assert_eq!(step(1, "12", tick), [('1', 255), ('2', 255)]);
     let changed = step(2, "13", tick);
-    assert!(matches!(changed[..], [('1', 255), ('3', 0), ('2', 1..=254)]), "the old digit fades out before the new one shows: {changed:?}");
-    assert!(step(3, "13", tick)[2].1 < changed[2].1, "a fresh hour with the same number continues the fade");
-    let later = step(3, "13", Clock { dt: 0.06, ..tick });
-    assert!(matches!(later[..], [('1', 255), ('3', 1..=254), ('2', 0)]), "the new digit fades in once the old one is gone, so two never share a place: {later:?}");
+    assert!(matches!(changed[..], [('1', 255), ('3', 1..=254), ('2', 1..=254)]), "{changed:?}");
+    assert!(step(3, "13", tick)[1].1 > changed[1].1, "a fresh hour with the same number continues the fade");
     assert_eq!(step(3, "13", Clock { playing: false, ..tick }), [('1', 255), ('3', 255)]);
     step(4, "14", tick);
     assert_eq!(step(5, "15", Clock { reduced: true, ..tick }), [('1', 255), ('5', 255)]);
@@ -1483,7 +1481,7 @@ fn playback_fades_changed_digits_out_then_in_and_cuts_a_change_that_lands_mid_fa
     step(8, "99", settle);
     assert_eq!(step(9, "100", tick).len(), 5);
     step(9, "100", settle);
-    assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 0), ('0', 1..=254)]));
+    assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 1..=254), ('0', 1..=254)]));
     assert_eq!(step(10, "101", settle), [('1', 255), ('0', 255), ('1', 255)]);
     step(11, "102", tick);
     assert_eq!(step(12, "103", tick), [('1', 255), ('0', 255), ('3', 255)], "a change that lands mid-fade cuts to the new figure");
