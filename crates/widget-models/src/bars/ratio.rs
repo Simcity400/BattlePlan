@@ -33,9 +33,30 @@ pub fn apart(a: &str, b: &str) -> (String, String) {
     }
 }
 
+pub fn heads(left: &str, right: &str) -> Vec<(String, String)> {
+    let (wa, wb): (Vec<&str>, Vec<&str>) = (left.split_whitespace().collect(), right.split_whitespace().collect());
+    let lead = wa.iter().zip(&wb).take_while(|(x, y)| x == y).count();
+    let trail = wa.iter().rev().zip(wb.iter().rev()).take_while(|(x, y)| x == y).count();
+    let (short_left, short_right) = apart(left, right);
+    let mut tiers = vec![(left.to_owned(), right.to_owned())];
+    if lead == 0 && trail > 1
+        && let Some(last) = wa.last()
+    {
+        tiers.push((format!("{short_left} {last}"), format!("{short_right} {last}")));
+    }
+    tiers.push((short_left, short_right));
+    tiers.dedup();
+    tiers
+}
+
 pub fn named(left: &str, right: &str) -> String {
     let (left, right) = apart(left, right);
     format!("{right} {DIVIDED_BY} {left}")
+}
+
+pub fn named_lines(left: &str, right: &str) -> (String, String) {
+    let (left, right) = apart(left, right);
+    (format!("{right} {DIVIDED_BY}"), left)
 }
 
 fn padded(text: &str, decimals: u8) -> String {
@@ -79,10 +100,6 @@ impl Ratio {
             (Ratio::Undivided, None) => widget_data::format::NOT_APPLICABLE_LABEL.to_owned(),
             (_, None) => widget_data::missing::DASH.to_owned(),
         }
-    }
-
-    pub fn at_least_one(&self) -> Option<bool> {
-        self.figure().map(|ratio| ratio.numerator() >= ratio.denominator())
     }
 
     pub fn order(&self, other: &Ratio, direction: Direction) -> Ordering {

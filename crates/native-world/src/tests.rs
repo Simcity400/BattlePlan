@@ -353,7 +353,7 @@ fn race_at_the_playhead(race: &'static View, lines: &View, decimals: u8) {
         _ => panic!("{} race is a bars view", race.kind),
     };
     let keys: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
-    assert_eq!(keys, ["KAA#3", "KBB#5"], "{}: the two highest countries at the playhead, keyed by their labels", race.kind);
+    assert_eq!((&keys[..2], model.spec.0.top), (&["KAA#3", "KBB#5"][..], Some(2)), "{}: the two highest countries at the playhead lead, keyed by their labels, and the Top says a tile draws two", race.kind);
     let (value, name) = (model.rows.column(widget_models::bars::col::VALUE).unwrap(), model.rows.column(widget_models::bars::col::NAME).unwrap());
     assert_eq!(model.rows.cell(0, value).value().and_then(widget_data::Value::measured), Some(Fixed::new(30, decimals).unwrap()), "{}: the stored number is read at the dataset's scale", race.kind);
     assert!(matches!(model.rows.cell(0, name), Cell::Text(text) if text.text().map(|t| t.as_str()) == Some("Kandor")), "{}: a bar is named by the country in its slot", race.kind);

@@ -210,7 +210,7 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!(industry.spec.0.form, widget_models::bars::Form::Paired);
     let spec = &industry.spec.0;
     assert_eq!((spec.ratio, spec.order, spec.name_header.as_deref()), (Some((widget_models::bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), Some(widget_models::bars::Head::Left), Some("Country")), "received against sent has no better side, so its ratio is not coloured");
-    assert_eq!((spec.foot.as_deref(), spec.unit.as_deref()), (Some("Top 10 By Industry Received"), Some("Industry")));
+    assert_eq!((spec.foot.as_deref(), spec.top, spec.unit.as_deref()), (None, Some(10), Some("Industry")), "the widget words its foot from the Top it draws and the side it is drawn by");
     assert_eq!(side(&industry, "KRR#0", bars_col::RIGHT), value(600_000, 5), "industry is the default measure, sent on the right");
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
     let format = &industry.rows.columns()[industry.rows.column(bars_col::RIGHT).unwrap()].format;
