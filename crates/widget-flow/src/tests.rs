@@ -2052,7 +2052,7 @@ fn at_rest_the_followed_country_s_links_stand_out_and_a_hover_lifts_the_rest() {
 }
 
 #[test]
-fn during_playback_a_new_node_order_waits_for_a_second_reading() {
+fn during_playback_the_node_order_holds_and_a_pause_sorts_it_again() {
     let kit = Kit::new();
     let cx = kit.cx();
     let reading = |hour: i32, x: i64, y: i64| {
@@ -2077,12 +2077,8 @@ fn during_playback_a_new_node_order_waits_for_a_second_reading() {
         seen
     };
     let (xy, yx) = (vec!["X", "Y"], vec!["Y", "X"]);
-    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 100, 90), None)]);
-    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone()], "a swap the next reading undoes is not drawn");
-    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 80, 95)))]);
-    assert_eq!(seen, [xy.clone(), yx.clone()], "a swap the next reading keeps is drawn at once");
+    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 80, 95))), (reading(12, 80, 95), Some(reading(13, 80, 99))), (reading(13, 80, 99), None)]);
+    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone(), yx.clone()], "while playing the order holds whatever the readings do, so no ribbon reroutes, and a pause sorts it");
     let seen = play(&[(reading(10, 100, 90), None), (reading(11, 90, 95), None)]);
-    assert_eq!(seen, [xy.clone(), yx.clone()], "with no reading ahead, as when paused, the order is the hour's own");
-    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 90, 95), Some(reading(13, 100, 90)))]);
-    assert_eq!(seen, [xy.clone(), xy, yx], "an order held for the rank follower's readings gives way, however the next reading falls");
+    assert_eq!(seen, [xy, yx], "with no reading ahead, as when paused, the order is the hour's own");
 }

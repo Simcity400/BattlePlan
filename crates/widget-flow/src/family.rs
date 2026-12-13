@@ -92,7 +92,7 @@ impl Family for Flow {
     }
 
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {
-        let order = crate::plan::settled_order(state.order.as_ref(), &layout.natural, layout.ahead.as_deref(), model.hour, layout.readings);
+        let order = crate::plan::settled_order(state.order.as_ref(), &layout.natural, layout.ahead.is_some());
         FlowState { list: state.list.settled(&layout.rows(model)), order: Some(order), ..state.clone() }
     }
 
