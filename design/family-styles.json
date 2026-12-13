@@ -1981,6 +1981,7 @@
   "tooltipRuleAbove": 5,
   "tooltipRuleBelow": 5,
   "tooltipRowsCount": 8,
+  "tooltipValueLinesCount": 4,
   "scrollBarWidth": 4,
   "comboWidth": 140,
   "pageWidth": 640,

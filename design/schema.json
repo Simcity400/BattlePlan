@@ -1496,6 +1496,7 @@
    "tooltipRuleAbove",
    "tooltipRuleBelow",
    "tooltipRowsCount",
+   "tooltipValueLinesCount",
    "scrollBarWidth",
    "comboWidth",
    "pageWidth",
