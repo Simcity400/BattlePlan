@@ -1566,7 +1566,7 @@ fn a_gliding_row_tooltip_points_at_the_row_as_drawn() {
 }
 
 #[test]
-fn a_row_that_enters_or_leaves_at_a_new_reading_slides_and_reduced_motion_or_the_same_reading_redraws_at_once() {
+fn a_row_that_enters_is_drawn_in_its_own_row_and_fades_in_and_a_row_that_leaves_fades_where_it_was() {
     let kit = Kit::new();
     let cx = kit.cx();
     let model = |hour: i32, keys: &[&str]| {
@@ -1589,25 +1589,25 @@ fn a_row_that_enters_or_leaves_at_a_new_reading_slides_and_reduced_motion_or_the
         let path = (0..60)
             .map(|_| {
                 p.pose(&cx, &clock);
-                p.scene().transform(slot(key)).map_or(f32::NAN, |t| t.translate.y)
+                p.scene().transform(slot(key)).map_or((f32::NAN, 0.0), |t| (t.translate.y, t.opacity))
             })
-            .collect::<Vec<f32>>();
+            .collect::<Vec<(f32, f32)>>();
         (before, path)
     };
     let (_, path) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", false);
-    let (first, settled) = (path[0], path[59]);
-    assert!(first < settled - 1.0, "the newcomer starts above its row: {first} against {settled}");
-    let gap = |at: f32| (settled - at).abs() / (settled - first);
-    assert!(gap(path[19]) > 0.02 && (settled - path[29]).abs() <= 1.0, "the slide settles in about 260 ms, to the pixel: {path:?}");
+    let settled = path[59].0;
+    assert!(path.iter().all(|&(y, _)| y == settled), "the newcomer is drawn in its own row from the first frame, never over another: {path:?}");
+    assert!(path[0].1 < 0.5 && path[59].1 == 1.0, "and fades in: {path:?}");
     let (_, reduced) = run(HOUR + 24, &["focus"], &["focus", "new"], "new", true);
-    assert_eq!((reduced[0], reduced[59]), (settled, settled), "reduced motion places the newcomer at once");
+    assert_eq!((reduced[0], reduced[59]), ((settled, 1.0), (settled, 1.0)), "reduced motion shows the newcomer at once");
     let (_, same) = run(HOUR, &["focus"], &["focus", "new"], "new", false);
-    assert_eq!((same[0], same[59]), (settled, settled), "a new row at the same reading (another commander chosen) is drawn at once");
+    assert_eq!((same[0].0, same[59]), (settled, (settled, 1.0)), "a new row at the same reading (another commander chosen) is drawn in its own row");
     let (was, gone) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", false);
     let was = was.expect("the row was drawn");
-    assert!(gone[5] > was + 1.0, "a row that leaves slides on towards the end: {was} then {gone:?}");
+    assert!(gone[5].0 == was && gone[5].1 < 1.0, "a row that leaves fades where it was: {was} then {gone:?}");
+    assert!(gone[59].0.is_nan(), "and is gone once faded: {gone:?}");
     let (_, reduced) = run(HOUR + 24, &["focus", "gone", "after"], &["focus", "after"], "gone", true);
-    assert!(reduced.iter().all(|y| y.is_nan() || *y == was), "with reduced motion a row that leaves does not slide: {reduced:?}");
+    assert!(reduced.iter().all(|(y, _)| y.is_nan() || *y == was), "with reduced motion a row that leaves does not move: {reduced:?}");
 }
 
 #[test]

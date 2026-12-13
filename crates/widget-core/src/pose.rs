@@ -118,6 +118,34 @@ struct Gone {
     along: (Option<(Key, f32)>, Option<(Key, f32)>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Listed {
+    target: f32,
+    offset: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Arrival {
+    age: f32,
+    shown: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Departure {
+    key: Key,
+    from: Transform,
+    age: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    key: Key,
+    at: f32,
+    target: f32,
+    offset: f32,
+    transform: Transform,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Pose {
     glides: HashMap<Key, Follower>,
@@ -141,6 +169,12 @@ pub struct Pose {
     quick: f32,
     glide: (f32, f32),
     timing: Option<scene_style::RankCue>,
+    listed: HashMap<Key, Listed>,
+    offsets: Vec<u32>,
+    arrivals: HashMap<Key, Arrival>,
+    departures: Vec<Departure>,
+    relaid: Option<f32>,
+    pass: Option<f32>,
 }
 
 pub fn cue_opacity(age: f32, show: f32, fade: f32) -> f32 {
@@ -184,11 +218,15 @@ impl Pose {
         std::mem::take(&mut self.reordered)
     }
 
+    pub fn pass_text(&mut self, opacity: f32) {
+        self.pass = Some(opacity.clamp(0.0, 1.0));
+    }
+
     pub fn due(&self) -> Option<f32> {
         let cue = self.timing?;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
         let cues = self.ranks.values().filter_map(|p| p.cue).map(|c| if c.age >= fade && c.age < show { show - c.age } else { 0.0 });
-        let leaving = (!self.leaving.is_empty() || !self.gone.is_empty()).then_some(0.0);
+        let leaving = (!self.leaving.is_empty() || !self.gone.is_empty() || !self.departures.is_empty() || !self.arrivals.is_empty() || self.relaid.is_some()).then_some(0.0);
         let quick = (self.quick > 0.0).then_some(0.0);
         cues.chain(leaving).chain(quick).reduce(f32::min)
     }
@@ -201,7 +239,8 @@ impl Pose {
         let cue = tokens.followers.rank_cue;
         self.timing = Some(cue);
         let quick_for = seconds(cue.jump_ms);
-        let jump = !snap && jumped(self.hour, picture.hour, cue.jump_hour_count);
+        let was = self.hour;
+        let jump = !snap && jumped(was, picture.hour, cue.jump_hour_count);
         self.hour = picture.hour.or(self.hour);
         self.quick = if snap {
             0.0
@@ -319,9 +358,23 @@ impl Pose {
         self.labels.retain(|k, _| glided.contains(k));
         self.stacked = glided;
 
+        let listing: Vec<(Key, f32, f32)> = picture.moving.iter().filter(|m| m.glide).map(|m| (m.key, m.y, m.offset)).chain(picture.slides.iter().filter(|s| listed(s)).map(|s| (s.key, s.at.y, s.offset.y))).collect();
+        let relay = !snap && !jump && !clock.playing && picture.hour.is_some() && picture.hour == was && self.reordered(&listing);
+        let mut departures = std::mem::take(&mut self.departures);
+        if snap || relay {
+            self.arrivals.clear();
+            let present: HashSet<Key> = listing.iter().map(|&(key, ..)| key).collect();
+            let gone = self.listed.keys().copied().filter(|key| relay && !present.contains(key));
+            let ended: Vec<Key> = departures.drain(..).map(|d| d.key).chain(self.leaving.drain(..).flat_map(|l| l.slots.into_iter().map(|(key, _)| key))).chain(gone).collect();
+            scene.end_exits(ended);
+        }
+        let enter = tokens.motion.enter;
+        self.relaid = if relay { Some(0.0) } else if snap { None } else { self.relaid.map(|age| age + clock.dt).filter(|&age| age < enter.seconds()) };
+        let relaid = self.relaid.map_or(1.0, |age| enter.progress(age));
+
         let shown_before = !self.ranks.is_empty();
         let mut entering: HashMap<Key, f32> = HashMap::new();
-        if shown_before && !snap {
+        if shown_before && !snap && !relay {
             for r in picture.ranked.iter().filter(|r| !self.ranks.contains_key(&r.row)) {
                 let Some(enter) = r.enter else { continue };
                 for key in r.keys() {
@@ -329,11 +382,25 @@ impl Pose {
                 }
             }
         }
+        if !snap && !relay && !jump && !self.listed.is_empty() {
+            let kept = listing.iter().filter(|(key, ..)| self.listed.contains_key(key)).count();
+            if kept < self.listed.len() {
+                self.depart(picture, &listing, &mut departures, scene);
+            }
+            for &(key, _, offset) in listing.iter().filter(|_| kept < listing.len()) {
+                if self.listed.contains_key(&key) || self.arrivals.contains_key(&key) || entering.contains_key(&key) || departures.iter().any(|d| d.key == key) || !self.offsets.contains(&offset.to_bits()) {
+                    continue;
+                }
+                self.arrivals.insert(key, Arrival { age: 0.0, shown: None });
+            }
+        }
         let rows: HashSet<Key> = picture.ranked.iter().flat_map(Ranked::keys).collect();
-        let repaint = self.hold_order(picture, &rows, clock, settle, snap || quick) && !snap && !quick;
+        let repaint = self.hold_order(picture, &rows, clock, settle, snap || quick || relay) && !snap && !quick;
         moved |= repaint;
         let mut posed: HashMap<Key, (Transform, f32, f32)> = HashMap::with_capacity(rows.len());
 
+        let laid = snap || relay;
+        let mut listed_now: Vec<Row> = Vec::with_capacity(listing.len());
         let mut seen = std::mem::take(&mut self.seen);
         seen.clear();
         for m in &picture.moving {
@@ -342,10 +409,12 @@ impl Pose {
                 let fresh = Follower { position: entering.get(&m.key).copied().unwrap_or(target), velocity: 0.0 };
                 let before = self.glides.get(&m.key).copied().unwrap_or(fresh);
                 let f = self.glides.entry(m.key).or_insert(fresh);
-                *f = if snap {
+                *f = if laid {
                     Follower { position: target, velocity: 0.0 }
                 } else if repaint && rows.contains(&m.key) {
                     *f
+                } else if held_up(m.offset + f.position, m.offset + target, &departures) {
+                    Follower { position: f.position, velocity: 0.0 }
                 } else {
                     glide.step(*f, target, clock.dt)
                 };
@@ -366,13 +435,20 @@ impl Pose {
                 None => 1.0,
             };
             let transform = Transform { translate: Point::new(m.x, (m.offset + y).round()), scale: Point::new(sx, 1.0), opacity: m.opacity };
-            scene.set_transform(m.key, transform);
+            if m.glide {
+                listed_now.push(Row { key: m.key, at: y, target, offset: m.offset, transform });
+            } else {
+                scene.set_transform(m.key, transform);
+            }
             if rows.contains(&m.key) {
                 posed.insert(m.key, (transform, target, m.offset));
             }
         }
         self.glides.retain(|k, _| seen.contains(k));
-        moved |= self.slide(picture, scene, snap, glide, clock.dt);
+        moved |= self.slide(picture, scene, (laid, glide, clock.dt), &departures, &mut listed_now);
+        moved |= self.list(&listed_now, (settle, relaid, clock.dt, !departures.is_empty()), tokens, &mut posed, scene);
+        moved |= Self::leave(&mut departures, &listed_now, clock.dt, tokens, scene);
+        self.departures = departures;
         for t in &picture.ticks {
             let (Some(a), Some(&s)) = (picture.axes.iter().find(|a| a.key == t.axis), shown.get(&t.axis)) else { continue };
             for (label, left) in t.labels.iter().zip(t.placed(a.scale_at(s), s)) {
@@ -388,7 +464,7 @@ impl Pose {
         for e in &picture.eased {
             riders.entry(e.within).or_default().push(e.key);
         }
-        moved |= self.rank(picture, clock, tokens, scene, (&posed, &riders), snap || jump, spring);
+        moved |= self.rank(picture, clock, tokens, scene, (&posed, &riders), (snap || jump || relay, relay), spring);
 
         for p in &picture.pulses {
             let live = !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0;
@@ -398,7 +474,7 @@ impl Pose {
         moved
     }
 
-    fn slide<T>(&mut self, picture: &Picture<T>, scene: &mut Scene, snap: bool, spring: Spring, dt: f32) -> bool {
+    fn slide<T>(&mut self, picture: &Picture<T>, scene: &mut Scene, (snap, spring, dt): (bool, Spring, f32), departures: &[Departure], rows: &mut Vec<Row>) -> bool {
         let mut moved = false;
         let at: HashMap<Key, Point> = picture.slides.iter().map(|s| (s.key, s.at)).collect();
         let (back, mut gone): (Vec<Gone>, Vec<Gone>) = std::mem::take(&mut self.gone).into_iter().partition(|g| at.contains_key(&g.slide.key));
@@ -408,10 +484,21 @@ impl Pose {
             let target = Slid::at(s.at, crate::out::UNSCALED);
             let fresh = s.enter.map_or(target, |(at, scale)| Slid::at(at, scale));
             let before = self.slides.get(&s.key).map(|&(slid, _)| slid).or_else(|| back.get(&s.key).copied()).unwrap_or(fresh);
-            let now = if snap { target } else { before.step(&target, spring, dt) };
+            let row = listed(s);
+            let now = if snap {
+                target
+            } else if row && held_up(s.offset.y + before.y.position, s.offset.y + s.at.y, departures) {
+                Slid { y: Follower { position: before.y.position, velocity: 0.0 }, ..before }
+            } else {
+                before.step(&target, spring, dt)
+            };
             moved |= before != now;
             next.insert(s.key, (now, *s));
-            slid_to(scene, s, &now);
+            if row {
+                rows.push(Row { key: s.key, at: now.y.position, target: s.at.y, offset: s.offset.y, transform: slid(s, &now) });
+            } else {
+                scene.set_transform(s.key, slid(s, &now));
+            }
         }
         let left = std::mem::replace(&mut self.slides, next);
         let members = &picture.members;
@@ -438,7 +525,7 @@ impl Pose {
             let now = g.slid.step(&Slid::at(to, scale), spring, dt);
             moved |= now != g.slid;
             g.slid = now;
-            slid_to(scene, &g.slide, &now);
+            scene.set_transform(g.slide.key, slid(&g.slide, &now));
             let fitted = leave.fit.is_none_or(|f| f.rests(now.sx.position, now.sy.position));
             let arrived = (now.x.position - to.x).abs() < 1.0 && (now.y.position - to.y).abs() < 1.0 && fitted;
             if arrived {
@@ -449,6 +536,103 @@ impl Pose {
         scene.end_exits(ended);
         self.gone = gone;
         moved
+    }
+
+    fn reordered(&self, listing: &[(Key, f32, f32)]) -> bool {
+        if !listing.iter().any(|(key, target, _)| self.listed.get(key).is_some_and(|l| (l.target - target).abs() >= 0.5)) {
+            return false;
+        }
+        let mut moves: Vec<(f32, f32)> = listing.iter().filter_map(|(key, target, _)| self.listed.get(key).map(|l| (l.target, *target))).collect();
+        moves.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut highest = f32::NEG_INFINITY;
+        let mut i = 0;
+        while i < moves.len() {
+            let start = moves[i].0;
+            let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+            while i < moves.len() && moves[i].0 - start < 0.5 {
+                low = low.min(moves[i].1);
+                high = high.max(moves[i].1);
+                i += 1;
+            }
+            if low < highest - 0.5 {
+                return true;
+            }
+            highest = highest.max(high);
+        }
+        false
+    }
+
+    fn depart<T>(&self, picture: &Picture<T>, listing: &[(Key, f32, f32)], departures: &mut Vec<Departure>, scene: &mut Scene) {
+        let present: HashSet<Key> = listing.iter().map(|&(key, ..)| key).collect();
+        let sliding: HashSet<Key> = self.ranks.iter().filter(|(row, p)| p.leave.is_some() && !picture.ranked.iter().any(|r| r.row == **row)).flat_map(|(_, p)| p.slots.iter().map(|&(key, _)| key)).collect();
+        let mut was: Vec<(Key, Listed)> = self.listed.iter().map(|(&key, &l)| (key, l)).collect();
+        was.sort_by(|a, b| (a.1.offset + a.1.target).total_cmp(&(b.1.offset + b.1.target)));
+        for &(key, _) in &was {
+            if present.contains(&key) || sliding.contains(&key) || departures.iter().any(|d| d.key == key) || !scene.hold_exit(key) {
+                continue;
+            }
+            let Some(from) = scene.transform(key) else { continue };
+            departures.push(Departure { key, from, age: 0.0 });
+        }
+    }
+
+    fn list(&mut self, rows: &[Row], (settle, relaid, dt, leaving): (f32, f32, f32, bool), tokens: &Tokens, posed: &mut HashMap<Key, (Transform, f32, f32)>, scene: &mut Scene) -> bool {
+        let (enter, exit) = (tokens.motion.enter, tokens.motion.exit);
+        let open = !leaving && rows.iter().all(|r| self.arrivals.contains_key(&r.key) || (r.at - r.target).abs() < 0.5);
+        let wait = settle + exit.seconds();
+        for a in self.arrivals.values_mut() {
+            a.age += dt;
+            a.shown = match a.shown {
+                Some(age) => Some(age + dt),
+                None if open || a.age >= wait => Some(0.0),
+                None => None,
+            };
+        }
+        let pass = self.pass.filter(|&p| p < 1.0 && rows.iter().any(|r| (r.at - r.target).abs() >= 0.5));
+        let dims = pass.map(|p| passing(&rows.iter().filter(|r| !self.arrivals.contains_key(&r.key)).copied().collect::<Vec<_>>(), p)).unwrap_or_default();
+        for r in rows {
+            let arrived = self.arrivals.get(&r.key).map_or(1.0, |a| a.shown.map_or(0.0, |age| enter.progress(age)));
+            let t = Transform { opacity: r.transform.opacity * arrived * relaid * dims.get(&r.key).copied().unwrap_or(1.0), ..r.transform };
+            scene.set_transform(r.key, t);
+            if let Some(p) = posed.get_mut(&r.key) {
+                p.0 = t;
+            }
+        }
+        self.listed.clear();
+        self.listed.extend(rows.iter().map(|r| (r.key, Listed { target: r.target, offset: r.offset })));
+        self.offsets.clear();
+        for r in rows {
+            let bits = r.offset.to_bits();
+            if !self.offsets.contains(&bits) {
+                self.offsets.push(bits);
+            }
+        }
+        let listed = &self.listed;
+        self.arrivals.retain(|key, a| listed.contains_key(key) && a.shown.is_none_or(|age| age < enter.seconds()));
+        !self.arrivals.is_empty() || self.relaid.is_some() || !dims.is_empty()
+    }
+
+    fn leave(departures: &mut Vec<Departure>, rows: &[Row], dt: f32, tokens: &Tokens, scene: &mut Scene) -> bool {
+        if departures.is_empty() {
+            return false;
+        }
+        let exit = tokens.motion.exit;
+        let mut ended = Vec::new();
+        departures.retain_mut(|d| {
+            if rows.iter().any(|r| r.key == d.key) || !scene.hold_exit(d.key) {
+                return false;
+            }
+            d.age += dt;
+            let left = 1.0 - exit.progress(d.age);
+            scene.set_transform(d.key, Transform { opacity: d.from.opacity * left, ..d.from });
+            if d.age >= exit.seconds() {
+                ended.push(d.key);
+                return false;
+            }
+            true
+        });
+        scene.end_exits(ended);
+        true
     }
 
     fn hold_ties<T>(&mut self, picture: &Picture<T>, wanted: &mut HashMap<Key, f32>) {
@@ -567,7 +751,7 @@ impl Pose {
     }
 
     #[expect(clippy::too_many_arguments, reason = "a ranking's step reads the picture, the clock and the rows just posed, and writes the scene")]
-    fn rank<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene, (posed, riders): (&HashMap<Key, (Transform, f32, f32)>, &HashMap<Key, Vec<Key>>), quiet: bool, spring: Spring) -> bool {
+    fn rank<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene, (posed, riders): (&HashMap<Key, (Transform, f32, f32)>, &HashMap<Key, Vec<Key>>), (quiet, laid): (bool, bool), spring: Spring) -> bool {
         let snap = clock.reduced || clock.reset;
         let cue = tokens.followers.rank_cue;
         let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms));
@@ -604,8 +788,10 @@ impl Pose {
         }
         if snap {
             self.leaving.clear();
+        } else if laid {
+            scene.end_exits(self.ranks.drain().flat_map(|(_, p)| p.slots.into_iter().map(|(key, _)| key)).collect::<Vec<_>>());
         } else {
-            self.leaving.extend(self.ranks.drain().map(|(row, p)| Leaving { row, from: p.follower.position, to: p.leave.unwrap_or(p.follower.position), offset: p.offset, follower: p.follower, slots: p.slots }));
+            self.leaving.extend(self.ranks.drain().filter(|(_, p)| p.leave.is_some()).map(|(row, p)| Leaving { row, from: p.follower.position, to: p.leave.unwrap_or(p.follower.position), offset: p.offset, follower: p.follower, slots: p.slots }));
         }
         self.leaving.retain_mut(|l| {
             if next.contains_key(&l.row) {
@@ -627,9 +813,56 @@ impl Pose {
     }
 }
 
-fn slid_to(scene: &mut Scene, s: &crate::out::Slide, now: &Slid) {
+fn slid(s: &crate::out::Slide, now: &Slid) -> Transform {
     let at = Point::new((s.offset.x + now.x.position).round(), (s.offset.y + now.y.position).round());
-    scene.set_transform(s.key, Transform { translate: at, scale: Point::new(now.sx.position, now.sy.position), opacity: s.opacity });
+    Transform { translate: at, scale: Point::new(now.sx.position, now.sy.position), opacity: s.opacity }
+}
+
+fn listed(s: &crate::out::Slide) -> bool {
+    s.enter.is_none() && s.leave.is_none() && s.at.x == 0.0 && s.offset.x == 0.0
+}
+
+fn held_up(at: f32, target: f32, departures: &[Departure]) -> bool {
+    let (low, high) = (at.min(target), at.max(target));
+    (target - at).abs() >= 0.5 && departures.iter().map(|d| d.from.translate.y).any(|y| (y - at).abs() >= 0.5 && y > low - 0.5 && y < high + 0.5)
+}
+
+fn passing(rows: &[Row], pass: f32) -> HashMap<Key, f32> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| (rows[a].offset + rows[a].target).total_cmp(&(rows[b].offset + rows[b].target)));
+    let mut lines: Vec<(f32, f32, bool, Vec<Key>)> = Vec::new();
+    for i in order {
+        let r = &rows[i];
+        let (target, at, away) = (r.offset + r.target, r.offset + r.at, (r.at - r.target).abs() >= 0.5);
+        match lines.last_mut() {
+            Some(line) if target - line.0 < 0.5 => {
+                line.2 |= away;
+                line.3.push(r.key);
+            }
+            _ => lines.push((target, at, away, vec![r.key])),
+        }
+    }
+    let pitch = lines.windows(2).map(|w| w[1].0 - w[0].0).fold(f32::INFINITY, f32::min);
+    let mut dims = HashMap::new();
+    if !pitch.is_finite() {
+        return dims;
+    }
+    let mut across: Vec<usize> = (0..lines.len()).collect();
+    across.sort_by(|&a, &b| lines[a].1.total_cmp(&lines[b].1));
+    for w in across.windows(2) {
+        let (a, b) = (&lines[w[0]], &lines[w[1]]);
+        let apart = (a.1 - b.1).abs();
+        if apart >= pitch || !(a.2 || b.2) {
+            continue;
+        }
+        let behind = if a.0 > b.0 { a } else { b };
+        let opacity = pass + (1.0 - pass) * (apart / pitch);
+        for &key in &behind.3 {
+            let dim = dims.entry(key).or_insert(1.0_f32);
+            *dim = dim.min(opacity);
+        }
+    }
+    dims
 }
 
 pub fn tie_of(shown: &str) -> u64 {
@@ -641,4 +874,180 @@ pub fn tie_of(shown: &str) -> u64 {
 
 pub fn seconds(ms: u32) -> f32 {
     Motion { duration_ms: ms, easing: Easing::None }.seconds()
+}
+
+#[cfg(test)]
+mod tests {
+    use scene_marks::{Color, Fades, Key, Rect, RectStyle, Scene};
+    use scene_style::{Mode, Scale, Theme, Tokens};
+
+    use super::{Clock, Pose};
+    use crate::out::{Moving, Out, Picture};
+
+    const PITCH: f32 = 20.0;
+
+    fn tokens() -> Tokens {
+        Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE)
+    }
+
+    fn row(name: &str) -> Key {
+        Key::of(("row", name))
+    }
+
+    fn rows(hour: i32, places: &[(&str, u32)]) -> (scene_marks::Build, Picture<()>) {
+        let mut out: Out<()> = Out::new();
+        out.clock(hour);
+        for &(name, place) in places {
+            out.moving(Moving { key: row(name), x: 0.0, y: place as f32 * PITCH, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(row(name).child("text"), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+        }
+        out.finish()
+    }
+
+    const TICK: Clock = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    const PAUSED: Clock = Clock { playing: false, ..TICK };
+
+    struct Shown {
+        scene: Scene,
+        pose: Pose,
+        tokens: Tokens,
+    }
+
+    impl Shown {
+        fn new(places: &[(&str, u32)]) -> Self {
+            let mut shown = Shown { scene: Scene::new(), pose: Pose::new(), tokens: tokens() };
+            shown.show(10, places, &Clock::still(0.0), Fades::NONE);
+            shown
+        }
+
+        fn show(&mut self, hour: i32, places: &[(&str, u32)], clock: &Clock, fades: Fades) -> Picture<()> {
+            let (b, p) = rows(hour, places);
+            self.scene.reconcile(b, fades);
+            self.scene.advance(clock.dt);
+            self.pose.apply(&p, clock, &self.tokens, &mut self.scene);
+            p
+        }
+
+        fn again(&mut self, picture: &Picture<()>, clock: &Clock) {
+            self.scene.advance(clock.dt);
+            self.pose.apply(picture, clock, &self.tokens, &mut self.scene);
+        }
+
+        fn y(&self, name: &str) -> f32 {
+            self.scene.transform(row(name)).map_or(f32::NAN, |t| t.translate.y)
+        }
+
+        fn opacity(&self, name: &str) -> f32 {
+            self.scene.transform(row(name)).map_or(0.0, |t| t.opacity)
+        }
+    }
+
+    #[test]
+    fn a_new_order_at_the_same_hour_is_laid_out_at_once_and_fades_in_while_a_new_hour_glides() {
+        let mut s = Shown::new(&[("a", 0), ("b", 1), ("c", 2)]);
+        let sorted = s.show(10, &[("c", 0), ("b", 1), ("a", 2)], &PAUSED, Fades::NONE);
+        assert_eq!((s.y("c"), s.y("b"), s.y("a")), (0.0, 20.0, 40.0), "a re-sort puts every row in its new place in the same frame, so no rows pass through each other");
+        assert!(s.opacity("a") < 0.5 && s.opacity("c") < 0.5, "and the list fades in at its new order");
+        let enter = s.tokens.motion.enter.seconds();
+        let mut waited = 0.0;
+        while waited < enter + TICK.dt {
+            s.again(&sorted, &PAUSED);
+            waited += TICK.dt;
+        }
+        assert_eq!((s.opacity("a"), s.opacity("b"), s.opacity("c")), (1.0, 1.0, 1.0));
+        s.show(11, &[("a", 0), ("b", 1), ("c", 2)], &TICK, Fades::NONE);
+        assert!(s.y("a") > 0.0 && s.y("a") < 40.0, "a rank change while playing glides: {}", s.y("a"));
+        assert_eq!(s.opacity("a"), 1.0, "and is not faded");
+    }
+
+    #[test]
+    fn a_row_entering_a_list_waits_for_the_rows_below_to_open_its_gap_then_fades_in() {
+        let mut s = Shown::new(&[("a", 0), ("b", 1), ("c", 2)]);
+        s.pose.pass_text(0.3);
+        let grown = s.show(11, &[("new", 0), ("a", 1), ("b", 2), ("c", 3)], &TICK, Fades::NONE);
+        assert_eq!(s.y("new"), 0.0, "the new row takes its own place");
+        let mut opened = false;
+        let mut full = None;
+        for frame in 0..120 {
+            let below_moving = [("a", 20.0), ("b", 40.0), ("c", 60.0)].iter().any(|&(name, at)| (s.y(name) - at).abs() >= 1.0);
+            if below_moving {
+                assert_eq!(s.opacity("new"), 0.0, "frame {frame}: the new row stays hidden while the rows below make room");
+                assert_eq!(s.opacity("a"), 1.0, "frame {frame}: and the rows making room are not passing anything, so they keep full ink");
+            } else {
+                opened = true;
+            }
+            if s.opacity("new") == 1.0 {
+                full.get_or_insert(frame);
+            }
+            s.again(&grown, &TICK);
+        }
+        assert!(opened && full.is_some(), "once the gap is open the new row fades in");
+    }
+
+    #[test]
+    fn a_row_leaving_a_list_fades_where_it_was_before_the_rows_below_close_its_gap() {
+        let mut s = Shown::new(&[("a", 0), ("b", 1), ("c", 2)]);
+        let fades = Fades { enter: 0.0, exit: 1.0 };
+        let shrunk = s.show(11, &[("a", 0), ("c", 1)], &TICK, fades);
+        let exit = s.tokens.motion.exit.seconds();
+        let mut faded = 1.0_f32;
+        let mut frames = 0;
+        while s.scene.transform(row("b")).is_some() && frames < 120 {
+            assert_eq!(s.y("b"), 20.0, "the leaving row fades in its own place");
+            assert_eq!(s.y("c"), 40.0, "the row below waits for it");
+            assert!(s.opacity("b") <= faded, "and it only fades");
+            faded = s.opacity("b");
+            s.again(&shrunk, &TICK);
+            frames += 1;
+        }
+        assert!((frames as f32 * TICK.dt - exit).abs() <= TICK.dt * 1.5, "it fades over the exit motion: {frames} frames for {exit} s");
+        for _ in 0..90 {
+            s.again(&shrunk, &TICK);
+        }
+        assert_eq!(s.scene.transform(row("b")), None, "the leaving row is gone once it has faded");
+        assert!((s.y("c") - 20.0).abs() < 1.0, "then the gap closes: {}", s.y("c"));
+    }
+
+    #[test]
+    fn a_row_moving_into_the_place_of_a_leaving_row_waits_for_it_to_fade_and_the_new_row_comes_last() {
+        let mut s = Shown::new(&[("a", 0), ("b", 1), ("c", 2)]);
+        let fades = Fades { enter: 0.0, exit: 1.0 };
+        let changed = s.show(11, &[("new", 0), ("a", 1), ("c", 2)], &TICK, fades);
+        let mut frames = 0;
+        while s.scene.transform(row("b")).is_some() && frames < 120 {
+            assert_eq!(s.y("a"), 0.0, "frame {frame}: the row above waits while the row in its new place fades", frame = frames);
+            assert_eq!(s.opacity("new"), 0.0, "and the new row stays hidden");
+            s.again(&changed, &TICK);
+            frames += 1;
+        }
+        let mut seen_new = false;
+        for _ in 0..120 {
+            let moving = (s.y("a") - 20.0).abs() >= 1.0;
+            if moving {
+                assert_eq!(s.opacity("new"), 0.0, "the new row waits for its gap");
+            }
+            seen_new |= s.opacity("new") > 0.0;
+            s.again(&changed, &TICK);
+        }
+        assert!(seen_new && (s.y("a") - 20.0).abs() < 1.0 && s.opacity("new") == 1.0, "then the row slides into place and the new row fades in: {} {}", s.y("a"), s.opacity("new"));
+    }
+
+    #[test]
+    fn a_gliding_row_draws_at_the_pass_opacity_while_it_passes_behind_another() {
+        let mut s = Shown::new(&[("a", 0), ("b", 1)]);
+        s.pose.pass_text(0.3);
+        let swapped = s.show(11, &[("b", 0), ("a", 1)], &TICK, Fades::NONE);
+        let mut dimmed = 0;
+        for _ in 0..90 {
+            let apart = (s.y("a") - s.y("b")).abs();
+            assert_eq!(s.opacity("b"), 1.0, "the row taking the better place is drawn in front at full ink");
+            if apart < PITCH * 0.5 {
+                assert!(s.opacity("a") < 0.7, "the row passing behind it is quiet while they overlap: {} at {apart} apart", s.opacity("a"));
+                dimmed += 1;
+            }
+            s.again(&swapped, &TICK);
+        }
+        assert!(dimmed > 0);
+        assert_eq!(s.opacity("a"), 1.0, "and full again once they have parted");
+    }
 }
