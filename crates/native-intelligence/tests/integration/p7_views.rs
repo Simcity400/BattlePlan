@@ -430,6 +430,8 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let model = project_ciphers(&opts, &states[&0], &Population::default(), &beside, 0).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["decrypting", "0>1", "paused", "1>0", "broken", "0>2"]);
+    let caption = |row: &str| model.rows.cell(model.rows.position(&RowKey::from(row)).unwrap(), model.rows.column(mcol::CAPTION).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!((caption("decrypting").as_deref(), caption("paused")), (Some("1 Paused \u{b7} 1 Broken"), None), "the first heading counts the groups below it, so they read before any scrolling");
     let note_col = model.rows.column(mcol::NOTE).unwrap();
     assert_eq!(model.rows.cell(5, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("14 Bonus Days"));
     let day = widget_data::date::format_day;

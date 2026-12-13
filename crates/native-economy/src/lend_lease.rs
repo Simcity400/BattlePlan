@@ -48,6 +48,7 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const SHARE_SCALE: u8 = 3;
+const ONE_DELIVERY: &str = "One Delivery";
 
 fn grouped(value: Option<Fixed>, raw: i64, scale: u8) -> String {
     value.and_then(|v| widget_data::format::format_shown(v, &widget_data::Format::Number(widget_data::NumberFormat::new(3))).ok()).unwrap_or_else(|| market::decimal(raw, scale))
@@ -168,7 +169,8 @@ impl Rows for LendLease {
                 Some(raw) => market::fixed(raw, FIXED5),
                 None => Value::NotApplicable(reason(&match (amount(percentage, variant), amount(once, variant)) {
                     (Some(share), _) => format!("{}% Of Production", grouped(Fixed::from_i64(share, SHARE_SCALE).ok(), share, SHARE_SCALE)),
-                    (None, Some(single)) => format!("One Delivery Of {}", grouped(Fixed::from_i64(single, FIXED5).ok(), single, FIXED5)),
+                    (None, Some(0)) => ONE_DELIVERY.to_owned(),
+                    (None, Some(single)) => format!("{ONE_DELIVERY} Of {}", grouped(Fixed::from_i64(single, FIXED5).ok(), single, FIXED5)),
                     (None, None) => "No Schedule".to_owned(),
                 })),
             };

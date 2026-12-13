@@ -122,6 +122,7 @@ pub fn signed(difference: Fixed, format: &Format) -> Option<String> {
 }
 
 const POINTS: &str = "pp";
+const NOTHING_TO_COMPARE: &str = "There is no other value to compare";
 
 pub fn tone(difference: Fixed, higher: Option<bool>) -> Tone {
     match higher {
@@ -169,7 +170,7 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
             }
             let Some(m) = value.measured() else { return figure };
             if scale.is_none() {
-                return figure;
+                return figure.bar(Value::NotApplicable(widget_data::Reason::new(NOTHING_TO_COMPARE).expect("fixed reason")));
             }
             let best = present.iter().position(|&p| p == i).is_some_and(|at| facts.best[at]);
             if let Some(max) = scale {
@@ -405,7 +406,7 @@ mod tests {
         assert_eq!(keys(&model), ["stat:width", "stat:manpower"], "the recorded values are the rows; the stats the recording lacks are no hatched row");
         assert_eq!(model.spec().end_note.as_deref(), Some("1 Template \u{b7} 2 Stats Not Recorded"), "said once, in the foot");
         let width = cell(&model, "stat:width", "t1");
-        assert!(width.bar.is_none() && width.mark.is_none() && !width.strong, "one item compares with nothing: no bar, no best");
+        assert!(width.bar.as_ref().is_some_and(|bar| bar.measured().is_none()) && width.mark.is_none() && !width.strong, "one item compares with nothing: no bar, not even the column's, and no best");
         assert!(!model.rows().info(model.rows().position(&widget_data::model::RowKey::new("stat:width")).unwrap()).muted, "nor does it agree with anything");
         let twin = Stat { key: "naval_width".into(), ..stat("width") };
         let sheet = Sheet { stats: vec![stat("width"), twin, stat("speed")], ..sheet };
@@ -429,7 +430,7 @@ mod tests {
         assert_eq!(group("stat:speed"), group("stat:width"), "every shared stat sits in the one closing group");
         let (hp, speed) = (cell(&model, "stat:hp", "b"), cell(&model, "stat:speed", "b"));
         assert!(hp.bar.is_some() && hp.note.as_ref().map(|n| n.as_str()) == Some("+1"), "a difference keeps its bar and signed change");
-        assert!(speed.bar.is_none() && speed.note.is_none(), "a shared value draws no bar to compare");
+        assert!(speed.bar.as_ref().is_some_and(|bar| bar.measured().is_none()) && speed.note.is_none(), "a shared value draws no bar to compare");
         assert_eq!(model.spec().end_note.as_deref(), Some("2 Designs"));
     }
 

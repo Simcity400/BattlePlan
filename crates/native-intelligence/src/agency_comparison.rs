@@ -14,8 +14,10 @@ pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", 
 pub const RANK: OptionSpec = OptionSpec {
     name: "rank",
     label: "Top Countries By",
-    kind: OptionKind::Choice { choices: &[("defense", "Counter-Intelligence"), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
+    kind: OptionKind::Choice { choices: &[("defense", COUNTER_INTELLIGENCE), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
 };
+const CI: &str = "CI";
+const COUNTER_INTELLIGENCE: &str = "Counter-Intelligence";
 pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include Agencies Not Created", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
 const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: Some("Operatives"), tips: &[] };
@@ -35,7 +37,7 @@ const TABLE_LOOK: TableLook = TableLook {
     absent: "The recording holds no agency reading for this country at this hour.",
     missing: "The dataset holds no intelligence agency readings",
     empty: "No Intelligence Agencies",
-    hints: &[],
+    hints: &[("defense", COUNTER_INTELLIGENCE)],
     noun: None,
     words: &[],
     why: None,
@@ -60,7 +62,9 @@ fn shown_agencies(state: &State, options: &Options) -> Result<State, String> {
     let figures = [column("upgrades")?, column("active")?, column("maximum")?, column("defense-level")?];
     let all = options.toggle(UNCREATED.name);
     let followed: Vec<&RowKey> = options.country(FOLLOW.name).map(|tag| dataset::rows::holders(t, tag).collect()).unwrap_or_default();
-    let mut kept = Table::new(t.columns().to_vec());
+    let mut columns = t.columns().to_vec();
+    columns[defense].label = std::sync::Arc::from(CI);
+    let mut kept = Table::new(columns);
     for (at, row) in t.rows().iter().enumerate() {
         let created = matches!(t.cell(at, status), Cell::Empty);
         if !all && !created && !followed.contains(&&row.key) {
