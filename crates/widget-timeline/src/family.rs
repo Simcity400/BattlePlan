@@ -226,7 +226,7 @@ pub const ONGOING_SINCE: &str = "Ongoing since";
 
 pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
     if let TimelineTarget::Legend(id) = target {
-        return l.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id.as_str())).and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect));
+        return l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::legend_tip(entries, id.as_str(), l.legend_stops.iter().find(|(t, _)| t == target).map_or(*rect, |(_, r)| *r)));
     }
     let i = model.lanes.position(target.lane())?;
     let line = l.line_of(target.lane(), model)?;

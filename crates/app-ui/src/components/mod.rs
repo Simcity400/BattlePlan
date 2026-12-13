@@ -1225,6 +1225,13 @@ fn hovered_column(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Re
     })
 }
 
+fn card_room(c: &ChromeStyle, anchor: egui::Rect, within: egui::Rect, band: f32, viewport: egui::Rect) -> f32 {
+    let room = egui::Rect::from_min_max(egui::pos2(within.left(), (within.top() + band).min(within.bottom())), within.max).intersect(viewport.shrink(c.text_tooltip_edge));
+    let wide = anchor.width() > anchor.height() && anchor.width() * 2.0 > room.width() && anchor.top() >= room.top();
+    let sides = (anchor.top() - c.popover_gap - room.top()).max(room.bottom() - anchor.bottom() - c.popover_gap);
+    (if wide { sides } else { room.height() }).max(c.tooltip_min_width.min(room.height()))
+}
+
 pub fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, band: f32, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
     use scene_style::ChromeTooltipAlign;
     let edge = c.text_tooltip_edge;
@@ -1233,7 +1240,8 @@ pub fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::R
         let left = p.x - c.tooltip_offset - size.x;
         let prefer_left = within.center().x > viewport.center().x;
         let x = if left >= viewport.left() + edge && (prefer_left || right + size.x > viewport.right() - edge) { left } else { right };
-        let top = anchor.top().clamp(viewport.top() + edge, (viewport.bottom() - edge - size.y).max(viewport.top() + edge));
+        let room = within.intersect(viewport.shrink(edge));
+        let top = anchor.top().clamp(room.top(), (room.bottom() - size.y).max(room.top()));
         return egui::pos2(tip_left(c, x, size.x, viewport), top);
     }
     let x = match c.tooltip_align {
@@ -1265,7 +1273,7 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
             return egui::pos2(before, top);
         }
     }
-    let x = if size.x <= room.width() { x.clamp(room.left(), room.right() - size.x) } else { tip_left(c, x, size.x, viewport) };
+    let x = if size.x <= room.width() { room.left().max(anchor.left().min(x)).min(room.right() - size.x) } else { tip_left(c, x, size.x, viewport) };
     let below = anchor.bottom() + c.popover_gap;
     let above = anchor.top() - c.popover_gap - size.y;
     let y = if below + size.y <= room.bottom() {
@@ -1273,7 +1281,7 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
     } else if above >= room.top() {
         above
     } else {
-        below.min(viewport.bottom() - edge - size.y).max(viewport.top() + edge)
+        below.min(room.bottom() - size.y).max(room.top())
     };
     egui::pos2(x, y)
 }
@@ -1288,13 +1296,31 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let frame_nr = ctx.cumulative_frame_nr();
     let held_key = id.with("tip held size");
     let (title, sub, hour_line) = tip.heading();
-    let (lines, folded) = tip.summary(c.tooltip_rows_count as usize);
+    let line = |role: TypeRole| on.tokens.type_scale.get(role).line_height;
+    let head = c.tooltip_pad_y + c.tooltip_pad_y + line(c.tooltip_title_font) + [sub.is_some(), hour_line.is_some()].into_iter().filter(|shown| *shown).count() as f32 * line(TypeRole::Label) + c.tooltip_rule_above + c.tooltip_rule_below + c.control_stroke;
+    let action = if tip.click.is_some() { c.tooltip_rule_above + c.tooltip_rule_below + line(TypeRole::Label) } else { 0.0 };
+    let per_row = line(c.tooltip_font).max(line(c.tooltip_value_font)) + c.tooltip_row_gap;
+    let fitting = ((card_room(c, anchor, within, kit.bar, viewport) - head - action) / per_row).floor().max(0.0) as usize;
+    let most = (c.tooltip_rows_count as usize).min(fitting.saturating_sub(1)).max(1);
+    let (lines, folded) = tip.summary_listed(most, c.tooltip_list_count as usize);
     let shared_partial = lines.len() > 1 && lines.iter().all(|row| matches!(&row.value, TipValue::Partial { reason, .. } if reason.short().is_none()));
     let state = shared_partial.then_some(widget_core::tooltip::State::Partial.words());
     let note = tip.shown_note().filter(|_| lines.is_empty());
     let pictures = tip.art.iter().chain(&tip.pair_art);
     let count = pictures.clone().count();
-    let plain = lines.is_empty() && count == 0 && tip.keys.is_none() && tip.click.is_none() && sub.is_none() && hour_line.is_none() && note.is_none();
+    let bare = lines.is_empty() && count == 0 && tip.keys.is_none() && sub.is_none() && hour_line.is_none() && note.is_none();
+    let plain = bare && tip.click.is_none();
+    if let Some(click) = tip.click.filter(|_| bare) {
+        if matches!(click, widget_core::tooltip::Click::Hide | widget_core::tooltip::Click::Show) {
+            let plate = egui::LayerId::new(egui::Order::Middle, id.with("legend plate"));
+            let rounding = kit.tokens.radius.get(c.chip_radius);
+            ctx.layer_painter(plate).rect_filled(anchor.expand(c.tooltip_mark_gap), rounding, kit.ink(c.row_hover_band));
+        }
+        let said = if title.is_empty() { format!("{} \u{b7} {}", widget_core::tooltip::CLICK, click.words()) } else { format!("{title} \u{b7} {}", click.words()) };
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        text_tooltip_placed(ctx, kit, id, &said, true, |size| card_origin(c, pointer, anchor, within, kit.bar, size, viewport));
+        return;
+    }
     let title_role = if plain { TypeRole::Label } else { c.tooltip_title_font };
     let padding = if plain { Vec2::new(c.text_tooltip_pad_x, c.text_tooltip_pad_y) } else { Vec2::new(c.tooltip_pad_x, c.tooltip_pad_y) };
     let track = !lines.is_empty() && hovered_column(c, pointer, anchor, within).is_some();
@@ -1311,8 +1337,8 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         order: egui::Order::Tooltip,
         padding,
         width: None,
-        min_width: if lines.is_empty() { 0.0 } else { c.tooltip_min_width.max(held.x) },
-        max_height: None,
+        min_width: if lines.is_empty() { 0.0 } else { c.tooltip_min_width.max(held.x).min(within.width() - c.text_tooltip_edge - c.text_tooltip_edge) },
+        max_height: Some(card_room(c, anchor, within, kit.bar, viewport)),
         interactable: false,
         scrim: false,
         radius: Some(c.tooltip_radius),
@@ -1326,7 +1352,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         }
         origin
     };
-    let outer = c.tooltip_max_width.min(viewport.width() - c.popover_edge - c.popover_edge);
+    let outer = c.tooltip_max_width.min(viewport.width() - c.popover_edge - c.popover_edge).min((within.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.tooltip_min_width));
     let inner = (outer - padding.x - padding.x).max(0.0);
     let measure = crate::menu::measure(ctx);
     let natural = |text: &str, role: TypeRole| measure.width(text, &on.tokens.type_scale.get(role)).ceil();
@@ -1614,7 +1640,9 @@ mod tests {
         assert_eq!(over.bottom(), last.top() - gap, "a row near the foot takes it above, inside the widget");
         let short = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(900.0, 300.0));
         let row = egui::Rect::from_min_max(egui::pos2(100.0, 180.0), egui::pos2(900.0, 202.0));
-        assert_eq!(card(row, short).top(), row.bottom() + gap, "a widget too short to hold the card lets it run on below the row, past its foot");
+        let capped = egui::vec2(240.0, short.bottom() - row.bottom() - gap);
+        let shown = egui::Rect::from_min_size(card_origin(c, Some(row.left_center()), row, short, band, capped, viewport), capped);
+        assert!(short.contains_rect(shown) && !shown.intersects(row), "a card capped to the room below its row sits there, inside the widget: {shown:?}");
     }
 
     #[test]
@@ -1714,7 +1742,7 @@ mod tests {
         }).collect();
         let drawn = |words: &str| texts.iter().filter(|text| text.as_str() == words).count();
         assert_eq!((drawn(casualties), drawn(gap)), (0, 0), "no reason sentence is drawn on the card: {texts:?}");
-        assert_eq!(drawn(widget_core::body::STATE_NOT_RECORDED), 2, "each value not recorded says so on its own row: {texts:?}");
+        assert_eq!((drawn(widget_core::body::STATE_NOT_RECORDED), drawn("Casualties Dealt, Fleet")), (1, 1), "every value not recorded is named on one line: {texts:?}");
         let part = |figure: &str| format!("{figure} \u{b7} {}", widget_core::tooltip::State::Partial.words());
         assert_eq!((drawn(&part("171")), drawn(&part("0:08:26"))), (1, 1), "a figure known in part says so beside it: {texts:?}");
         assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and a reason not written for a reader stays in the log: {texts:?}");
@@ -1756,8 +1784,20 @@ mod tests {
             out.textures_delta.clear();
         }
         let sheet = crate::menu::sheets(&ctx).into_iter().next().expect("the hover card is drawn");
-        assert_eq!(sheet.origin.0, pointer.x + styles.chrome.tooltip_offset, "beside the pointer, not at the row's far edge");
+        assert_eq!(sheet.origin.0, anchor.left(), "on the row's label side, clear of the figures at its far edge");
         assert_eq!(sheet.origin.1, anchor.bottom() + styles.chrome.popover_gap, "a row as wide as the widget has no room beside it, so the card sits below it, clear of the row and the header");
+        let short = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(900.0, 330.0));
+        let first = egui::Rect::from_min_max(egui::pos2(100.0, 150.0), egui::pos2(900.0, 172.0));
+        let rows: Vec<widget_core::TipRow> = (0..8).map(|n| widget_core::TipRow::new(format!("Field {n}"), TipValue::Figure(n.to_string()))).collect();
+        let tall = Tooltip::new("Shinsaku Suzuki", None, rows, scene_marks::Rect::new(100.0, 150.0, 900.0, 172.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("short card"), &tall, first, short, Some(egui::pos2(300.0, 160.0))));
+        out.textures_delta.clear();
+        let card = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("short card")).expect("the card is drawn");
+        let texts: Vec<String> = card.laid.items.iter().filter_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect();
+        assert!(card.origin.1 + card.laid.size.1 <= short.bottom() + 0.5 && texts.iter().any(|t| t.starts_with('+') && t.ends_with("More")), "a card in a short widget keeps the rows that fit beside its row and counts the rest: {texts:?}");
         let column = egui::Rect::from_min_max(egui::pos2(320.0, 160.0), egui::pos2(321.0, 540.0));
         let size = egui::vec2(240.0, 210.0);
         for x in [319.5, 320.0, 321.0, 322.0] {

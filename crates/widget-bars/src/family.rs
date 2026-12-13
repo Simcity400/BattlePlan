@@ -180,7 +180,7 @@ fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::dri
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {
     if let BarTarget::Legend(id) = target {
-        return l.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id)).and_then(|(rect, entries)| widget_core::paint::more_tip(entries, *rect));
+        return l.legend.as_ref().and_then(|(rect, entries)| widget_core::paint::legend_tip(entries, id, l.legend_stops.iter().find(|(t, _)| t == target).map_or(*rect, |(_, r)| *r)));
     }
     if let BarTarget::Head(which) = target {
         return l.heads.iter().find(|h| h.head == Some(*which) && !h.whole).map(|h| Tooltip::new(h.name.clone(), None, Vec::new(), h.rect));

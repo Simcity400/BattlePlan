@@ -277,6 +277,15 @@ pub struct Placed {
 }
 
 impl Placed {
+    pub fn tip(&self, id: &str) -> Option<widget_core::Tooltip> {
+        if widget_core::legend_toggle::is_more(id) {
+            return self.more_tip();
+        }
+        let (rect, ..) = self.hits.iter().find(|(_, hit, _)| &**hit == id)?;
+        let entries: Vec<widget_core::paint::LegendEntry> = self.hits.iter().map(|(_, hit, hidden)| widget_core::paint::LegendEntry { id: Some(hit.clone()), hidden: *hidden, ..widget_core::paint::LegendEntry::default() }).collect();
+        widget_core::paint::legend_tip(&entries, id, *rect)
+    }
+
     pub fn more_tip(&self) -> Option<widget_core::Tooltip> {
         let rect = self.hits.iter().find(|(_, id, hidden)| *hidden && widget_core::legend_toggle::is_more(id)).map(|(r, ..)| *r)?;
         widget_core::paint::more_tip(self.more.as_slice(), rect)

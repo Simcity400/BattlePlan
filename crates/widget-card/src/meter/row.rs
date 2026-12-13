@@ -166,6 +166,7 @@ impl Field {
 pub enum Mark {
     Track { rect: Rect, radius: f32, ink: Color },
     Fill { rect: Tween<Rect>, radius: f32, ink: Color },
+    Partial { rect: Rect, ink: Color },
     Line { ends: Tween<(Point, Point)>, width: f32, ink: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Art { rect: Rect, art: Art, radius: f32, alone: bool },
@@ -256,7 +257,7 @@ impl Pen<'_, '_> {
         if partial {
             let d = st.partial_dot;
             let rect = Rect::from_size((end + st.partial_dot_gap).round(), (f32::midpoint(self.height, -d) + dy).round(), d, d);
-            self.marks.push(Mark::Fill { rect: Tween::from(rect), radius: f32::midpoint(d, 0.0), ink: self.cx.ink(st.partial_mark) });
+            self.marks.push(Mark::Partial { rect, ink: self.cx.ink(st.partial_mark) });
         }
         self.shows(field, Shown::of(f.look));
         end + dot
@@ -511,6 +512,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Opti
                 }
             }
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
+            Mark::Partial { rect, ink } => widget_core::paint::partial_cue(out, k, *rect, *ink, cx),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius, alone: true } => widget_core::art::art_alone(out, k, *rect, a, *radius, cx),
             Mark::Art { rect, art: a, radius, alone: false } => art(out, k, *rect, a, *radius, cx),

@@ -328,7 +328,10 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             Some(Tooltip::new(facts::TOTAL, hour, vec![figure_row(model, whole)], anchor))
         }
         Piece::Legend(k) if widget_core::legend_toggle::is_more(k.as_str()) => widget_core::paint::more_tip(layout.more.as_slice(), anchor),
-        Piece::Legend(_) => None,
+        Piece::Legend(k) => {
+            let toggles: Vec<widget_core::paint::LegendEntry> = layout.picture.iter().filter_map(|m| match m { layout::Mark::Toggle { id, hidden, .. } => Some(widget_core::paint::LegendEntry { id: Some(id.clone()), hidden: *hidden, ..widget_core::paint::LegendEntry::default() }), _ => None }).collect();
+            widget_core::paint::legend_tip(&toggles, k.as_str(), anchor)
+        }
         _ => {
             let s = layout.shown(target)?;
             let mut rows = vec![figure_row(model, &s.value)];

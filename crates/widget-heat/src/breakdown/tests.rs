@@ -547,7 +547,7 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     b.part("laws", plain("Laws"), spent(300));
     let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     let warn = crate::breakdown::layout::Ink::of(&cx).warn;
-    let dots = p.layout().unwrap().list.as_ref().map_or(0, |list| list.rows.iter().flat_map(|r| &r.marks).filter(|m| matches!(m, crate::breakdown::layout::Mark::Fill { colour, .. } if *colour == warn)).count());
+    let dots = p.layout().unwrap().list.as_ref().map_or(0, |list| list.rows.iter().flat_map(|r| &r.marks).filter(|m| matches!(m, crate::breakdown::layout::Mark::Partial { colour, .. } if *colour == warn)).count());
     assert_eq!(dots, 0, "a lower bound's row draws its figure bare: the foot says Part Not Recorded once (ADR 1422)");
 
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);
@@ -953,6 +953,9 @@ fn a_category_takes_the_colour_every_view_gives_its_slot_and_no_two_shown_parts_
         assert_eq!(colour("daily"), Some(Colour::Slot(7)), "{mode:?}: slot 7 is slot 7's colour, as the table of the same data draws it");
         assert_eq!((colour("decisions"), colour("ideas")), (Some(Colour::Slot(2)), Some(Colour::Slot(0))), "{mode:?}: each keeps its own slot's colour");
         assert!(colour("laws").is_some_and(|c| c != Colour::Slot(0)), "{mode:?}: a second category the data gives slot 0 takes another colour");
+        let narrow = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: Rules { named: 4, ..rules(&tokens) }, tokens: &tokens });
+        let narrowed = |k: &str| narrow.parts.iter().find(|p| p.piece == row(k)).map(|p| p.colour);
+        assert_eq!((narrowed("laws"), narrowed("decisions")), (colour("laws"), colour("decisions")), "{mode:?}: a part keeps its colour when a smaller size folds the part it stepped away from into Other");
         let slots: Vec<usize> = l.parts.iter().filter_map(|p| match p.colour {
             Colour::Slot(s) => Some(usize::from(s)),
             _ => None,

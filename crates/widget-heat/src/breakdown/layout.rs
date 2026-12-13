@@ -77,6 +77,7 @@ pub enum Mark {
     Area { piece: Piece, rect: Rect },
     Said { key: Key, rect: Rect, name: String, value: String },
     Outline { key: Key, rect: Rect, colour: Color, radius: f32 },
+    Partial { key: Key, rect: Rect, colour: Color },
     Toggle { key: Key, rect: Rect, name: String, id: Arc<str>, hidden: bool },
     Shown { subject: Arc<str>, fact: &'static str, shown: Seen },
 }
@@ -810,7 +811,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         if partial {
             let d = st.dot_size;
             let dr = Rect::from_size((x + nw + st.dot_gap).round(), (f32::midpoint(h, 0.0) - f32::midpoint(d, 0.0)).round(), d, d);
-            marks.push(Mark::Fill { key: key("dot", p), rect: dr, colour: ink.warn, radius: d, corners: Corners::ROUND });
+            marks.push(Mark::Partial { key: key("dot", p), rect: dr, colour: ink.warn });
         }
         marks.extend(figures);
         let said = [Some(amount.clone()), share_drawn(s.shown)].into_iter().flatten().collect::<Vec<_>>().join(" ");
