@@ -444,8 +444,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         }
         TableTarget::View(k) => {
             let anchor = l.placed(k).and_then(|p| p.view)?;
-            let detail = model.rows.position(k).and_then(|row| model.rows.info(row).detail.clone())?;
-            return Some(Tooltip::new(crate::layout::opens_label(&detail), None, Vec::new(), anchor));
+            model.rows.position(k).and_then(|row| model.rows.info(row).detail.as_ref())?;
+            return Some(Tooltip::new(crate::layout::DETAILS, None, Vec::new(), anchor));
         }
         TableTarget::Edge(_) => return None,
         TableTarget::Columns => {

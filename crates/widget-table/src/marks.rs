@@ -181,10 +181,12 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             let (up, down) = (base.child("up"), base.child("down"));
             let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
             let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
-            let raced = ranked(p);
-            let place = if raced { p.rank } else { u32::try_from(p.line).unwrap_or(u32::MAX).saturating_add(1) };
-            let edge = below.filter(|_| raced);
-            let _ = out.ranked(Ranked { row: base, with: (None, None), place, enter: edge, leave: edge, up, down, tie });
+            if ranked(p) {
+                let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
+            } else {
+                let place = u32::try_from(p.line).unwrap_or(u32::MAX).saturating_add(1);
+                out.ordered(Ranked { row: base, with: (None, None), place, enter: None, leave: None, up, down, tie });
+            }
             (up, down)
         }).filter(|_| ranked(p));
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };

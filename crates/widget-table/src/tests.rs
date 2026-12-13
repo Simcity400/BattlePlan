@@ -1052,8 +1052,8 @@ fn the_eye_opens_details_and_the_plus_compares_on_a_row_that_also_opens_its_chil
         (s, intents)
     };
     let eye = p.view.expect("the row offers its details");
-    let tip = tooltip(&m, &d.layout, &TableTarget::View(RowKey::from("a"))).expect("the eye says where it leads");
-    assert_eq!(tip.title, "Open Division Designer");
+    let tip = tooltip(&m, &d.layout, &TableTarget::View(RowKey::from("a"))).expect("the eye names itself");
+    assert_eq!(tip.title, "Details", "in one word");
     let (s, intents) = click(eye);
     assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("template", "a"))], "the eye opens the details, never the children");
     assert!(s.open.is_empty(), "and leaves the children as they were");
@@ -2456,14 +2456,14 @@ fn marks_of(p: &Placed, column: usize) -> Vec<&Mark> {
 }
 
 #[test]
-fn a_row_keeps_its_actions_slot_at_rest_so_hovering_never_moves_its_name() {
+fn a_rows_buttons_show_on_hover_in_room_kept_at_rest_and_a_row_whose_click_acts_shows_the_cue() {
     let kit = Kit::new();
     for log in [false, true] {
         let mut t = TableBuilder::new(1);
         let date = log.then(|| t.date("d", "Date").id());
         let (text, who) = if log { (Some(t.text("t", "Battle").id()), None) } else { (None, Some(t.who("t", "Template").id())) };
         let n = t.figure("n", "Fielded", Format::Integer).id();
-        for (key, title) in [("a", "Brigada de Montaña de Infantería"), ("b", "Army HQ")] {
+        for (key, title) in [("a", "Brigada de Montaña de Infantería"), ("b", "Army HQ"), ("c", "Cavalry")] {
             let r = t.row(key).value(n, known(3));
             let r = match date { Some(d) => r.date(d, known(60_759_360)), None => r };
             let r = match (text, who) {
@@ -2471,23 +2471,33 @@ fn a_row_keeps_its_actions_slot_at_rest_so_hovering_never_moves_its_name() {
                 (_, Some(c)) => r.who(c, Who::named(title)),
                 _ => r,
             };
-            if key == "a" {
-                r.detail("template", "Division Designer", "a").collect("compare", "templates");
+            match key {
+                "a" => {
+                    r.detail("template", "Division Designer", "a").collect("compare", "templates");
+                }
+                "c" => {
+                    r.detail("template", "Division Designer", "c");
+                }
+                _ => {}
             }
         }
         let name = text.map_or_else(|| who.map_or(0, |c| c.index()), |c| c.index());
         let m = t.build().unwrap().into_model();
-        let at_rest = draw(&kit, &m, None, &TableState::default(), body(420.0, 200.0));
+        let at_rest = draw(&kit, &m, None, &TableState::default(), body(480.0, 200.0));
         let mut hovered = TableState::default();
         hovered.list.hover = Some(TableTarget::Row(RowKey::from("a")));
-        let hot = draw(&kit, &m, None, &hovered, body(420.0, 200.0));
+        let hot = draw(&kit, &m, None, &hovered, body(480.0, 200.0));
         let words = |d: &Drawn| marks_of(placed_row(d, "a"), name).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some((origin.x, glyphs(text))) } else { None }).collect::<Vec<_>>();
         assert_eq!(words(&at_rest), words(&hot), "log {log}: the name keeps its place and words when the row is hovered");
-        let icons = |d: &Drawn| placed_row(d, "a").all_marks().filter_map(|(_, m)| if let Mark::Icon { rect, ink, .. } = m { Some((rect.x0, *ink)) } else { None }).collect::<Vec<_>>();
-        let (rest, lit) = (icons(&at_rest), icons(&hot));
-        assert_eq!(rest.len(), 2, "log {log}: both actions show at rest");
-        assert!(rest.iter().zip(&lit).all(|(a, b)| a.0 == b.0 && a.1 != b.1), "log {log}: in the same place, quiet at rest and strong on hover: {rest:?} {lit:?}");
-        assert!(icons(&at_rest).iter().all(|&(x, _)| words(&at_rest).iter().all(|(x0, _)| *x0 < x)), "log {log}: after the name");
+        let icons = |d: &Drawn, key: &str| placed_row(d, key).all_marks().filter_map(|(_, m)| if let Mark::Icon { rect, .. } = m { Some(rect.x0) } else { None }).collect::<Vec<_>>();
+        assert!(icons(&at_rest, "a").is_empty(), "log {log}: a row's buttons wait for hover or focus");
+        assert_eq!(icons(&hot, "a").len(), 2, "log {log}: and both show then");
+        assert!(icons(&hot, "a").iter().all(|&x| words(&hot).iter().all(|(x0, _)| *x0 < x)), "log {log}: after the name, in room the name kept at rest");
+        let cued = |d: &Drawn, key: &str| texts(placed_row(d, key)).iter().any(|t| t == widget_core::paint::DRILL_CUE);
+        assert_eq!((cued(&at_rest, "a"), cued(&at_rest, "b"), cued(&at_rest, "c")), (true, false, true), "log {log}: a row whose click opens its details shows the cue at rest, and one whose click does nothing shows none");
+        let mut over_c = TableState::default();
+        over_c.list.hover = Some(TableTarget::Row(RowKey::from("c")));
+        assert!(icons(&draw(&kit, &m, None, &over_c, body(480.0, 200.0)), "c").is_empty(), "log {log}: a row with one action needs no eye: its click opens the details");
         assert!(!placed_row(&at_rest, "b").all_marks().any(|(_, m)| matches!(m, Mark::Icon { .. })), "log {log}: a row without actions draws none");
     }
 }

@@ -298,10 +298,7 @@ pub fn row_marks(model: &TableModel, order: &Ordered, line: usize, start: usize,
         Feed::Day => {
             let half = f32::midpoint(band_h, 0.0);
             let first_visible = (-half..half).contains(&viewport_top);
-            let opens = crate::layout::opens(model, r, cx).then_some(hovered);
-            if let Some(eye) = day_row(&m, band, (lead.year.is_some() || lead.gap || first_visible, opens), &mut pen) {
-                areas.push((TableTarget::View(m.key.clone()), eye));
-            }
+            day_row(&m, band, (lead.year.is_some() || lead.gap || first_visible, crate::layout::row_acts(model, r, cx)), &mut pen);
         }
         Feed::Cards => card_row(&m, band, density, &mut pen),
     }
@@ -382,7 +379,7 @@ fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f
     }
 }
 
-fn day_row(m: &Moment<'_>, band: Rect, (first, opens): (bool, Option<bool>), pen: &mut Pen<'_, '_>) -> Option<Rect> {
+fn day_row(m: &Moment<'_>, band: Rect, (first, acts): (bool, bool), pen: &mut Pen<'_, '_>) {
     let cx = pen.cx;
     let st = &cx.styles.table;
     let size = size(band.width(), cx);
@@ -398,21 +395,17 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, opens): (bool, Option<bool>), pen
     lead_mark(pen, m, Rect::from_size(x, top + f32::midpoint(h, -st.flag_h), st.flag_w, st.flag_h));
     x += st.flag_w + st.feed_part_gap;
     let mut right = band.x1;
+    if acts {
+        let (cue, ink) = widget_core::paint::drill_cue(cx);
+        pen.text(right - cx.space(scene_style::SpaceRole::Xs) - cue.width, top, h, cue, ink);
+        right -= widget_core::paint::drill_cue_width(cx);
+    }
     if size == Size::Wide {
         let t = cx.shape(&hour_words(m.hour), TypeRole::Label, None);
         right -= t.width;
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
     }
-    let eye = opens.map(|hot| {
-        let w = crate::layout::view_width(cx);
-        let s = st.glyph_size;
-        right -= w;
-        let rect = Rect::new(right, top, right + w, top + h);
-        pen.icon(Rect::from_size((rect.x0 + f32::midpoint(w, -s)).round(), (top + f32::midpoint(h, -s)).round(), s, s), Icon::Eye, cx.ink(if hot { st.primary_ink } else { st.tertiary_ink }));
-        right -= st.feed_part_gap;
-        rect
-    });
     if m.news() && size >= Size::Medium {
         let n = m.seen.len();
         let t = cx.shape(&countries(n), TypeRole::Label, None);
@@ -441,7 +434,6 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, opens): (bool, Option<bool>), pen
     if m.war() {
         targets(pen, m, end, top, h, size == Size::Wide);
     }
-    eye
 }
 
 fn countries(n: usize) -> String {
