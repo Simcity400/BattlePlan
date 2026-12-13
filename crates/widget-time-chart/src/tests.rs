@@ -1630,6 +1630,13 @@ fn two_series_requesting_one_slot_get_distinct_colours_and_solid_lines() {
     let drawn = presented(&d);
     let line_strokes: std::collections::BTreeSet<(u32, u32)> = drawn.iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| (r.b[1].to_bits(), r.b[2].to_bits())).collect();
     assert_eq!(line_strokes, std::collections::BTreeSet::from([(0, 0)]));
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.line("A", who("A", 3)).readings([(H1936, known(1)), (H1936 + 50, Value::NotApplicable(reason("Dissolved")))]);
+    b.line("B", who("B", 3)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    let current = d.layout.lines.iter().find(|l| l.key.as_str() == "B").expect("B is drawn");
+    assert_eq!(current.colour, Paint::Series(3).resolve(&kit.tokens), "a series held at the shown hour keeps its slot over one that has ended, as a view of the current series alone gives it");
 }
 
 #[test]

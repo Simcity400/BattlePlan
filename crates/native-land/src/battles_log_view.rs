@@ -135,7 +135,7 @@ fn status(cell: &Cell) -> (Status, bool) {
     let live = word.text().is_some_and(|t| t.as_str() == battles_log::ONGOING);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
         Some(battles_log::ONGOING) => (StatusMark::Dot, Tone::Accent),
-        Some(battles_log::ATTACKER_WON | battles_log::DEFENDER_WON) => (StatusMark::Fill, Tone::Positive),
+        Some(battles_log::ATTACKER_WON | battles_log::DEFENDER_WON) => (StatusMark::Fill, Tone::Plain),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     (Status { word, mark, tone }, live)

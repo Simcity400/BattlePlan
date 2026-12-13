@@ -132,7 +132,8 @@ pub struct HeldLook {
 }
 
 pub fn held_look(held_for: f32, playing: bool, f: &scene_style::FrameStyle) -> HeldLook {
-    HeldLook { spinner: held_for >= seconds(f.held_badge_delay_ms), dimmed: !playing && held_for >= seconds(f.held_dim_ms) }
+    let stalled = held_for >= seconds(f.held_dim_ms);
+    HeldLook { spinner: if playing { stalled } else { held_for >= seconds(f.held_badge_delay_ms) }, dimmed: !playing && stalled }
 }
 
 pub fn opacity(body: &Body, held: HeldLook, cx: &Ctx<'_>) -> f32 {

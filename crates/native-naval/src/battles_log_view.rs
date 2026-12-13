@@ -156,7 +156,7 @@ fn split_bar(a: &Value, b: &Value, paints: [Option<Paint>; 2]) -> Vec<Segment> {
 fn status_cell(cell: &Cell) -> (Status, bool) {
     let word = text(cell);
     match word.text().map(|t| t.as_str()) {
-        Some(STATUS_ONGOING) => (Status { word, mark: StatusMark::Dot, tone: Tone::Positive }, true),
+        Some(STATUS_ONGOING) => (Status { word, mark: StatusMark::Dot, tone: Tone::Accent }, true),
         Some(STATUS_ATTACKER_WON | STATUS_DEFENDER_WON) => (Status { word, mark: StatusMark::Fill, tone: Tone::Plain }, false),
         _ => (Status { word, mark: StatusMark::Outline, tone: Tone::Grey }, false),
     }

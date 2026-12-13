@@ -1404,7 +1404,7 @@ fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shr
 }
 
 #[test]
-fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
+fn playback_fades_changed_digits_out_then_in_and_cuts_a_change_that_lands_mid_fade() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -1427,24 +1427,29 @@ fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
             .map(|(r, _)| (char::from_u32(r.color2).unwrap(), scene_marks::Color(r.color).a()))
             .collect::<Vec<_>>()
     };
+    let settle = Clock { dt: 1.0, ..tick };
     assert_eq!(step(1, "12", tick), [('1', 255), ('2', 255)]);
     let changed = step(2, "13", tick);
-    assert!(matches!(changed[..], [('1', 255), ('3', 1..=254), ('2', 1..=254)]), "{changed:?}");
-    assert!(step(3, "13", tick)[1].1 > changed[1].1, "a fresh hour with the same number continues the fade");
+    assert!(matches!(changed[..], [('1', 255), ('3', 0), ('2', 1..=254)]), "the old digit fades out before the new one shows: {changed:?}");
+    assert!(step(3, "13", tick)[2].1 < changed[2].1, "a fresh hour with the same number continues the fade");
+    let later = step(3, "13", Clock { dt: 0.06, ..tick });
+    assert!(matches!(later[..], [('1', 255), ('3', 1..=254), ('2', 0)]), "the new digit fades in once the old one is gone, so two never share a place: {later:?}");
     assert_eq!(step(3, "13", Clock { playing: false, ..tick }), [('1', 255), ('3', 255)]);
     step(4, "14", tick);
     assert_eq!(step(5, "15", Clock { reduced: true, ..tick }), [('1', 255), ('5', 255)]);
     step(6, "16", tick);
     assert_eq!(step(7, "17", Clock { reset: true, ..tick }), [('1', 255), ('7', 255)]);
-    step(8, "99", tick);
+    step(8, "99", settle);
     assert_eq!(step(9, "100", tick).len(), 5);
-    assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 1..=254), ('0', 1..=254)]));
-    assert_eq!(step(10, "101", Clock { dt: 1.0, ..tick }), [('1', 255), ('0', 255), ('1', 255)]);
+    step(9, "100", settle);
+    assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 0), ('0', 1..=254)]));
+    assert_eq!(step(10, "101", settle), [('1', 255), ('0', 255), ('1', 255)]);
     step(11, "102", tick);
-    let missing = step(12, scene_marks::Unrecorded::Value.token(), tick);
+    assert_eq!(step(12, "103", tick), [('1', 255), ('0', 255), ('3', 255)], "a change that lands mid-fade cuts to the new figure");
+    let missing = step(13, scene_marks::Unrecorded::Value.token(), tick);
     assert!(!missing.is_empty() && !missing.iter().any(|(ch, _)| ch.is_ascii_digit()));
-    assert_eq!(step(13, "4", tick), [('4', 255)]);
-    assert_eq!(step(14, "5", tick).len(), 2);
+    assert_eq!(step(14, "4", tick), [('4', 255)]);
+    assert_eq!(step(15, "5", tick).len(), 2);
     let mut disabled = k.tokens;
     disabled.appearance.smooth_numbers = false;
     let (_, picture) = Out::<()>::new().finish();
@@ -1591,7 +1596,7 @@ fn the_date_stamp_slot_keeps_one_width_and_its_parts_hold_still_as_the_date_chan
 }
 
 #[test]
-fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_when_paused_after_two() {
+fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_paused_or_two_playing_and_dims_only_when_paused() {
     crate::install();
     use widget_core::pose::seconds;
     use widget_core::states::{HeldLook, held_look};
@@ -1603,6 +1608,8 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     assert_eq!(held_look(spin, false, f), HeldLook { spinner: true, dimmed: false }, "after about half a second the chip spins");
     assert_eq!(held_look(dim, false, f), HeldLook { spinner: true, dimmed: true }, "paused, it dims after about two seconds");
     assert_eq!(held_look(dim * 10.0, true, f), HeldLook { spinner: true, dimmed: false }, "it never dims during playback");
+    assert_eq!(held_look(dim * 0.9, true, f), HeldLook { spinner: false, dimmed: false }, "while playing, a picture waiting for its next hour is not a stall, so the chip stays still");
+    assert_eq!(held_look(dim, true, f), HeldLook { spinner: true, dimmed: false }, "a picture held as long as a paused one takes to dim has stalled, and spins");
 
     let body = scene_marks::Key::of("body");
     let time = |panel: &Panel<Dot>| panel.semantics().into_iter().map(|node| node.name).find(|name| name.starts_with("Army size: time, ")).unwrap_or_default();
@@ -1654,7 +1661,10 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     panel.pose(&cx, &playing);
     panel.pose(&cx, &playing);
     panel.rebuild(&cx, Fades::NONE);
-    assert_eq!(time(&panel), "Army size: time, Live, reading", "once one picture has been held for half a second the chip spins");
+    assert_eq!(time(&panel), "Army size: time, Live", "while playing, one picture held past half a second is still not a stall");
+    panel.pose(&cx, &Clock { dt: dim, ..playing });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live, reading", "once one picture has been held for two seconds of playback the chip spins");
 }
 
 type Declare = fn(&mut Out<u8>);

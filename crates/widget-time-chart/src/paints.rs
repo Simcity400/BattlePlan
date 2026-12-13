@@ -26,7 +26,10 @@ impl Paints {
             Role::Comparison | Role::Ceiling => !paired,
             Role::Tail | Role::Part => false,
         });
-        let dealt = SeriesColours::new(cx.tokens).deal(base.clone().map(|k| (k, model.paint(k))));
+        let held = |k: &&RowKey| !matches!(model.answer(k, model.hour()), None | Some(crate::model::Answer::Absent { .. }));
+        let mut book = SeriesColours::new(cx.tokens);
+        let mut dealt = book.deal(base.clone().filter(held).map(|k| (k, model.paint(k))));
+        dealt.extend(book.deal(base.clone().filter(|k| !held(k)).map(|k| (k, model.paint(k)))));
         let mut lines = BTreeMap::new();
         let mut partners = HashMap::new();
         for k in base {
