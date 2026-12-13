@@ -90,7 +90,10 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
         b.top(top);
     }
     if let Some(follow) = followed {
-        b.follow(follow);
+        b.follow(match dataset::rows::holder(t, follow) {
+            Ok(Some(at)) => t.rows()[at].key.as_str(),
+            _ => follow,
+        });
     }
     b.emphasis(options.emphasis());
 
