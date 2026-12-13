@@ -2022,6 +2022,47 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
 }
 
 #[test]
+fn a_run_label_that_repeats_its_title_is_left_out_and_one_inside_a_bar_is_whole_or_cut_after_a_word() {
+    let kit = Kit::new();
+    let said = |p: &crate::layout::Placed| -> Vec<String> {
+        p.runs.iter().chain(&p.live).filter_map(|mk| match mk {
+            Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        }).collect()
+    };
+    let mut b = TimelineBuilder::new(FIRST + 2 * YEAR, FIRST);
+    b.group("access", text("Military Access")).opens(true);
+    b.lane("ita", text("Greater Italy")).within("access");
+    b.run("ita", "r", FIRST, None).label(text("Military Access"));
+    b.lane("spirit", text("National Recovery"));
+    b.run("spirit", "r", FIRST, None).label(text("National Recovery"));
+    b.lane("law", text("Economy Law"));
+    b.run("law", "r", FIRST, None).label(text("Civilian Economy"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 900.0, 300.0);
+    assert!(said(d.layout.placed(&RowKey::from("ita")).unwrap()).is_empty(), "a bar under its group's own name does not repeat it");
+    assert!(said(d.layout.placed(&RowKey::from("spirit")).unwrap()).is_empty(), "a bar beside its lane's own name does not repeat it");
+    assert_eq!(said(d.layout.placed(&RowKey::from("law")).unwrap()), ["Civilian Economy"], "a label that adds a name stays");
+
+    let label = "Expand the Axis Gold Trade";
+    let mut b = TimelineBuilder::new(FIRST + 6 * YEAR, FIRST);
+    b.lane("x", text("Spirit"));
+    b.run("x", "long", FIRST, Some(FIRST + 5 * YEAR)).label(text("Long Spirit"));
+    b.run("x", "r", FIRST + 5 * YEAR + 10 * DAY, None).label(text(label));
+    let m = b.build().unwrap().into_model();
+    let mut cut = 0;
+    for w in (380..=1400).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, w, 200.0);
+        for text in said(d.layout.placed(&RowKey::from("x")).unwrap()).into_iter().filter(|t| t != "Long Spirit") {
+            let kept = text.strip_suffix('\u{2026}');
+            cut += usize::from(kept.is_some());
+            assert!(text == label || kept.is_some_and(|k| label.strip_prefix(k).is_some_and(|rest| rest.starts_with(' '))), "at {w} px an inside label is whole or cut after a word, never a stub like {text:?}");
+        }
+    }
+    assert!(cut > 0, "some width cuts the label after a word");
+}
+
+#[test]
 fn a_timeline_fits_its_window_to_its_runs_with_whole_marks_at_both_ends_and_names_each_year() {
     let kit = Kit::new();
     let now = FIRST + 6 * YEAR;

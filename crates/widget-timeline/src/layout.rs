@@ -1177,6 +1177,8 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
     let mut caches = Vec::with_capacity(rows.len());
     let mut all_kept = before.is_some();
     let mut facts_list = Vec::with_capacity(rows.len());
+    let titles: Vec<String> = [Some(lane.title()), Some(said(lane.name, facts::NAME).drawn), lane.parent.and_then(|p| m.lanes.position(p)).map(|i| said(facts::lane(&m.lanes, i).name, facts::NAME).drawn)].into_iter().flatten().collect();
+    let repeats_title = |label: &widget_core::Formatted| titles.iter().any(|t| *t == label.drawn);
     for (n, &(i, row)) in rows.iter().enumerate() {
         let Some(f) = facts::run(m, row) else { continue };
         let at_n = old.get(n).and_then(Option::as_ref).is_some_and(|rc| rc.key == row.key);
@@ -1193,7 +1195,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
             Some(rc) => rc,
             None => {
                 all_kept = false;
-                let label = f.label_said().map(|l| (cx.shape(&l.drawn, cx.styles.timeline.run_label, None), l.look));
+                let label = f.label_said().filter(|l| !repeats_title(l)).map(|l| (cx.shape(&l.drawn, cx.styles.timeline.run_label, None), l.look));
                 RunCache { key: row.key.clone(), at: i, label, speech: f.speech(&lane.title()), shown: f.shown() }
             }
         };
@@ -1421,8 +1423,7 @@ fn inside_step(c: &Context<'_, '_>) -> i32 {
 fn place_of(c: &Context<'_, '_>, scale: Scale, step: i32, kind: Kind, items: &[Item<'_>], k: usize, covered: i32, caches: &[RunCache], art: bool) -> Place {
     let st = &c.cx.styles.timeline;
     let it = &items[k];
-    let Some((text, _)) = label_of(it, caches) else { return Place::Hidden };
-    if it.shape == Shape::Event || kind == Kind::Group || c.geo.compact {
+    if label_of(it, caches).is_none() || it.shape == Shape::Event || kind == Kind::Group || c.geo.compact {
         return Place::Hidden;
     }
     let end_now = if it.open { m_end(c) } else { it.end };
@@ -1437,9 +1438,10 @@ fn place_of(c: &Context<'_, '_>, scale: Scale, step: i32, kind: Kind, items: &[I
         let lead = if start == it.start { lead } else { 0.0 };
         let lead = if art { lead + bar_art(st) } else { lead };
         let room = px - lead - trail - st.run_label_gap - st.run_label_gap;
-        if px >= st.inside_min && room > 0.0 {
+        let words = it.facts.last().and_then(RunFacts::label_said).filter(|_| px >= st.inside_min && room > 0.0).and_then(|l| c.cx.fit_words(&l.drawn, st.inside_font, room));
+        if let Some(words) = words {
             let from = c.data(start) + (f64::from(lead + st.run_label_gap) * least) as f32;
-            let to = c.data(start) + (f64::from(lead + st.run_label_gap + text.width.min(room)) * most) as f32;
+            let to = c.data(start) + (f64::from(lead + st.run_label_gap + words.width) * most) as f32;
             let clear = items.iter().enumerate().all(|(j, o)| {
                 let (a, b) = extent(c, scale, o);
                 j == k || b <= from || a >= to
@@ -1546,14 +1548,14 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let in_gap = first.since == Since::By || (!it.open && last.until == Until::Unseen);
     let run = |f: &RunFacts<'_>| Mark::Own(Some(TimelineTarget::Run(lane.key.clone(), f.key.clone())));
     let label_in = match place {
-        Place::Inside { room, from } => last.label_said().map(|said| {
+        Place::Inside { room, from } => last.label_said().and_then(|said| {
             let lead = if from == it.start { gap_edges(c, it).0 } else { 0.0 };
             let lead = if art { lead + bar_art(st) } else { lead };
-            let text = shifted(cx.shape(&said.drawn, st.inside_font, Some(room.max(0.0))), lead + st.run_label_gap);
+            let text = shifted(cx.fit_words(&said.drawn, st.inside_font, room.max(0.0))?, lead + st.run_label_gap);
             let per_px = (1.0 / crate::window::hours_px(c.window, c.geo.plot)) as f32;
             let lx = c.data(from);
             let clear = (lx + lead * per_px, lx + (lead + st.run_label_gap + text.width + st.run_label_gap) * per_px);
-            (said, lx, text, clear)
+            Some((said, lx, text, clear))
         }),
         _ => None,
     };
