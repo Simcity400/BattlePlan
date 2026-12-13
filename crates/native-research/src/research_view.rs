@@ -958,7 +958,7 @@ mod tests {
             })
             .collect();
         assert_eq!(table.len(), 3, "every technology researched or in progress, once, and never a switched-away assignment: {shown:?}");
-        assert!(shown.contains(&live.to_string()), "research in progress reads the slots table's progress, under its Researching group: {shown:?}");
+        assert!(shown.contains(&live), "research in progress reads the slots table's progress, under its Researching group: {shown:?}");
         let groups: Vec<&str> = table.spec().groups.iter().map(|g| &*g.key).collect();
         assert_eq!(groups, ["researching", "completed"], "research in progress sits in its own group above what is completed");
         assert!(shown.contains(&format_day(11)) && shown.contains(&format_day(19)), "a finished one reads the day it was completed: {shown:?}");
