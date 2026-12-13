@@ -405,6 +405,7 @@ fn event_shown(cells: &[Cell], state: &ChoiceState, labels: &Labels) -> Option<E
         description: shown_text(&text(&cells[choice::DESCRIPTION])),
         picture: picture_of(art_of(&cells[choice::ART]).as_ref()),
         options,
+        options_note: None,
         seen,
     })
 }

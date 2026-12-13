@@ -1192,10 +1192,14 @@ fn a_description_the_game_picks_by_triggers_reads_as_the_window_it_showed_or_nev
             assert_eq!(news.len(), 1, "one dispatch even when the recipients made different decisions");
             let (row, shown) = &news[0];
             if let Some(answer) = answer {
+                assert!(shown.options_note.is_none());
                 assert_eq!(shown.options, vec![(Ok(answer.to_owned()), true)], "only the response for {tag:?}");
                 assert_eq!(widget_models::table::exact_text(&model, *row, model.column(key::CHOSEN).unwrap()), answer);
             } else {
                 assert!(shown.options.is_empty() && !shown.offered, "a shared dispatch cannot supply a different country's response");
+                let cell = model.rows().cell(*row, model.column(key::CHOSEN).unwrap());
+                assert_eq!(shown.options_note.as_deref(), Some("Select a recipient to see their response"));
+                assert!(matches!(cell, widget_models::table::TableCell::Text(TextValue::NotApplicable(why), _) if Some(why.as_str()) == shown.options_note.as_deref()), "{cell:?}");
             }
             assert_eq!(shown.seen.len(), 2, "a perspective is independent of the recipient list");
             assert_eq!(shown.description.as_deref(), Ok(description));

@@ -69,6 +69,7 @@ fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, Ga
         picture: row.picture,
         stand_in: dataset::art::EVENT_UNKNOWN.to_owned(),
         options: row.options,
+        options_note: row.options_note,
         seen: row.seen,
     };
     Ok(Facts::new(reading.asked.clone(), None, shown, Vec::new()))
@@ -1237,6 +1238,7 @@ mod tests {
             description: Err("The window's description was not recorded".to_owned()),
             picture: Ok("GFX_report_event_generic_factory".to_owned()),
             options: vec![(Ok("Hold the line".to_owned()), false), (Ok("Fall back".to_owned()), true)],
+            options_note: None,
             seen: Vec::new(),
         };
         let asked_row = Asked { kind: EVENT.to_owned(), subject: row.subject(), ..asked.clone() };

@@ -20,6 +20,7 @@ const NOT_A_READING: &str = "The log holds no reading here";
 const NO_COUNTRY: &str = "The recording names no country here";
 const NO_ACTOR: &str = "World news names no single country";
 const NO_CHOICE: &str = "No option chosen was recorded for this event";
+const SELECT_RECIPIENT: &str = "Select a recipient to see their response";
 const NO_TARGETS: &str = "This moment names no other country";
 const NO_VIEWERS: &str = "Only world news is seen by countries";
 const NO_KIND: &str = "Country events, air ace events and world news are named by their title";
@@ -507,6 +508,7 @@ pub struct EventShown {
     pub description: Result<String, String>,
     pub picture: Result<String, String>,
     pub options: Vec<(Result<String, String>, bool)>,
+    pub options_note: Option<String>,
     pub seen: Vec<String>,
 }
 
@@ -569,6 +571,10 @@ impl EventShown {
         }
         out.push(FIELD);
         out.push_str(&self.seen.iter().map(|s| s.replace([FIELD, ITEM], "")).collect::<Vec<_>>().join(&ITEM.to_string()));
+        if let Some(note) = &self.options_note {
+            out.push(FIELD);
+            out.extend(note.chars().filter(|&c| c != FIELD));
+        }
         out
     }
 
@@ -587,7 +593,8 @@ impl EventShown {
             Some((got(o.get(1..)?)?, picked))
         }).collect::<Option<Vec<_>>>()?;
         let seen = fields.next()?.split(ITEM).filter(|s| !s.is_empty()).map(str::to_owned).collect();
-        fields.next().is_none().then_some(EventShown { news, offered, title, description, picture, options, seen })
+        let options_note = fields.next().map(str::to_owned);
+        fields.next().is_none().then_some(EventShown { news, offered, title, description, picture, options, options_note, seen })
     }
 }
 
@@ -631,7 +638,10 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         if let Some(side) = m.side {
             r = r.who(actor, flag(&labels, side, m.hour));
         }
-        if let Some(first) = &m.chosen {
+        let options_note = (m.class == Class::News && m.side.is_none() && !m.seen.is_empty()).then_some(SELECT_RECIPIENT);
+        if let Some(note) = options_note {
+            r = r.text(chosen, TextValue::NotApplicable(reason(note)));
+        } else if let Some(first) = &m.chosen {
             r = r.text(chosen, first.clone());
         }
         match m.class {
@@ -647,6 +657,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), shown_text),
                 picture: picture_of(m.art.as_ref()),
                 options: offered_options(m).iter().map(|(option, picked)| (shown_text(option), *picked)).collect(),
+                options_note: options_note.map(str::to_owned),
                 seen: m.seen.iter().map(|&s| name(&labels, s, m.hour).0).collect(),
             };
             let _ = r.detail(DETAIL, &shown.subject());

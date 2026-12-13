@@ -2189,6 +2189,7 @@ char id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0 chnl=1
         picture: Ok("GFX_mod_plate".to_owned()),
         stand_in: "GFX_mod_missing".to_owned(),
         options: vec![(Ok("Hold the line".to_owned()), false), (Ok("Fall back".to_owned()), true)],
+        options_note: None,
         seen: Vec::new(),
     };
     let service = Service::default();
