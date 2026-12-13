@@ -297,8 +297,8 @@ pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: Fold, note: Optio
     legend_fold(entries, width, fold, None, note, at, cx)
 }
 
-pub fn legend_room(lines: usize, at: LegendAt) -> usize {
-    if at == LegendAt::Side { lines.max(1) } else { lines.max(2) }
+pub fn legend_room(lines: usize, at: LegendAt, cx: &Ctx<'_>) -> usize {
+    if at == LegendAt::Side { lines.max(1) } else { lines.max(usize::try_from(cx.styles.legend.fold_row_count).unwrap_or(usize::MAX)) }
 }
 
 pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
@@ -321,7 +321,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         e
     };
     let whole = rows(&entries).len();
-    let shown = if !capped && whole <= if open { lines } else { legend_room(lines, at) } {
+    let shown = if !capped && whole <= if open { lines } else { legend_room(lines, at, cx) } {
         let lone = at != LegendAt::Side && whole > 1 && rows(&entries).last().is_some_and(|last| last.len() == 1);
         if !lone || !fits(&with_more(n - 1), whole - 1) {
             return entries;
@@ -393,7 +393,7 @@ pub fn legend_rows_at(entries: &[LegendEntry], width: f32, note: Option<&str>, a
 pub fn legend_height(entries: &[LegendEntry], width: f32, height: f32, note: Option<&str>, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
     let rows = legend_rows(entries, width, note, cx).len().max(1);
-    let lines = if height >= l.wrap_min_height || rows <= legend_room(1, LegendAt::Top) { rows } else { 1 };
+    let lines = if height >= l.wrap_min_height || rows <= legend_room(1, LegendAt::Top, cx) { rows } else { 1 };
     lines as f32 * l.row_height
 }
 

@@ -1529,7 +1529,7 @@ pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, 
 
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
-const GAP: u16 = u16::MAX - 2;
+const GAP: u16 = CELL - 1;
 
 pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
     let kind = model.look(column).kind;
