@@ -203,6 +203,13 @@ pub fn art_lift(art: f32, panel: f32, floor: f32) -> Option<f32> {
     Some((encode(target.clamp(0.0, 1.0)) / encode(art.max(0.001))).clamp(0.2, 4.0) as f32)
 }
 
+pub fn art_reaches(art: f32, panel: f32, floor: f32) -> bool {
+    let Some(lift) = art_lift(art, panel, floor) else { return true };
+    let lifted = decode((encode(f64::from(art).max(0.001)) * f64::from(lift)).clamp(0.0, 1.0));
+    let panel = f64::from(panel);
+    (lifted.max(panel) + 0.05) / (lifted.min(panel) + 0.05) >= f64::from(floor) * 0.999
+}
+
 pub fn mark_floor() -> f32 {
     crate::generated::GATE.marks as f32
 }
