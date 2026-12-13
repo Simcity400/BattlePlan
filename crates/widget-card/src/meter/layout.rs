@@ -292,7 +292,11 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let facts = &all[first..last];
     let plain = || facts.iter().flatten().filter(|f| f.chip.is_none());
     let mut columns = Columns::fit(presence, Widths::of(plain(), cx), width, spec, cx);
-    columns.short = columns.note > 0.0 && facts.iter().flatten().any(|f| crate::meter::row::note_too_wide(f, columns.note, cx));
+    let note = columns.note;
+    let too_wide = |f: &Facts<'_>| crate::meter::row::note_too_wide(f, note, cx);
+    let held = prior.as_ref().is_some_and(|p| p.columns.short && p.columns.note == note);
+    let ahead = || next_rows.as_ref().is_some_and(|(n, nc)| (0..n.rows.len()).any(|j| !is_heading(&n.rows, nc, j) && too_wide(&compose(&n.rows, nc, &n.spec.0, j))));
+    columns.short = note > 0.0 && (held || all.iter().flatten().any(too_wide) || ahead());
     let chip_of = |i: usize| chips.get(i).copied().flatten();
     let listed = all.iter().enumerate().filter(|&(i, _)| chip_of(i).is_none()).filter_map(|(_, f)| f.as_ref().and_then(flagged_name));
     columns.names = FlagSet::all(listed.into_iter().all(|n| name_fits(n, columns.name, cx)));
