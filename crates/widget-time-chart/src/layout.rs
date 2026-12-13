@@ -687,7 +687,26 @@ fn figure_parts(text: &str) -> Option<(&str, &str, &str)> {
     (!rest.chars().any(|c| c.is_ascii_digit())).then_some((&text[..int_end], frac, rest))
 }
 
-fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], cx: &Ctx<'_>) {
+fn recut(reading: Option<&Answer>, suffix: &str, decimals: usize, format: &widget_core::Format) -> Option<String> {
+    let Some(Answer::At { value, .. }) = reading else { return None };
+    let value = value.measured()?;
+    let exp: u8 = match suffix.chars().next() {
+        Some('K') => 3,
+        Some('M') => 6,
+        Some('B') => 9,
+        Some('T') => 12,
+        _ => 0,
+    };
+    let scaled = widget_core::Fixed::new(value.units(), value.scale().checked_add(exp)?).ok()?;
+    let signed = matches!(format, widget_core::Format::Number(number) if number.signed);
+    let number = widget_core::NumberFormat::new(u8::try_from(decimals).ok()?).fixed();
+    let number = if signed { number.signed() } else { number };
+    let cut = widget_core::format::format_shown(scaled, &widget_core::Format::Number(number)).ok()?;
+    let (head, frac, _) = figure_parts(&cut)?;
+    Some(format!("{head}.{frac:0<decimals$}{suffix}"))
+}
+
+fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_core::Format, share: bool, cx: &Ctx<'_>) {
     let st = &cx.styles.time_chart;
     let mut most: Vec<(String, usize)> = Vec::new();
     for l in labels.iter() {
@@ -701,7 +720,7 @@ fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], cx: &Ctx<'_>) {
     for l in labels.iter_mut() {
         let Some((head, frac, suffix)) = figure_parts(&l.drawn) else { continue };
         let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > frac.len()) else { continue };
-        let padded = format!("{head}.{frac:0<n$}{suffix}");
+        let padded = if share { format!("{head}.{frac:0<n$}{suffix}") } else { recut(l.reading.as_ref(), suffix, n, format).unwrap_or_else(|| format!("{head}.{frac:0<n$}{suffix}")) };
         let font = if l.strong { st.end_label_focus_font } else { TypeRole::Data };
         let value = before.iter().find(|b| b.key == l.key && b.drawn == padded && b.strong == l.strong).map_or_else(|| cx.shape(&padded, font, None), |b| b.value.clone());
         l.width += value.width - l.value.width;
@@ -1079,7 +1098,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if form != Form::Share {
             whole_figures(&mut labels, before, &spec.format, cx);
         }
-        shared_decimals(&mut labels, before, cx);
+        shared_decimals(&mut labels, before, &spec.format, form == Form::Share, cx);
     }
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
         keys.iter()

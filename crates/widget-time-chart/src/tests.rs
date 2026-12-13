@@ -423,6 +423,14 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line").value.width;
     assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13.0K", scene_style::TypeRole::Data, None).width), "compact end labels share one count of decimals, never 16.2K beside 13K");
+    let mut b = TimeChartBuilder::lines(H1936, play, "Aircraft", Format::Integer);
+    for (k, v) in [("ENG", 15_681), ("GER", 4_295), ("ITA", 1_479)] {
+        b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    let mut drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
+    drawn.sort_unstable();
+    assert_eq!(drawn, ["1.47K", "15.68K", "4.29K"], "a label given more decimals is cut again from its value, so 15,681 reads 15.68K beside 4.29K, never the false 15.60K");
     let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
     for (k, v) in [("A", 2_000), ("B", 1_320), ("C", 594)] {
         b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
