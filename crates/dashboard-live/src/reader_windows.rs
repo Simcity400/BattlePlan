@@ -190,18 +190,11 @@ pub struct FromWalk<'a> {
     pub dataset: &'static dataset::Dataset,
     pub instance: &'a Instance,
     pub span: Span,
+    pub generation: &'a Generation,
+    pub expected: u64,
 }
 
 impl FromWalk<'_> {
-    fn timeline(&self, from: i32, through: i32) -> Result<Vec<(i32, Vec<(u64, Held)>)>, String> {
-        let through = match self.on.reached(through) {
-            Ok(()) => through,
-            Err(crate::live::Refusal::Beyond { through: reached }) => reached.max(from - 1),
-            Err(_) => through,
-        };
-        self.on.walks().timeline(self.dataset, self.instance, self.on.facts(), &self.on.stretches(), from, through)
-    }
-
     fn timeline_until(&self, from: i32, through: i32, going: &dyn Fn() -> bool) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
         let through = match self.on.reached(through) {
             Ok(()) => through,
@@ -240,7 +233,10 @@ impl Buckets for FromWalk<'_> {
     }
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
-        let timeline = self.timeline(from, through)?;
+        let going = || self.generation.load() == self.expected;
+        let Some(timeline) = self.timeline_until(from, through, &going)? else {
+            return Err(format!("{} was cancelled", self.instance));
+        };
         let (first, hours, _) = chart_read::walked_of(&timeline, from, through);
         Ok(Walked { first, hours })
     }

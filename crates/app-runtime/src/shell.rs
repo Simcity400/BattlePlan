@@ -632,14 +632,14 @@ struct TabPrewarm {
     warmed: std::collections::HashSet<app_state::layout::PageId>,
     settled_since: Option<std::time::Instant>,
     next_id: u64,
-    in_flight: Option<(u64, app_state::layout::PageId, Arc<std::sync::atomic::AtomicBool>, dataset::live::Generation)>,
+    in_flight: Option<(u64, app_state::layout::PageId, Arc<std::sync::atomic::AtomicBool>, dashboard_engine::Wanted)>,
 }
 
 impl TabPrewarm {
     fn cancel(&mut self) {
-        if let Some((_, _, flag, generation)) = self.in_flight.take() {
+        if let Some((_, _, flag, wanted)) = self.in_flight.take() {
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
-            generation.move_to(u64::MAX);
+            wanted.cancel();
         }
     }
 
@@ -3942,7 +3942,7 @@ impl Shell {
 
     fn follow_resources(&mut self) {
         self.follow_library();
-        if self.app.page() != Location::Analytics {
+        if self.app.location() != Location::Analytics {
             self.tab_prewarm.cancel();
         }
         if self.app.campaigns().shown().is_none() {
@@ -4660,6 +4660,10 @@ impl Shell {
                 revision: self.revision,
                 compared: compared.clone(),
             };
+            if self.dashboard.shown().is_some_and(|held| held.page != content.page) {
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+                self.dashboard.hover(None, &cx);
+            }
             if let Err(why) = self.dashboard.show(content, &rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 return;
@@ -4776,6 +4780,7 @@ impl Shell {
             self.tab_prewarm.reset(Some(key.clone()));
         }
         let idle_ok = self.first_frame_drawn
+            && self.app.location() == Location::Analytics
             && !clock.playing
             && !self.dashboard.turning()
             && !self.first_pictures_pending()
@@ -4802,16 +4807,18 @@ impl Shell {
         }
         let current = self.app.pages().shown().clone();
         self.tab_prewarm.warmed.insert(current.clone());
-        let next_page = self
+        let candidates: Vec<app_state::layout::PageId> = self
             .app
             .pages()
             .document()
             .pages
             .iter()
-            .find(|p| p.id != current && !self.dashboard.has_parked(&p.id) && !self.tab_prewarm.warmed.contains(&p.id))
-            .map(|p| p.id.clone());
-        let Some(page_id) = next_page else { return };
-        let Some(placements) = self.app.pages().placements_of(&page_id).map(|p| p.to_vec()) else { return };
+            .filter(|p| p.id != current && !self.dashboard.has_parked(&p.id) && !self.tab_prewarm.warmed.contains(&p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
         let Some(extent) = timeline::Span::new(branch.extent.first, branch.extent.last) else { return };
         let ppp = self.pixels_per_point.max(0.5);
         let logical_w = self.central.width().max(320.0);
@@ -4819,97 +4826,103 @@ impl Shell {
         let grid = self.grid;
         let catalogue = self.app.pages().catalogue().clone();
         let grid_w = crate::arrange::grid_width(logical_w, grid) as u32;
-        let arrangement = app_state::layout::arranged(&placements, grid_w, grid, |pl| catalogue.least_rows(&pl.view));
         let inset = crate::arrange::inset(grid);
         let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 240.0) * ppp);
         let (gx, gy) = (inset * ppp, inset * ppp);
-        let rects: BTreeMap<app_state::layout::PlacementId, scene_marks::Rect> = arrangement
-            .widgets
-            .iter()
-            .map(|arranged| {
-                let r = arranged.rect;
-                (arranged.id, scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round()))
-            })
-            .collect();
-        let grouped = placements.iter().any(|p| crate::groups::wants(&catalogue, p));
-        let Some(source) = self.dashboard_source(*role, hour, grouped) else { return };
-        let (effective_options, _, unavailable, waiting) = crate::export::presented(&catalogue, &placements, |_| Some(&source), false);
-        let mut engine_placements = Vec::new();
-        let mut times = Vec::new();
-        for placement in &placements {
-            let placement_role = match placement.reads {
-                app_state::layout::Reads::Shown => *role,
-                app_state::layout::Reads::Role(other) => other,
-            };
-            if placement_role != *role || crate::catalogue::is_map(&placement.view) || unavailable.contains_key(&placement.id) || waiting.contains(&placement.id) {
+        for page_id in candidates {
+            let Some(placements) = self.app.pages().placements_of(&page_id).map(|p| p.to_vec()) else {
+                self.tab_prewarm.warmed.insert(page_id);
                 continue;
-            }
-            let Some(&rect) = rects.get(&placement.id) else { continue };
-            if !rect.intersects(&area) {
-                continue;
-            }
-            let effective = effective_options.get(&placement.id).unwrap_or(&placement.options);
-            let Some(view) = crate::catalogue::find(&placement.view) else { continue };
-            let Ok(options) = crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, branch.extent.last)) else { continue };
-            let bind = match placement.time {
-                app_state::layout::TimeMode::Follow => dashboard_engine::TimeBind::Follow,
-                app_state::layout::TimeMode::Campaign => dashboard_engine::TimeBind::Campaign,
-                app_state::layout::TimeMode::Pin(h) => dashboard_engine::TimeBind::Pin(h),
-                app_state::layout::TimeMode::Range { from, to } => dashboard_engine::TimeBind::Range { from, to },
             };
-            engine_placements.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
-            times.push(bind);
-        }
-        if engine_placements.is_empty() {
-            self.tab_prewarm.warmed.insert(page_id);
-            return;
-        }
-        let Ok(mut page) = dashboard_engine::Page::new(engine_placements, extent) else {
-            self.tab_prewarm.warmed.insert(page_id);
-            return;
-        };
-        for (at, time) in times.into_iter().enumerate() {
-            page.set_time(at, time);
-        }
-        let prewarm_clock = dashboard_engine::Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 };
-        let frame = page.frame(&prewarm_clock);
-        if frame.requests.is_empty() {
-            self.tab_prewarm.warmed.insert(page_id);
-            return;
-        }
-        let asks: Vec<(Instance, dashboard_engine::Request)> = frame.requests.into_iter().map(|req| (page.engine().instance(req.source).clone(), req)).collect();
-        let wanted = dashboard_engine::Wanted::with_generation(asks.iter().map(|(_, req)| req.serial), prewarm_clock.generation);
-        let cancel_gen = wanted.generation().clone();
-        drop(page);
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.tab_prewarm.next_id = self.tab_prewarm.next_id.wrapping_add(1);
-        let job_id = self.tab_prewarm.next_id;
-        self.tab_prewarm.in_flight = Some((job_id, page_id.clone(), Arc::clone(&cancel), cancel_gen));
-        let reader = Arc::clone(reader);
-        let branch_id = branch.id;
-        let done_key = key.clone();
-        let fail_key = key;
-        let done_page = page_id.clone();
-        let fail_page = page_id;
-        self.pool.run(
-            move || {
-                let mut completed = false;
-                if !cancel.load(std::sync::atomic::Ordering::Relaxed)
-                    && let Ok(live) = reader.live(branch_id)
-                {
-                    let (walked, fast): (Vec<_>, Vec<_>) = asks.into_iter().partition(|(inst, _)| recorder_forms::decl::written_of(inst.name()).is_some_and(|d| d.walked));
-                    if !fast.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = live.deliver(&fast, &wanted);
-                    }
-                    if !walked.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = live.deliver(&walked, &wanted);
-                    }
-                    completed = !cancel.load(std::sync::atomic::Ordering::Relaxed);
+            let arrangement = app_state::layout::arranged(&placements, grid_w, grid, |pl| catalogue.least_rows(&pl.view));
+            let rects: BTreeMap<app_state::layout::PlacementId, scene_marks::Rect> = arrangement
+                .widgets
+                .iter()
+                .map(|arranged| {
+                    let r = arranged.rect;
+                    (arranged.id, scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round()))
+                })
+                .collect();
+            let grouped = placements.iter().any(|p| crate::groups::wants(&catalogue, p));
+            let Some(source) = self.dashboard_source(*role, hour, grouped) else { return };
+            let (effective_options, _, unavailable, waiting) = crate::export::presented(&catalogue, &placements, |_| Some(&source), false);
+            let mut engine_placements = Vec::new();
+            let mut times = Vec::new();
+            for placement in &placements {
+                let placement_role = match placement.reads {
+                    app_state::layout::Reads::Shown => *role,
+                    app_state::layout::Reads::Role(other) => other,
+                };
+                if placement_role != *role || crate::catalogue::is_map(&placement.view) || unavailable.contains_key(&placement.id) || waiting.contains(&placement.id) {
+                    continue;
                 }
-                Done::TabWarmed { id: job_id, key: done_key, page: done_page, completed }
-            },
-            move |_| Done::TabWarmed { id: job_id, key: fail_key, page: fail_page, completed: false },
-        );
+                let Some(&rect) = rects.get(&placement.id) else { continue };
+                if !rect.intersects(&area) {
+                    continue;
+                }
+                let effective = effective_options.get(&placement.id).unwrap_or(&placement.options);
+                let Some(view) = crate::catalogue::find(&placement.view) else { continue };
+                let Ok(options) = crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, branch.extent.last)) else { continue };
+                let bind = match placement.time {
+                    app_state::layout::TimeMode::Follow => dashboard_engine::TimeBind::Follow,
+                    app_state::layout::TimeMode::Campaign => dashboard_engine::TimeBind::Campaign,
+                    app_state::layout::TimeMode::Pin(h) => dashboard_engine::TimeBind::Pin(h),
+                    app_state::layout::TimeMode::Range { from, to } => dashboard_engine::TimeBind::Range { from, to },
+                };
+                engine_placements.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
+                times.push(bind);
+            }
+            if engine_placements.is_empty() {
+                self.tab_prewarm.warmed.insert(page_id);
+                continue;
+            }
+            let Ok(mut page) = dashboard_engine::Page::new(engine_placements, extent) else {
+                self.tab_prewarm.warmed.insert(page_id);
+                continue;
+            };
+            for (at, time) in times.into_iter().enumerate() {
+                page.set_time(at, time);
+            }
+            let prewarm_clock = dashboard_engine::Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 };
+            let frame = page.frame(&prewarm_clock);
+            if frame.requests.is_empty() {
+                self.tab_prewarm.warmed.insert(page_id);
+                continue;
+            }
+            let asks: Vec<(Instance, dashboard_engine::Request)> = frame.requests.into_iter().map(|req| (page.engine().instance(req.source).clone(), req)).collect();
+            let wanted = dashboard_engine::Wanted::with_generation(asks.iter().map(|(_, req)| req.serial), prewarm_clock.generation);
+            drop(page);
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.tab_prewarm.next_id = self.tab_prewarm.next_id.wrapping_add(1);
+            let job_id = self.tab_prewarm.next_id;
+            self.tab_prewarm.in_flight = Some((job_id, page_id.clone(), Arc::clone(&cancel), wanted.clone()));
+            let reader = Arc::clone(reader);
+            let branch_id = branch.id;
+            let done_key = key.clone();
+            let fail_key = key;
+            let done_page = page_id.clone();
+            let fail_page = page_id;
+            self.pool.run(
+                move || {
+                    let mut completed = false;
+                    if !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                        && let Ok(live) = reader.live(branch_id)
+                    {
+                        let (walked, fast): (Vec<_>, Vec<_>) = asks.into_iter().partition(|(inst, _)| recorder_forms::decl::written_of(inst.name()).is_some_and(|d| d.walked));
+                        if !fast.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = live.deliver(&fast, &wanted);
+                        }
+                        if !walked.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = live.deliver(&walked, &wanted);
+                        }
+                        completed = !cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    }
+                    Done::TabWarmed { id: job_id, key: done_key, page: done_page, completed }
+                },
+                move |_| Done::TabWarmed { id: job_id, key: fail_key, page: fail_page, completed: false },
+            );
+            return;
+        }
     }
 
     fn draw(&mut self, target: &wgpu::Texture, map_clip: Option<crate::headless::draw::PixelClip>, analytics: bool) {

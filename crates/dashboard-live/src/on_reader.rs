@@ -316,7 +316,10 @@ impl OnReader {
     }
 
     pub fn answer(&self, asks: &[Ask], asked: &Generation, deadline: Option<Instant>, registered: fn(&str) -> Option<Registration>) -> Vec<Answered> {
-        let generation = asked.load();
+        self.answer_for(asks, asked, asked.load(), deadline, registered)
+    }
+
+    pub(crate) fn answer_for(&self, asks: &[Ask], asked: &Generation, generation: u64, deadline: Option<Instant>, registered: fn(&str) -> Option<Registration>) -> Vec<Answered> {
         let here = self.at(0);
         let frontier = self.frontier();
         let mut out: Vec<Option<Answered>> = asks.iter().map(|_| None).collect();
@@ -356,7 +359,7 @@ impl OnReader {
                 at.iter().for_each(|&index| out[index] = Some((Err(Refusal::Cancelled), None)));
                 continue;
             }
-            let answered = self.hour(asks, &ways, &at, hour, asked, deadline);
+            let answered = self.hour(asks, &ways, &at, hour, asked, generation, deadline);
             for (index, answer) in at.into_iter().zip(answered) {
                 out[index] = Some((answer.map(|(state, standing)| Answer { at: asks[index].at, generation, standing, sampled: None, frontier: (frontier.live && hour == frontier.through).then_some(frontier.through), state }), None));
             }
@@ -364,7 +367,7 @@ impl OnReader {
         out.into_iter().map(|answer| answer.unwrap_or_else(|| (Err(refused(UNREADABLE, "no answer was made".to_owned())), None))).collect()
     }
 
-    fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
+    fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, generation: u64, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
         let reading = self.at(hour);
         let before = self.before(hour);
         let countries = back::countries();
@@ -781,7 +784,6 @@ impl OnReader {
         for (position, res) in form_results {
             out[position] = res;
         }
-        let generation = asked.load();
         if walked.len() > 1 {
             let results = self.reader.spread(walked, |(position, dataset)| {
                 let instance = &asks[at[position]].instance;

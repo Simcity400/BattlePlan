@@ -446,7 +446,6 @@ impl Scene {
             let before = if placed { st.need() as usize } else { 0 };
             while st.pool.len() > recs.len() {
                 let i = st.pool.pop().expect("pool index");
-                self.pool[i as usize] = Record::default();
                 self.free.push(i);
             }
             while st.pool.len() < recs.len() {
@@ -1015,7 +1014,6 @@ impl Scene {
         let slots = &self.slots;
         self.fading.retain(|f| slots[usize::from(f.hit.slot)].is_some());
         let marks = &mut self.marks;
-        let pool = &mut self.pool;
         let free = &mut self.free;
         let order = &mut self.order;
         let dirty = &mut self.dirty_order;
@@ -1033,10 +1031,7 @@ impl Scene {
                         put(order, dirty, p, BLANK);
                     }
                 }
-                for i in st.pool {
-                    pool[i as usize] = Record::default();
-                    free.push(i);
-                }
+                free.extend(st.pool);
             }
             alive
         });
@@ -1050,10 +1045,7 @@ impl Scene {
                 put(&mut self.order, &mut self.dirty_order, p, BLANK);
             }
         }
-        for i in st.pool {
-            self.pool[i as usize] = Record::default();
-            self.free.push(i);
-        }
+        self.free.extend(st.pool);
     }
 
     fn retire(&mut self, keys: &KeyMap<()>) {
@@ -1270,10 +1262,16 @@ impl Scene {
         let pool_len = self.pool.len() as u32;
         let order_len = self.order.len() as u32;
         let slot_len = self.slots.len() as u32;
+        let mut records = self.pool.clone();
+        for &i in &self.free {
+            if let Some(slot) = records.get_mut(i as usize) {
+                *slot = Record::default();
+            }
+        }
         Patch {
             pool_len: Some(pool_len),
             record_runs: if pool_len > 0 { vec![Run { first: 0, count: pool_len }] } else { Vec::new() },
-            records: self.pool.clone(),
+            records,
             order_len: Some(order_len),
             order_runs: if order_len > 0 { vec![Run { first: 0, count: order_len }] } else { Vec::new() },
             order: self.order.clone(),
@@ -1318,6 +1316,11 @@ impl Scene {
         }
         let mut dirty = std::mem::take(&mut self.dirty_records);
         if unsent {
+            for &i in &self.free {
+                if let Some(slot) = self.pool.get_mut(i as usize) {
+                    *slot = Record::default();
+                }
+            }
             dirty.clear();
             dirty.extend(0..pool_len);
         }
