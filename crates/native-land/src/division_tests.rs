@@ -437,7 +437,7 @@ fn equipment_campaign() -> Campaign {
                 TableId::DivisionEquipmentByType,
                 &[
                     by_type(0, OWNER, None, 50_000_000, None, 0, 0, 0),
-                    replay_data::rows::DivisionEquipmentTypeRow { stock: Recorded::Value(500_000_000), ..by_type(0, OWNER, Some(7), 1_234_500_000, Some(1_500_000_000), 1_200_000_000, 300_000_000, 4) },
+                    replay_data::rows::DivisionEquipmentTypeRow { stock: Recorded::Value(500_000_000), ..by_type(0, OWNER, Some(7), 1_234_500_000, Some(1_500_000_000), 1_200_000_000, 299_950_000, 4) },
                     by_type(0, OWNER, Some(8), 1_000_000, Some(0), 0, 0, 0),
                     by_type(0, HOST, Some(7), 7_700_000, Some(7_700_000), 7_700_000, 0, 0),
                     by_type(1, OWNER, Some(7), 100_000_000, Some(200_000_000), 100_000_000, 100_000_000, 1),
@@ -484,7 +484,7 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(cell(h1, "s0/unclassified", "art"), &Cell::Empty);
     assert_eq!(value(cell(h1, "s0/t7", "held")), &whole(12_345), "whole items, the fraction cut off");
     assert_eq!(value(cell(h1, "s0/t7", "needed")), &whole(15_000));
-    assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000));
+    assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000), "a shortfall of 2,999.5 items takes 3,000 to fill: rounded up, so it reconciles with the whole items held");
     assert_eq!(value(cell(h1, "s0/t7", "fill")), &fixed(8_000_000), "filled over needed, in points");
     assert_eq!(value(cell(h1, "s0/t7", "short")), &whole(4));
     assert_eq!((value(cell(h1, "s0/t7", "stock")), value(cell(h1, "s0/t7", "stock-hour"))), (&whole(5_000), &whole(1)), "the type's stockpile in whole items and the hour it was read");
@@ -549,13 +549,14 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     let model = program(equipment)(&chosen(equipment, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["type", "held", "needed", "missing", "fill", "short"]);
+    assert_eq!(&*model.columns()[model.column("missing").unwrap()].label, "Short");
     assert_eq!(model.len(), 6, "only the chosen country's rows");
     let missing = model.column("missing").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_data::Direction::Descending)), "the largest shortfall first");
     let row = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7").unwrap();
     let who_col = model.column("type").unwrap();
     assert!(matches!(model.rows().cell(row, who_col), widget_models::table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/sprite/GFX_KRR_zq_rifle_kit_medium")));
-    assert!(matches!(model.rows().cell(row, missing), widget_models::table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
+    assert!(matches!(model.rows().cell(row, missing), widget_models::table::TableCell::Figure(f) if f.value == whole(3_000) && f.alert), "a shortfall reads as the count short, marked");
     let design = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7/v1001").unwrap();
     assert_eq!(model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("s0/t7"));
     let labels = |model: &widget_models::table::TableModel, key: &str| {
@@ -738,6 +739,8 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
     assert!(model.rows().info(0).open, "the first order is open");
+    assert_eq!(model.spec().end_note.as_deref(), Some("3 Divisions"), "the foot counts the divisions, not the orders that group them");
+    assert_eq!(model.spec().bars, widget_models::table::BarsMode::All, "equipment draws its bar as training does");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("o9001"));
     let training = model.column("training").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Descending)));

@@ -4,7 +4,7 @@ use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::format::format_shown;
 use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
-use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{BarsMode, Figure, Kind, TableBuilder, TableModel, TipLine, Who};
 
 use crate::chosen;
 use crate::equipment_view::fraction;
@@ -47,7 +47,12 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
     let manpower = b.figure_as("manpower", "Manpower", Format::Integer, Kind::OutOf).absent(chosen::absent()).id();
     let priority = b.text("priority", "Priority").hidden().id();
     b.sort(training, Direction::Descending);
+    b.bars(BarsMode::All);
     b.density(widget_models::table::Density::Comfortable);
+    let divisions = rows.iter().filter(|&&row| parent_of(row).is_some()).count();
+    if divisions > 0 {
+        b.counted(divisions as u64, "Division", "Divisions");
+    }
     let withheld = chosen::withheld(population, "training order");
     if let Some(why) = &withheld {
         b.warn(why);
