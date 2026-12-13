@@ -393,7 +393,8 @@ impl Totals {
 
 impl Fold for Totals {
     fn hour(&mut self, at: &Hour<'_>) {
-        if std::mem::take(&mut self.inner_whole) {
+        let whole = std::mem::take(&mut self.inner_whole);
+        if whole {
             self.inner.hour(&at.whole());
         } else {
             self.inner.hour(at);
@@ -412,7 +413,7 @@ impl Fold for Totals {
             return;
         }
         let rebuilding = std::mem::take(&mut self.rebuilding);
-        if !changed && !keys_changed && self.refused.is_none() && !at.fresh && !rebuilding {
+        if !changed && !keys_changed && self.refused.is_none() && !at.fresh && !rebuilding && !whole {
             return;
         }
         let refused = self.refused.take().is_some();
