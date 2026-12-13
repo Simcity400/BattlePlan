@@ -79,9 +79,9 @@ pub const NOT_LIVE: &str = "not read live";
 pub const ANOTHER_LINE: &str = "another recording or line";
 pub const UNREADABLE: &str = "unreadable";
 
-const WINDOWS_KEPT: usize = 16;
-const WINDOWS_BYTES_CAP: usize = 12 << 20;
-const SPANS_KEPT: usize = 16;
+const WINDOWS_KEPT: usize = 64;
+const WINDOWS_BYTES_CAP: usize = 24 << 20;
+const SPANS_KEPT: usize = 64;
 
 pub type SeriesOf = fn(&Instance) -> Option<CountrySeries>;
 
@@ -99,7 +99,7 @@ fn guarded_window<T>(instance: &Instance, hour: i32, work: impl FnOnce() -> Resu
     }
 }
 
-const LOGS_KEPT: usize = 16;
+const LOGS_KEPT: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LiveMemory {
@@ -397,7 +397,10 @@ impl Live {
                             spans.retain(|((rev, ..), _)| *rev == ask.at.revision);
                             if let Some(at) = spans.iter().position(|((_, inst, from), _)| *inst == ask.instance && *from == first) {
                                 if spans[at].1.0.through() >= last {
-                                    (Some(Arc::clone(&spans[at].1.0)), None)
+                                    let entry = spans.remove(at);
+                                    let found = Arc::clone(&entry.1.0);
+                                    spans.push(entry);
+                                    (Some(found), None)
                                 } else {
                                     (None, Some(spans.remove(at).1))
                                 }
@@ -478,14 +481,19 @@ impl Live {
         hours.dedup();
         let mut out = Vec::new();
         for (generation, hour) in hours {
+            if generation != 0 && wanted.generation().load() != generation {
+                continue;
+            }
             let held: Vec<&(Instance, Request)> = asks.iter().filter(|(_, request)| request.generation == generation && request.hour == hour && wanted.wants(request)).collect();
             if held.is_empty() {
                 continue;
             }
+            let fixed_gen = Generation::new(0);
+            let cancel_gen = if generation == 0 { &fixed_gen } else { wanted.generation() };
             let (windowed, at_hour): (Vec<&(Instance, Request)>, Vec<&(Instance, Request)>) = held.into_iter().partition(|(_, request)| request.window.is_some());
             if !at_hour.is_empty() {
                 let questions: Vec<Ask> = at_hour.iter().map(|(instance, _)| Ask { instance: instance.clone(), at: self.at(hour), sort: None, rows: None }).collect();
-                let answered = self.on.answer(&questions, &Generation::new(generation), None, self.registered);
+                let answered = self.on.answer(&questions, cancel_gen, None, self.registered);
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((instance, request), (answer, gapped))| found(instance, answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
             if windowed.len() > 1 {
@@ -501,7 +509,7 @@ impl Live {
                     let mut local = Vec::with_capacity(items.len());
                     for (instance, request) in items {
                         let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
-                        let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
+                        let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen).remove(0);
                         if let Some(found) = windowed_found(instance, answer, request.hour) {
                             local.push(Delivery { request: request.clone(), found });
                         }
@@ -514,7 +522,7 @@ impl Live {
             } else {
                 for (instance, request) in windowed {
                     let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
-                    let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
+                    let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen).remove(0);
                     out.extend(windowed_found(instance, answer, request.hour).map(|found| Delivery { request: request.clone(), found }));
                 }
             }

@@ -149,6 +149,8 @@ pub trait Hosted: Send {
 
     fn reset_source(&mut self, source: SourceId);
 
+    fn reset_gpu(&mut self) {}
+
     fn sides(&self) -> &[SourceId];
 
     fn set_sides(&mut self, sides: Vec<SourceId>);

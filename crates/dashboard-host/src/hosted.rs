@@ -1397,6 +1397,10 @@ where
         self.panel.scene()
     }
 
+    fn reset_gpu(&mut self) {
+        self.panel.reset_gpu();
+    }
+
     fn semantics(&self) -> Vec<Node> {
         self.panel.semantics()
     }

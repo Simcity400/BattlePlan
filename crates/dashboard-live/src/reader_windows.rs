@@ -201,6 +201,15 @@ impl FromWalk<'_> {
         };
         self.on.walks().timeline(self.dataset, self.instance, self.on.facts(), &self.on.stretches(), from, through)
     }
+
+    fn timeline_until(&self, from: i32, through: i32, going: &dyn Fn() -> bool) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
+        let through = match self.on.reached(through) {
+            Ok(()) => through,
+            Err(crate::live::Refusal::Beyond { through: reached }) => reached.max(from - 1),
+            Err(_) => through,
+        };
+        self.on.walks().timeline_until(self.dataset, self.instance, self.on.facts(), &self.on.stretches(), from, through, || !going())
+    }
 }
 
 impl Buckets for FromWalk<'_> {
@@ -219,7 +228,9 @@ impl Buckets for FromWalk<'_> {
         if !span.contains(from) {
             return Err(format!("{} asked a window outside its line", self.instance));
         }
-        let timeline = self.timeline(from, through)?;
+        let Some(timeline) = self.timeline_until(from, through, going)? else {
+            return Ok(None);
+        };
         if !going() {
             return Ok(None);
         }

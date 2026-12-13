@@ -219,6 +219,7 @@ type RecycledGpu = (Gpu, Option<Vec<u8>>);
 #[derive(Default)]
 struct GpuRecycle {
     pending: Option<std::sync::mpsc::Receiver<Result<RecycledGpu, String>>>,
+    ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -269,6 +270,9 @@ impl GpuRecycle {
     }
 
     fn poll(&mut self) -> Option<RecycledGpu> {
+        if let Some(ready) = self.ready.take() {
+            return Some(ready);
+        }
         let rx = self.pending.as_ref()?;
         match rx.try_recv() {
             Ok(Ok(ready)) => {
@@ -283,7 +287,14 @@ impl GpuRecycle {
         }
     }
 
+    fn park_ready(&mut self, gpu: RecycledGpu) {
+        self.ready = Some(gpu);
+    }
+
     fn wait_open(&mut self) -> Option<RecycledGpu> {
+        if let Some(ready) = self.ready.take() {
+            return Some(ready);
+        }
         let rx = self.pending.take()?;
         rx.recv().ok().and_then(Result::ok)
     }
@@ -612,6 +623,31 @@ pub enum Done {
     EncoderPicked(Option<PathBuf>),
     ExportSummarized { job: Box<Option<app_state::export::Job>>, summary: Option<video_export::schedule::ScheduleSummary> },
     ExportRevealed(Result<(), String>),
+    TabWarmed { key: (RecordingId, u64, i32), page: app_state::layout::PageId, completed: bool },
+}
+
+#[derive(Default)]
+struct TabPrewarm {
+    key: Option<(RecordingId, u64, i32)>,
+    warmed: std::collections::HashSet<app_state::layout::PageId>,
+    settled_since: Option<std::time::Instant>,
+    in_flight: Option<(app_state::layout::PageId, Arc<std::sync::atomic::AtomicBool>, dataset::live::Generation)>,
+}
+
+impl TabPrewarm {
+    fn cancel(&mut self) {
+        if let Some((_, flag, generation)) = self.in_flight.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            generation.move_to(u64::MAX);
+        }
+    }
+
+    fn reset(&mut self, key: Option<(RecordingId, u64, i32)>) {
+        self.cancel();
+        self.key = key;
+        self.warmed.clear();
+        self.settled_since = None;
+    }
 }
 
 pub struct Exporting {
@@ -1002,7 +1038,9 @@ pub struct Shell {
     first_frame_drawn: bool,
     asked_live: u64,
     live_tables: Arc<LiveLane>,
+    live_walked: Arc<LiveLane>,
     live_windows: Arc<LiveLane>,
+    tab_prewarm: TabPrewarm,
     art_held: Option<(RecordingId, f64)>,
     art_told: Option<u64>,
     unconfirmed: BTreeMap<Doc, String>,
@@ -1375,7 +1413,7 @@ impl Shell {
         let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 4);
         let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
         let (projector, mut pool) = dashboard_base::stamps::span("startup: pools", || {
-            let projector = dashboard_engine::projector(crate::dashboard::PROJECTION_THREADS, Arc::clone(&wake)).map_err(|error| error.to_string())?;
+            let projector = dashboard_engine::projector(crate::dashboard::projection_threads(), Arc::clone(&wake)).map_err(|error| error.to_string())?;
             let pool = Pool::new(threads, wake_pool).map_err(|error| error.to_string())?;
             Ok::<_, String>((projector, pool))
         })?;
@@ -1713,7 +1751,9 @@ impl Shell {
             first_frame_drawn: false,
             asked_live: 0,
             live_tables: Arc::default(),
+            live_walked: Arc::default(),
             live_windows: Arc::default(),
+            tab_prewarm: TabPrewarm::default(),
             art_held: None,
             art_told: None,
             unconfirmed: BTreeMap::new(),
@@ -2000,6 +2040,7 @@ impl Shell {
     }
 
     pub fn shutdown(&mut self) {
+        self.tab_prewarm.cancel();
         self.updates.shutdown();
         self.gpu_recycle.shutdown();
         if let Some(writer) = self.cache_writer.take() {
@@ -2226,6 +2267,11 @@ impl Shell {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
+        if self.dashboard.turning() || self.chrome.moving() {
+            self.gpu_recycle.park_ready((gpu, cache));
+            self.redraw = true;
+            return None;
+        }
         Some((gpu, cache))
     }
 
@@ -2268,7 +2314,6 @@ impl Shell {
     }
 
     pub fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
-        self.dashboard.forget();
         self.chrome.replace_device(gpu.device(), gpu.format);
         self.chrome_art.clear();
         self.header_shield.clear();
@@ -2295,6 +2340,7 @@ impl Shell {
             None
         };
         self.renderer = Renderer::new_with_cache(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text), pipeline_cache.as_ref()).map_err(|error| unstarted(&error))?;
+        self.dashboard.reattach(&mut self.renderer)?;
         self.details.forget();
         self.battles.forget();
         self.games.forget();
@@ -3012,9 +3058,13 @@ impl Shell {
                 queue.push_back(AppEvent::Library(LibraryEvent::Refresh));
             }
         }
+        let nav_before = (self.app.location(), self.app.page(), self.app.pages().shown().clone());
         for act in out.acts {
             match act {
-                Act::App(event) => self.act(*event),
+                Act::App(event) => {
+                    self.act(*event);
+                    self.redraw = true;
+                }
                 Act::AgentStop => {
                     self.agent_stop = true;
                     self.agent = None;
@@ -3180,6 +3230,86 @@ impl Shell {
         self.drain(queue);
         self.sync_widget_focus();
         self.sync_widget_open();
+        let nav_after = (self.app.location(), self.app.page(), self.app.pages().shown().clone());
+        if nav_after != nav_before {
+            let aircraft_status = self.app.map().feedback().aircraft.as_ref();
+            let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
+            let shown_after = crate::chrome::Shown {
+                export: crate::export::dialog::Shown {
+                    preview: export_preview,
+                    counts: export_counts,
+                    encoder: export_encoder.as_deref(),
+                    summary: export_summary.as_ref(),
+                    units: self.export_units.as_ref().and_then(|(_, units)| units.as_deref()),
+                    bands: &self.export_bands,
+                    need: self.export_need.as_ref().and_then(|probe| probe.need.as_ref()),
+                    countries: header.as_ref().map_or(&[][..], |header| &header.list[..]),
+                    thumbs: &self.export_thumb_ids,
+                },
+                encoders: encoders.as_ref(),
+                version: app_update::current_version(),
+                grid_height,
+                semantics: self.seen.frames(),
+                app: &self.app,
+                map: map.as_ref(),
+                map_refused: self.map.refused.as_deref(),
+                map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
+                pin_calendar: self.pin_calendar.as_ref(),
+                map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
+                page_note: self.analytics_page_note().or_else(|| {
+                    self.dashboard
+                        .page_note()
+                        .filter(|_| self.app.page() == app_state::app::Location::Analytics)
+                        .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
+                }),
+                updating: self.app.campaigns().shown_role().and_then(|role| self.opening.get(&role)).and_then(|entry| entry.latest.as_ref()),
+                map_tile: match self.app.map_place() {
+                    Some(MapSurface::Widget(id)) => self.dashboard.map_body(id).map(|body| self.points(body)),
+                    _ => None,
+                },
+                spots: self.seen.spots(),
+                tooltips: &tooltips,
+                row_choices: row_choices.as_ref(),
+                widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
+                cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
+                    page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
+                    origin: self.central.min + egui::vec2(inset, inset - self.dashboard.offset() / self.pixels_per_point),
+                }),
+                unavailable: &self.unavailable,
+                map_still: self.map_still.as_ref().map(|held| &held.shown),
+                header: header.as_ref(),
+                diagnostics: diagnostics.as_deref(),
+                draft_refused: &self.draft_refused,
+                detail: self.detail_modal.as_ref(),
+                icon_menu: self.icon_menu.as_ref(),
+                uses: &self.usage.uses,
+                inspected: self.usage.inspected.as_ref(),
+                fonts: match &self.installed {
+                    Installed::Ready(catalogue) => Some(catalogue.families()),
+                    Installed::Unasked | Installed::Listing => None,
+                },
+                pointer: self.routing.pointer,
+                announcement: self.announcement.as_deref(),
+                map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+                map_ring: self.map_ring(self.pixels_per_point),
+                details: &windows,
+                recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| app_base::chrome_host::RecordingMeta {
+                    reader_id: std::ptr::from_ref(&**reader) as usize,
+                    recorded_with: reader.recorded_with(),
+                    unheld: reader.unheld.groups(),
+                }),
+                map_inputs: crate::map_gear::Inputs { game: &self.game_settings, countries: header.as_ref().map_or(&[][..], |header| &header.list[..]), mods: &self.visual_mods },
+                aircraft: Some(aircraft_view),
+                text: &*self.text,
+                brand: self.brand_art,
+                maximised: self.maximised,
+                full_screen: self.full_screen == Some(FullScreen::Main),
+                agent: self.agent.as_deref(),
+            };
+            let zoom_after = self::zoom(&self.app);
+            self.drawn_zoom = zoom_after;
+            self.chrome.refresh_layout(&shown_after, self.size, self.window_ppp, zoom_after);
+        }
         out.platform
     }
 
@@ -4076,6 +4206,7 @@ impl Shell {
     }
 
     fn compared_asks(&mut self, clock: &dashboard_engine::Clock) -> Vec<u64> {
+        self.tab_prewarm.cancel();
         let mut waits = Vec::new();
         let speed = if clock.playing { clock.speed } else { 0.0 };
         for crate::dashboard::Compared { role, branch, mut asks } in self.dashboard.compared(clock) {
@@ -4110,9 +4241,25 @@ impl Shell {
     }
 
     fn ask_live(&mut self, reader: &Arc<Reader>, branch: u64, generation: u64, wanted: &dashboard_engine::Wanted, live: Vec<(Instance, dashboard_engine::Request)>, clock_hour: i32, clock_speed: f64) -> Vec<u64> {
+        self.tab_prewarm.cancel();
         let mut waits = Vec::new();
-        let (live_win, live_tbl): (Vec<_>, Vec<_>) = live.into_iter().partition(|(_, request)| request.window.is_some());
-        for (lane_name, lane, items) in [("live tables", Arc::clone(&self.live_tables), live_tbl), ("live windows", Arc::clone(&self.live_windows), live_win)] {
+        let mut live_tbl = Vec::new();
+        let mut live_wlk = Vec::new();
+        let mut live_win = Vec::new();
+        for item in live {
+            if recorder_forms::decl::written_of(item.0.name()).is_some_and(|decl| decl.walked) {
+                live_wlk.push(item);
+            } else if item.1.window.is_some() {
+                live_win.push(item);
+            } else {
+                live_tbl.push(item);
+            }
+        }
+        for (lane_name, lane, items) in [
+            ("live tables", Arc::clone(&self.live_tables), live_tbl),
+            ("live walked", Arc::clone(&self.live_walked), live_wlk),
+            ("live windows", Arc::clone(&self.live_windows), live_win),
+        ] {
             if items.is_empty() {
                 let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                 state.clock_hour = clock_hour;
@@ -4553,13 +4700,14 @@ impl Shell {
                     waits.extend(self.ask_live(&reader, branch_id, generation, &wanted, asks.asks, clock_hour, clock_speed));
                 }
             } else if pass == 0 {
-                for lane in [&self.live_tables, &self.live_windows] {
+                for lane in [&self.live_tables, &self.live_walked, &self.live_windows] {
                     let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                     state.clock_hour = clock_hour;
                     state.clock_speed = clock_speed;
                 }
             }
             waits.extend(self.compared_asks(&clock));
+            let cold_turn = self.dashboard.take_cold_turn();
             if !waits.is_empty() && (self.first_frame_drawn || self.held_pool.is_none() || self.answer_wait.is_some()) {
                 let budget = if !self.first_frame_drawn && self.held_pool.is_none() {
                     self.answer_wait.unwrap_or(std::time::Duration::from_secs(5))
@@ -4567,6 +4715,8 @@ impl Shell {
                     self.answer_wait.unwrap_or_else(|| {
                         if clock.playing {
                             std::time::Duration::from_millis(5)
+                        } else if cold_turn {
+                            std::time::Duration::from_millis(50)
                         } else {
                             std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate))
                         }
@@ -4600,10 +4750,158 @@ impl Shell {
         if self.dashboard.visible() > 0 && !self.first_pictures_pending() {
             dashboard_base::stamps::first("every visible widget at the hour");
         }
+        self.maybe_prewarm_tab(&role, &recording, &branch, &reader, &clock);
         for (placement, kind) in self.dashboard.moves() {
             let Some(view) = self.app.pages().placement(placement).filter(|placed| placed.view.kind != kind).map(|placed| app_state::layout::ViewRef { kind, view: placed.view.view.clone() }) else { continue };
             self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(placement, app_state::layout::Change::View(view))));
         }
+    }
+
+    fn maybe_prewarm_tab(
+        &mut self,
+        role: &Role,
+        recording: &RecordingId,
+        branch: &app_state::session::Branch,
+        reader: &Arc<Reader>,
+        clock: &dashboard_engine::Clock,
+    ) {
+        let hour = clock.position.floor() as i32;
+        let key = (recording.clone(), branch.id, hour);
+        if self.tab_prewarm.key.as_ref() != Some(&key) {
+            self.tab_prewarm.reset(Some(key.clone()));
+        }
+        let idle_ok = self.first_frame_drawn
+            && !clock.playing
+            && !self.dashboard.turning()
+            && !self.first_pictures_pending()
+            && !self.map.loading()
+            && self.analytics_refreshes.is_empty()
+            && self.held_pool.is_none()
+            && !self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active
+            && !self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active
+            && !self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active;
+        if !idle_ok {
+            self.tab_prewarm.cancel();
+            self.tab_prewarm.settled_since = None;
+            return;
+        }
+        if self.tab_prewarm.in_flight.is_some() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let settled_since = *self.tab_prewarm.settled_since.get_or_insert(now);
+        let delay = std::time::Duration::from_millis(450);
+        if let Some(left) = delay.checked_sub(now.saturating_duration_since(settled_since)) {
+            self.due_for("tab prewarm", left.as_secs_f64().max(0.05));
+            return;
+        }
+        let current = self.app.pages().shown().clone();
+        self.tab_prewarm.warmed.insert(current.clone());
+        let next_page = self
+            .app
+            .pages()
+            .document()
+            .pages
+            .iter()
+            .find(|p| p.id != current && !self.dashboard.has_parked(&p.id) && !self.tab_prewarm.warmed.contains(&p.id))
+            .map(|p| p.id.clone());
+        let Some(page_id) = next_page else { return };
+        let Some(placements) = self.app.pages().placements_of(&page_id).map(|p| p.to_vec()) else { return };
+        let Some(extent) = timeline::Span::new(branch.extent.first, branch.extent.last) else { return };
+        let ppp = self.pixels_per_point.max(0.5);
+        let logical_w = self.central.width().max(320.0);
+        let logical_h = self.central.height().max(240.0);
+        let grid = self.grid;
+        let catalogue = self.app.pages().catalogue().clone();
+        let grid_w = crate::arrange::grid_width(logical_w, grid) as u32;
+        let arrangement = app_state::layout::arranged(&placements, grid_w, grid, |pl| catalogue.least_rows(&pl.view));
+        let inset = crate::arrange::inset(grid);
+        let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 240.0) * ppp);
+        let (gx, gy) = (inset * ppp, inset * ppp);
+        let rects: BTreeMap<app_state::layout::PlacementId, scene_marks::Rect> = arrangement
+            .widgets
+            .iter()
+            .map(|arranged| {
+                let r = arranged.rect;
+                (arranged.id, scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round()))
+            })
+            .collect();
+        let grouped = placements.iter().any(|p| crate::groups::wants(&catalogue, p));
+        let Some(source) = self.dashboard_source(*role, hour, grouped) else { return };
+        let (effective_options, _, unavailable, waiting) = crate::export::presented(&catalogue, &placements, |_| Some(&source), false);
+        let mut engine_placements = Vec::new();
+        let mut times = Vec::new();
+        for placement in &placements {
+            let placement_role = match placement.reads {
+                app_state::layout::Reads::Shown => *role,
+                app_state::layout::Reads::Role(other) => other,
+            };
+            if placement_role != *role || crate::catalogue::is_map(&placement.view) || unavailable.contains_key(&placement.id) || waiting.contains(&placement.id) {
+                continue;
+            }
+            let Some(&rect) = rects.get(&placement.id) else { continue };
+            if !rect.intersects(&area) {
+                continue;
+            }
+            let effective = effective_options.get(&placement.id).unwrap_or(&placement.options);
+            let Some(view) = crate::catalogue::find(&placement.view) else { continue };
+            let Ok(options) = crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, branch.extent.last)) else { continue };
+            let bind = match placement.time {
+                app_state::layout::TimeMode::Follow => dashboard_engine::TimeBind::Follow,
+                app_state::layout::TimeMode::Campaign => dashboard_engine::TimeBind::Campaign,
+                app_state::layout::TimeMode::Pin(h) => dashboard_engine::TimeBind::Pin(h),
+                app_state::layout::TimeMode::Range { from, to } => dashboard_engine::TimeBind::Range { from, to },
+            };
+            engine_placements.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
+            times.push(bind);
+        }
+        if engine_placements.is_empty() {
+            self.tab_prewarm.warmed.insert(page_id);
+            return;
+        }
+        let Ok(mut page) = dashboard_engine::Page::new(engine_placements, extent) else {
+            self.tab_prewarm.warmed.insert(page_id);
+            return;
+        };
+        for (at, time) in times.into_iter().enumerate() {
+            page.set_time(at, time);
+        }
+        let prewarm_clock = dashboard_engine::Clock { position: f64::from(hour), speed: 0.0, frame_rate: 60.0, playing: false, generation: 1 };
+        let frame = page.frame(&prewarm_clock);
+        if frame.requests.is_empty() {
+            self.tab_prewarm.warmed.insert(page_id);
+            return;
+        }
+        let wanted = page.wanted();
+        let cancel_gen = wanted.generation().clone();
+        let asks: Vec<(Instance, dashboard_engine::Request)> = frame.requests.into_iter().map(|req| (page.engine().instance(req.source).clone(), req)).collect();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.tab_prewarm.in_flight = Some((page_id.clone(), Arc::clone(&cancel), cancel_gen));
+        let reader = Arc::clone(reader);
+        let branch_id = branch.id;
+        let done_key = key.clone();
+        let fail_key = key;
+        let done_page = page_id.clone();
+        let fail_page = page_id;
+        self.pool.run(
+            move || {
+                let mut completed = false;
+                if !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    && let Ok(live) = reader.live(branch_id)
+                {
+                    let (walked, fast): (Vec<_>, Vec<_>) = asks.into_iter().partition(|(inst, _)| recorder_forms::decl::written_of(inst.name()).is_some_and(|d| d.walked));
+                    if !fast.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = live.deliver(&fast, &wanted);
+                    }
+                    if !walked.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = live.deliver(&walked, &wanted);
+                    }
+                    completed = !cancel.load(std::sync::atomic::Ordering::Relaxed);
+                }
+                Done::TabWarmed { key: done_key, page: done_page, completed }
+            },
+            move |_| Done::TabWarmed { key: fail_key, page: fail_page, completed: false },
+        );
     }
 
     fn draw(&mut self, target: &wgpu::Texture, map_clip: Option<crate::headless::draw::PixelClip>, analytics: bool) {
@@ -8592,6 +8890,15 @@ impl Shell {
             Done::CachesReleased(ptrs) => {
                 for ptr in ptrs {
                     self.caches_releasing.remove(&ptr);
+                }
+            }
+            Done::TabWarmed { key, page, completed } => {
+                if self.tab_prewarm.in_flight.as_ref().is_some_and(|(p, _, _)| *p == page) {
+                    self.tab_prewarm.in_flight = None;
+                }
+                if completed && self.tab_prewarm.key.as_ref() == Some(&key) {
+                    self.tab_prewarm.warmed.insert(page);
+                    self.due_for("tab prewarm", 0.15);
                 }
             }
             Done::Opened { role, token, result: Err(Unopened { why, gone }) } => {

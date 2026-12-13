@@ -80,6 +80,10 @@ pub trait ArtAtlas {
         0
     }
 
+    fn invalidation_revision(&self) -> u64 {
+        self.revision()
+    }
+
     fn placeholder(&self, sprite: ArtId) -> bool {
         let _ = sprite;
         false

@@ -69,8 +69,17 @@ pub struct Request {
     pub window: Option<Scope>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Wanted(Arc<Mutex<HashSet<u64>>>);
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    serials: Arc<Mutex<HashSet<u64>>>,
+    generation: dataset::live::Generation,
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Self { serials: Arc::new(Mutex::new(HashSet::new())), generation: dataset::live::Generation::new(0) }
+    }
+}
 
 impl Wanted {
     pub fn of(serials: impl IntoIterator<Item = u64>) -> Self {
@@ -80,17 +89,25 @@ impl Wanted {
     }
 
     pub fn wants(&self, request: &Request) -> bool {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(&request.serial)
+        self.serials.lock().unwrap_or_else(PoisonError::into_inner).contains(&request.serial)
+    }
+
+    pub fn generation(&self) -> &dataset::live::Generation {
+        &self.generation
+    }
+
+    fn set_generation(&self, generation: u64) {
+        self.generation.move_to(generation);
     }
 
     fn set(&self, serials: impl IntoIterator<Item = u64>) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.serials.lock().unwrap_or_else(PoisonError::into_inner);
         held.clear();
         held.extend(serials);
     }
 
     fn drop_serial(&self, serial: u64) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&serial);
+        self.serials.lock().unwrap_or_else(PoisonError::into_inner).remove(&serial);
     }
 }
 
@@ -604,6 +621,7 @@ impl Engine {
     pub fn frame(&mut self, clock: &Clock) -> Frame {
         if clock.generation != self.generation {
             let left = std::mem::replace(&mut self.generation, clock.generation);
+            self.wanted.set_generation(self.generation);
             let mut retired_answers = Vec::new();
             let mut retired_ahead = Vec::new();
             for source in &mut self.sources {
@@ -756,6 +774,9 @@ impl Engine {
     pub fn exact(&mut self, posed: &[(SourceId, Posed)], generation: u64) -> Vec<Request> {
         let moved = generation != self.generation;
         self.generation = generation;
+        if moved {
+            self.wanted.set_generation(self.generation);
+        }
         self.cadence = None;
         let mut out = Vec::new();
         for source in &mut self.sources {
@@ -899,7 +920,8 @@ impl Engine {
         let asked = source.asked.swap_remove(at);
         source.taken = source.taken.max(asked.serial);
         self.wanted.drop_serial(asked.serial);
-        source.late = source.late.max(self.shown - asked.shown);
+        let lag = self.shown.saturating_sub(asked.shown);
+        source.late = if lag >= source.late { lag } else { ((source.late * 3 + lag) / 4).max(self.floor) };
         let source_gen = if source.bind == TimeBind::Follow { generation } else { 0 };
         let answer = match found {
             Found::Reading { shows, quality, content } => {

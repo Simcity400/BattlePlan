@@ -289,30 +289,29 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
 
     let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
-    let mut lanes: BTreeMap<u32, Lane> = BTreeMap::new();
-    let mut scores: BTreeMap<u32, views::lanes::Scores> = BTreeMap::new();
-    for &region in &regions {
-        let lane = lanes.entry(region).or_default();
-        let scored = scores.entry(region).or_default();
-        let every_key = series_key(every, region);
-        for i in 0..read.closed.len() {
-            let at = read.first + i as i64;
-            let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
-            let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
-            let (tile, pair) = match stints.iter().find(|(_, a, z)| *a <= start && *z >= end) {
-                Some((slot, ..)) => (
+    let mut lanes: BTreeMap<u32, Lane> = regions.iter().map(|&r| (r, Lane::default())).collect();
+    let mut scores: BTreeMap<u32, views::lanes::Scores> = regions.iter().map(|&r| (r, views::lanes::Scores::default())).collect();
+    for i in 0..read.closed.len() {
+        let at = read.first + i as i64;
+        let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
+        let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
+        let slot = stints.iter().find(|(_, a, z)| *a <= start && *z >= end).map(|(slot, ..)| *slot);
+        let moved = slot.is_none() && stints.iter().any(|(_, a, z)| *a <= end && *z >= start);
+        for &region in &regions {
+            let (tile, pair) = match slot {
+                Some(slot) => (
                     read.closed
-                        .bucket_at(i, series_key(*slot, region))
+                        .bucket_at(i, series_key(slot, region))
                         .as_ref()
                         .and_then(summarised_tile)
-                        .or_else(|| read.closed.bucket_at(i, every_key).as_ref().and_then(summarised_tile)),
-                    bucket_scores(&read.closed, i, *slot, region),
+                        .or_else(|| read.closed.bucket_at(i, series_key(every, region)).as_ref().and_then(summarised_tile)),
+                    bucket_scores(&read.closed, i, slot, region),
                 ),
-                None if stints.iter().any(|(_, a, z)| *a <= end && *z >= start) => (Some(Tile::Level(Value::NotRecorded(reason(MOVED)))), None),
+                None if moved => (Some(Tile::Level(Value::NotRecorded(reason(MOVED)))), None),
                 None => (None, None),
             };
-            lane.at(start, tile);
-            scored.at(start, pair);
+            lanes.get_mut(&region).expect("seeded").at(start, tile);
+            scores.get_mut(&region).expect("seeded").at(start, pair);
         }
     }
     let mut viewed = Viewed { stints: &stints, own: HashMap::new(), every: HashMap::new() };

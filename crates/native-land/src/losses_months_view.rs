@@ -37,9 +37,8 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     }
 }
 
-fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    *model = project(options, slice, beside, hour)?;
-    Ok(())
+fn step(_: &Options, _: &Slice, _: &Beside<'_>, _: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], _: i32) -> Result<(), views::Blocked> {
+    Err(views::not_recorded("months updated"))
 }
 
 pub static DEFAULT: View = View {
@@ -87,9 +86,8 @@ fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
     month_bars(spec, options, slice, beside, hour)
 }
 
-fn step_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    *model = project_equipment(options, slice, beside, hour)?;
-    Ok(())
+fn step_equipment(_: &Options, _: &Slice, _: &Beside<'_>, _: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], _: i32) -> Result<(), views::Blocked> {
+    Err(views::not_recorded("months updated"))
 }
 
 pub static EQUIPMENT: View = View {

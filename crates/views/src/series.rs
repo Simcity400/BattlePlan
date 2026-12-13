@@ -1488,7 +1488,7 @@ impl<T: Clone> Cells<T> {
     }
 }
 
-const MAX_KEPT_LINES: usize = 48;
+const MAX_KEPT_LINES: usize = 128;
 
 #[derive(Debug, Default)]
 struct Columns {

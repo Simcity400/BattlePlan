@@ -3995,3 +3995,24 @@ fn a_repaint_names_only_marks_whose_ink_changed_and_reads_their_bounds_through_s
     assert_eq!(live.painted_bounds(Key::of("cut")).map(|(rect, _)| rect), Some(Rect::new(10.0, 0.0, 15.0, 10.0)), "bounds stop at the clip");
     assert_eq!(live.painted_bounds(Key::of("absent")), None);
 }
+
+#[test]
+fn semantics_epoch_and_full_patch_track_structure_not_fraction() {
+    let mut b = SceneBuilder::new();
+    b.rect(Key::of("r"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let epoch = scene.semantics_epoch();
+    let pick_before = scene.pick_epoch();
+    scene.set_fraction(0.5);
+    assert_eq!(scene.semantics_epoch(), epoch, "advancing animation fraction does not invalidate accessibility semantics");
+    assert!(scene.pick_epoch() >= pick_before);
+
+    let mut presented = Presented::default();
+    presented.apply(&scene.patch());
+    assert!(scene.patch().is_empty(), "incremental patch is empty after drain");
+
+    let mut reattached = Presented::default();
+    reattached.apply(&scene.full_patch());
+    assert_eq!(reattached.draw_list(), presented.draw_list(), "full_patch reproduces the entire live scene for a new renderer");
+}
