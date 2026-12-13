@@ -80,7 +80,7 @@ A control whose label is shown whole has no tooltip unless the tooltip says more
 
 ## A table row's hover card adds to the row
 
-A table card shows the hidden or shortened parts of a row, the names of its pictures, the hour behind a date and any withheld rank. It includes the value under keyboard focus. The heading has room for the date. A single country’s flag goes beside its name in the heading. For a named pair, show both flags in title order at the smaller row size. In a card comparing countries each flag goes beside its country’s row.
+A table card shows the hidden or shortened parts of a row, the names of its pictures, the hour behind a date and any withheld rank. It leaves out a column the recording holds for no row, which the foot already says. A note continues its name's line and a part and its whole read as one line (34,719 of 40,644), never under an internal label. It includes the value under keyboard focus, in strong type. The heading has room for the date. A single country’s flag goes beside its name in the heading. For a named pair, show both flags in title order at the smaller row size. In a card comparing countries each flag goes beside its country’s row.
 
 A dashboard card states a missing or partial value in its own row (ADR 1441). When every figure carries the same `Part Not Recorded` status, put it once in the heading. A lower bound reads `At least 80 PP`. A short reason can stand in for the state, and the missing-data log keeps the full reason. `tooltip::fit_row` gives the value room to wrap beside its label. A list of names or legend entries uses the full row width.
 

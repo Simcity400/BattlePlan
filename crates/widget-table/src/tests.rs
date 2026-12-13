@@ -803,7 +803,7 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     let foot = TableFamily::foot(&m, &state, &kit.cx()).scope.unwrap();
     assert!(foot.text.ends_with("Soft Attack Not Recorded") && foot.note.as_deref() == Some(unheld), "the foot says it once, with the reason on its hover: {foot:?}");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).expect("a row with hidden columns has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Soft Attack" && r.value == TipValue::NotRecorded(unheld.into())), "a row's hover still gives a folded column's state and reason, as it does any hidden column's: {:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == "Soft Attack"), "a row's hover leaves a folded column to the foot, which already says it: {:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Cooldown" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "Not on cooldown")), "and a hidden column's that does not apply: {:?}", tip.rows);
     let reading = TableFamily::drawn(&m, &d.layout);
     let said = |fact: &str| reading.iter().find(|x| &*x.subject == "b" && x.fact == fact).map(|x| x.shown);
