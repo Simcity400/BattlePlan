@@ -447,7 +447,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let pad = f32::midpoint(st.cell_pad_x, 0.0).min((cc.cell_x1 - right).max(0.0));
         let end = right + pad;
         let span = (end - left + pad).clamp(0.0, st.behind_bar_max_width);
-        let r = |f: f32| Rect::new(end - span * f, y, end, y + h);
+        let r = |f: f32| Rect::new(end - if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 }, y, end, y + h);
         cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
     }
     let value = if v.look.is_missing() {

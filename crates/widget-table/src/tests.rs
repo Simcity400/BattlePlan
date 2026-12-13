@@ -2407,6 +2407,15 @@ fn behind_bar(p: &Placed, column: usize) -> Tween<Rect> {
 }
 
 #[test]
+fn a_behind_bar_for_a_tiny_reading_keeps_a_least_length() {
+    let kit = Kit::new();
+    let d = draw(&kit, &two_rows(1, known(1), known(100_000)), None, &TableState::default(), body(700.0, 200.0));
+    let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
+    let least = kit.styles.table.behind_bar_min_width;
+    assert!(least > 0.0 && bar.from.width() >= least && bar.to.width() >= least, "a non-zero reading never draws a sliver too thin to see: {bar:?}");
+}
+
+#[test]
 fn bars_hold_when_either_end_takes_its_scale_from_incomplete_data() {
     let kit = Kit::new();
     let now = two_rows(1, known(60), known(100));

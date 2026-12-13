@@ -337,6 +337,7 @@
    "comfortable": 22
   },
   "behindBarMaxWidth": 120,
+  "behindBarMinWidth": 3,
   "behindBarOpacity": 0.28,
   "behindBarRadius": "radius-mark",
   "partialTabW": 4,
