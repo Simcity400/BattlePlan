@@ -422,7 +422,7 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     b.line("ENG", who("United Kingdom", 1)).readings([(H1936, known(0)), (play, known(13_000))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line").value.width;
-    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13K", scene_style::TypeRole::Data, None).width), "end labels compact with only meaningful decimals");
+    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13.0K", scene_style::TypeRole::Data, None).width), "compact end labels share one count of decimals, never 16.2K beside 13K");
     let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
     for (k, v) in [("A", 2_000), ("B", 1_320), ("C", 594)] {
         b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
@@ -430,6 +430,14 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
     assert_eq!(drawn, ["2,000", "1,320", "594"], "one form for the set: full figures where the widest is no wider than its compact form, never 2K beside 1.32K");
+    let mut b = TimeChartBuilder::stacked(H1936, play, "Contribution To World Tension", Format::RecordedPercent(2));
+    for (k, v) in [("A", 60), ("B", 63), ("C", 1_461)] {
+        b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, Value::known(Fixed::from_i64(v, 2).unwrap()))]);
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    let mut drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
+    drawn.sort_unstable();
+    assert_eq!(drawn, ["0.60%", "0.63%", "14.61%"], "and one count of decimals: 0.60% beside 0.63%, never 0.6%");
 }
 
 #[test]

@@ -671,6 +671,45 @@ fn whole_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_c
     }
 }
 
+fn figure_parts(text: &str) -> Option<(&str, &str, &str)> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    if !text[..start].chars().all(|c| matches!(c, '+' | '-' | '\u{2212}')) {
+        return None;
+    }
+    let int_end = text[start..].find(|c: char| !(c.is_ascii_digit() || c == ',')).map_or(text.len(), |i| start + i);
+    let (frac, rest) = match text[int_end..].strip_prefix('.') {
+        Some(after) => {
+            let n = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+            (&after[..n], &after[n..])
+        }
+        None => ("", &text[int_end..]),
+    };
+    (!rest.chars().any(|c| c.is_ascii_digit())).then_some((&text[..int_end], frac, rest))
+}
+
+fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], cx: &Ctx<'_>) {
+    let st = &cx.styles.time_chart;
+    let mut most: Vec<(String, usize)> = Vec::new();
+    for l in labels.iter() {
+        if let Some((_, frac, suffix)) = figure_parts(&l.drawn) {
+            match most.iter_mut().find(|(s, _)| s == suffix) {
+                Some((_, n)) => *n = (*n).max(frac.len()),
+                None => most.push((suffix.to_owned(), frac.len())),
+            }
+        }
+    }
+    for l in labels.iter_mut() {
+        let Some((head, frac, suffix)) = figure_parts(&l.drawn) else { continue };
+        let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > frac.len()) else { continue };
+        let padded = format!("{head}.{frac:0<n$}{suffix}");
+        let font = if l.strong { st.end_label_focus_font } else { TypeRole::Data };
+        let value = before.iter().find(|b| b.key == l.key && b.drawn == padded && b.strong == l.strong).map_or_else(|| cx.shape(&padded, font, None), |b| b.value.clone());
+        l.width += value.width - l.value.width;
+        l.value = value;
+        l.drawn = padded;
+    }
+}
+
 fn seen_in(model: &TimeChartModel, key: &RowKey, form: Form, (lo, hi): (f32, f32)) -> bool {
     if form != Form::Lines && model.role(key) != Role::Ceiling {
         return drawn_in(model, key, (lo, hi));
@@ -1036,9 +1075,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let opacity = if lit(state).is_some_and(|lit| lit != k) { st.dim_opacity } else { 1.0 };
             labels.push(EndLabel { key: k.clone(), colour, also: Vec::new(), with: Vec::new(), flags: Vec::new(), strong, value_only: false, sample, art: None, unshown: None, full_name, name: None, width: value.width, value, value_ink, opacity, anchor: Tween::new(anchor_now, next_v), shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
+        let before = prior.as_ref().filter(|p| p.extends).map(|p| p.layout.labels.as_slice()).unwrap_or_default();
         if form != Form::Share {
-            whole_figures(&mut labels, prior.as_ref().filter(|p| p.extends).map(|p| p.layout.labels.as_slice()).unwrap_or_default(), &spec.format, cx);
+            whole_figures(&mut labels, before, &spec.format, cx);
         }
+        shared_decimals(&mut labels, before, cx);
     }
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
         keys.iter()
