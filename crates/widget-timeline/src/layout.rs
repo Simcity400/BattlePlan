@@ -1238,7 +1238,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
     let mut all_kept = before.is_some();
     let mut facts_list = Vec::with_capacity(rows.len());
     let titles: Vec<String> = [Some(lane.title()), Some(said(lane.name, facts::NAME).drawn), lane.parent.and_then(|p| m.lanes.position(p)).map(|i| said(facts::lane(&m.lanes, i).name, facts::NAME).drawn)].into_iter().flatten().collect();
-    let repeats_title = |label: &widget_core::Formatted| titles.iter().any(|t| *t == label.drawn);
+    let repeats_title = |label: &widget_core::Formatted| titles.contains(&label.drawn);
     for (n, &(i, row)) in rows.iter().enumerate() {
         let Some(f) = facts::run(m, row) else { continue };
         let at_n = old.get(n).and_then(Option::as_ref).is_some_and(|rc| rc.key == row.key);
