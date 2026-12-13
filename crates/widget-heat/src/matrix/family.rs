@@ -163,7 +163,7 @@ impl Family for HeatMatrix {
         }
         let (list, events) = s.list.reduce(input, &layout.rows(model), &rules);
         s.list = list;
-        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::MarginHead | MatrixTarget::Legend(_))) {
+        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Legend(_))) {
             s.list.focus = None;
         }
         for e in events {
@@ -346,10 +346,6 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
     if let MatrixTarget::Legend(id) = target {
         return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
     }
-    if *target == MatrixTarget::MarginHead {
-        let margin = model.spec.0.margin.as_ref()?;
-        return Some(Tooltip::new(margin.header.to_string(), None, Vec::new(), layout.margin_head_rect()?));
-    }
     if let MatrixTarget::Column(c) = target {
         let ci = model.columns.position(&RowKey(c.clone()))?;
         let head = facts::column_head(model, ci);
@@ -390,7 +386,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         }
         MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?, None),
         MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?, None),
-        MatrixTarget::Column(_) | MatrixTarget::MarginHead | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
+        MatrixTarget::Column(_) | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
     };
     pending_name(model, i, &mut rows);
     Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(rf.head.art, pair))

@@ -5461,6 +5461,7 @@ pub struct HeatMatrixStyle {
     pub margin_max_width: f32,
     pub figure_digits: u32,
     pub own_dot: f32,
+    pub none_box: f32,
     pub hover_stroke: f32,
     pub cell_text_pad: f32,
     pub cell_text_min_width: f32,
@@ -5480,6 +5481,7 @@ pub struct HeatMatrixStyle {
     pub hover_mark: ColourRole,
     pub track_ground: ColourRole,
     pub empty_mark: ColourRole,
+    pub blank_ground: ColourRole,
     pub own_mark: ColourRole,
     pub partial_mark: ColourRole,
 }
@@ -5512,6 +5514,7 @@ impl HeatMatrixStyle {
         margin_max_width: 48.0,
         figure_digits: 3,
         own_dot: 4.0,
+        none_box: 9.0,
         hover_stroke: 1.5,
         cell_text_pad: 4.0,
         cell_text_min_width: 12.0,
@@ -5531,6 +5534,7 @@ impl HeatMatrixStyle {
         hover_mark: ColourRole::TextPrimary,
         track_ground: ColourRole::BarTrack,
         empty_mark: ColourRole::TextTertiary,
+        blank_ground: ColourRole::Grid,
         own_mark: ColourRole::TextTertiary,
         partial_mark: ColourRole::Warning,
     };
@@ -5563,6 +5567,7 @@ impl HeatMatrixStyle {
             margin_max_width: scale.px(d.margin_max_width),
             figure_digits: d.figure_digits,
             own_dot: scale.px(d.own_dot),
+            none_box: scale.px(d.none_box),
             hover_stroke: scale.px(d.hover_stroke),
             cell_text_pad: scale.px(d.cell_text_pad),
             cell_text_min_width: scale.px(d.cell_text_min_width),
@@ -5582,13 +5587,14 @@ impl HeatMatrixStyle {
             hover_mark: d.hover_mark,
             track_ground: d.track_ground,
             empty_mark: d.empty_mark,
+            blank_ground: d.blank_ground,
             own_mark: d.own_mark,
             partial_mark: d.partial_mark,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "emptyMark", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "ownDot", "noneBox", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "emptyMark", "blankGround", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5616,6 +5622,7 @@ impl HeatMatrixStyle {
             margin_max_width: t.real("marginMaxWidth")?,
             figure_digits: t.whole("figureDigits")?,
             own_dot: t.real("ownDot")?,
+            none_box: t.real("noneBox")?,
             hover_stroke: t.real("hoverStroke")?,
             cell_text_pad: t.real("cellTextPad")?,
             cell_text_min_width: t.real("cellTextMinWidth")?,
@@ -5635,6 +5642,7 @@ impl HeatMatrixStyle {
             hover_mark: t.colour("hoverMark")?,
             track_ground: t.colour("trackGround")?,
             empty_mark: t.colour("emptyMark")?,
+            blank_ground: t.colour("blankGround")?,
             own_mark: t.colour("ownMark")?,
             partial_mark: t.colour("partialMark")?,
         })
@@ -5670,6 +5678,7 @@ pub struct HeatLanesStyle {
     pub score_column: f32,
     pub score_column_gap: f32,
     pub score_min: f32,
+    pub tip_lane_count: u32,
     pub crosshair: ColourRole,
     pub playhead_rule: ColourRole,
     pub hover_band: ColourRole,
@@ -5710,6 +5719,7 @@ impl HeatLanesStyle {
         score_column: 3.0,
         score_column_gap: 1.0,
         score_min: 48.0,
+        tip_lane_count: 4,
         crosshair: ColourRole::Crosshair,
         playhead_rule: ColourRole::Playhead,
         hover_band: ColourRole::RowHover,
@@ -5750,6 +5760,7 @@ impl HeatLanesStyle {
             score_column: scale.px(d.score_column),
             score_column_gap: scale.px(d.score_column_gap),
             score_min: scale.px(d.score_min),
+            tip_lane_count: d.tip_lane_count,
             crosshair: d.crosshair,
             playhead_rule: d.playhead_rule,
             hover_band: d.hover_band,
@@ -5763,7 +5774,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "trackInset", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "crosshair", "playheadRule", "hoverBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "trackInset", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "tipLaneCount", "crosshair", "playheadRule", "hoverBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5792,6 +5803,7 @@ impl HeatLanesStyle {
             score_column: t.real("scoreColumn")?,
             score_column_gap: t.real("scoreColumnGap")?,
             score_min: t.real("scoreMin")?,
+            tip_lane_count: t.whole("tipLaneCount")?,
             crosshair: t.colour("crosshair")?,
             playhead_rule: t.colour("playheadRule")?,
             hover_band: t.colour("hoverBand")?,

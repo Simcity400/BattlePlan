@@ -77,7 +77,10 @@ pub struct MatrixLook {
     pub drill: Option<Drill>,
     pub status: Option<Status>,
     pub round: Option<fn(&Value) -> Value>,
+    pub axes: (&'static str, &'static str),
 }
+
+pub const OTHERS: &str = "Others";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Axis {
@@ -246,21 +249,6 @@ pub fn followed<'a>(mut matching: impl Iterator<Item = &'a str>) -> Option<&'a s
     matching.next().is_none().then_some(one)
 }
 
-pub fn ties<T>(ends: &[T], score: impl Fn(&T) -> Option<f64>) -> Vec<Option<u32>> {
-    let mut group = 0u32;
-    let mut last: Option<f64> = None;
-    ends.iter()
-        .map(|e| {
-            let s = score(e)?;
-            if last != Some(s) {
-                group += 1;
-                last = Some(s);
-            }
-            Some(group)
-        })
-        .collect()
-}
-
 pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, crate::Blocked> {
     let fast_owners = if ranking == Ranking::Look && look.total.is_none() && look.drill.is_none() { pairs::indexed_owners(state, look.value, look.unread).map_err(crate::not_recorded)? } else { None };
     let read = if fast_owners.is_none() { Some(pairs::read(state, look.value, look.unread).map_err(crate::not_recorded)?) } else { None };
@@ -337,8 +325,9 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         b.figure(f);
     }
     if let Some(t) = &look.total {
-        b.margin(t.header, (t.format)());
+        b.total(t.header, (t.format)(), OTHERS);
     }
+    b.axes(look.axes.0, look.axes.1);
     if let Some(d) = &look.drill {
         b.drill(d.title, d.noun, d.unit);
     }
@@ -351,14 +340,10 @@ pub fn matrix(look: &MatrixLook, ranking: Ranking, options: &Options, state: &St
         b.column(&end.key, end.head.clone());
     }
     let manual = !options.rows(ORDER.name).is_empty();
-    let tied = ties(&ends, |e| match e.axis {
-        Axis::Held(slot) if !manual => score.get(&slot).unwrap_or(&Value::Zero).measured().map(Fixed::approx_f64),
-        _ => None,
-    });
-    for (from, tie) in ends.iter().zip(tied) {
+    for from in &ends {
         let mut row = b.row(&from.key, from.head.clone());
-        if let Some(t) = tie {
-            row = row.tie(t);
+        if let (Axis::Held(slot), false) = (&from.axis, manual) {
+            row = row.tie(score.get(slot).cloned().unwrap_or(Value::Zero));
         }
         let absent = match &from.axis {
             Axis::Held(slot) => owners.get(slot).cloned().unwrap_or(Value::Zero),

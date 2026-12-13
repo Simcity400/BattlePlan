@@ -628,12 +628,14 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     for p in &mut parts {
         distinguish(t, &mut p.own);
         let Some(mut at) = p.row else { continue };
+        let mut said = vec![plain_name(t, at)];
         while let Some(k) = lone(m, tree, at) {
             at = k;
             let Some(kid) = name_of(t, k).filter(|n| crate::breakdown::facts::unnamed(n).is_none()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
-            if !p.name.ends_with(kid.as_str()) {
+            if !said.contains(&kid) {
                 p.name = format!("{} \u{b7} {kid}", p.name);
                 p.full = format!("{} \u{b7} {kid}", p.full);
+                said.push(kid);
             }
         }
     }

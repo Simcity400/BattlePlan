@@ -17,7 +17,7 @@ use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
-pub const NO_ACTIVITY: &str = "No Activity";
+pub const IDLE: &str = widget_core::format::NOT_APPLICABLE_LABEL;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
@@ -28,7 +28,6 @@ pub enum Sample {
     Unaccounted,
     Outline(Color),
     Own,
-    Blank,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +128,7 @@ pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> Ram
 pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     let mut entries = Vec::new();
     if idle {
-        entries.push(Entry::key(NO_ACTIVITY, Sample::Outline(Color::TRANSPARENT)));
+        entries.push(Entry::key(IDLE, Sample::Outline(Color::TRANSPARENT)));
     }
     if seen.missing {
         entries.push(Entry::key(NOT_RECORDED, Sample::Missing));
@@ -291,7 +290,7 @@ impl Placed {
     }
 }
 
-fn sample(look: Sample, cx: &Ctx<'_>) -> Option<Swatch> {
+fn sample(look: Sample, cx: &Ctx<'_>) -> Swatch {
     let (colour, pattern) = match look {
         Sample::Fill(colour) => (colour, Pattern::Solid),
         Sample::Shade(Ramp::Status, t) => (status_colour(t, cx), Pattern::Solid),
@@ -304,9 +303,8 @@ fn sample(look: Sample, cx: &Ctx<'_>) -> Option<Swatch> {
             (ink, Pattern::Outlined)
         }
         Sample::Own => (cx.ink(cx.styles.heat_matrix.own_mark), Pattern::Dot),
-        Sample::Blank => return None,
     };
-    Some(Swatch::Legend(colour, pattern))
+    Swatch::Legend(colour, pattern)
 }
 
 fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core::paint::LegendEntry> {
@@ -315,7 +313,7 @@ fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core:
     let rows = folded.iter().map(|item| match item {
         Item::Entry(e) => {
             let look = if e.hidden { Sample::Outline(cx.ink(cx.styles.legend.hidden_ink)) } else { e.look };
-            widget_core::paint::legend_row(&e.label, sample(look, cx), None)
+            widget_core::paint::legend_row(&e.label, Some(sample(look, cx)), None)
         }
         Item::Ramp(ramp) => widget_core::paint::legend_row(format!("{} – {}", ramp.low.0, ramp.high.0), None, None),
     });
@@ -491,11 +489,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
             }
             Mark::Swatch { rect, look } => match look {
                 Sample::Shade(ramp, t) => out.b.rect(k, *rect, &shade(*ramp, *t, cx).radius(radius)),
-                _ => {
-                    if let Some(mark) = sample(*look, cx) {
-                        draw_swatch(&mut out.b, k, *rect, mark, radius, cx);
-                    }
-                }
+                _ => draw_swatch(&mut out.b, k, *rect, sample(*look, cx), radius, cx),
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Strike { from: (x0, x1), y, ink } => out.b.line(k, (Point::new(*x0, *y), Point::new(*x1, *y)), cx.hairline(), *ink),

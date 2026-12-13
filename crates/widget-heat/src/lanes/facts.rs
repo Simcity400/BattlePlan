@@ -17,8 +17,8 @@ use crate::scale::Category;
 use crate::span::{Seen, Span};
 
 pub const UNCOVERED: &str = "Not recorded at this hour";
-pub const IDLE: &str = "No activity";
-pub const IDLE_MARK: &str = widget_core::format::NOT_APPLICABLE_LABEL;
+pub use crate::legend::IDLE;
+pub const NOW: &str = "Now";
 const WHEN: &str = "When";
 
 pub fn unread() -> Value {

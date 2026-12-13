@@ -954,6 +954,7 @@
    "marginMaxWidth",
    "figureDigits",
    "ownDot",
+   "noneBox",
    "hoverStroke",
    "cellTextPad",
    "cellTextMinWidth",
@@ -973,6 +974,7 @@
    "hoverMark",
    "trackGround",
    "emptyMark",
+   "blankGround",
    "ownMark",
    "partialMark"
   ],
@@ -1004,6 +1006,7 @@
    "scoreColumn",
    "scoreColumnGap",
    "scoreMin",
+   "tipLaneCount",
    "crosshair",
    "playheadRule",
    "hoverBand",

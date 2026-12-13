@@ -123,7 +123,7 @@ pub struct SpiesReply {
 
 pub fn who_spies(reply: &SpiesReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::sequential(Format::Integer));
-    b.margin_icon("Operatives", Format::Integer, widget_core::Icon::Spy);
+    b.margin("Operatives", Format::Integer);
     for &e in &reply.countries {
         b.column(TAGS[e], head(e));
     }

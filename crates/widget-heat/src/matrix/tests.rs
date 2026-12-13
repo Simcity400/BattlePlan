@@ -171,12 +171,12 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     let m = b.build().unwrap();
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(400.0, 200.0));
     let cells = &d.layout.visible[0].cells;
-    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is an outline, never the lowest colour, and a pair the reading does not apply to draws nothing");
+    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is a small open box, never the lowest colour, and a pair the reading does not apply to is the bare grid");
     assert_eq!(cells[1].look, CellLook::Missing);
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
     assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
     let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
-    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark))), Some(crate::legend::Sample::Blank)), "none and not applicable are each keyed in their own words");
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark))), Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground)))), "none and not applicable are each keyed in their own words, each with the swatch its cells draw");
     for mode in [scene_style::Mode::Light, scene_style::Mode::Dark] {
         let tokens = scene_style::Tokens::resolve(&scene_style::Theme::built_in(mode), scene_style::Scale::ONE);
         let st = scene_style::FamilyStyles::at(scene_style::Scale::ONE).heat_matrix;
@@ -289,7 +289,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     assert!(anchor.contains(at), "and at the hovered figure's own hit: {anchor:?} against {at:?}");
 
     let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
-    b.margin_icon("Operatives", Format::Integer, widget_core::Icon::Spy);
+    b.margin("Operatives", Format::Integer);
     for i in 0..11 {
         let key = format!("C{i}");
         let flag = Head::named("Country").art(Art::new(format!("{}{key}", widget_core::art::FLAG_PREFIX), &*key));
@@ -309,12 +309,59 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     let margin = l.geo.margin.unwrap();
     let text = &l.visible[0].margin.as_ref().unwrap().text.as_ref().unwrap().1;
     assert_eq!(glyphs(text), "N/A");
-    let head = Point::new(margin.x1 - cx.styles.heat_matrix.head_gap, f32::midpoint(l.geo.top, margin.y0));
-    let row = Point::new(head.x, margin.y0 + f32::midpoint(0.0, l.geo.ch));
-    let _ = p.pointer_move(&cx, head);
-    assert_eq!(p.tooltip().unwrap().title, "Operatives");
+    assert_eq!(l.margin_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Operatives"), "the count column is headed in words");
+    let row = Point::new(margin.x1 - cx.styles.heat_matrix.head_gap, margin.y0 + f32::midpoint(0.0, l.geo.ch));
     let _ = p.pointer_move(&cx, row);
     assert_eq!(p.tooltip().unwrap().rows[0].value.printed().0, "No Agency");
+}
+
+#[test]
+fn a_total_beside_a_matrix_of_some_countries_shows_what_the_rest_of_the_world_holds_so_each_row_adds_up() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |spain_total: i64, gaps: bool| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+        b.total("Total", Format::Integer, "Others").axes("Dealt By", "Taken By");
+        for (i, k) in ["USA", "GER", "SPA"].into_iter().enumerate() {
+            b.column(k, head(k, i));
+        }
+        b.row("USA", head("USA", 0)).margin(known(150)).cell("GER", Entry::value(known(100))).cell("SPA", Entry::value(known(50)));
+        b.row("GER", head("GER", 1)).margin(known(70)).cell("USA", Entry::value(known(60))).cell("SPA", Entry::value(if gaps { unread() } else { Value::Zero }));
+        b.row("SPA", head("SPA", 2)).margin(known(spain_total)).cell("USA", Entry::value(Value::NotApplicable(reason("Not at war"))));
+        b.build().unwrap()
+    };
+    let rest = |l: &MatrixLayout, k: &str| l.visible.iter().find(|p| p.key.as_str() == k).and_then(|p| p.margin.as_ref()?.rest.as_ref()).map(|(_, t)| glyphs(t));
+    let d = draw::<HeatMatrix>(&kit, &model(30, false), None, &MatrixState::default(), body(700.0, 300.0));
+    assert_eq!(d.layout.rest_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Others"));
+    assert_eq!((rest(&d.layout, "USA").as_deref(), rest(&d.layout, "GER").as_deref(), rest(&d.layout, "SPA").as_deref()), (Some("0"), Some("10"), Some("30")), "each row's cells and Others add up to its total, a pair the reading does not apply to holding none");
+    let gaps = draw::<HeatMatrix>(&kit, &model(30, true), None, &MatrixState::default(), body(700.0, 300.0));
+    assert_eq!(rest(&gaps.layout, "GER").as_deref(), Some(widget_core::missing::DASH), "a row with an unread cell cannot say what the rest holds");
+    let whole = draw::<HeatMatrix>(&kit, &model(0, false), None, &MatrixState { ..MatrixState::default() }, body(700.0, 300.0));
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.total("Total", Format::Integer, "Others");
+    b.column("A", head("A", 0)).column("B", head("B", 1));
+    b.row("A", head("A", 0)).margin(known(5)).cell("B", Entry::value(known(5)));
+    b.row("B", head("B", 1)).margin(known(2)).cell("A", Entry::value(known(2)));
+    let adds_up = draw::<HeatMatrix>(&kit, &b.build().unwrap(), None, &MatrixState::default(), body(700.0, 300.0));
+    assert!(whole.layout.rest_head.is_some() && adds_up.layout.rest_head.is_none() && adds_up.layout.geo.rest == 0.0, "the Others column shows only while some row holds something outside the matrix");
+    assert!(cx.styles.heat_matrix.margin_gap > 0.0);
+}
+
+#[test]
+fn the_corner_names_which_way_the_matrix_reads_and_the_legend_names_the_measure() {
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).unit("Casualties"));
+    b.axes("Dealt By", "Taken By");
+    for (i, k) in ["United States", "German Reich"].into_iter().enumerate() {
+        b.column(k, head(k, i));
+    }
+    b.row("United States", head("United States", 0)).cell("German Reich", Entry::value(known(40)));
+    b.row("German Reich", head("German Reich", 1)).cell("United States", Entry::value(known(10)));
+    let m = b.build().unwrap();
+    let words = |w: f32| draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 300.0)).layout.axes.iter().map(|(_, t)| glyphs(t)).collect::<Vec<_>>();
+    assert_eq!(words(700.0), ["Dealt By", "Taken By \u{2192}"], "rows above the names, columns pointing at the flags");
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(700.0, 300.0));
+    assert_eq!(d.layout.legend.unit.as_deref(), Some("Casualties"), "the ramp says what it measures");
 }
 
 fn big(n: usize) -> Valid<MatrixModel> {
@@ -1294,7 +1341,7 @@ fn ranked(order: &[&str], scores: &[u32]) -> Valid<MatrixModel> {
         b.column(k, head(k, i));
     }
     for (i, k) in order.iter().enumerate() {
-        let mut r = b.row(k, head(k, i)).tie(scores[i]);
+        let mut r = b.row(k, head(k, i)).tie(known(i64::from(scores[i])));
         for to in order.iter().filter(|t| *t != k) {
             r = r.cell(to, Entry::value(known(10)));
         }
@@ -1346,6 +1393,29 @@ fn a_tie_keeps_the_order_already_shown() {
     p.set_model(ranked(&["A", "B", "C"], &[1, 2, 3]), None);
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.layout().unwrap().shown_keys(), [RowKey::from("A"), RowKey::from("B"), RowKey::from("C")], "a real change of rank moves them");
+
+    let totalled = |rows: &[(&str, i64)]| {
+        let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+        b.margin("Total", Format::Integer);
+        for (i, (k, _)) in rows.iter().enumerate() {
+            b.column(k, head(k, i));
+        }
+        for (i, (k, total)) in rows.iter().enumerate() {
+            let mut r = b.row(k, head(k, i)).tie(known(*total)).margin(known(*total));
+            for (to, _) in rows.iter().filter(|(t, _)| t != k) {
+                r = r.cell(to, Entry::value(known(10)));
+            }
+        }
+        b.build().unwrap()
+    };
+    let mut p = panel_of(totalled(&[("B", 1_400_000), ("A", 1_300_000), ("C", 900_000)]), (400.0, 420.0), &cx);
+    assert!(p.layout().unwrap().geo.margin_compact, "the totals print short at this width");
+    p.set_model(totalled(&[("A", 1_336_000), ("B", 1_331_500), ("C", 900_000)]), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().shown_keys(), [RowKey::from("B"), RowKey::from("A"), RowKey::from("C")], "both totals print 1.33M, a tie as shown, so B keeps its place");
+    p.set_model(totalled(&[("A", 1_400_000), ("B", 1_300_000), ("C", 900_000)]), None);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(p.layout().unwrap().shown_keys(), [RowKey::from("A"), RowKey::from("B"), RowKey::from("C")], "1.40M above 1.30M moves them");
 }
 
 #[test]
