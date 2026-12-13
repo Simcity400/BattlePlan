@@ -183,7 +183,7 @@ impl Geo {
         let date_short = date_w <= 0.0 && spec.date && measured.short > 0.0;
         let date_w = if date_short { take(true, measured.short) } else { date_w };
         let date_short = date_short && date_w > 0.0;
-        let figure_w = take(has.0 && size > Size::Compressed && measured.figure > 0.0, measured.figure.min(st.figure_width));
+        let figure_w = take(has.0 && size > Size::Tiny && measured.figure > 0.0, measured.figure.min(st.figure_width));
         let stacked = size < Size::Wide;
         let meter_w = if has.1 && !stacked { take(true, st.item_meter_width + st.gap + figures.1) } else { 0.0 };
         let gutter = (x0, if spec.gutter { (x0 + st.gutter_width).min(x1) } else { x0 });

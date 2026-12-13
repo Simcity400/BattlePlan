@@ -1349,7 +1349,7 @@ fn the_bar_and_list_span_the_body_from_its_left_edge_and_a_rows_figures_end_at_t
     for w in [700.0, 1180.0] {
         let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, 400.0), &cx);
         let bar = crate::breakdown::bar_rect(&l).unwrap();
-        assert_eq!((bar.x0, bar.x1), (0.0, w), "at {w}: the bar spans the body from its left edge, never a narrow column in the middle");
+        assert_eq!((bar.x0, bar.x1), (0.0, w.min(cx.styles.breakdown.list_max_width)), "at {w}: the bar spans the body from its left edge up to a reading width, never a narrow column in the middle");
         let list = l.list.as_ref().unwrap();
         assert_eq!((list.rect.x0, list.rect.x1), (bar.x0, bar.x1), "at {w}: the list spans the bar");
         for r in &list.rows {

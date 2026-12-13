@@ -1984,6 +1984,15 @@ fn a_flow_of_one_colour_draws_no_key_and_each_sides_figures_stand_in_a_column() 
     }).last();
     let (boh, ita) = (figure_end("h:boh").expect("a figure"), figure_end("h:ita").expect("a figure"));
     assert!((boh - ita).abs() <= 0.5, "the hosts' figures end in one column, apart from their names: {boh} {ita}");
+    let mut b = FlowBuilder::bipartite(10, "Divisions", Format::Integer);
+    b.headers("Senders", "Hosts").unit("Divisions");
+    b.node("s:mex", Side::Left, Who::named("Mexican Junta"));
+    b.node("h:boh", Side::Right, Who::named("Bohemia"));
+    b.edge("s:mex", "h:boh", known(2));
+    let lone = b.build().unwrap().into_model();
+    let d = draw(&kit, &lone, 800.0, 300.0);
+    let said: Vec<String> = d.layout.links.iter().flat_map(|p| &p.marks).filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()), _ => None }).collect();
+    assert!(said.iter().any(|s| s.contains("Mexican Junta") && s.ends_with("2 Divisions")), "a flow of one link says it in words under the link: {said:?}");
 }
 
 #[test]

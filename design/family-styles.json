@@ -937,6 +937,7 @@
  },
  "breakdown": {
   "wideMin": 460,
+  "listMaxWidth": 960,
   "mediumMin": 330,
   "compressedMin": 230,
   "barHeight": 18,
