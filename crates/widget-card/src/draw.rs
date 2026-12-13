@@ -691,7 +691,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let place_line = i.place.filter(|_| geo.place);
     let two = geo.subs && (i.sub.is_some() || i.sub_art.is_some() || place_line.is_some());
     let title_fmt = text_of(i.title, "Name");
-    let sy = if let Some(lines) = wrapped_title_lines(&title_fmt, font, tw, cx) {
+    let sy = if let Some(lines) = wrapped_title_lines(&title_fmt, font, tw, cx).filter(|_| geo.size > Size::Compressed) {
         let title_lh = cx.ty(font).line_height;
         let sub_lh = cx.ty(st.sub_font).line_height;
         let n = lines.len();

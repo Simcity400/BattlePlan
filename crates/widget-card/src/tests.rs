@@ -576,6 +576,13 @@ fn a_list_of_one_leading_section_draws_no_head_and_its_count_goes_to_the_foot_an
     assert!(narrow.layout.geo.date_w > 0.0, "a list too narrow for the whole date keeps it in a short form");
     let tip = crate::tooltip(&m, &narrow.layout, &CardTarget::Row(RowKey::from("b"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Date"), "and its hover card gives the whole date: {:?}", tip.rows);
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.item("long", text("Expand the Axis Gold Trade With Our Neighbours"));
+    b.item("short", text("Carlism"));
+    let titles = b.build().unwrap().into_model();
+    let compact = draw(&kit, &titles, 250.0, 300.0);
+    assert_eq!(compact.layout.geo.size, crate::layout::Size::Compressed);
+    assert_eq!(placed(&compact.layout, "long").slot.height, placed(&compact.layout, "short").slot.height, "a compact list keeps every item on one line");
     let open = draw_with(&kit, &kit.cx(), &m, None, &CardState { every: true, ..CardState::default() }, Rect::new(0.0, 0.0, 640.0, 400.0));
     assert!(placed(&open.layout, "a").slot.height > placed(&d.layout, "a").slot.height, "an expanded list shows the description under its title");
     assert_eq!(placed(&open.layout, "b").slot.height, placed(&d.layout, "b").slot.height, "a row without one keeps its height");
@@ -1759,7 +1766,8 @@ fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and
         })
         .collect();
     assert!(texts.iter().any(|s| s == "Completed"), "the state stays whole: {texts:?}");
-    assert!(texts.iter().all(|s| !s.ends_with('\u{2026}') || full.split(' ').any(|w| w.starts_with(s.trim_end_matches('\u{2026}')))), "a column is whole or left out, never a fragment; only the title may shorten: {texts:?}");
+    let whole_words = |cut: &str| full.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' '));
+    assert!(texts.iter().all(|s| !s.ends_with('\u{2026}') || whole_words(s.trim_end_matches('\u{2026}').trim_end())), "a column is whole or left out, never a fragment; only the title shortens, after a whole word: {texts:?}");
 }
 
 #[test]

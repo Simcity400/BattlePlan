@@ -609,7 +609,7 @@ fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
     let (bar, list) = (bar.expect("the bar draws its parts"), l.list.as_ref().expect("the parts list").rect);
     assert!((bar.x0 - list.x0).abs() <= 1.0 && (bar.x1 - list.x1).abs() <= 1.0, "a parts bar and its list share one width: {bar:?} over {list:?}");
     let body = l.body;
-    assert!((f32::midpoint(list.x0, list.x1) - body.centre().x).abs() <= 1.0, "and sit centred in a frame wider than they need: {list:?} in {body:?}");
+    assert!((list.x0 - body.x0).abs() <= 1.0 && list.width() <= kit.styles.breakdown.list_max_width + 0.5, "and start at the frame's left edge, no wider than a reading width: {list:?} in {body:?}");
 }
 
 #[test]
@@ -1360,6 +1360,27 @@ fn the_bar_and_list_span_the_body_from_its_left_edge_and_a_rows_figures_end_at_t
             assert!((end("share").unwrap() - bar.x1).abs() <= 1.0, "at {w}: the share ends at the bar's end");
         }
     }
+}
+
+#[test]
+fn a_compact_amount_column_keeps_one_form_and_full_figures_when_they_are_no_wider() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let amounts = |parts: &[(&str, i64)]| -> Vec<String> {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Spent", Format::Integer);
+        b.whole(known(parts.iter().map(|(_, v)| v).sum()));
+        for (k, v) in parts {
+            b.part(k, plain(&format!("A Rather Long Spending Category Called {k}")), known(*v));
+        }
+        let l = crate::breakdown::layout::layout(&b.build().unwrap(), None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, 250.0, 300.0), &cx);
+        l.list.as_ref().unwrap().rows.iter().filter_map(|r| r.marks.iter().find_map(|m| match m {
+            crate::breakdown::Mark::Text { key, text, .. } if *key == crate::breakdown::layout::key("amount", &r.piece) => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })).collect()
+    };
+    assert_eq!(amounts(&[("a", 1961), ("b", 840), ("c", 720)]), ["1,961", "840", "720"], "a full figure as narrow as its short form stays full");
+    let wide = amounts(&[("a", 194_632), ("b", 2_733), ("c", 762)]);
+    assert!(wide.iter().all(|a| !a.contains(',')), "when a full figure is wider, the column shortens every figure, never one alone: {wide:?}");
 }
 
 #[test]

@@ -717,7 +717,8 @@ fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<Strin
     if !c.compact() || names + st.value_gap + full_w <= room {
         return full;
     }
-    widest(true).0
+    let (short, short_w) = widest(true);
+    if full_w <= short_w + 0.5 { full } else { short }
 }
 
 fn cue_room(c: &Cx<'_, '_>, specs: &[RowSpec<'_>]) -> f32 {

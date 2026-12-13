@@ -522,7 +522,7 @@ fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>
     let has_sub = geo.subs && (!matches!(cell(t, i, cols.sub), Cell::Empty) || !matches!(cell(t, i, cols.sub_art), Cell::Empty) || (geo.place && !matches!(cell(t, i, cols.place), Cell::Empty)));
     let has_meter = meter_at(Some(model), meter_key(t, cols, i)).is_some();
     let width = draw::title_width(geo, has_meter, cx);
-    let wrapped = cell(t, i, cols.title).text().is_some_and(|tv| draw::wrapped_title_lines(&text_of(tv, "Name"), st.title_font, width, cx).is_some());
+    let wrapped = geo.size > Size::Compressed && cell(t, i, cols.title).text().is_some_and(|tv| draw::wrapped_title_lines(&text_of(tv, "Name"), st.title_font, width, cx).is_some());
     let base = if has_meter && geo.stacked { st.item_stacked_height } else { geo.item_height };
     let lift = if has_meter && geo.stacked { st.title_up + st.title_up } else { 0.0 };
     let head = match (wrapped, has_sub) {
