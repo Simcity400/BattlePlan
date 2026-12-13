@@ -296,7 +296,6 @@ pub struct CardLayout {
     pub scroll: f32,
     pub visible: Vec<Placed>,
     pub folding: bool,
-    pub arrived: Vec<Key>,
     pub natural: widget_core::natural::Natural,
 }
 
@@ -865,7 +864,6 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let st = &cx.styles.card;
     let t = &model.rows;
     let folding = previous.as_ref().is_some_and(|p| p.state.folded != state.folded);
-    let read_on = previous.as_ref().filter(|p| p.model.hour != model.hour).map(|p| p.model);
     let prior = previous
         .filter(|p| p.body == body && p.model.spec == model.spec && p.model.rows.columns() == t.columns() && p.model.meters.rows.columns() == model.meters.rows.columns() && p.model.meters.spec == model.meters.spec)
         .map(|p| Prior { model: p.model, next: p.next, geo: p.layout.geo, rows: p.layout.visible, head: p.layout.head });
@@ -960,6 +958,5 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         };
         visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: heads[i].clone(), marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
-    let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, bands, viewport, window, extent, scroll, visible, folding, arrived, natural }
+    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, bands, viewport, window, extent, scroll, visible, folding, natural }
 }
