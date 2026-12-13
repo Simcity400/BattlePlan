@@ -341,29 +341,26 @@ fn widget_requests_stay_on_their_named_page() {
 fn compact_state_tracks_detail_windows_as_they_open_stack_and_close() {
     let root = dir("detail-stack");
     let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"detail-stack", 48);
+    dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"detail-stack", 48, 30);
     ok(&root, &["session", "start", "details", "--size", "1920x1080"]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "details"]);
-    ok(&root, &["app", "show", "analytics", "--session", "details"]);
+    ok(&root, &["app", "show", "page:diplomacy", "--session", "details"]);
     let state = || ok(&root, &["app", "state", "--fields", "details", "--session", "details"]);
-    let open = |feed: usize| {
-        let ui = ok(&root, &["app", "ui", "--limit", "0", "--session", "details"]);
-        let row = ui["nodes"].as_array().unwrap().iter().filter(|node| node["role"] == "row" && node["name"].as_str().is_some_and(|name| name.starts_with("Became Subject:"))).nth(feed).unwrap();
-        let target = format!("ref:{}", row["ref"].as_str().unwrap());
-        ok(&root, &["app", "click", &target, "--button", "secondary", "--session", "details"]);
+    let open = |faction: &str| {
+        ok(&root, &["app", "click", faction, "--within", "Factions", "--role", "list-item", "--session", "details"]);
     };
     assert_eq!(state(), json!({ "details": [] }));
-    open(0);
+    open("Bexmark Compact");
     let first = state();
     let a = &first["details"][0];
-    assert_eq!(a["subject"], "1@0");
-    assert_eq!(a["title"], "Hour 0");
-    open(1);
+    assert_eq!(a["subject"], "faction#2");
+    assert_eq!(a["title"], "Faction");
+    open("Zenith Accord");
     let stacked = state();
     assert_eq!(stacked["details"].as_array().unwrap().len(), 2);
     assert_eq!(&stacked["details"][0], a);
     assert_ne!(stacked["details"][1]["id"], a["id"]);
-    assert_eq!(stacked["details"][1]["subject"], "2@0");
+    assert_eq!(stacked["details"][1]["subject"], "faction#1");
     ok(&root, &["app", "key", "Escape", "--session", "details"]);
     assert_eq!(state(), first, "Escape closes the top detail and leaves the earlier one open");
 }
@@ -404,7 +401,7 @@ fn scrolling_past_the_end_of_the_ui_leaves_the_session_usable() {
 fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
     let root = dir("scaled-dashboard");
     let recording = root.0.join("campaign.battleplan");
-    common::cached_fixture_recording(&recording, b"scaled-dashboard", 48);
+    dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"scaled-dashboard", 48, 30);
     let profile = root.0.join("profile");
     let config = platform::Folders::under(&profile, &profile).config().unwrap();
     std::fs::create_dir_all(&config).unwrap();
@@ -414,32 +411,33 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
         std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
         ok(&root, &["session", "start", "scaled", "--size", size, "--scale", scale, "--from-profile", "--data", profile.to_str().unwrap()]);
         ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "scaled"]);
-        ok(&root, &["app", "show", "analytics", "--session", "scaled"]);
-        let shot = ok(&root, &["app", "shot", "--widget", "Scoreboard", "--session", "scaled"]);
-        let listing = || ok(&root, &["app", "ui", "--limit", "0", "--all", "--session", "scaled"]);
-        let ui = listing();
+        ok(&root, &["app", "show", "page:diplomacy", "--session", "scaled"]);
+        let shot = ok(&root, &["app", "shot", "--widget", "Factions", "--session", "scaled"]);
+        let ui = ok(&root, &["app", "ui", "--role", "group", "--limit", "0", "--session", "scaled"]);
         assert_eq!(ui["size"], json!([1280.0, 720.0]));
         let nodes = ui["nodes"].as_array().unwrap();
-        let widget = nodes.iter().find(|node| node["role"] == "group" && node["name"] == "Scoreboard").unwrap();
+        let widget = nodes.iter().find(|node| node["name"] == "Factions").unwrap();
         let physical_size = |node: &Value| {
             let bounds = node["box"].as_array().unwrap().iter().map(|point| (point.as_f64().unwrap() * pixels_per_point).round() as u32).collect::<Vec<_>>();
             json!([bounds[2] - bounds[0], bounds[3] - bounds[1]])
         };
         assert_eq!(shot["size"], physical_size(widget));
-        let country = |ui: &Value| {
-            let rows: Vec<_> = ui["nodes"].as_array().unwrap().iter().filter(|node| node["role"] == "row" && node["name"] == "Zedland").collect();
+        let country = || {
+            let ui = ok(&root, &["app", "ui", "--within", "Factions", "--role", "list-item", "--limit", "0", "--all", "--session", "scaled"]);
+            let rows: Vec<_> = ui["nodes"].as_array().unwrap().iter().filter(|node| node["name"] == "Zedland").collect();
             assert_eq!(rows.len(), 1, "{rows:?}");
             rows[0].clone()
         };
         let target = |row: &Value| format!("ref:{}", row["ref"].as_str().unwrap());
-        let before = country(&ui);
+        let before = country();
         let row = ok(&root, &["app", "shot", "--target", &target(&before), "--session", "scaled"]);
         assert_eq!(row["size"], physical_size(&before));
-        let after = country(&listing());
+        let after = country();
         assert_eq!(after["box"], before["box"]);
-        ok(&root, &["app", "click", &target(&after), "--session", "scaled"]);
+        let clicked = ok(&root, &["app", "click", &target(&after), "--state", "--session", "scaled"]);
+        assert_eq!(clicked["state"]["details"][0]["subject"], "faction#1", "{clicked}");
         let header = ok(&root, &["app", "ui", "--match", "Header Country:", "--session", "scaled"]);
-        assert_eq!(header["nodes"][0]["value"], "Zedland", "{header}");
+        assert_eq!(header["nodes"][0]["value"], app_shell::header::CHOOSE_COUNTRY, "{header}");
         ok(&root, &["session", "stop", "scaled"]);
     }
 }

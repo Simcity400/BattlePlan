@@ -3227,11 +3227,11 @@ pub(crate) mod tests {
         assert!(marked(&retrying), "and the page stays marked until the write lands");
         app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(second, "The drive is full.".into())));
         let again = { shown_for!(&app, shown); drive.settle(&shown) };
-        assert!(has(&again, PAGES_NOT_SAVED) && again.iter().any(|(label, ..)| label.contains("2 Tries")), "a retry that fails counts its tries: {again:?}");
+        assert!(has(&again, &format!("{PAGES_NOT_SAVED}, 2 Tries")), "a retry that fails counts its tries: {again:?}");
         let third = written(&app.step(AppEvent::LayoutsWrite(SaveEvent::Retry)).effects());
         app.step(AppEvent::LayoutsWrite(SaveEvent::Written(third)));
         let saved = { shown_for!(&app, shown); drive.settle(&shown) };
-        assert!(!has(&saved, PAGES_NOT_SAVED) && !has(&saved, SAVING_PAGES_AGAIN) && !marked(&saved), "a write that lands clears the line and the mark");
+        assert!(!saved.iter().any(|(label, ..)| label.starts_with(PAGES_NOT_SAVED)) && !has(&saved, SAVING_PAGES_AGAIN) && !marked(&saved), "a write that lands clears the line and the mark");
     }
 
     #[test]

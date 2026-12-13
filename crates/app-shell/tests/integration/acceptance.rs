@@ -4091,7 +4091,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
 fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put() {
     app_shell::install();
     use app_state::layout::{Cell, OptionValue};
-    use app_shell::header::HEADER;
+    use app_shell::header::{CHOOSE_COUNTRY, HEADER};
     let run = Run::new("header-reaches-cards");
     let recording = run.recording("campaign");
     let table = place_view("army-size", "table", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 10 });
@@ -4101,7 +4101,8 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     let multi = place_view("factories", "race", 4, Cell { x: app_state::layout::Share::new(1, 2), y: 10, w: app_state::layout::Share::new(1, 2), h: 10 });
     pages_file(&run, &custom_page(vec![table, following, pinned, multi]));
 
-    let probe = run.play(script([opened(&recording), vec![json!({ "resize": [1280, 1200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
+    let show = || vec![json!({ "resize": [1280, 1200] }), seek(24), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let probe = run.play(script([opened(&recording), show()]), &[]);
     assert_eq!(widget(&probe, 2)["body"], "choose", "unpinned card starts unbound before a header country is picked");
     assert_eq!(widget(&probe, 3)["body"], "picture", "pinned card draws Bexmark immediately");
     assert_eq!(widget(&probe, 4)["body"], "picture", "multi-country bars draw immediately");
@@ -4119,15 +4120,23 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     let r: Vec<f64> = zed_row["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     let (rx, ry) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
 
+    let choose = format!("{HEADER}: {CHOOSE_COUNTRY}");
     let steps = script([
         opened(&recording),
+        show(),
+        vec![json!({ "click": { "x": rx, "y": ry } })],
+        settled(run.path("clicked.json")),
         vec![
-            json!({ "resize": [1280, 1200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
-            json!({ "click": { "x": rx, "y": ry } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+            json!({ "press": choose }), frames(2),
+            json!({ "press": "Zedland (ZZA)" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
         ],
     ]);
     let end = run.play(steps, &[]);
-    assert!(find(&end, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "clicking Zedland in the table picks Zedland in the header");
+    let clicked = run.snapshot("clicked.json");
+    assert!(find(&clicked, &choose).is_some(), "clicking a table row leaves the header country unset");
+    assert_eq!(clicked["app"]["playback"]["hour"], 24, "clicking a table row keeps the playback hour");
+    assert_eq!(widget(&clicked, 2)["body"], "choose", "the unpinned card still awaits a header choice");
+    assert!(find(&end, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "choosing Zedland in the header sets the country");
     assert_eq!(widget(&end, 2)["body"], "picture", "the unpinned card receives Zedland from the header: {:#}", widget(&end, 2));
     let following_names: Vec<&str> = widget(&end, 2)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
     assert!(following_names.iter().any(|n| n.contains("Zedland")), "unpinned card draws Zedland: {following_names:?}");
@@ -5284,16 +5293,21 @@ fn countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count
     app_shell::install();
     let run = Run::new("widget-top");
     let recording = run.recording("campaign");
+    pages_file(&run, &fixture::of(&[("army-size", "race"), ("factories", "race"), ("world-tension", "tension")]));
     let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     saved["widgets"] = json!({ "top": "Fifteen" });
     let settle = || vec![frames(2), json!("settle"), frames(2)];
-    let first = run.play(script([vec![frames(1), app(json!({ "Settings": saved.clone() }))], opened(&recording), settle()]), &[]);
-    let ranked = resolved_widgets(&first, "top");
-    assert!(!ranked.is_empty(), "the shown page holds a ranked widget");
-    assert!(ranked.iter().all(|(_, top)| *top == json!({ "Count": 15 })), "every following ranked widget shows 15: {ranked:?}");
-    let chosen = ranked[0].0;
-    let end = run.play(script([vec![frames(1), app(json!({ "Settings": saved }))], opened(&recording), settle(), vec![app(json!({ "Frames": { "Set": [chosen, { "Option": ["top", { "Count": 5 }] }] } })), frames(2), json!("settle"), frames(2)]]), &[]);
-    let after = resolved_widgets(&end, "top");
-    assert!(after.contains(&(chosen, json!({ "Count": 5 }))), "a widget's own 5 is kept over the global 15: {after:?}");
-    assert!(after.iter().filter(|(placement, _)| *placement != chosen).all(|(_, top)| *top == json!({ "Count": 15 })), "the others keep following");
+    let steps = script([
+        vec![frames(1), app(json!({ "Settings": saved }))],
+        opened(&recording),
+        settled(run.path("following.json")),
+        vec![app(json!({ "Frames": { "Set": [1, { "Option": ["top", { "Count": 5 }] }] } }))],
+        settle(),
+    ]);
+    let end = run.play(steps, &[]);
+    let counts = |shot: &Value| [1, 2, 3].map(|id| widget(shot, id)["resolved"]["top"]["Count"].as_u64().unwrap());
+    assert_eq!(counts(&run.snapshot("following.json")), [15, 15, 9], "both races follow Countries Shown and World Tension keeps its own default");
+    assert_eq!(counts(&end), [5, 15, 9], "only Army Size takes the widget override");
+    let reopened = run.play(script([opened(&recording), settle()]), &[]);
+    assert_eq!(counts(&reopened), [5, 15, 9], "the override, global setting and World Tension default survive reopening");
 }
