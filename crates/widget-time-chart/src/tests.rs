@@ -4113,6 +4113,11 @@ fn a_chart_of_paired_lines_says_what_its_dash_means_even_when_its_legend_folds_a
             assert!(r.y1 <= rect.y1 + 0.5 && r.x1 <= rect.x1 + 0.5 && r.height() > 0.0, "at {w}x{h}: the key {} is drawn inside the legend {rect:?}, not on a row it cuts: {r:?}", e.label);
         }
     }
+    let narrow = draw(&kit, &m, None, &ChartState::default(), 300.0, 220.0);
+    let dashed = |e: &crate::layout::EndLabel| matches!(e.sample, Some(crate::layout::Sample::Dashed(_)));
+    let (solid, dash) = (narrow.layout.labels.iter().filter(|e| !dashed(e)).count(), narrow.layout.labels.iter().filter(|e| dashed(e)).count());
+    assert!(solid.abs_diff(dash) <= 1 && solid + dash > 1, "the labels a short lane keeps are shared between the two measures, not all given to the larger: {solid} solid, {dash} dashed");
+
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Raids Launched and Lost", Format::Integer);
     b.line("A~0", who("Arvenia", 0)).readings([(H1936, known(1)), (H1936 + 100, known(3))]);
     b.line("A~1", who("Arvenia \u{b7} Lost", 0).role(crate::Role::Comparison)).readings([(H1936, known(0)), (H1936 + 100, known(1))]);

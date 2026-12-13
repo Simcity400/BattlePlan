@@ -1201,6 +1201,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             (i, selected, size)
         }).collect();
         order.sort_by(|(_, a, x), (_, b, y)| b.cmp(a).then(y.total_cmp(x)));
+        if paints.paired {
+            let mut seen = [0usize; 2];
+            let mut turns: Vec<_> = order.into_iter().map(|(i, selected, size)| {
+                let side = &mut seen[usize::from(matches!(labels[i].sample, Some(Sample::Dashed(_))))];
+                *side += 1;
+                (i, selected, size, *side)
+            }).collect();
+            turns.sort_by(|a, b| b.1.cmp(&a.1).then(a.3.cmp(&b.3)));
+            order = turns.into_iter().map(|(i, selected, size, _)| (i, selected, size)).collect();
+        }
         let mut kept = vec![false; labels.len()];
         for (i, _, _) in order.into_iter().take(keep) {
             kept[i] = true;
