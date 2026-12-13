@@ -489,6 +489,16 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let whole = project(10).1.unwrap();
     assert!(whole.rows.columns().iter().filter(|c| !c.key.starts_with(widget_models::bars::col::FACT)).all(|c| &*c.label != "Flash core"), "with the split off the bars are whole stockpiles");
     assert!(whole.rows.columns().iter().any(|c| c.key.starts_with(widget_models::bars::col::FACT) && &*c.label == "Flash core"), "and each type's count is in the hover");
+
+    let mut zeros = (*state_at(10)).clone();
+    let at = zeros.table.column(crate::nuclear::NUKES.key).unwrap();
+    for row in 0..zeros.table.len() {
+        zeros.table.set(row, at, Cell::Value(widget_data::Value::Zero));
+    }
+    let pop = dataset::rows::population(&zeros);
+    let sides = [views::Side::Read(Arc::new(baked_countries[&10].clone())), views::Side::Read(Arc::new(types[&10].clone()))];
+    let none = race(&view.options(top()).unwrap(), &zeros, &pop, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    assert_eq!((none.rows.len(), none.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)))), (0, Some(("No Nuclear Weapons".to_owned(), Some("No country holds one".to_owned())))), "a race no country holds a place in names what it counts");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {

@@ -11,6 +11,7 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_models::bars::{BarsModel, Bind, Parts};
 use widget_data::Value;
+use widget_data::body::Empty;
 use widget_data::model::{Cell, Table, Valid};
 
 use crate::nuclear_types::NUCLEAR_TYPES;
@@ -46,6 +47,7 @@ pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
 
 pub const SHOW_TYPES: OptionSpec = OptionSpec { name: "split", label: "Show Weapon Types", kind: OptionKind::Toggle { default: true } };
 const RACE_OPTIONS: &[OptionSpec] = &[SHOW_TYPES, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SHOW_TYPES.name), views::chart::HIDDEN];
+const HELD_BY_NONE: &str = "No country holds one";
 const NO_TYPES: &str = "The weapon types of this stockpile were not recorded at this hour";
 
 fn with_types(totals: &Table, types: &State) -> Table {
@@ -70,7 +72,9 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     };
     let split = types.is_some() && options.toggle(SHOW_TYPES.name);
     let base = if split { Bind::race_with_parts(NUKES.key, Parts::Prefix(Arc::from(PART))) } else { Bind::race(NUKES.key) };
-    let mut bind = Bind { ranks: true, summed: true, unit: NUKES.unit.map(Arc::from), ..views::common::countries(base, options) };
+    let held = state.table.column(NUKES.key).is_some_and(|at| (0..state.table.len()).any(|row| state.table.cell(row, at).value().and_then(Value::measured).is_none_or(|n| !n.is_zero())));
+    let nothing = (options.countries(COUNTRIES.name).is_empty() && !held).then(|| Empty::because(&views::series::nothing_of(NUKES.label), HELD_BY_NONE));
+    let mut bind = Bind { ranks: true, summed: true, unit: NUKES.unit.map(Arc::from), nothing, ..views::common::countries(base, options) };
     let table = types.map_or_else(|| state.table.clone(), |types| with_types(&state.table, &types));
     if !split {
         bind.facts = table.columns().iter().filter(|c| c.key.starts_with(PART)).map(|c| Arc::clone(&c.key)).collect();

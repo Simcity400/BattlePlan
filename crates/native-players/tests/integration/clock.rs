@@ -269,9 +269,9 @@ fn every_pause_and_speed_change_is_listed_with_its_real_time_and_the_player_who_
         let said = model.spec().empty.clone().unwrap();
         (said.message.to_string(), said.why.map(|w| w.to_string()))
     };
-    assert_eq!(empty(None), (clock_changes::EMPTY.to_owned(), Some(clock_changes::EMPTY_DETAIL.to_owned())), "seven fully recorded days with no change say so");
+    assert_eq!(empty(None), (clock_changes::EMPTY.to_owned(), None), "seven fully recorded days with no change say so, and nothing more");
     let speedless = clock_log::coverage(clock_log::Trouble::Speedless, [5, 6, 7].into_iter());
-    assert_eq!(empty(Some(speedless.clone())), (clock_changes::NO_PAUSES.to_owned(), Some(speedless.clone())), "where only game speed went unrecorded, the pauses are known and said, and the span speed was not recorded for is named");
+    assert_eq!(empty(Some(speedless.clone())), (clock_changes::NO_PAUSES.to_owned(), Some(clock_changes::SPEED_UNKEPT.to_owned())), "where only game speed went unrecorded, the pauses are known and said, with one short line that does not move as the hour does");
     assert!(speedless.starts_with(clock_log::SPEED_UNRECORDED) && speedless.contains(&widget_data::date::format_hour_span(5, 7)), "{speedless}");
     let missed = clock_log::coverage(clock_log::Trouble::Missed, [5, 9].into_iter());
     assert_eq!(empty(Some(missed.clone())), ("Nothing Seen".to_owned(), Some(missed)), "where pause and speed went unrecorded, no change is asserted");
