@@ -899,6 +899,51 @@ fn an_equipment_widget_saved_on_a_dockyard_type_draws_ships_produced_and_asks_to
 }
 
 #[test]
+fn equipment_produced_counts_rocket_site_output_as_its_lines_total_does_and_ships_produced_never_does() {
+    use views::{Drilled, OptionValue as O};
+    const AIR: &str = "interface_category_air";
+    let models = |country_flags: i64, rocket: &str| {
+        let mut state = models_table(
+            &[("KQA#0", country_flags)],
+            &[
+                ("KQA#0", 3, "Zq-3", "Zeqq Carbine", "Zeqq Gear", "interface_category_land", false, &[(1, 300, Some(30))]),
+                ("KQA#0", 4, "Zq-4", "Big Hull", "Zeqq Hulls", "interface_category_capital_ships", false, &[(1, 1, Some(300))]),
+            ],
+        );
+        let text = |t: &str| Cell::Text(TextValue::Known(Text::new(t).unwrap()));
+        let value = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
+        let cells = vec![text("Zq-R"), text("Zeqq Rocket"), text("Military Factories"), text("Zeqq Rockets"), Cell::Empty, text(AIR), text("zeqq_rocket"), value(0), value(1 | 2), text(rocket)];
+        state.table.push(RowKey::new("M/KQA#0/r:9"), cells).unwrap();
+        Side::Read(Arc::new(state))
+    };
+    let race = &produced_view::RACE;
+    let empty = State::new(Table::new(Vec::new()));
+    let drawn = |view: &views::View, models: Side, options: &views::Options| {
+        let Program::BarsAt(project) = view.program else { panic!("expected bars per hour") };
+        let sides = [models, Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
+        project(options, &empty, &Population::default(), &Beside::new(view.beside(), &sides), BASE_HOUR).unwrap()
+    };
+    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
+    let labels = |m: &Valid<widget_models::bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
+
+    let delivered = "5:1:1200000";
+    let top = drawn(race, models(1 | 2, delivered), &race.options([]).unwrap());
+    assert_eq!(total(&top), "Total 42 IC", "the 12 IC rocket sites applied count with the 30 IC of carbines, as the military factory total of production.produced counts them; the hull is not here");
+    assert_eq!(labels(&top), ["Zeqq Gear", "Zeqq Rockets"], "rockets sit in the category the game's definitions give them");
+    let rockets = race.options([("count".to_owned(), O::Choice(Arc::from("units")))]).unwrap().drilled(Some(Drilled { path: vec![Arc::from(format!("c:{AIR}")), Arc::from("t:zeqq_rocket")], root: 0, label: None }));
+    let units = drawn(race, models(1 | 2, delivered), &rockets);
+    assert_eq!(units.rows.cell(0, units.rows.column("value").unwrap()).value().and_then(Value::measured), Some(Fixed::integer(5)), "rockets delivered are new production's units");
+
+    let unexact = drawn(race, models(1 | 2, "5:0:1200000"), &rockets);
+    assert!(matches!(unexact.rows.cell(0, unexact.rows.column("value").unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == game_model::production_detail::ProducedUnknown::RocketInputInexact.reason_text()), "a rocket count the site did not keep exactly is not recorded, never a guess");
+    let unread = drawn(race, models(1, delivered), &race.options([]).unwrap());
+    assert!(total(&unread).contains("Not Recorded") && total(&unread).contains("30"), "while rocket site output was not recorded the total is at least the lines' output and says so: {}", total(&unread));
+
+    let ships = &produced_view::SHIPS_RACE;
+    assert_eq!(total(&drawn(ships, models(1 | 2, delivered), &ships.options([]).unwrap())), "Total 300 IC", "Ships Produced holds dockyard output alone, never a rocket");
+}
+
+#[test]
 fn a_month_before_is_the_same_day_or_the_shorter_months_last() {
     use game_model::calendar::HOUR_EPOCH;
     let day = |days: i32, hour: i32| HOUR_EPOCH + days * 24 + hour;

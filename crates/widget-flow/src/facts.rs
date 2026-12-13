@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, Row, RowKey, Table};
+use widget_core::paint::{Pattern, Swatch};
 use widget_core::series::{Dealt, SeriesColours};
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
@@ -371,6 +372,10 @@ impl NodeFacts<'_> {
     }
 }
 
+pub fn part_pattern(key: &RowKey, striped: &[RowKey]) -> Pattern {
+    if striped.contains(key) { Pattern::Striped } else { Pattern::Solid }
+}
+
 impl EdgeFacts<'_> {
     fn carried(&self) -> impl Iterator<Item = &PartFact<'_>> {
         self.parts.iter().filter(|p| !matches!(p.amount.value(), Value::Zero))
@@ -385,15 +390,16 @@ impl EdgeFacts<'_> {
         words.join(", ")
     }
 
-    pub fn tip_rows(&self, unit: Option<&str>) -> Vec<TipRow> {
+    pub fn tip_rows(&self, unit: Option<&str>, striped: &[RowKey]) -> Vec<TipRow> {
         let mut rows = vec![tip(self.amount.label, self.amount.text()).unit(unit)];
         for p in self.carried() {
             let label = text_of(p.label, "Part");
             let mut row = tip(&label.drawn, p.amount.text());
             if let Some(art) = p.art {
                 row = row.art(Some(art.clone()));
-            } else if let Some(paint) = p.paint {
-                row = row.swatch(paint);
+            }
+            if let Some(paint) = p.paint.filter(|_| p.art.is_none_or(Art::is_flag)) {
+                row = row.swatch(Swatch::Paint(paint, part_pattern(p.key, striped)));
             }
             rows.push(row);
         }

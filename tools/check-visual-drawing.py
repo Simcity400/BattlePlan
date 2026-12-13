@@ -28,7 +28,7 @@ FOUNDATIONS = {
     "replay-spool": "the encoding game-base's value types derive; it opens no recording",
     "replay-spool-derive": "the derive macro of that encoding",
 }
-SCREENS = ("SETTINGS", "CAMPAIGN_MAP", "ANALYTICS", "CAMPAIGNS", "COUNTRIES", "LIBRARY")
+SCREENS = ("SETTINGS", "CAMPAIGN_MAP", "ANALYTICS", "COUNTRIES", "LIBRARY")
 SCREEN_SOURCE = "crates/app-ui/src/chrome.rs"
 DESIGN_COPY = {"crates/scene-style/src/generated.rs": "design.py's copy of the design sources, whose notes say where each role is drawn"}
 STRING = re.compile(r'"[ \n]*"')

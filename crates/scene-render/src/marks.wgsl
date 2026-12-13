@@ -227,12 +227,18 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             if (r.color2 < arrayLength(&glyphs) / 2u) {
                 g = glyphs[r.color2 * 2u + select(0u, 1u, light_ink)];
             }
-            let anchor = round(org + xf(s, a.xy));
+            let origin = org + xf(s, a.xy);
+            let anchor = vec2f(select(round(origin.x), origin.x, (flags & 2u) != 0u), round(origin.y));
             let lt = vec2f(f32(i32(g.lt << 16u) >> 16u), f32(i32(g.lt) >> 16u));
             let wh = vec2f(f32(g.wh & 0xffffu), f32(g.wh >> 16u));
             let p0 = anchor + a.zw + lt;
             quad = vec4f(p0, p0 + wh);
             o.g0 = vec4f(p0, f32(g.xy & 0xffffu), f32(g.xy >> 16u));
+            if ((flags & 2u) != 0u && wh.x > 0.0) {
+                quad.x = floor(quad.x);
+                quad.z = ceil(quad.z);
+                o.g1.x = wh.x;
+            }
             if ((g.page & 0x80000000u) != 0u) {
                 o.g0 = vec4f(p0, p0 + wh);
             }
@@ -443,6 +449,14 @@ fn noise(p: vec2f, seed: u32) -> f32 {
     return f32(h & 0xffffu) / 65535.0;
 }
 
+fn data_fill(colour: vec4f, pixel: vec2f, flags: u32) -> vec4f {
+    if ((flags & 4u) == 0u) {
+        return premul(colour);
+    }
+    let grain = (noise(pixel, 3u) - 0.5) * (12.0 / 255.0);
+    return premul(vec4f(saturate(colour.rgb + vec3f(grain)), colour.a));
+}
+
 fn inside(px: vec2f, r: vec4f) -> bool {
     return px.x >= r.x && px.y >= r.y && px.x < r.z && px.y < r.w;
 }
@@ -472,7 +486,7 @@ fn behind(px: vec2f, live: bool, sigma: f32) -> vec4f {
     return vec4f(0.0);
 }
 
-fn rim_light(px: vec2f, rr: vec4f, radius: f32) -> f32 {
+fn rim_normal(px: vec2f, rr: vec4f, radius: f32) -> vec2f {
     let c = (rr.xy + rr.zw) * 0.5;
     let h = (rr.zw - rr.xy) * 0.5;
     let q = px - c;
@@ -485,7 +499,7 @@ fn rim_light(px: vec2f, rr: vec4f, radius: f32) -> f32 {
     } else {
         n = vec2f(0.0, sign(q.y));
     }
-    return -n.y;
+    return n;
 }
 
 fn erf_approx(x: f32) -> f32 {
@@ -605,7 +619,9 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 }
                 return mix(premul(i.c0), premul(i.c1), clamp(along, 0.0, 1.0)) * cov;
             }
-            var col = premul(fill);
+            let size = i.g0.zw - i.g0.xy;
+            let grained = min(size.x, size.y) > 2.0;
+            var col = data_fill(fill, i.pos.xy, select(0u, flags, grained));
             if (i.g2.y > 0.0) {
                 let inner = clamp(0.5 - (d + i.g2.y), 0.0, 1.0);
                 col = mix(premul(i.c1), col, inner);
@@ -617,8 +633,16 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 let d = rect_sd(i.px, i.g0, 0.0, 0u);
                 return premul(i.c0) * clamp(1.0 - abs(d + 0.5), 0.0, 1.0);
             }
-            let tx = vec2i(floor(i.g0.zw + (i.px - i.g0.xy)));
-            let raw = textureLoad(glyph_tex, tx, i32(i.info.w), 0).r;
+            let local = i.px - i.g0.xy;
+            var raw: f32;
+            if ((flags & 2u) != 0u) {
+                let x = clamp(local.x, 0.5, i.g1.x - 0.5);
+                let uv = (i.g0.zw + vec2f(x, local.y)) / vec2f(textureDimensions(glyph_tex));
+                raw = textureSampleLevel(glyph_tex, lin, uv, i32(i.info.w), 0.0).r * (1.0 - abs(local.x - x));
+            } else {
+                let tx = vec2i(floor(i.g0.zw + local));
+                raw = textureLoad(glyph_tex, tx, i32(i.info.w), 0).r;
+            }
             let lum = dot(i.c0.rgb, vec3f(0.2126, 0.7152, 0.0722));
             let cov = pow(raw, mix(u.text_gamma.x, u.text_gamma.y, lum));
             return premul(i.c0) * cov;
@@ -675,7 +699,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 cx = select(0.0, 1.0, i.pos.x >= min(x0, x1) && i.pos.x < max(x0, x1));
             }
             let cov = clamp(0.5 - max(d_top, d_bot), 0.0, 1.0) * cx;
-            var col = premul(i.c0);
+            var col = data_fill(i.c0, i.pos.xy, flags);
             if ((flags & 2u) != 0u) {
                 let g = clamp((i.px.y - i.g1.y) / select(i.g1.z - i.g1.y, 1e-3, abs(i.g1.z - i.g1.y) < 1e-3), 0.0, 1.0);
                 col = mix(premul(i.c0), premul(i.c1), g);
@@ -716,7 +740,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 let col = over(premul(i.c0) * line, premul(i.c1));
                 return col * cov * i.g1.w;
             }
-            return premul(i.c0) * cov;
+            return data_fill(i.c0, i.pos.xy, flags) * cov;
         }
         case 5u: {
             let v = i.px - i.g0.xy;
@@ -730,7 +754,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let gap = i.g1.z * 0.5;
             let d = max(dr, (abs(da) - half) * r + gap);
             let cov = clamp(0.5 - d, 0.0, 1.0) * select(1.0, 0.0, half <= 0.0);
-            return premul(i.c0) * cov;
+            return data_fill(i.c0, i.pos.xy, flags) * cov;
         }
         case 6u: {
             let d = rect_sd(i.px, i.g0, i.g2.z, 0u);
@@ -768,9 +792,17 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let material = (packed & 0x80000000u) != 0u;
             let solid = u.tier == 3u || (material && (packed & 0x800000u) != 0u);
             let blurs = u.tier == 0u || u.tier == 2u;
+            let rim = f32((packed >> 16u) & 0x7fu) / 127.0;
+            let radius = min(i.g2.x, min(i.g0.z - i.g0.x, i.g0.w - i.g0.y) * 0.5);
+            let bevel = clamp(1.0 + d / max(radius, 1.0), 0.0, 1.0);
+            var normal = vec2f(0.0);
+            if (material && rim > 0.0 && bevel > 0.0) {
+                normal = rim_normal(i.px, i.g0, radius);
+            }
             var found = vec4f(0.0);
             if (blurs && !solid) {
-                found = behind(i.px, live, -1.0);
+                let offset = normal * radius * rim * bevel * bevel;
+                found = behind(i.px - offset, live, -1.0);
             }
             var base: vec4f;
             if (solid) {
@@ -789,10 +821,16 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let hl = unpack(bitcast<u32>(i.g1.x));
             var edge = unpack(bitcast<u32>(i.g1.y));
             if (material) {
-                let rim = f32((packed >> 16u) & 0x7fu) / 127.0;
-                let light = rim_light(i.px, i.g0, i.g2.x);
+                let light = dot(normal, normalize(vec2f(-1.0, -2.0)));
                 let lit = dot(edge.rgb, vec3f(0.2126, 0.7152, 0.0722)) > 0.5;
-                edge.a = clamp(edge.a * select(1.0 - rim * light, 1.0 + rim * light, lit), 0.0, 1.0);
+                edge.a *= select(1.0 - rim * light * 0.5, 1.0 + rim * light, lit);
+                if (blurs && !solid && bevel > 0.0) {
+                    let corner = smoothstep(0.0, 0.5, normal.x * normal.y);
+                    edge.a *= 1.0 + rim * corner * 2.0;
+                    let glint = bevel * bevel * (light * light + corner);
+                    base = over(premul(hl) * (rim * glint), base);
+                }
+                edge.a = saturate(edge.a);
             }
             let d_shift = rect_sd(i.px - vec2f(0.0, 1.0), i.g0, i.g2.x, 0u);
             let hl_cov = clamp(0.5 + d_shift, 0.0, 1.0);

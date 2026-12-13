@@ -221,7 +221,16 @@ fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<M
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
     let (ink, hidden_ink) = (Ink::of(cx).secondary, cx.ink(l.hidden_ink));
     let parts = &c.level.parts;
-    let entries: Vec<LegendEntry> = parts.iter().map(|s| LegendEntry { id: toggle_id(&s.piece), hidden: hidden(c.model, s), hatched: s.colour == Colour::Hatch, ..LegendEntry::new(s.name.clone(), colour_of(s, cx)) }.sized(s.amount)).collect();
+    let entries: Vec<LegendEntry> = parts
+        .iter()
+        .map(|s| LegendEntry {
+            id: toggle_id(&s.piece),
+            hidden: hidden(c.model, s),
+            hatched: s.colour == Colour::Hatch,
+            art: layout::flag_of(c, s),
+            ..LegendEntry::new(s.name.clone(), colour_of(s, cx)).sized(s.amount)
+        })
+        .collect();
     let entries = legend_fit(entries, area.width(), widget_core::paint::Fold { lines: legend_lines(at, room, cx), open: c.state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
     let rows = legend_rows_at(&entries, area.width(), None, at, cx).len();
     let rect = Rect::new(area.x0, area.y0, area.x1, area.y0 + rows as f32 * l.row_height);
@@ -232,8 +241,9 @@ fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<M
         let Some(s) = part_of(e).filter(|_| e.pattern != Pattern::Words) else {
             let t = cx.shape(&e.label, l.font, None);
             marks.push(text_mark(Key::of(("breakdown", "legend more")), place.x0, y, row_h, t, hidden_ink));
-            marks.push(Mark::Area { piece: Piece::Legend(RowKey(std::sync::Arc::from(widget_core::legend_toggle::MORE_ID))), rect: *place });
-            marks.push(Mark::Toggle { key: Key::of(("breakdown", "legend more toggle")), rect: *place, name: widget_core::legend_toggle::spoken(e), hidden: e.hidden });
+            let id: std::sync::Arc<str> = std::sync::Arc::from(widget_core::legend_toggle::MORE_ID);
+            marks.push(Mark::Area { piece: Piece::Legend(RowKey(id.clone())), rect: *place });
+            marks.push(Mark::Toggle { key: Key::of(("breakdown", "legend more toggle")), rect: *place, name: widget_core::legend_toggle::spoken(e), id, hidden: e.hidden });
             *more = Some(e.clone());
             continue;
         };
@@ -255,7 +265,7 @@ fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<M
         }
         if let Some(id) = &e.id {
             marks.push(Mark::Area { piece: Piece::Legend(RowKey(id.clone())), rect: *place });
-            marks.push(Mark::Toggle { key: key("legend toggle", &s.piece), rect: *place, name: e.label.clone(), hidden: e.hidden });
+            marks.push(Mark::Toggle { key: key("legend toggle", &s.piece), rect: *place, name: e.label.clone(), id: id.clone(), hidden: e.hidden });
         }
     }
     rect.height() + cx.styles.breakdown.legend_bottom

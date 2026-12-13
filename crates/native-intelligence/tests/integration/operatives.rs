@@ -428,6 +428,8 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
     assert_eq!(cell(h0, "KRR#0>MNN#1", "name"), &known("Korr Republic → Menn Directorate"));
     assert_eq!(cell(h0, "KRR#0>MNN#1", "paint"), &Cell::Paint(Paint::Series(0)));
     assert_eq!(cell(h0, "KRR#0>MNN#1", "art"), &Cell::Art(dataset::art::flag(["KRR"], "KRR")));
+    assert_eq!(cell(h0, "KRR#0>MNN#1", "target_art"), &Cell::Art(dataset::art::flag(["MNN"], "MNN")), "a pair carries its target's flag, so its flags alone say whom");
+    assert_eq!(cell(h0, "KRR#0>?", "target_art"), &Cell::Empty, "a target not known has no flag");
     assert_eq!(cell(h0, "KRR#0>MNN#1", "operatives"), &number(2));
     assert_eq!(cell(h0, "KRR#0>PQQ#2", "operatives"), &number(1));
     assert_eq!(cell(h0, "KRR#0>MNN#1", "names"), &known("Ash Vole, Pale Lynx"), "a pair names the operatives it counts");
@@ -463,6 +465,8 @@ fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     assert_eq!(order.len(), 5);
     let short = model.rows.column(widget_models::bars::col::SHORT).unwrap();
     assert_eq!(model.rows.cell(0, short).text().and_then(TextValue::text).map(|t| t.as_str()), Some("KRR → MNN"), "a pair carries its tags as the label it draws where the names do not fit");
+    let target = model.rows.column(widget_models::bars::col::OPP_ART).unwrap();
+    assert_eq!(model.rows.cell(0, target), &Cell::Art(dataset::art::flag(["MNN"], "MNN")), "each bar draws its target's flag beside its spy's");
     let names = model.rows.columns().iter().position(|c| c.key.starts_with(widget_models::bars::col::FACT) && &*c.label == "Names").expect("the pair's names are a hover fact");
     assert_eq!(model.rows.cell(0, names), &known("Ash Vole, Pale Lynx"), "the bar's hover names the pair's operatives");
     let mnn = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();

@@ -79,7 +79,7 @@ fn unread_edge(m: &FlowModel, cols: &Cols, ix: &Index, i: usize, side: Side) -> 
     })
 }
 
-fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>) -> (Vec<Entry>, Option<Reason>) {
+fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>, opened: u16) -> (Vec<Entry>, Option<Reason>) {
     let t = &m.nodes;
     let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
@@ -109,8 +109,8 @@ fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side,
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| key(a.0).as_str().cmp(key(b.0).as_str())));
     held.sort_by(|a, b| key(*a).as_str().cmp(key(*b).as_str()));
     let figure = |i: usize| &reads[i].figure;
-    let placed = if top.is_some() && !ranks_zero(Direction::Descending, ranked.iter().map(|r| figure(r.0))) { ranked.iter().take_while(|r| holds_place([figure(r.0)])).count() } else { ranked.len() };
-    let keep_with = |reserved: usize| {
+    let keep_of = |ranked: &[(usize, Fixed, Option<Reason>)], reserved: usize| {
+        let placed = if top.is_some() && !ranks_zero(Direction::Descending, ranked.iter().map(|r| figure(r.0))) { ranked.iter().take_while(|r| holds_place([figure(r.0)])).count() } else { ranked.len() };
         let limit = limit.saturating_sub(reserved).max(1);
         let shown = if ranked.len() > limit.saturating_add(1) { limit } else { ranked.len() };
         match (top, &unread) {
@@ -118,10 +118,20 @@ fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side,
             _ => shown,
         }
     };
-    let mut keep = keep_with(held.len());
-    if ranked[keep..].iter().any(|(i, _, _)| pinned(*i)) {
-        keep = keep_with(held.len() + ranked.iter().filter(|(i, _, _)| pinned(*i)).count());
+    let kept = |ranked: &[(usize, Fixed, Option<Reason>)], held: usize| {
+        let keep = keep_of(ranked, held);
+        if ranked[keep..].iter().any(|(i, _, _)| pinned(*i)) { keep_of(ranked, held + ranked.iter().filter(|(i, _, _)| pinned(*i)).count()) } else { keep }
+    };
+    for _ in 0..opened {
+        let keep = kept(&ranked, held.len());
+        let folded: Vec<(usize, Fixed, Option<Reason>)> = ranked[keep..].iter().filter(|(i, _, _)| !pinned(*i)).cloned().collect();
+        if folded.is_empty() {
+            break;
+        }
+        ranked = folded;
+        held.clear();
     }
+    let keep = kept(&ranked, held.len());
     let unsure = (keep < ranked.len()).then(|| unread.clone().or_else(|| ranked[keep..].iter().find_map(|(_, _, b)| b.clone()))).flatten();
     let alone = |i: usize| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] };
     let (added, folded): (Vec<usize>, Vec<usize>) = ranked[keep..].iter().map(|(i, _, _)| *i).partition(|&i| pinned(i));
@@ -133,14 +143,15 @@ fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side,
     (entries, unsure)
 }
 
-pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: usize, top: Option<u32>) -> Plan {
+pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: usize, top: Option<u32>, opened: Option<(Side, u16)>) -> Plan {
     let mut unsure = Vec::new();
-    let (mut entries, why) = lane(m, cols, ix, reads, Side::Left, limit, top);
+    let pages = |side: Side| opened.filter(|(open, _)| *open == side).map_or(0, |(_, pages)| pages);
+    let (mut entries, why) = lane(m, cols, ix, reads, Side::Left, limit, top, pages(Side::Left));
     unsure.extend(why.map(|r| (Side::Left, r)));
     if m.spec.0.form == Form::Centred {
-        entries.extend(lane(m, cols, ix, reads, Side::Centre, usize::MAX, None).0);
+        entries.extend(lane(m, cols, ix, reads, Side::Centre, usize::MAX, None, 0).0);
     }
-    let (right, why) = lane(m, cols, ix, reads, Side::Right, limit, top);
+    let (right, why) = lane(m, cols, ix, reads, Side::Right, limit, top, pages(Side::Right));
     entries.extend(right);
     unsure.extend(why.map(|r| (Side::Right, r)));
     let mut of: HashMap<&RowKey, usize> = HashMap::new();

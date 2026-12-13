@@ -131,7 +131,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "eapm", "campaign-clock", "clock-changes", "game-score"]),
+    ("Overview", &["map", "event-feed", "scoreboard", "world-tension", "faction-strength", "game-score", "eapm", "campaign-clock", "clock-changes"]),
     (
         "Politics",
         &[
@@ -160,7 +160,6 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "factions",
             "subjects",
             "wars",
-            "world-tension",
             "autonomy",
             "peace-deals",
             "territory-transfers",
@@ -172,23 +171,22 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "diplomatic-relations",
             "volunteers",
             "diplomatic-pacts",
-            "faction-strength",
         ],
     ),
     (
         "Economy",
         &[
             "factories",
-            "equipment-produced",
-            "ships-produced",
             "production-lines",
             "equipment-stockpile",
+            "equipment-produced",
+            "ships-produced",
+            "construction-spending",
             "equipment-designs",
             "design-comparison",
             "resource-balance",
             "trade-flows",
             "fuel",
-            "construction-spending",
             "construction-log",
             "fuel-branches",
             "lend-lease-balance",
@@ -202,7 +200,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "military-factory-spending",
         ],
     ),
-    ("Research", &["active-research", "research", "special-projects", "nuclear-arsenal", "doctrine-mastery"]),
+    ("Research", &["active-research", "research", "doctrine-mastery", "special-projects", "nuclear-arsenal"]),
     (
         "Army",
         &[
@@ -248,12 +246,13 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
     ("eapm", &["table", "graph", "players"]),
     ("equipment-losses", &["parts", "ring", "mosaic"]),
-    ("equipment-produced", &["race", "lines", "mix", "table"]),
+    ("equipment-produced", &["mix", "race", "lines", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
     ("event-feed", &["default", "cards"]),
     ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
     ("faction-strength", &["race", "lines"]),
-    ("factories", &["race", "lines", "mix"]),
+    ("factories", &["race", "lines", "mix", "country", "sources"]),
+    ("fuel", &["default", "day"]),
     ("fuel-branches", &["bars", "time"]),
     ("game-score", &["table", "race", "lines"]),
     ("general-career", &["timeline", "dossier"]),
@@ -265,11 +264,12 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("ships-produced", &["race", "lines", "mix", "table"]),
     ("nuclear-arsenal", &["race", "lines", "mix"]),
     ("occupation-reserve-manpower", &["main", "breakdown"]),
-    ("occupation-trend", &["race", "lines", "mix"]),
+    ("occupation-trend", &["lines", "race", "mix"]),
     ("political-power-spending-breakdown", &["parts", "ring", "mosaic"]),
     ("raid-tally", &["race", "lines"]),
     ("resource-balance", &["bars", "time"]),
     ("special-projects", &["live", "history"]),
+    ("stability", &["default", "factors"]),
     ("territory", &["race", "lines", "share"]),
     ("trade-flows", &["flow", "table", "matrix"]),
     ("war-contribution", &["sides", "measure"]),
@@ -402,7 +402,7 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("agency-upgrades", Icon::Shield),
     ("decryption", Icon::Lock),
     ("who-spies-on-whom", Icon::Target),
-    ("operatives-roster", Icon::Shield),
+    ("operatives-roster", Icon::Spy),
     ("espionage-log", Icon::Eye),
     ("raid-tally", Icon::Target),
     ("raid-log", Icon::Target),
@@ -575,26 +575,32 @@ pub fn build() -> Catalogue {
             map: false,
         }))
         .collect();
-    let columns = u16::try_from(ACROSS).unwrap_or(u16::MAX);
-    let mut pages: Vec<DefaultPage> = Vec::new();
-    for entry in views.iter().filter(|entry| !entry.map) {
-        let at = match pages.iter().position(|page| page.label == entry.category) {
-            Some(at) => at,
-            None => {
-                pages.push(DefaultPage { id: page_id(&entry.category), label: entry.category.clone(), views: Vec::new() });
-                pages.len() - 1
-            }
-        };
-        let page = &mut pages[at];
-        let n = u16::try_from(page.views.len()).unwrap_or(u16::MAX);
-        let row_top = page.views.iter().skip(usize::from(n - n % columns)).map(|(_, c)| c.y).next();
-        let y = match row_top {
-            Some(y) => y,
-            None => page.views.iter().map(|(_, c)| c.y + c.h).max().unwrap_or(0),
-        };
-        page.views.push((entry.view.clone(), Cell { x: Share::new(u32::from(n % columns), ACROSS), y, w: entry.size.w, h: entry.size.h }));
-    }
+    let pages = views.chunk_by(|a, b| a.category == b.category).filter_map(default_page).collect();
     Catalogue { views, presets: crate::presets::static_presets(), pages, widgets: Default::default() }
+}
+
+fn default_page(entries: &[ViewEntry]) -> Option<DefaultPage> {
+    let mut kinds = std::collections::BTreeSet::new();
+    let starters: Vec<_> = entries.iter().filter(|entry| !entry.map && kinds.insert(&entry.view.kind)).collect();
+    let label = starters.first()?.category.clone();
+    let mut page = DefaultPage { id: page_id(&label), label, views: Vec::with_capacity(starters.len()) };
+    let mut remaining = starters.as_slice();
+    let mut y = 0;
+    while !remaining.is_empty() {
+        let wide = matches!(remaining[0].view.kind.as_str(), "event-feed" | "casualties-between" | "equipment-designs" | "division-template");
+        let pair = remaining.len() == 4 || (wide && remaining.len() > 3);
+        let count = remaining.len().min(if pair { 2 } else { ACROSS as usize });
+        let (row, rest) = remaining.split_at(count);
+        let columns = count as u32;
+        let h = row.iter().map(|entry| entry.size.h).max().unwrap_or(ROWS);
+        for (x, entry) in (0..columns).zip(row) {
+            let cell = Cell { x: Share::new(x, columns), y, w: Share::new(1, columns), h };
+            page.views.push((entry.view.clone(), cell));
+        }
+        y += h;
+        remaining = rest;
+    }
+    Some(page)
 }
 
 const RANGED: &[&str] = &[
@@ -629,6 +635,52 @@ pub fn companion(view: &ViewRef) -> Option<ViewRef> {
     let shown = kin.iter().find(|other| other.view == view.view)?;
     let over_time = spans_time(shown.program);
     kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other))
+}
+
+pub fn over_time(view: &ViewRef) -> Option<&'static views::View> {
+    let kin = kin(&view.kind);
+    let shown = kin.iter().find(|other| other.view == view.view)?;
+    let ranked = shown.family == views::Family::Bars && shown.choose.is_none() && !spans_time(shown.program);
+    kin.iter().find(|other| ranked && spans_time(other.program) && other.options.iter().any(|spec| spec.name == views::common::COUNTRIES.name)).copied()
+}
+
+pub fn drawn(catalogue: &Catalogue, placement: &app_state::layout::Placement, sibling: &widget_data::drill::Sibling) -> Option<app_state::layout::Placement> {
+    let view = ViewRef { kind: placement.view.kind.clone(), view: sibling.view.to_string() };
+    let mut drawn = catalogue.placement(&view, placement.id, Some(placement.cell))?;
+    let schema = catalogue.view(&view)?;
+    for (name, value) in &placement.options {
+        if schema.options.iter().any(|option| option.name == *name) {
+            drawn.options.insert(name.clone(), value.clone());
+        }
+    }
+    let mut chosen = false;
+    for (name, value) in &sibling.options {
+        let value = value.to_string();
+        match drawn.options.get_mut(&**name) {
+            Some(held @ (OptionValue::Country(_) | OptionValue::NoCountry)) => {
+                *held = OptionValue::Country(Some(value));
+                chosen = true;
+            }
+            Some(held @ OptionValue::Countries(_)) => {
+                *held = OptionValue::Countries(vec![value]);
+                chosen = true;
+            }
+            Some(held @ OptionValue::Choice(_)) => *held = OptionValue::Choice(value),
+            _ => {}
+        }
+    }
+    drawn.countries = if chosen { app_state::layout::Countries::Follow } else { placement.countries.clone() };
+    drawn.reads = placement.reads;
+    drawn.zoom = placement.zoom;
+    drawn.time = sibling.hour.map_or(placement.time, app_state::layout::TimeMode::Pin);
+    drawn.title.clone_from(&placement.title);
+    Some(drawn)
+}
+
+pub fn unused_below(view: &ViewRef, drawn: &str) -> Vec<&'static str> {
+    let kin = kin(&view.kind);
+    let (Some(shown), Some(drawn)) = (kin.iter().find(|other| other.view == view.view), kin.iter().find(|other| other.view == drawn)) else { return Vec::new() };
+    shown.options.iter().map(|spec| spec.name).filter(|name| drawn.options.iter().all(|spec| spec.name != *name)).collect()
 }
 
 fn spans_time(program: views::Program) -> bool {
@@ -765,7 +817,37 @@ mod tests {
     }
 
     #[test]
-    fn the_default_pages_sit_three_thirds_across_and_every_list_and_chart_holds_three_rows_at_its_least() {
+    fn a_drill_step_drawn_by_a_sibling_view_keeps_the_widgets_place_and_takes_the_steps_options() {
+        use app_state::layout::{Cell, OptionValue, PlacementId, Share, ViewRef};
+        use widget_data::drill::Sibling;
+        let catalogue = super::build();
+        let cell = Cell { x: Share::new(1, 3), y: 4, w: Share::new(1, 3), h: 9 };
+        let mut race = catalogue.placement(&ViewRef { kind: "factories".to_owned(), view: "race".to_owned() }, PlacementId(7), Some(cell)).unwrap();
+        race.options.insert("mode".to_owned(), OptionValue::Choice("built".to_owned()));
+        race.zoom = 125;
+        let lines = super::drawn(&catalogue, &race, &Sibling::new("lines", &[("countries", "GER")])).unwrap();
+        assert_eq!((lines.view.view.as_str(), lines.id, lines.cell, lines.zoom), ("lines", PlacementId(7), cell, 125), "the sibling view is drawn in the widget's own place");
+        assert_eq!(lines.options.get("mode"), Some(&OptionValue::Choice("built".to_owned())), "an option both views have keeps the widget's value");
+        assert_eq!(lines.options.get("countries"), Some(&OptionValue::Countries(vec!["GER".to_owned()])), "and the step names the country it shows");
+        let names = views::common::NAMES.name.to_owned();
+        race.options.insert(names.clone(), OptionValue::Toggle(false));
+        race.countries = app_state::layout::Countries::Group(app_state::layout::Group::Humans);
+        let lines = super::drawn(&catalogue, &race, &Sibling::new("lines", &[("countries", "GER")])).unwrap();
+        assert_eq!(lines.options.get(&names), Some(&OptionValue::Toggle(false)), "a widget's own value for a setting its default binds goes with it");
+        assert_eq!(lines.countries, app_state::layout::Countries::Follow, "the country the step names is shown, not the widget's group");
+        assert_eq!(super::drawn(&catalogue, &race, &Sibling::new("country", &[]).at(900)).map(|day| day.countries), Some(race.countries.clone()), "a step that names no country keeps the widget's group");
+        let sources = super::drawn(&catalogue, &race, &Sibling::new("sources", &[("country", "GER#3"), ("group", "naval"), ("side", "From")])).unwrap();
+        assert_eq!((sources.options.get("country"), sources.options.get("group")), (Some(&OptionValue::Country(Some("GER#3".to_owned()))), Some(&OptionValue::Choice("naval".to_owned()))));
+        assert!(super::drawn(&catalogue, &race, &Sibling::new("nowhere", &[])).is_none(), "a view the kind does not have draws nothing");
+        assert_eq!((lines.time, super::drawn(&catalogue, &race, &Sibling::new("country", &[]).at(900)).map(|day| day.time)), (race.time, Some(app_state::layout::TimeMode::Pin(900))), "a step into one hour shows that hour; any other keeps the widget's time");
+        let of = |view: &str| super::over_time(&ViewRef { kind: "factories".to_owned(), view: view.to_owned() }).map(|sibling| sibling.view);
+        assert_eq!(of("race"), Some("lines"), "a country's bar opens the kind's over-time view for that country");
+        assert_eq!((of("lines"), of("country")), (None, None), "a view over time or of one country has no bar of a country to open");
+        assert_eq!(super::unused_below(&race.view, "sources"), ["mode", "types", "split", "top", "follow", "countries"], "the settings the sibling view does not have are held while it is drawn");
+    }
+
+    #[test]
+    fn default_rows_fill_the_page_and_every_list_and_chart_holds_three_rows_at_its_least() {
         use app_state::layout::Share;
         let built = super::build();
         for entry in &built.views {
@@ -776,8 +858,16 @@ mod tests {
         assert_eq!(least("national-focus", "default"), Some(5), "a card holds its one reading in five rows");
         assert_eq!((least("national-spirits", "default"), least("war-goals", "default"), least("faction-upgrades", "default"), least("special-projects", "live")), (Some(7), Some(7), Some(7), Some(7)), "a card that lists its readings shows three of them at its least, as any other list does");
         for page in &built.pages {
-            for (view, cell) in &page.views {
-                assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);
+            for row in page.views.chunk_by(|(_, a), (_, b)| a.y == b.y) {
+                let mut edge = Share::ZERO;
+                for (view, cell) in row {
+                    if matches!(view.kind.as_str(), "event-feed" | "casualties-between" | "design-comparison" | "template-comparison") {
+                        assert_eq!(cell.w, Share::new(1, 2), "{view:?} has room for its columns");
+                    }
+                    assert_eq!(cell.x, edge, "{view:?} on {:?} follows the previous widget", page.id);
+                    edge = cell.right();
+                }
+                assert_eq!(edge, Share::WHOLE, "the row on {:?} fills its width", page.id);
             }
         }
         assert_eq!(super::kin("eapm").first().map(|v| v.view), Some("table"), "eAPM opens on the table, which answers who plays fastest; the graph's hourly rates of every country are a second view");
@@ -871,7 +961,16 @@ mod tests {
             let cells: std::collections::BTreeSet<(app_state::layout::Share, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
-        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.iter().filter(|entry| !entry.map).count(), "every view is placed once");
+        let placed: Vec<_> = built.pages.iter().flat_map(|page| page.views.iter().map(|(view, _)| view)).collect();
+        for entry in built.views.iter().filter(|entry| !entry.map) {
+            let mut instances = placed.iter().copied().filter(|view| view.kind == entry.view.kind);
+            let first = instances.next().expect("every widget has a starting view");
+            assert!(instances.next().is_none(), "{} appears just once on the built-in pages", entry.view.kind);
+            if first != &entry.view {
+                let switch = super::switch(first, &entry.title).expect("alternate views remain reachable from the header");
+                assert!(switch.ids.contains(&entry.view.view.as_str()), "missing alternate view {:?}", entry.view);
+            }
+        }
         let maps: Vec<_> = built.views.iter().filter(|entry| entry.map).collect();
         assert_eq!(maps.iter().map(|entry| (&entry.view, entry.category.as_str())).collect::<Vec<_>>(), [(&super::map_view(), "Overview")], "the campaign map tile is offered once, under Overview");
         assert!(!built.pages.iter().flat_map(|page| &page.views).any(|(view, _)| super::is_map(view)), "a default page makes no map: the map is loaded only where the user places it");
@@ -910,13 +1009,13 @@ mod tests {
         let race = |kind: &str| ViewRef { kind: kind.into(), view: "race".into() };
         let measures = |kind: &str| super::measure(&race(kind)).map(|spec| super::labelled(&race(kind), spec.name).into_iter().map(|(_, label)| label).collect::<Vec<_>>());
         assert_eq!(measures("army-size"), Some(vec!["Fielded Manpower", "Divisions", "Line Battalions", "Support Companies", "Strength", "Equipment Value"]));
-        assert_eq!(measures("factories"), Some(vec!["Available", "Built", "Top Bar"]));
+        assert_eq!(measures("factories"), Some(vec!["Available", "Built"]));
         assert_eq!(measures("air-force-size"), Some(vec!["Aircraft", "Air Wings", "Manpower", "Equipment Value"]));
         assert_eq!(measures("territory"), Some(vec!["States", "Provinces", "Victory Points", "Map Area"]));
         let none = std::collections::BTreeMap::new();
         assert_eq!(["army-size", "factories", "air-force-size", "territory"].map(|kind| super::measure_label(&race(kind), &none)), [Some("Fielded Manpower"), Some("Available"), Some("Aircraft"), Some("States")], "an unset measure reads its default");
-        let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("top-bar".to_owned()))]);
-        assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Top Bar"));
+        let chosen = std::collections::BTreeMap::from([("mode".to_owned(), OptionValue::Choice("built".to_owned()))]);
+        assert_eq!(super::measure_label(&race("factories"), &chosen), Some("Built"));
         assert_eq!(super::measure(&ViewRef { kind: "ruling-party".into(), view: "default".into() }), None, "a view without a measure has no dropdown");
     }
 

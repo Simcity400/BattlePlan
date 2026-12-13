@@ -1,11 +1,8 @@
-pub mod army;
 pub mod battle;
 pub mod battle_layout;
 pub mod battle_pane;
 pub mod battle_rows;
 pub mod drill;
-pub mod flow;
-pub mod factory_parts;
 pub mod game;
 pub mod game_text;
 pub mod host;
@@ -14,12 +11,9 @@ pub use app_base::details_layout as layout;
 pub mod leaders;
 pub mod naval_battle;
 pub mod navy;
-pub mod production;
 pub mod projects;
 pub mod reader;
 pub mod reading;
-pub mod research;
-pub mod table_windows;
 pub mod war_windows;
 
 pub use host::{Census, Host};
@@ -27,46 +21,24 @@ pub use layout::Part;
 
 use app_state::details::Fit;
 
-pub const NOTHING_TO_SHOW: &str = "That item has nothing to show in a window at this date.";
-
 pub struct Spec {
     pub endpoint: &'static str,
     pub size: (f32, f32),
     pub fit: Fit,
     pub pauses: bool,
-    pub facts: bool,
 }
 
-pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, research::SLOT_SPEC, research::DOCTRINE_SPEC, production::PRODUCED_SPEC, production::LINE_SPEC, army::SIZE_SPEC, factory_parts::SPEC];
+pub fn keeps_its_hour(endpoint: &str) -> bool {
+    [battle::LAND, battle::NAVAL, battle::SINKING, game::EVENT, game::DIVISION].contains(&endpoint)
+}
+
+pub const SPECS: &[Spec] = &[battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, reader::SPEC, drill::SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
-    SPECS.iter().chain(&reader::SPECS).chain(&drill::SPECS).chain(&projects::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
+    SPECS.iter().chain(&projects::SPECS).find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
-pub const NATIVE_ONLY: [&str; 22] = [
-    game::ENDPOINTS[0],
-    game::ENDPOINTS[1],
-    game::ENDPOINTS[2],
-    game::ENDPOINTS[3],
-    research::ENDPOINTS[0],
-    research::ENDPOINTS[1],
-    production::ENDPOINTS[0],
-    production::ENDPOINTS[1],
-    reader::ENDPOINTS[0],
-    reader::ENDPOINTS[1],
-    reader::ENDPOINTS[2],
-    reader::ENDPOINTS[3],
-    reader::ENDPOINTS[4],
-    reader::ENDPOINTS[5],
-    reader::ENDPOINTS[6],
-    reader::ENDPOINTS[7],
-    drill::ENDPOINTS[0],
-    drill::ENDPOINTS[1],
-    drill::ENDPOINTS[2],
-    drill::ENDPOINTS[3],
-    projects::PROJECT,
-    factory_parts::DETAIL,
-];
+pub const NATIVE_ONLY: [&str; 7] = [game::ENDPOINTS[0], game::ENDPOINTS[1], game::ENDPOINTS[2], game::ENDPOINTS[3], reader::FACTION, drill::NAVY, projects::PROJECT];
 
 pub fn withheld(native: bool) -> &'static [&'static str] {
     if native { &[] } else { &game::ENDPOINTS }
@@ -99,6 +71,7 @@ pub fn child_opening_from(parent: app_state::details::DetailId, from: scene_mark
         parent: Some(parent),
         pauses: false,
         playing: false,
+        clock: Default::default(),
     }
 }
 

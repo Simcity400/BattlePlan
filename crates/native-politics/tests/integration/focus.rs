@@ -134,7 +134,7 @@ fn campaign() -> Campaign {
         let krr = match ord {
             0..=2 => FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_charter"), continuous: None, progress: (h + 1) * 100_000, paused: 0, completed_count: 1 },
             3..=5 => FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress: (h - 2) * 100_000, paused: 0, completed_count: 2 },
-            _ => FocusRow { country: KRR, tree: token("synth_tree"), current: None, continuous: None, progress: 0, paused: 0, completed_count: 3 },
+            _ => FocusRow { country: KRR, tree: token("synth_tree"), current: None, continuous: None, progress: 1_275_000, paused: 0, completed_count: 3 },
         };
         let mnn = FocusRow { country: MNN, tree: token("synth_tree"), current: None, continuous: token("synth_focus_cont"), progress: 0, paused: 0, completed_count: 2 };
         if ord != 5 {
@@ -333,6 +333,11 @@ fn national_focus_card_leads_with_the_focus_in_progress_then_completed_focuses_n
     assert_eq!(at("KRR#0/done/1", col::DATE), Cell::Int(3));
     assert_eq!(why(&at("KRR#0/done/0", col::DATE)).as_deref(), Some(focus::UNDATED), "an undated focus names why in its date");
 
+    let idle = card(&campaign, Some("KRR"), 6).unwrap();
+    let first = &idle.rows.rows()[0];
+    assert_eq!(first.key.as_str(), "KRR#0/current", "the current slot stays above completed focuses between choices");
+    assert_eq!(words(&first.cells[idle.rows.column(col::SUB).unwrap()]).as_deref(), Some("12.75 Days Banked"));
+
     let continuous = card(&campaign, Some("MNN"), 4).unwrap();
     let at = |key: &str, column: &str| continuous.rows.cell(continuous.rows.position(&RowKey::from(key)).unwrap(), continuous.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at("MNN#1/current", col::TITLE)).as_deref(), Some("Continuous Industry"));
@@ -385,17 +390,35 @@ fn national_focus_card_handles_paused_one_day_left_and_missing_duration() {
 
 #[test]
 fn a_focus_whose_progress_stands_still_through_a_day_gains_nothing_a_day() {
-    let rec = recording(1, |s, ord| {
+    let start = widget_data::date::first_hour_of_month(1940, 12).unwrap() - 3;
+    let rec = dataset::testing::recording_runs(&[(start, 41)], |s, _, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
-        let progress = if ord < 3 { 400_000 } else { 500_000 };
+        let progress = match ord {
+            0..=2 => 400_000,
+            3..=26 => 500_000,
+            _ => 600_000,
+        };
         snapshot(s, TableId::Focus, &[FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress, paused: 0, completed_count: 0 }]);
         snapshot::<CompletedFocusRow>(s, TableId::CompletedFocuses, &[]);
     });
-    let camp = Campaign { recording: rec, stretches: vec![(0, 0, 40)], span: Span::new(0, 40).unwrap(), facts: Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(Content(None)))), ..Facts::default() }, witnessed: BTreeMap::new() };
+    let mut ids = identities();
+    ids.known(start, start + 40);
+    let camp = Campaign {
+        recording: rec,
+        stretches: vec![(0, start, start + 40)],
+        span: Span::new(start, start + 40).unwrap(),
+        facts: Facts { identities: Arc::new(ids), definitions: Arc::new(Definitions::with_source(Arc::new(Content(None)))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
     let by_hour = states(&camp);
-    assert_eq!(number(cell(&by_hour[&3], "KRR#0/current", focus::GAIN_AT)), Some(1), "the step seen is the daily gain");
-    assert_eq!(number(cell(&by_hour[&26], "KRR#0/current", focus::GAIN_AT)), Some(1), "a gain stands until the next daily step");
+    assert_eq!(number(cell(&by_hour[&(start + 3)], "KRR#0/current", focus::GAIN_AT)), Some(1), "the step seen is the daily gain");
+    assert_eq!(number(cell(&by_hour[&(start + 26)], "KRR#0/current", focus::GAIN_AT)), Some(1), "a gain stands until the next daily step");
+    for (offset, day) in [(3, 6), (25, 6), (26, 6), (27, 7)] {
+        let model = card(&camp, Some("KRR"), start + offset).unwrap();
+        let sub = model.rows.cell(0, model.rows.column(col::SUB).unwrap());
+        assert_eq!(words(sub), Some(format!("Day {day} Of 10 · Due 6 Dec 1940")), "the clock reaches midnight before focus progress ticks");
+    }
     let still = rec_still();
     assert_eq!(why(cell(&still[&23], "KRR#0/current", focus::GAIN_AT)).as_deref(), Some(focus::NO_GAIN), "no daily step seen yet");
     assert_eq!(number(cell(&still[&24], "KRR#0/current", focus::GAIN_AT)), Some(0), "progress that stood still through a whole day gained nothing that day: {:?}", cell(&still[&24], "KRR#0/current", focus::GAIN_AT));

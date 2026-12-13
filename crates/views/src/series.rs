@@ -621,6 +621,7 @@ pub struct Lines {
     family: Option<Arc<Family>>,
     empty: Option<widget_data::body::Empty>,
     other: Option<&'static str>,
+    point: Option<widget_data::drill::Sibling>,
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
@@ -710,6 +711,7 @@ impl Lines {
             family: None,
             empty: None,
             other: None,
+            point: None,
         }
     }
 
@@ -723,6 +725,19 @@ impl Lines {
 
     pub fn with_facts(self, facts: &'static [Fact]) -> Lines {
         Lines { facts, ..self }
+    }
+
+    pub fn opens(mut self, sibling: widget_data::drill::Sibling) -> Lines {
+        self.point = Some(sibling);
+        self
+    }
+
+    pub fn opens_one(self, options: &Options, view: &str) -> Lines {
+        match options.countries(COUNTRIES.name) {
+            [] => self.opens(widget_data::drill::Sibling::new(view, &[])),
+            [one] => self.opens(widget_data::drill::Sibling::new(view, &[(COUNTRY.name, one)])),
+            _ => self,
+        }
     }
 
     pub fn unit(mut self, unit: &str) -> Lines {
@@ -855,7 +870,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], named: None, family, empty: None, other: None, point: None }
     }
 
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
@@ -879,7 +894,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], named: None, family, empty: None, other: None }
+        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], named: None, family, empty: None, other: None, point: None }
     }
 
     fn check(&self) -> Result<(), crate::Blocked> {
@@ -2077,10 +2092,6 @@ pub enum LogWindow {
     Page(dataset::log_read::Page),
 }
 
-pub fn darkness_of(dark: &Dark) -> (Darkness, Arc<str>) {
-    explained(dark)
-}
-
 pub fn int_cell(cell: &Cell) -> Option<i64> {
     cell.int().or_else(|| cell.value().and_then(Value::measured).and_then(|v| i64::try_from(v.trunc()).ok()))
 }
@@ -2273,8 +2284,8 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if let Some(id) = &plan.follow {
         b.follow(id);
     }
-    if let Keys::Parts { subject: Ok(subject), .. } = &lines.keys {
-        b.subject(&subject.tag);
+    if let Some(point) = &lines.point {
+        b.point(point.clone());
     }
     if let Some(empty) = &lines.empty {
         b.empty_state(empty.clone());
@@ -2724,7 +2735,6 @@ fn step_scaled_with(
                 }
             }
             let paint_column = u32::try_from(widget_models::time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
-            let stroke_column = u32::try_from(widget_models::time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
             for (rank, id, new) in &all {
                 let colour = slot_of(rank.0);
                 let row = RowKey::new(&**id);
@@ -2733,14 +2743,9 @@ fn step_scaled_with(
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
-                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(0)]));
-                } else if lines.look(id).1.is_none() {
-                    if model.paint(&row) != colour {
-                        looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));
-                    }
-                    if model.stroke(&row) != 0 {
-                        looks.cells.push((row, stroke_column, Cell::Int(0)));
-                    }
+                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0)]));
+                } else if lines.look(id).1.is_none() && model.paint(&row) != colour {
+                    looks.cells.push((row, paint_column, Cell::Paint(colour)));
                 }
             }
             s.order(all.iter().map(|(_, id, _)| RowKey::new(&**id)).collect());

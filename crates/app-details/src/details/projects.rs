@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use widget_data::date::format_date_time;
+use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
 use widget_data::model::{Cell, RowKey};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::{Reason, TextValue};
@@ -20,7 +21,7 @@ pub const ENTITY: &str = "research:entity";
 pub const ENDPOINTS: [&str; 3] = [PROJECT, TECHNOLOGY, ENTITY];
 
 const fn spec(endpoint: &'static str, size: (f32, f32)) -> Spec {
-    Spec { endpoint, size, fit: Fit::Anchored, pauses: false, facts: false }
+    Spec { endpoint, size, fit: Fit::Anchored, pauses: false }
 }
 pub const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
 
@@ -178,11 +179,8 @@ fn token_name(frame: &DecodedFrame, names: &dataset::Names, token: u32) -> TipVa
 }
 
 pub fn research_number(raw: i64) -> String {
-    let magnitude = i128::from(raw).unsigned_abs();
-    let rounded = (magnitude * 10 + 50_000) / 100_000;
-    let (whole, tenth) = (rounded / 10, rounded % 10);
-    let sign = if raw < 0 && rounded != 0 { widget_data::format::MINUS.to_string() } else { String::new() };
-    if tenth == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{tenth}") }
+    let options = RationalOptions { max_decimals: 1, ..RationalOptions::default() };
+    format_rational_nearest(i128::from(raw), 100_000, options).expect("an i64 research amount fits at tenths")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -556,7 +554,7 @@ fn iterations(
                 (Ok(reward_token), Ok(catalog), Ok(token)) => catalog.reward_named(token, reward_token).ok(),
                 _ => None,
             };
-            let label = match (&reward, authored) {
+            let (reward_name, option_name) = match (&reward, authored) {
                 (Ok(_), Some(found)) => {
                     let reward_name = plain(&named(names, found.name.as_deref().unwrap_or(&found.token)));
                     let option_name = option.as_ref().map_or_else(
@@ -566,10 +564,14 @@ fn iterations(
                             plain(&named(names, &name))
                         },
                     );
-                    format!("{reward_name} · {option_name}")
+                    (reward_name, option_name)
                 }
-                _ => format!("{} · {}", reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))), option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option)))),
+                _ => (
+                    reward.as_ref().map_or_else(|why| plain(&dash(why)), |reward| plain(&named(names, reward))),
+                    option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option))),
+                ),
             };
+            let label = if reward_name == option_name { reward_name } else { format!("{reward_name} · {option_name}") };
             shown.push(indented(TipRow::new(format_date_time(row.date), text(label))));
             let chosen = match (authored, &option) {
                 (Some(found), Ok(option)) => chosen(found, option),
@@ -750,13 +752,8 @@ fn breakthroughs(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names
 }
 
 pub fn breakthrough(points: i32) -> String {
-    let whole = points / 10_000;
-    let rest = (points % 10_000).unsigned_abs();
-    if rest == 0 {
-        return whole.to_string();
-    }
-    let sign = if points < 0 && whole == 0 { widget_data::format::MINUS.to_string() } else { String::new() };
-    format!("{sign}{whole}.{}", format!("{rest:04}").trim_end_matches('0'))
+    let options = RationalOptions { max_decimals: MAX_DISPLAY_DECIMALS, ..RationalOptions::default() };
+    format_rational(i128::from(points), 10_000, options).expect("the breakthrough scale is positive")
 }
 
 fn facilities(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, owners: &[u32]) {

@@ -150,7 +150,7 @@ fn shoot(gpu: &mut Gpu, kit: &Kit, scene: &Scene, path: &Path) {
         let output = ctx.run_ui(input(width, height, events), |ui| match scene {
             Scene::Panel(model, _) => used = view::panel(ui, kit, model, NOW, pictures).1,
             Scene::Tooltip(text) => {
-                let frame = egui::Frame::new().fill(kit.ink(kit.c.overlay_plate)).stroke(egui::Stroke::new(1.0, kit.ink(kit.c.overlay_edge))).inner_margin(8_i8);
+                let frame = egui::Frame::popup(ui.style());
                 let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(kit.text(text, scene_style::TypeRole::Body, kit.c.overlay_ink));
@@ -190,7 +190,7 @@ fn shoot(gpu: &mut Gpu, kit: &Kit, scene: &Scene, path: &Path) {
     }
     let output = output.expect("a frame was drawn");
     let size = [(width * SCALE).round() as u32, (height * SCALE).round() as u32];
-    let rgba = gpu.render(&ctx, output, size, kit.ink(kit.c.overlay_plate));
+    let rgba = gpu.render(&ctx, output, size, kit.background());
     write_png(path, size, &rgba);
 }
 

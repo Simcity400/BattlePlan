@@ -176,9 +176,9 @@ impl Pen<'_, '_> {
             self.art(rect, a, st.art_radius, "Picture", Field::Art, names);
             return;
         }
-        self.marks.push(Mark::Fill { rect, radius: st.art_radius, ink: self.cx.ink(st.art_plate) });
-        let pad = st.art_plate_pad;
-        self.art(Rect::new(rect.x0 + pad, rect.y0 + pad, rect.x1 - pad, rect.y1 - pad), a, 0.0, "Picture", Field::Art, names);
+        let f = &self.cx.styles.frame;
+        self.marks.push(Mark::Fill { rect, radius: f.art_plate_radius, ink: self.cx.ink(f.art_plate) });
+        self.art(widget_core::art::plate_inset(rect, self.cx), a, 0.0, "Picture", Field::Art, names);
     }
 
     fn art(&mut self, rect: Rect, a: &Art, radius: f32, label: &'static str, field: Field, names: &mut Vec<(&'static str, Arc<str>)>) {
@@ -516,17 +516,6 @@ pub fn title_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
     (geo.x1 - geo.x0 - left_width(geo, cx) - reading_width(geo, meter, cx)).max(0.0)
 }
 
-pub fn lead_title_lines(title: &Formatted, geo: &Geo, cx: &Ctx<'_>) -> Vec<ShapedText> {
-    let st = &cx.styles.card;
-    let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
-    let figure = cx.text.width(crate::facts::LEAD_PROBE, &cx.ty(st.lead_figure_font));
-    let width = (geo.x1 - geo.x0 - art - st.lead_gap - st.lead_gap - figure - partial_reserve(title, cx)).max(0.0);
-    if title.look.is_missing() {
-        return vec![cx.fit_whole(&title.drawn, st.lead_font, width)];
-    }
-    cx.wrap_clamped(&title.drawn, st.lead_font, width, st.title_max_lines_count as usize)
-}
-
 fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
@@ -552,7 +541,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let shaped = cx.shape(&p.drawn, st.lead_figure_font, None);
             let w = shaped.width;
             pen.text(right - w, mid, shaped, cx.ink(st.hero_ink));
-            right -= w + st.lead_gap;
+            right -= w.max(cx.text.width(crate::facts::LEAD_PROBE, &cx.ty(st.lead_figure_font))) + st.lead_gap;
         }
         pen.shows(Field::Figure, p.shown);
         printed.clone_from(&p.drawn);
@@ -568,28 +557,14 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     }
     let title_lh = cx.ty(st.lead_font).line_height;
     let sub_lh = cx.ty(st.sub_font).line_height;
-    let title = text_of(i.title, "Name");
-    let geo_for = Geo { x0: slot.x0, x1: slot.x1, ..geo.clone() };
-    let lines = lead_title_lines(&title, &geo_for, cx);
-    let n = lines.len().max(1) as f32;
-    let sub = i.sub.filter(|_| geo.subs);
-    let block = n * title_lh + if sub.is_some() { sub_lh } else { 0.0 };
-    let y0 = mid - f32::midpoint(block, 0.0);
-    let last = lines.len().saturating_sub(1);
-    for (k, line) in lines.into_iter().enumerate() {
-        let cy = y0 + f32::midpoint(title_lh, 0.0) + k as f32 * title_lh;
-        if k == last {
-            pen.partial_dot(&title, x + line.width, cy);
-        }
-        pen.text(x, cy, line, cx.ink(if title.look.is_missing() { st.missing_ink } else { st.title_ink }));
-    }
-    pen.shows(Field::Title, Shown::of(title.look));
-    if let Some(s) = sub {
-        let _ = pen.words((x, right - x, y0 + n * title_lh + f32::midpoint(sub_lh, 0.0)), &text_of(s, "Detail"), (st.sub_font, cx.ink(st.sub_tertiary_ink)), Field::Sub, false);
-    }
-    if let Some((mark, words)) = i.state.filter(|_| i.meter.is_none()) {
-        let w = st.state_width.min((right - x).max(0.0));
-        pen.state((right - w, w, mid), mark, &text_of(words, "State"));
+    let state = i.state.filter(|_| i.meter.is_none());
+    let title_y = if i.sub.is_some() || state.is_some() { mid - f32::midpoint(sub_lh, 0.0) } else { mid };
+    let sub_y = mid + f32::midpoint(title_lh, 0.0);
+    let _ = pen.words((x, right - x, title_y), &text_of(i.title, "Name"), (st.lead_font, cx.ink(st.title_ink)), Field::Title, false);
+    if let Some((mark, words)) = state {
+        pen.state((x, right - x, sub_y), mark, &text_of(words, "State"));
+    } else if let Some(s) = i.sub {
+        let _ = pen.words((x, right - x, sub_y), &text_of(s, "Detail"), (st.sub_font, cx.ink(st.sub_tertiary_ink)), Field::Sub, false);
     }
     i.unshown.clone_from(&names);
     DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed, spoken: i.speech() }, unshown: names }
@@ -795,16 +770,15 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
 }
 
 pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> Columns {
-    let st = &cx.styles.card;
     let (x0, x1) = geo.span;
     let presence = Presence { media: m.picture.is_some() || m.pair_picture.is_some(), pair: m.pair.is_some(), sub: false, note: m.note.is_some() };
-    let own = Columns::fit(presence, 0.0, geo.meter_room, meter_spec, cx);
+    let own = Columns::fit(presence, crate::meter::row::Widths::default(), geo.meter_room, meter_spec, cx);
     let fits = if own.media.1 > height { height / own.media.1 } else { 1.0 };
     let media = (own.media.0 * fits, own.media.1 * fits);
     let ms = &cx.styles.meter;
     let beside = |w: f32, gap: f32| if w > 0.0 { w + gap } else { 0.0 };
-    let room = (x1 - x0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - geo.meter_figure - ms.track_min;
-    let name = st.meter_name.min(((x1 - x0) * st.meter_name_ratio).round()).min(room).max(0.0);
+    let room = (x1 - x0) - beside(media.0, ms.media_gap) - beside(own.pair, ms.media_gap) - beside(own.note, ms.note_gap) - ms.name_gap - ms.figure_gap - geo.meter_figure;
+    let name = geo.meter_widths.name_column(room, cx);
     Columns { media, pair: own.pair, note: own.note, names: geo.meter_names, ..columns(name, geo.meter_figure, height) }
 }
 

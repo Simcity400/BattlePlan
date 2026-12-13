@@ -132,4 +132,5 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
+    widget_core::frame::row_rail(Key::of(("card", "rail")), body, l.scroll, &l.rows(model), cx, out);
 }

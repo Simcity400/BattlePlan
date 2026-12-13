@@ -20,7 +20,6 @@ const ROW_FLAG: Vec2 = Vec2::new(21.0, 14.0);
 const GLYPH: f32 = 16.0;
 const BODY_PAD: i8 = 12;
 const BODY_GAP: f32 = 10.0;
-const CARD_RADIUS: u8 = 10;
 const ROW_HEIGHT: f32 = 36.0;
 const DIMMED: f32 = 0.45;
 const CARD_GAP: f32 = 10.0;
@@ -289,17 +288,8 @@ impl Draw<'_> {
         });
     }
 
-    fn card_frame(&self) -> egui::Frame {
-        let fill = if self.dark() { ColourRole::MenuControl } else { ColourRole::FillControl };
-        egui::Frame::new()
-            .fill(self.kit.ink(fill))
-            .stroke(egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(self.kit.frame.panel_edge)))
-            .corner_radius(egui::CornerRadius::same(CARD_RADIUS))
-            .inner_margin(egui::Margin::same((10.0 - self.kit.c.control_stroke).round() as i8))
-    }
-
-    fn group_frame(&self) -> egui::Frame {
-        egui::Frame::new().stroke(egui::Stroke::new(self.kit.c.control_stroke, self.kit.ink(ColourRole::Hairline))).corner_radius(egui::CornerRadius::same(CARD_RADIUS)).inner_margin(egui::Margin::symmetric(10, 0))
+    fn card_margin(&self) -> egui::Margin {
+        egui::Margin::same((CARD_GAP - self.kit.c.control_stroke).round() as i8)
     }
 
     fn row<R>(&mut self, ui: &mut Ui, label: &str, hover: Option<&str>, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
@@ -330,13 +320,11 @@ impl Draw<'_> {
             if let Some(heading) = heading {
                 kit::group(ui, self.kit, heading);
             }
-            self.group_frame()
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_width(ui.available_width());
-                    add(self, ui)
-                })
-                .inner
+            self.kit.card(ui, egui::Margin::symmetric(10, 0), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_width(ui.available_width());
+                add(self, ui)
+            })
         })
         .inner
     }
@@ -371,7 +359,7 @@ impl Draw<'_> {
         };
         let asking = words::stop_prompt_visible(model.prompting(), &model.snapshot);
         let country = words::name_parts(&card.name).0.to_owned();
-        let shown = self.card_frame().show(ui, |ui| {
+        self.kit.card(ui, self.card_margin(), |ui| {
             ui.set_width(ui.available_width());
             self.card_row(ui, &card, &country, asking);
             if asking {
@@ -379,7 +367,6 @@ impl Draw<'_> {
                 self.question(ui);
             }
         });
-        self.kit.rim(ui.painter(), shown.response.rect, f32::from(CARD_RADIUS));
     }
 
     fn card_row(&mut self, ui: &mut Ui, card: &words::Card, country: &str, asking: bool) {
@@ -587,7 +574,7 @@ impl Draw<'_> {
         let model = self.model;
         let (Some(state), Some(ask)) = (model.update.as_ref(), model.update_ask.as_ref()) else { return };
         let version = state.downloaded_version.clone().or_else(|| state.available_version.clone()).unwrap_or_default();
-        let shown = self.card_frame().show(ui, |ui| {
+        self.kit.card(ui, self.card_margin(), |ui| {
             ui.set_width(ui.available_width());
             ui.label(self.kit.strong(words::restart_question(&version, state.downgrade), TypeRole::Body, self.kit.c.overlay_ink));
             match words::blocked_reason(Some(state)) {
@@ -613,7 +600,6 @@ impl Draw<'_> {
                 });
             });
         });
-        self.kit.rim(ui.painter(), shown.response.rect, f32::from(CARD_RADIUS));
     }
 
     fn footer(&mut self, ui: &mut Ui) {
@@ -705,6 +691,9 @@ impl Draw<'_> {
     }
 
     fn recordings(&mut self, ui: &mut Ui) {
+        if self.model.row_menu.is_some() && ui.input(|input| input.pointer.any_click()) {
+            self.act(Act::RowMenu(None));
+        }
         self.header(ui);
         self.body(ui, |draw, ui| {
             draw.top(ui, "Recordings", |draw, ui| {
@@ -754,43 +743,47 @@ impl Draw<'_> {
         });
     }
 
+    fn recording_info(&mut self, ui: &mut Ui, rect: egui::Rect, flag: Option<&FlagImage>, name: &str, meta: String) {
+        let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        line.spacing_mut().item_spacing.x = CARD_GAP;
+        self.flag(&mut line, flag, words::name_parts(name).0, ROW_FLAG);
+        let room = line.available_width();
+        let kit = self.kit;
+        let height = ui.fonts_mut(|fonts| fonts.row_height(&kit.font(TypeRole::Body)) + fonts.row_height(&kit.font(TypeRole::Label)));
+        line.vertical(|ui| {
+            ui.set_width(room);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(((rect.height() - height) / 2.0).max(0.0));
+            let title = |text: &str| kit.text(text, TypeRole::Body, kit.c.overlay_ink);
+            let shown = words::fitted_name(name, |text| drawn_width(ui, title(text)) <= room);
+            let label = ui.add(egui::Label::new(title(&shown)).truncate());
+            if shown != name {
+                label.on_hover_text(name);
+            }
+            ui.add(egui::Label::new(kit.text(meta, TypeRole::Label, ColourRole::TextSecondary)).truncate());
+        });
+    }
+
     fn unsaved(&mut self, ui: &mut Ui, row: &Unsaved) {
         let key = format!("{}/{}", row.session, row.campaign);
         let asking = self.model.confirming_waiting.as_deref() == Some(key.as_str()) && row.status == Row::Waiting;
         let name = words::recording_name(row.name.as_deref());
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(self.kit.grown(ROW_HEIGHT + 8.0));
-                self.flag(ui, row.flag.as_ref(), words::name_parts(&name).0, ROW_FLAG);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let room = (ui.available_width() - self.kit.grown(130.0)).max(60.0);
-                    let font = self.kit.font(TypeRole::Body);
-                    let shown = words::fitted_name(&name, |text| text_width(ui, &font, text) <= room);
-                    let label = ui.label(self.kit.text(shown.clone(), TypeRole::Body, self.kit.c.overlay_ink));
-                    if shown != name {
-                        label.on_hover_text(&name);
-                    }
-                    ui.label(self.kit.text(words::unsaved_meta(row), TypeRole::Label, ColourRole::TextSecondary));
-                });
-                if row.status != Row::Waiting || asking {
-                    return;
+            let (mut rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), self.kit.grown(ROW_HEIGHT + 8.0)), Sense::hover());
+            if row.status == Row::Waiting && !asking {
+                let mut actions = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                let save = Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false };
+                if self.model.offers(&save) && self.button(&mut actions, Kind::Primary, "Save", true) {
+                    self.act(save);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let save = Act::Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false };
-                    if self.model.offers(&save) && self.button(ui, Kind::Primary, "Save", true) {
-                        self.act(save);
-                    }
-                    let discard = kit::button(ui, self.kit, Kind::Quiet, "Discard\u{2026}", true);
-                    if self.model.focus == Some(Focus::WaitingDiscard) {
-                        discard.request_focus();
-                        self.out.focused = true;
-                    }
-                    if discard.clicked() {
-                        self.act(Act::AskDiscardWaiting(Some(key.clone())));
-                    }
-                });
-            });
+                let discard = kit::button(&mut actions, self.kit, Kind::Quiet, "Discard\u{2026}", true);
+                self.focus(&discard, Focus::WaitingDiscard);
+                if discard.clicked() {
+                    self.act(Act::AskDiscardWaiting(Some(key.clone())));
+                }
+                rect.max.x = discard.rect.left();
+            }
+            self.recording_info(ui, rect, row.flag.as_ref(), &name, words::unsaved_meta(row));
             if asking {
                 kit::body(ui, self.kit, words::waiting_discard_question(row.recording.is_some()));
                 ui.horizontal(|ui| {
@@ -817,25 +810,20 @@ impl Draw<'_> {
         let menu_open = self.model.row_menu.as_deref() == Some(row.path.as_str());
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, self.kit.grown(ROW_HEIGHT + 8.0)), Sense::click());
-        if response.hovered() {
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(6), self.kit.ink(ColourRole::FillControlHover));
+        chrome_controls::access::button(&response, &full, chrome_controls::Availability::Open);
+        if menu_open || response.hovered() || chrome_controls::focus::ring(&response) {
+            let inset = self.kit.tokens.space.get(SpaceRole::Xs);
+            let band = rect.expand2(Vec2::new(inset, -inset));
+            ui.painter().rect_filled(band, self.kit.radius(self.kit.c.control_radius), self.kit.ink(self.kit.c.row_hover_band));
         }
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        inner.spacing_mut().item_spacing.x = 10.0;
-        self.flag(&mut inner, row.flag.as_ref(), words::name_parts(&name).0, ROW_FLAG);
-        inner.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let room = (ui.available_width() - kit::icon_side(self.kit) - 8.0).max(60.0);
-            let font = self.kit.font(TypeRole::Body);
-            ui.label(self.kit.text(words::fitted_name(&name, |text| text_width(ui, &font, text) <= room), TypeRole::Body, self.kit.c.overlay_ink));
-            let meta = match folder {
-                Some(folder) => format!("{folder} \u{b7} {}", words::saved_meta(row)),
-                None => words::saved_meta(row),
-            };
-            ui.label(self.kit.text(meta, TypeRole::Label, ColourRole::TextSecondary));
-        });
+        let meta = match folder {
+            Some(folder) => format!("{folder} \u{b7} {}", words::saved_meta(row)),
+            None => words::saved_meta(row),
+        };
         let side = kit::icon_side(self.kit);
         let more_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - side / 2.0, rect.center().y), Vec2::splat(side));
+        self.recording_info(ui, rect.with_max_x(more_rect.left()), row.flag.as_ref(), &name, meta);
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let more = kit::icon_button_at(&mut inner, self.kit, more_rect, Icon::More, "More");
         if more.clicked() {
             self.act(Act::RowMenu(if menu_open { None } else { Some(row.path.clone()) }));
@@ -843,7 +831,7 @@ impl Draw<'_> {
             self.act(Act::Open(Some(row.path.clone())));
         }
         if menu_open {
-            match kit::menu(ui, self.kit, egui::Id::new(("row menu", &row.path)), more_rect, &["Open In BattlePlan", "Show In Folder"]) {
+            match kit::menu(ui, self.kit, egui::Id::new(("row menu", &row.path)), rect, &["Open In BattlePlan", "Show In Folder"]) {
                 Some(0) => {
                     self.act(Act::RowMenu(None));
                     self.act(Act::Open(Some(row.path.clone())));
@@ -1002,7 +990,7 @@ pub fn panel(ui: &mut Ui, kit: &Kit, model: &Model, now: u64, pictures: &mut Pic
         let scrolled = egui::ScrollArea::vertical().auto_shrink([false, true]).scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..egui::scroll_area::ScrollSource::ALL }).show(ui, |ui| ui.vertical(|ui| draw(ui, kit, model, now, pictures)).inner);
         (scrolled.inner, scrolled.content_size.y)
     });
-    kit.rim(&ui.ctx().layer_painter(response.response.layer_id), response.response.rect, 0.0);
+    chrome_controls::menu::highlight(&ui.ctx().layer_painter(response.response.layer_id), frame, response.response.rect, kit.ink(kit.c.overlay_highlight));
     let (out, content) = response.inner;
     (out, (content + frame.total_margin().sum().y).ceil())
 }

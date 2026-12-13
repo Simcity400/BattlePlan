@@ -111,7 +111,7 @@ pub struct Leader {
 impl Leader {
     pub fn transform(&self, wanted: f32, placed: f32, opacity: f32) -> Transform {
         let rise = placed - wanted;
-        let shown = if rise.abs() > self.min { opacity } else { 0.0 };
+        let shown = if rise.abs() >= self.min { opacity } else { 0.0 };
         Transform { translate: Point::new(self.x, wanted), scale: Point::new(1.0, rise), opacity: shown }
     }
 }

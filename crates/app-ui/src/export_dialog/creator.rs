@@ -61,7 +61,7 @@ pub const DIVISIONS: &str = "Divisions";
 
 const CHIPS: &[&str] = &["export limit", "export country", "export unit", "export slot 0", "export slot 1", "export widgets", "export size"];
 
-fn chip(m: &mut Menu<'_>, id: Id, text: &str, spoken: &str, warn: Option<&str>, body: impl FnOnce(&mut Menu<'_>, &mut dyn FnMut())) {
+fn chip(m: &mut Menu<'_>, id: Id, text: &str, spoken: &str, warn: Option<&str>, listed: bool, body: impl FnOnce(&mut Menu<'_>, &mut dyn FnMut())) {
     let c = m.kit.c;
     let ctx = m.ctx();
     let open = kit_ui::popover_is_open(&ctx, id);
@@ -72,7 +72,8 @@ fn chip(m: &mut Menu<'_>, id: Id, text: &str, spoken: &str, warn: Option<&str>, 
     if !kit_ui::popover_is_open(&ctx, id) {
         return;
     }
-    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), spoken).align(kit_ui::PopoverAlign::End).min_width(trigger.rect.width().max(c.widget_menu_min_width)).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(trigger.rect), spoken).align(kit_ui::PopoverAlign::End).max_height(c.picker_height).opener(kit_ui::popover_opener(&ctx, id));
+    let config = if listed { config.width(trigger.rect.width().max(c.country_menu_width)) } else { config.min_width(trigger.rect.width().max(c.widget_menu_min_width)) };
     let out = crate::menu::popover(&ctx, &m.kit, config, |pm| {
         let mut close = false;
         body(pm, &mut || close = true);
@@ -197,7 +198,7 @@ pub(super) fn widgets_row(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
     let names: Vec<(PlacementId, String)> = order.iter().filter_map(|id| placements.iter().find(|placement| placement.id == *id).map(|placement| (*id, title(placement)))).collect();
     let text = names.iter().filter(|(id, _)| chosen.contains(id)).map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
     row(m, WIDGETS, None, |m| {
-        chip(m, Id::new("export widgets"), &text, WIDGETS, None, |pm, _| {
+        chip(m, Id::new("export widgets"), &text, WIDGETS, None, false, |pm, _| {
             let listed = names.iter().filter(|(id, _)| chosen.contains(id)).chain(names.iter().filter(|(id, _)| !chosen.contains(id)));
             for (id, name) in listed {
                 let on = chosen.contains(id);
@@ -269,7 +270,7 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
     hair(m, true);
     let text = config.size_limit.map_or_else(|| NO_LIMIT.to_owned(), app_state::export::megabytes_label);
     row(m, SIZE_LIMIT, None, |m| {
-        chip(m, Id::new("export limit"), &text, SIZE_LIMIT, None, |pm, close| {
+        chip(m, Id::new("export limit"), &text, SIZE_LIMIT, None, false, |pm, close| {
             pm.caption(SIZE_LIMIT);
             let set = |limit: Option<f64>| {
                 let video = config.output == Output::Video;
@@ -464,7 +465,7 @@ pub(super) fn camera_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
                 });
                 let text = chosen.map_or_else(|| camera.country.clone().unwrap_or_else(|| CHOOSE_COUNTRY.to_owned()), crate::header::Country::title);
                 row(m, COUNTRY, None, |m| {
-                    chip(m, Id::new("export country"), &text, COUNTRY, None, |pm, close| {
+                    chip(m, Id::new("export country"), &text, COUNTRY, None, true, |pm, close| {
                         let entries: Vec<PickerEntry<'_>> = f.shown.countries.iter().filter_map(|country| picker::country_entry(country, chosen.is_some_and(|held| held.tag == country.tag))).collect();
                         let countries = PickerConfig { no_match: picker::NO_MATCHING_COUNTRIES, ..config_of(Id::new("export country picker"), FIND_COUNTRY, &pm.kit) };
                         let action = picker::picker(pm, countries, &entries);
@@ -523,7 +524,7 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
     };
     let warn = chosen.and_then(|choice| choice.ended.as_deref());
     row(m, UNIT, None, |m| {
-        chip(m, Id::new("export unit"), &text, UNIT, warn, |pm, close| {
+        chip(m, Id::new("export unit"), &text, UNIT, warn, true, |pm, close| {
             let all = units.unwrap_or_default();
             let keys: Vec<String> = all.iter().map(|choice| unit_key(choice.unit)).collect();
             let notes: Vec<Option<String>> = all.iter().map(|choice| choice.ended.clone().or_else(|| choice.commander.clone())).collect();
@@ -538,6 +539,7 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
                     accessible: std::borrow::Cow::Borrowed(&all[at].name),
                     search: format!("{} {}", all[at].name.to_lowercase(), all[at].commander.as_deref().unwrap_or_default().to_lowercase()),
                     art: None,
+                    swatch: None,
                     leading_icon: Some(if matches!(all[at].unit, UnitRef::Army(_)) { Icon::Grid } else { Icon::Flag }),
                     note: notes[at].as_deref(),
                     selected: Some(all[at].unit) == camera.unit,
@@ -619,7 +621,7 @@ pub(super) fn layout_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
             let name = held.as_ref().and_then(|(page, id)| f.app.pages().placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == *id)).map(title)).unwrap_or_else(|| CHOOSE_WIDGET.to_owned());
             let label = if layout.template.slots() > 1 { format!("{WIDGET} {}", slot + 1) } else { WIDGET.to_owned() };
             row(m, &label, None, |m| {
-                chip(m, Id::new(format!("export slot {slot}")), &name, &label, None, |pm, close| {
+                chip(m, Id::new(format!("export slot {slot}")), &name, &label, None, false, |pm, close| {
                     for page in &pages {
                         let Some(layout_of) = page.layouts.first() else { continue };
                         let placements: Vec<&app_state::layout::Placement> = layout_of.placements.iter().filter(|placement| placement.view != app_base::catalogue::map_view()).collect();

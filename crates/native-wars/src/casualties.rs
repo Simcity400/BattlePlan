@@ -288,7 +288,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     }
     for (entry, label) in selected.into_iter().zip(labels) {
         let name = entry.base_name.relabelled(label);
-        let who = match entry.paint {
+        let who = match widget_data::series::country_paint(options.country_colours(), entry.key.as_str()).or(entry.paint) {
             Some(paint) => Who::new(name, paint),
             None => Who::unpainted(name),
         };

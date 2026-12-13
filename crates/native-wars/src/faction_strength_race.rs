@@ -24,7 +24,7 @@ pub const MEASURE: OptionSpec = OptionSpec {
 pub const COUNT: OptionSpec = OptionSpec {
     name: "count",
     label: "Factory Count",
-    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built"), ("topBar", "Top Bar")], default: "free" },
+    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built")], default: "free" },
 };
 
 pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {

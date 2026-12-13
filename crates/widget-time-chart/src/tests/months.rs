@@ -80,8 +80,7 @@ fn month_bars_draw_each_calendar_months_closing_reading_on_a_month_axis_and_a_cl
     let _ = panel.press(&cx, inside, widget_core::Button::Primary);
     let _ = panel.release(&cx, inside, widget_core::Button::Primary);
     panel.rebuild(&cx, Fades::NONE);
-    let pinned = panel.tooltip().expect("the click pins the month");
-    assert!(pinned.pinned && pinned.title == "February 1940" && pinned.hour == Some(at(1940, 2, 28, 24)), "a click is a dated activation of the month, at its last hour: {pinned:?}");
+    assert!(panel.tooltip().is_some_and(|tip| tip.title == "February 1940"), "a click on a month with no year to open keeps the hover");
     let mut keyed = shown_panel(&kit, m, (700.0, 300.0));
     for (nav, title) in [(Nav::Home, "January 1940"), (Nav::Right, "February 1940"), (Nav::Right, "March 1940"), (Nav::Left, "February 1940")] {
         let _ = keyed.key(&cx, nav, Mods::default(), 0);

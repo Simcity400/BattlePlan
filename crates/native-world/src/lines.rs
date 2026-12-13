@@ -147,7 +147,7 @@ pub static TERRITORY_LINES: View = View {
 pub const POLITICAL_POWER: Look = Look { measure: "Political Power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
 
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
-pub const POWER_DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const POWER_DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::decimals(0) };
 const POLITICAL_POWER_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, chart::WINDOW, AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LINES_LEGEND, chart::HIDDEN];
 
 pub fn power_format(options: &Options) -> Format {

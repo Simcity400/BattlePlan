@@ -46,6 +46,7 @@ fn opening(endpoint: &str, subject: &str, title: &str, hour: i32) -> Opening {
         parent: None,
         pauses: spec.pauses,
         playing: false,
+        clock: Default::default(),
     }
 }
 

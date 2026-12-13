@@ -188,6 +188,7 @@ pub struct TimelineSpec {
     pub why: Option<Arc<str>>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
+    pub plated: bool,
 }
 
 impl Entry {
@@ -875,7 +876,7 @@ pub const NOTHING_YET: &str = "Nothing Yet";
 
 impl TimelineBuilder {
     pub fn new(hour: i32, first: i32) -> Self {
-        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).expect("a fixed sentence"), why: None, placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new() };
+        let spec = TimelineSpec { first, scope: Scope::Campaign, height: Height::Regular, gaps: Vec::new(), legend: Vec::new(), empty: Text::new(NOTHING_YET).expect("a fixed sentence"), why: None, placed: widget_data::legend_at::LegendAt::Top, hidden: Vec::new(), plated: false };
         Self { hour, spec, lanes: Vec::new(), runs: Vec::new() }
     }
 
@@ -886,6 +887,11 @@ impl TimelineBuilder {
 
     pub fn compact(&mut self) -> &mut Self {
         self.spec.height = Height::Compact;
+        self
+    }
+
+    pub fn plated_art(&mut self) -> &mut Self {
+        self.spec.plated = true;
         self
     }
 
@@ -1053,6 +1059,7 @@ impl Codec for TimelineSpec {
         w.opt(&self.why, |w, y| w.str(y));
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
+        w.bool(self.plated);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1065,7 +1072,8 @@ impl Codec for TimelineSpec {
         let why = r.opt(Reader::str)?;
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
-        Ok(TimelineSpec { first, scope, height, gaps, legend, empty, why, placed, hidden })
+        let plated = r.bool()?;
+        Ok(TimelineSpec { first, scope, height, gaps, legend, empty, why, placed, hidden, plated })
     }
 }
 

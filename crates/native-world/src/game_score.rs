@@ -10,7 +10,7 @@ use dataset::factions::{FACTION, FACTION_NAME, FACTIONS};
 use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::body::{Empty, Pick};
 use widget_data::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
-use widget_models::table::{Col, GroupId, TableBuilder, TableModel, TipLine, Who, kind};
+use widget_models::table::{Col, GroupId, TableBuilder, TableModel, TipLine, kind};
 use widget_models::time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL, SCORE, TOTAL};
@@ -93,7 +93,6 @@ const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Decimal1, 
 
 const TABLE_ABSENT: &str = "The recording holds no score for this country at this hour.";
 const TABLE_MISSING: &str = "Game scores were not recorded";
-const NO_NAME: &str = "The recording holds no name for this country.";
 
 const COLUMNS: [(&str, &str, &str); 6] = [
     ("total", "Total Score", "Army, navy and air scores times the total multiplier; industry and land are not in it."),
@@ -222,21 +221,6 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>) -> Who {
-    let text = match name.map(|c| t.cell(row, c)) {
-        Some(Cell::Text(text)) => text.clone(),
-        _ => TextValue::NotRecorded(reason(NO_NAME)),
-    };
-    let mut who = Who::new(text);
-    if let Some(Cell::Paint(p)) = paint.map(|c| t.cell(row, c)) {
-        who = who.paint(*p);
-    }
-    if let Some(Cell::Art(a)) = art.map(|c| t.cell(row, c)) {
-        who = who.art(a.clone());
-    }
-    who
-}
-
 const MULTIPLIERS_UNREAD: &str = "The score multipliers were not read beside the game scores";
 const MULTIPLIER_ABSENT: &str = "The recording holds no score multiplier at this hour";
 const FACTIONS_UNREAD: &str = "Faction membership was not read beside the game scores";
@@ -341,6 +325,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let (sort_key, _) = score_key(options);
     let zero = zeroed(beside, sort_key);
     let live = zero.as_ref().and_then(|z| z.live);
+    let shown_by = live.unwrap_or(sort_key);
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
@@ -353,16 +338,16 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         let marked = |label: &str| if times_zero.is_some() { format!("{label} {TIMES_ZERO}") } else { label.to_owned() };
         let column = b.figure(key, &marked(label), format).hint(&hint).bars().absent(absent.clone());
         let column = match key {
+            _ if times_zero.is_some() && key != shown_by => column.optional(),
             "total" => column.short(&marked("Score")),
             "army" => column.priority(2),
             "navy" => column.priority(3),
-            _ if key == sort_key || Some(key) == live => column,
+            _ if key == shown_by || live.is_some() => column,
             _ => column.optional(),
         };
         let id = column.id();
         cols.push((at, key, id));
     }
-    let shown_by = live.unwrap_or(sort_key);
     let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
     b.sort(sort_col, Direction::Descending);
     if let Some(zero) = &zero {
@@ -398,7 +383,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         let key = t.rows()[i].key.as_str();
         let faction = members.faction(key);
         let group = grouped.then(|| faction_group(&mut b, &faction));
-        let mut r = b.row(key).who(first, row_who(t, i, name, paint, art));
+        let mut r = b.row(key).who(first, views::table::row_who(t, i, name, paint, art, options.country_colours()));
         for &(at, _, id) in &cols {
             r = r.value(id, t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())));
         }

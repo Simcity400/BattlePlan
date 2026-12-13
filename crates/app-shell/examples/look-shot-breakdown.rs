@@ -84,7 +84,7 @@ struct State {
     #[serde(default)]
     hover_point: Option<(f32, f32)>,
     #[serde(default)]
-    pin: Option<usize>,
+    focus: Option<usize>,
     #[serde(default)]
     missing: bool,
     #[serde(default)]
@@ -166,13 +166,12 @@ fn shoot(gpu: &Gpu, text: &Arc<TextSystem>, spec: &Spec, mode: Mode, state: &Sta
     if let Some(at) = pointer {
         panel.pointer_move(&cx, at);
     }
-    if let Some(row) = state.pin {
+    if let Some(row) = state.focus {
         panel.focus(&cx, true);
         panel.key(&cx, Nav::Home, widget_core::Mods::default(), 0);
         for _ in 0..row {
             panel.key(&cx, Nav::Down, widget_core::Mods::default(), 0);
         }
-        panel.key(&cx, Nav::Pin, widget_core::Mods::default(), 0);
     }
     panel.rebuild(&cx, Fades::NONE);
     panel.pose(&cx, &Clock::still(0.0));

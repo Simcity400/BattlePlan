@@ -108,8 +108,8 @@ fn summary_figures_text(medals: &Value, killed: &Value, casualties: &Value) -> T
         }
     };
     push_figure(medals, "medal", "medals", "Medals");
-    push_figure(killed, "enemy killed", "enemy killed", "Enemy killed");
-    push_figure(casualties, "casualty", "casualties", "Casualties taken");
+    push_figure(killed, "kill", "kills", KILLED.label);
+    push_figure(casualties, "casualty", "casualties", CASUALTIES.label);
     if parts.is_empty() {
         let joined = if missing.is_empty() { "Summary figures not recorded".to_owned() } else { missing.join("; ") };
         return TextValue::NotRecorded(reason(&joined));
@@ -185,8 +185,8 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
         TipLine::value("Experience", xp_val, Format::Amount),
         TipLine::value("Medals", medals_val.clone(), Format::Integer),
         TipLine::text("Honours", awards_text),
-        TipLine::value("Enemy killed", killed_val.clone(), Format::Integer),
-        TipLine::value("Casualties taken", casualties_val.clone(), Format::Integer),
+        TipLine::value(KILLED.label, killed_val.clone(), Format::Integer),
+        TipLine::value(CASUALTIES.label, casualties_val.clone(), Format::Integer),
     ];
     if !serving {
         tips.push(TipLine::text("Removal", removed_text));

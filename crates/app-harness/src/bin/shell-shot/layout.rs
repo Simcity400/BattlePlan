@@ -44,7 +44,7 @@ pub enum Hover {
     Fill,
     Fill2,
     Close,
-    Lift { raise: bool, shadow: bool },
+    Lift { shadow: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -319,7 +319,7 @@ impl Builder<'_> {
                 group,
             ],
         );
-        let add = el(centred(24.0, 24.0), Kind::Control(Ctl::AddFolder, Skin { glass: Some((Face::Plain, true)), hover: Hover::Lift { raise: true, shadow: true }, press: true, radius: 12.0 }), vec![self.icon(Ico::Plus, 13.0, 1.8, InkRole::Text3)]);
+        let add = el(centred(24.0, 24.0), Kind::Control(Ctl::AddFolder, Skin { glass: Some((Face::Plain, true)), hover: Hover::Lift { shadow: true }, press: true, radius: 12.0 }), vec![self.icon(Ico::Plus, 13.0, 1.8, InkRole::Text3)]);
         let head = el(
             Style { justify_content: JustifyContent::SPACE_BETWEEN, size: Size { width: auto(), height: length(28.0) }, padding: pad(2.0, 2.0, 0.0, 4.0), flex_shrink: 0.0, ..row(0.0) },
             Kind::Box,
@@ -347,13 +347,13 @@ impl Builder<'_> {
         let toggle = self.ghost(Ctl::SidebarToggle, 32.0, false, Ico::Sidebar, 17.0);
         let chip = el(
             Style { size: Size { width: auto(), height: length(34.0) }, padding: pad(9.0, 11.0, 0.0, 0.0), flex_shrink: 0.0, ..row(8.0) },
-            Kind::Control(Ctl::Country, Skin { glass: Some((Face::Plain, true)), hover: Hover::Lift { raise: true, shadow: false }, press: true, radius: 17.0 }),
+            Kind::Control(Ctl::Country, Skin { glass: Some((Face::Plain, true)), hover: Hover::Lift { shadow: false }, press: true, radius: 17.0 }),
             vec![self.flag(Flag::Ger), self.text("Germany", Font::new(13.0, 600), InkRole::Text), self.chev(0.0)],
         );
         let left = el(Style { flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), min_size: Size { width: length(0.0), height: auto() }, ..row(6.0) }, Kind::Box, vec![toggle, chip]);
         let play = el(
             centred(36.0, 36.0),
-            Kind::Control(Ctl::Play, Skin { glass: Some((Face::Tint, true)), hover: Hover::Lift { raise: false, shadow: false }, press: true, radius: 18.0 }),
+            Kind::Control(Ctl::Play, Skin { glass: Some((Face::Tint, true)), hover: Hover::Lift { shadow: false }, press: true, radius: 18.0 }),
             vec![el(Style { size: sq(15.0, 15.0), flex_shrink: 0.0, ..Default::default() }, Kind::Icon { ico: Ico::Play, stroke: 0.0, ink: InkRole::TintInk, rotate: 0.0, nudge: 1.0 }, vec![])],
         );
         let sep = el(Style { size: sq(1.0, 18.0), margin: margin(length(6.0), length(1.0), 0.0, 0.0), flex_shrink: 0.0, ..Default::default() }, Kind::Rule(InkRole::Sep), vec![]);

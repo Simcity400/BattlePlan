@@ -657,8 +657,8 @@ fn spending_views_are_three_views_per_widget_and_split_each_type_by_purpose() {
     assert_eq!(all.spec.0.whole, Value::sum(tops).unwrap(), "the whole is every category together");
     assert_eq!(all.spec.0.unit.as_deref(), Some("IC"));
     assert_eq!(all.spec.0.format, widget_data::Format::Number(widget_data::NumberFormat::new(0)), "whole IC by default");
-    let decimals = project(view, &options(view, &[country("KRR"), ("icDecimals", OptionValue::Count(Some(3)))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
-    assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_data::Format::Number(widget_data::NumberFormat::new(3)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
+    let decimals = project(view, &options(view, &[country("KRR"), ("icDecimals", OptionValue::Count(Some(2)))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
+    assert_eq!((decimals.spec.0.format.clone(), decimals.spec.0.whole.clone()), (widget_data::Format::Number(widget_data::NumberFormat::new(2)), all.spec.0.whole.clone()), "decimals change how IC is printed, never the amount");
     let without = project(view, &options(view, &[country("KRR"), ("refits", OptionValue::Toggle(false))]), &land[&2], &Beside::new(view.beside(), &sides), 2).unwrap();
     assert!(!model_keys(&without).iter().any(|k| k.ends_with("/conversions")), "Count Conversions off leaves conversions out");
     assert!(held(&without, &[]).is_empty(), "turned off, Count Conversions can still be turned on again");

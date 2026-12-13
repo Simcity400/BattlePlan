@@ -1,10 +1,11 @@
-use scene_style::{BuiltInTheme, Colour, ColourRole, Corners as DrawnCorners, Mode, Overrides, Radii, RadiusRole, Srgb8, ThemeInputs};
+use scene_style::{BuiltInTheme, Colour, ColourRole, Corners as DrawnCorners, FloatingSurface, Mode, Overrides, Radii, RadiusRole, Srgb8, ThemeInputs};
 
 use crate::settings::{Backdrop, ChartMotion, Corner, CornerRole, Corners, Half, Panels, Pattern, Settings, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
 
 pub const REFERENCE_CONTRAST: u8 = ThemeInputs::DARK.contrast as u8;
 pub const CONTRAST: std::ops::RangeInclusive<u8> = 50..=100;
 pub const GLASS: std::ops::RangeInclusive<u8> = 40..=100;
+pub const OPACITY: std::ops::RangeInclusive<u8> = scene_style::Appearance::OPACITY;
 pub const CORNER_SCALE: std::ops::RangeInclusive<u16> = 0..=200;
 pub const CORNER_MAX: u8 = DrawnCorners::ROLE_MAX as u8;
 pub const BUNDLED_FONT: &str = "Inter";
@@ -139,6 +140,7 @@ pub fn built_in_theme(built: &BuiltInTheme) -> Theme {
                 scene_style::PanelStyle::Outlined => Panels::Outlined,
             },
             glass: style.glass.round() as u8,
+            opacity: Default::default(),
             corners,
             fonts: ThemeFonts { titles: built.fonts.titles.to_owned(), text: built.fonts.text.to_owned(), figures: built.fonts.figures.to_owned() },
         }),
@@ -148,6 +150,12 @@ pub fn built_in_theme(built: &BuiltInTheme) -> Theme {
 pub fn check_style(style: &ThemeStyle) -> Result<(), String> {
     if !GLASS.contains(&style.glass) {
         return Err(format!("glass runs from {} to {}", GLASS.start(), GLASS.end()));
+    }
+    let opacity = style.opacity;
+    for (name, value) in [("menu", opacity.menus), ("hover", opacity.hovers), ("popup", opacity.popups), ("dialog", opacity.dialogs)] {
+        if !OPACITY.contains(&value) {
+            return Err(format!("{name} opacity runs from {}% to {}%", OPACITY.start(), OPACITY.end()));
+        }
     }
     if !CORNER_SCALE.contains(&style.corners.scale) {
         return Err(format!("the corner scale runs from {}% to {}%", CORNER_SCALE.start(), CORNER_SCALE.end()));
@@ -234,7 +242,10 @@ pub fn derive(theme: &Theme, mode: Mode, motion: ChartMotion) -> Result<scene_st
     } else {
         scene_style::Theme::overridden(inputs, &overrides).map_err(|error| error.to_string())?
     };
-    Ok(derived.with_appearance(&scene_style::Appearance::of(&drawn_style(&theme.style), chart_motion(motion))))
+    Ok(derived.with_appearance(&scene_style::Appearance {
+        opacity: FloatingSurface::ALL.map(|kind| theme.style.opacity.get(kind)),
+        ..scene_style::Appearance::of(&drawn_style(&theme.style), chart_motion(motion))
+    }))
 }
 
 pub fn chosen(settings: &Settings) -> Theme {

@@ -34,6 +34,7 @@ pub struct Reader {
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
     feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
     pub unheld: Arc<unheld::Unheld>,
+    dlc: Vec<String>,
     native: crate::native::Native,
 }
 
@@ -47,7 +48,7 @@ impl Reader {
             format: recorded.declared_format(),
             recorder: Some(recorded.identity.recorder_version.trim().to_owned()).filter(|version| !version.is_empty()),
             mods: recorded.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
-            dlc: recorded.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
+            dlc: self.dlc.clone(),
             histories: recorded.branches.len(),
         }
     }
@@ -356,7 +357,8 @@ pub fn refresh_analytics(
 
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
     recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
-    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), native };
+    let dlc = dashboard_base::stamps::span("open: dlc names", || app_base::art::dlc_names(native.recorded()));
+    let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), unheld: Arc::default(), dlc, native };
     (recording, reader)
 }
 

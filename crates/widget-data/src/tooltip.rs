@@ -5,8 +5,38 @@ use crate::format::{Formatted, Look};
 use crate::model::Paint;
 use crate::value::{NO_VALUE, Reason};
 
-pub const EXACT_VALUE: &str = "";
-pub const PINNED: &str = "Pinned";
+pub fn more(count: usize) -> String {
+    format!("+{count} More")
+}
+
+pub const CLICK: &str = "Click";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Click {
+    OverTime,
+    Drill,
+    Detail,
+}
+
+impl Click {
+    pub fn of(intent: &crate::family::Intent) -> Option<Click> {
+        use crate::family::Intent;
+        match intent {
+            Intent::Drill(into) if into.view.as_ref().is_some_and(|sibling| sibling.hour.is_none()) => Some(Click::OverTime),
+            Intent::Drill(_) => Some(Click::Drill),
+            Intent::OpenDetail(_) => Some(Click::Detail),
+            _ => None,
+        }
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Click::OverTime => "Show Over Time",
+            Click::Drill => "Break Down",
+            Click::Detail => "Open Details",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Tone {
@@ -17,7 +47,7 @@ pub enum Tone {
     Muted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipValue {
     Figure(String),
     Partial { figure: String, reason: Reason },
@@ -27,15 +57,10 @@ pub enum TipValue {
     Text(String),
 }
 
-pub fn exact_of(formatted: &Formatted) -> Option<&str> {
-    let figure = matches!(formatted.look, Look::Figure | Look::Zero);
-    (figure && formatted.unabbreviated != formatted.drawn).then_some(formatted.unabbreviated.as_str())
-}
-
 impl TipValue {
     pub fn of(formatted: &Formatted) -> TipValue {
         let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::from(NO_VALUE));
-        let shown = || formatted.drawn.clone();
+        let shown = || formatted.unabbreviated.clone();
         match (formatted.look, &formatted.reason) {
             (Look::Figure | Look::Zero, None) => TipValue::Figure(shown()),
             (Look::Figure | Look::Zero, Some(reason)) => TipValue::Partial { figure: if formatted.at_least { format!("{} {}", crate::format::AT_LEAST, shown()) } else { shown() }, reason: reason.clone() },
@@ -45,12 +70,37 @@ impl TipValue {
         }
     }
 
-    pub fn unit(self, unit: Option<&str>) -> TipValue {
+    pub fn unit(mut self, unit: Option<&str>) -> TipValue {
         let Some(unit) = unit.filter(|u| !u.is_empty()) else { return self };
+        if let TipValue::Figure(figure) | TipValue::Partial { figure, .. } = &mut self
+            && !figure.strip_suffix(unit).is_some_and(|before| unit == "%" || before.ends_with(char::is_whitespace))
+        {
+            figure.push(' ');
+            figure.push_str(unit);
+        }
+        self
+    }
+
+    pub fn short(&self) -> Option<&str> {
         match self {
-            TipValue::Figure(f) => TipValue::Figure(format!("{f} {unit}")),
-            TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{figure} {unit}"), reason },
-            other => other,
+            TipValue::NotRecorded(reason) | TipValue::NotApplicable(reason) | TipValue::Pending(reason) | TipValue::Partial { reason, .. } => reason.short(),
+            TipValue::Figure(_) | TipValue::Text(_) => None,
+        }
+    }
+
+    pub fn said(&self) -> Option<&str> {
+        match self {
+            TipValue::Figure(_) | TipValue::Text(_) => None,
+            TipValue::Partial { figure, .. } if figure.strip_prefix(crate::format::AT_LEAST).is_some_and(|rest| rest.starts_with(' ')) => self.short(),
+            TipValue::Partial { .. } | TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => Some(self.short().unwrap_or_else(|| self.why().map_or("", |why| why.state.words()))),
+        }
+    }
+
+    pub fn printed(&self) -> (String, bool) {
+        match self {
+            TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
+            TipValue::Partial { figure, .. } => (self.said().map_or_else(|| figure.clone(), |mark| format!("{figure} \u{b7} {mark}")), false),
+            TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => (self.said().unwrap_or_default().to_owned(), true),
         }
     }
 
@@ -67,6 +117,7 @@ impl TipValue {
 }
 
 pub const STATE_NOT_APPLICABLE: &str = "Not Applicable";
+pub const NOT_APPLICABLE_COMPACT: &str = "N/A";
 pub const STATE_PENDING: &str = "Pending";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,18 +145,38 @@ pub struct Why {
     pub reason: Reason,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Line {
-    Row(TipRow),
-    Why(Why),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Pattern {
+    #[default]
+    Solid,
+    Hatched,
+    Striped,
+    Outlined,
+    Words,
+    Stroke,
+    Dashed,
+    Missing,
+    MissingCell,
+    Dot,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Swatch {
+    Paint(Paint, Pattern),
+    Legend(scene_marks::Color, Pattern),
+}
+
+impl From<Paint> for Swatch {
+    fn from(paint: Paint) -> Self {
+        Self::Paint(paint, Pattern::Solid)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TipRow {
     pub label: String,
     pub value: TipValue,
-    pub exact: Option<String>,
-    pub swatch: Option<Paint>,
+    pub swatch: Option<Swatch>,
     pub art: Option<Art>,
     pub tone: Tone,
     pub hour: Option<i32>,
@@ -116,24 +187,23 @@ pub struct TipRow {
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, exact: None, swatch: None, art: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false }
+        Self { label: label.into(), value, swatch: None, art: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false }
     }
 
     pub fn of(label: impl Into<String>, formatted: &Formatted) -> Self {
-        Self { exact: exact_of(formatted).map(str::to_owned), ..Self::new(label, TipValue::of(formatted)) }
+        Self::new(label, TipValue::of(formatted))
     }
 
     pub fn unit(self, unit: Option<&str>) -> Self {
-        let suffix = unit.filter(|u| !u.is_empty()).map(|u| format!(" {u}")).unwrap_or_default();
-        Self { value: self.value.unit(unit), exact: self.exact.map(|e| e + &suffix), ..self }
+        Self { value: self.value.unit(unit), ..self }
     }
 
     pub fn at(self, hour: i32) -> Self {
         Self { hour: Some(hour), ..self }
     }
 
-    pub fn swatch(self, swatch: Paint) -> Self {
-        Self { swatch: Some(swatch), ..self }
+    pub fn swatch(self, swatch: impl Into<Swatch>) -> Self {
+        Self { swatch: Some(swatch.into()), ..self }
     }
 
     pub fn art(self, art: Option<Art>) -> Self {
@@ -153,27 +223,27 @@ impl TipRow {
 pub struct Tooltip {
     pub title: String,
     pub art: Option<Art>,
+    pub pair_art: Option<Art>,
     pub sub: Option<String>,
     pub keys: Option<String>,
     pub hour: Option<i32>,
-    pub pinned: bool,
+    pub click: Option<Click>,
     pub rows: Vec<TipRow>,
-    pub said_once: Vec<Why>,
     pub note: Option<String>,
     pub anchor: Rect,
 }
 
 impl Tooltip {
     pub fn new(title: impl Into<String>, hour: Option<i32>, rows: Vec<TipRow>, anchor: Rect) -> Self {
-        Self { title: title.into(), art: None, sub: None, keys: None, hour, pinned: false, rows, said_once: Vec::new(), note: None, anchor }
-    }
-
-    pub fn said_once(self, said_once: Vec<Why>) -> Self {
-        Self { said_once, ..self }
+        Self { title: title.into(), art: None, pair_art: None, sub: None, keys: None, hour, click: None, rows, note: None, anchor }
     }
 
     pub fn art(self, art: Option<Art>) -> Self {
         Self { art, ..self }
+    }
+
+    pub fn pictures(self, art: Option<&Art>, pair: Option<&Art>) -> Self {
+        Self { art: art.cloned(), pair_art: pair.cloned(), ..self }
     }
 
     pub fn keys(self, keys: Option<String>) -> Self {
@@ -188,34 +258,29 @@ impl Tooltip {
         Self { note, ..self }
     }
 
-    pub fn lines(&self) -> Vec<Line> {
-        let mut lines = Vec::new();
-        let mut said: Vec<Why> = Vec::new();
-        let mut say = |lines: &mut Vec<Line>, why: Why| {
-            if !said.contains(&why) {
-                said.push(why.clone());
-                lines.push(Line::Why(why));
-            }
-        };
-        for (at, row) in self.rows.iter().enumerate() {
-            lines.push(Line::Row(TipRow { exact: None, ..row.clone() }));
-            if let Some(e) = &row.exact {
-                lines.push(Line::Row(TipRow { indent: true, ..TipRow::new(EXACT_VALUE, TipValue::Figure(e.clone())) }));
-            }
-            if let Some(why) = row.value.why()
-                && self.rows.get(at + 1).and_then(|next| next.value.why()).as_ref() != Some(&why)
-            {
-                say(&mut lines, why);
-            }
-        }
-        for why in &self.said_once {
-            say(&mut lines, why.clone());
-        }
+    pub fn lines(&self) -> Vec<TipRow> {
+        let mut lines = self.rows.clone();
         for kind in self.unrecorded() {
-            lines.push(Line::Row(TipRow::new(kind.word(), TipValue::Text(State::NotRecorded.words().to_owned()))));
-            say(&mut lines, Why { state: State::NotRecorded, reason: Reason::from(crate::missing::unrecorded_part(kind)) });
+            lines.push(TipRow::new(kind.word(), TipValue::Text(State::NotRecorded.words().to_owned())));
         }
         lines
+    }
+
+    pub fn summary(&self, most: usize) -> (Vec<TipRow>, usize) {
+        let lines = self.lines();
+        let all = lines.iter().filter(|row| !row.indent).count();
+        if all <= most + 1 {
+            return (lines, 0);
+        }
+        let mut seen = 0;
+        let cut = lines
+            .iter()
+            .position(|row| {
+                seen += usize::from(!row.indent);
+                seen > most
+            })
+            .unwrap_or(lines.len());
+        (lines[..cut].to_vec(), all - most)
     }
 
     pub fn unrecorded(&self) -> Vec<Unrecorded> {
@@ -241,7 +306,7 @@ impl Tooltip {
 
     pub fn shown_note(&self) -> Option<String> {
         let note = self.note.as_deref()?;
-        let stated = |line: &str| self.rows.iter().filter_map(|row| row.value.why()).chain(self.said_once.iter().cloned()).any(|why| why.reason.as_str() == line.trim());
+        let stated = |line: &str| self.rows.iter().filter_map(|row| row.value.why()).any(|why| why.reason.as_str() == line.trim());
         let kept: Vec<&str> = note.lines().filter(|line| !line.trim().is_empty() && !stated(line)).collect();
         (!kept.is_empty()).then(|| kept.join("\n"))
     }
@@ -309,43 +374,53 @@ mod tests {
     use scene_marks::Rect;
 
     #[test]
-    fn an_abbreviated_figure_adds_its_full_figure_at_the_measures_precision_and_a_full_figure_adds_nothing() {
-        let compact = |value: Fixed, format: &crate::Format| crate::format::format_value(&Value::known(value), format, &crate::format::FormatOptions { compact: true, ..Default::default() }).unwrap();
-        let ic = Fixed::new(63_206_882_317, 5).unwrap();
-        let short = TipRow::of("IC", &compact(ic, &crate::Format::Integer)).unit(Some("IC"));
-        assert_eq!((short.value.clone(), short.exact.as_deref()), (TipValue::Figure("632K IC".into()), Some("632,068 IC")), "632K adds the full figure in whole IC, never the recorded decimals");
-        let full = TipRow::of("IC", &crate::fact::printed(&Value::known(ic), &crate::Format::Integer)).unit(Some("IC"));
-        assert_eq!((full.value.clone(), full.exact.clone()), (TipValue::Figure("632,068 IC".into()), None), "a figure printed in full adds nothing");
-        let tenths = TipRow::of("Gap", &crate::fact::printed(&Value::known(Fixed::new(172_468, 4).unwrap()), &crate::Format::Decimal1));
-        assert_eq!((tenths.value, tenths.exact), (TipValue::Figure("17.2".into()), None), "a figure at the measure's own decimals adds no further digits");
+    fn a_hover_gives_one_unabridged_value_per_reading() {
+        let ic = Value::known(Fixed::new(63_206_882_317, 5).unwrap());
+        let compact = crate::format::format_value(&ic, &crate::Format::Integer, &crate::format::FormatOptions { compact: true, ..Default::default() }).unwrap();
+        assert_eq!(compact.drawn, "632K");
+        let short = TipRow::of("Industry", &compact).unit(Some("IC")).unit(Some("IC"));
+        let gap = TipRow::of("Gap", &crate::fact::printed(&Value::known(Fixed::new(172_468, 4).unwrap()), &crate::Format::Decimal1));
         let eighth = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(8)));
-        assert_eq!(TipRow::of("Alpha", eighth.text()).exact, None, "nor does a share");
-        let tip = Tooltip::new("t", None, vec![short, full], Rect::new(0.0, 0.0, 1.0, 1.0));
-        let lines: Vec<(String, TipValue)> = tip
-            .lines()
-            .into_iter()
-            .filter_map(|line| match line {
-                super::Line::Row(r) => Some((r.label, r.value)),
-                super::Line::Why(_) => None,
-            })
-            .collect();
-        assert_eq!(lines, [("IC".to_owned(), TipValue::Figure("632K IC".into())), (super::EXACT_VALUE.to_owned(), TipValue::Figure("632,068 IC".into())), ("IC".to_owned(), TipValue::Figure("632,068 IC".into()))], "the full figure sits under its own row");
+        let share = TipRow::of("Share", eighth.text());
+        let percent = TipRow::of("Resistance", &crate::fact::printed(&Value::known(Fixed::new(2_233_012, 5).unwrap()), &crate::Format::RecordedPercent(1))).unit(Some("%"));
+        let partial = TipValue::Partial { figure: "40%".into(), reason: "Gaps".into() };
+        assert_eq!(partial.clone().unit(Some("%")), partial);
+        let tip = Tooltip::new("t", None, vec![short, gap, share, percent], Rect::new(0.0, 0.0, 1.0, 1.0));
+        let values: Vec<_> = tip.lines().into_iter().map(|row| row.value).collect();
+        assert_eq!(values, ["632,068 IC", "17.2", "12%", "22.33%"].map(|s| TipValue::Figure(s.into())));
     }
 
     #[test]
-    fn a_card_says_each_reason_once_and_its_note_keeps_only_what_the_card_has_not_said() {
-        use super::{Line, State, Why};
+    fn a_hover_card_keeps_its_first_rows_with_their_indented_lines_and_counts_the_rest() {
+        let row = |n: usize| TipRow::new(format!("r{n}"), TipValue::Figure(n.to_string()));
+        let under = |n: usize| TipRow { indent: true, ..row(n) };
+        let labels = |lines: &[TipRow]| lines.iter().map(|row| row.label.clone()).collect::<Vec<_>>();
+        let tip = Tooltip::new("t", None, vec![row(1), under(10), row(2), row(3), under(30), row(4), row(5)], Rect::new(0.0, 0.0, 1.0, 1.0));
+        let (kept, folded) = tip.summary(2);
+        assert_eq!((labels(&kept), folded), (vec!["r1".to_owned(), "r10".to_owned(), "r2".to_owned()], 3), "two rows stay with what sits under them, and three are counted");
+        let (kept, folded) = tip.summary(4);
+        assert_eq!((kept.len(), folded), (7, 0), "one row over the limit is shown, never counted alone");
+        assert_eq!(super::more(3), "+3 More");
+    }
+
+    #[test]
+    fn a_card_never_adds_a_reason_paragraph_and_says_a_missing_value_in_a_few_words_on_its_row() {
+        use super::State;
         use crate::value::Reason;
         let why = "Political power spending is not available at this hour";
         let partial = |label: &str, figure: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: Reason::from(why) });
         let tip = Tooltip::new("Advisors", Some(100), vec![partial("PP Spent", "550"), TipRow::new("Share Of Total", TipValue::Figure("13%".into())), partial("Political Advisor", "450"), partial("Chief of Army", "100")], Rect::new(0.0, 0.0, 1.0, 1.0))
-            .said_once(vec![Why { state: State::Partial, reason: Reason::from(why) }])
             .note(Some(format!("{why}\nLast Paid 14 Jan 1938\n{why}")));
-        let said: Vec<String> = tip.lines().into_iter().filter_map(|line| match line {
-            Line::Why(w) => Some(w.reason.as_str().to_owned()),
-            Line::Row(_) => None,
-        }).collect();
-        assert_eq!(said, [why], "the reason is said once, under the first figure it explains");
+        assert_eq!(tip.lines().len(), tip.rows.len(), "no reason paragraph is added under the rows, so the card keeps its height as the pointer moves");
+        assert_eq!(TipValue::NotRecorded(Reason::from(why)).said(), Some(State::NotRecorded.words()), "a long reason is said as the state on the value's own line");
+        assert_eq!(TipValue::NotRecorded(Reason::from("Before recording")).said(), Some("Before recording"), "a reason of a few words is said as it is");
+        assert_eq!(TipValue::NotRecorded(Reason::from("fleet.ships[3]")).said(), Some(State::NotRecorded.words()), "a reason not written for a reader is said as the state");
+        assert_eq!(TipValue::Figure("5".into()).said(), None);
+        assert_eq!(partial("PP Spent", "550").value.said(), Some(State::Partial.words()), "a figure known in part says so in the state's words");
+        let bound = partial("PP Spent", "At least 550").value;
+        assert_eq!(bound.printed().0, "At least 550", "a lower bound already conveys that the figure is incomplete");
+        assert_eq!(bound.why().unwrap().reason.as_str(), why);
+        assert_eq!(TipValue::Partial { figure: "300".into(), reason: Reason::from("2 days unread") }.said(), Some("2 days unread"));
         assert_eq!(tip.shown_note().as_deref(), Some("Last Paid 14 Jan 1938"), "the note keeps only the fact the card has not said, on its own line");
         let repeated = Tooltip { note: Some(why.to_owned()), ..tip.clone() };
         assert_eq!(repeated.shown_note(), None, "a note that only repeats a stated reason is left out");
@@ -394,13 +469,9 @@ mod tests {
 
     #[test]
     fn a_card_holding_a_part_not_recorded_says_its_kind_is_not_recorded_once_with_a_players_reason() {
-        use super::Line;
         let tip = Tooltip::new("Eliminate \u{2039}name\u{203a} Guerrillas", Some(100), vec![TipRow::new("Chosen", TipValue::Text("Elect \u{2039}name\u{203a}".into())), TipRow::new("Cost", TipValue::Figure("50".into()))], Rect::new(0.0, 0.0, 1.0, 1.0));
-        let lines: Vec<String> = tip.lines().into_iter().map(|line| match line {
-            Line::Row(row) => format!("{}: {}", row.label, row.value.why().map_or_else(|| format!("{:?}", row.value), |why| why.state.words().to_owned())),
-            Line::Why(why) => why.reason.as_str().to_owned(),
-        }).collect();
-        assert_eq!(&lines[2..], ["Name: Text(\"Not Recorded\")", "This recording does not hold the name the game shows here"], "the kind says Not Recorded in words once, after the rows, with its reason: {lines:?}");
+        let lines: Vec<String> = tip.lines().into_iter().map(|row| format!("{}: {}", row.label, row.value.why().map_or_else(|| format!("{:?}", row.value), |why| why.state.words().to_owned()))).collect();
+        assert_eq!(&lines[2..], ["Name: Text(\"Not Recorded\")"], "the kind says Not Recorded in words once, after the rows, and adds no paragraph: {lines:?}");
         let whole = Tooltip::new("Eliminate Guerrillas", None, Vec::new(), Rect::new(0.0, 0.0, 1.0, 1.0));
         assert!(whole.lines().is_empty(), "a card whose texts are whole says nothing of it");
     }

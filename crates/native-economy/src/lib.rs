@@ -1,6 +1,5 @@
 pub mod contracts;
 pub mod contracts_view;
-pub mod detail;
 pub mod inventory;
 pub mod inventory_view;
 pub mod ledger;
@@ -30,6 +29,7 @@ pub mod fuel_branches;
 pub mod fuel_consumers;
 pub mod fuel_branches_view;
 pub mod fuel;
+pub mod fuel_day;
 pub mod fuel_view;
 #[cfg(test)]
 mod fuel_tests;
@@ -53,6 +53,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&fuel_branches::DATASET),
     dataset::Registration::Chain(&fuel_consumers::DATASET),
     dataset::Registration::Stream(&fuel::DATASET),
+    dataset::Registration::Chain(&fuel_day::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -71,4 +72,5 @@ pub static VIEWS: &[&views::View] = &[
     &fuel_branches_view::BARS_VIEW,
     &fuel_branches_view::TIME_VIEW,
     &fuel_view::DEFAULT,
+    &fuel_view::DAY,
 ];

@@ -62,6 +62,8 @@ pub const FACTION_LEFT: &str = "Left faction";
 pub const BECAME_SUBJECT: &str = "Became subject";
 pub const PROJECT_FINISHED: &str = "Project finished";
 pub const NUCLEAR_STRIKE: &str = "Nuclear strike";
+pub const AIR_ACE_EVENT: &str = "Air ace event";
+pub const ACE_UNTOLD: &str = "Whether this country event is an air ace event is not known";
 
 pub const NO_ITEM: &str = "This kind of event names no item";
 pub const NO_ROLE: &str = "No country in this role";
@@ -179,10 +181,10 @@ const INPUTS: [Input; 18] = [
 
 pub static FEED_LOG: Descriptor = Descriptor {
     name: "politics.feed",
-    version: 12,
+    version: 13,
     title: "Event feed",
     shape: Shape::Log,
-    key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
+    key: "One occurrence for every dated event the recording holds or derives of the kinds the feed lists: native war, peace, annexation, release, state and guarantee events, country, air ace or news events fired, options chosen, decisions, event windows, nuclear strikes, war starts, capitulations, inferred peace (amended when a late native peace arrives), faction joins and departures, subject relations and finished special projects; its child rows are the event's recorded details",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour of the event; on a child row, the hour the detail is dated").label("Date"),
         ColumnSpec::new("kind", CellKind::Text, "What happened, as the feed words it; on a child row, which detail").label("Kind"),
@@ -197,7 +199,7 @@ pub static FEED_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose holders are not known is dark and emits no events; an hour where any input table (feed events, nuclear strikes, countries, country links, war relations, capitulation, factions, faction members, subjects, slice reads, projects or project history) is not complete is dark and skips only the kinds that need it; an hour whose feed read in part (a recorded incomplete read or refused script families), whose event windows were not recorded, or whose inferred peace or unattributed war/capitulation/subject transition could not be resolved is dark and still lists proven events; an hour no session recorded is dark; a country no slot holds is not recorded naming why; when country appearance, political parties or event feed history are unavailable at the hour, affected decision names and mission lifecycle details are marked partial or not recorded naming why",
+    missing: "An hour whose holders are not known is dark and emits no events; an hour where any input table (feed events, nuclear strikes, countries, country links, war relations, capitulation, factions, faction members, subjects, slice reads, projects or project history) is not complete is dark and skips only the kinds that need it; an hour whose feed read in part (a recorded incomplete read or refused script families), whose event windows were not recorded, or whose inferred peace or unattributed war/capitulation/subject transition could not be resolved is dark and still lists proven events; an hour no session recorded is dark; a country no slot holds is not recorded naming why; when country appearance, political parties or event feed history are unavailable at the hour, affected decision names and mission lifecycle details are marked partial or not recorded naming why; where the recorded content's air ace on_action hooks cannot be read, a country event stays a country event marked partial naming why",
 };
 
 pub static DATASET: StreamDataset = StreamDataset { descriptor: &FEED_LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open };
@@ -561,12 +563,20 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
 
 pub fn named_shallow(facts: &Facts, cells: &[Cell], key: Option<&NameKey>) -> Option<Vec<Cell>> {
     let is_news = matches!(cells.get(column::KIND), Some(Cell::Text(text)) if text.text().map(Text::as_str) == Some("News event"));
-    if is_news {
-        return None;
-    }
-    let [date, _] = key?.list() else { return None };
+    let [date, event] = key?.list() else { return None };
+    let identity = if is_news {
+        let [NameKey::Code(words::EVENT), token, ..] = event.list() else { return None };
+        Cell::Text(words(token.text()?))
+    } else {
+        Cell::Empty
+    };
     let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
-    Some(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Empty, Cell::Empty])
+    Some(vec![Cell::Int(i64::from(context.date(date)?)), identity, Cell::Empty])
+}
+
+pub(crate) fn description_token(detail: &Child) -> Option<&str> {
+    let [NameKey::Code(words::DESCRIPTION), token, ..] = detail.named.as_ref()?.list() else { return None };
+    token.text()
 }
 
 pub const CHILD_NAMED: &[&str] = &["event"];
@@ -826,10 +836,10 @@ impl Firing {
         Ok(Self { born: i32_of(r)?, id: r.u64()?, date: i32_of(r)?, kind: r.u8()?, receiver: Party::take(r)?, event: NameKey::take(r)? })
     }
 
-    fn answered(self, option: &mut Occurrence, ordinal: Option<i64>) -> AmendEntry {
+    fn answered(self, kind: TextValue, option: &mut Occurrence, ordinal: Option<i64>) -> AmendEntry {
         let slots: Vec<_> = self.receiver.slot().into_iter().collect();
         let prior_index = slots.iter().copied().map(u64::from).collect();
-        let mut occurrence = Occurrence::new(self.date, label(self.kind).unwrap_or("Recorded event"), POLITICS, self.event, [self.receiver, Party::Nobody], slots);
+        let mut occurrence = Occurrence { kind, ..Occurrence::new(self.date, label(self.kind).unwrap_or("Recorded event"), POLITICS, self.event, [self.receiver, Party::Nobody], slots) };
         occurrence.answer(option, ordinal);
         AmendEntry { born: self.born, id: self.id, prior_index, occurrence }
     }
@@ -1720,7 +1730,17 @@ impl Feed {
             (code(words::EVENT, [optional(token.as_deref()), fired]), [receiver, Party::Nobody])
         };
         let involved = involved(parties.iter().map(Party::slot));
-        Occurrence { details, ..Occurrence::new(date, label(kind).unwrap_or("Recorded event"), category(kind), event, parties, involved) }
+        Occurrence { details, kind: self.scripted_kind(kind, token.as_deref()), ..Occurrence::new(date, label(kind).unwrap_or("Recorded event"), category(kind), event, parties, involved) }
+    }
+
+    fn scripted_kind(&self, kind: u8, token: Option<&str>) -> TextValue {
+        let worded = label(kind).unwrap_or("Recorded event");
+        let Some(token) = token.filter(|_| kind == code::SCRIPT_EVENT) else { return words(worded) };
+        match self.definitions.ace_event(token) {
+            Ok(true) => words(AIR_ACE_EVENT),
+            Ok(false) => words(worded),
+            Err(why) => partial(worded, &format!("{ACE_UNTOLD}: {why}")),
+        }
     }
 
     fn window(&self, events: &In<'_>, at: u32, date: i32) -> Occurrence {
@@ -1985,7 +2005,8 @@ impl Feed {
                     if let Some(index) = current {
                         born[index].occurrence.answer(&mut occurrence, ordinal);
                     } else if let Some(firing) = instance.and_then(|key| self.pending.remove(&key)) {
-                        amended.push(firing.answered(&mut occurrence, ordinal));
+                        let kind = self.scripted_kind(firing.kind, firing.event.list().get(1).and_then(NameKey::text));
+                        amended.push(firing.answered(kind, &mut occurrence, ordinal));
                     }
                 } else if let Some(key) = instance {
                     just_fired.insert(key, born.len());

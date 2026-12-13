@@ -143,7 +143,7 @@ fn encode_coverages(lines: Option<ProductionCoverage>, own: Option<ProductionCov
     format!("{};{};{}", encode_cov(lines), encode_cov(own), encode_cov(run))
 }
 
-fn decode_coverages(text: &str) -> Result<(Option<ProductionCoverage>, [Option<ProductionCoverage>; 2]), String> {
+pub(crate) fn decode_coverages(text: &str) -> Result<(Option<ProductionCoverage>, [Option<ProductionCoverage>; 2]), String> {
     let parts: Vec<&str> = text.split(';').collect();
     if parts.len() != 3 {
         return Err("Malformed coverage bundle".to_owned());

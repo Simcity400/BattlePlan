@@ -11,7 +11,7 @@ pub(crate) use widget_models::flow::model;
 mod tests;
 
 pub use facts::{Cols, EdgeFacts, Index, NodeFacts, Unaccounted, compose_edge, compose_node};
-pub use family::{Flow, OTHERS, tooltip};
+pub use family::{Flow, tooltip};
 pub use layout::{FlowLayout, FlowState, FlowTarget, Mark, Placed, Stop};
 pub use marks::{list_key, slide_key};
 pub use plan::{End, Entry, Link, Plan};

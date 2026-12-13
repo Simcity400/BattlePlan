@@ -216,7 +216,7 @@ pub fn hide(flows: &mut Flows, hidden: &[Arc<str>]) {
 fn drill_into(labels: &Labels, end: u64, suffix: &str) -> Option<DrillInto> {
     let tag = bare(labels, end)?;
     let name = labels.who(end).0.text().map_or_else(|| tag.clone(), |t| t.as_str().to_owned());
-    Some(DrillInto { ids: vec![Arc::from(tag.as_str())], title: Arc::from(format!("{name} {suffix}")), name: Arc::from(name) })
+    Some(DrillInto { ids: vec![Arc::from(tag.as_str())], title: Arc::from(format!("{name} {suffix}")), name: Arc::from(name), view: None })
 }
 
 fn drilled_slot(labels: &Labels, tag: &str) -> Result<u64, crate::Blocked> {

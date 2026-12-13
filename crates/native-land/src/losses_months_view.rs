@@ -18,8 +18,6 @@ pub const MANPOWER_STACK: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("source", "By Source"), ("army-group", "By Army Group")], default: "source" },
 };
 
-pub const DETAIL: &str = "army:losses-month";
-
 pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
@@ -30,11 +28,7 @@ const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let spec = if options.choice(MANPOWER_STACK.name) == "army-group" { &BY_GROUP } else { &MANPOWER };
-    let chart = month_bars(spec, options, slice, beside, hour)?;
-    match options.country(COUNTRY.name) {
-        Some(tag) => widget_models::time_chart::linked(chart, DETAIL, Some(tag)).map_err(views::not_built),
-        None => Ok(chart),
-    }
+    month_bars(spec, options, slice, beside, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
@@ -59,7 +53,7 @@ pub const LEDGER: OptionSpec = OptionSpec {
     name: EQUIPMENT_LEDGER.name,
     label: "Ledger",
     kind: OptionKind::Choice {
-        choices: &[("combat", "Lost In Combat"), ("attrition", "Lost To Attrition"), ("recovered", "Recovered"), ("enemy", "Enemy Losses Dealt")],
+        choices: &[("combat", "Lost In Combat"), ("attrition", "Lost To Attrition"), ("recovered", "Recovered"), ("enemy", "Destroyed")],
         default: "combat",
     },
 };
@@ -78,7 +72,7 @@ static LEDGERS: [(&str, MonthTable<'static>); 4] = [
     ("combat", equipment("Lost In Combat", "Nothing Lost In Combat", "{country} lost no equipment in combat in these months")),
     ("attrition", equipment("Lost To Attrition", "Nothing Lost To Attrition", "{country} lost no equipment to attrition in these months")),
     ("recovered", equipment("Recovered", "Nothing Recovered", "{country} recovered no equipment in these months")),
-    ("enemy", equipment("Enemy Losses Dealt", "No enemy losses dealt at this date.", "{country} destroyed no enemy equipment in these months")),
+    ("enemy", equipment("Destroyed", "Nothing Destroyed", "{country} destroyed no enemy equipment in these months")),
 ];
 
 fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {

@@ -416,6 +416,7 @@ pub struct Inputs {
     updating: Option<app_base::ui_types::UpdatingRecording>,
     map_tile: Option<Rect>,
     grid_height: f32,
+    grid_inset: f32,
     spots: Vec<crate::arrange::Spot>,
     unavailable: BTreeMap<app_state::layout::ViewRef, String>,
     header: Option<Header>,
@@ -435,10 +436,10 @@ impl Inputs {
             map_loading: _,
             page_note: _,
             map_pane_cut: _,
-            pin_calendar,
-            updating,
+           updating,
             map_tile: _,
             grid_height: _,
+            grid_inset: _,
             semantics: _,
             spots: _,
             tooltips,
@@ -472,7 +473,7 @@ impl Inputs {
             full_screen: _,
             agent,
         } = shown;
-        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && pin_calendar.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && updating.is_none() && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -488,6 +489,7 @@ impl Inputs {
             updating: shown.updating.cloned(),
             map_tile: shown.map_tile,
             grid_height: shown.grid_height,
+            grid_inset: shown.grid_inset,
             spots: shown.spots.to_vec(),
             unavailable: shown.unavailable.clone(),
             header: shown.header.map(Header::of),
@@ -511,6 +513,7 @@ impl Inputs {
             && self.updating.as_ref() == shown.updating
             && self.map_tile == shown.map_tile
             && self.grid_height == shown.grid_height
+            && self.grid_inset == shown.grid_inset
             && spots_same(&self.spots, shown.spots, shown.pointer.or(hover))
             && self.unavailable == *shown.unavailable
             && match (&self.header, shown.header) {

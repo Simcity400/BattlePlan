@@ -28,7 +28,7 @@ use widget_models::bars::{BarsModel, Bind};
 use widget_data::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Lead, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use options::{Choices, CountryColours, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Lead, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 pub const MEASURE: &str = "Measure";
@@ -137,6 +137,7 @@ impl WindowSide {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Beside<'a> {
+    country_colours: Option<&'a CountryColours>,
     reads: &'a [Read],
     sides: &'a [Side],
     window_reads: &'a [Read],
@@ -144,14 +145,19 @@ pub struct Beside<'a> {
 }
 
 impl<'a> Beside<'a> {
-    pub const NONE: Beside<'static> = Beside { reads: &[], sides: &[], window_reads: &[], windows: &[] };
+    pub const NONE: Beside<'static> = Beside { country_colours: None, reads: &[], sides: &[], window_reads: &[], windows: &[] };
 
     pub fn new(reads: &'a [Read], sides: &'a [Side]) -> Self {
-        Beside { reads, sides, window_reads: &[], windows: &[] }
+        Beside { reads, sides, ..Self::NONE }
     }
 
     pub fn with_windows(reads: &'a [Read], sides: &'a [Side], window_reads: &'a [Read], windows: &'a [WindowSide]) -> Self {
-        Beside { reads, sides, window_reads, windows }
+        Beside { reads, sides, window_reads, windows, country_colours: None }
+    }
+
+    pub fn for_options(mut self, options: &'a Options) -> Self {
+        self.country_colours = options.country_colours();
+        self
     }
 
     pub fn of(&self, dataset: &Descriptor) -> Option<&'a Side> {
@@ -356,6 +362,10 @@ impl View {
         if self.family == Family::Bars && self.view == "race" {
             looks.push(&common::RANK_CHANGES);
         }
+        let countries = |kind: &OptionKind| matches!(kind, OptionKind::Country | OptionKind::Countries | OptionKind::Shown { kind: options::Plain::Country | options::Plain::Countries, .. });
+        if self.family != Family::Upgrades && self.options.iter().any(|spec| countries(&spec.kind)) {
+            looks.push(&common::NAMES);
+        }
         looks
     }
 
@@ -366,6 +376,7 @@ impl View {
         for (name, value) in given {
             match (looks.iter().find(|spec| spec.name == name), value) {
                 (Some(spec), OptionValue::Toggle(on)) if spec.name == common::HIGHLIGHT.name => look.emphasis = on,
+                (Some(spec), OptionValue::Toggle(on)) if spec.name == common::NAMES.name => look.names = on,
                 (Some(_), OptionValue::Toggle(on)) => look.cues = on,
                 (Some(spec), _) => return Err(ViewError::Option(OptionError::Invalid { option: spec.name, why: "a value of another kind" })),
                 (None, value) => rest.push((name, value)),
@@ -469,7 +480,7 @@ impl View {
     }
 }
 
-pub static VIEWS: &[&View] = &[&army_size::RACE, &army_size::MIX, &army_size::TABLE, &lines::ARMY_LINES, &factories::RACE, &factories::MIX, &factories::COUNTRY_VIEW, &lines::FACTORY_LINES];
+pub static VIEWS: &[&View] = &[&army_size::RACE, &army_size::MIX, &army_size::TABLE, &lines::ARMY_LINES, &factories::RACE, &factories::MIX, &factories::COUNTRY_VIEW, &factories::SOURCES_OVER_TIME, &lines::FACTORY_LINES];
 
 #[cfg(test)]
 mod tests;

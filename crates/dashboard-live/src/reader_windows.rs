@@ -767,7 +767,10 @@ pub fn log(on: &OnReader, decl: &'static Decl, registration: Registration, insta
     };
     let ask = log_ask.ask();
     let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
-    let cursor = forms::page_with_cursor_shallow(on.reader(), on.line(), generation, &form, hour, &ask, prev, !log_ask.shallow).map_err(refusal)?;
+    let cursor = match &log_ask.feed_kinds {
+        Some(kinds) => forms::feed_page(on.reader(), on.line(), generation, &form, hour, (&ask, kinds), prev),
+        None => forms::page_with_cursor_shallow(on.reader(), on.line(), generation, &form, hour, &ask, prev, !log_ask.shallow),
+    }.map_err(refusal)?;
     on.counted(4, 0, 0);
     let first = span.first();
     let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());

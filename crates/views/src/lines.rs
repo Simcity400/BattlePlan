@@ -35,7 +35,7 @@ fn choice_label(spec: &OptionSpec, options: &Options) -> &'static str {
 static FACTORY_PARTS: LazyLock<Vec<(&'static str, u32, Vec<Drawn>)>> = LazyLock::new(|| {
     let mut out = Vec::new();
     for (types, groups) in FACTORY_TYPES {
-        for mode in [dataset::factories::PART_BUILT, dataset::factories::PART_AVAILABLE, dataset::factories::PART_TOP_BAR] {
+        for mode in [dataset::factories::PART_BUILT, dataset::factories::PART_AVAILABLE] {
             let Some(total) = dataset::factories::series_part(types, mode) else { continue };
             let mut drawn: Vec<Drawn> = vec![(total, Role::Primary, "")];
             for &g in groups.iter() {
@@ -52,7 +52,6 @@ static FACTORY_PARTS: LazyLock<Vec<(&'static str, u32, Vec<Drawn>)>> = LazyLock:
 fn factory_mode(options: &Options) -> u32 {
     match options.choice(MODE.name) {
         "built" => dataset::factories::PART_BUILT,
-        "top-bar" => dataset::factories::PART_TOP_BAR,
         _ => dataset::factories::PART_AVAILABLE,
     }
 }
@@ -67,9 +66,13 @@ fn factory_lines(options: &Options, beside: &Beside<'_>) -> Lines {
     let found = FACTORY_PARTS.iter().find(|(t, m, _)| *t == types && *m == mode);
     let lines = match found {
         Some((_, _, drawn)) => Lines::ranked(options, beside, drawn.as_slice(), drawn[0].0),
-        None => Lines::part(options, beside, dataset::factories::series_part(types, mode).unwrap_or(mode)),
+        None => Lines::part(options, beside, dataset::factories::series_part(types, mode).unwrap_or_default()),
     };
-    lines.unit(FACTORIES_UNIT)
+    match options.countries(COUNTRIES.name) {
+        [one] => lines.opens(widget_data::drill::Sibling::new(crate::factories::COUNTRY_VIEW.view, &[(crate::common::COUNTRY.name, one)])),
+        _ => lines,
+    }
+    .unit(FACTORIES_UNIT)
 }
 
 fn army_measure(options: &Options, beside: &Beside<'_>) -> (Look, Lines) {

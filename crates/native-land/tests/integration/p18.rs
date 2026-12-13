@@ -233,7 +233,7 @@ fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_sa
     assert!((stepping.project)(&none, &line_slice, &beside, hour).is_err(), "it shows one chosen country");
 
     let lines = options(None);
-    assert_eq!(view.sources(&lines).unwrap()[0].to_string(), "land.army?count=owner&parts=line", "by default the breakdown is line battalions by unit group");
+    assert_eq!(view.sources(&lines).unwrap()[0].to_string(), "land.army?count=host&parts=line", "by default the breakdown is line battalions by unit group");
     let model = (stepping.project)(&lines, &line_slice, &beside, hour).unwrap();
     assert_eq!((model.spec().form, model.spec().measure.as_ref()), (Form::Stacked, "Line Battalions"));
     let unsplit = format!("part{}", dataset::parts::UNSPLIT);
@@ -275,7 +275,7 @@ fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_sa
     let (none_sides, none_slice) = (sides("none"), make_slice(&mut replayed(&campaign, "none", hour), 0, hour).0);
     for (measure, label) in [("manpower", "Fielded Manpower"), ("divisions", "Divisions"), ("strength", "Strength")] {
         let chosen = options(Some(measure));
-        assert_eq!(view.sources(&chosen).unwrap()[0].to_string(), "land.army?count=owner&parts=none");
+        assert_eq!(view.sources(&chosen).unwrap()[0].to_string(), "land.army?count=host&parts=none");
         let model = (stepping.project)(&chosen, &none_slice, &Beside::new(view.beside(), &none_sides), hour).unwrap();
         assert_eq!(model.keys().count(), 0, "{measure}: no band is drawn");
         let said = model.spec().empty.as_ref().map(|e| (e.label(), e.why()));

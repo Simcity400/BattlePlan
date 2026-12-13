@@ -5,7 +5,7 @@ use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_models::card::{CardBuilder, CardModel, StateMark};
-use widget_data::date::format_day;
+use widget_data::date::{format_day, format_game_day};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Fixed, Format, TextValue, Value};
 
@@ -91,10 +91,6 @@ fn missing(why: &str) -> TextValue {
     TextValue::NotRecorded(reason(why))
 }
 
-pub fn days_left(completion: i32, hour: i32) -> i64 {
-    (i64::from(completion) - i64::from(hour)).max(0).saturating_add(23) / 24
-}
-
 fn state_of(row: &[Cell], c: &Columns, hour: i32) -> (GoalState, Option<String>) {
     let war = value(&row[c.at_war]);
     let at_war = match whole(&war) {
@@ -166,7 +162,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let completion = whole(&completes).ok().and_then(|hour| i32::try_from(hour).ok());
         let item = decorate(builder.item(key, title(row, &c)), row, &c).meter(paid, cost);
         let item = match (&paused, completion) {
-            (Ok(0), Some(completion)) => item.figure("Due", known(&format!("Due {}", format_day(due(completion, hour))))),
+            (Ok(0), Some(completion)) => item.figure("Due", known(&format!("Due {}", format_game_day(completion)))),
             (Ok(0), None) if matches!(completes, Value::NotApplicable(_)) => item.figure("Due", known(NO_COMPLETION_DATE)),
             (Ok(0), None) => item.figure("Due", missing(COST_NOT_RECORDED)),
             (Ok(_), _) => item,
@@ -182,11 +178,6 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         builder.list("none", None, Vec::new(), known(NONE));
     }
     builder.build().map_err(views::not_built)
-}
-
-fn due(completion: i32, hour: i32) -> i32 {
-    let days = days_left(completion, hour).saturating_mul(24);
-    hour.saturating_add(i32::try_from(days).unwrap_or(i32::MAX))
 }
 
 pub fn paid(progress: &Value, cost: &Value) -> (Value, Value) {
@@ -324,6 +315,10 @@ mod tests {
         let paying = baked.card(Some("KQB"), 1).unwrap();
         assert_eq!(mark(&paying, "KQB#1/justify/0"), Some(StateMark::Running));
         assert!(words(&paying, "KQB#1/justify/0", col::FIGURE).is_some_and(|due| due.starts_with("Due ")), "a justification being paid is due on a date");
+        for hour in [3, 4] {
+            let with_end = baked.card(Some("KQB"), hour).unwrap();
+            assert_eq!(words(&with_end, "KQB#1/justify/0", col::FIGURE), Some(format!("Due {}", format_day(40 * 24))), "a recorded deadline stays put as the clock advances");
+        }
 
         let unread = baked.card(Some("KQA"), 4).unwrap();
         assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is")), "war not read is said, not guessed");

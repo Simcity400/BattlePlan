@@ -280,6 +280,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
 
     let mut b = TimelineBuilder::new(hour, first);
+    b.plated_art();
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }

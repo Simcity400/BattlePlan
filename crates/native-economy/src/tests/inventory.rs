@@ -97,9 +97,5 @@ fn market_inventory_view_shows_seller_equipment_amount_and_level_sorted_by_amoun
     let at = model.rows().position(&RowKey::from("100:1002")).unwrap();
     assert!(matches!(model.rows().cell(at, model.column("level").unwrap()), TableCell::Text(TextValue::NotRecorded(_), _)), "a level the app does not know shows as not recorded");
     assert!(INVENTORY_VIEW.options.is_empty());
-    for row in 0..model.len() {
-        let info = model.rows().info(row);
-        let detail = info.detail.as_ref().expect("every listing row opens the market window");
-        assert_eq!((&*detail.detail, &*detail.subject), (crate::market::DETAIL, format!("{}{}", crate::market::INVENTORY_SUBJECT, model.rows().key(row).as_str()).as_str()));
-    }
+    assert!((0..model.len()).all(|row| model.rows().info(row).detail.is_none()), "a listing row opens no popup: the row and its hover show the listing");
 }

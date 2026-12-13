@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use scene_marks::{Point as Point2, Rect};
 use widget_core::list::ListRules;
 use widget_core::model::RowKey;
@@ -7,10 +9,12 @@ use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, TextValue, Value};
 
 use crate::facts::{Said, formatted, said_at, said_hovered, said_last};
-use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Exactly, Pin, Zoom};
+use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Exactly, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, Role, TimeChartModel, col};
 use widget_core::model::Paint;
+
+const HOUR_STEP: &str = "h:";
 use crate::months::{self, MonthsPlace};
 
 pub struct TimeChart;
@@ -60,13 +64,17 @@ impl Family for TimeChart {
         reduce(model, layout, state, input, cx)
     }
 
+    fn wheels(layout: &ChartLayout, at: Point2) -> bool {
+        in_plot(layout, at)
+    }
+
     fn pointed(_: &TimeChartModel, state: &ChartState, layout: &ChartLayout) -> Option<ChartTarget> {
         let shown = state.pointed();
         if layout.months.is_some() {
             return shown;
         }
         match (&shown, &layout.hover, layout.pointer) {
-            (Some(ChartTarget::Hour(_)), Some(h), Some(px)) if state.pinned.is_none() && state.pointer_x == Some(px) && holds(layout, h.at) => Some(ChartTarget::Hour(h.hour)),
+            (Some(ChartTarget::Hour(_)), Some(h), Some(px)) if state.pointer_x == Some(px) && holds(layout, h.at) => Some(ChartTarget::Hour(h.hour)),
             _ => shown,
         }
     }
@@ -92,7 +100,8 @@ impl Family for TimeChart {
     }
 
     fn stops(_: &TimeChartModel, layout: &ChartLayout) -> Vec<(ChartTarget, Rect)> {
-        layout.readout.as_ref().map(|r| (ChartTarget::Readout, r.rect)).into_iter().chain(layout.legend.as_ref().map(|(_, _, hits)| hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)).cloned().collect::<Vec<_>>()).unwrap_or_default()).collect()
+        let Some((_, _, hits)) = layout.legend.as_ref().filter(|_| layout.readout.is_none()) else { return Vec::new() };
+        hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread)).cloned().collect()
     }
 
     fn tooltip(model: &TimeChartModel, layout: &ChartLayout, target: &ChartTarget, posed: Option<Rect>) -> Option<Tooltip> {
@@ -145,10 +154,6 @@ impl Family for TimeChart {
         leave(state)
     }
 
-    fn pinned(state: &ChartState, target: &ChartTarget) -> bool {
-        state.pinned.as_ref().is_some_and(|p| p.target() == *target)
-    }
-
     fn part_not_recorded(model: &TimeChartModel) -> Option<std::sync::Arc<str>> {
         layout::part_not_recorded(model)
     }
@@ -159,18 +164,8 @@ impl Family for TimeChart {
 }
 
 fn hovered_at(model: &TimeChartModel, l: &ChartLayout, at: Point2, over: Option<&Hit<ChartTarget>>) -> <TimeChart as Family>::Hover {
-    let hour = under(model, l, at, over).map(|p| p.hour);
+    let hour = under(model, l, at, over);
     (over.map(|h| h.target.clone()), hour, hour.map(|_| at.x), hour.map(|_| at.y))
-}
-
-fn opening(model: &TimeChartModel, s: &ChartState, hour: i32, cx: &Ctx<'_>) -> Option<Intent> {
-    let detail = model.spec().detail.as_deref().filter(|detail| cx.offers(detail))?;
-    let line = s.focus.as_ref().or(s.line.as_ref()).or_else(|| model.keys().next())?;
-    let subject = match model.spec().subject.as_deref() {
-        Some(fixed) => format!("{fixed}/{}", line.as_str()),
-        None => line.as_str().to_owned(),
-    };
-    Some(Intent::OpenDetail(widget_core::family::Open::new(detail, subject).at(hour)))
 }
 
 fn holds(l: &ChartLayout, at: f32) -> bool {
@@ -200,7 +195,7 @@ fn hour_tooltip(model: &TimeChartModel, l: &ChartLayout, hour: i32, column: Rect
 
 fn hours(model: &TimeChartModel, l: &ChartLayout) -> (i32, i32) {
     let o = model.origin();
-    (o.saturating_add(l.window.0.floor() as i32), o.saturating_add(l.window.1.ceil() as i32))
+    (o.saturating_add(l.window.0.floor() as i32), o.saturating_add(l.window.1.ceil() as i32).min(model.hour()))
 }
 
 fn zoom_to(model: &TimeChartModel, a: f64, span: f64, cx: &Ctx<'_>) -> Zoom {
@@ -228,13 +223,20 @@ fn gap_hours(model: &TimeChartModel, key: &RowKey) -> Option<(i32, i32)> {
     model.gap(key).map(|g| (g.first, g.last.unwrap_or(model.hour()).min(model.hour())))
 }
 
-pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&Hit<ChartTarget>>) -> Option<Pin> {
+fn in_plot(l: &ChartLayout, at: Point2) -> bool {
+    l.readout.is_none() && l.plot.contains(at)
+}
+
+pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&Hit<ChartTarget>>) -> Option<i32> {
+    let last = l.covered.saturating_sub(1) as f32;
     if let Some(p) = &l.panels {
         let (_, offset) = p.at(at)?;
-        let hour = l.origin.saturating_add(offset.round() as i32).clamp(model.first(), model.hour());
-        return Some(Pin { hour, gap: None });
+        return (offset.round() <= last).then(|| l.origin.saturating_add(offset.round() as i32).clamp(model.first(), model.hour()));
     }
-    if !l.plot.contains(at) {
+    if !in_plot(l, at) {
+        return None;
+    }
+    if l.months.is_none() && l.window.1 > last && at.x >= l.to_px(f32::midpoint(last, last + 1.0)) {
         return None;
     }
     let over = hit.map(|h| &h.target);
@@ -246,28 +248,26 @@ pub fn under(model: &TimeChartModel, l: &ChartLayout, at: Point2, hit: Option<&H
         }
         _ => l.hour_at(at.x),
     };
-    let gap = match over {
-        Some(ChartTarget::Gap(k)) => gap_hours(model, k).map(|span| (k, span)),
-        _ => None,
-    };
-    Some(match gap {
-        Some((k, (a, z))) => Pin { hour: h.clamp(a, z.max(a)), gap: Some(k.clone()) },
-        None => Pin { hour: h, gap: None },
+    Some(match over.and_then(|over| if let ChartTarget::Gap(k) = over { gap_hours(model, k) } else { None }) {
+        Some((a, z)) => h.clamp(a, z.max(a)),
+        None => h,
     })
 }
 
 fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
+    if l.readout.is_some() {
+        return matches!(t, ChartTarget::Readout);
+    }
     let legend = |t: &ChartTarget| l.legend.as_ref().is_some_and(|(_, _, hits)| hits.iter().any(|(x, _)| x == t));
     match t {
         ChartTarget::Plot => true,
-        ChartTarget::Hour(_) => false,
+        ChartTarget::Hour(_) | ChartTarget::Readout => false,
         ChartTarget::Legend(k) => legend(t) || l.panels.as_ref().is_some_and(|p| p.entries.iter().any(|e| e.id.as_deref() == Some(k.as_str()))),
         ChartTarget::LegendMore | ChartTarget::Unread => legend(t),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
         ChartTarget::Gap(k) => l.gaps.iter().any(|g| &g.key == k),
-        ChartTarget::Readout => l.readout.is_some(),
     }
 }
 
@@ -293,20 +293,17 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     let inside = |h: &i32| (first..=last).contains(h);
     let line = |k: &RowKey| model.has_line(k);
     let mut s = state.clone();
+    if l.readout.is_some() {
+        s.drag = None;
+        s.cursor = None;
+        s.hover = None;
+    }
     s.hover = s.hover.filter(inside);
     s.pointer_y = s.pointer_y.filter(|_| s.hover.is_some());
     s.pointer_x = s.pointer_x.filter(|_| s.hover.is_some());
     s.cursor = s.cursor.filter(inside);
-    s.pinned = s
-        .pinned
-        .take()
-        .and_then(|p| match p.gap {
-            None => Some(p),
-            Some(k) => gap_hours(model, &k).map(|(a, z)| Pin { hour: p.hour.clamp(a, z.max(a)), gap: Some(k) }),
-        })
-        .filter(|p| inside(&p.hour));
     s.drag = s.drag.take().and_then(|d| match rebased(Zoom::Window(d.window.0, d.window.1), first, last) {
-        Zoom::Window(a, z) => Some(Drag { window: (a, z), pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d }),
+        Zoom::Window(a, z) => Some(Drag { window: (a, z), pressed: d.pressed.filter(inside), ..d }),
         Zoom::Whole => None,
     });
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
@@ -328,15 +325,20 @@ fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: boo
     if forward { found.min() } else { found.max() }
 }
 
-fn drill(s: &mut ChartState, hour: i32) {
-    s.drill = Some(game_base::calendar::month_year(game_base::calendar::month_index(hour)).0);
-    s.pinned = None;
-    s.cursor = None;
-    s.hover = None;
+fn activate_hour(model: &TimeChartModel, l: &ChartLayout, s: &mut ChartState, hour: i32) -> Option<Intent> {
+    if l.months.as_ref().is_some_and(MonthsPlace::drills) {
+        s.drill = Some(game_base::calendar::month_year(game_base::calendar::month_index(hour)).0);
+        s.cursor = None;
+        s.hover = None;
+        return None;
+    }
+    let opens = model.spec().point.as_ref()?;
+    let day: Arc<str> = Arc::from(widget_core::date::format_day(hour));
+    Some(Intent::Drill(widget_core::drill::Into { ids: vec![Arc::from(format!("{HOUR_STEP}{hour}"))], name: Arc::clone(&day), title: day, view: Some(opens.clone().at(hour)) }))
 }
 
 pub fn leave(state: &ChartState) -> ChartState {
-    ChartState { drill: state.root, pinned: None, cursor: None, hover: None, ..state.clone() }
+    ChartState { drill: state.root, cursor: None, hover: None, ..state.clone() }
 }
 
 fn month_step(m: &MonthsPlace, from: i32, forward: bool) -> Option<i32> {
@@ -386,17 +388,16 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             s.over = None;
             s.drag = None;
         }
-        Input::Press { at, over, button: Button::Primary } if l.plot.contains(*at) => {
-            let pin = under(model, l, *at, over.as_ref()).filter(|_| matches!(over.as_ref().map(|h| &h.target), Some(ChartTarget::Plot | ChartTarget::Gap(_))));
-            s.drag = Some(Drag { x: at.x, window: shown(model, l, s.zoom), moved: false, pin });
+        Input::Press { at, over, button: Button::Primary } if in_plot(l, *at) => {
+            let pressed = under(model, l, *at, over.as_ref()).filter(|_| matches!(over.as_ref().map(|h| &h.target), Some(ChartTarget::Plot | ChartTarget::Gap(_))));
+            s.drag = Some(Drag { x: at.x, window: shown(model, l, s.zoom), moved: false, pressed });
         }
         Input::Press { .. } => {}
         Input::Release { .. } if s.drag.as_ref().is_some_and(|d| d.moved) => s.drag = None,
         Input::Release { over, button: Button::Primary, .. } => {
-            let pressed = s.drag.take().and_then(|d| d.pin);
+            let pressed = s.drag.take().and_then(|d| d.pressed);
             match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_open = !s.legend_open,
-                Some(ChartTarget::Readout) => intents.push(Intent::Control(widget_core::frame::FrameControl::Expand)),
                 Some(ChartTarget::Legend(k)) => {
                     let entries = l.legend.as_ref().map(|(_, e, _)| e.as_slice()).or_else(|| l.panels.as_ref().map(|p| p.entries.as_slice())).unwrap_or_default();
                     intents.extend(widget_core::legend_toggle::intent(&model.spec().hidden, &widget_core::legend_toggle::ids(entries), k.as_str()));
@@ -404,33 +405,17 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 Some(ChartTarget::Label(k)) => {
                     s.focus = if s.focus.as_ref() == Some(k) { None } else { Some(k.clone()) };
                 }
-                Some(ChartTarget::Marker(k)) => {
-                    let t = &model.markers;
-                    if let (Some(i), Some(c)) = (t.position(k), t.column(col::HOUR))
-                        && let Some(h) = t.get(i, c).and_then(|cell| cell.int()).and_then(|h| i32::try_from(h).ok())
-                    {
-                        intents.push(Intent::Seek { hour: h });
-                    }
-                }
-                Some(ChartTarget::Plot | ChartTarget::Gap(_)) if l.months.as_ref().is_some_and(MonthsPlace::drills) => {
-                    if let Some(p) = pressed {
-                        drill(&mut s, p.hour);
-                    }
-                }
                 Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
-                    if let Some(p) = pressed {
-                        match opening(model, &s, p.hour, cx).filter(|_| p.gap.is_none()) {
-                            Some(open) => intents.push(open),
-                            None => s.pinned = if s.pinned.as_ref() == Some(&p) { None } else { Some(p) },
-                        }
+                    if let Some(hour) = pressed {
+                        intents.extend(activate_hour(model, l, &mut s, hour));
                     }
                 }
-                Some(ChartTarget::Hour(_) | ChartTarget::MarkerGap(_) | ChartTarget::Unread) | None => {}
+                Some(ChartTarget::Readout | ChartTarget::Hour(_) | ChartTarget::Marker(_) | ChartTarget::MarkerGap(_) | ChartTarget::Unread) | None => {}
             }
         }
         Input::Release { .. } => {}
         Input::Wheel { at, delta, .. } => {
-            if delta.y != 0.0 && l.plot.contains(*at) {
+            if delta.y != 0.0 && in_plot(l, *at) {
                 let (a, z) = shown(model, l, s.zoom);
                 let ratio = f64::from(cx.styles.time_chart.wheel_zoom_ratio);
                 let factor = if delta.y > 0.0 { ratio } else { ratio.recip() };
@@ -443,7 +428,8 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 s.zoom = Some(zoom_to(model, pivot - (pivot - a) * span / old, span, cx));
             }
         }
-        Input::Key { nav, .. } => {
+        Input::Key { .. } if l.readout.is_some() => {}
+        Input::Key { nav, mods, .. } => {
             let line = s.line.clone();
             let from = s.cursor.unwrap_or(l.hour);
             let first = model.first();
@@ -474,27 +460,13 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         s.cursor.get_or_insert(from);
                     }
                 }
-                Nav::Activate if l.months.as_ref().is_some_and(MonthsPlace::drills) && s.shown_hour().is_some() => {
+                Nav::Activate if !mods.ctrl && !mods.alt => {
                     if let Some(hour) = s.shown_hour() {
-                        drill(&mut s, hour);
+                        intents.extend(activate_hour(model, l, &mut s, hour));
                     }
-                }
-                Nav::Activate if s.cursor.and_then(|hour| opening(model, &s, hour, cx)).is_some() => {
-                    if let Some(open) = s.cursor.and_then(|hour| opening(model, &s, hour, cx)) {
-                        intents.push(open);
-                    }
-                }
-                Nav::Activate | Nav::Pin => {
-                    s.pinned = match (s.pinned.take(), s.pointed(), s.shown_hour()) {
-                        (Some(_), ..) => None,
-                        (None, Some(ChartTarget::Gap(k)), Some(hour)) => Some(Pin { hour, gap: Some(k) }),
-                        (None, Some(ChartTarget::Hour(hour)), _) => Some(Pin { hour, gap: None }),
-                        (None, ..) => None,
-                    };
                 }
                 Nav::Escape if s.drill.is_some() => s = leave(&s),
                 Nav::Escape => {
-                    s.pinned = None;
                     s.cursor = None;
                     s.line = None;
                     s.focus = None;
@@ -712,13 +684,25 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let nearest = l.hover.as_ref().and_then(|x| x.nearest.as_ref());
     let parted = model.spec().form == Form::Lines && model.has_parts();
     let mut said: Vec<(&RowKey, Said<'_>)> = model.keys().filter(|key| model.role(key) != Role::Part).filter(|key| l.panels.is_none() || Some(*key) == nearest).filter_map(|key| Some((key, said_hovered(model, exact, key, h)?))).collect();
-    let ranged = said.iter().any(|(_, s)| s.range);
-    if model.spec().form == Form::Lines {
-        said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
-    }
-    let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
     let exact_read = exact.and_then(|e| e.read.as_ref().ok());
     let unheld = |key: &RowKey| exact_read.is_some_and(|r| !r.has_line(key));
+    let stacked = model.spec().form != Form::Lines;
+    let summed = stacked.then(|| match (model.spec().form == Form::Share, exact_read) {
+        (true, _) => None,
+        (false, Some(exact_read)) => Some(read_sum(model, exact_read, &said, h)),
+        (false, None) => Some(stack_sum(model, &said, h)),
+    });
+    let crowded = stacked && said.len() > l.tip_rows;
+    if crowded {
+        said.retain(|(key, s)| !unheld(key) && s.measured != Some(Fixed::ZERO));
+    }
+    let ranged = said.iter().any(|(_, s)| s.range);
+    if crowded || !stacked {
+        said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
+    } else {
+        said.reverse();
+    }
+    let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
     let lines: Vec<TipRow> = said
         .iter()
         .enumerate()
@@ -736,18 +720,16 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         widget_core::missing::met(why, None, Some(h));
     }
     let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));
-    let stacked = model.spec().form != Form::Lines;
     let mut rows = Vec::with_capacity(lines.len() + 1);
     if stacked {
-        let total = match (&shares, exact_read) {
+        let total = match (&shares, summed.flatten()) {
             (Some((_, total)), _) => Value::known(*total),
-            (None, Some(exact_read)) => read_sum(model, exact_read, &said, h),
+            (None, Some(total)) => total,
             (None, None) => stack_sum(model, &said, h),
         };
         rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
     }
-    let ordered: Vec<(&(&RowKey, Said<'_>), TipRow)> = if stacked { said.iter().zip(lines).rev().collect() } else { said.iter().zip(lines).collect() };
-    for ((key, _), row) in ordered {
+    for ((key, _), row) in said.iter().zip(lines) {
         let focused = parted && Some(*key) == nearest;
         rows.push(if focused { row.strong() } else { row });
         if focused {
@@ -780,7 +762,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()))
         }
         ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),
-        ChartTarget::Readout => None,
+        ChartTarget::Readout => l.readout.as_ref().filter(|r| r.said.truncated || r.said.width <= 0.0).map(|r| Tooltip::new(r.spoken.clone(), None, Vec::new(), r.rect)),
         ChartTarget::Unread => {
             let m = l.months.as_ref()?;
             let anchor = l.legend.as_ref().and_then(|(_, _, hits)| hits.iter().find(|(t, _)| t == target).map(|(_, r)| *r)).unwrap_or(l.plot);

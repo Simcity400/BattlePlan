@@ -77,7 +77,7 @@ pub enum Mark {
     Area { piece: Piece, rect: Rect },
     Said { key: Key, rect: Rect, name: String, value: String },
     Outline { key: Key, rect: Rect, colour: Color, radius: f32 },
-    Toggle { key: Key, rect: Rect, name: String, hidden: bool },
+    Toggle { key: Key, rect: Rect, name: String, id: Arc<str>, hidden: bool },
     Shown { subject: Arc<str>, fact: &'static str, shown: Seen },
 }
 
@@ -281,7 +281,7 @@ pub fn key(kind: &'static str, p: &Piece) -> Key {
 }
 
 pub fn hovered(state: &BreakdownState) -> Option<&Piece> {
-    state.list.pinned.as_ref().or(state.list.hover.as_ref()).or(if state.list.keyboard { state.list.focus.as_ref() } else { None })
+    state.list.hover.as_ref().or(if state.list.keyboard { state.list.focus.as_ref() } else { None })
 }
 
 pub fn share_drawn(s: &Shown) -> Option<String> {
@@ -693,27 +693,30 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         tops.push((y, h));
         y += h;
     }
-    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten, None);
+    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten);
     let (scroll, whole) = {
         let track = widget_core::list::spans(&tops, extent, rect.height());
         let scroll = track.clamp(c.state.list.scroll.at());
         (scroll, track.window(scroll))
     };
-    let format = &c.model.spec.0.format;
     let amounts: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).drawn).collect();
     let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
-    let _ = format;
     let share_x1 = (rect.x0 + list_natural(c, cols).0).min(rect.x1);
     let share_w = if cols.share { st.share_width } else { 0.0 };
     let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
     let count_label = c.model.spec.0.count_label.as_deref();
-    let mut rows = Vec::with_capacity(specs.len());
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
     let last_visible = tops.partition_point(|(t, _)| *t < scroll + whole);
-    let mut pending = Vec::with_capacity(specs.len());
+    let drawn = first_visible.saturating_sub(1)..=last_visible;
+    let mut pending = Vec::new();
+    let mut names_fit = true;
     for (n, (s, &(top, h))) in specs.iter().zip(&tops).enumerate() {
         entries.push(Entry { piece: s.shown.piece.clone(), name: s.shown.name.clone(), span: (top, h) });
+        let flag = flag_of(c, s.shown);
+        if !drawn.contains(&n) && (!names_fit || flag.is_none()) {
+            continue;
+        }
         let mut marks = Vec::new();
         let p = &s.shown.piece;
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
@@ -765,20 +768,23 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let partial = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::partial_name).is_some();
         let dot_room = if partial { st.dot_size + st.dot_gap } else { 0.0 };
         let font = if s.bold { st.open_name_font } else { st.name_font };
-        let flagged = flag_of(c, s.shown).is_some();
-        if let Some(art) = flag_of(c, s.shown) {
+        let flagged = flag.is_some();
+        if let Some(art) = flag {
             let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
             marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: widget_core::art::flag_radius(c.cx) });
             x += st.flag_w + st.art_gap;
         }
         let name_room = (right_edge - st.value_gap - x - dot_room).max(0.0);
-        pending.push((n, s, top, h, marks, figures, x, name_room, font, flagged, partial, amount));
-    }
-    let names = widget_core::ctx::FlagSet::all(pending.iter().filter(|r| r.9).all(|r| cx.flag_set([(r.1.shown.name.as_str(), r.7)], r.8).named()));
-    for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, partial, amount) in pending {
-        if n < first_visible.saturating_sub(1) || n > last_visible {
-            continue;
+        if flagged && names_fit {
+            names_fit = cx.names_fit(&s.shown.name, font, name_room);
         }
+        if drawn.contains(&n) {
+            pending.push((n, s, top, h, marks, figures, x, name_room, font, flagged, partial, amount));
+        }
+    }
+    let names = widget_core::ctx::FlagSet::all(names_fit);
+    let mut rows = Vec::with_capacity(pending.len());
+    for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, partial, amount) in pending {
         let p = &s.shown.piece;
         let t = cx.fit_name(&s.shown.name, font, name_room, flagged, names);
         let unnamed = s.shown.row.and_then(|i| level::name_of(&c.model.rows, i)).and_then(facts::unnamed).is_some();

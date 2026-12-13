@@ -5,7 +5,7 @@ use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::date::format_day;
 use widget_data::{Direction, Fixed, Format, Text, TextValue, Value};
-use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{Figure, Kind, TableBuilder, TableModel, TipLine};
 
 use crate::exiles::EXILES;
 
@@ -14,24 +14,12 @@ const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }, views::series::
 const ABSENT: &str = "The recording holds no exile reading for this country at this hour.";
 const MISSING: &str = "Governments in exile were not recorded";
 const EMPTY: &str = "No Governments In Exile";
-const NO_NAME: &str = "The recording holds no name for this country.";
 
 fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {
     match column.map(|c| t.cell(row, c)) {
         Some(Cell::Text(text)) => Some(text.clone()),
         _ => None,
     }
-}
-
-fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>) -> Who {
-    let mut who = Who::new(text(t, row, name).unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME))));
-    if let Some(Cell::Paint(p)) = paint.map(|c| t.cell(row, c)) {
-        who = who.paint(*p);
-    }
-    if let Some(Cell::Art(a)) = art.map(|c| t.cell(row, c)) {
-        who = who.art(a.clone());
-    }
-    who
 }
 
 fn withheld(population: &Population) -> Option<String> {
@@ -87,8 +75,8 @@ fn exiles_table(options: &Options, state: &State, population: &Population, besid
         let legitimacy_value = read(i, legitimacy);
         let legitimacy_figure = Figure { bar: share_of_whole(&legitimacy_value), ..Figure::of(legitimacy_value) };
         b.row(key)
-            .who(country_col, who(t, i, name, paint, art))
-            .who(host_col, who(t, i, Some(host), None, host_art))
+            .who(country_col, views::table::row_who(t, i, name, paint, art, options.country_colours()))
+            .who(host_col, views::table::row_who(t, i, Some(host), None, host_art, None))
             .figure(legitimacy_col, legitimacy_figure)
             .figure(manpower_col, Figure { of: Some(read(i, cap)), ..Figure::of(read(i, manpower)) })
             .value(air_col, read(i, air))

@@ -56,7 +56,6 @@ const CARD: &str = "edit card";
 const CONTROL: &str = "edit control";
 const GRIP: &str = "edit grip";
 const CORNER: &str = "edit corner";
-const GLIDE: &str = "edit placeholder glide";
 const TRASH: &str = "edit focus trash";
 
 pub struct CountryChooser<'a> {
@@ -100,13 +99,6 @@ pub use app_base::ui_types::Lift;
 struct Held {
     from: egui::Pos2,
     cell: Cell,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Glide {
-    from: egui::Rect,
-    to: egui::Rect,
-    since: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,8 +155,8 @@ fn step_of(key: egui::Key, shift: bool) -> Option<Step> {
     Some(if shift { Step::Resize(way) } else { Step::Move(way) })
 }
 
-fn others(draft: &[Placement], id: PlacementId) -> Vec<Cell> {
-    draft.iter().filter(|placed| placed.id != id).map(|placed| placed.cell).collect()
+fn grid_cells(draft: &[Placement]) -> Vec<Cell> {
+    draft.iter().map(|placed| placed.cell).collect()
 }
 
 fn step_to(app: &App, grid: &Grid, placement: &Placement, step: Step) -> Option<(Cell, Vec<Placement>)> {
@@ -172,7 +164,7 @@ fn step_to(app: &App, grid: &Grid, placement: &Placement, step: Step) -> Option<
     let (draft, _) = editing(app)?;
     let (id, cell) = (placement.id, placement.cell);
     let changed = |target: Cell| app.pages().arranged_with(id, target).filter(|next| next != draft).map(|next| (target, next));
-    let stops = grid.page.stops(&others(draft, id));
+    let stops = grid.page.stops(&grid_cells(draft));
     let last = Share::WHOLE.minus(cell.w);
     let lefts = || stops.iter().copied().filter(|x| *x <= last).chain([last]);
     let right = cell.right();
@@ -220,7 +212,6 @@ fn interactive(parent: &mut Ui, id: Id, rect: egui::Rect, sense: egui::Sense, no
 }
 
 struct Drawn {
-    rect: egui::Rect,
     hot: bool,
     focused: bool,
     resizing: bool,
@@ -315,7 +306,7 @@ fn card(ui: &mut Ui, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, g
         }
     }
     let hot = response.contains_pointer();
-    (Drawn { rect: spot.rect, hot, focused, resizing }, lift)
+    (Drawn { hot, focused, resizing }, lift)
 }
 
 fn dragging(ui: &Ui, app: &App, response: &egui::Response, resizing: bool, placement: &Placement, grid: &Grid, acts: &mut Vec<Act>) -> Option<Lift> {
@@ -352,98 +343,51 @@ fn dragging(ui: &Ui, app: &App, response: &egui::Response, resizing: bool, place
     let travel = at? - held.from;
     let cell = held.cell;
     let base = grid.rect(cell);
-    let others = editing(app).map(|(draft, _)| others(draft, placement.id)).unwrap_or_default();
-    let (rect, target) = if resizing {
+    let cells = grid_cells(editing(app)?.0);
+    let target = if resizing {
         let rows = app.pages().catalogue().least_rows(&placement.view);
-        let least = Vec2::new(grid.page.metrics.least.min(grid.page.width), grid.page.rect(Cell { h: rows, ..cell }).h);
-        let size = (base.size() + travel).max(least);
-        let size = Vec2::new(size.x.min(grid.origin.x + grid.page.width - base.min.x).max(least.x), size.y);
-        let w = grid.page.reach(&others, cell.x, grid.right_share_at(base.min.x + size.x));
-        (egui::Rect::from_min_size(base.min, size), Cell { w, h: grid.rows_in(size.y).max(rows), ..cell })
+        let w = grid.page.reach(&cells, cell.x, grid.right_share_at(base.max.x + travel.x));
+        Cell { w, h: grid.rows_in(base.height() + travel.y).max(rows), ..cell }
     } else {
-        let rect = base.translate(travel);
-        (rect, Cell { x: grid.page.landing(&others, cell.w, grid.share_at(rect.min.x)), y: grid.row_at(rect.min.y), ..cell })
+        let at = base.min + travel;
+        Cell { x: grid.page.landing(&cells, cell.w, grid.share_at(at.x)), y: grid.row_at(at.y), ..cell }
     };
-    if response.drag_stopped() {
-        if released && target != cell {
-            acts.push(pages(if resizing { PagesEvent::Resize(placement.id, target.w, target.h) } else { PagesEvent::Move(placement.id, target.x, target.y) }));
-        }
+    if target == cell {
         return None;
     }
-    Some(Lift { placement: placement.id, cell: target, rect: grid.relative(rect) })
-}
-
-fn outside(painter: &egui::Painter, hole: egui::Rect, shapes: &[egui::Shape]) {
-    let clip = painter.clip_rect();
-    let bands = [
-        egui::Rect::from_min_max(clip.min, egui::pos2(clip.max.x, hole.min.y)),
-        egui::Rect::from_min_max(egui::pos2(clip.min.x, hole.max.y), clip.max),
-        egui::Rect::from_min_max(egui::pos2(clip.min.x, hole.min.y), egui::pos2(hole.min.x, hole.max.y)),
-        egui::Rect::from_min_max(egui::pos2(hole.max.x, hole.min.y), egui::pos2(clip.max.x, hole.max.y)),
-    ];
-    for band in bands.map(|band| band.intersect(clip)).into_iter().filter(|band| band.is_positive()) {
-        let painter = painter.with_clip_rect(band);
-        for shape in shapes {
-            painter.add(shape.clone());
+    let lift = Lift { placement: placement.id, cell: target };
+    if response.drag_stopped() {
+        if !released {
+            return None;
         }
+        acts.push(pages(if resizing { PagesEvent::Resize(placement.id, target.w, target.h) } else { PagesEvent::Move(placement.id, target.x, target.y) }));
+    } else {
+        acts.push(Act::Lifted(lift));
     }
+    Some(lift)
 }
 
-fn dots(painter: &egui::Painter, kit: &Kit, grid: &Grid, holes: &[egui::Rect]) {
+fn dots(painter: &egui::Painter, kit: &Kit, grid: &Grid, cells: &[Cell], tiles: &[(PlacementId, egui::Rect)]) {
     let c = &kit.c;
-    let pitch = c.dot_pitch;
-    if pitch.is_nan() || pitch <= 0.0 {
+    let gap = grid.page.metrics.gap;
+    let pitch = grid.page.metrics.row + gap;
+    if !pitch.is_finite() || pitch <= 0.0 {
         return;
     }
     let clip = painter.clip_rect();
     let ink = kit.faded(c.dot_band, c.dot_opacity);
-    let first = |from: f32, origin: f32| origin + ((from - origin) / pitch).floor() * pitch;
-    let mut y = first(clip.top(), grid.origin.y);
-    while y <= clip.bottom() {
-        let mut x = first(clip.left(), grid.origin.x);
-        while x <= clip.right() {
-            let at = egui::pos2(x, y) + Vec2::splat(c.dot_size);
-            if !holes.iter().any(|hole| hole.contains(at)) {
+    let origin = grid.origin - Vec2::splat(gap.midpoint(0.0));
+    let first = ((clip.top() - origin.y) / pitch).ceil();
+    let last = ((clip.bottom() - origin.y) / pitch).floor();
+    for stop in grid.page.stops(cells) {
+        let x = origin.x + stop.of(grid.page.width + gap);
+        for row in first as i32..=last as i32 {
+            let at = egui::pos2(x, origin.y + pitch * row as f32);
+            if !tiles.iter().any(|(_, tile)| tile.contains(at)) {
                 painter.circle_filled(at, c.dot_size, ink);
             }
-            x += pitch;
         }
-        y += pitch;
     }
-}
-
-fn glide(ui: &Ui, kit: &Kit, target: egui::Rect) -> egui::Rect {
-    let id = Id::new(GLIDE);
-    let now = ui.input(|input| input.time);
-    let motion = kit.tokens.motion.layout;
-    let at = |glide: &Glide| {
-        let t = if kit.reduced { 1.0 } else { motion.progress((now - glide.since) as f32) };
-        (egui::Rect::from_min_max(glide.from.min.lerp(glide.to.min, t), glide.from.max.lerp(glide.to.max, t)), t)
-    };
-    let glide = match ui.data(|data| data.get_temp::<Glide>(id)) {
-        Some(held) if held.to == target => held,
-        Some(held) => Glide { from: at(&held).0, to: target, since: now },
-        None => Glide { from: target, to: target, since: now },
-    };
-    ui.data_mut(|data| data.insert_temp(id, glide));
-    let (rect, t) = at(&glide);
-    if t < 1.0 {
-        ui.ctx().request_repaint();
-    }
-    rect
-}
-
-fn placeholder(painter: &egui::Painter, kit: &Kit, rect: egui::Rect, lifted: egui::Rect) {
-    let c = &kit.c;
-    let radius = kit.radius(c.overlay_radius);
-    let mut path = Vec::new();
-    egui::epaint::tessellator::path::rounded_rectangle(&mut path, rect, radius.into());
-    if let Some(first) = path.first().copied() {
-        path.push(first);
-    }
-    let mut shapes = vec![egui::Shape::rect_filled(rect, radius, kit.ink(c.placeholder_band))];
-    shapes.extend(egui::Shape::dashed_line(&path, egui::Stroke::new(c.guide_stroke, kit.faded(c.guide_line, c.edit_line_opacity)), c.dash_length, c.dash_gap));
-    outside(painter, lifted, &shapes);
 }
 
 fn corner_mark(kit: &Kit, rect: egui::Rect) -> egui::Shape {
@@ -454,14 +398,6 @@ fn corner_mark(kit: &Kit, rect: egui::Rect) -> egui::Shape {
     egui::epaint::tessellator::path::add_circle_quadrant(&mut path, edge - Vec2::splat(bend), bend, 0.0);
     path.push(edge - Vec2::new(c.resize_mark_size, 0.0));
     egui::Shape::line(path, egui::Stroke::new(c.resize_mark_stroke, kit.faded(c.guide_line, c.resize_mark_opacity)))
-}
-
-fn lifted_frame(painter: &egui::Painter, kit: &Kit, rect: egui::Rect) {
-    let c = &kit.c;
-    let radius = kit.radius(scene_style::RadiusRole::Panel);
-    let shadows: Vec<egui::Shape> = kit.tokens.elevation.get(scene_style::ElevationRole::Lifted).iter().map(|layer| crate::components::shadow_of(layer).as_shape(rect, radius).into()).collect();
-    outside(painter, rect, &shadows);
-    painter.rect_stroke(rect, radius, egui::Stroke::new(c.guide_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Outside);
 }
 
 fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Spot], grid: Option<&Grid>, acts: &mut Vec<Act>) {
@@ -480,60 +416,30 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
     let painter = ui.painter().clone();
     let Some(grid) = grid else { return };
     let preview = lift.and_then(|lift| app.pages().arranged_with(lift.placement, lift.cell));
-    for (id, state) in &mut drawn {
-        if let Some(cell) = preview.as_ref().and_then(|preview| preview.iter().find(|placed| placed.id == *id)).map(|placed| placed.cell) {
-            state.rect = grid.rect(cell);
-        }
-        if let Some(lift) = lift.filter(|lift| lift.placement == *id) {
-            state.rect = grid.absolute(lift.rect);
-        }
-    }
-    let holes: Vec<egui::Rect> = drawn.iter().map(|(_, state)| state.rect).collect();
-    dots(&painter, kit, grid, &holes);
-    let lifted = lift.and_then(|lift| drawn.iter().find(|(id, _)| *id == lift.placement).map(|(_, state)| state.rect));
-    match (lift, lifted) {
-        (Some(lift), Some(lifted)) => {
-            let target = preview.as_ref().and_then(|preview| preview.iter().find(|placed| placed.id == lift.placement)).map_or(lift.cell, |placed| placed.cell);
-            let target = grid.rect(target);
-            let shown = glide(ui, kit, target.translate(-grid.origin.to_vec2())).translate(grid.origin.to_vec2());
-            placeholder(&painter, kit, shown, lifted);
-            acts.push(Act::Lifted(lift));
-        }
-        _ => ui.data_mut(|data| data.remove::<Glide>(Id::new(GLIDE))),
-    }
-    let radius = kit.radius(scene_style::RadiusRole::Panel);
-    let rects: Vec<(PlacementId, egui::Rect)> = draft.iter().map(|placement| (placement.id, drawn.iter().find(|(id, _)| *id == placement.id).map_or_else(|| grid.rect(placement.cell), |(_, state)| state.rect))).collect();
+    let layout = preview.as_deref().unwrap_or(draft);
+    let rects: Vec<_> = layout.iter().map(|placement| (placement.id, grid.rect(placement.cell))).collect();
+    dots(&painter, kit, grid, &grid_cells(draft), &rects);
     let revealed = revealing(ui, kit, grid, &rects);
-    let mut under = Vec::new();
-    for (id, state) in &drawn {
-        let raised = lift.is_some_and(|lift| lift.placement == *id);
-        if raised {
+    let radius = kit.radius(scene_style::RadiusRole::Panel);
+    for (id, state) in drawn {
+        let Some(&(_, rect)) = rects.iter().find(|(placement, _)| *placement == id) else { continue };
+        if lift.is_some_and(|lift| lift.placement == id) {
+            painter.rect_stroke(rect, radius, egui::Stroke::new(c.guide_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Inside);
+            if state.resizing {
+                painter.add(corner_mark(kit, rect));
+            }
             continue;
         }
-        if revealed == Some(*id) {
-            under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.catalogue_reveal_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Outside));
+        if revealed == Some(id) {
+            painter.rect_stroke(rect, radius, egui::Stroke::new(c.catalogue_reveal_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Outside);
         }
         let line = if state.hot { kit.ink(c.edit_hover_line) } else { kit.faded(c.guide_line, c.edit_line_opacity) };
-        under.push(egui::Shape::rect_stroke(state.rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside));
+        painter.rect_stroke(rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside);
         if state.focused {
-            under.extend(chrome_controls::focus::ring_shapes(&kit.tokens, state.rect, radius, false));
+            painter.extend(chrome_controls::focus::ring_shapes(&kit.tokens, rect, radius, false));
         }
         if state.hot || state.focused {
-            under.push(corner_mark(kit, state.rect));
-        }
-    }
-    match lifted {
-        Some(lifted) => outside(&painter, lifted, &under),
-        None => {
-            for shape in under {
-                painter.add(shape);
-            }
-        }
-    }
-    if let Some((_, state)) = lift.and_then(|lift| drawn.iter().find(|(id, _)| *id == lift.placement)) {
-        lifted_frame(&painter, kit, state.rect);
-        if state.resizing {
-            painter.add(corner_mark(kit, state.rect));
+            painter.add(corner_mark(kit, rect));
         }
     }
 }
@@ -595,7 +501,7 @@ pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "overlay pass gathers each frame-owned overlay input without allocating a wrapper")]
-pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
+pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
         let picking = matches!(panel, Panel::Picker { .. });
         egui::Area::new(Id::new("edit overlay")).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
@@ -608,7 +514,7 @@ pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid:
         crate::popovers::panel_overlays(ctx, kit, app, panel, offer, acts);
     }
     crate::popovers::page_task_overlay(ctx, kit, app, acts);
-    crate::popovers::frame_overlay(ctx, kit, app, spots, chooser, icon_menu, pointer, acts);
+    crate::popovers::frame_overlay(ctx, kit, app, spots, chooser, icon_menu, acts);
 }
 
 #[cfg(test)]

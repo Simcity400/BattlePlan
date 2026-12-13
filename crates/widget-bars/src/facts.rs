@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use widget_core::model::{Paint, Table};
-use widget_core::tooltip::{TipRow, TipValue, exact_of};
+use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
@@ -247,14 +247,12 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
     match &p.share {
         Some(s) if matches!(count.look, Look::Figure | Look::Zero) && matches!(s.text().look, Look::Figure | Look::Zero) => {
             let share = s.text();
-            let (whole, part) = (exact_of(count), exact_of(share));
-            let exact = (whole.is_some() || part.is_some()).then(|| format!("{} ({})", whole.unwrap_or(&count.drawn), part.unwrap_or(&share.drawn)));
-            let figure = format!("{} ({})", count.drawn, share.drawn);
+            let figure = format!("{} ({})", count.unabbreviated, share.unabbreviated);
             let value = match count.reason.as_ref().or(share.reason.as_ref()) {
                 Some(reason) => TipValue::Partial { figure, reason: reason.clone() },
                 None => TipValue::Figure(figure),
             };
-            rows.push(dress(TipRow { exact, ..TipRow::new(p.count.label, value) }));
+            rows.push(dress(TipRow::new(p.count.label, value)));
         }
         Some(s) => {
             rows.push(dress(tip_row(&p.count)));
@@ -285,6 +283,26 @@ impl Facts<'_> {
             Shape::Shares { parts, .. } | Shape::Race { parts, .. } => parts.iter().find(|p| &*p.key == key).and_then(|p| p.paint),
             _ => None,
         }
+    }
+
+    pub fn leading_part(&self) -> Option<&Arc<str>> {
+        if !self.splits() {
+            return None;
+        }
+        let parts = match &self.shape {
+            Shape::Shares { parts, .. } | Shape::Race { parts, .. } => parts,
+            _ => return None,
+        };
+        parts.iter()
+            .filter_map(|p| {
+                let size = match &p.share {
+                    Some(share) => share.fraction()?,
+                    None => p.count.amount()?,
+                };
+                (size > 0.0).then_some((&p.key, size))
+            })
+            .min_by(|a, b| b.1.total_cmp(&a.1))
+            .map(|(key, _)| key)
     }
 
     pub fn same_opponent(&self, next: &Facts<'_>) -> bool {

@@ -7,6 +7,7 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::matrix::{ORDER, arranged};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Population, Program, Read, Side, View};
+use widget_data::icons::Icon;
 use widget_data::model::{Cell, Valid};
 use widget_data::{Bound, Format, Text, TextValue, Value};
 use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
@@ -207,7 +208,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         Some(nothing) => b.empty_state(nothing),
         None => b.empty("No Active Espionage Networks"),
     };
-    b.margin(CAPACITY, Format::Integer).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    b.margin_icon(CAPACITY, Format::Integer, Icon::Spy).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = views::matrix::followed(ends.iter().filter(|e| match &e.axis {
@@ -242,7 +243,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         row = match (&from.axis, capacity(&agencies, &from.key)) {
             (Axis::Unheld(_), _) => row.margin(Value::NotRecorded(reason(UNHELD))),
             (Axis::Held(_), Capacity::Known(active, maximum)) => row.margin(active).cap(maximum),
-            (Axis::Held(_), Capacity::None) => row.trailing(TextValue::Known(Text::new(NO_AGENCY).expect("fixed word"))),
+            (Axis::Held(_), Capacity::None) => row.trailing(TextValue::NotApplicable(reason(NO_AGENCY))),
             (Axis::Held(_), Capacity::Missing(why)) => row.margin(Value::NotRecorded(reason(&why))),
         };
         for to in ends.iter().filter(|to| to.key != from.key) {

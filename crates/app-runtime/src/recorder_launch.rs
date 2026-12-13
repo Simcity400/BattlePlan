@@ -77,8 +77,20 @@ pub fn launch(command: &mut Command) -> Result<Child, String> {
     Err(refused)
 }
 
+fn beside_replay() -> Result<std::path::PathBuf, String> {
+    std::env::current_exe().map(|path| path.with_file_name(RECORDER)).map_err(|error| format!("{NOT_STARTED}: {error}"))
+}
+
+pub fn open_panel() -> Result<(), String> {
+    let recorder = beside_replay()?;
+    if !recorder.is_file() {
+        return Err(format!("BattlePlan Recorder not found: {}", recorder.display()));
+    }
+    launch(&mut Command::new(recorder)).map(drop)
+}
+
 pub fn start_with_replay(folders: &platform::Folders) -> Result<Option<Child>, String> {
-    let recorder = std::env::current_exe().map_err(|error| format!("{NOT_STARTED}: {error}"))?.with_file_name(RECORDER);
+    let recorder = beside_replay()?;
     match decide(folders, &recorder, RECORDER_INSTANCE) {
         Decision::Start => launch(&mut command(&recorder)).map(Some),
         Decision::Off | Decision::Running | Decision::Absent => Ok(None),

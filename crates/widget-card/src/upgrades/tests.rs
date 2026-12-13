@@ -47,3 +47,42 @@ fn the_latest_upgrade_is_the_level_reached_last_and_an_upper_bound_counts_at_its
     let at = latest(&tree).expect("a level was reached");
     assert_eq!((at.branch, at.upgrade, at.level), (1, 0, 0));
 }
+
+#[test]
+fn each_upgrade_can_be_pointed_at_even_when_a_branch_outgrows_one_line() {
+    use scene_marks::Rect;
+    use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+    use widget_core::model::Spec;
+    use widget_core::testing::MonoMeasure;
+    use widget_core::{Ctx, Family};
+    use widget_models::upgrades::UpgradesModel;
+
+    let styles = FamilyStyles::at(Scale::ONE);
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let measure = MonoMeasure { em: 0.55 };
+    let cx = Ctx::new(&tokens, &styles, &measure, 0);
+    let name = TextValue::NotRecorded(reason("unnamed"));
+    let tree = Tree {
+        lead: Lead { flag: None, name: name.clone(), sub: name.clone(), status: None, figures: Vec::new(), work: None },
+        branches: Ok(vec![Branch {
+            key: "intel".into(),
+            name,
+            upgrades: (0..12).map(|i| upgrade(&format!("u{i}"), 1, Held::Levels(Vec::new()), None)).collect(),
+        }]),
+    };
+    let model = UpgradesModel { hour: 0, tree: Spec(tree) };
+    for width in [200.0, 330.0, 600.0, 1500.0] {
+        let layout = super::Upgrades::layout(&model, None, &Default::default(), Rect::from_size(0.0, 0.0, width, 400.0), &cx);
+        let row = &layout.rows[0];
+        assert_eq!(row.slots.len(), 12);
+        let right = row.tally.map_or(width, |t| t.x0);
+        for slot in &row.slots {
+            assert!(slot.hit.x0 >= row.label.x1 && slot.hit.x1 <= right, "{width} wide: {:?} beside the branch label and before the tally at {right}", slot.hit);
+            assert!(slot.hit.y1 <= layout.extent);
+        }
+        for pair in row.slots.windows(2) {
+            let (a, b) = (pair[0].hit, pair[1].hit);
+            assert!(a.x1 <= b.x0 || a.y1 <= b.y0, "one hover target per upgrade");
+        }
+    }
+}

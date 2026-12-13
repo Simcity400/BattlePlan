@@ -141,7 +141,7 @@ fn factory_groups_are_labelled_by_the_recorded_buildings_a_building_with_no_entr
     names.insert("zz_works", "Works");
     let facts = Facts { names: Arc::new(names), definitions: Arc::new(crate::definitions::Definitions::with_source(Arc::new(RenamedBuildings))), ..Facts::default() };
     let renamed = drive(&held, &crate::factories::DATASET, &facts, &[], 1);
-    for mode in ["built", "available", "top-bar", "damaged"] {
+    for mode in ["built", "available", "damaged"] {
         let damaged = if mode == "damaged" { "Damaged " } else { "" };
         assert_eq!(label(&renamed[0], &format!("military.{mode}")), format!("{damaged}Foundry \u{b7} Works"), "every building the recorded content counts in the group names it");
         assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_data::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
@@ -413,40 +413,42 @@ fn keys_in_order(state: &State) -> Vec<String> {
 
 #[test]
 fn missing_operands_stay_missing() {
+    let at = |key: &str| crate::factories::FACTORIES.columns.iter().filter(|column| column.kind == crate::CellKind::Value).position(|column| column.key == key).unwrap_or_else(|| panic!("{key} is a factories column"));
     let mut reading: crate::factories::Reading = [Some(0); 23];
     reading[0] = Some(10 * 100_000);
     reading[1] = None;
     let counts = crate::factories::counts(&reading);
-    assert_eq!((counts[0], counts[12]), (Ok(10), Ok(10)), "built needs no damage, so it stays known");
-    for (at, figure) in [(1, "military.available"), (2, "military.top-bar"), (3, "military.damaged"), (13, "all.available"), (14, "all.top-bar")] {
-        assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
+    assert_eq!((counts[at("military.built")], counts[at("all.built")]), (Ok(10), Ok(10)), "built needs no damage, so it stays known");
+    for figure in ["military.available", "military.damaged", "all.available"] {
+        assert_eq!(counts[at(figure)], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
     }
-    assert_eq!(counts[4], Ok(0), "naval needs nothing that is missing");
-    for (at, figure) in [(24, "military.intact"), (27, "all.damaged"), (28, "all.intact"), (29, "military+naval.damaged"), (30, "military+naval.intact")] {
-        assert_eq!(counts[at], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
+    assert_eq!(counts[at("naval.built")], Ok(0), "naval needs nothing that is missing");
+    for figure in ["military.intact", "all.damaged", "all.intact", "military+naval.damaged", "military+naval.intact"] {
+        assert_eq!(counts[at(figure)], Err(crate::factories::Missing::NotRecorded), "{figure} is made from the damage, which was not recorded");
     }
-    assert_eq!((counts[25], counts[33], counts[34]), (Ok(0), Ok(0), Ok(0)), "naval and civilian damage stay known");
+    assert_eq!((counts[at("naval.intact")], counts[at("naval+civilian.damaged")], counts[at("naval+civilian.intact")]), (Ok(0), Ok(0), Ok(0)), "naval and civilian damage stay known");
     let mut hurt: crate::factories::Reading = [Some(0); 23];
     hurt[0] = Some(10 * 100_000);
     hurt[1] = Some(3 * 100_000);
     hurt[4] = Some(4 * 100_000);
     hurt[5] = Some(100_000);
     let counts = crate::factories::counts(&hurt);
-    assert_eq!((counts[3], counts[24], counts[25]), (Ok(3), Ok(7), Ok(3)), "a group's undamaged factories are its built less its damaged");
-    assert_eq!((counts[27], counts[28]), (Ok(4), Ok(10)), "every group's damaged and undamaged together");
-    assert_eq!((counts[29], counts[30], counts[31], counts[32]), (Ok(4), Ok(10), Ok(3), Ok(7)), "each pair's damaged and undamaged");
+    assert_eq!((counts[at("military.damaged")], counts[at("military.intact")], counts[at("naval.intact")]), (Ok(3), Ok(7), Ok(3)), "a group's undamaged factories are its built less its damaged");
+    assert_eq!((counts[at("all.damaged")], counts[at("all.intact")]), (Ok(4), Ok(10)), "every group's damaged and undamaged together");
+    assert_eq!((counts[at("military+naval.damaged")], counts[at("military+naval.intact")], counts[at("military+civilian.damaged")], counts[at("military+civilian.intact")]), (Ok(4), Ok(10), Ok(3), Ok(7)), "each pair's damaged and undamaged");
     hurt[17] = Some(2);
     hurt[18] = Some(1);
     let counts = crate::factories::counts(&hurt);
-    assert_eq!((counts[35], counts[38], counts[41]), (Ok(3), Ok(3), Ok(3)), "factories received from subjects and from others are the group's, each pair's and every group's Received part");
-    assert_eq!((counts[1], counts[42], counts[43]), (Ok(7), Ok(4), Ok(4)), "the group's own part is its available and top bar counts less what it received");
+    assert_eq!((counts[at("military.received")], counts[at("military+naval.received")], counts[at("all.received")]), (Ok(3), Ok(3), Ok(3)), "factories received from subjects and from others are the group's, each pair's and every group's Received part");
+    assert_eq!((counts[at("military.available")], counts[at("military.own-available")]), (Ok(7), Ok(4)), "the group's own part is its available count less what it received");
+    assert_eq!((counts[at("military.from-subjects")], counts[at("military.from-others")], counts[at("military.to-overlord")], counts[at("civilian.consumer-goods")]), (Ok(2), Ok(1), Ok(0), Ok(0)), "each source and each use is its own figure");
     hurt[17] = None;
     let counts = crate::factories::counts(&hurt);
-    assert_eq!((counts[1], counts[35], counts[42]), (Ok(7), Err(crate::factories::Missing::NotRecorded), Err(crate::factories::Missing::NotRecorded)), "a received count not recorded leaves the Received part and the own part not recorded, never the count");
+    assert_eq!((counts[at("military.available")], counts[at("military.received")], counts[at("military.own-available")]), (Ok(7), Err(crate::factories::Missing::NotRecorded), Err(crate::factories::Missing::NotRecorded)), "a received count not recorded leaves the Received part and the own part not recorded, never the count");
     let mut given_away: crate::factories::Reading = [Some(0); 23];
     given_away[2] = Some(i64::MIN);
     let counts = crate::factories::counts(&given_away);
-    assert_eq!((counts[1], counts[2]), (Err(crate::factories::Missing::NotWhole), Err(crate::factories::Missing::NotWhole)), "a count given away past what the game shows is not a figure");
+    assert_eq!(counts[at("military.available")], Err(crate::factories::Missing::NotWhole), "a count given away past what the game shows is not a figure");
 }
 
 #[test]
@@ -1038,15 +1040,19 @@ fn army_folds_line_battalions_support_companies_divisions_manpower_and_strength_
     let frecords = crate::stream::Decoder::default().hour(0, &fseed).unwrap();
     let mut fstate = crate::stream_replay::SeriesReplay::default();
     fstate.hour(0, &frecords, |_| {});
-    assert_eq!(fstate.lines.get(&part(crate::factories::PART_BUILT)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(18)));
-    assert_eq!(fstate.lines.get(&part(crate::factories::PART_AVAILABLE)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(13)));
-    assert_eq!(fstate.lines.get(&part(crate::factories::PART_TOP_BAR)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(16)));
-    for (types, mode, expected) in [("military+civilian", crate::factories::PART_BUILT, 18), ("military+naval", crate::factories::PART_AVAILABLE, 8), ("civilian", crate::factories::PART_AVAILABLE, 5), ("naval+civilian", crate::factories::PART_TOP_BAR, 8), ("all", crate::factories::PART_BUILT, 18)] {
+    assert_eq!(fstate.lines.get(&part(crate::factories::series_part("all", crate::factories::PART_BUILT).unwrap())).map(|(r, _)| r), Some(&crate::stream::Reading::Value(18)));
+    assert_eq!(fstate.lines.get(&part(crate::factories::series_part("all", crate::factories::PART_AVAILABLE).unwrap())).map(|(r, _)| r), Some(&crate::stream::Reading::Value(13)));
+    for (types, mode, expected) in [("military+civilian", crate::factories::PART_BUILT, 18), ("military+naval", crate::factories::PART_AVAILABLE, 8), ("civilian", crate::factories::PART_AVAILABLE, 5), ("all", crate::factories::PART_BUILT, 18)] {
         let key = part(crate::factories::series_part(types, mode).unwrap());
         assert_eq!(fstate.lines.get(&key).map(|(r, _)| r), Some(&crate::stream::Reading::Value(expected)), "{types} part {mode}: the series holds each set of types' own count");
     }
-    let parts: std::collections::BTreeSet<u32> = crate::factories::FACTORY_TYPES.iter().flat_map(|(types, _)| (0..3).map(|mode| crate::factories::series_part(types, mode).unwrap())).collect();
-    assert_eq!(parts.len(), 21, "every set of types and count has its own series part");
+    use crate::factories::{damaged_part, flow_part, own_built_part, use_part};
+    for (column, id, expected) in [("military.own-built", own_built_part(0), 10), ("military.damaged", damaged_part(0), 2), ("military.from-subjects", flow_part(0, 0), 0), ("civilian.consumer-goods", use_part(0), 3)] {
+        assert_eq!(fstate.lines.get(&part(id)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(expected)), "{column}: each source and use of a group's factories has its own series");
+        assert_eq!(crate::factories::FACTORIES.columns.get(id as usize).map(|spec| spec.key), Some(column), "a series part is its count's column, which names it");
+    }
+    let parts: std::collections::BTreeSet<u32> = crate::factories::FACTORY_TYPES.iter().flat_map(|(types, _)| (0..2).map(|mode| crate::factories::series_part(types, mode).unwrap())).collect();
+    assert_eq!(parts.len(), 14, "every set of types and count has its own series part");
 }
 
 mod lists {

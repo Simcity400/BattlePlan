@@ -13,8 +13,8 @@ use crate::{OptionKind, OptionSpec, Options};
 pub const LABELS: &str = "labels";
 pub const LABELS_ON_BAR: OptionSpec = OptionSpec { name: LABELS, label: "Labels On Bar", kind: OptionKind::Toggle { default: true } };
 pub const LABELS_ON_RING: OptionSpec = OptionSpec { name: LABELS, label: "Labels On Ring", kind: OptionKind::Toggle { default: true } };
-pub const IC_DECIMALS: OptionSpec = OptionSpec { name: "icDecimals", label: "IC Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
-pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const IC_DECIMALS: OptionSpec = OptionSpec { name: "icDecimals", label: "IC Decimals", kind: OptionKind::decimals(0) };
+pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::decimals(0) };
 
 pub const CHART: &[&str] = &[LABELS, IC_DECIMALS.name, DECIMALS.name];
 
@@ -270,22 +270,26 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crat
 }
 
 fn part_tag(key: &str) -> Option<&str> {
-    let last = key.rsplit('/').next().unwrap_or(key);
-    let (tag, slot) = last.split_once('#')?;
+    let (tag, slot) = key.split_once('#')?;
     let slot = slot.split_once('@').map_or(slot, |(s, _)| s);
     (!tag.is_empty() && slot.parse::<u64>().is_ok()).then_some(tag)
 }
 
-fn emit(b: &mut BreakdownBuilder, parent: Option<&str>, part: Part) {
+fn emit(b: &mut BreakdownBuilder, parent: Option<&str>, mut part: Part, colours: Option<&crate::CountryColours>) {
     let key = match parent {
         Some(p) => child_key(p, &part.key),
         None => part.key.clone(),
     };
+    let holder = part.key.rsplit('/').next().unwrap_or(&part.key);
+    let tag = part_tag(holder);
+    if tag.is_some() {
+        part.who.paint = widget_data::series::country_paint(colours, holder).or(part.who.paint);
+    }
     let mut row = match parent {
         Some(p) => b.child(p, &part.key, part.who, part.value),
         None => b.part(&part.key, part.who, part.value),
     };
-    if let Some(tag) = part_tag(&part.key) {
+    if let Some(tag) = tag {
         row = row.country(tag);
     }
     if let Some(note) = part.note.as_deref() {
@@ -305,7 +309,7 @@ fn emit(b: &mut BreakdownBuilder, parent: Option<&str>, part: Part) {
         row.rest();
     }
     for child in part.children {
-        emit(b, Some(&key), child);
+        emit(b, Some(&key), child, colours);
     }
 }
 
@@ -361,7 +365,7 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
         b.part("~unsplit", Who::plain(PARTS_NOT_RECORDED), Value::NotRecorded(reason(&why)));
     }
     for top in parts.parts {
-        emit(&mut b, None, top);
+        emit(&mut b, None, top, options.country_colours());
     }
     b.build().map_err(crate::not_built)
 }

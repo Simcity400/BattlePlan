@@ -26,6 +26,7 @@ use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
 use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, naming_operands};
 use content_reader_division_names::division_names::Database as DivisionNames;
 use content_reader_events::events::LazyEvents;
+use content_reader_events::on_actions::AceEvents;
 use content_reader_gui::gui::native::Guis;
 use content_reader_key_names::buildings::{BuildingType, Buildings};
 use content_reader_key_names::ideologies::Ideologies;
@@ -315,6 +316,7 @@ pub struct Decoded {
     air_orders: Loaded<BTreeMap<String, u32>>,
     guis: Loaded<Arc<Guis>>,
     medals: Loaded<Medals>,
+    ace_events: Loaded<AceEvents>,
     war_names: Loaded<WarNames>,
     division_names: Loaded<DivisionNames>,
     province_regions: Loaded<BTreeMap<u32, Result<u32, String>>>,
@@ -353,6 +355,7 @@ impl Decoded {
             || self.air_orders.get().is_some()
             || self.guis.get().is_some()
             || self.medals.get().is_some()
+            || self.ace_events.get().is_some()
             || self.war_names.get().is_some()
             || self.division_names.get().is_some()
             || self.province_regions.get().is_some()
@@ -1097,6 +1100,10 @@ impl Decoded {
         self.read(from, &self.medals, "medal definitions", |layers| Medals::load(layers, &|_| Some(true)))
     }
 
+    fn ace_events(&self, from: &dyn Holder) -> Result<&AceEvents, String> {
+        self.read(from, &self.ace_events, "air ace on_actions", AceEvents::load)
+    }
+
     pub fn focus(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::Focus>, String> {
         let focuses = self.focuses_in(from, false)?;
         let focus = focuses.get(token).map_err(|gap| format!("focus {token}: {gap}"))?;
@@ -1502,6 +1509,14 @@ impl Decoded {
         let events = from.events()?;
         let found = scripted(from, || events.get(token.as_bytes()))??;
         Ok(found.refused.is_none() && found.hidden)
+    }
+
+    pub fn ace_event(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
+        let aces = self.ace_events(from)?;
+        match aces.refusals.first() {
+            Some(why) => Err(format!("The recording's air ace on_actions are refused: {why}")),
+            None => Ok(aces.holds(token)),
+        }
     }
 
     pub fn medal(&self, from: &dyn Holder, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
@@ -1934,6 +1949,10 @@ mod source {
 
         fn event_hidden(&self, token: &str) -> Result<bool, String> {
             self.decoded().event_hidden(&*self.content, token)
+        }
+
+        fn ace_event(&self, token: &str) -> Result<bool, String> {
+            self.decoded().ace_event(&*self.content, token)
         }
 
         fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {

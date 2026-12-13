@@ -129,7 +129,7 @@ pub fn flipped(change: &app_state::map::ViewerChange, shown: &ResolvedMapSetting
 }
 
 pub struct GameSettings {
-    pub read: Option<std::path::PathBuf>,
+    pub read: Option<(std::path::PathBuf, Option<std::path::PathBuf>)>,
     pub game: Game,
     pub why: Option<String>,
     pub map_scale: f32,
@@ -143,8 +143,8 @@ impl Default for GameSettings {
 }
 
 impl GameSettings {
-    pub fn take(&mut self, user: std::path::PathBuf, result: Result<Game, String>, (map_scale, note): (f32, Option<String>)) {
-        self.read = Some(user);
+    pub fn take(&mut self, read: (std::path::PathBuf, Option<std::path::PathBuf>), result: Result<Game, String>, (map_scale, note): (f32, Option<String>)) {
+        self.read = Some(read);
         self.map_scale = map_scale;
         self.map_scale_note = note;
         match result {

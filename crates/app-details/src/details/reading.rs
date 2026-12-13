@@ -16,7 +16,7 @@ pub enum Missing {
 pub type Table = Result<Arc<State>, Missing>;
 
 pub fn registered(name: &str) -> Option<Registration> {
-    native_research::detail::query(name).or_else(|| native_production::detail::query(name)).or_else(|| native_economy::detail::query(name)).or_else(|| native_politics::detail::query(name)).or_else(|| native_naval::detail::query(name)).or_else(|| catalogue::dataset(name))
+    native_production::detail::query(name).or_else(|| native_naval::detail::query(name)).or_else(|| catalogue::dataset(name))
 }
 
 pub struct Handle {

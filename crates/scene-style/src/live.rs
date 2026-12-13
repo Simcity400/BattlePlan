@@ -928,7 +928,6 @@ fn lens(t: &Map<String, Value>) -> Result<LensDesign, String> {
         hover: HoverDesign {
             glow: colour(hover, "glow", &hat)?,
             lift: per_mode(field(hover, "lift", &hat)?, &format!("{hat}.lift"), unit)?,
-            raise: num(hover, "raise", &hat, real)?,
             shadow: elevation(hover, "shadow", &hat)?,
             press_scale: num(hover, "pressScale", &hat, positive)?,
             press_lift: num(hover, "pressLift", &hat, unit)?,

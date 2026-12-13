@@ -24,14 +24,18 @@ fn spinner_at(ui: &mut Ui, centre: egui::Pos2, look: &Look) {
 }
 
 pub(crate) fn map(ui: &mut Ui, frame: Frame) -> Ended {
-    let Frame { rect, look, picture, spinner, drag_box, over, cover } = frame;
+    let Frame { rect, look, picture, spinner, drag_box, over, cover, corner } = frame;
     let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    let corners = viewer_runtime::map_frame::top_left(corner);
     match picture {
-        Some(Picture::Map(texture)) => {
+        Some(Picture::Map(texture)) if corners == egui::CornerRadius::ZERO => {
             ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
         }
+        Some(Picture::Map(texture)) => {
+            ui.painter().add(egui::epaint::RectShape::filled(rect, corners, egui::Color32::WHITE).with_texture(texture, uv));
+        }
         Some(Picture::Held(texture)) => {
-            ui.put(rect, egui::Image::new((texture, rect.size())));
+            ui.put(rect, egui::Image::new((texture, rect.size())).corner_radius(corners));
         }
         None => {}
     }
@@ -42,6 +46,7 @@ pub(crate) fn map(ui: &mut Ui, frame: Frame) -> Ended {
         ui.painter().with_clip_rect(rect).rect_stroke(drag, 0.0, stroke, egui::StrokeKind::Middle);
     }
     let map_painter = ui.painter().clone();
+    let covering = |cover: Rect| if cover.min == rect.min { corners } else { egui::CornerRadius::ZERO };
     let apart = over.as_ref().and_then(|over| over.apart);
     let mut apart_ui = apart.map(|layer| ui.new_child(UiBuilder::new().layer_id(layer).max_rect(ui.max_rect())));
     let ui = match apart_ui.as_mut() {
@@ -64,13 +69,14 @@ pub(crate) fn map(ui: &mut Ui, frame: Frame) -> Ended {
     match cover {
         Some(Cover::Loading { canvas, spinner }) => {
             let cover = rect.intersect(ui.clip_rect());
-            map_painter.rect_filled(cover, 0.0, canvas.unwrap_or(ui.visuals().panel_fill));
+            map_painter.rect_filled(cover, covering(cover), canvas.unwrap_or(ui.visuals().panel_fill));
             if spinner {
                 spinner_at(ui, cover.center(), &look);
             }
         }
         Some(Cover::Revealing { canvas, left }) => {
-            map_painter.rect_filled(rect.intersect(ui.clip_rect()), 0.0, canvas.unwrap_or(ui.visuals().panel_fill).gamma_multiply(left));
+            let cover = rect.intersect(ui.clip_rect());
+            map_painter.rect_filled(cover, covering(cover), canvas.unwrap_or(ui.visuals().panel_fill).gamma_multiply(left));
         }
         None => {}
     }

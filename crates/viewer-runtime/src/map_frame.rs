@@ -42,11 +42,16 @@ pub struct Frame {
     pub drag_box: Option<(egui::Rect, egui::Stroke)>,
     pub over: Option<Over>,
     pub cover: Option<Cover>,
+    pub corner: f32,
+}
+
+pub fn top_left(corner: f32) -> egui::CornerRadius {
+    egui::CornerRadius { nw: corner.round().clamp(0.0, f32::from(u8::MAX)) as u8, ..egui::CornerRadius::ZERO }
 }
 
 impl Frame {
     pub fn empty(rect: egui::Rect, look: Look) -> Self {
-        Self { rect, look, picture: None, spinner: false, drag_box: None, over: None, cover: None }
+        Self { rect, look, picture: None, spinner: false, drag_box: None, over: None, cover: None, corner: 0.0 }
     }
 }
 

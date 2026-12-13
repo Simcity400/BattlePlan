@@ -199,6 +199,7 @@ pub enum MapEvent {
 pub enum MapEffect {
     Create { token: Token, generation: u64, camera: Camera, showing: Showing, kept: Box<Kept> },
     Configure { token: Token, generation: u64, camera: Camera },
+    PointerGone,
     Destroy { token: Token },
 }
 
@@ -232,6 +233,7 @@ impl Kind for MapEffect {
         match self {
             MapEffect::Create { .. } => "create",
             MapEffect::Configure { .. } => "configure",
+            MapEffect::PointerGone => "pointer-gone",
             MapEffect::Destroy { .. } => "destroy",
         }
     }

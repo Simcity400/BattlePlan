@@ -178,6 +178,10 @@ impl PartialEq for Choices {
 impl Eq for Choices {}
 
 impl OptionKind {
+    pub const fn decimals(default: u32) -> Self {
+        Self::Count { min: 0, max: widget_data::format::MAX_DISPLAY_DECIMALS as u32, default: Some(default) }
+    }
+
     pub fn choices(&self) -> Option<&'static Choices> {
         match self.plain() {
             OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
@@ -316,15 +320,20 @@ pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_data::drill::Kept>>, Look);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub use widget_data::series::CountryColours;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Look {
     pub emphasis: bool,
     pub cues: bool,
+    pub names: bool,
+    pub following_header: bool,
+    pub country_colours: Option<CountryColours>,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { emphasis: true, cues: true }
+        Look { emphasis: true, cues: true, names: true, following_header: false, country_colours: None }
     }
 }
 
@@ -333,6 +342,12 @@ pub struct Drilled {
     pub path: Vec<Arc<str>>,
     pub root: usize,
     pub label: Option<Arc<str>>,
+}
+
+impl Drilled {
+    pub fn below(&self) -> &[Arc<str>] {
+        self.path.get(self.root..).unwrap_or_default()
+    }
 }
 
 impl Options {
@@ -361,12 +376,30 @@ impl Options {
         Options(self.0.clone(), self.1.clone(), self.2.clone(), self.3.clone(), look)
     }
 
+    pub fn following_header(mut self) -> Self {
+        self.4.following_header = true;
+        self
+    }
+
+    pub fn with_country_colours(mut self, colours: Option<CountryColours>) -> Self {
+        self.4.country_colours = colours;
+        self
+    }
+
+    pub fn country_colours(&self) -> Option<&CountryColours> {
+        self.4.country_colours.as_ref()
+    }
+
     pub fn emphasis(&self) -> bool {
         self.4.emphasis
     }
 
     pub fn cues(&self) -> bool {
         self.4.cues
+    }
+
+    pub fn names(&self) -> bool {
+        self.4.names
     }
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {
@@ -453,8 +486,8 @@ impl Options {
         }).filter(|tag| !tag.contains('#'))
     }
 
-    pub(crate) fn named(&self) -> impl Iterator<Item = (&'static str, &OptionValue)> {
-        self.0.iter().map(|(name, value)| (*name, value))
+    pub(crate) fn filter_options(&self) -> impl Iterator<Item = (&'static str, &OptionValue)> {
+        self.0.iter().filter(|(name, _)| !self.4.following_header || *name != crate::common::COUNTRY.name).map(|(name, value)| (*name, value))
     }
 
     pub(crate) fn cleared(&self, name: &str) -> Options {
@@ -481,15 +514,15 @@ impl Options {
     }
 
     pub(crate) fn holding(&self, held: Arc<Held>) -> Options {
-        Options(self.0.clone(), Some(held), self.2.clone(), self.3.clone(), self.4)
+        Options(self.0.clone(), Some(held), self.2.clone(), self.3.clone(), self.4.clone())
     }
 
     pub fn drilled(&self, drilled: Option<Drilled>) -> Options {
-        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone(), self.4)
+        Options(self.0.clone(), self.1.clone(), drilled.filter(|d| !d.path.is_empty()).map(Arc::new), self.3.clone(), self.4.clone())
     }
 
     pub fn remembering(&self, kept: &widget_data::drill::Kept) -> Options {
-        Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())), self.4)
+        Options(self.0.clone(), self.1.clone(), self.2.clone(), (!kept.is_empty()).then(|| Arc::new(kept.clone())), self.4.clone())
     }
 
     pub fn kept(&self) -> Option<&widget_data::drill::Kept> {

@@ -3,11 +3,12 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
+use widget_core::paint::{Pattern, Swatch};
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue};
 
 use crate::facts;
-use crate::layout::{self, BarTarget, BarsLayout, BarsState, Mark, cell, name_of};
+use crate::layout::{self, BarTarget, BarsLayout, BarsState, Mark, Side, cell, name_of};
 use crate::marks;
 use crate::model::BarsModel;
 
@@ -62,19 +63,29 @@ impl Family for Bars {
                 ListEvent::Activate(target) => {
                     let Some(row) = target.row() else { continue };
                     let Some(i) = model.rows.position(row) else { continue };
-                    if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
+                    if let Some(into) = drill_of(model, row.as_str()) {
+                        intents.push(Intent::Drill(into.clone()));
+                    } else if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
                         let subject = match &target {
                             BarTarget::Opponent(_, Some(facing)) => facing.0.clone(),
                             _ => row.0.clone(),
                         };
                         intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), subject)));
-                    } else if let Some(tag) = cell(&model.rows, i, layout.cols.country).text().and_then(TextValue::text) {
-                        intents.push(Intent::ShowCountry { tag: Arc::from(tag.as_str()) });
+                    } else if let Some((view, option)) = cx.country_history
+                        && let Some(tag) = cell(&model.rows, i, layout.cols.country).text().and_then(TextValue::text)
+                    {
+                        let tag = tag.as_str();
+                        let name: Arc<str> = cell(&model.rows, i, layout.cols.name).text().and_then(TextValue::text).map_or(tag, |name| name.as_str()).into();
+                        let sibling = widget_core::drill::Sibling::new(view, &[(option, tag)]);
+                        intents.push(Intent::Drill(widget_core::drill::Into {
+                            ids: vec![Arc::from(format!("{}{tag}", widget_core::drill::COUNTRY))],
+                            name: Arc::clone(&name),
+                            title: name,
+                            view: Some(sibling),
+                        }));
                     }
                 }
-                ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.as_ref().and_then(BarTarget::row).map(|k| k.0.clone()), hour: None });
-                }
+                ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
         (BarsState { list, sort, legend_open }, intents)
@@ -94,10 +105,6 @@ impl Family for Bars {
 
     fn not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
         layout::not_recorded(model)
-    }
-
-    fn in_view(model: &BarsModel, _: &BarsState, layout: &BarsLayout) -> Option<widget_core::frame::Foot> {
-        layout::in_view(model, layout).map(|view| layout::foot_in_view(model, view))
     }
 
     fn stops(_: &BarsModel, layout: &BarsLayout) -> Vec<(BarTarget, Rect)> {
@@ -146,15 +153,10 @@ impl Family for Bars {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
-    fn pinned(state: &BarsState, target: &BarTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
-    }
-
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
         let spec = &model.spec.0;
-    let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
-    let list = spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
-    let info = layout.info.as_ref().map(|_| Drawn { subject: std::sync::Arc::from(""), fact: "information".into(), shown: widget_core::Shown::Exact });
+        let list = spec.caption.as_ref().filter(|_| layout.caption.is_some()).map(|c| Drawn { subject: Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
+        let info = layout.info.as_ref().map(|_| Drawn { subject: Arc::from(""), fact: "information".into(), shown: widget_core::Shown::Exact });
         layout
             .visible
             .iter()
@@ -202,8 +204,13 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     facts.opp_art = placed.and_then(|p| p.opp_art.clone());
     let anchor = l.index_of(model, key).map_or(l.body, |r| l.row_rect(r));
     let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
+    let active_part = match target {
+        BarTarget::Row(_) => facts.leading_part(),
+        BarTarget::Part(_, part) => Some(part),
+        _ => None,
+    };
     let lit = |about: &facts::About| match (about, target) {
-        (facts::About::Part(k), BarTarget::Part(_, p)) => k == p,
+        (facts::About::Part(k), _) => active_part == Some(k),
         (facts::About::Side(s), BarTarget::Side(_, side)) => s == side,
         _ => false,
     };
@@ -213,12 +220,27 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         .map(|(about, row)| {
             let row = match &about {
                 facts::About::Part(k) => {
+                    let art = model.spec.0.part_art.iter().find(|(key, _)| key == k).map(|(_, art)| art.clone());
                     match facts.part_paint(k) {
-                        Some(paint) => row.swatch(paint),
-                        None => row.art(model.spec.0.part_art.iter().find(|(key, _)| key == k).map(|(_, art)| art.clone())),
+                        Some(paint) => row.swatch(Swatch::Paint(paint, c.part_pattern(&model.spec.0, k))).art(art.filter(|a| a.is_flag())),
+                        None => row.art(art),
                     }
                 }
-                _ => row,
+                facts::About::Side(side) if model.spec.0.form == crate::model::Form::Paired => {
+                    row.swatch(if *side == Side::Left { layout::SWATCH_LEFT } else { layout::SWATCH_RIGHT })
+                }
+                facts::About::Side(side) => {
+                    let colour = placed.and_then(|p| p.marks.iter().find_map(|mark| match mark {
+                        Mark::Bar { colour, .. } | Mark::Outline { colour, .. } => Some(*colour),
+                        _ => None,
+                    }));
+                    let pattern = if *side == Side::Left { Pattern::Outlined } else { Pattern::Solid };
+                    match colour {
+                        Some(ink) => row.swatch(Swatch::Legend(ink, pattern)),
+                        None => row,
+                    }
+                }
+                facts::About::Row => row,
             };
             if lit(&about) { row.tone(Tone::Positive) } else { row }
         })
@@ -244,5 +266,11 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
     let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).note(note))
+    let flag = |art| cell(t, i, art).art().filter(|a| a.is_flag());
+    let (main, pair) = match target {
+        BarTarget::Opponent(..) => (flag(c.opp_art), None),
+        _ if model.spec.0.form == crate::model::Form::Race => (flag(c.art), flag(c.opp_art)),
+        _ => (flag(c.art), None),
+    };
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).note(note))
 }

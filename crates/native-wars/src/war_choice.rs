@@ -29,18 +29,6 @@ pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind:
 pub const NOT_IN_A_LISTED_WAR: &str = "This country has fought in no war the player's war overview lists through this hour.";
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
-#[inline(never)]
-pub fn war_options() -> &'static [OptionSpec] {
-    static ONLY: [OptionSpec; 1] = [WAR_OPTION];
-    &ONLY
-}
-
-#[inline(never)]
-pub fn reads() -> &'static [Read] {
-    static ALL: [Read; 3] = [Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
-    &ALL
-}
-
 pub const NO_WAR: &str = "The player's war overview lists no war at this hour.";
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
 pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
@@ -134,7 +122,7 @@ fn raw5(value: &Value) -> Result<i64, String> {
     units.and_then(|units| i64::try_from(units).ok()).ok_or_else(|| UNREAD.to_owned())
 }
 
-fn rank(war: &str) -> u64 {
+pub(crate) fn rank(war: &str) -> u64 {
     let (hour, number) = war.split_once('.').unwrap_or((war, "0"));
     let hour: i32 = hour.parse().unwrap_or(i32::MAX);
     let number: u32 = number.parse().unwrap_or(u32::MAX);

@@ -14,10 +14,12 @@ use crate::state::{Shown, State};
 use crate::Names;
 
 pub const FACTORY_GROUPS: [&str; 3] = ["military", "naval", "civilian"];
-pub const FACTORY_MODES: [&str; 3] = ["built", "available", "top-bar"];
+pub const FACTORY_MODES: [&str; 2] = ["built", "available"];
+pub const FACTORY_FLOWS: [&str; 4] = ["from-subjects", "from-others", "to-overlord", "to-others"];
+pub const CIVILIAN_USES: [&str; 5] = ["consumer-goods", "contracts", "projects", "licence-imports", "trade-imports"];
+pub const OWN_BUILT: &str = "own-built";
 pub const PART_BUILT: u32 = 0;
 pub const PART_AVAILABLE: u32 = 1;
-pub const PART_TOP_BAR: u32 = 2;
 
 pub const FACTORY_TYPES: [(&str, &[usize]); 7] = [
     ("military", &[0]),
@@ -29,35 +31,54 @@ pub const FACTORY_TYPES: [(&str, &[usize]); 7] = [
     ("all", &[0, 1, 2]),
 ];
 
-const MODES: usize = 3;
-const GROUP_FIGURES: usize = 4;
-const ALL_AT: usize = 12;
-const PAIRS_AT: usize = 15;
-const INTACT_AT: usize = PAIRS_AT + 3 * MODES;
-const HURT_AT: usize = INTACT_AT + 3;
-const RECEIVED_AT: usize = HURT_AT + 2 * 4;
+const MODES: usize = FACTORY_MODES.len();
+const GROUPS: usize = FACTORY_GROUPS.len();
+const GROUP_FIGURES: usize = MODES + 1;
+const DAMAGED: usize = MODES;
+const ALL_AT: usize = GROUPS * GROUP_FIGURES;
+const PAIRS_AT: usize = ALL_AT + MODES;
+const INTACT_AT: usize = PAIRS_AT + GROUPS * MODES;
+const HURT_AT: usize = INTACT_AT + GROUPS;
+const RECEIVED_AT: usize = HURT_AT + 2 * (FACTORY_TYPES.len() - GROUPS);
 const OWN_AT: usize = RECEIVED_AT + FACTORY_TYPES.len();
-const COUNTS: usize = OWN_AT + 3 * 2;
-const RECEIVED_PART_AT: u32 = 3 * FACTORY_TYPES.len() as u32;
-const OWN_PART_AT: u32 = RECEIVED_PART_AT + FACTORY_TYPES.len() as u32;
+const FLOWS_AT: usize = OWN_AT + GROUPS;
+const USES_AT: usize = FLOWS_AT + GROUPS * FACTORY_FLOWS.len();
+const OWN_BUILT_AT: usize = USES_AT + CIVILIAN_USES.len();
+const COUNTS: usize = OWN_BUILT_AT + GROUPS;
+const FIGURES: usize = 4;
+const SERIES: usize = MODES * FACTORY_TYPES.len() + GROUPS * (2 + FACTORY_FLOWS.len()) + CIVILIAN_USES.len();
 
-const fn own_at(group: usize, mode: usize) -> usize {
-    OWN_AT + group * 2 + mode - 1
+const fn series_id(count: usize) -> u32 {
+    (FIGURES + count) as u32
 }
 
-pub fn received_part(types: &str) -> Option<u32> {
-    let at = FACTORY_TYPES.iter().position(|(key, _)| *key == types)?;
-    Some(RECEIVED_PART_AT + at as u32)
+pub const fn built_part(group: usize) -> u32 {
+    series_id(count_at(group, PART_BUILT as usize))
 }
 
-pub fn own_part(group: &str, part: u32) -> Option<u32> {
-    let at = FACTORY_GROUPS.iter().position(|key| *key == group)?;
-    (part == PART_AVAILABLE || part == PART_TOP_BAR).then(|| OWN_PART_AT + (at * 2) as u32 + part - 1)
+pub const fn available_part(group: usize) -> u32 {
+    series_id(count_at(group, PART_AVAILABLE as usize))
+}
+
+pub const fn damaged_part(group: usize) -> u32 {
+    series_id(group * GROUP_FIGURES + DAMAGED)
+}
+
+pub const fn own_built_part(group: usize) -> u32 {
+    series_id(OWN_BUILT_AT + group)
+}
+
+pub const fn flow_part(group: usize, flow: usize) -> u32 {
+    series_id(FLOWS_AT + group * FACTORY_FLOWS.len() + flow)
+}
+
+pub const fn use_part(used: usize) -> u32 {
+    series_id(USES_AT + used)
 }
 
 const fn hurt_at(types: usize) -> (usize, usize) {
     match types {
-        0..=2 => (types * GROUP_FIGURES + 3, INTACT_AT + types),
+        0..=2 => (types * GROUP_FIGURES + DAMAGED, INTACT_AT + types),
         6 => (HURT_AT, HURT_AT + 1),
         _ => (HURT_AT + 2 * (types - 2), HURT_AT + 2 * (types - 2) + 1),
     }
@@ -72,7 +93,7 @@ const fn count_at(types: usize, mode: usize) -> usize {
 }
 
 const fn series_part_of(types: usize, mode: usize) -> u32 {
-    if types == FACTORY_TYPES.len() - 1 { mode as u32 } else { (MODES * (types + 1) + mode) as u32 }
+    series_id(count_at(types, mode))
 }
 
 pub fn series_part(types: &str, part: u32) -> Option<u32> {
@@ -81,22 +102,42 @@ pub fn series_part(types: &str, part: u32) -> Option<u32> {
     Some(series_part_of(at, mode))
 }
 
-const SERIES_PARTS: [(u32, usize); 4 * FACTORY_TYPES.len() + 6] = {
-    let mut out = [(0, 0); 4 * FACTORY_TYPES.len() + 6];
+const SERIES_PARTS: [(u32, usize); SERIES] = {
+    let mut out = [(0, 0); SERIES];
+    let mut at = 0;
     let mut types = 0;
     while types < FACTORY_TYPES.len() {
         let mut mode = 0;
         while mode < MODES {
-            out[types * MODES + mode] = (series_part_of(types, mode), count_at(types, mode));
+            out[at] = (series_part_of(types, mode), count_at(types, mode));
+            at += 1;
             mode += 1;
         }
-        out[MODES * FACTORY_TYPES.len() + types] = (RECEIVED_PART_AT + types as u32, RECEIVED_AT + types);
         types += 1;
     }
-    let mut own = 0;
-    while own < 6 {
-        out[4 * FACTORY_TYPES.len() + own] = (OWN_PART_AT + own as u32, OWN_AT + own);
-        own += 1;
+    let mut group = 0;
+    while group < GROUPS {
+        let own = [group * GROUP_FIGURES + DAMAGED, OWN_BUILT_AT + group];
+        let mut k = 0;
+        while k < own.len() {
+            out[at] = (series_id(own[k]), own[k]);
+            at += 1;
+            k += 1;
+        }
+        let mut flow = 0;
+        while flow < FACTORY_FLOWS.len() {
+            let count = FLOWS_AT + group * FACTORY_FLOWS.len() + flow;
+            out[at] = (series_id(count), count);
+            at += 1;
+            flow += 1;
+        }
+        group += 1;
+    }
+    let mut used = 0;
+    while used < CIVILIAN_USES.len() {
+        out[at] = (series_id(USES_AT + used), USES_AT + used);
+        at += 1;
+        used += 1;
     }
     out
 };
@@ -114,17 +155,14 @@ macro_rules! factory_columns {
             TAG,
             $(
                 ColumnSpec::new(concat!($group, ".built"), CellKind::Value, "Factories of the group built, damaged ones included").label(DASH).unit("Factories"),
-                ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label(DASH).unit("Factories"),
-                ColumnSpec::new(concat!($group, ".top-bar"), CellKind::Value, "The top bar's count for the group: built less damaged and given away").label(DASH).unit("Factories"),
-                ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label(DASH).unit("Factories"),
+                ColumnSpec::new(concat!($group, ".available"), CellKind::Value, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts").label("Available").unit("Factories"),
+                ColumnSpec::new(concat!($group, ".damaged"), CellKind::Value, "Factories of the group damaged").label("Damaged").unit("Factories"),
             )*
             ColumnSpec::new("all.built", CellKind::Value, "Factories of every group built").label("Factories").unit("Factories"),
             ColumnSpec::new("all.available", CellKind::Value, "Factories of every group available").label("Factories").unit("Factories"),
-            ColumnSpec::new("all.top-bar", CellKind::Value, "The top bar's count summed over the groups").label("Factories").unit("Factories"),
             $(
                 ColumnSpec::new(concat!($pair, ".built"), CellKind::Value, "Factories of the two groups built").label("Factories").unit("Factories"),
                 ColumnSpec::new(concat!($pair, ".available"), CellKind::Value, "Factories of the two groups available").label("Factories").unit("Factories"),
-                ColumnSpec::new(concat!($pair, ".top-bar"), CellKind::Value, "The top bar's count summed over the two groups").label("Factories").unit("Factories"),
             )*
             $(
                 ColumnSpec::new(concat!($group, ".intact"), CellKind::Value, "Factories of the group built and not damaged: built less damaged").label(DASH).unit("Factories"),
@@ -144,7 +182,20 @@ macro_rules! factory_columns {
             ColumnSpec::new("all.received", CellKind::Value, "Factories of every group received from subjects and from other countries").label("Received").unit("Factories"),
             $(
                 ColumnSpec::new(concat!($group, ".own-available"), CellKind::Value, "The group's available factories less those it received: its part of the available count beside the Received part").label(DASH).unit("Factories"),
-                ColumnSpec::new(concat!($group, ".own-top-bar"), CellKind::Value, "The group's top bar count less the factories it received: its part of the top bar count beside the Received part").label(DASH).unit("Factories"),
+            )*
+            $(
+                ColumnSpec::new(concat!($group, ".from-subjects"), CellKind::Value, "Factories of the group received from subjects, counted in its built count").label("From Subjects").unit("Factories"),
+                ColumnSpec::new(concat!($group, ".from-others"), CellKind::Value, "Factories of the group received from other countries, counted in its built count").label("From Other Countries").unit("Factories"),
+                ColumnSpec::new(concat!($group, ".to-overlord"), CellKind::Value, "Factories of the group given to the overlord").label("To Overlord").unit("Factories"),
+                ColumnSpec::new(concat!($group, ".to-others"), CellKind::Value, "Factories of the group given to other countries").label("To Other Countries").unit("Factories"),
+            )*
+            ColumnSpec::new("civilian.consumer-goods", CellKind::Value, "Civilian factories held for consumer goods").label("Consumer Goods").unit("Factories"),
+            ColumnSpec::new("civilian.contracts", CellKind::Value, "Civilian factories paying market contracts").label("Market Contracts").unit("Factories"),
+            ColumnSpec::new("civilian.projects", CellKind::Value, "Civilian factories held by national projects").label("National Projects").unit("Factories"),
+            ColumnSpec::new("civilian.licence-imports", CellKind::Value, "Civilian factories paying for licences").label("Licence Imports").unit("Factories"),
+            ColumnSpec::new("civilian.trade-imports", CellKind::Value, "Civilian factories paying for imported resources").label("Trade Imports").unit("Factories"),
+            $(
+                ColumnSpec::new(concat!($group, ".own-built"), CellKind::Value, "Factories of the group built less those received from subjects and from other countries").label("Own").unit("Factories"),
             )*
         ]
     };
@@ -152,10 +203,10 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 2,
+    version: 3,
     title: "Factories by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each count of each set of factory types by (slot << 32) | part: the counts of every group together are parts 0 (built), 1 (available) and 2 (top-bar); each other set follows in FACTORY_TYPES order, three parts each from part 3; every set's damaged and undamaged (built less damaged) counts follow the other columns, the groups' own damaged counts beside their other counts; each set's received factories follow, as parts 21 to 27 in FACTORY_TYPES order, then each group's available and top bar counts less what it received, as parts 28 to 33",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys a count by (slot << 32) | part, where the part is the count's column index: the built and available counts of every set of factory types, and each group's damaged, own, received and given factories and the civilian uses",
     columns: factory_columns!("military", "naval", "civilian"; "military+naval", "military+civilian", "naval+civilian"),
     cadence: Cadence::Hourly,
     content: true,
@@ -170,7 +221,9 @@ const FIELDS: [&str; 23] = [
     "consumer_goods", "contract_payments", "special_projects", "license_imports", "trade_imports",
     "military_from_subjects", "military_from_others", "naval_from_subjects", "naval_from_others", "civilian_from_subjects", "civilian_from_others",
 ];
-const RECEIVED_FIELDS: usize = 17;
+const GROUP_FIELDS: usize = 4;
+const USE_FIELDS: usize = GROUPS * GROUP_FIELDS;
+const RECEIVED_FIELDS: usize = USE_FIELDS + CIVILIAN_USES.len();
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &FACTORIES,
@@ -204,12 +257,12 @@ fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Mi
 
 fn group_count(reading: &Reading, group: usize, mode: usize) -> Result<i64, Missing> {
     use game_model::factories as rule;
-    let [total_raw, damaged_raw, to_overlord, to_others] = [0, 1, 2, 3].map(|i| reading[group * 4 + i]);
+    let [total_raw, damaged_raw, to_overlord, to_others] = [0, 1, 2, 3].map(|i| reading[group * GROUP_FIELDS + i]);
     let counts = rule::Group { total_raw, damaged_raw, to_overlord, to_others };
     match mode {
         0 => rule::built(counts),
-        1 if group == 2 => rule::civilian_available(counts, std::array::from_fn(|i| reading[12 + i])),
-        1 | 2 => rule::top_bar(counts),
+        1 if group == 2 => rule::civilian_available(counts, std::array::from_fn(|i| reading[USE_FIELDS + i])),
+        1 => rule::kept(counts),
         _ => rule::damaged(counts),
     }
 }
@@ -225,7 +278,7 @@ pub(crate) fn counts(reading: &Reading) -> Counts {
         for mode in 0..MODES {
             out[count_at(types, mode)] = sum(groups.iter().map(|&group| group_count(reading, group, mode)));
         }
-        out[hurt_at(types).0] = sum(groups.iter().map(|&group| group_count(reading, group, 3)));
+        out[hurt_at(types).0] = sum(groups.iter().map(|&group| group_count(reading, group, DAMAGED)));
     }
     for types in 0..FACTORY_TYPES.len() {
         let (hurt, intact) = hurt_at(types);
@@ -238,13 +291,25 @@ pub(crate) fn counts(reading: &Reading) -> Counts {
     for (types, (_, groups)) in FACTORY_TYPES.iter().enumerate() {
         out[RECEIVED_AT + types] = sum(groups.iter().map(|&group| received(group)));
     }
-    for group in 0..3 {
-        for mode in 1..MODES {
-            out[own_at(group, mode)] = match (out[group * GROUP_FIGURES + mode], received(group)) {
-                (Ok(count), Ok(received)) => count.checked_sub(received).ok_or(Missing::NotWhole),
-                (Err(missing), _) | (_, Err(missing)) => Err(missing),
-            };
+    let read = |field: usize| reading[field].ok_or(Missing::NotRecorded);
+    for group in 0..GROUPS {
+        out[OWN_AT + group] = match (out[group * GROUP_FIGURES + PART_AVAILABLE as usize], received(group)) {
+            (Ok(count), Ok(received)) => count.checked_sub(received).ok_or(Missing::NotWhole),
+            (Err(missing), _) | (_, Err(missing)) => Err(missing),
+        };
+        let flows = [RECEIVED_FIELDS + group * 2, RECEIVED_FIELDS + group * 2 + 1, group * GROUP_FIELDS + 2, group * GROUP_FIELDS + 3];
+        for (at, field) in flows.into_iter().enumerate() {
+            out[FLOWS_AT + group * FACTORY_FLOWS.len() + at] = read(field);
         }
+    }
+    for at in 0..CIVILIAN_USES.len() {
+        out[USES_AT + at] = read(USE_FIELDS + at);
+    }
+    for group in 0..GROUPS {
+        out[OWN_BUILT_AT + group] = match (out[group * GROUP_FIGURES], received(group)) {
+            (Ok(built), Ok(received)) => built.checked_sub(received).ok_or(Missing::NotWhole),
+            (Err(missing), _) | (_, Err(missing)) => Err(missing),
+        };
     }
     out
 }
@@ -283,6 +348,7 @@ fn labelled(names: &Names, definitions: &Definitions) -> Vec<Column> {
             column.label = match mode {
                 ".damaged" if *labels[at] != *DASH => Arc::from(format!("Damaged {}", labels[at])),
                 ".received" => Arc::clone(&column.label),
+                own if FACTORY_FLOWS.iter().chain(&CIVILIAN_USES).chain(&[OWN_BUILT]).any(|part| own.strip_prefix('.') == Some(part)) => Arc::clone(&column.label),
                 _ => Arc::clone(&labels[at]),
             };
         }
@@ -303,7 +369,6 @@ pub struct Factories {
 
 pub const ABSENT: &str = "Factories were not recorded for this country at this hour";
 
-const FIGURES: usize = 4;
 const EVERY: u64 = (1 << COUNTS) - 1;
 
 fn moved(old: &Counts, new: &Counts) -> u64 {

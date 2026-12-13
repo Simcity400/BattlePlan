@@ -48,7 +48,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     };
     let format = |at: usize| t.columns()[at].format.clone();
     let mut b = TableBuilder::new(hour);
-    b.noun("Design", "Designs");
+    b.media_rows().noun("Design", "Designs");
     let (mio, mio_art) = (column(MIO.key).map_err(views::not_recorded)?, column(MIO_ART.key).map_err(views::not_recorded)?);
     let who = b.who("item", "Design").pinned().id();
     let company = b.mark(MIO.key, MIO.label).id();

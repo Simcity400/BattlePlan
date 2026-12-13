@@ -30,6 +30,7 @@ pub struct Shown {
     pub picture: Result<String, String>,
     pub stand_in: String,
     pub options: Vec<(Result<String, String>, bool)>,
+    pub options_note: Option<String>,
     pub seen: Vec<String>,
 }
 
@@ -174,7 +175,7 @@ fn text_tip(value: &Result<String, String>) -> Option<GameWindowTooltip> {
 
 fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native::Guis, resources: &dyn Resources, shown: &Shown) -> Result<(), GameWindowError> {
     if shown.options.is_empty() {
-        plan.text("bottom_Window/options_grid", "Options", Err(NO_OPTIONS.to_owned()));
+        plan.text("bottom_Window/options_grid", "Options", shown.options_note.clone().ok_or_else(|| NO_OPTIONS.to_owned()));
         return Ok(());
     }
     let window = shown.window();
@@ -216,7 +217,7 @@ fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             diagnostics: layout.diagnostics,
             root_window: OPTION_TEMPLATE.to_owned(),
             path_prefix: format!("{path}/"),
-            close_paths: Vec::new(),
+            close_paths: vec![OPTION_TEMPLATE.to_owned()],
             tooltip_overrides: overrides,
         });
     }

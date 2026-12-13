@@ -350,6 +350,7 @@ pub fn prompt_title(quitting: bool, discarding: bool, continued: bool) -> &'stat
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EscapeStep {
+    RowMenu,
     Update,
     Waiting,
     Discard,
@@ -361,6 +362,7 @@ pub enum EscapeStep {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Screen {
+    pub row_menu: bool,
     pub update_asked: bool,
     pub confirming_waiting: bool,
     pub prompting: bool,
@@ -370,7 +372,9 @@ pub struct Screen {
 }
 
 pub fn escape_step(screen: Screen) -> EscapeStep {
-    if screen.update_asked {
+    if screen.row_menu {
+        EscapeStep::RowMenu
+    } else if screen.update_asked {
         EscapeStep::Update
     } else if screen.confirming_waiting {
         EscapeStep::Waiting

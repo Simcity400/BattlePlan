@@ -52,15 +52,22 @@ const BY_MAXIMUM: TableLook = TableLook {
     ..TABLE_LOOK
 };
 
-fn created_only(state: &State, followed: Option<&str>) -> Result<State, String> {
+fn shown_agencies(state: &State, options: &Options) -> Result<State, String> {
     let t = &state.table;
     let status = t.column("status").ok_or_else(|| TABLE_LOOK.missing.to_owned())?;
-    let followed: Vec<&RowKey> = followed.map(|tag| dataset::rows::holders(t, tag).collect()).unwrap_or_default();
+    let defense = t.column("defense").ok_or_else(|| TABLE_LOOK.missing.to_owned())?;
+    let all = options.toggle(UNCREATED.name);
+    let followed: Vec<&RowKey> = options.country(FOLLOW.name).map(|tag| dataset::rows::holders(t, tag).collect()).unwrap_or_default();
     let mut kept = Table::new(t.columns().to_vec());
     for (at, row) in t.rows().iter().enumerate() {
-        if matches!(t.cell(at, status), Cell::Empty) || followed.contains(&&row.key) {
-            kept.push(row.key.clone(), row.cells.clone()).map_err(|e| format!("{e:?}"))?;
+        if !all && !matches!(t.cell(at, status), Cell::Empty) && !followed.contains(&&row.key) {
+            continue;
         }
+        let mut cells = row.cells.clone();
+        if let Some(level) = crate::agencies::displayed_level(t.cell(at, defense)) {
+            cells[defense] = level;
+        }
+        kept.push(row.key.clone(), cells).map_err(|e| format!("{e:?}"))?;
     }
     Ok(State { table: kept, missing: state.missing.clone(), population: state.population.clone() })
 }
@@ -71,11 +78,8 @@ fn agencies_table(options: &Options, state: &State, population: &Population, bes
         "maximum" => &BY_MAXIMUM,
         _ => &TABLE_LOOK,
     };
-    if options.toggle(UNCREATED.name) {
-        tipped(look, TIPS, options, state, population, beside, hour)
-    } else {
-        tipped(look, TIPS, options, &created_only(state, options.country(FOLLOW.name)).map_err(views::not_recorded)?, population, beside, hour)
-    }
+    let shown = shown_agencies(state, options).map_err(views::not_recorded)?;
+    tipped(look, TIPS, options, &shown, population, beside, hour)
 }
 
 

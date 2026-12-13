@@ -26,7 +26,7 @@ pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Own aircraft lost across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft",
 )
-.label("Own Losses")
+.label("Losses")
 .unit("Aircraft")
 .decimals(5);
 
@@ -35,7 +35,7 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
     CellKind::Value,
     "Enemy aircraft destroyed across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft",
 )
-.label("Enemy Losses")
+.label("Kills")
 .unit("Aircraft")
 .decimals(5);
 

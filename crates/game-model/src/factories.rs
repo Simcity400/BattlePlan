@@ -32,23 +32,23 @@ pub fn damaged(group: Group) -> Result<i64, Unknown> {
     whole(group.damaged_raw)
 }
 
-pub fn top_bar(group: Group) -> Result<i64, Unknown> {
+pub fn kept(group: Group) -> Result<i64, Unknown> {
     let kept = built(group)?.checked_sub(damaged(group)?).ok_or(Unknown::NotWhole)?;
     kept.checked_sub(sum([read(group.to_overlord), read(group.to_others)])?).ok_or(Unknown::NotWhole)
 }
 
 pub fn civilian_available(civilian: Group, withheld: [Option<i64>; 5]) -> Result<i64, Unknown> {
-    top_bar(civilian)?.checked_sub(sum(withheld.map(read))?).ok_or(Unknown::NotWhole)
+    kept(civilian)?.checked_sub(sum(withheld.map(read))?).ok_or(Unknown::NotWhole)
 }
 
 pub fn available(groups: [Group; 3], civilian_withheld: [Option<i64>; 5]) -> Result<i64, Unknown> {
     let [military, naval, civilian] = groups;
-    sum([top_bar(military), top_bar(naval), civilian_available(civilian, civilian_withheld)])
+    sum([kept(military), kept(naval), civilian_available(civilian, civilian_withheld)])
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Group, Unknown, available, built, civilian_available, damaged, top_bar};
+    use super::{Group, Unknown, available, built, civilian_available, damaged, kept};
 
     fn group(total: i64, damaged: i64, to_overlord: i64, to_others: i64) -> Group {
         Group { total_raw: Some(total), damaged_raw: Some(damaged), to_overlord: Some(to_overlord), to_others: Some(to_others) }
@@ -71,16 +71,16 @@ mod tests {
     }
 
     #[test]
-    fn each_group_gives_its_built_damaged_top_bar_and_available_counts() {
+    fn each_group_gives_its_built_damaged_kept_and_available_counts() {
         let military = group(1_250_000, 199_999, 1, 0);
         let civilian = group(2_000_000, 100_000, 2, 1);
         let withheld = [Some(3), Some(1), Some(0), Some(2), Some(1)];
-        assert_eq!((built(military), damaged(military), top_bar(military)), (Ok(12), Ok(1), Ok(10)));
-        assert_eq!(top_bar(civilian), Ok(20 - 1 - 3), "the top bar does not take off what civilian factories withhold");
+        assert_eq!((built(military), damaged(military), kept(military)), (Ok(12), Ok(1), Ok(10)));
+        assert_eq!(kept(civilian), Ok(20 - 1 - 3), "what is kept after damage and transfers does not take off what civilian factories withhold");
         assert_eq!(civilian_available(civilian, withheld), Ok(20 - 1 - 3 - 7));
         let unknown_damage = Group { damaged_raw: None, ..military };
-        assert_eq!((built(unknown_damage), damaged(unknown_damage), top_bar(unknown_damage)), (Ok(12), Err(Unknown::NotRecorded), Err(Unknown::NotRecorded)), "built needs no damage");
+        assert_eq!((built(unknown_damage), damaged(unknown_damage), kept(unknown_damage)), (Ok(12), Err(Unknown::NotRecorded), Err(Unknown::NotRecorded)), "built needs no damage");
         let huge = Group { to_overlord: Some(i64::MIN), ..military };
-        assert_eq!(top_bar(huge), Err(Unknown::NotWhole), "a count given away past what the game shows is not a figure, never a wrapped one");
+        assert_eq!(kept(huge), Err(Unknown::NotWhole), "a count given away past what the game shows is not a figure, never a wrapped one");
     }
 }

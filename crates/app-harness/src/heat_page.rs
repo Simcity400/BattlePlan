@@ -123,7 +123,7 @@ pub struct SpiesReply {
 
 pub fn who_spies(reply: &SpiesReply) -> Valid<MatrixModel> {
     let mut b = MatrixBuilder::new(reply.hour, HeatScale::sequential(Format::Integer));
-    b.margin("Operatives", Format::Integer);
+    b.margin_icon("Operatives", Format::Integer, widget_core::Icon::Spy);
     for &e in &reply.countries {
         b.column(TAGS[e], head(e));
     }
@@ -202,7 +202,7 @@ pub fn lanes_of(reply: &LanesReply, scale: HeatScale, categories: &[Category]) -
 }
 
 fn drill_into(name: &str, title: &str) -> widget_core::drill::Into {
-    widget_core::drill::Into { ids: vec![Arc::from("ch")], name: Arc::from(name), title: Arc::from(format!("{name} {title}")) }
+    widget_core::drill::Into { ids: vec![Arc::from("ch")], name: Arc::from(name), title: Arc::from(format!("{name} {title}")), view: None }
 }
 
 fn drilled_region(hour: i32, naval: bool) -> Valid<LanesModel> {

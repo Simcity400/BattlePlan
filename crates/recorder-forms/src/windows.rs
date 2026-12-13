@@ -21,6 +21,9 @@ use crate::named::{Columns, Naming, naming_of};
 use crate::streams::{ID as SPAN_ID, LANE};
 use crate::{CHILDREN, cells, form_name};
 
+mod feed;
+pub use feed::feed_page;
+
 pub const FILTER_NOT_STORED: &str = "log filter not stored";
 pub const WITHHELD: &str = "withheld";
 
@@ -341,6 +344,7 @@ pub struct LogCursor {
     pub total: u64,
     pub head: i32,
     pub tally: Option<Tally>,
+    feed: Option<Arc<native_politics::feed_view::FeedIndex>>,
 }
 
 #[expect(clippy::too_many_arguments, reason = "a numbering pass reads one line of one form at one hour, from the tally of an earlier pass, into the occurrences found")]
@@ -436,6 +440,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 total: prev.total,
                 head: prev.head,
                 tally: prev.tally.clone(),
+                feed: None,
             });
         }
         let index = TableId::Form(form.index);
@@ -553,7 +558,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                     let light = shown_gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
                     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
                     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps: shown_gaps, light, cost: Cost::default() };
-                    return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally });
+                    return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None });
                 }
             }
         }
@@ -702,7 +707,7 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
     let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: Cost::default() };
-    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head, tally })
+    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head, tally, feed: None })
 }
 
 fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {

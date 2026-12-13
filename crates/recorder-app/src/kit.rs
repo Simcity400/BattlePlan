@@ -2,22 +2,9 @@ use app_state::{
     document::Stored,
     settings::{Motion, Scheme, Settings},
 };
-use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, TextStyle, Ui, Vec2};
-use scene_style::{ChromeStyle, ColourRole, FrameStyle, MissingStyle, Mode, RadiusRole, Scale, SpaceRole, Theme, Tokens, TypeRole};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, Ui, Vec2};
+use scene_style::{ChromeStyle, ColourRole, FamilyStyles, FrameStyle, GlassSurface, MissingStyle, Mode, RadiusRole, Scale, Theme, Tokens, TypeRole};
 use std::sync::Arc;
-
-pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
-    let c = tokens.colour(role);
-    Color32::from_rgba_unmultiplied(c.srgb.r, c.srgb.g, c.srgb.b, scene_style::pack_alpha(c.alpha))
-}
-
-fn whole(value: f32, most: f32) -> f32 {
-    value.round().clamp(0.0, most)
-}
-
-fn margin(x: f32, y: f32) -> Margin {
-    Margin::symmetric(whole(x, f32::from(i8::MAX)) as i8, whole(y, f32::from(i8::MAX)) as i8)
-}
 
 pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
@@ -95,105 +82,48 @@ impl Kit {
     }
 
     pub fn ink(&self, role: ColourRole) -> Color32 {
-        colour(&self.tokens, role)
+        chrome_controls::text::colour(&self.tokens, role)
     }
 
     pub fn radius(&self, role: RadiusRole) -> CornerRadius {
-        CornerRadius::same(whole(self.tokens.radius.get(role), f32::from(u8::MAX)) as u8)
+        chrome_controls::text::radius(&self.tokens, role)
     }
 
     pub fn font(&self, role: TypeRole) -> FontId {
-        FontId::new(self.tokens.type_scale.get(role).size, FontFamily::Proportional)
+        chrome_controls::text::font_id(&self.tokens, role)
     }
 
     pub fn text(&self, text: impl Into<String>, font: TypeRole, ink: ColourRole) -> RichText {
-        RichText::new(text).font(self.font(font)).color(self.ink(ink))
+        chrome_controls::text::rich_text(&self.tokens, text, font, self.ink(ink))
     }
 
     pub fn strong(&self, text: impl Into<String>, font: TypeRole, ink: ColourRole) -> RichText {
-        RichText::new(text).font(self.font(font)).color(self.ink(ink)).variation(b"wght", 600.0)
+        self.text(text, font, ink).variation(b"wght", 600.0)
     }
 
     pub fn style(&self) -> egui::Style {
-        let c = &self.c;
-        let tokens = &self.tokens;
-        let ink = |role| colour(tokens, role);
-        let line = c.control_stroke;
-        let mut style = egui::Style::default();
-        let mut visuals = if tokens.mode == Mode::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-        visuals.override_text_color = Some(ink(ColourRole::TextPrimary));
-        visuals.weak_text_color = Some(ink(c.quiet_ink));
-        visuals.hyperlink_color = ink(ColourRole::AccentInk);
-        visuals.warn_fg_color = ink(ColourRole::TextWarning);
-        visuals.error_fg_color = ink(ColourRole::TextNegative);
-        let plate = ink(c.overlay_plate);
-        let grounded = tokens.colour(c.overlay_plate).over(tokens.colour(c.overlay_ground));
-        visuals.panel_fill = plate;
-        visuals.window_fill = Color32::from_rgba_unmultiplied(grounded.srgb.r, grounded.srgb.g, grounded.srgb.b, scene_style::pack_alpha(grounded.alpha));
-        visuals.window_stroke = Stroke::new(line, ink(c.overlay_edge));
-        visuals.window_corner_radius = self.radius(c.overlay_radius);
-        visuals.menu_corner_radius = self.radius(c.overlay_radius);
-        visuals.extreme_bg_color = ink(c.button_band);
-        visuals.faint_bg_color = ink(c.row_hover_band);
-        visuals.selection.bg_fill = ink(c.row_selected_band);
-        visuals.selection.stroke = Stroke::new(c.focus_stroke, ink(c.focus_line));
-        visuals.disabled_alpha = c.disabled_opacity;
-        let control = self.radius(c.chip_radius);
-        for (state, fill) in [
-            (&mut visuals.widgets.noninteractive, plate),
-            (&mut visuals.widgets.inactive, ink(c.button_band)),
-            (&mut visuals.widgets.hovered, ink(c.button_hover_band)),
-            (&mut visuals.widgets.active, ink(c.button_press_band)),
-            (&mut visuals.widgets.open, ink(c.button_press_band)),
-        ] {
-            state.bg_fill = fill;
-            state.weak_bg_fill = fill;
-            state.bg_stroke = Stroke::new(line, ink(c.control_line));
-            state.fg_stroke = Stroke::new(line, ink(c.button_ink));
-            state.corner_radius = control;
-            state.expansion = 0.0;
-        }
-        visuals.widgets.active.bg_stroke = Stroke::new(c.focus_stroke, ink(c.focus_line));
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(line, ink(c.divider_line));
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(line, ink(c.quiet_ink));
-        style.visuals = visuals;
-        style.text_styles = [
-            (TextStyle::Small, self.font(c.group_font)),
-            (TextStyle::Body, self.font(TypeRole::Body)),
-            (TextStyle::Button, self.font(c.button_font)),
-            (TextStyle::Heading, self.font(c.heading_font)),
-            (TextStyle::Monospace, FontId::new(tokens.type_scale.get(TypeRole::Data).size, FontFamily::Monospace)),
-        ]
-        .into();
-        let spacing = &mut style.spacing;
-        spacing.item_spacing = egui::vec2(c.button_gap, tokens.space.get(SpaceRole::Sm));
-        spacing.button_padding = egui::vec2(c.button_pad_x, tokens.space.get(SpaceRole::Xs));
-        spacing.window_margin = margin(tokens.space.get(SpaceRole::Lg), tokens.space.get(SpaceRole::Lg));
-        spacing.interact_size = egui::vec2(c.button_height, chrome_controls::metrics::button(c, chrome_controls::Density::Regular, chrome_controls::Size::Small).height);
-        let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, ..egui::style::ScrollStyle::floating() };
-        spacing.scroll = bar;
-        style.animation_time = if self.reduced { 0.0 } else { tokens.motion.hover.seconds() };
-        if self.reduced {
-            style.scroll_animation = egui::style::ScrollAnimation::none();
-        }
+        let styles = FamilyStyles { chrome: self.c, ..self.tokens.styles() };
+        let mut style = chrome_controls::style::egui_style(&self.tokens, &styles, self.reduced);
+        style.visuals.panel_fill = self.background();
         style
+    }
+
+    pub fn background(&self) -> Color32 {
+        self.ink(self.c.overlay_ground)
     }
 
     pub fn panel(&self) -> egui::Frame {
         egui::Frame::new()
-            .fill(self.ink(self.c.overlay_plate))
+            .fill(self.background())
             .stroke(Stroke::new(self.c.control_stroke, self.ink(self.c.overlay_edge)))
-            .inner_margin(Margin::ZERO)
     }
 
-    pub fn rim(&self, painter: &egui::Painter, rect: egui::Rect, radius: f32) {
-        let c = &self.c;
-        let edge = Stroke::new(c.control_stroke, self.ink(c.overlay_highlight));
-        if edge.color.a() > 0 {
-            painter.hline(rect.left() + radius..=rect.right() - radius, rect.top() + f32::midpoint(c.control_stroke, 0.0), edge);
-        }
+    pub fn card<R>(&self, ui: &mut Ui, margin: Margin, add: impl FnOnce(&mut Ui) -> R) -> R {
+        let frame = chrome_controls::menu::surface_frame(&self.c, &self.tokens, self.tokens.material(GlassSurface::Panel)).inner_margin(margin);
+        let shown = frame.show(ui, add);
+        chrome_controls::menu::highlight(ui.painter(), frame, shown.response.rect, self.ink(self.frame.panel_highlight));
+        shown.inner
     }
-
 }
 
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, label: &str, enabled: bool) -> Response {

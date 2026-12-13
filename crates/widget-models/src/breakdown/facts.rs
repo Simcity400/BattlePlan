@@ -1,4 +1,4 @@
-use widget_data::format::{FormatOptions, format_compact, format_text};
+use widget_data::format::{FormatOptions, MAX_DISPLAY_DECIMALS, RationalOptions, format_compact, format_rational_nearest, format_text};
 use widget_data::{Bound, Format, Formatted, TextValue, Value};
 
 pub const NOT_RECORDED: &str = "Not Recorded";
@@ -29,6 +29,15 @@ pub fn unnamed(t: &TextValue) -> Option<&str> {
 
 pub fn share_text(share: f64) -> String {
     widget_data::format::format_part_share(share)
+}
+
+pub fn ratio(value: &Value, total: &Value, unit: Option<&str>) -> Option<String> {
+    if total.is_below_zero() {
+        return None;
+    }
+    let ratio = value.ratio(total).ok()?.measured()?;
+    let options = RationalOptions { max_decimals: MAX_DISPLAY_DECIMALS, unit, ..RationalOptions::default() };
+    format_rational_nearest(ratio.numerator(), ratio.denominator(), options).ok()
 }
 
 pub fn figure(v: &Value, format: &Format, compact: bool) -> Formatted {

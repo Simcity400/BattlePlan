@@ -139,6 +139,10 @@ mod tests {
         assert!(k < 1.0 && contrast(lifted(0.85, k), light) >= 2.9, "lowered to about the floor: {k}");
         assert_eq!(luminance_of(&[0, 0, 0, 0, 255, 255, 255, 255]), Some(1.0), "transparent pixels are not measured");
         assert_eq!(luminance_of(&[9, 9, 9, 0]), None);
+        let faint_line = [0, 0, 0, 0, 220, 220, 220, 90, 0, 0, 0, 0, 220, 220, 220, 60];
+        assert!(luminance_of(&faint_line).is_some_and(|l| l > 0.6), "a faint line drawing, all of it under half opaque as a small game icon is once scaled down, is still measured by its lines");
+        let look = super::ArtLook::of([4, 1], &faint_line).expect("a faint drawing has a look, so it is drawn at its own shape and never stretched and framed as unknown art");
+        assert_eq!((look.size, look.opaque), ([4, 1], false));
     }
 
     #[test]

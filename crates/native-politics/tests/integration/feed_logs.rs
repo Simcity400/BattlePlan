@@ -931,10 +931,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(tip(&model, bridge, "Lifecycle").as_deref(), Some("30-day timer \u{b7} 30 days left"), "a running decision's lifecycle line");
     assert_eq!(tip(&model, bridge, "Content Identity").as_deref(), Some("synth_dec_bridge"));
     assert_eq!(tip(&model, bridge, "Failure Observed"), None);
-    let detail = model.rows().info(bridge).detail.clone().expect("a decision row opens the decision window");
-    assert_eq!(&*detail.detail, native_politics::feed_log_views::DECISION_DETAIL);
-    let position = page.rows.iter().find(|row| (row.occurrence.born, row.occurrence.id) == (1, 0)).unwrap().position;
-    assert_eq!(native_politics::feed_log_views::parse_subject(&detail.subject), Some((1, 0, position)), "the subject names the occurrence and its position in the log");
+    assert!(model.column("view").is_none() && model.rows().info(bridge).detail.is_none(), "a decision row opens no popup: the row and its hover already show the decision");
     assert!(model.rows().info(model.rows().position(&RowKey::from("1-0/0")).unwrap()).detail.is_none(), "an event of a decision opens nothing");
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
     assert_eq!(widget_models::table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
@@ -959,8 +956,13 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
     let choice_countries = widget_models::table::exact_text(&model, flood, model.column("country").unwrap());
     assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
-    let detail = model.rows().info(flood).detail.clone().expect("an event row opens the event window");
-    assert_eq!((&*detail.detail, native_politics::feed_log_views::parse_subject(&detail.subject).map(|(born, id, _)| (born, id))), (native_politics::feed_log_views::EVENT_DETAIL, Some((1, 0))));
+    let detail = model.rows().info(flood).detail.clone().expect("an event row opens the game's own event window");
+    let opened = native_politics::feed_view::EventShown::of(&detail.subject).expect("the subject is one the event window reads");
+    assert_eq!(
+        (&*detail.detail, opened.news, opened.offered, opened.title.as_deref(), opened.description.as_deref(), opened.options.clone(), opened.seen.is_empty()),
+        (native_politics::feed_view::DETAIL, false, false, Ok("Spring Floods"), Ok("Waters rise across the basin."), vec![(Ok("Build levees".to_owned()), true)], true),
+        "the row opens the game's event window, as the Event Feed does, with the chosen option and no claim about the options offered"
+    );
     assert_eq!(tip(&model, flood, "Content Identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
     let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
     assert!(
@@ -974,6 +976,8 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert_eq!(widget_models::table::exact_text(&waited, row, waited.column("choice").unwrap()), feed_logs::AWAITING, "the game holds it for a choice");
     assert_eq!(tip(&waited, row, native_politics::feed_log_views::SINCE_FIRED).as_deref(), Some("Under a day"), "aged to the hour shown");
     assert_eq!(tip(&waited, row, native_politics::feed_log_views::EXPIRES), Some(format!("{} \u{b7} today", widget_data::date::format_day(6))), "and when the game lets it expire");
+    let news = native_politics::feed_view::EventShown::of(&waited.rows().info(row).detail.clone().expect("a news event opens the event window").subject).unwrap();
+    assert_eq!((news.news, news.options.is_empty(), news.seen.as_slice()), (true, true, ["Korr Republic".to_owned()].as_slice()), "a news event awaiting a choice opens the news window, seen by its receiver, with no option chosen");
     let page = choices.page(13, all());
     let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);
     let row = comet(&ended);

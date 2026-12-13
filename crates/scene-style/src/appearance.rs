@@ -2,10 +2,11 @@ use std::ops::RangeInclusive;
 
 use crate::gate::{self, Gate, GateReport};
 use crate::generated::{
-    BUILT_IN_THEMES, BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, Followers,
+    BUILT_IN_THEMES, BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, FLOATING_OPACITY, Followers,
     GLASS_SETTING, GlassSurface, MotionRole, Motions, Radii,
 };
 use crate::library::{BackdropStyle, Corners, PanelStyle, Pattern, ThemeStyle};
+use crate::glass::FloatingSurface;
 use crate::scale::Scale;
 use crate::motion::Motion;
 use crate::palette::Palette;
@@ -22,17 +23,20 @@ pub enum ChartMotion {
 pub struct Appearance {
     pub glass: f32,
     pub chrome_glass: f32,
+    pub opacity: [u8; FloatingSurface::ALL.len()],
     pub corners: Corners,
     pub panels: PanelStyle,
     pub backdrop: BackdropStyle,
     pub pattern: Pattern,
     pub chart_motion: ChartMotion,
+    pub smooth_numbers: bool,
 }
 
 impl Appearance {
     pub const REFERENCE: Self = Self::of(&BUILT_IN_THEMES[0].style, ChartMotion::Smooth);
     pub const GLASS: RangeInclusive<f32> = RangeInclusive::new(GLASS_SETTING.min, GLASS_SETTING.max);
     pub const CHROME_GLASS: RangeInclusive<f32> = RangeInclusive::new(CHROME_GLASS_SETTING.min, CHROME_GLASS_SETTING.max);
+    pub const OPACITY: RangeInclusive<u8> = 50..=100;
 
     pub fn reference() -> Self {
         crate::live::get().map_or(Self::REFERENCE, |live| live.appearance)
@@ -42,11 +46,13 @@ impl Appearance {
         Self {
             glass: style.glass,
             chrome_glass: chrome_follows(style.glass),
+            opacity: FLOATING_OPACITY,
             corners: style.corners,
             panels: style.panels,
             backdrop: style.backdrop,
             pattern: style.pattern,
             chart_motion,
+            smooth_numbers: true,
         }
     }
 
@@ -57,6 +63,7 @@ impl Appearance {
         Self {
             glass: within(self.glass, GLASS_SETTING.reference, Self::GLASS),
             chrome_glass: within(self.chrome_glass, CHROME_GLASS_SETTING.reference, Self::CHROME_GLASS),
+            opacity: self.opacity.map(|value| value.clamp(*Self::OPACITY.start(), *Self::OPACITY.end())),
             corners: self.corners.within(),
             ..*self
         }

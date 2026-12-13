@@ -1,5 +1,5 @@
 use scene_marks::{Color, Key, Rect, RectStyle, SceneBuilder, Shadow};
-use scene_style::{ChromeStyle, ColourRole, Tokens};
+use scene_style::{ChromeStyle, Colour, ColourRole, ElevationRole, FloatingSurface, ShadowLayer, Tokens, relative_luminance};
 
 use crate::Kind;
 use crate::state::Toggle;
@@ -23,6 +23,18 @@ pub struct Live {
 impl Live {
     fn active(self) -> bool {
         !self.held && (self.hovered || self.ring)
+    }
+
+    fn feedback(self, c: &ChromeStyle) -> f32 {
+        if self.held {
+            0.0
+        } else if self.pressed {
+            c.button_press_opacity
+        } else if self.hovered {
+            c.button_hover_opacity
+        } else {
+            0.0
+        }
     }
 }
 
@@ -48,11 +60,7 @@ fn faded(color: Color, opacity: f32) -> Color {
 
 impl Paint<'_> {
     pub fn ink(&self, role: ColourRole) -> Color {
-        self.layered(&[role])
-    }
-
-    fn layered(&self, roles: &[ColourRole]) -> Color {
-        roles.iter().map(|role| self.tokens.colour(*role)).reduce(|under, over| over.over(under)).map_or(Color::TRANSPARENT, |colour| faded(colour.into(), self.opacity))
+        faded(self.tokens.colour(role).into(), self.opacity)
     }
 
     fn held(self, live: Live) -> Self {
@@ -66,6 +74,51 @@ impl Paint<'_> {
     fn line(&self) -> f32 {
         self.c.control_stroke * self.scale
     }
+
+    fn shadow(&self, b: &mut SceneBuilder, key: Key, rect: Rect, radius: f32) {
+        let layer = control_shadow(self.tokens);
+        b.shadow(key.child("shadow"), rect, radius, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: faded(layer.colour.into(), self.opacity) });
+    }
+}
+
+pub fn control_shadow(tokens: &Tokens) -> ShadowLayer {
+    tokens.lens.face(scene_style::LensFaceRole::Plain).shadow[0]
+}
+
+pub fn floating_surface(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, surface: FloatingSurface, radius: f32, elevation: Option<ElevationRole>) {
+    let mut material = p.tokens.floating_material(surface);
+    material.radius = radius;
+    material.edge = p.tokens.colour(p.c.overlay_edge);
+    material.highlight = p.tokens.colour(p.c.overlay_highlight);
+    if let Some(role) = elevation {
+        material.shadow = p.tokens.elevation.get(role);
+    }
+    if p.opacity < 1.0 {
+        let toward = |from: f32, to: f32| to + (from - to) * p.opacity;
+        material.tint.alpha *= p.opacity;
+        material.flat_tint.alpha *= p.opacity;
+        material.edge.alpha *= p.opacity;
+        material.highlight.alpha *= p.opacity;
+        material.blur *= p.opacity;
+        material.saturation = toward(material.saturation, 1.0);
+        material.window = [toward(material.window[0], 0.0), toward(material.window[1], 1.0)];
+        material.grain *= p.opacity;
+        material.rim *= p.opacity;
+        for layer in &mut material.shadow {
+            layer.colour.alpha *= p.opacity;
+        }
+    }
+    b.glass_surface(key, rect, &material);
+}
+
+fn solid(tokens: &Tokens, fill: ColourRole, ink: ColourRole, amount: f32) -> Colour {
+    let base = tokens.colour(fill);
+    if amount == 0.0 {
+        return base;
+    }
+    let light_ink = relative_luminance(tokens.colour(ink).srgb) > relative_luminance(base.srgb);
+    let shade = if light_ink { ColourRole::FillShade } else { ColourRole::FillTint };
+    tokens.colour(shade).with_alpha(amount).over(base)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,18 +147,30 @@ pub fn ring(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, radius: f
     }
 }
 
+pub fn switch_fill(c: &ChromeStyle, tokens: &Tokens, value: Toggle, live: Live) -> Colour {
+    if value == Toggle::On {
+        return solid(tokens, c.switch_on_band, c.primary_ink, live.feedback(c));
+    }
+    let base = tokens.colour(c.switch_band);
+    if live.active() { tokens.colour(c.row_hover_band).over(base) } else { base }
+}
+
+pub fn switch_knob(c: &ChromeStyle, tokens: &Tokens, value: Toggle) -> ColourRole {
+    match value {
+        Toggle::On => c.primary_ink,
+        _ if tokens.mode == scene_style::Mode::Dark => c.quiet_ink,
+        _ => c.switch_knob_tint,
+    }
+}
+
 pub fn switch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, value: Toggle, live: Live) {
     let c = p.c;
     let shown = p.held(live);
     let round = f32::midpoint(rect.height(), 0.0);
-    let style = if value == Toggle::On {
-        let band = if live.active() { shown.layered(&[c.switch_on_band, c.button_hover_band]) } else { shown.ink(c.switch_on_band) };
-        RectStyle::fill(band)
-    } else {
-        let band = if live.active() { c.button_hover_band } else { c.switch_band };
-        RectStyle::fill(shown.ink(band)).stroke(p.line(), shown.ink(c.switch_line))
-    };
-    b.rect(key, rect, &style.radius(round));
+    let fill = switch_fill(c, p.tokens, value, live);
+    let style = RectStyle::fill(faded(fill.into(), shown.opacity)).radius(round);
+    let style = if value == Toggle::On { style } else { style.stroke(p.line(), shown.ink(c.switch_line)) };
+    b.rect(key, rect, &style);
     let knob = f32::midpoint(c.switch_knob_size, 0.0) * p.scale;
     let inset = c.switch_knob_inset * p.scale;
     let x = match value {
@@ -114,7 +179,11 @@ pub fn switch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, value: 
         Toggle::Unknown => f32::midpoint(rect.x0, rect.x1),
     };
     let y = f32::midpoint(rect.y0, rect.y1);
-    b.rect(key.child("knob"), Rect::new(x - knob, y - knob, x + knob, y + knob), &RectStyle::fill(shown.ink(c.switch_knob_tint)).radius(knob));
+    let face = Rect::new(x - knob, y - knob, x + knob, y + knob);
+    if !live.held {
+        p.shadow(b, key, face, knob);
+    }
+    b.rect(key.child("knob"), face, &RectStyle::fill(shown.ink(switch_knob(c, p.tokens, value))).radius(knob));
     if live.ring {
         ring(b, p, key, rect, round, false);
     }
@@ -131,21 +200,27 @@ pub fn slider(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, at: f32
     b.rect(key.child("track"), Rect::new(rect.x0, y - track, rect.x1, y + track), &RectStyle::fill(shown.ink(c.tab_track_band)).radius(track));
     b.rect(key.child("fill"), Rect::new(rect.x0, y - track, x, y + track), &RectStyle::fill(shown.ink(fill)).radius(track));
     let face = Rect::new(x - thumb, y - thumb, x + thumb, y + thumb);
-    if !live.held {
-        for (i, layer) in p.tokens.lens.face(scene_style::LensFaceRole::Plain).shadow.iter().enumerate() {
-            b.shadow(key.child(("thumb shadow", i)), face, thumb, &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: faded(layer.colour.into(), p.opacity) });
-        }
+    if !live.held && !live.pressed {
+        p.shadow(b, key, face, thumb);
     }
-    let knob = if live.held { c.switch_band } else { c.switch_knob_tint };
-    b.rect(key.child("thumb"), face, &RectStyle::fill(shown.ink(knob)).radius(thumb));
+    let edge = if live.active() || live.pressed { c.focus_line } else { c.control_line };
+    let width = if live.pressed { c.focus_stroke * p.scale } else { p.line() };
+    b.rect(key.child("thumb"), face, &RectStyle::fill(shown.ink(c.switch_knob_tint)).radius(thumb).stroke(width, shown.ink(edge)));
     if live.ring {
         ring(b, p, key, rect, f32::midpoint(rect.height(), 0.0), false);
     }
 }
 
+pub fn segment_ink(c: &ChromeStyle, selected: bool, live: Live) -> ColourRole {
+    if selected || live.active() { c.tab_selected_ink } else { c.tab_ink }
+}
+
 pub fn segment(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: bool, live: Live) {
     let c = p.c;
     let fill = if selected {
+        if !live.held {
+            p.shadow(b, key, rect, p.chip());
+        }
         Some(c.tab_selected_band)
     } else if live.active() {
         Some(c.row_hover_band)
@@ -161,43 +236,54 @@ pub fn segment(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, select
 }
 
 pub fn track(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect) {
-    b.rect(key, rect, &RectStyle::fill(p.ink(p.c.tab_track_band)).radius(p.chip()));
+    b.rect(key, rect, &RectStyle::fill(p.ink(p.c.tab_track_band)).radius(p.tokens.radius.get(p.c.control_radius)));
 }
 
 pub fn tab(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: bool, live: Live) {
     let c = p.c;
-    let fill = if selected {
-        c.tab_selected_band
-    } else if live.active() || live.pressed {
-        c.row_hover_band
+    if !selected && !live.active() {
+        b.rect(key, rect, &RectStyle::fill(p.ink(c.tab_track_band)).radius(p.chip()));
     } else {
-        c.tab_track_band
-    };
-    b.rect(key, rect, &RectStyle::fill(p.ink(fill)).radius(p.chip()));
-    if live.ring {
-        ring(b, p, key, rect, p.chip(), false);
+        segment(b, p, key, rect, selected, live);
     }
 }
 
+pub fn button_ink(c: &ChromeStyle, kind: Kind, live: Live) -> ColourRole {
+    if kind == Kind::Quiet && live.active() { c.button_ink } else { crate::ink(c, kind) }
+}
+
+pub fn button_fill(c: &ChromeStyle, tokens: &Tokens, kind: Kind, live: Live) -> Option<Colour> {
+    let role = match kind {
+        Kind::Primary => return Some(solid(tokens, c.primary_band, c.primary_ink, live.feedback(c))),
+        Kind::Danger => {
+            let fill = tokens.colour(c.danger_band);
+            return Some(fill.with_alpha(fill.alpha * (c.danger_opacity + live.feedback(c)).min(1.0)));
+        }
+        _ if live.pressed && !live.held => c.button_press_band,
+        _ if live.active() => c.button_hover_band,
+        Kind::Quiet | Kind::Link => return None,
+        Kind::Secondary => c.button_band,
+    };
+    Some(tokens.colour(role))
+}
+
 pub fn button(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, kind: Kind, live: Live) {
+    button_face(b, p, key, rect, p.tokens.radius.get(p.c.control_radius), kind, live);
+}
+
+pub fn button_face(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, radius: f32, kind: Kind, live: Live) {
     let c = p.c;
     let shown = p.held(live);
-    let fill = match kind {
-        Kind::Primary => Some(shown.ink(c.primary_band)),
-        Kind::Danger => Some(faded(shown.ink(c.danger_band), c.danger_opacity)),
-        _ if live.held => (kind == Kind::Secondary).then(|| shown.ink(c.button_band)),
-        _ if live.pressed => Some(shown.ink(c.button_press_band)),
-        _ if live.hovered || live.ring => Some(shown.ink(c.button_hover_band)),
-        Kind::Quiet | Kind::Link => None,
-        Kind::Secondary => Some(shown.ink(c.button_band)),
-    };
-    if let Some(fill) = fill {
-        let style = RectStyle::fill(fill).radius(p.chip());
+    if let Some(fill) = button_fill(c, p.tokens, kind, live) {
+        if matches!(kind, Kind::Primary | Kind::Secondary) && !live.held && !live.pressed {
+            p.shadow(b, key, rect, radius);
+        }
+        let style = RectStyle::fill(faded(fill.into(), shown.opacity)).radius(radius);
         let style = if kind == Kind::Secondary { style.stroke(p.line(), shown.ink(c.control_line)) } else { style };
         b.rect(key, rect, &style);
     }
     if live.ring {
-        ring(b, p, key, rect, p.chip(), false);
+        ring(b, p, key, rect, radius, false);
     }
 }
 
@@ -230,6 +316,9 @@ pub fn icon_ink(c: &ChromeStyle, danger: bool, live: Live) -> ColourRole {
 
 pub fn row(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: bool, danger: bool, live: Live) {
     let c = p.c;
+    let gap = f32::midpoint(0.0, c.menu_item_gap * p.scale);
+    let band = Rect::new(rect.x0, rect.y0 + gap, rect.x1, rect.y1 - gap);
+    let radius = p.tokens.radius.get(c.control_radius);
     let fill = match (live.active(), danger, selected) {
         (true, true, _) => Some(faded(p.ink(c.danger_band), c.danger_opacity)),
         (true, false, _) => Some(p.ink(c.row_hover_band)),
@@ -237,10 +326,10 @@ pub fn row(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: 
         _ => None,
     };
     if let Some(fill) = fill {
-        b.rect(key, rect, &RectStyle::fill(fill).radius(p.chip()));
+        b.rect(key, band, &RectStyle::fill(fill).radius(radius));
     }
     if live.ring && !live.held {
-        ring(b, p, key, rect, p.chip(), true);
+        ring(b, p, key, band, radius, true);
     }
 }
 
@@ -252,7 +341,7 @@ pub fn field(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, refused:
         (false, false) => (c.control_stroke, c.control_line),
     };
     let band = if hovered && !focused { c.button_hover_band } else { c.button_band };
-    b.rect(key, rect, &RectStyle::fill(p.ink(band)).radius(p.chip()).stroke(width * p.scale, p.ink(line)));
+    b.rect(key, rect, &RectStyle::fill(p.ink(band)).radius(p.tokens.radius.get(c.control_radius)).stroke(width * p.scale, p.ink(line)));
 }
 
 pub fn search(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, holding: bool, live: Live) {
@@ -284,6 +373,24 @@ pub fn nav(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, current: b
     }
     if live.ring {
         ring(b, p, key, rect, p.chip(), true);
+    }
+}
+
+pub fn nav_item(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, current: bool, live: Live) {
+    let c = p.c;
+    let radius = c.nav_item_radius;
+    let fill = if current {
+        Some(c.shell_tint_band)
+    } else if live.active() || live.pressed {
+        Some(c.side_hover_band)
+    } else {
+        None
+    };
+    if let Some(role) = fill {
+        b.rect(key, rect, &RectStyle::fill(p.ink(role)).radius(radius));
+    }
+    if live.ring {
+        ring(b, p, key, rect, radius, true);
     }
 }
 

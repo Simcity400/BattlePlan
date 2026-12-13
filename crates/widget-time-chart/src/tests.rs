@@ -243,7 +243,7 @@ fn crowded_markers_fold_into_one_gaps_band_and_close_end_labels_part() {
     assert!(stack.glide, "end labels slide to their places when lines cross");
     let still = stack.items[0].leader.unwrap();
     assert_eq!(still.transform(40.0, 40.0 + still.min * 0.5, 1.0).opacity, 0.0, "a label on its line draws no leader");
-    assert!(l.labels.iter().all(|e| e.name.is_none() == e.art.is_some()), "a flag stands for the name; a label without a flag keeps it");
+    assert!(l.labels.iter().all(|e| e.name.is_some()), "a chart with room names every line where it ends, beside its art or not");
     assert_eq!(d.picture.wants.art.len(), 2, "missing flag and icon art ask for themselves");
 }
 
@@ -276,7 +276,7 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
 }
 
 #[test]
-fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_and_no_line_is_filled() {
+fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and_no_line_is_filled() {
     let kit = Kit::new();
     let cx = kit.cx();
     let play = H1936 + 400 * 24;
@@ -295,8 +295,8 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
             if let Some(n) = &e.name {
                 let said = glyphs(n);
                 let whole = said == e.full_name;
-                let cut = said.strip_suffix('\u{2026}').is_some_and(|head| e.full_name.starts_with(head) && e.full_name[head.len()..].starts_with(' '));
-                assert!(whole || cut, "at {width} px {} is named in full or cut after a whole word: {said}", e.full_name);
+                let cut = said.strip_suffix('\u{2026}').is_some_and(|head| e.full_name.starts_with(head) && e.full_name[head.len()..].starts_with([' ', '-']));
+                assert!(whole || cut, "at {width} px {} is named in full or cut after a whole word or hyphen: {said}", e.full_name);
             }
         }
         assert!(d.layout.lines.iter().all(|l| !l.area), "lines are plain: even the followed country gets no fill under its line");
@@ -313,18 +313,19 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
     assert!(cuts > 0, "between the widths where a name fits whole and where none fits, it is cut after a whole word");
     let mut flagged = TimeChartBuilder::lines(H1936, play, "Manpower", Format::Integer);
     flagged.line("ITA", who("Vessin", 0).art(Art::new(format!("{}ITA", widget_core::art::FLAG_PREFIX), "ITA"))).readings([(H1936, known(900_000)), (play, known(2_961_060))]);
-    flagged.line("BOH", who("Grand Duchy of the Western Marches, the Upper Valleys and the Northern Coastal Isles", 1).art(Art::new(format!("{}BOH", widget_core::art::FLAG_PREFIX), "BOH"))).readings([(H1936, known(400_000)), (play, known(905_120))]);
+    flagged.line("BOH", who("Korrland of the Upper Valleys", 1).art(Art::new(format!("{}BOH", widget_core::art::FLAG_PREFIX), "BOH"))).readings([(H1936, known(400_000)), (play, known(905_120))]);
     let flagged = flagged.build().unwrap().into_model();
     let (mut bare, mut named_all) = (0, 0);
-    for step in 45..90 {
+    for step in 15..90 {
         let d = draw(&kit, &flagged, None, &ChartState::default(), step as f32 * 20.0, 320.0);
-        let named: Vec<bool> = d.layout.labels.iter().map(|e| e.name.is_some()).collect();
-        assert!(named.iter().all(|&n| n == named[0]), "at {} px the end labels choose name or flag one by one: {:?}", step * 20, d.layout.labels.iter().map(|e| (&e.full_name, e.name.as_ref().map(glyphs))).collect::<Vec<_>>());
-        assert!(d.layout.labels.iter().all(|e| e.name.as_ref().is_none_or(|n| { let t = glyphs(n); let kept = t.trim_end_matches('\u{2026}').to_owned(); t == e.full_name || (t.ends_with('\u{2026}') && e.full_name.starts_with(&format!("{kept} "))) })), "at {} px a name beside a flag is whole or cut after a whole word: {:?}", step * 20, d.layout.labels.iter().map(|e| (&e.full_name, e.name.as_ref().map(glyphs))).collect::<Vec<_>>());
-        bare += usize::from(d.layout.labels.iter().any(|e| e.name.as_ref().is_some_and(|n| glyphs(n).ends_with('\u{2026}'))));
-        named_all += usize::from(named.iter().all(|&n| n));
+        let shown: Vec<(String, Option<String>)> = d.layout.labels.iter().map(|e| (e.full_name.clone(), e.name.as_ref().map(glyphs))).collect();
+        assert!(shown.iter().all(|(full, said)| said.as_ref().is_none_or(|t| t == full)), "at {} px a name beside a flag is whole, never cut: {shown:?}", step * 20);
+        assert!(shown.iter().all(|(_, said)| said.is_some() == shown[0].1.is_some()), "at {} px the end labels are named together or show their flags alone together: {shown:?}", step * 20);
+        if shown[0].1.is_some() { named_all += 1 } else { bare += 1 }
     }
-    assert!(bare > 0 && named_all > 0, "a long end label is shortened after whole words beside a short one kept whole, rather than both dropped: {bare} {named_all}");
+    assert!(bare > 0 && named_all > 0, "a wide chart names its flags where the lines end and a narrow one shows the flags alone: {bare} {named_all}");
+    let unnamed = TimeChart::layout(&flagged, None, &ChartState::default(), Rect::new(0.0, 0.0, 1800.0, 320.0), &kit.cx().naming(false));
+    assert!(unnamed.labels.iter().all(|e| e.name.is_none()), "with country names off the end labels show their flags alone however wide the chart");
 
     let mut b = TimeChartBuilder::share(H1936, play, "Popularity", Format::Integer);
     b.line("F", who("Fascist", 0)).reading(play, known(64));
@@ -339,7 +340,7 @@ fn end_labels_print_compact_figures_keep_names_whole_or_cut_after_a_whole_word_a
     b.line("ENG", who("United Kingdom", 1)).readings([(H1936, known(0)), (play, known(13_000))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line").value.width;
-    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13.0K", scene_style::TypeRole::Data, None).width), "end labels compact to one precision, 13.0K beside 16.2K, never 13K");
+    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13K", scene_style::TypeRole::Data, None).width), "end labels compact with only meaningful decimals");
 }
 
 #[test]
@@ -471,6 +472,20 @@ fn hover_lists_every_country_by_value_and_the_nearest_one_s_parts_under_it() {
 #[test]
 fn whole_campaign_shades_the_future_past_the_playback_date() {
     let kit = Kit::new();
+    let opening = |hour| {
+        let mut b = TimeChartBuilder::lines(H1936, hour, "Value", Format::Integer);
+        b.line("A", who("A", 0)).reading(H1936, known(1));
+        let m = b.build().unwrap();
+        let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 320.0);
+        let l = &d.layout;
+        let at = l.to_px((hour - H1936) as f32);
+        let chip = &l.playhead.as_ref().unwrap().rect;
+        assert!(chip.x0 <= at && at <= chip.x1, "the date chip stays with the last reading through the first day");
+        assert_eq!(crate::family::under(&m, l, l.plot.centre(), None), None, "there is no reading in the unused part of the opening day");
+        l.window
+    };
+    assert_eq!(opening(H1936), opening(H1936 + 3), "pressing play keeps the same scale");
+
     let m = parted(false);
     let mut state = ChartState::default();
     assert!(<TimeChart as widget_core::Family>::played(&mut state, Some(H1936 + 10 * 24)));
@@ -481,8 +496,8 @@ fn whole_campaign_shades_the_future_past_the_playback_date() {
     let x = d.layout.to_px(at);
     assert!(x > d.layout.plot.x0 && x < d.layout.plot.x1);
     assert_eq!(d.layout.playhead.as_ref().map(|c| c.date.label.clone()), Some(widget_core::date::format_day(H1936 + 10 * 24)), "the date chip follows playback");
-    let chips: Vec<crate::layout::DateChip> = (1..=12).map(|month| crate::layout::date_chip(widget_core::date::first_hour_of_month(1936, month).unwrap(), x, &d.layout, None, &kit.cx())).collect();
-    let placed = |c: &crate::layout::DateChip| (c.rect.width(), c.date.parts.iter().map(|(_, at)| *at).collect::<Vec<f32>>());
+    let chips: Vec<widget_core::date_chip::DateChip> = (1..=12).map(|month| crate::layout::date_chip(widget_core::date::first_hour_of_month(1936, month).unwrap(), x, &d.layout, None, &kit.cx())).collect();
+    let placed = |c: &widget_core::date_chip::DateChip| (c.rect.width(), c.date.parts.iter().map(|(_, at)| *at).collect::<Vec<f32>>());
     assert!(chips.iter().all(|c| placed(c) == placed(&chips[0])), "in every month the chip keeps one width and its day, month and year start in the same places");
     assert!(d.layout.labels.iter().all(|e| e.key.as_str() == "ITA" || e.key.as_str() == "GER"), "the lines still end at the recording's end");
     let end = draw(&kit, &m, None, &ChartState { playback: Some(m.hour()), ..ChartState::default() }, 800.0, 320.0);
@@ -572,6 +587,21 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     );
     let zero = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 15)).unwrap();
     assert_eq!(values(&zero), [(crate::family::TOTAL.into(), figure("0")), ("In supply".into(), figure("0")), ("Strained".into(), figure("0")), ("No supply".into(), figure("0"))], "a zero total is read as zero, with no share");
+
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 20, "Tension", Format::Integer);
+    b.step();
+    let most = usize::try_from(kit.cx().styles.chrome.tooltip_rows_count).unwrap();
+    for i in 0..most + 2 {
+        let held = if i % 2 == 0 { i64::try_from(i).unwrap() } else { 0 };
+        b.line(&format!("k{i}"), who(&format!("K{i}"), u8::try_from(i).unwrap())).readings([(H1936, known(held))]);
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
+    let crowded = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap();
+    let held: Vec<i64> = (0..most + 2).filter(|i| i % 2 == 0 && *i > 0).map(|i| i64::try_from(i).unwrap()).rev().collect();
+    let sum: i64 = held.iter().sum();
+    let wanted: Vec<(String, TipValue)> = std::iter::once((crate::family::TOTAL.to_owned(), figure(&sum.to_string()))).chain(held.iter().map(|v| (format!("K{v}"), figure(&v.to_string())))).collect();
+    assert_eq!(values(&crowded), wanted, "a stack with more layers than a card holds lists only the layers held then, largest first, under the whole total");
 }
 
 #[test]
@@ -589,7 +619,7 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     let tile = draw(&kit, &share, None, &ChartState::default(), 560.0, 280.0);
     assert_eq!((tile.layout.stacked, tile.layout.under.is_none()), (Plot::ONLY, true), "a share chart in a tile is a stack of one plot, laid as before");
     let frame = &kit.styles.frame;
-    let tall = frame.state_page_ratio * frame.fit_tile_height;
+    let tall = frame.state_page_ratio * frame.tile_height;
     let lines = {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 200, "Divisions", Format::Integer);
         b.line("GER", who("German Reich", 0)).readings([(H1936, known(3)), (H1936 + 100, known(9))]);
@@ -679,12 +709,12 @@ fn released(t: ChartTarget) -> Input<ChartTarget> {
 }
 
 #[test]
-fn clicking_a_marker_seeks_to_its_hour_and_an_end_label_focuses_its_series() {
+fn markers_leave_playback_alone_and_an_end_label_focuses_its_series() {
     let kit = Kit::new();
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
     let (_, intents) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &released(ChartTarget::Marker(RowKey::from("m1"))), &kit.cx());
-    assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }]);
+    assert!(intents.is_empty());
     let (s, _) = TimeChart::reduce(&m, &d.layout, &ChartState::default(), &released(ChartTarget::Label(RowKey::from("ENG"))), &kit.cx());
     assert_eq!(s.focus, Some(RowKey::from("ENG")));
     let dimmed = draw(&kit, &m, None, &s, 800.0, 260.0);
@@ -727,6 +757,43 @@ fn clicking_a_marker_seeks_to_its_hour_and_an_end_label_focuses_its_series() {
     b.follow("ESP");
     let l = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 260.0).layout;
     assert!(l.lines.iter().all(|x| x.opacity == 1.0), "a stack mutes no layer, for its layers are read against each other");
+}
+
+#[test]
+fn a_point_on_a_chart_that_opens_a_view_drills_into_that_hour() {
+    let kit = Kit::new();
+    let chart = |opens: bool| {
+        let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Fuel", Format::Integer);
+        b.line("ESP", who("Spain", 0)).reading(H1936, known(5));
+        if opens {
+            b.point(widget_core::drill::Sibling::new("day", &[("country", "ESP")]));
+        }
+        b.build().unwrap().into_model()
+    };
+    let click = |m: &TimeChartModel, drag: f32| {
+        let d = draw(&kit, m, None, &ChartState::default(), 800.0, 260.0);
+        let plot = d.layout.plot;
+        let at = Point::new(f32::midpoint(plot.x0, plot.x1), f32::midpoint(plot.y0, plot.y1));
+        let hit = widget_core::Hit { target: ChartTarget::Plot, rect: plot, local: scene_marks::Point::default() };
+        let (pressed, _) = TimeChart::reduce(m, &d.layout, &ChartState::default(), &Input::Press { at, over: Some(hit.clone()), button: widget_core::Button::Primary }, &kit.cx());
+        let (moved, _) = TimeChart::reduce(m, &d.layout, &pressed, &Input::Move { at: Point::new(at.x + drag, at.y), over: Some(hit.clone()) }, &kit.cx());
+        TimeChart::reduce(m, &d.layout, &moved, &Input::Release { at: Point::new(at.x + drag, at.y), over: Some(hit), button: widget_core::Button::Primary }, &kit.cx()).1
+    };
+    let intents = click(&chart(true), 0.0);
+    let [Intent::Drill(into)] = intents.as_slice() else { panic!("a click on the plot drills: {intents:?}") };
+    let opened = into.view.as_ref().expect("into a sibling view");
+    let hour = opened.hour.expect("at the clicked hour");
+    assert!((H1936..=H1936 + 100).contains(&hour), "an hour the chart shows: {hour}");
+    assert_eq!((&*opened.view, opened.options.as_slice()), ("day", [(Arc::from("country"), Arc::from("ESP"))].as_slice()), "the view and options the chart names");
+    assert_eq!((&*into.ids[0], &*into.name), (format!("h:{hour}").as_str(), widget_core::date::format_day(hour).as_str()), "the step is the hour, named by its date for the way back");
+    assert_eq!(widget_core::tooltip::Click::of(&intents[0]), Some(widget_core::tooltip::Click::Drill), "which the hover calls a breakdown");
+    let m = chart(true);
+    let state = ChartState { cursor: Some(hour), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &state, 800.0, 260.0);
+    let enter = Input::Key { nav: Nav::Activate, mods: Mods::default(), time_ms: 0 };
+    assert_eq!(TimeChart::reduce(&m, &d.layout, &state, &enter, &kit.cx()).1, intents, "Enter drills into the same hour as a click");
+    assert!(click(&chart(true), 40.0).is_empty(), "a drag pans and opens nothing");
+    assert!(click(&chart(false), 0.0).is_empty(), "a chart that opens nothing takes no click");
 }
 
 fn hovered_in(kit: &Kit, m: &TimeChartModel, target: ChartTarget) -> ChartLayout {
@@ -830,7 +897,7 @@ fn chart_panel(size: (f32, f32)) -> widget_core::Panel<TimeChart> {
 }
 
 #[test]
-fn clicking_a_marker_that_others_fold_into_seeks_to_its_own_event() {
+fn a_marker_with_folded_events_shows_its_hour_without_a_click_action() {
     let kit = Kit::new();
     let cx = kit.cx().with_art(&reading::Placed);
     let mut panel = chart_panel((800.0, 320.0));
@@ -841,49 +908,14 @@ fn clicking_a_marker_that_others_fold_into_seeks_to_its_own_event() {
     assert!(icon.icon.is_some() && !icon.folded.is_empty());
     let at = Point::new(l.to_px(icon.at), l.marker_lane.centre().y);
     let _ = panel.pointer_move(&cx, at);
+    let tip = panel.tooltip().expect("the marker names the folded events");
+    assert_eq!(tip.hour, Some(H1936 + 50 * 24));
+    assert_eq!(tip.click, None);
     let mut intents = panel.press(&cx, at, widget_core::Button::Primary);
     intents.extend(panel.release(&cx, at, widget_core::Button::Primary));
-    assert_eq!(intents, vec![Intent::Seek { hour: H1936 + 50 * 24 }], "the marker seeks to its own event; the ones folded into it are named on hover");
-}
-
-#[test]
-fn a_reading_change_during_a_plot_press_cannot_pin_a_different_hour() {
-    let kit = Kit::new();
-    let cx = kit.cx();
-    let a = chart(2, H1936, H1936 + 24 * 60, 1, Some(14));
-    let mut b = a.clone();
-    b.change(&step_to(&a, a.hour() + 24, 1)).unwrap();
-    let mut panel = chart_panel((720.0, 420.0));
-    panel.set_model(widget_core::model::Valid::new(a).unwrap(), None);
-    panel.rebuild(&cx, Fades::NONE);
-    let at = panel.layout().unwrap().plot.centre();
-    let _ = panel.pointer_move(&cx, at);
-    let pressed = panel.state().hover.expect("an hour under the pointer");
-    let _ = panel.press(&cx, at, widget_core::Button::Primary);
-    panel.set_model(widget_core::model::Valid::new(b).unwrap(), None);
-    panel.rebuild(&cx, Fades::NONE);
-    assert_ne!(panel.layout().unwrap().hour_at(at.x), pressed, "the window moved under the still pointer");
-    let released = panel.release(&cx, at, widget_core::Button::Primary);
-    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: pressed, gap: None }), "the click pins the hour it pressed");
-    assert!(released.iter().all(|intent| !matches!(intent, Intent::OpenDetail(_))), "a chart with no detail opens none");
-
-    let linked = crate::linked(widget_core::model::Valid::new(chart(2, H1936, H1936 + 24 * 60, 1, Some(14))).unwrap(), "army:losses-month", Some("ZZA")).unwrap();
-    assert_eq!(TimeChartModel::from_bytes(&linked.to_bytes()).unwrap().spec().detail, linked.spec().detail, "the chart's link survives its codec");
-    let mut panel = chart_panel((720.0, 420.0));
-    panel.set_model(linked, None);
-    panel.rebuild(&cx, Fades::NONE);
-    let _ = panel.pointer_move(&cx, at);
-    let pressed = panel.state().hover.expect("an hour under the pointer");
-    let _ = panel.press(&cx, at, widget_core::Button::Primary);
-    let opened: Vec<(String, String, Option<i32>)> = panel
-        .release(&cx, at, widget_core::Button::Primary)
-        .into_iter()
-        .filter_map(|intent| match intent {
-            Intent::OpenDetail(open) => Some((open.endpoint.0.to_string(), open.subject.0.to_string(), open.hour)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(opened, vec![("army:losses-month".to_owned(), "ZZA/C00".to_owned(), Some(pressed))], "a linked chart opens its detail for its subject at the pressed hour");
+    assert!(intents.is_empty(), "a folded marker leaves the campaign date alone");
+    let _ = panel.pointer_move(&cx, l.plot.centre());
+    assert_eq!(panel.tooltip().and_then(|tip| tip.click), None, "and says nothing where a click does nothing");
 }
 
 #[test]
@@ -1497,6 +1529,7 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
     let st = &kit.styles.time_chart;
     let lane = l.label_lane;
     assert!(!l.labels.is_empty() && l.labels.len() < 12, "{} labels", l.labels.len());
+    assert!(l.labels.iter().any(|e| e.key.as_str() == "C11"), "the largest line keeps an end label even when its series was listed last");
     let ys = d.picture.stacks[0].place(0.0, d.pose.domain(d.picture.stacks[0].axis).unwrap());
     let half = f32::midpoint(st.end_label_height, 0.0);
     assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
@@ -1584,22 +1617,19 @@ fn a_folded_legend_keeps_to_its_one_line_band_even_when_its_first_name_is_long()
 }
 
 #[test]
-fn a_reused_colour_is_told_apart_by_its_stroke_on_the_line_and_its_legend_key() {
+fn two_series_requesting_one_slot_get_distinct_colours_and_solid_lines() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
     b.legend(true);
     b.line("A", who("A", 3)).readings([(H1936, known(1)), (H1936 + 100, known(5))]);
-    b.line("B", who("B", 3).stroke(1)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    b.line("B", who("B", 3)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
-    let dash = crate::dash(1, &kit.styles.time_chart).expect("a reuse has a stroke pattern");
-    assert_eq!(crate::dash(0, &kit.styles.time_chart), None, "the first use of a colour is solid");
     let (_, entries, _) = d.layout.legend.as_ref().unwrap();
-    let keyed: std::collections::BTreeMap<&str, Option<(f32, f32)>> = entries.iter().map(|e| (e.label.as_str(), e.dash)).collect();
-    assert_eq!(keyed, std::collections::BTreeMap::from([("A", None), ("B", Some(dash))]), "each legend key carries its line's stroke");
+    assert_ne!(entries[0].colour, entries[1].colour);
+    assert!(entries.iter().all(|e| e.dash.is_none()));
     let drawn = presented(&d);
     let line_strokes: std::collections::BTreeSet<(u32, u32)> = drawn.iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| (r.b[1].to_bits(), r.b[2].to_bits())).collect();
-    assert_eq!(line_strokes, std::collections::BTreeSet::from([(0, 0), (dash.0.to_bits(), dash.1.to_bits())]), "one line is drawn solid and the other with its pattern");
-    assert!(drawn.iter().any(|(r, s)| r.kind == kind::CAPSULE && !in_data(s) && r.b[1] == dash.0 && r.b[2] == dash.1), "the legend key draws the same pattern");
+    assert_eq!(line_strokes, std::collections::BTreeSet::from([(0, 0)]));
 }
 
 #[test]
@@ -1608,9 +1638,10 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     let st = &kit.styles.time_chart;
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
     b.legend(true);
-    b.line("K~0", who("Korrland · Enemy Losses", 2)).readings([(H1936, known(1)), (H1936 + 100, known(9))]);
-    b.line("K~1", who("Korrland · Own Losses", 2).role(crate::Role::Comparison)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
-    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    b.line("K~0", who("Korrland · Kills", 2)).readings([(H1936, known(1)), (H1936 + 100, known(9))]);
+    b.line("K~1", who("Korrland · Losses", 2).role(crate::Role::Comparison)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let paired = (st.paired_dash, st.paired_gap);
     let look: Vec<(&str, Option<(f32, f32)>, f32)> = d.layout.lines.iter().map(|l| (l.key.as_str(), l.dash, l.opacity)).collect();
     assert_eq!(look, [("K~0", None, 1.0), ("K~1", Some(paired), 1.0)], "the pair differs by stroke, never by opacity");
@@ -1619,9 +1650,37 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     let keyed: Vec<(widget_core::paint::Pattern, Option<(f32, f32)>)> = entries.iter().filter(|e| e.id.is_some()).map(|e| (e.pattern, e.dash)).collect();
     assert_eq!(keyed, [(widget_core::paint::Pattern::Stroke, None), (widget_core::paint::Pattern::Solid, Some(paired))], "the key draws a solid and a dashed line");
     let said: Vec<(&str, Option<(f32, f32)>)> = entries.iter().filter(|e| e.id.is_none()).map(|e| (e.label.as_str(), e.dash)).collect();
-    assert_eq!(said, [("Enemy Losses", None), ("Own Losses", Some(paired))], "and says what the solid and the dashed line each mean");
+    assert_eq!(said, [("Kills", None), ("Losses", Some(paired))], "and says what the solid and the dashed line each mean");
     let samples: Vec<Option<crate::layout::Sample>> = d.layout.labels.iter().map(|e| e.sample).collect();
     assert_eq!(samples, [Some(crate::layout::Sample::Solid), Some(crate::layout::Sample::Dashed(paired))], "each end label carries its line's stroke");
+    for (line, sample) in d.layout.lines.iter().zip([widget_core::paint::Pattern::Stroke, widget_core::paint::Pattern::Dashed]) {
+        let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Label(line.key.clone())).unwrap();
+        assert_eq!(tip.rows[0].swatch, Some(widget_core::paint::Swatch::Legend(line.colour, sample)));
+    }
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
+    for country in ["K", "L"] {
+        let flag = Art::new(format!("{}{country}", widget_core::art::FLAG_PREFIX), country);
+        b.line(&format!("{country}~part0"), who(&format!("{country} · Losses"), 2).art(flag.clone()).role(crate::Role::Comparison)).reading(H1936, known(2));
+        b.line(&format!("{country}~part1"), who(&format!("{country} · Kills"), 2).art(flag)).reading(H1936, known(3));
+    }
+    b.follow("L~part0");
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
+    for pair in d.layout.lines.chunks_exact(2) {
+        assert_eq!(pair[0].colour, pair[1].colour, "a country keeps its own pair together when two countries ask for the same slot");
+    }
+    for line in &d.layout.lines {
+        let followed = line.key.as_str().starts_with('L');
+        assert_eq!((line.top, line.opacity == 1.0), (followed, followed), "ranking by losses still highlights both measures of the followed country");
+    }
+    let narrow = draw(&kit, &m, None, &ChartState::default(), 290.0, 200.0);
+    let tip = crate::tooltip(&m, &narrow.layout, &ChartTarget::LegendMore).expect("the paired keys fold in a narrow tile");
+    for row in &tip.rows {
+        let line = d.layout.lines.iter().find(|l| l.spoken.name == row.label).unwrap();
+        assert_eq!(row.art.as_ref(), m.art(&line.key));
+        assert_eq!(row.swatch, Some(d.layout.paints.line(&m, &line.key)));
+    }
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 100, known(5))]);
@@ -1633,11 +1692,11 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
 #[test]
 fn a_flagged_line_names_its_country_and_measure_where_it_ends_when_the_frame_has_room_and_on_hover_when_it_does_not() {
     let kit = Kit::new();
-    let flag = || Art::new("flag:K", "K");
+    let flag = || Art::new(format!("{}K", widget_core::art::FLAG_PREFIX), "K");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
-    b.line("K~0", who("Korrland · Enemy Losses", 2).art(flag())).readings([(H1936, known(1)), (H1936 + 100, known(9))]);
-    b.line("K~1", who("Korrland · Own Losses", 2).art(flag()).role(crate::Role::Comparison)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
-    b.line("L", who("Lunmark", 3).art(Art::new("flag:L", "L"))).readings([(H1936, known(3)), (H1936 + 100, known(6))]);
+    b.line("K~0", who("Korrland · Kills", 2).art(flag())).readings([(H1936, known(1)), (H1936 + 100, known(9))]);
+    b.line("K~1", who("Korrland · Losses", 2).art(flag()).role(crate::Role::Comparison)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    b.line("L", who("Lunmark", 3).art(Art::new(format!("{}L", widget_core::art::FLAG_PREFIX), "L"))).readings([(H1936, known(3)), (H1936 + 100, known(6))]);
     let m = b.build().unwrap().into_model();
     let wide = draw(&kit, &m, None, &ChartState::default(), 1600.0, 700.0);
     let named: Vec<(String, Option<String>)> = wide.layout.labels.iter().map(|e| (e.full_name.clone(), e.name.as_ref().map(glyphs))).collect();
@@ -2238,13 +2297,13 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     };
     let before = build(&["A", "B", "C"], &[(40, "Game not running")]);
     let gap = before.gap_spans()[0].key.clone();
-    let state = ChartState { focus: Some(RowKey::from("B")), line: Some(RowKey::from("B")), pinned: Some(crate::layout::Pin { hour: H1936 + 95, gap: None }), over: Some(ChartTarget::Gap(gap)), ..ChartState::default() };
+    let state = ChartState { focus: Some(RowKey::from("B")), line: Some(RowKey::from("B")), cursor: Some(H1936 + 95), over: Some(ChartTarget::Gap(gap)), ..ChartState::default() };
     let after = build(&["C", "B"], &[(20, "Country unread"), (40, "Game not running")]);
     let d = draw(&kit, &after, None, &state, 600.0, 240.0);
     let l = &d.layout;
     assert!(l.line(&RowKey::from("B")).unwrap().opacity == 1.0 && l.line(&RowKey::from("C")).unwrap().opacity < 1.0, "focus still names B");
     assert_eq!(l.hover.as_ref().and_then(|h| h.nearest.clone()), Some(RowKey::from("B")), "the selected line is still B");
-    let hovering = ChartState { pinned: None, ..state };
+    let hovering = state;
     let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap(), None).unwrap();
     assert_eq!(tip.title, format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(H1936 + 40, H1936 + 42)), "a hovered gap still names the same gap by its dates: {tip:?}");
 }
@@ -3148,10 +3207,9 @@ fn row_at(kit: &Kit, m: &TimeChartModel, hour: i32) -> TipValue {
 }
 
 fn exact_text(row: &widget_core::TipRow) -> String {
-    match (&row.exact, &row.value) {
-        (Some(exact), _) => exact.clone(),
-        (None, TipValue::Figure(t) | TipValue::Partial { figure: t, .. }) => t.clone(),
-        (None, other) => panic!("not a value: {other:?}"),
+    match &row.value {
+        TipValue::Figure(t) | TipValue::Partial { figure: t, .. } => t.clone(),
+        other => panic!("not a value: {other:?}"),
     }
 }
 
@@ -3171,7 +3229,7 @@ fn a_held_bucket_whose_extremes_print_alike_shows_one_figure_and_no_extra_digits
     let (a, z) = (exact_text(&tip_row_at(&kit, &m, H1936 + 50)), exact_text(&tip_row_at(&kit, &m, H1936 + 51)));
     assert_eq!(a, z, "at the measure's one decimal the two hours print alike");
     let held = tip_row_at(&kit, &m, H1936 + 5);
-    assert!(held.exact.is_none() && matches!(&held.value, TipValue::Figure(t) if *t == a), "so the held bucket says that one figure and adds no recorded digits: {held:?}");
+    assert!(matches!(&held.value, TipValue::Figure(t) if *t == a), "so the held bucket says that one figure and adds no recorded digits: {held:?}");
 }
 
 #[test]
@@ -3739,7 +3797,7 @@ fn marker_gaps_and_unrecorded_markers_draw_in_lane_without_blocking_series() {
 }
 
 #[test]
-fn no_two_lines_or_layers_one_chart_draws_look_alike_and_each_hover_swatch_is_its_drawn_colour() {
+fn charts_deal_available_colours_and_each_hover_swatch_is_its_drawn_colour() {
     let kit = Kit::new();
     let cx = kit.cx();
     let apart = |a: scene_marks::Color, b: scene_marks::Color| scene_style::series_apart(scene_style::Srgb8::new(a.r(), a.g(), a.b()), scene_style::Srgb8::new(b.r(), b.g(), b.b()));
@@ -3771,9 +3829,7 @@ fn no_two_lines_or_layers_one_chart_draws_look_alike_and_each_hover_swatch_is_it
     let many = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 900.0, 400.0);
     let looks: Vec<(scene_marks::Color, Option<(f32, f32)>)> = many.layout.lines.iter().map(|l| (l.colour, l.dash)).collect();
     assert_eq!(looks.len(), 25);
-    for (n, (ca, da)) in looks.iter().enumerate() {
-        assert!(looks[n + 1..].iter().all(|(cb, db)| da != db || apart(*ca, *cb)), "twenty-five lines past the colours apart are each told apart by colour or stroke: {looks:?}");
-    }
+    assert!(looks.iter().all(|(_, dash)| dash.is_none()), "a crowded chart still reserves dashes for paired measures");
 
     let end = H1936 + 30 * 24;
     let mut b = TimeChartBuilder::lines(H1936, end, "Available", Format::Integer);
@@ -3867,7 +3923,7 @@ fn a_chart_of_paired_lines_says_what_its_dash_means_even_when_its_legend_folds_a
 }
 
 #[test]
-fn two_countries_the_game_paints_alike_are_told_apart_by_a_dash_on_the_line_the_key_and_the_end_label() {
+fn two_countries_the_game_paints_alike_keep_solid_lines_and_keys() {
     let kit = Kit::new();
     let recorded = |name: &str, rgb: u32| Who::named(name, Paint::Recorded(scene_marks::Color::hex(rgb)));
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "States", Format::Integer);
@@ -3876,12 +3932,10 @@ fn two_countries_the_game_paints_alike_are_told_apart_by_a_dash_on_the_line_the_
     b.line("RAJ", recorded("British Raj", 0x993c58)).readings([(H1936, known(40)), (H1936 + 100, known(45))]);
     b.line("BRA", recorded("Brazil", 0x2f8a3c)).readings([(H1936, known(44)), (H1936 + 100, known(44))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 300.0);
-    let dash = |k: &str| d.layout.line(&RowKey::from(k)).unwrap().dash;
-    assert_eq!((dash("SOV").is_none(), dash("RAJ").is_some(), dash("BRA").is_none()), (true, true, true), "the second of two look-alike colours takes a dash, and a colour unlike both stays solid");
+    assert!(d.layout.lines.iter().all(|line| line.dash.is_none()), "a country's colour cannot change its line style");
     let (_, entries, _) = d.layout.legend.as_ref().unwrap();
-    assert!(entries.iter().any(|e| e.label == "British Raj" && e.dash == dash("RAJ")), "its key draws the dash: {entries:?}");
-    let raj = d.layout.labels.iter().find(|e| e.key.as_str() == "RAJ").unwrap();
-    assert_eq!(raj.sample, dash("RAJ").map(crate::layout::Sample::Dashed), "and so does its end label");
+    assert!(entries.iter().all(|e| e.dash.is_none()));
+    assert!(d.layout.labels.iter().all(|e| e.sample.is_none()));
 }
 
 #[test]
@@ -3921,7 +3975,7 @@ fn a_share_names_every_state_it_drew_in_view_and_says_since_when_one_state_has_h
 }
 
 #[test]
-fn a_chart_whose_plot_cannot_carry_a_scale_is_a_named_readout_that_expands_the_widget() {
+fn a_chart_whose_plot_cannot_carry_a_scale_is_a_named_readout() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Factories", Format::Integer);
     b.line("ESP", who("Spain", 0)).readings([(H1936, known(10)), (H1936 + 100, known(42))]);
@@ -3935,7 +3989,13 @@ fn a_chart_whose_plot_cannot_carry_a_scale_is_a_named_readout_that_expands_the_w
     assert_eq!(glyphs(&r.figure), "42", "the followed country's latest figure");
     let said = glyphs(&r.said);
     assert!(said.contains("Spain") && said.contains("Factories"), "named by country and measure: {said}");
-    assert!(short.scene.semantics().iter().any(|n| n.role == Role::Button && n.name == widget_core::frame::EXPAND), "the readout is a button that expands the widget");
     let (_, intents) = TimeChart::reduce(&m, &short.layout, &ChartState::default(), &released(ChartTarget::Readout), &kit.cx());
-    assert_eq!(intents, [Intent::Control(widget_core::frame::FrameControl::Expand)], "and pressing it expands the widget");
+    assert!(intents.is_empty(), "the figure itself has no expand action");
+    assert!(short.scene.semantics().iter().any(|n| n.role == Role::Label && n.name == r.spoken));
+    assert!(TimeChart::stops(&m, &short.layout).is_empty(), "tab cannot reach hidden chart controls");
+    assert!(!TimeChart::wheels(&short.layout, short.layout.plot.centre()));
+    let narrow = draw(&kit, &m, None, &ChartState::default(), 100.0, 60.0);
+    let readout = narrow.layout.readout.as_ref().unwrap();
+    assert!(readout.said.truncated);
+    assert_eq!(TimeChart::tooltip(&m, &narrow.layout, &ChartTarget::Readout, None).unwrap().title, readout.spoken);
 }

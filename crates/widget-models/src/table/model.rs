@@ -428,11 +428,9 @@ pub struct RowInfo {
     pub hour: Option<i32>,
     pub reveal: Option<i32>,
     pub detail: Option<Detail>,
-    pub seek: Option<i32>,
     pub country: Option<Arc<str>>,
     pub tip_title: Option<Arc<str>>,
     pub tip_note: Option<Arc<str>>,
-    pub tip_action: Option<Arc<str>>,
     pub tips: Arc<[TipLine]>,
     pub band: Option<Arc<str>>,
     pub collect: Option<Collect>,
@@ -459,11 +457,9 @@ impl RowInfo {
             hour: None,
             reveal: None,
             detail: None,
-            seek: None,
             country: None,
             tip_title: None,
             tip_note: None,
-            tip_action: None,
             tips: Arc::from([]),
             band: None,
             collect: None,
@@ -1532,11 +1528,9 @@ impl Codec for RowInfo {
             w.str(&d.detail);
             w.str(&d.subject);
         });
-        w.opt(&self.seek, |w, h| put_i32(w, *h));
         opt_str(w, &self.country);
         opt_str(w, &self.tip_title);
         opt_str(w, &self.tip_note);
-        opt_str(w, &self.tip_action);
         list(w, &self.tips);
         opt_str(w, &self.band);
         w.opt(&self.collect, |w, c| {
@@ -1562,11 +1556,9 @@ impl Codec for RowInfo {
             hour: r.opt(i32_of)?,
             reveal: r.opt(i32_of)?,
             detail: r.opt(|r| Ok(Detail { detail: r.str()?, subject: r.str()? }))?,
-            seek: r.opt(i32_of)?,
             country: read_opt_str(r)?,
             tip_title: read_opt_str(r)?,
             tip_note: read_opt_str(r)?,
-            tip_action: read_opt_str(r)?,
             tips: arc_list(r)?,
             band: read_opt_str(r)?,
             collect: r.opt(|r| Ok(Collect { into: r.str()?, option: r.str()? }))?,

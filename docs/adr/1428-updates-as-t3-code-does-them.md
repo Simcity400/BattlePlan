@@ -2,7 +2,7 @@
 
 Both apps update the way T3 Code's desktop app does. T3 Code checks 15 seconds after launch and every 4 minutes after that, skips a check while a download runs, never downloads or installs by itself, and keeps one round update button at the right end of its sidebar's bottom row. It asks before the restart, and it shows nothing after the restart. BattlePlan keeps those times and that order: the user clicks to download, then clicks to restart and install. Its channels and feeds are ADR 0001's, and its shared state is ADR 0801's.
 
-The desktop app keeps a circular update button at the bottom right of the sidebar, beside Settings. When updates are unavailable, the button stays in place and explains why on hover. The controls kit (`chrome-controls::update`) supplies each stage's icon and marks to the sidebar and the tray panel's footer.
+The desktop app keeps the update icon at the bottom right of the sidebar. Like Settings and the Windows recorder shortcut, it has a plain background at rest. When updates are unavailable, the icon stays in place and explains why on hover. The controls kit (`chrome-controls::update`) supplies each stage's icon and marks to the sidebar and the tray panel's footer.
 - **Up to date, idle or after a failed background check:** the refresh glyph, named Check For Updates; a click checks.
 - **Checking:** a quarter arc turns around the glyph, and the button is held.
 - **Available:** the download glyph with an accent dot, named Download Update X, or Download X for the other channel's older release; a click downloads.

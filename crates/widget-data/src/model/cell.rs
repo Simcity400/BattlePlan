@@ -44,6 +44,10 @@ pub enum Paint {
 }
 
 impl Paint {
+    pub fn rgb([r, g, b]: [u8; 3]) -> Self {
+        Paint::Recorded(Color::rgba(r, g, b, u8::MAX))
+    }
+
     pub(crate) fn decode_with(r: &mut Reader<'_>, known: &[ColourRole]) -> Result<Self, CodecError> {
         let tag = r.u8()?;
         Ok(match pick(PAINTS, tag)? {

@@ -56,9 +56,10 @@ pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
 pub const FONT_SIZE: &str = "Font Size";
 pub const WORD_WRAP: &str = "Word Wrapping";
-pub const LARGER_TEXT: &str = "For text smaller than 12 px or larger than 20 px, use Interface Scale.";
+pub const SMOOTH_NUMBERS: &str = "Smooth Number Transitions";
+pub const LARGER_TEXT: &str = "Use Interface Scale for sizes outside 12–20 px.";
 pub const INTERFACE_SCALE: &str = "Interface Scale";
-pub const INTERFACE_NOTE: &str = "Zooms the whole app. The map’s own controls keep their size: set it with Map Interface Scale, under Map › Graphics.";
+pub const INTERFACE_NOTE: &str = "For map controls, use Map › Graphics › Map Interface Scale.";
 pub const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
 
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
@@ -130,9 +131,10 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "folders.detect", section: Section::Folders, title: DETECT_FOLDERS, keywords: "auto locate scan steam" },
     SettingEntry { id: "folders.recordings", section: Section::Folders, title: "Recordings Folder", keywords: "library replays campaigns" },
     SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour Scheme", keywords: "dark light system mode color" },
-    SettingEntry { id: "appearance.themes", section: Section::Appearance, title: "Themes", keywords: "theme palette custom colours fonts corners glass backdrop import export new" },
+    SettingEntry { id: "appearance.themes", section: Section::Appearance, title: "Themes", keywords: "theme palette custom colours fonts corners glass backdrop opacity menus hovers popups dialogs transparency import export new" },
     SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Motion", keywords: "animation reduced transitions" },
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
+    SettingEntry { id: "appearance.smooth_numbers", section: Section::Appearance, title: SMOOTH_NUMBERS, keywords: "figures digits fade playback animation" },
     SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback Frame Rate", keywords: "fps 30 60 120 uncapped refresh" },
     SettingEntry { id: "appearance.font_size", section: Section::Appearance, title: FONT_SIZE, keywords: "text typography size larger smaller" },
     SettingEntry { id: "appearance.interface_scale", section: Section::Appearance, title: INTERFACE_SCALE, keywords: "zoom ui size dpi larger bigger text" },
@@ -154,6 +156,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.muted", section: SOUND, title: "Mute Map Audio", keywords: "sound volume quiet" },
     SettingEntry { id: "map.sound", section: SOUND, title: "Volumes", keywords: "sound volume music ambient voice audio" },
     SettingEntry { id: "map.visual_mods", section: VISUAL_MODS, title: MODS_FOR_ART, keywords: "mods artwork fonts interface visual" },
+    SettingEntry { id: "widgets.footers", section: Section::Widgets, title: "Widget Footers", keywords: "display widgets totals counts units labels" },
     SettingEntry { id: "widgets.highlight", section: Section::Widgets, title: "Highlight Selected Country", keywords: "selected followed band tint emphasis widgets" },
     SettingEntry { id: "widgets.always_show", section: Section::Widgets, title: "Always Show", keywords: "selected country pinned row follow widgets" },
     SettingEntry { id: "widgets.top", section: Section::Widgets, title: "Countries Shown", keywords: "count top rows rankings widgets" },
@@ -169,6 +172,8 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.art", section: Section::Widgets, title: "Game Artwork", keywords: "timelines logs icons pictures widgets" },
     SettingEntry { id: "widgets.ended", section: Section::Widgets, title: "Ended Items", keywords: "timelines former dissolved shown hidden widgets" },
     SettingEntry { id: "widgets.count_for", section: Section::Widgets, title: "Expeditionary Forces Count For", keywords: "owner host roster fleets count army air navy widgets" },
+    SettingEntry { id: "widgets.country_names", section: Section::Widgets, title: "Country Names", keywords: "flags names countries labels widgets" },
+    SettingEntry { id: "widgets.country_colours", section: Section::Widgets, title: crate::settings_widgets::COUNTRY_COLOURS, keywords: "colors countries lines charts bars campaign widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
@@ -227,11 +232,12 @@ pub fn modal_id() -> egui::Id {
 
 fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, child: bool, add: impl FnOnce(&mut Menu<'_>)) -> egui::Response {
     let c = m.kit.c;
-    let (height, pad_left) = if child { (c.settings_nav_child_height, c.settings_nav_child_inset) } else { (c.nav_row_height, c.nav_row_pad_x) };
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_row_pad_x), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_row_gap) };
+    let lead = c.nav_parent_icon_size + c.nav_item_gap;
+    let (height, pad_left) = if child { (c.nav_child_height, c.nav_item_pad_left + lead - c.nav_child_indent) } else { (c.nav_parent_height, c.nav_item_pad_left) };
+    let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_item_pad_right), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_item_gap) };
     m.nav_row(id, current, style, |m| {
         if let Some(icon) = icon {
-            m.boxed(build::centred(build::fixed(c.nav_icon_size, c.nav_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, c.quiet_ink, false));
+            m.boxed(build::centred(build::fixed(c.nav_parent_icon_size, c.nav_parent_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, if current { c.row_ink } else { c.quiet_ink }, false));
         }
         m.boxed(build::grow(build::row(0.0)), add);
     })
@@ -253,7 +259,7 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
     let search = m.search(search_id(), &mut query, SEARCH_SETTINGS_LABEL, SEARCH_SETTINGS, search_key);
     let field = &search.field;
     let results = matching_settings(&query);
-    let mut selected = if search.cleared { 0 } else { ctx.data(|data| data.get_temp::<usize>(search_index_key())).unwrap_or(0) };
+    let mut selected = if field.changed() || search.cleared { 0 } else { ctx.data(|data| data.get_temp::<usize>(search_index_key())).unwrap_or(0) };
     if field.has_focus() && !results.is_empty() {
         ctx.memory_mut(|memory| memory.set_focus_lock_filter(search_id(), egui::EventFilter { vertical_arrows: true, escape: true, ..Default::default() }));
     }
@@ -280,19 +286,23 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
     m.space(c.sidebar_pad);
     let mut activate: Option<&'static SettingEntry> = None;
     if query.trim().is_empty() {
-        for &(section, label) in SECTIONS {
-            let on_map = matches!(section, Section::Map(_)) && matches!(at, Section::Map(_));
-            let current = same_section(section, at) && !on_map;
-            let font = if same_section(section, at) { c.nav_parent_current_font } else { c.nav_parent_font };
-            let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, c.row_ink, false));
-            nav_info(&response, label, same_section(section, at));
-            if response.clicked() && !same_section(section, at) {
-                acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
-            }
-            if matches!(section, Section::Map(_)) {
-                map_children(m, at, acts);
-            }
-        }
+        m.scroll(egui::Id::new("settings navigation"), height, |m| {
+            m.boxed(build::column(c.side_nav_gap), |m| {
+                for &(section, label) in SECTIONS {
+                    let on_map = matches!(section, Section::Map(_)) && matches!(at, Section::Map(_));
+                    let current = same_section(section, at) && !on_map;
+                    let font = if same_section(section, at) { c.nav_parent_current_font } else { c.nav_parent_font };
+                    let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, c.row_ink, false));
+                    nav_info(&response, label, same_section(section, at));
+                    if response.clicked() && !same_section(section, at) {
+                        acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
+                    }
+                    if matches!(section, Section::Map(_)) {
+                        map_children(m, at, acts);
+                    }
+                }
+            });
+        });
     } else {
         if entered && let Some(&entry) = results.get(selected) {
             activate = Some(entry);
@@ -300,9 +310,17 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
         if results.is_empty() {
             m.boxed(Style { padding: build::pad(c.nav_row_pad_x, m.kit.space(SpaceRole::Xs)), ..build::column(0.0) }, |m| m.wrapped(NO_SETTINGS_MATCH, c.nav_detail_font, c.quiet_ink));
         } else {
-            m.scroll(egui::Id::new("settings search results"), height, |m| {
+            let list = egui::Id::new("settings search results");
+            if field.changed() {
+                build::set_offset(&ctx, list, 0.0);
+            }
+            m.scroll(list, height, |m| {
                 for (index, &entry) in results.iter().enumerate() {
-                    let response = nav_row(m, egui::Id::new(("settings result", entry.id, page_label(entry.section))), None, index == selected, false, |m| result_line(m, entry, &query));
+                    let id = egui::Id::new(("settings result", entry.id, page_label(entry.section)));
+                    let response = nav_row(m, id, None, index == selected, false, |m| result_line(m, entry, &query));
+                    if index == selected && field.has_focus() && (up || down) {
+                        m.reveal_key(id);
+                    }
                     nav_info(&response, &format!("{} · {}", entry.title, page_label(entry.section)), index == selected);
                     if response.clicked() {
                         activate = Some(entry);
@@ -363,17 +381,21 @@ fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
     if shown <= 0.0 {
         return;
     }
-    let full = c.settings_nav_child_height * MAP_PAGES.len() as f32;
+    let count = MAP_PAGES.len() as f32;
+    let full = c.nav_children_pad_top + count * c.nav_child_height + (count - 1.0) * c.side_nav_gap + c.nav_children_pad_bottom;
     m.scroll(egui::Id::new("settings map children clip"), full * shown, |m| {
-        for &(page, label) in MAP_PAGES {
-            let current = at == Section::Map(page);
-            let font = if current { c.nav_child_current_font } else { c.nav_child_font };
-            let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, c.quiet_ink, false));
-            nav_info(&response, label, current);
-            if response.clicked() && !current {
-                acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(page)))));
+        let pages = Style { padding: taffy::Rect { left: length(c.nav_child_indent), right: length(0.0), top: length(c.nav_children_pad_top), bottom: length(c.nav_children_pad_bottom) }, ..build::column(c.side_nav_gap) };
+        m.boxed(pages, |m| {
+            for &(page, label) in MAP_PAGES {
+                let current = at == Section::Map(page);
+                let font = if current { c.nav_child_current_font } else { c.nav_child_font };
+                let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, c.row_ink, false));
+                nav_info(&response, label, current);
+                if response.clicked() && !current {
+                    acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(page)))));
+                }
             }
-        }
+        });
     });
 }
 
@@ -419,12 +441,14 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
     let window = screen.width();
     let out = crate::menu::modal(ctx, kit, &shape, |m| {
         let whole = Style { size: taffy::Size { width: auto(), height: length(size.y) }, align_items: AlignItems::STRETCH, ..build::row(0.0) };
+        let radius = shape.radius.map_or(0.0, |role| kit.tokens.radius.get(role));
         m.boxed(whole, |m| {
-            let gap = m.kit.space(SpaceRole::Xs);
+            let gap = c.side_nav_gap;
             let nav_width = nav_width(&c, window);
             let side = Style { size: taffy::Size { width: length(nav_width), height: auto() }, flex_shrink: 0.0, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
             let results = (size.y - c.settings_nav_pad - c.settings_nav_pad - c.catalogue_search_height - c.sidebar_pad).max(0.0);
-            m.boxed(side, |m| nav(m, app, at, results, acts));
+            let sidebar = m.add(side, Mark::Fill { role: c.settings_body_band, radius, opacity: c.settings_body_opacity });
+            m.inside(sidebar, |m| nav(m, app, at, results, acts));
             hairline(m, false);
             m.boxed(build::grow(build::column(0.0)), |m| {
                 let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_modal_header_height) }, flex_shrink: 0.0, padding: build::pad(c.settings_modal_header_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Xs)) };
@@ -444,20 +468,13 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
                 hairline(m, true);
                 let body = (size.y - c.settings_modal_header_height - c.control_stroke).max(0.0);
                 let width = size.x - nav_width - c.control_stroke;
-                let light = m.kit.tokens.mode == Mode::Light;
-                let ground = if light { Mark::Fill { role: c.settings_body_band, radius: 0.0, opacity: c.settings_body_opacity } } else { Mark::Box };
-                let holder = m.add(Style { size: taffy::Size { width: auto(), height: length(body) }, ..build::column(0.0) }, ground);
-                m.inside(holder, |m| {
+                m.boxed(Style { size: taffy::Size { width: auto(), height: length(body) }, ..build::column(0.0) }, |m| {
                     let ctx = m.ctx();
                     let (switched, before) = since(&ctx, egui::Id::new("settings page shown"), &at);
                     if before.is_some() && switched >= ctx.input(|input| input.time) {
                         crate::menu::build::set_offset(&ctx, egui::Id::new(("settings page", at)), 0.0);
                     }
                     m.scroll(egui::Id::new(("settings page", at)), body, |m| page(m, app, at, inputs, drafts, (width, window), acts));
-                    let shown = if before.is_some() { eased(&ctx, &m.kit, m.kit.tokens.motion.page, switched) } else { 1.0 };
-                    if shown < 1.0 {
-                        m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: auto(), top: length(0.0), bottom: auto() }, size: taffy::Size { width: length(width), height: length(body) }, ..Default::default() }, Mark::Fill { role: c.overlay_plate, radius: 0.0, opacity: 1.0 - shown });
-                    }
                 });
             });
         });
@@ -480,7 +497,7 @@ pub fn section(m: &mut Menu<'_>, title: &str, count: Option<&str>, actions: impl
 
 pub fn heading(m: &mut Menu<'_>, title: &str, count: Option<&str>, actions: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
-    let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_section_head_height) }, padding: taffy::Rect { left: length(m.kit.space(SpaceRole::Xs)), right: length(m.kit.space(SpaceRole::Xs)), top: length(0.0), bottom: length(0.0) }, ..build::row(c.button_gap) };
+    let head = Style { size: taffy::Size { width: auto(), height: length(c.settings_section_head_height) }, padding: build::pad(c.settings_row_pad_x, 0.0), ..build::row(c.button_gap) };
     m.boxed(head, |m| {
         m.label(title, c.heading_font, c.overlay_ink, false);
         if let Some(count) = count {
@@ -491,13 +508,13 @@ pub fn heading(m: &mut Menu<'_>, title: &str, count: Option<&str>, actions: impl
     m.space(m.kit.space(SpaceRole::Sm));
 }
 
-pub fn group(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>)) {
+pub fn group<R>(m: &mut Menu<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let c = m.kit.c;
     let radius = m.kit.tokens.radius.get(c.overlay_radius);
     let light = m.kit.tokens.mode == Mode::Light;
     let (opacity, line) = if light { (c.settings_group_light_opacity, c.divider_line) } else { (c.settings_group_dark_opacity, c.overlay_edge) };
     let at = m.add(build::column(0.0), Mark::Plate { fill: Some((c.settings_group_band, opacity)), line: Some((line, 1.0)), width: c.control_stroke, radius });
-    m.inside(at, add);
+    m.inside(at, add)
 }
 
 fn flash(m: &Menu<'_>, target_id: &str) -> Option<(f32, bool)> {
@@ -588,9 +605,7 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
         let inner = Style { size: taffy::Size { width: percent(1.0), height: auto() }, max_size: taffy::Size { width: length(c.settings_max_width), height: auto() }, ..build::column(0.0) };
         m.boxed(inner, |m| {
             for save in crate::chrome::failed_saves(app) {
-                let shown = save.status();
-                let press = m.status(egui::Id::new(("failed save", save.key)), &shown);
-                acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(save.retry.clone()))));
+                save.row(m, acts);
                 m.space(c.settings_row_pad_x);
             }
             let compact = compact(&c, window);
@@ -598,7 +613,7 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
                 Section::Folders => folders(m, app, drafts, acts),
                 Section::Appearance => appearance(m, app, settings, (row_room(&c, width), compact), acts),
                 Section::Map(page) => crate::settings_map::page(m, app, settings, inputs.map, page, compact, acts),
-                Section::Widgets => crate::settings_widgets::page(m, app, settings, row_room(&c, width), acts),
+                Section::Widgets => crate::settings_widgets::page(m, app, settings, inputs.map.countries, row_room(&c, width), acts),
                 Section::KeyBindings => crate::settings_keys::page(m, app, settings, acts),
                 Section::About => about(m, app, settings, inputs, acts),
             }
@@ -776,6 +791,11 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
         row(m, "appearance.motion", true, "Motion", |m| choice(m, egui::Id::new("settings motion"), "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion))));
         row(m, "appearance.chart_motion", false, "Chart Motion", |m| {
             choice(m, egui::Id::new("settings chart motion"), "Chart Motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
+        });
+        row(m, "appearance.smooth_numbers", false, SMOOTH_NUMBERS, |m| {
+            if let Some(enabled) = switch(m, "smooth numbers", look.smooth_numbers, SMOOTH_NUMBERS) {
+                out.push(with(&|s| s.appearance.smooth_numbers = enabled));
+            }
         });
         row(m, "appearance.frame_rate", false, "Playback Frame Rate", |m| {
             choice(m, egui::Id::new("settings frame rate"), "Playback Frame Rate", look.frame_rate, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120"), (FrameRate::Uncapped, UNCAPPED)], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
@@ -1025,10 +1045,12 @@ pub fn report(m: &mut Menu<'_>, id: egui::Id, wrap: bool, text: &str) {
 
 fn reset_pages(m: &mut Menu<'_>, app: &App, acts: &mut Vec<Act>) {
     let id = egui::Id::new("settings reset pages");
-    let at_defaults = app.pages().at_defaults();
     let mut confirmed = false;
     row(m, "about.pages", false, BUILT_IN_PAGES, |m| {
-        let ask = m.button_as(id.with("ask"), Kind::Secondary, Size::Small, None, RESET_PAGES, !at_defaults);
+        if app.pages().at_defaults() {
+            return status(m, "Default");
+        }
+        let ask = m.button_as(id.with("ask"), Kind::Secondary, Size::Small, None, RESET_PAGES, true);
         confirmed = confirm_from(m, id.with("confirm"), &ask, ask.clicked(), RESET_PAGES_TITLE, RESET_PAGES);
     });
     if confirmed {
@@ -1177,7 +1199,7 @@ mod tests {
         let fresh = start();
         frame(&fresh, Vec::new());
         let (nodes, _) = frame(&fresh, Vec::new());
-        assert!(nodes.iter().any(|(label, disabled, _)| label == RESET_PAGES && *disabled), "at the defaults Reset Pages is offered but disabled: {nodes:?}");
+        assert!(!nodes.iter().any(|(label, ..)| label == RESET_PAGES), "at the defaults there are no changes to undo: {nodes:?}");
         let mut changed = start();
         assert!(changed.step(AppEvent::Pages(app_state::pages::PagesEvent::AddPage)).applied());
         let offered = |nodes: &[(String, bool, Option<egui::Pos2>)], label: &str, not_at: Option<egui::Pos2>| {
@@ -1259,7 +1281,10 @@ mod tests {
         };
         for at in [Section::Folders, Section::Appearance, Section::Map(MapPage::Graphics), Section::Map(MapPage::Layers), Section::Map(MapPage::Sound), Section::Map(MapPage::VisualMods), Section::Widgets, Section::KeyBindings, Section::About, Section::Map(MapPage::Layers)] {
             app.step(AppEvent::Go(Location::Settings(at)));
-            settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
+            let nodes = settles(&app, Vec::new()).unwrap_or_else(|| panic!("{at:?} under Reduced Motion snaps"));
+            if at == Section::KeyBindings {
+                assert!(!nodes.iter().any(|(label, _)| label == crate::settings_keys::RESET_ALL));
+            }
         }
         let mut keyed = app.settings().value().clone();
         keyed.keys.insert(app_state::keys::Action::Sidebar.id().to_owned(), vec!["Ctrl+K".parse().unwrap()]);

@@ -419,13 +419,13 @@ fn placement(kind: &str, view: &str, rect: Rect) -> Placement {
     Placement { key: key(view, &options), view, options, rect }
 }
 
-fn hosted(rect: Rect) -> Placement {
+fn owned(rect: Rect) -> Placement {
     let view = crate::tests::view("army-size", "race");
-    let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))]).unwrap();
+    let options = view.options([("countFor".to_owned(), views::OptionValue::Choice(Arc::from("owner")))]).unwrap();
     Placement { key: key(view, &options), view, options, rect }
 }
 
-const ARMY_SOURCE: &str = "land.army?count=owner&parts=none";
+const ARMY_SOURCE: &str = "land.army?count=host&parts=none";
 const NAMES_SOURCE: &str = "world.countries";
 
 fn sources(page: &Page) -> Vec<String> {
@@ -450,7 +450,7 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     widget_frame::install();
     let kit = Kit::new();
     let (small, wide) = (Rect::new(0.0, 0.0, 480.0, 300.0), Rect::new(10.0, 20.0, 910.0, 420.0));
-    let mut page = Page::new(vec![placement("army-size", "race", small), hosted(small)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let mut page = Page::new(vec![placement("army-size", "race", small), owned(small)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
     assert_eq!(exact_everywhere(&mut page, &paused).len(), 2);
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
@@ -463,7 +463,7 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     assert_eq!((page.rect(0), page.panel(0).size(), page.panel(0).body()), (wide, (900.0, 400.0), &Body::Picture));
     assert_eq!(page.panel(0).model().cloned(), model, "the reading is kept and laid out again");
 
-    page.arrange(vec![placement("army-size", "table", small), hosted(wide), placement("army-size", "race", small)]).unwrap();
+    page.arrange(vec![placement("army-size", "table", small), owned(wide), placement("army-size", "race", small)]).unwrap();
     assert_eq!(page.len(), 3);
     let names = exact_everywhere(&mut page, &paused);
     assert_eq!(asked(&page, &names), [NAMES_SOURCE], "the new widget reads its army source, already answered for this hour, again only for the country names it adds");
@@ -476,7 +476,7 @@ fn a_resized_or_rearranged_widget_keeps_its_reading_and_a_removed_one_stops_read
     assert_eq!(sources(&page), [ARMY_SOURCE]);
     let later = clock(800.0, 0.0, false, 0);
     assert_eq!(page.requests(&later).iter().map(|r| r.source).collect::<Vec<_>>(), [0], "a source no widget shows is not read");
-    page.arrange(vec![hosted(small)]).unwrap();
+    page.arrange(vec![owned(small)]).unwrap();
     assert_eq!(asks(&page.requests(&later)), [(3, 800, 0)], "a source shown again reads again, under an id never given before");
 }
 
@@ -508,7 +508,7 @@ fn hiding_a_legend_entry_keeps_the_widget_so_its_bars_ease_and_any_other_change_
     assert_eq!(page.panel(0).model().map(|m| m.spec.0.hidden.to_vec()), Some(vec![hidden]), "the widget projects again with the entry hidden");
     assert_eq!(page.panel(0).state().list.focus, focused, "and it is the same widget, whose pose carries the bars from where they were");
 
-    page.arrange(vec![with(vec![("countFor".to_owned(), views::OptionValue::Choice(Arc::from("host")))])]).unwrap();
+    page.arrange(vec![with(vec![("countFor".to_owned(), views::OptionValue::Choice(Arc::from("owner")))])]).unwrap();
     assert_eq!(page.panel(0).state().list.focus, None, "another option makes a new widget, which redraws at once");
 }
 
@@ -598,6 +598,29 @@ fn the_army_table_is_hosted_beside_the_bars_on_one_source_and_a_header_press_sor
     let table = page.panel_of::<TableFamily>(1).unwrap();
     assert_eq!(table.state().sort.as_ref().map(|(key, _)| &**key), Some("part:infantry"), "a header press sorts by that column");
     assert!(page.hosted(1).scene().faults().is_empty());
+}
+
+#[test]
+fn a_widget_draws_nothing_until_every_side_it_reads_has_answered_so_its_first_picture_is_its_whole_one() {
+    crate::install();
+    widget_frame::install();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 640.0, 360.0);
+    let mut page = Page::new(vec![placement("army-size", "table", rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let paused = clock(700.0, 0.0, false, 0);
+    let requests = page.requests(&paused);
+    assert_eq!(asked(&page, &requests), [ARMY_SOURCE, NAMES_SOURCE]);
+    let names = requests.iter().find(|request| asked(&page, std::slice::from_ref(request)) == [NAMES_SOURCE]).cloned().expect("the table asks for the country names");
+    for request in requests.into_iter().filter(|request| request.source != names.source) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });
+    }
+    for _ in 0..4 {
+        page.update(&kit.cx(), &paused, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        assert!(page.panel_of::<widget_table::TableFamily>(0).and_then(|table| table.model()).is_none() && !matches!(page.hosted(0).body(), Body::Picture | Body::Held { .. }), "without its names the table is not drawn with placeholder names that change once they come: {:?}", page.hosted(0).body());
+    }
+    page.deliver(exact(&names));
+    page.update(&kit.cx(), &paused, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "once its names answer, the table draws");
 }
 
 fn folded(dataset: &str, hours: u32, write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32)) -> Vec<State> {
@@ -754,7 +777,7 @@ fn reusing_a_source_before_update_never_offers_host_counts_to_the_owner_widget()
     widget_frame::install();
     let kit = Kit::new();
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
-    let mut page = Page::new(vec![hosted(rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let mut page = Page::new(vec![owned(rect)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
     let (host, _) = page.sources().next().unwrap();
     assert_eq!(exact_everywhere(&mut page, &paused).len(), 1, "the host count is answered and accepted, not yet presented");
@@ -1178,6 +1201,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         zoom: 150,
         editing: true,
         time_static: false,
+        footers: true,
         table: None,
         exported: None,
         expand: None,
@@ -1188,6 +1212,8 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         root: Vec::new(),
         drill: Vec::new(),
         pane: false,
+        over_time: None,
+        dated: false,
     };
     page.set_presentation(0, presentation.clone());
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -1687,7 +1713,7 @@ fn the_update_works_on_what_changed_none_on_an_unchanged_frame_and_k_of_n_in_pro
 }
 
 #[test]
-fn a_frame_over_its_budget_applies_the_oldest_changes_keeps_the_rest_unmarked_for_three_frames_then_shows_the_loading_dots() {
+fn a_frame_over_its_budget_applies_the_oldest_changes_and_the_rest_keep_their_picture_unmarked_until_their_turn() {
     crate::install();
     widget_frame::install();
     let kit = Kit::new();
@@ -1707,8 +1733,7 @@ fn a_frame_over_its_budget_applies_the_oldest_changes_keeps_the_rest_unmarked_fo
             let body = page.hosted(at).body().clone();
             let hour = page.hosted(at).shown();
             match at.cmp(&frame) {
-                std::cmp::Ordering::Greater if frame < 3 => assert_eq!((body, hour), (Body::Picture, Some(dashboard_engine::Shown::Hour(700))), "frame {frame}: widget {at} keeps its picture, unmarked"),
-                std::cmp::Ordering::Greater => assert!(matches!(body, Body::Loading { .. }), "frame {frame}: widget {at} late for its fourth frame shows the loading dots, not {body:?}"),
+                std::cmp::Ordering::Greater => assert_eq!((body, hour), (Body::Picture, Some(dashboard_engine::Shown::Hour(700))), "frame {frame}: widget {at} keeps its picture, unmarked, however late its turn"),
                 _ => assert_eq!((body, hour), (Body::Picture, Some(dashboard_engine::Shown::Hour(900))), "frame {frame}: widget {at} shows the hour asked, oldest change first"),
             }
         }
@@ -1720,7 +1745,7 @@ fn a_frame_over_its_budget_applies_the_oldest_changes_keeps_the_rest_unmarked_fo
 }
 
 #[test]
-fn a_projection_that_fits_the_frame_is_applied_in_it_and_one_that_does_not_keeps_the_picture_three_frames_then_shows_the_loading_dots() {
+fn a_projection_that_fits_the_frame_is_applied_in_it_and_one_that_does_not_keeps_the_picture_until_it_lands() {
     crate::install();
     widget_frame::install();
     type Queue = Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
@@ -1752,12 +1777,10 @@ fn a_projection_that_fits_the_frame_is_applied_in_it_and_one_that_does_not_keeps
     page.set_budget(0);
     let moved = clock(900.0, 0.0, false, 0);
     answer_all(&mut page, &moved);
-    for frame in 0..3 {
+    for frame in 0..8 {
         page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
-        assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(dashboard_engine::Shown::Hour(800)))), "frame {frame}: a projection that does not fit the frame leaves it, and the picture stays, unmarked, while it is made");
+        assert!((0..2).all(|at| (page.hosted(at).body(), page.hosted(at).shown()) == (&Body::Picture, Some(dashboard_engine::Shown::Hour(800)))), "frame {frame}: a projection that does not fit the frame leaves it, and the picture stays, unmarked, however long it is made");
     }
-    page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
-    assert!((0..2).all(|at| matches!(page.hosted(at).body(), Body::Loading { .. })), "a projection late for a fourth frame shows the loading dots");
     assert_eq!(run_all(&queue), 2, "a projection is asked once, not again each frame it is late, and a widget waiting for one never takes another's turn");
     page.set_budget(u64::MAX);
     page.update(&kit.cx(), &moved, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -1886,13 +1909,13 @@ fn show_batch_matches_sequential_show_and_quiets_hidden_sources() {
     crate::install();
     widget_frame::install();
     let extent = timeline::Span::new(0, 24).unwrap();
-    let owner_opts = views::Options::defaults(views::army_size::TABLE.options);
-    let host_opts = views::Options::of(views::army_size::TABLE.options, [("countFor".to_owned(), views::OptionValue::Choice("host".into()))]).unwrap();
+    let host_opts = views::Options::defaults(views::army_size::TABLE.options);
+    let owner_opts = views::Options::of(views::army_size::TABLE.options, [("countFor".to_owned(), views::OptionValue::Choice("owner".into()))]).unwrap();
     let placements = || {
         vec![
-            Placement { key: 1, view: &views::army_size::TABLE, options: owner_opts.clone(), rect: Rect::new(0.0, 0.0, 400.0, 300.0) },
-            Placement { key: 2, view: &views::army_size::TABLE, options: host_opts.clone(), rect: Rect::new(0.0, 320.0, 400.0, 620.0) },
-            Placement { key: 3, view: &views::army_size::TABLE, options: owner_opts.clone(), rect: Rect::new(0.0, 640.0, 400.0, 940.0) },
+            Placement { key: 1, view: &views::army_size::TABLE, options: host_opts.clone(), rect: Rect::new(0.0, 0.0, 400.0, 300.0) },
+            Placement { key: 2, view: &views::army_size::TABLE, options: owner_opts.clone(), rect: Rect::new(0.0, 320.0, 400.0, 620.0) },
+            Placement { key: 3, view: &views::army_size::TABLE, options: host_opts.clone(), rect: Rect::new(0.0, 640.0, 400.0, 940.0) },
         ]
     };
     let c = clock(0.0, 0.0, false, 0);
@@ -1962,6 +1985,65 @@ fn updating_analytics_shows_progress_and_retries_stale_widgets_without_reopen() 
     assert!(!exact_everywhere(&mut page, &paused).is_empty());
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(*page.panel(0).body(), Body::Picture);
+}
+
+#[test]
+fn a_widget_whose_projection_is_slower_than_the_hours_keeps_drawing_the_newest_one_landed_while_playing_and_after_a_pause() {
+    crate::install();
+    widget_frame::install();
+    type Queue = Arc<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    let kit = Kit::new();
+    let queue: Queue = Arc::default();
+    let held = Arc::clone(&queue);
+    let mut page = counted_page(3, 0);
+    page.set_spawn(Some(Arc::new(move |job| held.lock().unwrap().push(job))));
+    page.set_budget(0);
+    let run_all = |queue: &Queue| {
+        let jobs: Vec<_> = std::mem::take(&mut *queue.lock().unwrap());
+        for job in jobs {
+            job();
+        }
+    };
+    let mut frames = 0u64;
+    let mut frame = |page: &mut Page, at: &Clock| {
+        for request in page.requests(at) {
+            page.deliver(Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_parts(request.hour)) } });
+        }
+        page.update(&kit.cx(), at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+        frames += 1;
+        if frames % 6 == 0 {
+            run_all(&queue);
+        }
+    };
+    let speed = 24.0;
+    let mut position = 700.0;
+    let shown = |page: &Page| (0..3).map(|at| match page.hosted(at).shown() { Some(dashboard_engine::Shown::Hour(hour)) => hour, _ => i32::MIN }).collect::<Vec<_>>();
+    let mut play = |page: &mut Page, position: &mut f64, count: usize, playing: bool| {
+        let mut seen: Vec<Vec<i32>> = Vec::new();
+        for _ in 0..count {
+            frame(page, &clock(*position, if playing { speed } else { 0.0 }, playing, 0));
+            if playing {
+                *position += speed / 60.0;
+            }
+            seen.push(shown(page));
+        }
+        seen
+    };
+    let warm = play(&mut page, &mut position, 60, true);
+    let playing = play(&mut page, &mut position, 120, true);
+    for at in 0..3 {
+        let first = playing.first().map_or(i32::MIN, |s| s[at]);
+        let last = playing.last().map_or(i32::MIN, |s| s[at]);
+        assert!(last - first >= 24, "widget {at} keeps drawing newer hours while its projections land six frames late: {first} to {last} over two seconds at {speed} h/s (warm {:?})", warm.last());
+        assert!(playing.iter().all(|s| page.hosted(at).body() == &Body::Picture && s[at] != i32::MIN), "widget {at} never leaves its picture while playing, now {:?}", page.hosted(at).body());
+    }
+    play(&mut page, &mut position, 30, false);
+    let resumed = play(&mut page, &mut position, 120, true);
+    for at in 0..3 {
+        let (first, last) = (resumed[0][at], resumed[resumed.len() - 1][at]);
+        assert!(last - first >= 24, "widget {at} follows the hour after playing on: {first} to {last}");
+        assert_eq!(page.hosted(at).body(), &Body::Picture, "widget {at} shows a picture after playing on, never held");
+    }
 }
 
 #[test]

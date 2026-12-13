@@ -407,7 +407,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
     }
     for ((owner, taken, dealt), label) in rows.into_iter().zip(labels) {
         let name = owner.name.relabelled(label);
-        let who = match data_paint(owner.paint) {
+        let who = match widget_data::series::country_paint(options.country_colours(), owner.key.as_str()).or(data_paint(owner.paint)) {
             Some(paint) => Who::new(name, paint),
             None => Who::unpainted(name),
         };

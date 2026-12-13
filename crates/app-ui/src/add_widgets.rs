@@ -1148,6 +1148,6 @@ mod catalogue_order_tests {
             assert_eq!(owned, views_of(kind), "{kind}: the View tab lists them in that order too");
         }
         let factories: Vec<&str> = app_base::catalogue::kin("factories").iter().map(|view| view.view).collect();
-        assert_eq!(factories, ["race", "lines", "mix", "country"], "Factories reads Race, Lines, Mix as the old app did, then the view it did not have");
+        assert_eq!(factories, ["race", "lines", "mix", "country", "sources"], "Factories reads Race, Lines, Mix as the old app did, then the views it did not have");
     }
 }

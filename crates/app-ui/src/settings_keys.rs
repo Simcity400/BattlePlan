@@ -13,7 +13,6 @@ use crate::menu::{Kind as Mark, Menu};
 pub const FIND: &str = "Find An Action Or Key";
 pub const NO_MATCH: &str = "No matching actions.";
 pub const RESET_ALL: &str = "Reset All";
-pub const NOTHING_CHANGED: &str = "Nothing Changed";
 pub const PRESS_KEYS: &str = "Press Keys";
 pub const NONE: &str = "None";
 pub const NOT_READ: &str = "Not Read";
@@ -216,12 +215,12 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, acts: &mut Vec<Act
             }
         });
         m.text(&count(shown.len()), TypeRole::Label, c.quiet_ink);
-        let availability = if changed == 0 { Availability::Held(NOTHING_CHANGED) } else { Availability::Open };
-        let button = m.button_held(reset_all_id().with("button"), Kind::Quiet, Size::Small, Some(Icon::Refresh), RESET_ALL, availability);
-        reset_all = Some((button.clicked(), button));
+        if changed > 0 {
+            reset_all = Some(m.button_as(reset_all_id().with("button"), Kind::Quiet, Size::Small, Some(Icon::Refresh), RESET_ALL, true));
+        }
     });
-    if let Some((open, button)) = reset_all
-        && crate::settings_page::confirm_from(m, reset_all_id(), &button, open && changed > 0, &reset_all_title(changed), RESET_ALL)
+    if let Some(button) = reset_all
+        && crate::settings_page::confirm_from(m, reset_all_id(), &button, button.clicked(), &reset_all_title(changed), RESET_ALL)
     {
         change(acts, settings, Overrides::new());
     }

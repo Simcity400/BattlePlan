@@ -124,7 +124,7 @@ class Design(unittest.TestCase):
     def test_a_size_that_must_take_up_space_is_refused_at_zero_or_below(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            self.refused(root, "family-styles.json", lambda s: s["bars"]["rowHeight"].update(normal=0), "bars.rowHeight")
+            self.refused(root, "family-styles.json", lambda s: s["table"]["rowHeight"].update(normal=0), "table.rowHeight")
             self.refused(root, "family-styles.json", lambda s: s["frame"].update(headerHeight=-36), "frame.headerHeight")
             self.refused(root, "family-styles.json", lambda s: s["frame"].update(chevronSize=[4, 0]), "frame.chevronSize")
             self.refused(root, "tokens.json", lambda t: next(e for e in t["space"] if e["role"] == "space-md").update(value=0), "space.space-md")
@@ -264,10 +264,10 @@ class Design(unittest.TestCase):
             root = self.copy(temp)
             self.edit(root, "family-styles.json", lambda s: s["frame"].update(
                 titleInk={"role": "text-primary", "on": ["panel", "chipBand+chipHoverBand", "chrome", "chrome+chipBand", "backdrop+chipBand"], "opacity": "heldOpacity"},
-                chipBand={"role": "fill-control", "opacity": "pulseLowOpacity"},
+                chipBand={"role": "fill-control", "opacity": "busyLowOpacity"},
                 chipHoverBand="accent-soft",
                 heldOpacity=0.37,
-                pulseLowOpacity=0.25,
+                busyLowOpacity=0.25,
             ))
             self.assertEqual(run(root, "generate")[0], 0)
             line = next(l for l in (root / design.OUTPUT).read_text(encoding="utf-8").splitlines() if '"frame.titleInk"' in l)

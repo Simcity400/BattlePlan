@@ -5,6 +5,7 @@ use crate::table::{Bars, RowHeight, TableChoices};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Key {
+    Footers,
     Highlight,
     AlwaysShow,
     Top,
@@ -20,6 +21,7 @@ pub enum Key {
     Art,
     Ended,
     CountFor,
+    Names,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +68,8 @@ pub enum CountFor {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WidgetDefaults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_show: Option<AlwaysShow>,
@@ -95,6 +99,8 @@ pub struct WidgetDefaults {
     pub ended: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_for: Option<CountFor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<bool>,
 }
 
 const ON: &str = "on";
@@ -158,10 +164,12 @@ pub const BINDINGS: &[Binding] = &[
         names: &["countFor", "ownership"],
         values: &[("owner", &[Candidate::Choice("owner"), Candidate::Choice("roster")]), ("host", &[Candidate::Choice("host"), Candidate::Choice("effective"), Candidate::Choice("logical")])],
     },
+    Binding { key: Key::Names, names: &["countryNames"], values: SWITCHED },
 ];
 
 impl Key {
-    pub const ALL: [Key; 15] = [
+    pub const ALL: [Key; 17] = [
+        Key::Footers,
         Key::Highlight,
         Key::AlwaysShow,
         Key::Top,
@@ -177,10 +185,12 @@ impl Key {
         Key::Art,
         Key::Ended,
         Key::CountFor,
+        Key::Names,
     ];
 
     pub fn id(self) -> &'static str {
         match self {
+            Key::Footers => "footers",
             Key::Highlight => "highlight",
             Key::AlwaysShow => "always_show",
             Key::Top => "top",
@@ -196,6 +206,7 @@ impl Key {
             Key::Art => "art",
             Key::Ended => "ended",
             Key::CountFor => "count_for",
+            Key::Names => "country_names",
         }
     }
 
@@ -205,6 +216,7 @@ impl Key {
 
     pub fn label(self) -> &'static str {
         match self {
+            Key::Footers => "Widget Footers",
             Key::Highlight => "Highlight Selected Country",
             Key::AlwaysShow => "Always Show",
             Key::Top => "Countries Shown",
@@ -220,6 +232,7 @@ impl Key {
             Key::Art => "Game Artwork",
             Key::Ended => "Ended Items",
             Key::CountFor => "Expeditionary Forces Count For",
+            Key::Names => "Country Names",
         }
     }
 
@@ -233,7 +246,7 @@ impl Key {
             Key::Legend => &[("top", "Top"), ("bottom", "Bottom"), ("side", "Side")],
             Key::TimeAxis => &[("fold", "Fold Unrecorded Months"), ("true-time", "True Time")],
             Key::CountFor => &[("owner", "Owner"), ("host", "Host")],
-            Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended => SWITCH,
+            Key::Footers | Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended | Key::Names => SWITCH,
         }
     }
 
@@ -251,7 +264,7 @@ impl Key {
             Key::Legend => "top",
             Key::TimeAxis => "fold",
             Key::CountFor => "owner",
-            Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended => ON,
+            Key::Footers | Key::Highlight | Key::EndLabels | Key::BarLabels | Key::Area | Key::Ratio | Key::Art | Key::Ended | Key::Names => ON,
         }
     }
 
@@ -313,6 +326,7 @@ impl WidgetDefaults {
 
     pub fn get(&self, key: Key) -> Option<&'static str> {
         match key {
+            Key::Footers => switch(self.footers),
             Key::Highlight => switch(self.highlight),
             Key::AlwaysShow => named(self.always_show, &ALWAYS_SHOW),
             Key::Top => named(self.top, &TOPS),
@@ -328,6 +342,7 @@ impl WidgetDefaults {
             Key::Art => switch(self.art),
             Key::Ended => switch(self.ended),
             Key::CountFor => named(self.count_for, &COUNTED),
+            Key::Names => switch(self.names),
         }
     }
 
@@ -339,6 +354,7 @@ impl WidgetDefaults {
         let token = token.filter(|token| *token != key.code_default() && key.values().iter().any(|(at, _)| at == token));
         let mut next = self.clone();
         match key {
+            Key::Footers => next.footers = on(token),
             Key::Highlight => next.highlight = on(token),
             Key::AlwaysShow => next.always_show = pick(token, &ALWAYS_SHOW),
             Key::Top => next.top = pick(token, &TOPS),
@@ -354,6 +370,7 @@ impl WidgetDefaults {
             Key::Art => next.art = on(token),
             Key::Ended => next.ended = on(token),
             Key::CountFor => next.count_for = pick(token, &COUNTED),
+            Key::Names => next.names = on(token),
         }
         next
     }

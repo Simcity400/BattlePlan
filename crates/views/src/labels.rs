@@ -231,6 +231,7 @@ enum Kind {
 #[derive(Clone, Debug, Default)]
 pub struct Labels {
     state: Option<Arc<State>>,
+    country_colours: Option<crate::CountryColours>,
     why: Option<Arc<str>>,
     slots: HashMap<u64, usize>,
     many: HashMap<u64, Vec<usize>>,
@@ -256,13 +257,13 @@ impl Labels {
         if let Some(side) = beside.of(&dataset::holders::HOLDERS) {
             return match side {
                 Side::Without(why) => Labels { why: Some(Arc::clone(why)), kind: Kind::Holders, ..Labels::default() },
-                Side::Read(state) => Labels { kind: Kind::Holders, ..Labels::read(state) },
+                Side::Read(state) => Labels { kind: Kind::Holders, country_colours: beside.country_colours.cloned(), ..Labels::read(state) },
             };
         }
         match beside.of(&dataset::countries::COUNTRIES) {
             None => Labels { why: Some(Arc::from(UNNAMED)), ..Labels::default() },
             Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), kind: Kind::Countries, ..Labels::default() },
-            Some(Side::Read(state)) => Labels { kind: Kind::Countries, ..Labels::read(state) },
+            Some(Side::Read(state)) => Labels { kind: Kind::Countries, country_colours: beside.country_colours.cloned(), ..Labels::read(state) },
         }
     }
 
@@ -298,10 +299,10 @@ impl Labels {
                     slots.insert(stint.slot, stint.row);
                 }
             }
-            return Labels { state: Some(Arc::clone(state)), why: None, slots, many, source: None, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)), or: None };
+            return Labels { state: Some(Arc::clone(state)), slots, many, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)), ..Labels::default() };
         }
         let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
-        Labels { state: Some(Arc::clone(state)), why: None, slots, many: HashMap::new(), source: None, kind: Kind::Other, tenancy: None, or: None }
+        Labels { state: Some(Arc::clone(state)), slots, ..Labels::default() }
     }
 
     pub fn tenancy(&self) -> Option<&Tenancy> {
@@ -324,10 +325,8 @@ impl Labels {
             Some(Cell::Text(text)) => text.clone(),
             _ => TextValue::NotRecorded(reason(NO_NAME)),
         };
-        let paint = match cell(dataset::PAINT.key) {
-            Some(Cell::Paint(paint)) => Some(*paint),
-            _ => None,
-        };
+        let paint = widget_data::series::country_paint(self.country_colours.as_ref(), t.rows()[row].key.as_str())
+            .or_else(|| cell(dataset::PAINT.key).and_then(Cell::paint));
         let art = match cell(dataset::ART.key) {
             Some(Cell::Art(art)) => Some(art.clone()),
             _ => None,

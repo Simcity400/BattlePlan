@@ -164,8 +164,11 @@ pub fn relative_luminance(colour: Srgb8) -> f32 {
 }
 
 pub fn art_luminance(rgba: &[u8]) -> Option<f32> {
-    let (sum, n) = rgba.chunks_exact(4).filter(|px| px[3] > 128).fold((0.0f64, 0u32), |(sum, n), px| (sum + luminance_encoded([px[0], px[1], px[2]].map(|c| f64::from(c) / 255.0)), n + 1));
-    (n > 0).then(|| (sum / f64::from(n)) as f32)
+    let (sum, weight) = rgba.chunks_exact(4).filter(|px| px[3] > 0).fold((0.0f64, 0.0f64), |(sum, weight), px| {
+        let alpha = f64::from(px[3]);
+        (sum + alpha * luminance_encoded([px[0], px[1], px[2]].map(|c| f64::from(c) / 255.0)), weight + alpha)
+    });
+    (weight > 0.0).then(|| (sum / weight) as f32)
 }
 
 pub fn art_opaque(rgba: &[u8]) -> bool {

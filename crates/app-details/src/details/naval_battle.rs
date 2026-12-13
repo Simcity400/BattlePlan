@@ -80,10 +80,6 @@ impl SinkingState {
         }
     }
 
-    pub fn is_unlinked(&self) -> bool {
-        matches!(self, Self::Unlinked { .. })
-    }
-
     pub fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         std::mem::discriminant(self).hash(hasher);

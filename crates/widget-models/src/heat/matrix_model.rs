@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use widget_data::icons::Icon;
 use widget_data::legend_at::LegendAt;
 use widget_data::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, Valid, Writer};
 use widget_data::value::Reason;
@@ -171,7 +172,17 @@ impl Head {
 pub struct Margin {
     pub header: Arc<str>,
     pub format: Format,
+    pub icon: Option<Icon>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarginTag {
+    Absent,
+    Label,
+    Icon,
+}
+
+const MARGINS: &[MarginTag] = &[MarginTag::Absent, MarginTag::Label, MarginTag::Icon];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drill {
@@ -500,7 +511,12 @@ impl MatrixBuilder {
     }
 
     pub fn margin(&mut self, header: &str, format: Format) -> &mut Self {
-        self.spec.margin = Some(Margin { header: header.into(), format });
+        self.spec.margin = Some(Margin { header: header.into(), format, icon: None });
+        self
+    }
+
+    pub fn margin_icon(&mut self, header: &str, format: Format, icon: Icon) -> &mut Self {
+        self.spec.margin = Some(Margin { header: header.into(), format, icon: Some(icon) });
         self
     }
 
@@ -728,10 +744,17 @@ impl Codec for MCell {
 impl Codec for MatrixSpec {
     fn encode(&self, w: &mut Writer) {
         self.scale.encode(w);
-        w.opt(&self.margin, |w, m| {
+        if let Some(m) = &self.margin {
+            let kind = if m.icon.is_some() { MarginTag::Icon } else { MarginTag::Label };
+            w.u8(tag(MARGINS, &kind));
             w.str(&m.header);
             m.format.encode(w);
-        });
+            if let Some(icon) = m.icon {
+                w.str(icon.name());
+            }
+        } else {
+            w.u8(tag(MARGINS, &MarginTag::Absent));
+        }
         w.list(&self.categories, |w, c| c.encode(w));
         w.opt(&self.empty, |w, e| e.encode(w));
         self.legend.encode(w);
@@ -748,7 +771,18 @@ impl Codec for MatrixSpec {
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(MatrixSpec {
             scale: Scale::decode(r)?,
-            margin: r.opt(|r| Ok(Margin { header: r.str()?, format: Format::decode(r)? }))?,
+            margin: match pick(MARGINS, r.u8()?)? {
+                MarginTag::Absent => None,
+                kind => {
+                    let header = r.str()?;
+                    let format = Format::decode(r)?;
+                    let icon = match kind {
+                        MarginTag::Icon => Some(Icon::from_name(&r.str()?).ok_or(CodecError::BadText)?),
+                        _ => None,
+                    };
+                    Some(Margin { header, format, icon })
+                }
+            },
             categories: r.list(Category::decode)?,
             empty: r.opt(widget_data::body::Empty::decode)?,
             legend: LegendAt::decode(r)?,

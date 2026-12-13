@@ -144,10 +144,9 @@ impl LaneFacts<'_> {
                 rows.push(TipRow::of(label, &f));
             }
         }
-        for (label, t) in [(DETAIL, self.sub), (OUTCOME, self.outcome)] {
+        for (label, t, art) in [(DETAIL, self.sub, self.sub_icon), (OUTCOME, self.outcome, None)] {
             if let Some(t) = t {
-                let f = said(t, label);
-                rows.push(TipRow::new(label, if f.look == Look::Figure && f.reason.is_none() { TipValue::Text(f.drawn) } else { TipValue::of(&f) }));
+                rows.push(fact_row(label, t).art(art.cloned()));
             }
         }
         rows
@@ -338,10 +337,12 @@ impl RunFacts<'_> {
     }
 
     pub fn titled(&self, lane: &LaneFacts<'_>) -> (String, bool) {
-        match (self.label_said(), lane.kind, lane.flag) {
-            (Some(l), Kind::Lane, Some(_)) => (format!("{} \u{b7} {}", lane.title(), l.drawn), true),
-            (Some(l), ..) => (l.drawn, false),
-            (None, ..) => (lane.title(), true),
+        let title = lane.title();
+        match self.label_said() {
+            None => (title, true),
+            Some(label) if label.drawn == title && matches!(lane.name, TextValue::Known(_)) => (title, true),
+            Some(label) if lane.kind == Kind::Lane && lane.flag.is_some() => (format!("{title} \u{b7} {}", label.drawn), true),
+            Some(label) => (label.drawn, false),
         }
     }
 

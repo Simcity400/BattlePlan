@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dashboard_engine::core::{Content, Decision, Reading, SourceId};
-use dashboard_engine::hosted::{Carried, Cost, DETACHED_JOBS, Detached, Hosted, Measure, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
+use dashboard_engine::hosted::{Carried, Cost, DETACHED_JOBS, Detached, KEPT_JOBS, Hosted, Measure, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
 use dashboard_engine::page::{Handled, Input, Placement};
 use dataset::State;
 use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
@@ -14,6 +14,10 @@ use widget_core::model::Valid;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
+
+fn playing(decision: &Decision) -> bool {
+    matches!(decision.rest, TimeChip::Live { playing: true })
+}
 
 type Landed<M> = Arc<Mutex<Option<(Result<(M, Option<Carried>), Blocked>, Work, u64)>>>;
 
@@ -282,6 +286,7 @@ pub trait PanelControls: Sync {
     fn lanes_shown(&self, panel: &dyn Any) -> Option<usize>;
     fn table_menu(&self, panel: &dyn Any) -> Option<widget_models::table::Menu>;
     fn table_saved(&self, panel: &dyn Any) -> Option<widget_models::table::Saved>;
+    fn column_resize_cursor(&self, panel: &dyn Any) -> bool;
     fn hovered_table_detail(&self, panel: &dyn Any) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)>;
     fn chart_stats(&self, panel: &dyn Any) -> Option<(usize, u64)>;
 }
@@ -345,7 +350,7 @@ pub(crate) fn subject(view: &View) -> Subject {
 }
 
 pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presentation) -> FrameContent {
-    let time = chip.map(|chip| if presentation.time_static { chip.as_static() } else { chip });
+    let time = chip.filter(|_| !presentation.dated).map(|chip| if presentation.time_static { chip.as_static() } else { chip });
     let exported = presentation.exported;
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
@@ -380,7 +385,7 @@ fn project_with<M>(
     hour: i32,
     project: impl FnOnce(&Options, &Content, &Beside<'_>, i32) -> Result<M, Blocked>,
 ) -> (Result<M, Blocked>, Work) {
-    let beside = Beside::with_windows(reads, sides, window_reads, windows);
+    let beside = Beside::with_windows(reads, sides, window_reads, windows).for_options(options);
     let series = view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
     let mut work = Work { projections: 1, ..Work::default() };
     if series && !steps && let Some(state) = content.table() {
@@ -428,7 +433,8 @@ where
     pub fn boxed(projection: P, placement: Placement, source: SourceId, controls: &'static dyn PanelControls) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let presentation = Presentation::default();
-        let panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
+        let mut panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
+        panel.set_names(placement.options.names());
         let all_reads = placement.view.sides();
         let (starts, campaigns) = (placement.view.starts(), placement.view.campaigns());
         let mut start_sides = Vec::new();
@@ -564,6 +570,9 @@ where
                 None => Err(Unmade::Pending),
             };
         }
+        if self.jobs.iter().filter(|job| !job.landed()).count() >= DETACHED_JOBS {
+            return Err(Unmade::Pending);
+        }
         let landed: Landed<Model<P>> = Arc::new(Mutex::new(None));
         let cancel = Arc::new(AtomicBool::new(false));
         let (view, options, reads, steps) = (self.placement.view, self.options.clone(), self.reads.clone(), self.projection.steps());
@@ -583,8 +592,9 @@ where
             *job_landed.lock().unwrap_or_else(PoisonError::into_inner) = Some((model, work, cost));
         }));
         self.jobs.push(Job { content: content.clone(), hour, sides, landed, cancel });
-        if self.jobs.len() > DETACHED_JOBS {
-            self.jobs.remove(0).cancel.store(true, Ordering::Relaxed);
+        while self.jobs.len() > KEPT_JOBS {
+            let Some(oldest) = self.jobs.iter().position(Job::landed) else { break };
+            self.jobs.remove(oldest);
         }
         Err(Unmade::Pending)
     }
@@ -601,6 +611,11 @@ where
 
     fn landed(&self) -> bool {
         self.jobs.iter().any(Job::landed)
+    }
+
+    fn input_context<'a>(&self, cx: &Ctx<'a>) -> Ctx<'a> {
+        let country_history = self.presentation.over_time.filter(|_| self.panel.drilling().steps.is_empty()).map(|view| (view, views::common::COUNTRIES.name));
+        Ctx { country_history, ..*cx }
     }
 
     fn sync_drill(&mut self) {
@@ -626,12 +641,27 @@ where
         let reading = matches!(chip, Some(TimeChip::Reading { spinner: true, .. })) && self.rest.is_some();
         let mut content = frame(self.placement.view, if reading { self.rest } else { chip }, &self.presentation);
         content.busy = reading || updating;
+        let (measure, rows) = self.held_controls();
+        if measure {
+            content.measure = None;
+        }
+        if rows {
+            content.country = None;
+            content.views = None;
+        }
         if self.presentation.title.is_none()
             && let Some(title) = self.panel.root_title()
         {
             content.title = title;
         }
         content
+    }
+
+    fn held_controls(&self) -> (bool, bool) {
+        let held = self.panel.held_options();
+        let is_held = |name: &str| held.iter().any(|option| &*option.option == name);
+        let measure = self.placement.view.options.iter().any(|spec| spec.label == views::MEASURE && is_held(spec.name));
+        (measure, [views::common::TOP.name, views::common::COUNTRIES.name, views::common::COUNTRY.name].into_iter().any(is_held))
     }
 
     fn drop_jobs(&mut self) {
@@ -669,12 +699,7 @@ where
     }
 
     fn ready(&self, content: &Content) -> bool {
-        let answered = |at: &Option<i32>| at.is_some();
-        let reads: Vec<views::Read> = self.reads.iter().zip(&self.beside_at).filter(|(_, at)| answered(at)).map(|(read, _)| *read).collect();
-        let sides: Vec<Side> = self.beside.iter().zip(&self.beside_at).filter(|(_, at)| answered(at)).map(|(side, _)| side.clone()).collect();
-        let wreads: Vec<views::Read> = self.window_reads.iter().zip(&self.window_at).filter(|(_, at)| answered(at)).map(|(read, _)| *read).collect();
-        let wsides: Vec<WindowSide> = self.window_beside.iter().zip(&self.window_at).filter(|(_, at)| answered(at)).map(|(side, _)| side.clone()).collect();
-        self.projection.ready(&self.options, content, &Beside::with_windows(&reads, &sides, &wreads, &wsides))
+        self.beside_at.iter().chain(&self.window_at).all(Option::is_some) && self.projection.ready(&self.options, content, &Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside))
     }
 
     fn next_sides(&self, hour: i32) -> Option<Vec<Side>> {
@@ -782,7 +807,7 @@ where
             return Stepped::Off;
         }
         let began = dashboard_engine::page::now();
-        let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside);
+        let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside).for_options(&self.options);
         let projection = &mut self.projection;
         let options = &self.options;
         let work = &mut self.work;
@@ -855,9 +880,32 @@ where
         true
     }
 
+    fn draw_landed(&mut self, hour: i32) -> bool {
+        let newer = |job: &Job<Model<P>>| job.hour <= hour && self.pictured.is_none_or(|shown| job.hour > shown) && job.landed();
+        let Some(at) = self.jobs.iter().enumerate().filter(|(_, job)| newer(job)).max_by_key(|(_, job)| job.hour).map(|(at, _)| at) else { return false };
+        let job = self.jobs.remove(at);
+        let Some((model, work, cost)) = job.landed.lock().unwrap_or_else(PoisonError::into_inner).take() else { return false };
+        self.projected(cost, &job.content, job.hour);
+        self.work = self.work.plus(work);
+        let Ok((model, carried)) = model else { return false };
+        if let Some(carried) = carried {
+            self.projection.absorb(carried);
+        }
+        self.set_model(model, None);
+        self.drawn = Some((job.content, job.hour, None));
+        self.pictured = Some(job.hour);
+        self.work.projected += 1;
+        true
+    }
+
     fn set_model(&mut self, model: Model<P>, next: Option<(Model<P>, i32)>) {
         self.lookahead = next.as_ref().map(|(_, hour)| *hour);
+        let held = self.held_controls();
         self.panel.set_model(model, next.map(|(m, _)| m));
+        if self.held_controls() != held {
+            let frame = self.framed(self.panel.frame().time, self.panel.frame().busy);
+            self.panel.set_frame(frame);
+        }
     }
 
     fn draw(&mut self, state: &Content, hour: i32, next: Option<(&Content, i32)>) -> Result<bool, Unmade> {
@@ -994,6 +1042,7 @@ where
 
     fn retune(&mut self, options: views::Options) {
         self.projection.retuned(self.placement.view, &options);
+        self.panel.set_names(options.names());
         self.placement.options = options;
         self.sync_drill();
     }
@@ -1028,6 +1077,7 @@ where
         if self.presentation != presentation {
             self.controls.present(&mut self.panel, &self.presentation, &presentation);
             self.panel.set_zoom(presentation.zoom_scale());
+            self.panel.set_footers(presentation.footers);
             if presentation.root != self.presentation.root {
                 self.panel.set_root(&presentation.root);
             }
@@ -1074,7 +1124,9 @@ where
     }
 
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
-        self.panel.activate(cx, key)
+        let intents = self.panel.activate(&self.input_context(cx), key);
+        self.sync_drill();
+        intents
     }
 
     fn beside(&mut self, at: usize, sided: Sided) {
@@ -1233,6 +1285,11 @@ where
                         }
                         (Body::Picture, decision.chip, decision.generation)
                     }
+                    Err(Unmade::Pending) if playing(&decision) && self.draw_landed(decision.hour) => {
+                        built = true;
+                        self.pending = false;
+                        (Body::Picture, decision.rest, None)
+                    }
                     Err(Unmade::Pending) => self.unchanged(&decision),
                     Err(Unmade::Refused(blocked)) => {
                         self.clear();
@@ -1296,26 +1353,13 @@ where
         !self.offered && !self.landed() && self.decision.as_ref().is_some_and(|held| self.unmoved(held, decision))
     }
 
-    fn late(&mut self, frames: u64) -> bool {
-        let dots = Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false };
-        if frames < dashboard_engine::page::HOLD_FRAMES || self.panel.body() == &dots {
-            return false;
-        }
-        self.lookahead = None;
-        self.offered = true;
-        self.panel.set_body(dots);
-        true
-    }
-
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
-        let _provisional = self.beside_at.iter().any(Option::is_none).then(unheld::hush);
         let rebuilt = self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades });
         self.work.rebuilt += u64::from(rebuilt);
         rebuilt
     }
 
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
-        let _provisional = self.beside_at.iter().any(Option::is_none).then(unheld::hush);
         self.panel.probe(probe, live)
     }
 
@@ -1330,7 +1374,7 @@ where
         let settle = if cut { fades.enter.max(fades.exit) } else { 0.0 };
         let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut || clock.reset, ..clock };
         self.posed = pose.fraction;
-        self.work.posed += u64::from(self.panel.pose(cx, &pose));
+        self.work.posed += u64::from(self.panel.pose(&self.input_context(cx), &pose));
         self.panel.set_jump_hours(cx.tokens.followers.rank_cue.jump_hour_count);
         if self.panel.take_kept_moved() {
             self.sync_drill();
@@ -1347,11 +1391,13 @@ where
     }
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
+        let cx = &self.input_context(cx);
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
         let before = self.panel.state().clone();
         let captured = match input {
             Input::Press(at, button) | Input::Release(at, button) => button == widget_core::Button::Primary && self.panel.over(local(at)).is_some(),
+            Input::Wheel { at, .. } => self.panel.wheels(local(at)),
             _ => false,
         };
         if let Input::Tab { back } = input {
@@ -1495,6 +1541,10 @@ where
 
     fn table_saved(&self) -> Option<widget_models::table::Saved> {
         self.controls.table_saved(&self.panel)
+    }
+
+    fn column_resize_cursor(&self) -> bool {
+        self.controls.column_resize_cursor(&self.panel)
     }
 
     fn hovered_table_detail(&self) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)> {

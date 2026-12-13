@@ -264,14 +264,20 @@ fn a_finished_rename_lists_the_library_again_so_an_open_campaign_follows_its_fil
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
     app.step(AppEvent::Library(LibraryEvent::Listed { token, entries: vec![Entry { id: recording.id.clone(), path: path(0), name: recording.name.clone(), unread: None }] }));
     let rename = Job::Rename { recording: recording.id.clone(), path: path(0), name: "Plan Z".into() };
+    app.step(AppEvent::Note(crate::session::NoteEdit::Pin(recording.id.clone(), path(0), true)));
+    assert!(app.notes().value().pinned(&recording.id, &path(0)));
+    assert!(!app.notes().value().pinned(&recording.id, &path(1)), "another recording of the same campaign is a separate shortcut");
     let effects = app.step(AppEvent::Edits(EditsEvent::Do(rename.clone()))).effects();
     let [AppEffect::Edits(EditsEffect::Run { token, job })] = &effects[..] else { panic!("{effects:?}") };
     assert_eq!(*job, rename);
-    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: None }) })).effects();
+    let renamed = PathBuf::from("/recordings/Plan Z (2).battleplan");
+    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: None, renamed: Some(renamed.clone()) }) })).effects();
+    assert!(app.notes().value().pinned(&recording.id, &renamed), "the pin follows the actual destination chosen on disk");
+    assert!(!app.notes().value().pinned(&recording.id, &path(0)));
     assert!(matches!(&effects[..], [AppEffect::Library(LibraryEffect::List { .. })]), "the renamed file is found by listing the folder again: {effects:?}");
     let effects = app.step(AppEvent::Edits(EditsEvent::Do(Job::Flag { recording: recording.id, tag: Some("GER".into()) }))).effects();
     let [AppEffect::Edits(EditsEffect::Run { token, .. })] = &effects[..] else { panic!("{effects:?}") };
-    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: Some(Default::default()) }) })).effects();
+    let effects = app.step(AppEvent::Edits(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: Some(Default::default()), renamed: None }) })).effects();
     assert!(effects.is_empty(), "a flag change lists nothing: {effects:?}");
 }
 
@@ -1929,6 +1935,10 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     let held = |pairs: &[(&str, OptionValue)]| pairs.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect::<BTreeMap<_, _>>();
     let on = |value: &str| OptionValue::Choice(value.into());
 
+    let fresh = catalogue.placement(&score("race"), id, None).unwrap();
+    let switched = catalogue.changed(&fresh, Change::View(score("lines"))).unwrap();
+    assert_eq!(catalogue.reset_target(&switched).as_ref(), Some(&switched), "defaults held for another view give the user nothing to reset");
+
     set(&mut app, Change::Option("split".into(), OptionValue::Toggle(true)));
     set(&mut app, Change::Option("mode".into(), on("total")));
     set(&mut app, Change::View(score("lines")));
@@ -2316,7 +2326,7 @@ fn the_pop_out_open_over_a_dashboard_page_with_a_map_tile_leaves_the_tile_a_plat
 
 #[test]
 fn the_pop_out_closed_by_the_os_lost_with_its_monitor_or_across_a_device_loss_returns_or_keeps_the_one_map() {
-    use crate::map::{MapEvent, MapSurface, PopOutEffect, PopOutEvent, Shows};
+    use crate::map::{MapEffect, MapEvent, MapSurface, PopOutEffect, PopOutEvent, Shows};
     let mut app = start();
     open(&mut app, 0);
     let Some(token) = app.map().awaiting().first().copied() else { panic!("{:?}", app.map()) };
@@ -2325,11 +2335,13 @@ fn the_pop_out_closed_by_the_os_lost_with_its_monitor_or_across_a_device_loss_re
     window_made(&mut app, &popping);
     let os = app.step(AppEvent::PopOut(PopOutEvent::Close)).effects();
     assert!(os.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "the window's own close button drops it: {os:?}");
+    assert!(os.contains(&AppEffect::Map(MapSurface::PopOut, MapEffect::PointerGone)), "the returned map forgets the pop-out hover without waiting for another mouse move: {os:?}");
     assert_eq!((app.map_place(), made_and_dropped(&os)), (Some(MapSurface::Page), (0, 0)));
     let popping = app.step(AppEvent::PopOut(PopOutEvent::Open)).effects();
     let window = window_made(&mut app, &popping);
     let lost = app.step(AppEvent::PopOut(PopOutEvent::Lost { token: window, why: "The window can’t be drawn any more.".into() })).effects();
     assert!(lost.iter().any(|e| matches!(e, AppEffect::PopOut(PopOutEffect::Drop { .. }))), "{lost:?}");
+    assert!(lost.contains(&AppEffect::Map(MapSurface::PopOut, MapEffect::PointerGone)));
     assert_eq!((app.popout().kind(), app.map_place(), made_and_dropped(&lost)), ("failed", Some(MapSurface::Page), (0, 0)), "the map comes home and the window's failure is shown there");
     assert_eq!(app.map_shows(MapSurface::Page), Shows::Live);
     let again = app.step(AppEvent::PopOut(PopOutEvent::Retry)).effects();

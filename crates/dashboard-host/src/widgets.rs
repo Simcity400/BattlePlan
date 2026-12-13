@@ -102,6 +102,10 @@ impl PanelControls for Controls {
         panel.state().resizing.is_none().then(|| panel.state().saved())
     }
 
+    fn column_resize_cursor(&self, panel: &dyn Any) -> bool {
+        panel.downcast_ref::<Panel<widget_table::TableFamily>>().is_some_and(|table| table.state().resize_column().is_some())
+    }
+
     fn hovered_table_detail(&self, panel: &dyn Any) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)> {
         let panel = panel.downcast_ref::<Panel<widget_table::TableFamily>>()?;
         let model = panel.model()?;

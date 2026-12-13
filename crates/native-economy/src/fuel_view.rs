@@ -1,18 +1,22 @@
+use dataset::State;
+use dataset::rows::reason;
 use views::common::{COUNTRIES, COUNTRY};
-use views::series::{self, Axis, HOLDERS, Lines, Look, Names, Parts};
-use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_data::{Format, NumberFormat};
-use widget_data::model::Valid;
+use views::series::{self, Axis, HOLDERS, LABELS, Lines, Look, Names, Parts};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use widget_data::model::{Paint, Valid};
+use widget_data::{Format, NumberFormat, TextValue, Value};
+use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Who};
 use widget_models::time_chart::{Role, TimeChartModel};
 
-use crate::fuel::{ABSENT, CAPACITY_PART, FUEL, FUEL_PART, FUEL_SCALE};
+use crate::fuel::{ABSENT, CAPACITY_PART, FUEL, FUEL_COL, FUEL_PART, FUEL_SCALE};
+use crate::fuel_day::{self, FUEL_DAY, GAINS, INCOMING, NET, OUTGOING, RECEIVED, REST, UNIDENTIFIED, country_key};
+use views::common::chosen_slot;
 
 pub const PROMPT: &str = "Choose a country to see its fuel.";
-pub const DETAIL: &str = "economy:fuel";
 
 pub const CAPACITY: OptionSpec = OptionSpec { name: "capacity", label: "Capacity", kind: OptionKind::Toggle { default: true } };
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
-pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Fuel Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Fuel Decimals", kind: OptionKind::decimals(0) };
 pub const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, CAPACITY, AREA, DECIMALS];
 
 const PARTS_BOTH_AREA: Parts = Parts { area: true, drawn: &[(FUEL_PART, Role::Primary), (CAPACITY_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&FUEL)) };
@@ -37,15 +41,16 @@ fn parts(options: &Options) -> &'static Parts {
     }
 }
 
+fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    Lines::each(options, beside, parts(options)).opens_one(options, DAY.view)
+}
+
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    let model = series::chart_scaled(&look(options), FUEL_SCALE, Axis::FromZero, &Lines::each(options, beside, parts(options)), slice, hour)?;
-    let chosen = options.countries(COUNTRIES.name);
-    let one = if chosen.len() < 2 { chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)) } else { None };
-    widget_models::time_chart::linked(model, DETAIL, one).map_err(views::not_built)
+    series::chart_scaled(&look(options), FUEL_SCALE, Axis::FromZero, &lines(options, beside), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    series::step_scaled(&look(options), FUEL_SCALE, &Lines::each(options, beside, parts(options)), slice, model, gains, hour)
+    series::step_scaled(&look(options), FUEL_SCALE, &lines(options, beside), slice, model, gains, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -59,4 +64,57 @@ pub static DEFAULT: View = View {
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+};
+
+const GAINED: &str = "Gained";
+const BURNED: &str = "Burned";
+const PER_DAY: &str = "Fuel Per Day";
+const NOTHING: &str = "Nothing";
+const NO_DAY: &str = "No fuel day recorded";
+const NOT_A_VALUE: &str = "economy.fuel-day holds no figure here";
+
+fn day(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
+    if let Some(why) = &state.missing {
+        return Err(views::not_recorded(why));
+    }
+    let (slot, country) = chosen_slot(options, beside)?;
+    let table = &state.table;
+    let row = table.position(&country_key(u32::try_from(slot).unwrap_or(u32::MAX))).ok_or(NO_DAY).map_err(views::not_recorded)?;
+    let figure = |key: &str| table.column(key).and_then(|at| table.cell(row, at).value().cloned()).unwrap_or_else(|| Value::NotRecorded(reason(NOT_A_VALUE)));
+    let label = |key: &str| FUEL_DAY.columns.iter().find(|spec| spec.key == key).map_or("", |spec| spec.label);
+    let format = look(options).format;
+    let mut b = BarsBuilder::race(hour, FUEL_COL.label, format.clone());
+    b.unit(PER_DAY).axis(AxisChoice::Off);
+    let gained: Vec<&str> = match figure(UNIDENTIFIED) {
+        Value::NotApplicable(_) => GAINS.into_iter().chain([INCOMING]).collect(),
+        _ => vec![UNIDENTIFIED, INCOMING],
+    };
+    let burned: Vec<&str> = RECEIVED.into_iter().chain([OUTGOING, REST]).collect();
+    for (side, whole, keys, paint) in [(GAINED, fuel_day::GAINED, gained, Paint::Series(0)), (BURNED, fuel_day::BURNED, burned, Paint::Series(3))] {
+        b.section(side, side);
+        let held: Vec<&str> = keys.into_iter().filter(|key| figure(key).measured().is_none_or(|amount| !amount.is_zero())).collect();
+        for key in &held {
+            b.row(&format!("{side}/{key}"), Who::new(TextValue::from_option(Some(label(key)), reason(NOT_A_VALUE)), paint), figure(key));
+        }
+        if held.is_empty() {
+            b.row(&format!("{side}/{whole}"), Who::new(TextValue::from_option(Some(NOTHING), reason(NOT_A_VALUE)), paint), figure(whole));
+        }
+    }
+    let net = figure(NET);
+    let balance = net.measured().map(|_| format!("{} {}", label(NET), widget_data::fact::printed(&net, &format).drawn));
+    b.caption(country, balance.as_deref());
+    b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)
+}
+
+pub static DAY: View = View {
+    kind: "fuel",
+    view: "day",
+    title: "Fuel",
+    group: "Economy",
+    label: "One Day",
+    family: Family::Bars,
+    reads: &[Read { dataset: &FUEL_DAY, params: &[] }, LABELS],
+    options: &[COUNTRY, DECIMALS],
+    choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
+    program: Program::Stamped(views::Stamped::Bars(day)),
 };

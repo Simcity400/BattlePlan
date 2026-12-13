@@ -5,7 +5,7 @@ use crate::metrics::{self, Density};
 use crate::scene::Live;
 use crate::state::{Availability, Toggle};
 use crate::text::{colour, rich_text};
-use crate::{access, focus};
+use crate::{access, focus, scene, style};
 
 pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggle, live: Live) {
     let fade = if live.held { c.disabled_opacity } else { 1.0 };
@@ -13,12 +13,9 @@ pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggl
     let size = metrics::switch(c);
     let round = CornerRadius::same((rect.height() / 2.0).round().clamp(0.0, f32::from(u8::MAX)) as u8);
     let painter = ui.painter();
-    if value == Toggle::On {
-        let band = if !live.held && (live.hovered || live.ring) { ink(c.switch_on_band).blend(ink(c.button_hover_band)) } else { ink(c.switch_on_band) };
-        painter.rect_filled(rect, round, band);
-    } else {
-        let band = if !live.held && (live.hovered || live.ring) { c.button_hover_band } else { c.switch_band };
-        painter.rect_filled(rect, round, ink(band));
+    let band = style::paint(scene::switch_fill(c, tokens, value, live)).gamma_multiply(fade);
+    painter.rect_filled(rect, round, band);
+    if value != Toggle::On {
         painter.rect_stroke(rect, round, Stroke::new(c.control_stroke, ink(c.switch_line)), StrokeKind::Inside);
     }
     let knob = size.knob / 2.0;
@@ -27,7 +24,11 @@ pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggl
         Toggle::Off => rect.left() + size.inset + knob,
         Toggle::Unknown => rect.center().x,
     };
-    painter.circle_filled(egui::pos2(x, rect.center().y), knob, ink(c.switch_knob_tint));
+    let centre = egui::pos2(x, rect.center().y);
+    if !live.held {
+        style::control_shadow(painter, tokens, Rect::from_center_size(centre, Vec2::splat(size.knob)), round);
+    }
+    painter.circle_filled(centre, knob, ink(scene::switch_knob(c, tokens, value)));
     if live.ring {
         focus::paint_ring(ui, tokens, rect, round, false);
     }

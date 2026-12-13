@@ -27,8 +27,8 @@ pub fn recording_of(campaign: &str) -> RecordingId {
 
 pub fn run(job: &Job, settings: &Path) -> Result<Finished, String> {
     match job {
-        Job::Rename { recording, path, name } => rename(path, name, recording, settings).map(|(_, warning)| Finished { warning, flags: None }),
-        Job::Flag { recording, tag } => set_flag(recording, tag.as_deref(), settings).map(|(flags, warning)| Finished { warning, flags: Some(flags) }),
+        Job::Rename { recording, path, name } => rename(path, name, recording, settings).map(|(path, warning)| Finished { warning, flags: None, renamed: Some(path) }),
+        Job::Flag { recording, tag } => set_flag(recording, tag.as_deref(), settings).map(|(flags, warning)| Finished { warning, flags: Some(flags), renamed: None }),
     }
 }
 

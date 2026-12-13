@@ -299,6 +299,7 @@ impl Overlay {
             interactable: showing,
             scrim: false,
             radius: Some(RadiusRole::Panel),
+            material: scene_style::FloatingSurface::Menu,
             elevation: None,
         };
         let floating = kit.floating().compact();
@@ -381,7 +382,12 @@ impl Overlay {
         if let Some(timeline) = shown.timeline
             && let Some(parts) = widget_core::date::date_parts(timeline.position.floor() as i32)
         {
-            m.row(c.menu_item_gap, |m| {
+            let date = Style {
+                size: Size { width: length(c.line_knob_width), height: auto() },
+                justify_content: JustifyContent::CENTER,
+                ..build::row(c.menu_item_gap)
+            };
+            m.boxed(date, |m| {
                 m.said(&parts.day_month, TypeRole::BodyStrong, c.overlay_ink, Role::Label);
                 m.said(&parts.year, TypeRole::Body, c.overlay_quiet_ink, Role::Label);
             });
@@ -399,37 +405,22 @@ impl Overlay {
         m.row(c.menu_item_gap, |m| {
             m.text(&edges(timeline.extent.first), TypeRole::Label, c.overlay_quiet_ink);
             m.slot(scrubber_id(), |ui| {
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(c.overlay_scrubber_width, kit.button(kit_ui::Size::Small).height.max(c.overlay_knob_held_size + c.focus_stroke + c.focus_stroke)), Sense::click_and_drag());
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(c.overlay_scrubber_width, kit.button(kit_ui::Size::Small).height.max(c.overlay_knob_held_size + c.focus_stroke + c.focus_stroke)), Sense::drag());
                 let now = ui.input(|input| input.time);
                 let scrub = Scrub { rect, extent: timeline.extent, c: &c };
                 let hour_at = |x: f32| scrub.hour_at(x);
-                if response.drag_started() {
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    response.request_focus();
                     self.scrubbing = true;
                     self.seek = None;
-                    if let Some(at) = response.interact_pointer_pos() {
-                        app(acts, AppEvent::Playback(PlaybackEvent::ScrubBegin(hour_at(at.x))));
-                    }
                 }
-                if response.dragged()
-                    && let Some(at) = response.interact_pointer_pos()
-                {
-                    app(acts, AppEvent::Playback(PlaybackEvent::ScrubMove(hour_at(at.x))));
+                if self.scrubbing {
+                    let target = ui.input(|input| input.pointer.interact_pos()).map(|at| hour_at(at.x));
+                    crate::frame::input::scrub(&response, timeline.position, target, acts);
+                    self.scrubbing = !response.drag_stopped();
                 }
-                if response.drag_stopped() {
-                    self.scrubbing = false;
-                    if !response.clicked() {
-                        app(acts, AppEvent::Playback(PlaybackEvent::ScrubEnd));
-                    }
-                }
-                let mut sought = None;
-                if response.clicked()
-                    && let Some(at) = response.interact_pointer_pos()
-                {
-                    response.request_focus();
-                    sought = Some(PlaybackEvent::Seek(hour_at(at.x).round() as i32));
-                }
-                if response.has_focus() {
-                    let keyed = ui.input(|input| {
+                let sought = if response.has_focus() && !self.scrubbing {
+                    ui.input(|input| {
                         if input.key_pressed(egui::Key::ArrowLeft) {
                             Some(PlaybackEvent::Step(Step::HourBack))
                         } else if input.key_pressed(egui::Key::ArrowRight) {
@@ -441,9 +432,10 @@ impl Overlay {
                         } else {
                             None
                         }
-                    });
-                    sought = sought.or(keyed);
-                }
+                    })
+                } else {
+                    None
+                };
                 if let Some(event) = sought {
                     let to = match event {
                         PlaybackEvent::Seek(hour) => f64::from(hour),

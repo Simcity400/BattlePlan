@@ -109,9 +109,10 @@ fn sorted(a: Point, b: Point) -> Rect {
     Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
 }
 
-fn glyph_origin(t: &Transform, a: [f32; 4]) -> Point {
+fn glyph_origin(t: &Transform, a: [f32; 4], flags: u8) -> Point {
     let o = t.apply(Point::new(a[0], a[1]));
-    Point::new(o.x.round(), o.y.round())
+    let x = if flags & flag::HORIZONTAL_SUBPIXEL != 0 { o.x } else { o.x.round() };
+    Point::new(x, o.y.round())
 }
 
 pub(crate) fn holds(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>, reach: Reach, p: Point) -> bool {
@@ -128,7 +129,7 @@ pub(crate) fn holds(r: &Record, t: &Transform, fraction: f32, text: Option<Rect>
         kind::ART | kind::GLASS => boxed(sorted(xf(a[0], a[1]), xf(a[2], a[3])), r.b[0], 0),
         kind::HATCH => boxed(sorted(xf(a[0], a[1]), xf(a[2], a[3])), r.b[2], 0),
         kind::GLYPH => text.is_some_and(|b| {
-            let o = glyph_origin(t, a);
+            let o = glyph_origin(t, a, r.flags);
             boxed(Rect::new(o.x + b.x0, o.y + b.y0, o.x + b.x1, o.y + b.y1), 0.0, 0)
         }),
         kind::CAPSULE => {
@@ -185,7 +186,7 @@ pub(crate) fn extent(r: &Record, t: &Transform, fraction: f32, text: Option<Rect
         kind::RECT | kind::ART | kind::GLASS | kind::HATCH => sorted(xf(a[0], a[1]), xf(a[2], a[3])),
         kind::GLYPH => {
             let b = text?;
-            let o = glyph_origin(t, a);
+            let o = glyph_origin(t, a, r.flags);
             Rect::new(o.x + b.x0, o.y + b.y0, o.x + b.x1, o.y + b.y1)
         }
         kind::CAPSULE => sorted(xf(a[0], a[1]), xf(a[2], a[3])).inset(-r.b[0]),
@@ -246,7 +247,7 @@ fn bounds_at(r: &Record, t: &Transform, a: [f32; 4], text: Option<Rect>, reach: 
         kind::RECT | kind::ART | kind::GLASS | kind::HATCH => grow_reach(sorted(xf(a[0], a[1]), xf(a[2], a[3])), t, reach),
         kind::GLYPH => {
             let b = text?;
-            let o = glyph_origin(t, a);
+            let o = glyph_origin(t, a, r.flags);
             grow_reach(Rect::new(o.x + b.x0, o.y + b.y0, o.x + b.x1, o.y + b.y1), t, reach)
         }
         kind::CAPSULE => {

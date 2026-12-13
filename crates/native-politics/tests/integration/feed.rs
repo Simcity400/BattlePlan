@@ -122,6 +122,7 @@ impl DefinitionSource for Content {
                 hidden: false,
             })),
             "synth_quiet" => Ok(Some(definitions::Event { title_key: Ok(Some("synth_quiet.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(None)], hidden: false })),
+            "synth_ace_up" => Ok(Some(definitions::Event { title_key: Ok(Some("synth_ace_up.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(Some("synth_ace_up.a".to_owned()))], hidden: false })),
             "synth_tally" => Ok(Some(definitions::Event {
                 title_key: Ok(Some("synth_tally.t".to_owned())),
                 description_key: Ok(Some("synth_tally.d".to_owned())),
@@ -131,6 +132,10 @@ impl DefinitionSource for Content {
             })),
             _ => Ok(None),
         }
+    }
+
+    fn ace_event(&self, token: &str) -> Result<bool, String> {
+        Ok(token == "synth_ace_up")
     }
 
     fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
@@ -155,6 +160,8 @@ fn names() -> Names {
     names.insert("synth_news_tide.b", "Evacuate the shore");
     names.insert("synth_omen.t", "The Omen");
     names.insert("synth_quiet.t", "A Quiet Day");
+    names.insert("synth_ace_up.t", "Ace Promoted");
+    names.insert("synth_ace_up.a", "Fly on");
     names.insert("synth_tally.t", "The Tally");
     names.insert("synth_tally.d", "[?synth_count] ships were lost.");
     names
@@ -230,6 +237,11 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
         ],
         6 => vec![FeedEventRow { state: Recorded::Value(Some(7)), ..native(9, h, feed::code::STATE_TRANSFERRED, 0, 2) }],
         11 => vec![derived(11, h, FeedEventRow::CEASED_TO_EXIST, 2, NONE, 10)],
+        12 => vec![
+            FeedEventRow { instance: Some(30), ..token(native(14, h, feed::code::SCRIPT_EVENT, NONE, 0), "synth_ace_up") },
+            token(native(15, h, feed::code::SCRIPT_EVENT, NONE, 1), "synth_quiet"),
+        ],
+        13 => vec![FeedEventRow { instance: Some(30), option: Some(0), ..token(native(16, h, feed::code::EVENT_OPTION, 0, 0), "synth_ace_up") }],
         _ => Vec::new(),
     }
 }
@@ -405,6 +417,16 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     assert!(!read_in_part.contains("read 5") && !read_in_part.contains("at read"), "the reason shows no internal read number: {read_in_part}");
     let transferred = baked.page(6, all());
     assert_eq!(words(&detail(row(&transferred, "State transferred"), "State")[column::EVENT]).as_deref(), Some("Glass Coast"), "the state named through the recording's definitions");
+
+    let aces = baked.page(13, all());
+    assert_eq!(rows_of(&aces, feed::AIR_ACE_EVENT).len(), 1, "a country event an ace hook fires is an air ace event");
+    assert_eq!(rows_of(&aces, "Country event").iter().map(|o| why(&o.cells[column::KIND])).collect::<Vec<_>>(), vec![None], "and every other country event stays one, read in full");
+    let mut unread = self::campaign();
+    unread.facts.definitions = Arc::new(Definitions::unavailable("synthetic: the content was not read"));
+    let untold = dataset_fixtures::log(&unread, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults())).page(13, all());
+    assert!(rows_of(&untold, feed::AIR_ACE_EVENT).is_empty(), "without the ace hooks no event is guessed an air ace event");
+    let country = rows_of(&untold, "Country event");
+    assert!(!country.is_empty() && country.iter().all(|o| why(&o.cells[column::KIND]).is_some_and(|why| why == format!("{}: synthetic: the content was not read", feed::ACE_UNTOLD))), "each stays a country event, partial, naming why");
 }
 
 #[test]
@@ -754,13 +776,13 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.label, CARDS.kind, CARDS.view, CARDS.label), ("event-feed", "default", "Day", "event-feed", "cards", "Cards"));
     let campaign = campaign();
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
-    let page = baked.page(6, all());
-    let sides = [Side::Read(Arc::new(labels(&campaign, 6)))];
+    let page = baked.page(13, all());
+    let sides = [Side::Read(Arc::new(labels(&campaign, 13)))];
     let beside = Beside::new(DEFAULT.beside(), &sides);
     let options = DEFAULT.options(std::iter::empty()).unwrap();
-    let model = (*feed_table(&options, &page, &beside, 6).unwrap()).clone();
+    let model = (*feed_table(&options, &page, &beside, 13).unwrap()).clone();
     assert_eq!(model.spec().log.and_then(|l| l.feed), Some(Feed::Day));
-    assert_eq!((*feed_cards(&options, &page, &beside, 6).unwrap()).spec().log.and_then(|l| l.feed), Some(Feed::Cards), "Cards reads the same moments");
+    assert_eq!((*feed_cards(&options, &page, &beside, 13).unwrap()).spec().log.and_then(|l| l.feed), Some(Feed::Cards), "Cards reads the same moments");
     let at = |key: &str| model.rows().position(&RowKey::from(key));
     let text = |key: &str, column: &str| widget_models::table::exact_text(&model, at(key).unwrap_or_else(|| panic!("no row {key}")), model.column(column).unwrap());
     let tops: Vec<&str> = (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str()).collect();
@@ -783,13 +805,24 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
 
     let defaults = DEFAULT.options(std::iter::empty()).unwrap();
-    assert!(KINDS.iter().all(|(spec, kind)| defaults.toggle(spec.name) == (*kind != "Peace conference")), "every kind is on by default except Peace Conference");
+    assert!(KINDS.iter().all(|(spec, kind)| defaults.toggle(spec.name) == !["Peace conference", feed::AIR_ACE_EVENT].contains(kind)), "every kind is on by default except Peace Conference and Air Ace Events");
     let every_on = || KINDS.iter().map(|(spec, _)| (spec.name.to_owned(), OptionValue::Toggle(true)));
     let drawn = |options: &views::Options| -> BTreeSet<String> {
-        let model = feed_table(options, &page, &beside, 6).unwrap();
+        let model = feed_table(options, &page, &beside, 13).unwrap();
         (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str().to_owned()).collect()
     };
+    let titled = |options: &views::Options, title: &str| -> Option<(String, String)> {
+        let model = feed_table(options, &page, &beside, 13).unwrap();
+        let shown = |r: usize, column: &str| widget_models::table::exact_text(&model, r, model.column(column).unwrap());
+        (0..model.len()).find(|&r| model.rows().info(r).parent.is_none() && shown(r, key::TITLE) == title).map(|r| (model.rows().key(r).as_str().to_owned(), shown(r, key::CHOSEN)))
+    };
+    assert_eq!(titled(&defaults, "Ace Promoted"), None, "an air ace event is not drawn by default");
+    assert!(titled(&defaults, "A Quiet Day").is_some(), "a country event no ace hook fires stays a country event");
     let every = drawn(&DEFAULT.options(every_on()).unwrap());
+    let (ace, chosen) = titled(&DEFAULT.options(every_on()).unwrap(), "Ace Promoted").expect("an air ace event is drawn when its switch is on");
+    assert_eq!(chosen, "Fly on", "the option chosen is folded into the air ace event, under the same switch");
+    let without_aces = drawn(&DEFAULT.options(every_on().chain([(views::table::kinds::AIR_ACE_EVENTS.to_owned(), OptionValue::Toggle(false))])).unwrap());
+    assert_eq!(every.difference(&without_aces).cloned().collect::<Vec<_>>(), vec![ace], "the Air Ace Events switch hides only the air ace event");
     let mut explained = BTreeSet::new();
     let counted = native_politics::feed_view::count_occurrences(page.rows.iter().map(|row| &row.occurrence));
     for (spec, kind) in &KINDS {
@@ -1062,6 +1095,30 @@ fn a_description_the_game_picks_by_triggers_reads_as_the_window_it_showed_or_nev
                 fired(5, 0, "synth_omen", Some(WindowVerdict::ExistingInstance), 46),
                 fired(6, 2, "synth_quiet", Some(WindowVerdict::AiControlled), 44),
                 fired(7, 2, "synth_tally", Some(WindowVerdict::AiControlled), 45),
+                FeedEventRow { instance: Some(42), option: Some(0), ..token(native(8, h, feed::code::EVENT_OPTION, 2, 2), "synth_news_tide") },
+                FeedEventRow { instance: Some(47), ..token(native(10, h, feed::code::NEWS_EVENT, 0, NONE), "synth_news_tide") },
+                FeedEventRow { instance: Some(47), option: Some(1), ..token(native(11, h, feed::code::EVENT_OPTION, 0, 0), "synth_news_tide") },
+                FeedEventRow {
+                    generation: FeedEventRow::DERIVED,
+                    instance: Some(47),
+                    presentation: Recorded::Value(Some(EventPresentation {
+                        instance: 47,
+                        actor: 0,
+                        kind: WindowKind::News,
+                        shown: Some(true),
+                        native_hour: Some(h),
+                        token: Recorded::Value(b"synth_news_tide".to_vec()),
+                        title: Recorded::Value(b"The Great Tide".to_vec()),
+                        description: Recorded::Value(b"The Zarovian coast floods.".to_vec()),
+                        option_count: 2,
+                        options: Recorded::Value(vec![
+                            OfferedOption { ordinal: Some(0), label: Some(b"Brace the dikes".to_vec()) },
+                            OfferedOption { ordinal: Some(1), label: Some(b"Evacuate the shore".to_vec()) },
+                        ]),
+                        ..EventPresentation::default()
+                    })),
+                    ..native(12, h, FeedEventRow::WINDOW_PRESENTED, 0, NONE)
+                },
                 FeedEventRow {
                     generation: FeedEventRow::DERIVED,
                     instance: Some(41),
@@ -1104,6 +1161,7 @@ fn a_description_the_game_picks_by_triggers_reads_as_the_window_it_showed_or_nev
     assert!(matches!(&ai, Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == NOT_WRITTEN), "a country the game runs never had this text written: {ai:?}");
     assert_eq!(words(&described(1)).as_deref(), Some("The omen is read aloud in the Zarovian court."), "the player's window gives the text the game picked");
     assert_eq!(words(&described(2)).as_deref(), Some("The sea rises along Glass Coast."), "a plain description reads as before, shown or not");
+    assert_eq!(words(&described(8)).as_deref(), Some("The Zarovian coast floods."), "the recorded window takes precedence over the authored default");
     assert!(matches!(described(3), Cell::Text(TextValue::NotRecorded(_))), "without the firing's window decision the text stays not recorded");
     assert!(!matches!(described(4), Cell::Text(TextValue::NotApplicable(_))), "a firing whose window the player already has is not a text the game never wrote");
     assert!(matches!(&described(5), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == NO_DESCRIPTION), "an event with no description in its files says so, as before");
@@ -1116,9 +1174,43 @@ fn a_description_the_game_picks_by_triggers_reads_as_the_window_it_showed_or_nev
         let at = model.rows().position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key}"));
         EventShown::of(&model.rows().info(at).detail.clone().expect("a country event opens as the game's window").subject).expect("the window's subject reads back")
     };
-    assert_eq!(opened("1-0").description, Ok(NOT_WRITTEN.to_owned()), "the event window says why there is no text, never as a missing reading");
+    let sides = [Side::Read(Arc::new(labels(&camp, 1)))];
+    let beside = Beside::new(DEFAULT.beside(), &sides);
+    for project in [feed_table, feed_cards] {
+        for (tag, countries, answer, description) in [
+            (Some("ZAR#0"), vec![], Some("Evacuate the shore"), "The Zarovian coast floods."),
+            (Some("VOS#2"), vec![Arc::from("ZAR#0"), Arc::from("VOS#2")], Some("Brace the dikes"), "The sea rises along Glass Coast."),
+            (None, vec![Arc::from("ZAR#0"), Arc::from("VOS#2")], None, "The Zarovian coast floods."),
+            (Some("QEL#1"), vec![], None, "The Zarovian coast floods."),
+        ] {
+            let selected = DEFAULT.options([("follow".into(), OptionValue::Country(tag.map(Arc::from))), ("countries".into(), OptionValue::Countries(countries))]).unwrap();
+            let model = project(&selected, &page, &beside, 1).unwrap();
+            let news: Vec<_> = (0..model.len()).filter_map(|r| {
+                let shown = EventShown::of(&model.rows().info(r).detail.as_ref()?.subject)?;
+                shown.news.then_some((r, shown))
+            }).collect();
+            assert_eq!(news.len(), 1, "one dispatch even when the recipients made different decisions");
+            let (row, shown) = &news[0];
+            if let Some(answer) = answer {
+                assert!(shown.options_note.is_none());
+                assert_eq!(shown.options, vec![(Ok(answer.to_owned()), true)], "only the response for {tag:?}");
+                assert_eq!(widget_models::table::exact_text(&model, *row, model.column(key::CHOSEN).unwrap()), answer);
+            } else {
+                assert!(shown.options.is_empty() && !shown.offered, "a shared dispatch cannot supply a different country's response");
+                let cell = model.rows().cell(*row, model.column(key::CHOSEN).unwrap());
+                assert_eq!(shown.options_note.as_deref(), Some("Select a recipient to see their response"));
+                assert!(matches!(cell, widget_models::table::TableCell::Text(TextValue::NotApplicable(why), _) if Some(why.as_str()) == shown.options_note.as_deref()), "{cell:?}");
+            }
+            assert_eq!(shown.seen.len(), 2, "a perspective is independent of the recipient list");
+            assert_eq!(shown.description.as_deref(), Ok(description));
+            let other = model.rows().position(&RowKey::from("1-1")).unwrap();
+            let country = EventShown::of(&model.rows().info(other).detail.as_ref().unwrap().subject).unwrap();
+            assert_eq!(country.description.as_deref(), Ok("The omen is read aloud in the Zarovian court."), "another country's own event always uses its own window");
+        }
+    }
+    assert_eq!(opened("1-0").description, Err(NOT_WRITTEN.to_owned()), "a reason is not the event's description");
     assert_eq!(opened("1-1").description, Ok("The omen is read aloud in the Zarovian court.".to_owned()));
-    assert_eq!(opened("1-5").description, Ok(NO_DESCRIPTION.to_owned()));
+    assert_eq!(opened("1-5").description, Err(NO_DESCRIPTION.to_owned()));
 }
 
 #[test]

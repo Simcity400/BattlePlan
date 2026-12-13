@@ -205,7 +205,7 @@ impl PanelWindow {
         let output = self.ctx.run_ui(raw, |ui| (out, used) = view::panel(ui, kit, model, now, pictures));
         let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay);
         self.state.handle_platform_output(&self.window, output.platform_output.clone());
-        let background = self.kit.ink(self.kit.c.overlay_plate);
+        let background = self.kit.background();
         self.gpu.paint(&self.window, &self.ctx, output, background);
         let resized = ((used - self.height).abs() >= 1.0).then(|| {
             self.height = used;

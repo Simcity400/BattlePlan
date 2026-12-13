@@ -8,7 +8,7 @@ use scene_marks::Rect;
 use super::layout::{Kind, Laid, Slot, rail};
 use super::line::{self, View};
 use super::paint::Geometry;
-use super::{Ctl, Enter, Frame, LibLine, Look, Model, PageActions, Tool};
+use super::{Ctl, Enter, Frame, LibLine, Look, Model, Tool};
 use crate::chrome::{Act, Shown, WindowAsk};
 use crate::components::{self as kit_ui, AnchorRect, Kit};
 
@@ -138,7 +138,7 @@ impl Named {
 fn collapse_name(model: &Model, laid: &Laid) -> &'static str {
     let over = model.side.as_ref().is_some_and(|side| side.float == super::Float::Over);
     match (model.narrow, over, model.bar.sidebar_shown, laid.peeking) {
-        (true, true, ..) => CLOSE_SIDEBAR,
+        (_, true, ..) => CLOSE_SIDEBAR,
         (true, false, ..) => OPEN_SIDEBAR,
         (false, _, true, _) => crate::chrome::HIDE_SIDEBAR,
         (false, _, false, true) => crate::chrome::KEEP_SIDEBAR,
@@ -167,6 +167,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             }),
             None => Named::button(String::new()),
         },
+        Ctl::Archive => Named::button(crate::chrome::LIBRARY).with(|n| n.expanded = side.map(|side| side.archive)),
         Ctl::AddRecording => Named::button(crate::chrome::OPEN_RECORDING),
         Ctl::Search => Named::button(crate::chrome::SEARCH),
         Ctl::Line(at) => match side.and_then(|side| side.library.get(at)) {
@@ -178,11 +179,20 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             }),
             None => Named::button(String::new()),
         },
+        Ctl::Pin(at) => match side.and_then(|side| side.library.get(at)) {
+            Some(LibLine::Row(row)) => {
+                let pinned = row.edit.as_ref().and_then(|edit| edit.pinned);
+                let verb = if pinned == Some(true) { "Unpin" } else { "Pin" };
+                Named::button(format!("{verb} {}", row.title)).with(|n| n.selected = pinned)
+            }
+            _ => Named::button(String::new()),
+        },
         Ctl::Close(at) => match side.and_then(|side| side.library.get(at)) {
             Some(LibLine::Row(row)) => Named::button(row.close.as_ref().map(|(_, name)| name.clone()).unwrap_or_default()),
             _ => Named::button(String::new()),
         },
         Ctl::Settings => Named::button(crate::chrome::SETTINGS).with(|n| n.selected = side.map(|side| side.settings_current)),
+        Ctl::Recorder => Named::button(crate::chrome::OPEN_RECORDER),
         Ctl::Update => Named::button(String::new()),
         Ctl::Rail => Named::button(crate::chrome::RESIZE_SIDEBAR).with(|n| {
             n.role = Role::Splitter;
@@ -328,13 +338,14 @@ impl Playhead {
 }
 
 fn tooltip(ctl: Ctl) -> bool {
-    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Close(_) | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
+    matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Pin(_) | Ctl::Close(_) | Ctl::Settings | Ctl::Recorder | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
 }
 
 fn sense(model: &Model, ctl: Ctl, page_stop: Option<usize>) -> egui::Sense {
     match ctl {
         Ctl::Page(at) if page_stop != Some(at) => egui::Sense::CLICK | egui::Sense::DRAG,
-        Ctl::Timeline | Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
+        Ctl::Timeline => egui::Sense::drag(),
+        Ctl::Rail | Ctl::Page(_) | Ctl::Date => egui::Sense::click_and_drag(),
         Ctl::Search => egui::Sense::CLICK,
         Ctl::Line(at) if matches!(model.side.as_ref().and_then(|side| side.library.get(at)), Some(LibLine::Note(_, None))) => egui::Sense::hover(),
         _ => egui::Sense::click(),
@@ -435,9 +446,22 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     frame.least = f64::from(c.line_zoom_min_hours_count);
     let ctx = ui.ctx().clone();
     let mut look = Look { glow: std::mem::take(&mut frame.look.glow), ..Look::default() };
+    if model.side.as_ref().is_some_and(|side| side.archive)
+        && search.is_empty()
+        && ctx.memory(|memory| memory.has_focus(crate::chrome::search_id()))
+        && !kit_ui::any_popover_open(&ctx)
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        if laid.scrim.is_some() {
+            crate::chrome::dismiss_archive(&ctx);
+        } else {
+            crate::chrome::set_archive(&ctx, false);
+            ctx.memory_mut(|memory| memory.request_focus(id_of(Ctl::Archive)));
+        }
+    }
     let mut glowing = Vec::new();
     let pointer = ctx.pointer_hover_pos();
-    window_edges(ui, model, &laid, c.caption_resize_edge, acts);
+    window_edges(ui, model.maximised, laid.size, c.caption_resize_edge, acts);
     caption_drag(ui, &laid, model, acts);
     let mut responses: Vec<(Ctl, egui::Response)> = Vec::new();
     let span = laid.controls().filter(|(_, ctl, ..)| matches!(ctl, Ctl::Tool(_) | Ctl::More)).map(|(.., rect, _)| rect).reduce(|a, b| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)));
@@ -496,9 +520,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             }
         }
     }
-    let geometry = model.timeline.as_ref().zip(laid.line).map(|(timeline, tl)| (Geometry::of(c, tl, frame.view(timeline), timeline.position), timeline, tl));
+    let geometry = model.timeline.as_ref().zip(laid.line).map(|(timeline, tl)| (Geometry::of(c, tl, frame.view(timeline), timeline.drawn), timeline, tl));
     if let Some((geometry, _, tl)) = &geometry {
-        stops.push(Stop { ctl: Ctl::Date, rect: geometry.knob_rect(c, *tl, 1.0), side: false, owner: Owner::Frame, sense: sense(model, Ctl::Date, page_stop) });
+        stops.push(Stop { ctl: Ctl::Date, rect: geometry.knob_rect(c, *tl), side: false, owner: Owner::Frame, sense: sense(model, Ctl::Date, page_stop) });
     }
     if let Some(rail) = rail(&laid, c.rail_width) {
         stops.push(Stop { ctl: Ctl::Rail, rect: rail, side: true, owner: Owner::Frame, sense: sense(model, Ctl::Rail, page_stop) });
@@ -518,7 +542,8 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         if stop.ctl == Ctl::Search
             && let Some(rect) = laid.slot(Slot::Search)
         {
-            crate::chrome::search_slot(owner, kit, egui_rect(rect), shown.app, search, acts);
+            let sole = model.side.as_ref().and_then(|side| side.sole.as_ref());
+            crate::chrome::search_slot(owner, kit, egui_rect(rect), shown.app, search, sole, acts);
         }
     }
     if let Some((geometry, timeline, tl)) = &geometry {
@@ -580,6 +605,11 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
         let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
+            Ctl::Country => model.bar.country.as_ref().filter(|chip| !chip.open).map(|chip| match &chip.note {
+                Some(note) => format!("{} · {note}", chip.spoken),
+                None => chip.spoken.clone(),
+            }),
+            Ctl::History => model.bar.history.as_ref().map(|history| format!("{} · {history}", crate::chrome::HISTORY)),
             Ctl::Aircraft => model.bar.aircraft.as_ref().map(|chip| chip.tip.clone()),
             Ctl::Exporting => Some(SHOW_EXPORT.to_owned()),
             Ctl::Agent => model.bar.agent.as_ref().map(|agent| format!("{agent} is controlling this window. Stop ends its control until BattlePlan restarts.")),
@@ -597,13 +627,16 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             Some(tip) if !tip.is_empty() && enabled(model, ctl) => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,
         };
-        if matches!(ctl, Ctl::Close(_)) && response.hovered() {
+        if matches!(ctl, Ctl::Close(_) | Ctl::Pin(_)) && response.hovered() {
             hover_owner = Some(ctl);
         }
         act(ui, frame, &laid, model, shown, kit, ctl, &response, acts, &mut look);
     }
-    if let Some(Ctl::Close(at)) = hover_owner {
+    if let Some(Ctl::Close(at) | Ctl::Pin(at)) = hover_owner {
         look.hovered = Some(Ctl::Line(at));
+    }
+    if ctx.data_mut(|data| data.remove_temp::<bool>(crate::chrome::clear_search_id())).unwrap_or(false) {
+        search.clear();
     }
     let menu = page_menu_id();
     if kit_ui::popover_is_open(&ctx, menu)
@@ -618,13 +651,11 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     }
     sidebar_over_keys(ui, model, &laid);
     body_stops(ui, kit, shown, &laid, acts);
-    match over {
-        Some(mut over) => slots(&mut over, &laid, model, shown, kit, acts, &mut look),
-        None => slots(ui, &laid, model, shown, kit, acts, &mut look),
-    }
+    let sidebar = over.as_mut().unwrap_or(ui);
+    slots(sidebar, &laid, model, shown, kit, acts, &mut look);
+    scroll(sidebar, kit, frame, &laid);
     map_settings(&ctx, kit, shown, acts);
     crate::chrome::failed_saves_over(&ctx, kit, shown.app, acts);
-    scroll(ui, frame, &laid);
     let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
     if look.step_glow(&glowing, rate) {
         ctx.request_repaint();
@@ -812,16 +843,23 @@ fn stop_id(surface: app_state::input::Surface) -> egui::Id {
 
 fn sidebar_over_keys(ui: &mut egui::Ui, model: &Model, laid: &Laid) {
     let ctx = ui.ctx().clone();
-    if !model.narrow && sidebar_over(&ctx) {
+    if !model.narrow && model.bar.sidebar_shown && sidebar_over(&ctx) {
         ctx.data_mut(|data| data.remove_temp::<bool>(over_id()));
     }
     let over = laid.scrim.is_some();
     if over && ctx.memory(|memory| memory.focused()).is_none_or(|id| egui::text_edit::TextEditState::load(&ctx, id).is_none()) && !kit_ui::any_popover_open(&ctx) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        set_sidebar_over(&ctx, false);
+        crate::chrome::dismiss_archive(&ctx);
     }
     if over == sidebar_over(&ctx) && ctx.data_mut(|data| data.remove_temp::<bool>(over_id().with("focus"))).is_some() {
         let first = laid.controls().find(|&(at, ctl, ..)| ctl != Ctl::Scrim && laid.items[at].zone == super::layout::Zone::Side).map(|(_, ctl, ..)| ctl);
-        let target = if over { first } else { Some(Ctl::Collapse) };
+        let target = if over && model.side.as_ref().is_some_and(|side| side.archive) {
+            ctx.memory_mut(|memory| memory.request_focus(crate::chrome::search_id()));
+            None
+        } else if over {
+            first
+        } else {
+            Some(Ctl::Collapse)
+        };
         if let Some(ctl) = target {
             ctx.memory_mut(|memory| memory.request_focus(id_of(ctl)));
         }
@@ -870,17 +908,14 @@ fn enabled(model: &Model, ctl: Ctl) -> bool {
         Ctl::Play => transport.is_some_and(|t| t.can_play),
         Ctl::Speed => transport.is_some_and(|t| t.open),
         Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline | Ctl::Date => model.timeline.as_ref().is_some_and(|t| t.enabled),
-        Ctl::ResetLayout => matches!(model.bar.page_actions, PageActions::Arranging { reset: true, .. }),
         _ => true,
     }
 }
 
-fn window_edges(ui: &mut egui::Ui, model: &Model, laid: &Laid, c_edge: f32, acts: &mut Vec<Act>) {
-    if model.maximised {
+pub(crate) fn window_edges(ui: &mut egui::Ui, maximised: bool, (w, h): (f32, f32), e: f32, acts: &mut Vec<Act>) {
+    if maximised {
         return;
     }
-    let (w, h) = laid.size;
-    let e = c_edge;
     use winit::window::ResizeDirection as D;
     let edges = [
         (D::NorthWest, Rect::new(0.0, 0.0, e, e), egui::CursorIcon::ResizeNorthWest),
@@ -893,7 +928,10 @@ fn window_edges(ui: &mut egui::Ui, model: &Model, laid: &Laid, c_edge: f32, acts
         (D::East, Rect::new(w - e, e, w, h - e), egui::CursorIcon::ResizeEast),
     ];
     for (direction, rect, cursor) in edges {
-        let response = ui.interact(egui_rect(rect), egui::Id::new(("window edge", format!("{direction:?}"))), egui::Sense::DRAG).on_hover_cursor(cursor);
+        let rect = egui_rect(rect);
+        let area = egui::Area::new(egui::Id::new(("window edge", format!("{direction:?}")))).order(egui::Order::Middle).fixed_pos(rect.min).sense(egui::Sense::DRAG).fade_in(false);
+        let response = area.show(ui.ctx(), |edge| edge.allocate_space(rect.size())).response.on_hover_cursor(cursor);
+        ui.ctx().move_to_top(response.layer_id);
         if response.drag_started() {
             acts.push(Act::Window(WindowAsk::Resize(direction)));
         }
@@ -904,11 +942,15 @@ fn caption_drag(ui: &mut egui::Ui, laid: &Laid, model: &Model, acts: &mut Vec<Ac
     let bar = laid.bar;
     let top = Rect::new(bar.x0, bar.y0, bar.x1, bar.y0 + laid.find(Ctl::Collapse).map_or(bar.height(), |p| p.rect.y1 + (p.rect.y0 - bar.y0)));
     let response = ui.interact(egui_rect(top), egui::Id::new("window caption"), egui::Sense::CLICK | egui::Sense::DRAG);
-    if response.drag_started() {
+    caption_action(&response, model.maximised, acts);
+}
+
+pub(crate) fn caption_action(response: &egui::Response, maximised: bool, acts: &mut Vec<Act>) {
+    if response.drag_started_by(egui::PointerButton::Primary) {
         acts.push(Act::Window(WindowAsk::Drag));
     }
     if response.double_clicked() {
-        acts.push(Act::Window(if model.maximised { WindowAsk::Restore } else { WindowAsk::Maximise }));
+        acts.push(Act::Window(if maximised { WindowAsk::Restore } else { WindowAsk::Maximise }));
     }
 }
 
@@ -970,9 +1012,18 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         }
         Ctl::AddPage if clicked => app(acts, AppEvent::Pages(PagesEvent::AddPage)),
         Ctl::Page(at) => page(ui, frame, laid, model, kit, at, response, acts),
+        Ctl::Archive if clicked => crate::chrome::set_archive(&ctx, !model.side.as_ref().is_some_and(|side| side.archive)),
         Ctl::AddRecording if clicked => acts.push(Act::PickRecording),
         Ctl::Search if clicked => ctx.memory_mut(|memory| memory.request_focus(crate::chrome::search_id())),
-        Ctl::Line(at) => library_line(ui, model, at, response, acts, app_ref),
+        Ctl::Line(at) => library_line(ui, kit, model, at, response, acts, app_ref),
+        Ctl::Pin(at) if clicked => {
+            if let Some(LibLine::Row(row)) = model.side.as_ref().and_then(|side| side.library.get(at))
+                && let Some(edit) = &row.edit
+                && let (Some(pinned), Some(recording)) = (edit.pinned, &edit.recording)
+            {
+                app(acts, AppEvent::Note(app_state::session::NoteEdit::Pin(recording.clone(), edit.path.clone(), !pinned)));
+            }
+        }
         Ctl::Close(at) if clicked => {
             if let Some(LibLine::Row(row)) = model.side.as_ref().and_then(|side| side.library.get(at))
                 && let Some((role, _)) = &row.close
@@ -981,10 +1032,13 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
         }
         Ctl::Settings if clicked => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
+        #[cfg(windows)]
+        Ctl::Recorder if clicked => acts.push(Act::OpenRecorder),
         Ctl::Rail => rail_input(ui, laid, kit, response, acts, app_ref),
-        Ctl::Collapse if clicked && model.narrow => set_sidebar_over(&ctx, !sidebar_over(&ctx)),
+        Ctl::Collapse if clicked && sidebar_over(&ctx) => crate::chrome::dismiss_archive(&ctx),
+        Ctl::Collapse if clicked && model.narrow => set_sidebar_over(&ctx, true),
         Ctl::Collapse if clicked => acts.push(crate::chrome::sidebar_shown(app_ref, !model.bar.sidebar_shown)),
-        Ctl::Scrim if clicked => set_sidebar_over(&ctx, false),
+        Ctl::Scrim if clicked => crate::chrome::dismiss_archive(&ctx),
         Ctl::Country => {
             if clicked && let Some(header) = shown.header {
                 kit_ui::popover_toggle(&ctx, crate::chrome::header_country_popover_id(header.role), Some(response.id));
@@ -1067,7 +1121,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         }
         Ctl::ZoomOut if clicked => view_step(frame, model, f64::from(c.line_zoom_out_ratio), None),
         Ctl::ZoomIn if clicked => view_step(frame, model, f64::from(c.line_zoom_in_ratio), None),
-        Ctl::Timeline => timeline(ui, frame, laid, model, kit, response, acts, look),
+        Ctl::Timeline => timeline(ui, frame, laid, model, kit, response, acts, look, false),
         Ctl::Date => date_chip(ui, frame, laid, model, kit, response, acts, look),
         Ctl::Tool(tool) => map_tool(ui, shown, tool, response, clicked, acts),
         Ctl::Minimise if clicked => acts.push(Act::Window(WindowAsk::Minimise)),
@@ -1280,7 +1334,7 @@ fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &
     }
 }
 
-fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Response, acts: &mut Vec<Act>, app_ref: &app_state::app::App) {
+fn library_line(ui: &mut egui::Ui, kit: &Kit, model: &Model, at: usize, response: &egui::Response, acts: &mut Vec<Act>, app_ref: &app_state::app::App) {
     let Some(line) = model.side.as_ref().and_then(|side| side.library.get(at)) else { return };
     let enter = match line {
         LibLine::Row(row) => {
@@ -1288,20 +1342,23 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
                 crate::library_controls::row_input(ui, response, edit, app_ref.edits().busy());
             }
             if let Some(hover) = &row.hover {
-                let _ = response.clone().on_hover_text(hover.as_str());
+                let _ = kit_ui::on_hover_tooltip(response.clone(), kit, hover, true);
             }
             &row.enter
         }
         LibLine::Action(_, enter) => enter,
         LibLine::Note(text, reason) => {
             if let Some(reason) = reason.as_deref().and_then(|reason| chrome_controls::tip::adds(Some(text), reason)) {
-                let _ = response.clone().on_hover_text(reason);
+                let _ = kit_ui::on_hover_tooltip(response.clone(), kit, reason, true);
             }
             return;
         }
     };
     if !response.clicked() {
         return;
+    }
+    if matches!(enter, Enter::Show(_) | Enter::Open(_)) {
+        crate::chrome::dismiss_archive(ui.ctx());
     }
     match enter {
         Enter::Show(role) => app(acts, AppEvent::Show(*role)),
@@ -1312,17 +1369,8 @@ fn library_line(ui: &mut egui::Ui, model: &Model, at: usize, response: &egui::Re
         Enter::Setup => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
         Enter::EditsRetry => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Retry)),
         Enter::EditsDismiss => app(acts, AppEvent::Edits(app_state::library::EditsEvent::Dismiss)),
-        Enter::ClearSearch => {
-            ui.ctx().data_mut(|data| data.insert_temp(crate::chrome::clear_search_id(), true));
-            ui.ctx().memory_mut(|memory| memory.request_focus(crate::chrome::search_id()));
-            ui.ctx().request_repaint();
-        }
         Enter::Campaign(role, event) => app(acts, AppEvent::Campaign(*role, event.clone())),
         Enter::Detail(detail) => acts.push(Act::ShowDetail((**detail).clone())),
-        Enter::More => ui.ctx().data_mut(|data| {
-            let shelf = data.get_temp::<usize>(crate::chrome::shelf_id()).unwrap_or(app_state::library::FIRST_SHELF);
-            data.insert_temp(crate::chrome::shelf_id(), shelf + app_state::library::MORE_SHELF);
-        }),
     }
 }
 
@@ -1383,12 +1431,28 @@ fn pressed_keys(ui: &egui::Ui) -> Vec<(egui::Key, bool)> {
     })
 }
 
-fn scrub_state() -> egui::Id {
-    egui::Id::new("frame scrub grab")
+#[derive(Clone, Copy, Default)]
+enum TimelineGrab {
+    Playhead { offset: f64 },
+    #[default]
+    Overview,
+}
+
+pub(crate) fn scrub(response: &egui::Response, position: f64, target: Option<f64>, acts: &mut Vec<Act>) {
+    if let Some(target) = target {
+        if response.drag_started() {
+            app(acts, AppEvent::Playback(PlaybackEvent::ScrubBegin(target)));
+        } else if target != position {
+            app(acts, AppEvent::Playback(PlaybackEvent::ScrubMove(target)));
+        }
+    }
+    if response.drag_stopped() {
+        app(acts, AppEvent::Playback(PlaybackEvent::ScrubEnd));
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "the timeline reads the frame, layout and model, and writes acts and look")]
-fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look) {
+fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look, chip: bool) {
     let (Some(timeline), Some(tl)) = (&model.timeline, laid.line) else { return };
     let c = &kit.c;
     if !timeline.enabled {
@@ -1397,71 +1461,67 @@ fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, ki
     let view = frame.view(timeline);
     let geometry = Geometry::of(c, tl, view, timeline.position);
     let local = |x: f32| x - tl.x0;
-    let hour_at = |x: f32| geometry.scale.hour(local(x)).clamp(timeline.extent.first, timeline.extent.last);
+    let hour_at = |x: f32| geometry.scale.hour(local(x));
     let pointer = ui.input(|input| input.pointer.interact_pos());
-    let hover = ui.input(|input| input.pointer.hover_pos()).filter(|_| response.hovered() || response.dragged());
-    look.line_hover = hover.map(|at| local(at.x));
     let strip_y = tl.y0 + c.line_height - c.line_strip_inset - c.line_strip_height - c.line_strip_inset;
     let zoomed = view.span() < timeline.extent.span() * (1.0 - f64::from(c.line_edge_ratio));
-    if response.drag_started()
-        && let Some(at) = pointer
+    let overview_at = |at: egui::Pos2| !chip && zoomed && c.show_timeline_strip && at.y >= strip_y;
+    let hover = ui.input(|input| input.pointer.hover_pos()).filter(|_| !chip && response.hovered());
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if hover.is_some_and(overview_at) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    } else {
+        look.line_hover = hover.map(|at| local(at.x));
+    }
+    let id = response.id.with(timeline.key);
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(at) = ui.input(|input| input.pointer.press_origin()).or(pointer)
     {
         response.request_focus();
-        if zoomed && at.y >= strip_y {
-            ui.ctx().data_mut(|data| data.insert_temp(scrub_state(), (f64::NAN, true)));
+        let grab = if overview_at(at) {
+            TimelineGrab::Overview
         } else {
-            let grip = (local(at.x) - geometry.playhead).abs() < c.line_knob_clear;
-            let grab = if grip { hour_at(at.x) - timeline.position } else { 0.0 };
-            ui.ctx().data_mut(|data| data.insert_temp(scrub_state(), (grab, false)));
-            app(acts, AppEvent::Playback(PlaybackEvent::ScrubBegin((hour_at(at.x) - grab).clamp(timeline.extent.first, timeline.extent.last))));
+            let offset = if chip { hour_at(at.x) - timeline.drawn } else { 0.0 };
+            TimelineGrab::Playhead { offset }
+        };
+        ui.data_mut(|data| data.insert_temp(id, grab));
+    }
+    let grab = if response.drag_stopped() {
+        ui.data_mut(|data| data.remove_temp::<TimelineGrab>(id))
+    } else if response.dragged() {
+        ui.data(|data| data.get_temp::<TimelineGrab>(id))
+    } else {
+        None
+    };
+    match (grab, pointer) {
+        (Some(TimelineGrab::Overview), Some(at)) => {
+            let whole = line::Scale { left: geometry.left, width: geometry.right - geometry.left, view: View::whole(timeline.extent) };
+            let centre = whole.hour(local(at.x));
+            let span = frame.goal(timeline).span();
+            let reach = f64::midpoint(span, 0.0);
+            frame.set_goal(timeline, View { from: centre - reach, to: centre + reach }.within(timeline.extent, frame.least));
+            frame.view = frame.view.map(|(key, goal, _)| (key, goal, goal));
         }
-    }
-    let state = ui.ctx().data(|data| data.get_temp::<(f64, bool)>(scrub_state()));
-    let clicked_line = response.clicked() && pointer.is_some_and(|at| !zoomed || at.y < strip_y);
-    if let Some((grab, strip)) = state {
-        if strip {
-            if let Some(at) = pointer {
-                let whole = line::Scale { left: geometry.left, width: geometry.right - geometry.left, view: View::whole(timeline.extent) };
-                let centre = whole.hour(local(at.x));
-                let span = frame.goal(timeline).span();
-                let reach = f64::midpoint(span, 0.0);
-                frame.set_goal(timeline, View { from: centre - reach, to: centre + reach }.within(timeline.extent, frame.least));
-                frame.view = frame.view.map(|(key, goal, _)| (key, goal, goal));
-            }
-        } else if (response.dragged() || response.drag_stopped()) && !(response.drag_stopped() && clicked_line) {
-            if let Some(at) = pointer {
-                let target = (hour_at(at.x) - grab).clamp(timeline.extent.first, timeline.extent.last);
-                look.scrubbing = true;
-                if (target - timeline.position).abs() > 0.0 || response.drag_stopped() {
-                    app(acts, AppEvent::Playback(PlaybackEvent::ScrubMove(target)));
-                }
-            }
-            if response.drag_stopped() {
-                app(acts, AppEvent::Playback(PlaybackEvent::ScrubEnd));
-            }
+        (Some(TimelineGrab::Playhead { offset }), pointer) => {
+            look.scrubbing = true;
+            let target = pointer.map(|at| (hour_at(at.x) - offset).clamp(timeline.extent.first, timeline.extent.last));
+            scrub(response, timeline.position, target, acts);
         }
+        _ => {}
     }
-    if response.drag_stopped() {
-        ui.ctx().data_mut(|data| data.remove_temp::<(f64, bool)>(scrub_state()));
-    }
-    if clicked_line && let Some(at) = pointer {
-        response.request_focus();
-        app(acts, AppEvent::Playback(PlaybackEvent::Seek(hour_at(at.x).round() as i32)));
-    }
-    if response.hovered() {
+    if let Some(at) = hover {
         let (scroll, zoom) = ui.input(|input| (input.smooth_scroll_delta, input.zoom_delta()));
-        if let Some(at) = hover {
-            let fraction = f64::from((local(at.x) - geometry.left) / (geometry.right - geometry.left).max(1.0));
-            let hour = geometry.scale.hour(local(at.x));
-            let factor = if (zoom - 1.0).abs() > f32::EPSILON { f64::from(1.0 / zoom) } else { (-f64::from(scroll.y) / f64::from(c.line_wheel_span)).exp() };
-            if (factor - 1.0).abs() > f64::from(f32::EPSILON) {
-                view_step(frame, model, factor, Some((hour, fraction)));
-            }
-            if scroll.x.abs() > f32::EPSILON {
-                let goal = frame.goal(timeline);
-                let shift = -f64::from(scroll.x) / f64::from(geometry.right - geometry.left) * goal.span();
-                frame.set_goal(timeline, View { from: goal.from + shift, to: goal.to + shift }.within(timeline.extent, frame.least));
-            }
+        let fraction = f64::from((local(at.x) - geometry.left) / (geometry.right - geometry.left).max(1.0));
+        let hour = hour_at(at.x);
+        let factor = if (zoom - 1.0).abs() > f32::EPSILON { f64::from(1.0 / zoom) } else { (-f64::from(scroll.y) / f64::from(c.line_wheel_span)).exp() };
+        if (factor - 1.0).abs() > f64::from(f32::EPSILON) {
+            view_step(frame, model, factor, Some((hour, fraction)));
+        }
+        if scroll.x.abs() > f32::EPSILON {
+            let goal = frame.goal(timeline);
+            let shift = -f64::from(scroll.x) / f64::from(geometry.right - geometry.left) * goal.span();
+            frame.set_goal(timeline, View { from: goal.from + shift, to: goal.to + shift }.within(timeline.extent, frame.least));
         }
     }
     if !timeline.gaps.is_empty() {
@@ -1503,23 +1563,18 @@ fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, ki
 
 #[expect(clippy::too_many_arguments, reason = "the date chip reads the frame, layout and model, and writes acts and look")]
 fn date_chip(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look) {
-    let Some(timeline) = &model.timeline else { return };
-    if !timeline.enabled {
+    let Some(line) = &model.timeline else { return };
+    if !line.enabled {
         return;
     }
     if response.dragged() || response.drag_started() || response.drag_stopped() {
-        timeline_from_chip(ui, frame, laid, model, kit, response, acts, look);
+        timeline(ui, frame, laid, model, kit, response, acts, look, true);
         return;
     }
-    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: timeline.extent.first as i32, last: timeline.extent.last as i32 }, &timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32)).collect::<Vec<_>>()).with_loads(timeline.loads.iter().map(|&(at, _)| at as i32)));
-    if let Some(hour) = crate::components::calendar::chip_picker(ui, kit, response, Some(timeline.position.floor() as i32), bounds.as_ref()) {
+    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: line.extent.first as i32, last: line.extent.last as i32 }, &line.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32)).collect::<Vec<_>>()).with_loads(line.loads.iter().map(|&(at, _)| at as i32)));
+    if let Some(hour) = crate::components::calendar::chip_picker(ui, kit, response, Some(line.position.floor() as i32), bounds.as_ref()) {
         app(acts, AppEvent::Playback(PlaybackEvent::Seek(hour)));
     }
-}
-
-#[expect(clippy::too_many_arguments, reason = "dragging the chip scrubs the timeline, with the timeline's own inputs")]
-fn timeline_from_chip(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look) {
-    timeline(ui, frame, laid, model, kit, response, acts, look);
 }
 
 fn map_tool(ui: &mut egui::Ui, shown: &Shown<'_>, tool: Tool, response: &egui::Response, clicked: bool, acts: &mut Vec<Act>) {
@@ -1620,23 +1675,32 @@ fn page_name_field(ui: &mut egui::Ui, kit: &Kit, app_ref: &app_state::app::App, 
     }
 }
 
-fn scroll(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid) {
-    let Some(at) = ui.ctx().pointer_hover_pos() else { return };
-    let delta = ui.input(|input| input.smooth_scroll_delta.y);
-    if delta.abs() < f32::EPSILON {
-        return;
-    }
-    if let Some((region, content)) = laid.pages
-        && super::contains(region, at.x, at.y)
-    {
-        frame.scroll.pages = (frame.scroll.pages - delta).clamp(0.0, (content - region.height()).max(0.0));
-        ui.ctx().request_repaint();
-    }
-    if let Some((region, content)) = laid.library
-        && super::contains(region, at.x, at.y)
-    {
-        frame.scroll.library = (frame.scroll.library - delta).clamp(0.0, (content - region.height()).max(0.0));
-        ui.ctx().request_repaint();
+fn scroll(ui: &mut egui::Ui, kit: &Kit, frame: &mut Frame, laid: &Laid) {
+    let c = &kit.c;
+    for (name, area, offset, step) in [
+        ("page list", laid.pages, &mut frame.scroll.pages, c.nav_child_height + c.side_nav_gap),
+        ("campaign list", laid.library, &mut frame.scroll.library, c.lib_row_height + c.lib_list_gap),
+    ] {
+        let Some((region, extent)) = area else { continue };
+        let end = (extent - region.height()).max(0.0);
+        let from = offset.clamp(0.0, end);
+        let Some(rail) = widget_core::list::Rail::down(region, from, end, &kit.frame) else {
+            *offset = from;
+            continue;
+        };
+        let id = egui::Id::new(name);
+        let hit = rail.track.with_x(region.x1, rail.track.x1);
+        let response = ui.interact(egui_rect(hit), id, egui::Sense::DRAG).on_hover_cursor(egui::CursorIcon::Grab);
+        let mut next = from;
+        if let Some(dragged) = kit_ui::rail_offset(&response, &rail, egui::Pos2::ZERO) {
+            next = dragged;
+        } else if ui.rect_contains_pointer(egui_rect(region.with_x(region.x0, hit.x1))) {
+            next -= ui.input(|input| kit_ui::wheel_delta(input, step, region.height()).y);
+        }
+        *offset = next.clamp(0.0, end);
+        if (*offset - from).abs() > f32::EPSILON {
+            ui.ctx().request_repaint();
+        }
     }
 }
 

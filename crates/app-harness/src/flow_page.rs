@@ -150,7 +150,7 @@ pub fn trade(reply: &TradeReply) -> Result<Valid<FlowModel>, Refusal> {
                     n = n.held();
                 }
                 let _ = n;
-                let into = widget_core::drill::Into { ids: vec![TAGS[e].into()], name: NAMES[e].into(), title: format!("{} Trade", NAMES[e]).into() };
+                let into = widget_core::drill::Into { ids: vec![TAGS[e].into()], name: NAMES[e].into(), title: format!("{} Trade", NAMES[e]).into(), view: None };
                 if side == Side::Centre {
                     drill.trail.push(into);
                 } else if reply.drilled.is_none() {

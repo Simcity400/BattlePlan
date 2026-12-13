@@ -18,6 +18,14 @@ pub struct Pointer {
 }
 
 impl<'a> Kit<'a> {
+    pub fn scrollbar(&self, b: &mut SceneBuilder, body: Rect, scroll: f32, height: f32) {
+        let frame = &self.styles.frame;
+        let Some(rail) = widget_core::list::Rail::inset_down(body, scroll, height, self.styles) else { return };
+        for (key, rect, ink) in [("detail track", rail.track, frame.rail_track), ("detail thumb", rail.thumb, frame.rail_mark)] {
+            b.rect(Key::of(key), rect, &scene_marks::RectStyle::fill(self.tokens.colour(ink).into()).radius(half(frame.rail_width)));
+        }
+    }
+
     fn paint(&self) -> Paint<'a> {
         Paint { c: &self.styles.chrome, tokens: self.tokens, scale: 1.0, opacity: 1.0 }
     }
@@ -56,7 +64,7 @@ impl<'a> Kit<'a> {
         let p = self.paint();
         let c = &self.styles.chrome;
         scene::segment(b, &p, key.child("face"), rect, selected, live);
-        let mut ink = p.ink(if selected { c.tab_selected_ink } else { c.tab_ink });
+        let mut ink = p.ink(scene::segment_ink(c, selected, live));
         if !enabled {
             ink = ink.with_alpha(f32::from(ink.a()) / f32::from(u8::MAX) * c.disabled_opacity);
         }

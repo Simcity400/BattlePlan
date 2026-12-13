@@ -197,7 +197,7 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::details::drill::{ENDPOINTS, NAVY, SPECS};
+    use crate::details::drill::{NAVY, SPEC};
     use crate::details::layout::value_text;
     use crate::details::reader::{Readers, run};
     use crate::details::reading::Handle;
@@ -248,24 +248,25 @@ mod tests {
     fn expected(slot: u32, hour: i32) -> Vec<(String, String)> {
         let read = navy_inputs(hour);
         let dash = crate::missing::DASH;
+        let unread = widget_data::tooltip::State::NotRecorded.words();
         let [t1, t2, t3] = NAVY_TASK_FORCES;
         let ships = |task: u64| read.ships.iter().filter(|ship| ship.task_force == task).count() as i64;
         if slot == 8 {
             return vec![
                 row(ALLOCATION, ""),
-                row(USED_LABEL, dash),
-                row(LIMIT_LABEL, dash),
-                row(FACTORIES_LABEL, dash),
+                row(USED_LABEL, unread),
+                row(LIMIT_LABEL, unread),
+                row(FACTORIES_LABEL, unread),
                 row("zz_fleet_raw", ""),
                 row(HOME_LABEL, "Bex Harbour"),
-                row(AUTOMATIC_LABEL, dash),
+                row(AUTOMATIC_LABEL, unread),
                 row(dash, ""),
                 row(SHIPS_LABEL, format!("{} ships", whole(ships(t3)))),
-                row(PRIORITY_LABEL, dash),
-                row(SPLIT_LABEL, dash),
-                row(REINFORCE_LABEL, dash),
-                row(REFIT_LABEL, dash),
-                row(AFTER_LABEL, dash),
+                row(PRIORITY_LABEL, unread),
+                row(SPLIT_LABEL, unread),
+                row(REINFORCE_LABEL, unread),
+                row(REFIT_LABEL, unread),
+                row(AFTER_LABEL, unread),
             ];
         }
         let budget = &read.budgets[0];
@@ -314,7 +315,7 @@ mod tests {
             row(PRIORITY_LABEL, "Normal priority"),
             row(ASSIGNED_LABEL, whole(i64::from(read.repairs[0].allocated_dockyards))),
             row("1. Zed Mender", format!("{} / {} HP", exact(mender.strength), exact(maximum))),
-            row(ETA_LABEL, dash),
+            row(ETA_LABEL, widget_data::tooltip::State::NotRecorded.words()),
         ]);
         out
     }
@@ -353,9 +354,9 @@ mod tests {
         let mut details = Details::default();
         let _ = details.step(DetailsEvent::Viewport(Area::new(0.0, 0.0, 1600.0, 900.0)));
         let _ = details.step(DetailsEvent::Shown(Some(shown.clone())));
-        let spec = SPECS.iter().find(|spec| spec.endpoint == NAVY).unwrap();
+        let spec = &SPEC;
         for subject in ["ZZA#7", "ZZB#8"] {
-            let opening = Opening { endpoint: NAVY.to_owned(), subject: subject.to_owned(), title: subject.to_owned(), from: Origin::Chrome, source: None, size: spec.size, fit: Fit::Anchored, shown: shown.clone(), hour: 12, stamp: 0, parent: None, pauses: false, playing: false };
+            let opening = Opening { endpoint: NAVY.to_owned(), subject: subject.to_owned(), title: subject.to_owned(), from: Origin::Chrome, source: None, size: spec.size, fit: Fit::Anchored, shown: shown.clone(), hour: 12, stamp: 0, parent: None, pauses: false, playing: false, clock: Default::default() };
             let _ = details.step(DetailsEvent::Open(opening));
         }
         let mut readers = Readers::default();
@@ -380,6 +381,6 @@ mod tests {
         }
         assert!(readers.follow(&details).is_empty());
         assert_eq!(reader.interest_held(), before, "closing every window leaves no interest of theirs");
-        assert!(ENDPOINTS.contains(&NAVY) && crate::details::withheld_from_rows(false).contains(&NAVY) && !crate::details::withheld_from_rows(true).contains(&NAVY), "an older-format recording offers no link to the navy window");
+        assert!(spec.endpoint == NAVY && crate::details::withheld_from_rows(false).contains(&NAVY) && !crate::details::withheld_from_rows(true).contains(&NAVY), "an older-format recording offers no link to the navy window");
     }
 }

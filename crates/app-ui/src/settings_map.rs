@@ -160,9 +160,11 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
 
 fn unread(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
     page::hairline(m, true);
+    let unset = why == dashboard_core::map_settings::NO_GAME_FOLDER;
     let shown = chrome_controls::status::failure(gear::GAME_SETTINGS_UNREADABLE, "", why);
+    let shown = if unset { shown.action(app_base::map::OPEN_FOLDER_SETTINGS) } else { shown };
     let press = m.status(egui::Id::new("settings game unread"), &shown);
-    acts.extend(kit_ui::status_act(press, &shown, || None));
+    acts.extend(kit_ui::status_act(press, &shown, || unset.then(|| Act::app(AppEvent::Go(app_state::app::Location::Settings(app_state::app::Section::Folders))))));
 }
 
 fn frame_limit_row(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Settings>) {

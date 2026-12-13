@@ -252,8 +252,15 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
 }
 
 impl Facts<'_> {
+    pub fn standalone_note(&self) -> Option<(&str, &TextValue)> {
+        match (self.value.value(), self.max.value(), self.chip) {
+            (Value::NotApplicable(_), Value::NotApplicable(_), None) => self.note,
+            _ => None,
+        }
+    }
+
     pub fn printed(&self) -> Printed {
-        if let Some((label, said)) = self.chip {
+        if let Some((label, said)) = self.chip.or_else(|| self.standalone_note()) {
             let f = text_of(said, label);
             return Printed { drawn: f.drawn, spoken: f.spoken, shown: Shown::of(f.look) };
         }
@@ -305,7 +312,7 @@ impl Facts<'_> {
         said.push(self.printed().spoken);
         said.extend(self.fill_text().map(|f| f.spoken));
         said.extend(self.ticks.iter().map(|t| self.tick_said(t)));
-        said.extend(self.note.map(|(label, n)| text_of(n, label).spoken));
+        said.extend(self.note.filter(|_| self.standalone_note().is_none()).map(|(label, n)| text_of(n, label).spoken));
         said.extend(self.facts.iter().map(|(label, n)| text_of(n, label).spoken));
         said.retain(|s| !s.is_empty());
         said.join(", ")
@@ -314,6 +321,7 @@ impl Facts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = match self.chip {
             Some((label, said)) => vec![text_row(label, said)],
+            None if self.standalone_note().is_some() => Vec::new(),
             None => vec![TipRow::of(self.value.label, self.value.text()), TipRow::of(self.max.label, self.max.text())],
         };
         if let Some(f) = self.fill_text().filter(|_| self.chip.is_none()) {

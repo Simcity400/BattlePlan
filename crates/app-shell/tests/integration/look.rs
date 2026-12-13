@@ -183,13 +183,24 @@ fn golden(name: &str, path: &Path, run: &Run, failures: &mut Vec<String>) {
         return;
     }
     let want = app_harness::Shot::read_png(&target).unwrap_or_else(|e| panic!("{}: {e}; run with BATTLEPLAN_BLESS=1 to create it", target.display()));
-    let varies = varying(run, path);
+    let mut varies = varying(run, path);
+    if cfg!(not(windows)) && [shot.width, shot.height] == WIDE {
+        varies.push(windows_recorder_glyph());
+    }
     let d = blanked(&shot, &varies).compare_to_golden(&blanked(&want, &varies)).expect("golden has the same size");
     if !d.is_raster_noise() {
         let failed = std::env::temp_dir().join(format!("{name}.actual.png"));
         shot.write_png(&failed).expect("write actual");
         failures.push(format!("{name} differs from its golden: {d:?}; actual written to {}", failed.display()));
     }
+}
+
+fn windows_recorder_glyph() -> [f32; 4] {
+    let c = scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome;
+    let inset = (c.gear_size - c.gear_glyph_size) / 2.0;
+    let x = c.side_pad_left + c.gear_size + c.side_nav_gap + inset;
+    let y = WIDE[1] as f32 - c.side_pad_bottom - c.gear_size + inset;
+    [x, y, x + c.gear_glyph_size, y + c.gear_glyph_size]
 }
 
 fn first_card() -> String {

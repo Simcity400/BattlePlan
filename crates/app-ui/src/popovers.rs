@@ -60,7 +60,7 @@ fn frames(event: FramesEvent) -> Act {
 
 pub fn popover_name(popover: Popover) -> &'static str {
     match popover {
-        Popover::Settings => "Widget Settings",
+        Popover::Settings => crate::shell::WIDGET_SETTINGS,
         Popover::Countries => "Countries",
         Popover::Time => "Time",
         Popover::View => "View",
@@ -87,7 +87,7 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     };
     let label = document.pages[index].label.clone();
     let delete_title = format!("Delete “{label}”?");
-    let entries = page_menu(index, document.pages.len(), &delete_title);
+    let entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
     let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
     let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
     let out = kit_ui::context_menu(ctx, kit, id, anchor, crate::chrome::PAGE_ACTIONS, &items);
@@ -111,16 +111,20 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
 
 pub const KEEP_ONE_PAGE: &str = "Keep at least one page";
 
-fn page_menu(index: usize, count: usize, delete_title: &str) -> Vec<(PageAction, MenuItem<'_>)> {
+fn page_menu(index: usize, count: usize, delete_title: &str, can_reset: bool) -> Vec<(PageAction, MenuItem<'_>)> {
     let only_page = count <= 1;
     let delete = MenuItem::new(DELETE_PAGE).icon(Icon::Trash).danger(true).disabled(only_page).confirm(Confirmation { title: delete_title, action: CONFIRM_DELETE });
-    vec![
+    let mut entries = vec![
         (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit).key(Some(app_state::keys::RENAME_KEY))),
         (PageAction::MoveUp, MenuItem::new("Move Page Up").icon(Icon::ChevronUp).disabled(index == 0)),
         (PageAction::MoveDown, MenuItem::new("Move Page Down").icon(Icon::ChevronDown).disabled(index + 1 >= count)),
         (PageAction::Delete, if only_page { delete.hint(KEEP_ONE_PAGE) } else { delete }),
-        (PageAction::Reset, MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset All Pages?", action: "Reset All Pages" })),
-    ]
+    ];
+    if can_reset {
+        let reset = MenuItem::new(RESET_PAGES).icon(Icon::Refresh).danger(true).confirm(Confirmation { title: "Reset All Pages?", action: "Reset All Pages" });
+        entries.push((PageAction::Reset, reset));
+    }
+    entries
 }
 
 pub const CANT_PIN_NOW: &str = "Can’t Pin Now";
@@ -197,7 +201,7 @@ fn custom_speed_field(m: &mut crate::menu::Menu<'_>, id: Id, text: &mut String, 
     let field = m.inside(at, |m| {
         let field = m.field_with(id, text, CUSTOM_SPEED_FIELD, CUSTOM, build::FieldExtras { icon: None, unit: Some(SPEED_UNIT), refused: refusal.is_some() });
         if applied {
-            m.icon(Icon::Check, m.kit.menu.icon, c.primary_band, false);
+            m.check(true);
         }
         field
     });
@@ -257,8 +261,7 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "frame overlay renders the open per-control popover or reset undo toast")]
-pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, icon_menu: Option<&IconMenu>, pointer: Option<egui::Pos2>, acts: &mut Vec<Act>) {
+pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, icon_menu: Option<&IconMenu>, acts: &mut Vec<Act>) {
     match app.frames() {
         Frames::Resting { .. } => {}
         Frames::Open { placement, popover, .. } => {
@@ -272,9 +275,6 @@ pub fn frame_overlay(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], 
     }
     if let Some(menu) = icon_menu {
         icon_context_menu(ctx, kit, app, menu, acts);
-    }
-    if editing(app).is_none() && !matches!(app.frames(), Frames::Open { .. }) && icon_menu.is_none() && !kit_ui::any_popover_open(ctx) {
-        header_tooltips(ctx, kit, app, spots, chooser, pointer);
     }
 }
 
@@ -354,26 +354,26 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let c = &kit.c;
     let id = placement.id;
     let shown = app.pages().catalogue().view(&placement.view);
-    let has_rows = shown.is_some_and(|entry| app_state::layout::Catalogue::shown(entry, &placement.options).iter().any(|option| matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. })));
+    let has_rows = shown.is_some_and(|entry| country_options(entry, placement).any(|option| matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. })));
     let label_kind = if popover == Popover::Countries && has_rows { CHOICES } else { popover_name(popover) };
     let accessible_label = format!("{} · {label_kind}", spot.title);
     let anchor = control_anchor(c, spot, popover, kit.bar);
     let pop_id = Id::new(("widget popover", id.0, popover as u8));
     let base = PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).padding(Vec2::splat(c.widget_menu_pad));
     let config = match popover {
-        Popover::Settings => base.min_width(c.widget_settings_width),
+        Popover::Settings => base.min_width(c.widget_settings_width).expand_in_place(),
         Popover::View => base.min_width(c.widget_menu_min_width),
-        Popover::Countries => base.min_width(c.widget_countries_width),
+        Popover::Countries => base.width(c.widget_countries_width),
         Popover::Time => match (placement.time, shown) {
             (TimeMode::Range { .. }, Some(entry)) if entry.times_for(&placement.options).contains(&TimeKind::Range) => base.width(c.time_popover_width),
             _ => base.min_width(c.widget_menu_min_width),
         },
-        Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).min_width(c.widget_countries_width),
+        Popover::Measure if crate::catalogue::measure(&placement.view).is_none() && crate::catalogue::header_rows(&placement.view).is_some() => base.align(PopoverAlign::Start).width(c.widget_countries_width),
         Popover::Measure => base.align(PopoverAlign::Start).min_width(c.widget_menu_min_width),
     };
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let Some(entry) = shown else {
-            let head = m.heading(popover_name(popover), PopoverHeadingActions { reset: None, delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
+            let head = m.heading(popover_name(popover), PopoverHeadingActions { delete: editing(app).is_some().then_some(REMOVE), close: CLOSE, ..Default::default() });
             if head.delete {
                 acts.push(pages(PagesEvent::Remove(id)));
                 m.scope.close();
@@ -385,7 +385,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         };
         let set = |change: Change| frames(FramesEvent::Set(id, change));
         match popover {
-            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
+            Popover::Settings => settings(m, app, placement, entry, chooser, spot.table.as_ref(), (spot.drilled.as_ref(), &spot.held, spot.sibling.as_ref()), (&folded(spot, placement, entry), spot.controls.measure_label.as_deref(), folded_expand(spot, app.expanded(), editing(app).is_some()).map(|expand| (expand, expand_key(app.keymap(), expand))), spot.drawn_view.as_ref()), acts, &set),
             Popover::View => view_menu(m, placement, spot.drawn_view.as_ref(), acts, &set),
             Popover::Countries => countries(m, app.pages().catalogue(), placement, entry, chooser, spot.drawn_view.as_ref(), acts, &set),
             Popover::Time => time(m, app, placement, entry, acts, &set),
@@ -407,7 +407,7 @@ enum IconAction {
 }
 
 fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
-    let mut entries = vec![(IconAction::Settings, MenuItem::new(crate::shell::WIDGET_SETTINGS).icon(Icon::Settings))];
+    let mut entries = vec![(IconAction::Settings, MenuItem::new(crate::shell::WIDGET_SETTINGS).icon(Icon::Sliders))];
     if can_remove {
         entries.push((IconAction::Remove, MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
     }
@@ -430,7 +430,7 @@ fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu,
     }
 }
 
-fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: Option<egui::Pos2>) {
+pub fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: Option<egui::Pos2>) {
     if let Some(pointer) = pointer.or_else(|| ctx.pointer_hover_pos())
         && pointed_tooltip(ctx, kit, app, spots, chooser, pointer)
     {
@@ -471,8 +471,7 @@ fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             return true;
         }
         if let Some(rect) = spot.controls.menu.filter(|rect| rect.contains(pointer)) {
-            let said = if spot.controls.time.is_none() && timed(app, spot) { format!("{} · {}", popover_name(Popover::Settings), time_reading(kit, app, spot, chooser)) } else { popover_name(Popover::Settings).to_owned() };
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), &said, rect, false);
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), crate::shell::WIDGET_SETTINGS, rect, true);
             return true;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
@@ -657,6 +656,7 @@ fn row_entry<'a>(row: &'a views::choices::Listed, label: &'a str, selected: bool
         accessible: std::borrow::Cow::Borrowed(label),
         search: format!("{} {} {}", label.to_lowercase(), row.key.to_lowercase(), row.group.as_deref().unwrap_or_default().to_lowercase()),
         art: row.art.as_ref().map(|art| &art.handle),
+        swatch: None,
         leading_icon: None,
         note: None,
         selected,
@@ -707,18 +707,15 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
     kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
-pub const DATA: &str = "Data";
-pub const CHART: &str = "Chart";
-pub const WIDGET: &str = "Widget";
 pub const PERCENT: &str = "%";
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
-    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != views::lanes::ORDER && option.name != widget_models::heat::MATRIX_ORDER && option.name != widget_core::legend_toggle::OPTION && option.name != views::flow::PERIOD.name && option.name != views::flow::SINCE.name && option.name != views::flow::UNTIL.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
+    !measured && option.name != views::common::TOP.name && option.name != views::chart::WINDOW.name && option.name != widget_core::legend_toggle::OPTION && option.name != views::flow::PERIOD.name && option.name != views::flow::SINCE.name && option.name != views::flow::UNTIL.name && !matches!(option.kind, OptionKind::Country | OptionKind::Countries)
 }
 
 fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
-    let rank = |option: &&OptionEntry| [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::chart::LEGEND.name].iter().position(|name| *name == option.name).unwrap_or(usize::MAX);
+    let rank = |option: &&OptionEntry| [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::common::NAMES.name, views::chart::LEGEND.name].iter().position(|name| *name == option.name).unwrap_or(usize::MAX);
     chart.sort_by_key(rank);
     chart
 }
@@ -767,7 +764,7 @@ pub fn inherit(catalogue: &app_state::layout::Catalogue, placement: &Placement, 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
     let produced = native_production::produced_view::widget(&view.kind).is_some() && option.name == native_production::produced_view::SPLIT.name;
     let breakdown = crate::catalogue::find(view).is_some_and(|found| found.family == views::Family::Breakdown) && views::breakdown::CHART.contains(&option.name.as_str());
-    let look = option.name == views::common::HIGHLIGHT.name || option.name == views::common::RANK_CHANGES.name;
+    let look = [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::common::NAMES.name].contains(&option.name.as_str());
     look || produced || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
@@ -775,13 +772,8 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
     let (ctx, kit) = (m.ctx(), m.kit.clone());
     let id = config.id;
     let sub = crate::menu::popover(&ctx, &kit, config, add);
-    if ctx.input(|input| input.pointer.interact_pos().is_some_and(|at| sub.rect.contains(at))) {
-        m.scope.keep_open();
-    }
+    m.scope.child(&ctx, &sub);
     if sub.closed {
-        if sub.close_reason == Some(kit_ui::CloseReason::Escape) {
-            m.scope.consume_escape();
-        }
         kit_ui::popover_close(&ctx, id, false);
     }
     Some(sub.inner)
@@ -789,7 +781,8 @@ fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(
 
 fn folded(spot: &Spot, placement: &Placement, entry: &ViewEntry) -> Vec<Popover> {
     let countried = !crate::catalogue::header_replaces_country(&placement.view) && app_state::layout::Catalogue::shown(entry, &placement.options).iter().any(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries));
-    let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some() || crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None).is_some();
+    let measured = crate::catalogue::measure_label(&placement.view, &placement.options).is_some()
+        || (!region_picker(&placement.view) && crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None).is_some());
     let switched = own_views(&placement.view.kind).len() > 1;
     let timed = crate::catalogue::find(&placement.view).is_some_and(|view| crate::catalogue::time_kinds(view).len() > 1);
     let header_drawn = spot.controls.menu.is_some();
@@ -809,6 +802,28 @@ pub fn expand_key(keymap: &app_state::keys::Keymap, expand: widget_core::Expand)
 }
 
 type Folded<'a> = (&'a [Popover], Option<&'a str>, Option<(widget_core::Expand, Option<app_state::keys::Chord>)>, Option<&'a widget_core::ViewDrawn>);
+
+fn region_picker(view: &ViewRef) -> bool {
+    crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == views::lanes::PICKS)
+}
+
+fn add_rows(m: &mut Menu<'_>, placement: &Placement, entry: &ViewEntry, acts: &mut Vec<Act>) {
+    let Some(view) = crate::catalogue::find(&placement.view) else { return };
+    match view.family {
+        views::Family::HeatMatrix if app_state::layout::Catalogue::countries_option(entry).is_some() => {
+            if m.item(&MenuItem::new(ADD_COUNTRY).icon(Icon::Plus)).clicked() {
+                m.ctx().data_mut(|data| data.insert_temp(add_country_key(placement.id), true));
+                acts.push(frames(FramesEvent::Open(placement.id, Popover::Countries)));
+            }
+        }
+        views::Family::HeatLanes if region_picker(&placement.view) => {
+            if m.item(&MenuItem::new("Add Region…").icon(Icon::Plus)).clicked() {
+                acts.push(frames(FramesEvent::Open(placement.id, Popover::Measure)));
+            }
+        }
+        _ => {}
+    }
+}
 
 fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expand, drawn): Folded<'_>, acts: &mut Vec<Act>) {
     for &popover in folded {
@@ -844,11 +859,35 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 }
 
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
-fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption]), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let c = m.kit.c;
+fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, sibling): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], Option<&Placement>), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let id = placement.id;
-    let title = placement.title.clone().unwrap_or_else(|| entry.title.clone());
-    let head = m.heading(&title, PopoverHeadingActions { reset: Some(RESET_WIDGET), delete: editing(app).is_some().then_some(REMOVE), close: CLOSE });
+    let title = placement.title.as_ref().unwrap_or(&entry.title);
+    let catalogue = app.pages().catalogue();
+    let reset = catalogue.reset_target(placement).is_some_and(|target| target != *placement).then_some(RESET_WIDGET);
+    let editing = editing(app).is_some();
+    let actions = PopoverHeadingActions {
+        add: drilled.map(|_| ADD_AS_WIDGET),
+        export: (!editing).then_some(crate::export::dialog::EXPORT_WIDGET),
+        reset,
+        delete: editing.then_some(REMOVE),
+        close: CLOSE,
+    };
+    let head = m.heading(title, actions);
+    if head.add && let Some((root, title)) = drilled {
+        acts.push(pages(match sibling {
+            Some(drawn) => PagesEvent::AddDrawn(Box::new(drawn.clone())),
+            None => PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() },
+        }));
+        m.scope.close();
+    }
+    if head.export {
+        acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
+        if let Some((path, title)) = drilled {
+            let drill = app_state::export::Drill { path: path.clone(), title: title.clone(), drawn: sibling.cloned() };
+            acts.push(Act::app(AppEvent::Export(app_state::export::ExportEvent::Drilled(Some(drill)))));
+        }
+        m.scope.close();
+    }
     if head.reset {
         acts.push(Act::app(AppEvent::ResetWidget(id)));
     }
@@ -861,30 +900,30 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     }
     m.separator();
     folded_rows(m, placement, folded, acts);
-    let catalogue = app.pages().catalogue();
     let resolved = catalogue.resolved(placement);
     let chosen = with_path(&resolved, drilled, &placement.root);
     let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
     let (kinds, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::kinds::section(&option.name).is_some());
-    for (caption, names) in views::table::kinds::SECTIONS {
-        let shown: Vec<&&OptionEntry> = names.iter().filter_map(|name| kinds.iter().find(|option| option.name == *name)).collect();
-        if !shown.is_empty() {
-            m.caption(caption);
-        }
-        for option in shown {
-            let OptionKind::Toggle { default } = option.kind else { continue };
-            let count = table.and_then(|menu| menu.count(&option.name));
-            if let Some(value) = kind_option(m, &option.label, default, resolved.get(&option.name), count) {
-                acts.push(set(Change::Option(option.name.clone(), value)));
+    if !kinds.is_empty() {
+        m.caption("Filters");
+        for &(caption, names) in views::table::kinds::SECTIONS {
+            let options = names.iter().filter_map(|name| kinds.iter().copied().find(|option| option.name == *name));
+            if let Some(change) = toggle_group(m, id, caption, options, &resolved, table) {
+                acts.push(set(change));
             }
         }
     }
-    if !data.is_empty() {
-        m.caption(DATA);
-    }
+    add_rows(m, placement, entry, acts);
+    let board = &native_wars::scoreboard_table::TABLE;
+    let scoreboard = placement.view.kind == board.kind && placement.view.view == board.view;
+    let mut measures = Vec::new();
     for option in data {
         let next = match option.kind {
+            OptionKind::Toggle { .. } if scoreboard => {
+                measures.push(option);
+                continue;
+            }
             OptionKind::Row { unset } | OptionKind::Rows { unset } => rows_option(m, placement, option, unset, chooser),
             _ => control(m, option),
         };
@@ -892,10 +931,18 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
+    if !measures.is_empty() && let Some(change) = toggle_group(m, id, "Measures", measures, &resolved, None) {
+        acts.push(set(change));
+    }
     match table {
         Some(menu) => {
             let (highlight, chart): (Vec<&OptionEntry>, Vec<&OptionEntry>) = chart.into_iter().partition(|option| option.name == views::common::HIGHLIGHT.name);
-            crate::table_menu::columns(m, menu, acts, set);
+            if menu.heads {
+                let on = menu.columns.iter().filter(|column| column.shown).count();
+                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len()) {
+                    crate::table_menu::columns(m, menu, acts, set);
+                }
+            }
             crate::table_menu::table(
                 m,
                 menu,
@@ -918,10 +965,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             );
         }
         None => {
-            if !chart.is_empty() {
-                m.separator();
-                m.caption(CHART);
-            }
             for option in legend_first(chart) {
                 if let Some(value) = control(m, option) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
@@ -930,7 +973,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         }
     }
     m.separator();
-    m.caption(WIDGET);
     let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
@@ -943,31 +985,6 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     campaign_field(m, app, placement, acts, set);
     if let Some(zoom) = zoom_row(m, placement) {
         acts.push(set(Change::Zoom(zoom)));
-    }
-    let export = editing(app).is_none();
-    if !export && drilled.is_none() {
-        return;
-    }
-    m.separator();
-    let buttons = Id::new(("widget buttons", id.0));
-    let (export, rooted) = m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(c.popover_gap) }, |m| {
-        let export = export.then(|| m.button_as(buttons.with("export"), Kind::Secondary, Size::Small, Some(Icon::Upload), crate::export::dialog::EXPORT_WIDGET, true));
-        let rooted = drilled.map(|_| m.button_as(buttons.with("rooted"), Kind::Quiet, Size::Small, Some(Icon::Plus), ADD_AS_WIDGET, true));
-        (export, rooted)
-    });
-    if let (Some(button), Some((root, title))) = (rooted, drilled)
-        && button.clicked()
-    {
-        acts.push(pages(PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() }));
-        m.scope.close();
-    }
-    if export.is_some_and(|button| button.clicked()) {
-        acts.push(Act::app(AppEvent::ExportOf(app_state::export::Target::Widget(app.pages().shown().clone(), id))));
-        if let Some((path, title)) = drilled {
-            let drill = app_state::export::Drill { path: path.clone(), title: title.clone() };
-            acts.push(Act::app(AppEvent::Export(app_state::export::ExportEvent::Drilled(Some(drill)))));
-        }
-        m.scope.close();
     }
 }
 
@@ -1009,6 +1026,10 @@ pub fn chosen_first<'a, T>(rows: &'a [T], chosen: &[&str], key: impl Fn(&T) -> &
     ordered
 }
 
+fn row_order(option: &OptionEntry) -> bool {
+    matches!(option.name.as_str(), views::lanes::ORDER | widget_models::heat::MATRIX_ORDER)
+}
+
 fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, unset: app_state::layout::Unset, chooser: &CountryChooser<'_>) -> Option<OptionValue> {
     use crate::components::picker::{self, PickerConfig, PickerEntry};
     let c = m.kit.c;
@@ -1025,14 +1046,15 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
         None => (&[][..], Some(NOT_READ_YET)),
     };
     let label_of = |key: &str| listed.iter().find(|row| row.key == key).map_or_else(|| key.to_owned(), |row| named(row).into_owned());
-    let unset_label = match (choices.every, multi, unset) {
+    let every = if row_order(option) { Some(("Automatic", "Automatic")) } else { choices.every };
+    let unset_label = match (every, multi, unset) {
         (Some((every, _)), ..) => every.to_owned(),
         (None, true, _) => CLEAR_COUNTRIES.to_owned(),
         (None, false, app_state::layout::Unset::Follow) => automatic(&placement.view, &option.name).map_or_else(|| unset_summary(unset, &option.label), str::to_owned),
         (None, false, _) => CLEAR_COUNTRY.to_owned(),
     };
     let summary = match chosen.as_slice() {
-        [] => choices.every.map_or_else(|| automatic(&placement.view, &option.name).map_or_else(|| unset_summary(unset, &option.label), str::to_owned), |(_, all)| all.to_owned()),
+        [] => every.map_or_else(|| automatic(&placement.view, &option.name).map_or_else(|| unset_summary(unset, &option.label), str::to_owned), |(_, all)| all.to_owned()),
         [one] => label_of(one),
         many => format!("{} {CHOSEN}", many.len()),
     };
@@ -1049,7 +1071,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
     let labels: Vec<std::borrow::Cow<'_, str>> = listed.iter().map(named).collect();
     let rows: Vec<(&views::choices::Listed, &str)> = listed.iter().zip(labels.iter().map(AsRef::as_ref)).collect();
     let mut entries: Vec<PickerEntry<'_>> = Vec::with_capacity(rows.len() + 1);
-    entries.push(picker::unset_entry(&unset_label, Icon::Globe, chosen.is_empty()));
+    entries.push(picker::unset_entry(&unset_label, if row_order(option) { Icon::Undo } else { Icon::Globe }, chosen.is_empty()));
     for (row, label) in chosen_first(&rows, &chosen, |(row, _)| row.key.as_str()) {
         let selected = chosen.contains(&row.key.as_str());
         if chooser.offered(placement.id, &option.name, row, selected) {
@@ -1058,7 +1080,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
     }
     let gone: Vec<String> = if listed.is_empty() { Vec::new() } else { chosen.iter().filter(|&&key| !listed.iter().any(|row| row.key == key)).map(|key| (*key).to_owned()).collect() };
     let head = chosen_head(&option.label, chosen.len());
-    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).min_width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
+    let config = PopoverConfig::new(menu_id, AnchorRect::of(button.rect), &option.label).align(PopoverAlign::End).width(c.widget_countries_width).padding(Vec2::splat(c.widget_menu_pad)).opener(Some(button.id));
     let picker_height = m.kit.menu.picker_row_height * c.picker_shown_rows_count as f32;
     sub_popover(m, config, |s| {
         let action = picker::picker(
@@ -1257,20 +1279,67 @@ fn thousands(n: u64) -> String {
     widget_core::fact::printed(&value, &widget_core::Format::Integer).drawn
 }
 
-fn kind_option(m: &mut Menu<'_>, label: &str, default: bool, value: Option<&OptionValue>, count: Option<u64>) -> Option<OptionValue> {
-    let on = match value {
-        Some(OptionValue::Toggle(on)) => *on,
-        _ => default,
-    };
-    let id = Id::new(("kind option", label));
-    let ink = m.kit.c.overlay_quiet_ink;
-    let (_, flip) = m.setting_row_edited(id.with("use default"), label, None, |m| {
-        if let Some(n) = count {
-            m.text(&thousands(n), TypeRole::Label, ink);
+fn option_group(m: &mut Menu<'_>, placement: PlacementId, caption: &str, on: usize, total: usize) -> bool {
+    let ctx = m.ctx();
+    let key = Id::new(("widget option groups", placement.0));
+    if m.scope.just_opened {
+        ctx.data_mut(|data| data.remove::<Id>(key));
+    }
+    let open = ctx.data(|data| data.get_temp::<Id>(key));
+    let c = m.kit.c;
+    let id = Id::new(("option group", placement.0, caption));
+    let expanded = open == Some(id);
+    let count = format!("{on} / {total}");
+    let (group, ()) = m.disclosure(id, caption, expanded, Height::Row, |m| m.text(&count, TypeRole::Label, c.overlay_quiet_ink));
+    ctx.accesskit_node_builder(id, |node| node.set_description(crate::settings_map::parts_count(on, total)));
+    if group.clicked() {
+        ctx.data_mut(|data| {
+            if expanded {
+                data.remove::<Id>(key);
+            } else {
+                data.insert_temp(key, id);
+            }
+        });
+        ctx.request_repaint();
+    }
+    expanded
+}
+
+fn toggle_group<'a>(m: &mut Menu<'_>, placement: PlacementId, caption: &str, options: impl IntoIterator<Item = &'a OptionEntry>, resolved: &std::collections::BTreeMap<String, OptionValue>, table: Option<&widget_models::table::Menu>) -> Option<Change> {
+    let mut shown = Vec::new();
+    for option in options {
+        let OptionKind::Toggle { default } = option.kind else { continue };
+        let on = match resolved.get(&option.name) {
+            Some(OptionValue::Toggle(on)) => *on,
+            _ => default,
+        };
+        shown.push((option, on));
+    }
+    let on = shown.iter().filter(|(_, enabled)| *enabled).count();
+    if shown.is_empty() || !option_group(m, placement, caption, on, shown.len()) {
+        return None;
+    }
+    let c = m.kit.c;
+    let menu = m.kit.menu;
+    let mut change = None;
+    for (option, on) in shown {
+        let id = Id::new(("group toggle", placement.0, option.name.as_str()));
+        let state = build::RowState { selected: on, check: true, ..Default::default() };
+        let mut style = taffy::Style { padding: build::pad(menu.pad_x, menu.pad_y), ..build::row(menu.gap) };
+        style.padding.left = taffy::prelude::length(menu.pad_x + menu.icon);
+        style.min_size.height = taffy::prelude::length(menu.row_height);
+        let (row, ()) = m.menu_row(id, &state, style, |m, _| {
+            m.label(&option.label, TypeRole::Body, c.row_ink, false);
+            if let Some(n) = table.and_then(|menu| menu.count(&option.name)) {
+                m.text(&thousands(n), TypeRole::Label, c.overlay_quiet_ink);
+            }
+        });
+        chrome_controls::access::pressed(&row, &option.label, on, Availability::Open);
+        if row.clicked() {
+            change = Some(Change::Option(option.name.clone(), OptionValue::Toggle(!on)));
         }
-        m.switch(id, on, label, Availability::Open)
-    });
-    flip.to.map(OptionValue::Toggle)
+    }
+    change
 }
 
 fn count_text(value: f64) -> String {
@@ -1336,9 +1405,17 @@ pub const CHOOSE_BY: &str = "Choose Countries By";
 pub const MEMBERS: &str = "Members";
 const MULTI_MODES: &[(MultiMode, &str)] = &[(MultiMode::Top, TOP_COUNTRIES), (MultiMode::Choose, CHOOSE_COUNTRIES), (MultiMode::Groups, GROUPS)];
 
+fn add_country_key(placement: PlacementId) -> Id {
+    Id::new(("add country from settings", placement.0))
+}
+
 fn country_options<'e>(entry: &'e ViewEntry, placement: &Placement) -> impl Iterator<Item = &'e OptionEntry> {
     let header = crate::catalogue::header_rows(&placement.view).map(|(spec, _)| spec.name);
-    app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(move |option| matches!(option.kind, OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. }) && Some(option.name.as_str()) != header)
+    app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(move |option| match option.kind {
+        OptionKind::Country | OptionKind::Countries => true,
+        OptionKind::Row { .. } | OptionKind::Rows { .. } => Some(option.name.as_str()) != header && !row_order(option),
+        _ => false,
+    })
 }
 
 fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {
@@ -1348,7 +1425,7 @@ fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn retried(action: &crate::components::picker::PickerAction, acts: &mut Vec<Act>) -> bool {
+pub(crate) fn retried(action: &crate::components::picker::PickerAction, acts: &mut Vec<Act>) -> bool {
     use crate::components::picker::PickerAction;
     match action {
         PickerAction::Retry => acts.push(Act::RetryCountries),
@@ -1386,7 +1463,7 @@ fn multi_mode_bar(m: &mut Menu<'_>, placement: &Placement, mode: MultiMode) -> O
     padded(m, |m| m.segments(id, &Segments::new(CHOOSE_BY, &labels, at).full())).map(|chosen| MULTI_MODES[chosen].0).filter(|chosen| *chosen != mode)
 }
 
-fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool, error: Option<&'a str>, gone: &'a [String], autofocus: bool, retry: bool) -> crate::components::picker::PickerConfig<'a> {
+pub(crate) fn country_picker_config<'a>(id: Id, max_height: f32, multi: bool, loading: bool, error: Option<&'a str>, gone: &'a [String], autofocus: bool, retry: bool) -> crate::components::picker::PickerConfig<'a> {
     crate::components::picker::PickerConfig {
         id,
         search_label: crate::header::FIND_COUNTRY,
@@ -1523,22 +1600,28 @@ pub const NONE: &str = "None";
 #[expect(clippy::too_many_arguments, reason = "multi-country picker draws mode tabs, chosen chips and inline country list")]
 fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placement: &Placement, entry: &ViewEntry, option: &OptionEntry, chooser: &CountryChooser<'_>, (max_height, drawn): (f32, Option<&widget_core::ViewDrawn>), acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     use crate::components::picker::{self, ChosenCountry};
-    let c = m.kit.c;
     let ctx = m.ctx();
     let mode_key = Id::new(("multi country mode", placement.id.0, option.name.as_str()));
+    let adding_key = Id::new(("adding a country", placement.id.0, option.name.as_str()));
+    let from_settings = ctx.data_mut(|data| data.remove_temp::<bool>(add_country_key(placement.id))).unwrap_or(false);
+    if m.scope.just_opened || from_settings {
+        ctx.data_mut(|data| data.insert_temp(adding_key, from_settings));
+    }
     let grouped = placement.countries.group().is_some();
     let chosen: Vec<&str> = match placement.options.get(&option.name) {
         Some(OptionValue::Countries(tags)) => tags.iter().map(String::as_str).collect(),
         _ => Vec::new(),
     };
-    let opening = if grouped {
+    let opening = if from_settings {
+        MultiMode::Choose
+    } else if grouped {
         MultiMode::Groups
     } else if chosen.is_empty() && shows_top(entry) {
         MultiMode::Top
     } else {
         MultiMode::Choose
     };
-    let mut mode = if grouped || m.scope.just_opened { opening } else { ctx.data(|data| data.get_temp::<MultiMode>(mode_key)).unwrap_or(opening) };
+    let mut mode = if m.scope.just_opened || from_settings { opening } else { ctx.data(|data| data.get_temp::<MultiMode>(mode_key)).unwrap_or(opening) };
     if let Some(switched) = multi_mode_bar(m, placement, mode) {
         mode = switched;
         if switched == MultiMode::Top && !chosen.is_empty() {
@@ -1553,10 +1636,6 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
         MultiMode::Groups => return group_choice(m, placement, chooser, max_height, acts, set),
         MultiMode::Top => return top_countries(m, catalogue, placement, entry, chooser, drawn, acts, set),
         MultiMode::Choose => {}
-    }
-    let adding_key = Id::new(("adding a country", placement.id.0, option.name.as_str()));
-    if m.scope.just_opened {
-        ctx.data_mut(|data| data.insert_temp(adding_key, false));
     }
     let adding = ctx.data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
     if chosen.is_empty() && !adding {
@@ -1595,10 +1674,12 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
     let config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), max_height, true, pending && chooser.list.is_empty(), error.as_deref(), &gone, true, true);
     let action = picker::picker(m, config, &entries);
     if let Some(action) = action.filter(|action| !retried(action, acts)) {
+        if grouped {
+            acts.push(set(Change::Countries(Countries::Follow)));
+        }
         let next = apply_picker_action(action, true, &chosen, OptionValue::Country, OptionValue::Countries);
         acts.push(set(Change::Option(option.name.clone(), next)));
     }
-    let _ = c;
 }
 
 fn group_rows(held: Option<&crate::groups::Held>, hour: i32) -> Vec<(Group, String)> {
@@ -2086,6 +2167,13 @@ pub(crate) mod tests {
         assert_eq!(held("factories"), ["types", "split"]);
         assert_eq!(held("air-force-size"), ["ownership", "split"]);
         assert_eq!(held("territory"), ["rule"]);
+        for entry in &built.views {
+            let placement = built.placement(&entry.view, app_state::layout::PlacementId(1), None).unwrap();
+            for option in entry.options.iter().filter(|option| matches!(option.name.as_str(), views::lanes::ORDER | widget_models::heat::MATRIX_ORDER)) {
+                assert!(in_settings(&entry.view, option), "the {} control belongs in widget settings", option.label);
+                assert!(!super::country_options(entry, &placement).any(|other| other == option), "ordering rows must not repeat the picker in the countries chip");
+            }
+        }
         let ranked: Vec<TimeKind> = time_modes(&[TimeKind::Follow, TimeKind::Pin]).map(|(kind, ..)| kind).collect();
         assert_eq!(ranked, [TimeKind::Follow, TimeKind::Pin], "the time menu lists only the modes its view offers");
         assert_eq!(time_modes(&[TimeKind::Follow, TimeKind::Pin]).map(|(_, label, _)| label).collect::<Vec<_>>(), [LIVE, PIN_TO_A_DATE]);
@@ -2115,13 +2203,82 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn feed_filters_expand_by_group_and_change_in_place_from_the_keyboard() {
+        check_group("event-feed", "Events", "Air Ace Events", "World News", Some("War Declared"));
+    }
+
+    #[test]
+    fn the_scoreboard_keeps_rank_by_outside_the_keyboard_operable_measures_group() {
+        let entry = &native_wars::scoreboard_table::TABLE;
+        let off = entry.options.iter().find(|option| matches!(option.kind, views::OptionKind::Toggle { default: false })).unwrap();
+        let on = entry.options.iter().find(|option| matches!(option.kind, views::OptionKind::Toggle { default: true })).unwrap();
+        check_group(entry.kind, "Measures", off.label, on.label, None);
+    }
+
+    fn check_group(kind: &str, group: &str, off: &str, on: &str, other: Option<&str>) {
+        let app = crate::chrome::tests::listed_app(&[], &[]);
+        let placement = app.pages().catalogue().placement(&ViewRef { kind: kind.into(), view: "default".into() }, PlacementId(1), None).unwrap();
+        let entry = app.pages().catalogue().view(&placement.view).unwrap();
+        let option = entry.options.iter().find(|option| option.label == off).unwrap();
+        let chooser = CountryChooser { list: &[], rows: None, shown: None, name: &|_, _| None };
+        let spot = Spot {
+            placement: placement.id,
+            title: entry.title.clone(),
+            rect: egui::Rect::from_min_size(egui::pos2(20.0, 140.0), egui::vec2(500.0, 450.0)),
+            controls: SpotControls::default(),
+            drilled: None,
+            held: Vec::new(),
+            drawn_view: None,
+            sibling: None,
+            table: None,
+        };
+        let (styled, ctx) = kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let frame = |events| {
+            let mut acts = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 550.0))), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |_| widget_popover(&ctx, &kit, &app, &spot, &placement, Popover::Settings, &chooser, &mut acts));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect();
+            (acts, labels)
+        };
+        frame(Vec::new());
+        let (_, labels) = frame(Vec::new());
+        assert!(labels.iter().any(|label| label == group) && !labels.iter().any(|label| label == off), "{kind} opens on groups");
+        if kind == native_wars::scoreboard_table::TABLE.kind {
+            assert!(labels.iter().any(|label| label == native_wars::scoreboard_table::RANK_BY.label));
+        }
+        let disclosure = Id::new(("option group", placement.id.0, group));
+        let top = || {
+            let menu = crate::menu::sheets(&ctx).pop().unwrap();
+            let row = menu.laid.shown(disclosure).expect("the group stays visible");
+            menu.origin.1 + row.y0
+        };
+        let before = top();
+        ctx.memory_mut(|memory| memory.request_focus(disclosure));
+        frame(vec![key(egui::Key::Enter)]);
+        frame(Vec::new());
+        let (_, labels) = frame(Vec::new());
+        assert_eq!(top(), before, "opening {group} must keep its row under the pointer");
+        assert!(labels.iter().any(|label| label == off) && !labels.iter().any(|label| Some(label.as_str()) == other), "only the chosen group opens");
+        ctx.memory_mut(|memory| memory.request_focus(Id::new(("group toggle", placement.id.0, option.name.as_str()))));
+        let (acts, _) = frame(vec![key(egui::Key::Enter)]);
+        assert_eq!(acts, [frames(FramesEvent::Set(placement.id, Change::Option(option.name.clone(), OptionValue::Toggle(true))))]);
+        assert!(frame(Vec::new()).1.iter().any(|label| label == on), "another option can be changed immediately");
+    }
+
+    #[test]
     fn the_page_menu_holds_moves_at_the_ends_and_delete_on_the_only_page_with_its_reason() {
-        let held = |index: usize, count: usize| page_menu(index, count, "Delete?").into_iter().filter(|(_, item)| item.disabled).map(|(action, item)| (action, item.hint)).collect::<Vec<_>>();
+        let held = |index: usize, count: usize| page_menu(index, count, "Delete?", false).into_iter().filter(|(_, item)| item.disabled).map(|(action, item)| (action, item.hint)).collect::<Vec<_>>();
         assert_eq!(held(0, 3), [(PageAction::MoveUp, None)], "the first page cannot move up");
         assert_eq!(held(2, 3), [(PageAction::MoveDown, None)], "the last page cannot move down");
         assert_eq!(held(1, 3), [], "a middle page holds nothing");
         assert_eq!(held(0, 1), [(PageAction::MoveUp, None), (PageAction::MoveDown, None), (PageAction::Delete, Some(KEEP_ONE_PAGE))], "the only page keeps Delete held with its reason for the hover");
-        assert_eq!(page_menu(0, 3, "")[0].1.key, Some(app_state::keys::RENAME_KEY), "Rename shows its key");
+        let clean = page_menu(0, 3, "", false);
+        assert_eq!(clean[0].1.key, Some(app_state::keys::RENAME_KEY), "Rename shows its key");
+        assert!(clean.iter().all(|(action, _)| *action != PageAction::Reset));
+        assert!(page_menu(0, 3, "", true).iter().any(|(action, item)| *action == PageAction::Reset && item.confirm.is_some()), "changed pages offer Reset with confirmation");
     }
 
     #[test]
@@ -2268,6 +2425,7 @@ pub(crate) mod tests {
             drilled: None,
             held: Vec::new(),
             drawn_view: None,
+            sibling: None,
             controls: SpotControls {
                 grip: None,
                 menu: Some(menu),

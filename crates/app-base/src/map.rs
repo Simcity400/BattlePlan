@@ -134,10 +134,16 @@ struct Held {
     host: Host,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Host {
     pub muted: bool,
     pub diagnostics: bool,
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self { muted: true, diagnostics: false }
+    }
 }
 
 #[derive(Default)]

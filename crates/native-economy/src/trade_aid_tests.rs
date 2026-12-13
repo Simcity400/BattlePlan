@@ -173,7 +173,7 @@ fn lend_lease_balance_sums_each_countrys_histories_and_lists_roster_countries_at
     assert_eq!(cell(h0, "MNN#1", INDUSTRY_SENT), &Cell::Value(Value::known(Fixed::ZERO)), "on a war roster without a history: a recorded zero");
     for key in [INDUSTRY_RECEIVED, INDUSTRY_SENT, FUEL_RECEIVED, FUEL_SENT] {
         let format = &h0.table.columns()[h0.table.column(key).unwrap()].format;
-        assert_eq!(format, &widget_data::Format::Number(widget_data::NumberFormat::new(2).fixed()), "{key}: one precision down the column, 8,000.00 beside 2,419.71");
+        assert_eq!(format, &widget_data::Format::Number(widget_data::NumberFormat::new(2).fixed()), "{key}: the stored format keeps its two-place setting");
     }
     assert_eq!(h0.population.unplaced, 3, "the unlinked history, the unlinked roster entry and the unheld slot 7");
     assert!(h0.population.refused.as_ref().is_some_and(|why| why.as_str().contains("1 lend-lease histories name a country with no identity")));
@@ -215,7 +215,7 @@ fn lend_lease_balance_view_sets_received_against_sent_for_the_chosen_measure() {
     assert_eq!(side(&industry, "PQQ#2", bars_col::LEFT), value(100_000, 5), "received on the left");
     let format = &industry.rows.columns()[industry.rows.column(bars_col::RIGHT).unwrap()].format;
     let shown = |raw: i128| widget_data::format::format_shown(widget_data::Fixed::new(raw, 5).unwrap(), format).unwrap();
-    assert_eq!([shown(800_000_000), shown(157_009_000), shown(2_465_960_000)], ["8,000.00", "1,570.09", "24,659.60"], "one quantity shows one precision at every magnitude; the hover keeps every recorded digit");
+    assert_eq!([shown(800_000_000), shown(157_009_000), shown(2_465_960_000)], ["8,000", "1,570", "24,659"], "large totals display whole units");
 
     let fuel = project(&BALANCE_VIEW.options([("measure".to_owned(), OptionValue::Choice(Arc::from("fuel")))]).unwrap());
     assert_eq!(side(&fuel, "KRR#0", bars_col::RIGHT), value(3_000_000, 5));

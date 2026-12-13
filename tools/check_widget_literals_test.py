@@ -159,6 +159,10 @@ pub fn row(ui: &mut Ui, m: &mut Menu<'_>, c: &ChromeStyle) {
     let tall = c.field_height + c.popover_action_size;
     m.hit(id, Look::Segment { selected: true }, sense, style, |_, _| {});
     m.add(style, Kind::Switch { value, live });
+    ui.button("Open");
+    ui.small_button("Close");
+    ui.menu_button("More", |_| {});
+    ui.add(egui::Button::new("Apply"));
     let quoted = "ui.checkbox( and Look::Row";
     // ui.checkbox(&mut on, "in a comment") and c.field_height
     m.hit(id, Look::Bare, sense, style, |_, _| {});
@@ -181,6 +185,10 @@ class Controls(unittest.TestCase):
             (6, "control size .popover_action_size"),
             (7, "control look Look::Segment"),
             (8, "control look Kind::Switch"),
+            (9, "egui control ui.button"),
+            (10, "egui control ui.small_button"),
+            (11, "egui control ui.menu_button"),
+            (12, "egui control egui::Button::new"),
         ])
 
     def test_the_kit_and_tests_are_left_out_and_every_ui_crate_is_read(self):

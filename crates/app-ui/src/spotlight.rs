@@ -143,15 +143,17 @@ impl Paint<'_> {
         b.rect(Key::of("inspect ring"), outer, &RectStyle::fill(Color::TRANSPARENT).radius(cut.radius + ring).stroke(ring, faded(focus, c.inspect_ring_opacity)));
         b.rect(Key::of("inspect box"), cut.rect, &RectStyle::fill(faded(focus, c.inspect_fill_opacity)).radius(cut.radius).stroke(c.inspect_stroke * s, mixed(focus, white, c.inspect_mix_ratio)));
         let style = self.cx.ty(scene_style::TypeRole::Label);
-        let shaped = self.cx.text.shape(label, &style, None);
         let (pad_x, pad_y) = (c.text_tooltip_pad_x * s, c.text_tooltip_compact_pad_y * s);
+        let shaped = self.cx.text.shape(label, &style, Some((self.screen.width() - pad_x - pad_x).max(0.0)));
         let (width, height) = (shaped.width + pad_x + pad_x, style.line_height + pad_y + pad_y);
         let gap = c.inspect_label_gap * s;
         let below = cut.rect.y0 < c.inspect_flip_below * s;
         let top = if below { cut.rect.y1 + gap } else { cut.rect.y0 - gap - height };
-        let chip = Rect::new(cut.rect.x0, top, cut.rect.x0 + width, top + height);
-        let radius = self.cx.radius(c.chip_radius);
-        b.rect(Key::of("inspect chip"), chip, &RectStyle::fill(self.cx.ink(c.overlay_plate)).radius(radius).stroke(c.control_stroke * s, self.cx.ink(c.overlay_edge)));
+        let left = cut.rect.x0.min(self.screen.x1 - width).max(self.screen.x0);
+        let top = top.min(self.screen.y1 - height).max(self.screen.y0);
+        let chip = Rect::from_size(left, top, width, height);
+        let paint = chrome_controls::scene::Paint { c, tokens: self.cx.tokens, scale: s, opacity: 1.0 };
+        chrome_controls::scene::floating_surface(b, &paint, Key::of("inspect chip"), chip, scene_style::FloatingSurface::Hover, self.cx.radius(c.tooltip_radius), Some(c.tooltip_elevation));
         let baseline = f32::midpoint(chip.y0, chip.y1) + f32::midpoint(shaped.ascent - shaped.descent, 0.0);
         b.text(Key::of("inspect label"), Point::new((chip.x0 + pad_x).round(), baseline.round()), &shaped, self.cx.ink(c.overlay_ink));
     }

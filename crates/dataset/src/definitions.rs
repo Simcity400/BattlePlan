@@ -636,6 +636,10 @@ pub trait DefinitionSource: Send + Sync {
         Ok(matches!(self.event(token)?, Some(event) if event.hidden))
     }
 
+    fn ace_event(&self, _token: &str) -> Result<bool, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn decision_icon(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -820,10 +824,6 @@ impl Definitions {
 
     pub fn has_source(&self) -> bool {
         matches!(self.backing, Backing::Source(_))
-    }
-
-    pub fn choosing_pictures(&self, pictures: Arc<ChoosePicture>) -> Self {
-        Self { backing: self.backing.clone(), pictures: Some(pictures), pictures_has_caches: None, pictures_release: None, design_cache: Arc::default() }
     }
 
     pub fn choosing_pictures_with_release(&self, pictures: Arc<ChoosePicture>, has_caches: Arc<HasPictureCaches>, release: Arc<ReleasePictures>) -> Self {
@@ -1055,6 +1055,10 @@ impl Definitions {
 
     pub fn event_hidden(&self, token: &str) -> bool {
         self.source().and_then(|source| source.event_hidden(token)).unwrap_or(false)
+    }
+
+    pub fn ace_event(&self, token: &str) -> Result<bool, String> {
+        self.source()?.ace_event(token)
     }
 
     pub fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
