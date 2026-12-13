@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use dataset::State;
 use game_model::air_missions::MISSIONS as MISSION_COUNT;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use widget_data::frame::Total;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Format, Reason, TextValue, Value};
 use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
@@ -13,6 +16,8 @@ const READS: &[Read] = &[Read { dataset: &MISSIONS, params: &[] }, views::series
 const CHOOSE: &str = "Choose a country to see its air missions.";
 const MISSING: &str = "Air missions were not recorded";
 const ABSENT: &str = "Not recorded for this region at this hour";
+const UNSUMMED: &str = "The wings in all regions do not fit one figure";
+pub const WINGS_UNIT: &str = "Wings";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
@@ -65,9 +70,10 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, beside: 
             (col, b.figure(&spec.key, &spec.label, Format::Integer).unit("Aircraft").absent(absent.clone()).id())
         })
         .collect();
-    let wings_id = b.figure("wings", "Wings", Format::Integer).unit("Wings").absent(absent.clone()).id();
+    let wings_id = b.figure("wings", "Wings", Format::Integer).absent(absent.clone()).id();
     b.sort(wings_id, Direction::Descending);
 
+    let mut wings = Vec::with_capacity(rows.len());
     for &row in &rows {
         let key = t.rows()[row].key.as_str();
         let mut r = b.row(key).who(region_id, Who::new(region_text(t, row, name_col)));
@@ -80,11 +86,17 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, beside: 
             r = r.value(id, value);
         }
         let wings_val = t.cell(row, wings_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
+        wings.push(wings_val.clone());
         r.value(wings_id, wings_val);
     }
-    let why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("No air wing of {name} flies a mission at this hour"));
+    let why = views::series::Labels::of(beside).tag_name(tag);
     b.empty("No Active Air Missions", why.as_deref());
-    b.build().map_err(views::not_built)
+    let model = b.build().map_err(views::not_built)?;
+    if rows.is_empty() {
+        return Ok(model);
+    }
+    let value = Value::sum(wings.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED)));
+    Valid::new(model.into_model().totalled(Total { value, format: Format::Integer, unit: Some(Arc::from(WINGS_UNIT)), out: None })).map_err(views::not_built)
 }
 
 pub static DEFAULT: View = View {

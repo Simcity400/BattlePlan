@@ -31,6 +31,18 @@ const TRAITS_LABEL: &str = "Traits";
 pub const HELD_BEFORE: &str = "Held before";
 pub const GAINED: &str = "Gained";
 pub const UNDATED: &str = "Date not recorded";
+pub const TRAITS_LISTED: usize = 3;
+
+fn capped(mut lines: Vec<TipLine>) -> Vec<TipLine> {
+    let more = lines.len().saturating_sub(TRAITS_LISTED);
+    if more > 0 {
+        lines.truncate(TRAITS_LISTED);
+        if let Ok(text) = Text::new(format!("+{more} More")) {
+            lines.push(TipLine::text(TRAITS_LABEL, TextValue::Known(text)).indent());
+        }
+    }
+    lines
+}
 
 fn unresolved(fought: &Value, won: &Value, lost: &Value) -> Value {
     let (Some(f), Some(w), Some(l)) = (fought.measured(), won.measured(), lost.measured()) else {
@@ -193,7 +205,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             commander = commander.art(portrait.clone());
         }
         if let Some(rank) = text(t, row, rank).text() {
-            commander = commander.note(rank.as_str());
+            commander = commander.sub(TextValue::Known(rank.clone()));
         }
         let named = owner.as_deref().and_then(|owner| labels.tag_name(owner)).and_then(|name| Text::new(name).ok());
         let mut flagged = Who::new(named.map_or(tag, TextValue::Known));
@@ -211,7 +223,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             }
             _ => {
                 r = r.icons(strip, held.remove(key).unwrap_or_default());
-                dated.remove(key).unwrap_or_default()
+                capped(dated.remove(key).unwrap_or_default())
             }
         };
         let [f, w, l] = battles.counts(key);
@@ -248,3 +260,18 @@ pub static LAND: View = View {
     choose: None,
     program: Program::Stamped(views::Stamped::Table(generals)),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commanders_card_lists_three_traits_and_counts_the_rest() {
+        let line = |name: &str| TipLine::text(name, TextValue::Known(Text::new(GAINED).unwrap())).indent();
+        let five: Vec<TipLine> = ["A", "B", "C", "D", "E"].map(line).into();
+        let labels: Vec<String> = capped(five).iter().map(|t| format!("{} {:?}", t.label, t.figure)).collect();
+        assert_eq!(labels.len(), TRAITS_LISTED + 1, "{labels:?}");
+        assert!(labels[TRAITS_LISTED].starts_with(TRAITS_LABEL) && labels[TRAITS_LISTED].contains("+2 More"), "{labels:?}");
+        assert_eq!(capped(["A", "B", "C"].map(line).into()).len(), 3, "three traits are listed whole");
+    }
+}

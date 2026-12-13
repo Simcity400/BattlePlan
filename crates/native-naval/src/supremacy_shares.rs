@@ -28,13 +28,13 @@ pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its naval supremacy";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 const UNRANKED_WHY: &str = "A region's naval scores are not recorded at this hour.";
-const MEASURED: &str = "Measured";
-const MEASURED_TEXT: &str = "Each side's naval dominance, with the enemy's counted at no less than the sea terrain's minimum, as the game counts control";
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const REGION_NAME_ABSENT: &str = "This recording does not hold this region's name";
 const PICKED_NAME_ABSENT: &str = "The recording's sea regions do not name this region at this hour";
 pub const CONTROL_LABEL: &str = "Control";
+pub const FRIENDLY_PAINT: Paint = Paint::Series(0);
+pub const ENEMY_PAINT: Paint = Paint::Series(1);
 pub const FRIENDLY_CONTROL: &str = "Friendly control";
 pub const ENEMY_CONTROL: &str = "Enemy control";
 pub const CONTESTED: &str = "Contested";
@@ -274,17 +274,14 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         control: no_activity(),
     });
 
-    let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
-    let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let parts = [
-        PartSpec::new(PART_FRIENDLY, format!("{} And Friends", viewer.label), friendly_paint),
-        PartSpec::new(PART_ENEMY, format!("Enemies Of {}", viewer.label), enemy_paint),
+        PartSpec::new(PART_FRIENDLY, format!("{} And Friends", viewer.label), FRIENDLY_PAINT),
+        PartSpec::new(PART_ENEMY, format!("Enemies Of {}", viewer.label), ENEMY_PAINT),
     ];
 
     let share = Format::Number(NumberFormat::new(widget_data::format::DEFAULT_PERCENT_DECIMALS).fixed().percent(Percent::Points));
     let mut b = BarsBuilder::shares(hour, "Dominance Share", share, &parts);
-    b.unit("Naval Dominance").readout_header(SHIPS).empty_because("No Active Sea Regions", &format!("{} and its enemies contest no sea region at this date", viewer.label)).status(CONTROL_LABEL);
-    let measured = TextValue::Known(Text::new(MEASURED_TEXT).expect("a fixed sentence is text"));
+    b.unit("Naval Dominance").readout_header(SHIPS).empty_because("No Active Sea Regions", &viewer.label).status(CONTROL_LABEL);
     if unranked {
         b.unranked(UNRANKED_WHY);
     }
@@ -297,8 +294,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
         )
         .readout(Readout::of(entry.readout))
-        .status(entry.control)
-        .fact(MEASURED, measured.clone());
+        .status(entry.control);
     }
     b.build().map_err(views::not_built)
 }
@@ -462,6 +458,7 @@ mod tests {
         let enemy_col = model.rows.column("part:enemy").unwrap();
         let readout_col = model.rows.column(col::READOUT).unwrap();
 
+        assert_eq!((model.rows.columns()[friendly_col].paint, model.rows.columns()[enemy_col].paint), (Some(FRIENDLY_PAINT), Some(ENEMY_PAINT)), "each side keeps one colour whichever country is followed, as the timeline keys it");
         assert_eq!(model.rows.cell(0, whole_col), &Cell::Value(share_pct(100_000)));
         assert_eq!(model.rows.cell(0, friendly_col), &Cell::Value(share_pct(0)));
         assert_eq!(model.rows.cell(0, enemy_col), &Cell::Value(share_pct(100_000)));

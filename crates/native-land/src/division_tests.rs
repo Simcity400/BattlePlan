@@ -245,6 +245,10 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     let stat = model.columns().iter().position(|c| &*c.key == "soft-attack").unwrap();
     assert!(matches!(model.rows().cell(0, stat).value(), Some(Value::NotRecorded(why)) if why.as_str() == "This recording was made before the recorder kept division designer stats"), "a recording without the designer's inputs says it was made before they were recorded");
     assert!(model.look(model.columns().iter().position(|c| &*c.key == "defense").unwrap()).optional, "every other stat is in the columns menu");
+    let look = |key: &str| model.look(model.columns().iter().position(|c| &*c.key == key).unwrap());
+    assert!(look("soft-attack").optional, "designer stats the recording does not hold wait in the columns menu, never shown as columns not recorded");
+    assert!(["width", "manpower", "training-time"].iter().all(|key| !look(key).optional), "the stats it does hold take the room instead");
+    assert_eq!(look("priority").tone, widget_models::table::Tone::Secondary, "a priority most templates leave at its default reads quietly");
     let detail = model.rows().info(0).detail.as_ref().expect("a template row opens the division designer");
     let shown = crate::template_view::TemplateShown::of(&detail.subject).expect("the row names its template");
     assert_eq!((&*detail.detail, shown.template, shown.hour, shown.stats.len()), (crate::template_view::DETAIL, 501, 1, designer.len()));
@@ -742,13 +746,25 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     assert_eq!(division.len(), 1, "a division's row carries no order details, only its equipment needs");
     assert!(matches!(&division[0], (label, widget_models::table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
-    assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
+    assert_eq!(rows[0], "o9002", "orders in queue order");
+    assert_eq!(rows.iter().filter(|key| key.starts_with("o9001/")).count(), 2, "each order with its divisions beneath");
+    let training_of = |key: &str| match model.rows().cell(model.rows().position(&RowKey::from(key)).unwrap(), model.column("training").unwrap()) {
+        widget_models::table::TableCell::Figure(f) => f.value.measured(),
+        other => panic!("training is a figure: {other:?}"),
+    };
+    let under: Vec<_> = rows.iter().filter(|key| key.starts_with("o9001/")).map(|key| training_of(key)).collect();
+    assert!(under.windows(2).all(|pair| pair[0] <= pair[1]), "an order's divisions lead with the least trained: {under:?}");
     assert!(model.rows().info(0).open, "the first order is open");
     assert_eq!(model.spec().end_note.as_deref(), Some("3 Divisions"), "the foot counts the divisions, not the orders that group them");
     assert_eq!(model.spec().bars, widget_models::table::BarsMode::All, "equipment draws its bar as training does");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("o9001"));
     let training = model.column("training").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Descending)));
+    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_data::Direction::Ascending)), "the divisions furthest from ready lead");
+    let note = |row: usize| match model.rows().cell(row, model.column("division").unwrap()) {
+        widget_models::table::TableCell::Who(who) => who.note.as_ref().map(|n| n.as_str().to_owned()),
+        other => panic!("a division is named: {other:?}"),
+    };
+    assert!(note(2).is_some_and(|n| n.contains(" Divisions \u{b7} ") || n.contains(" Division \u{b7} ")), "an order's row says how many divisions it trains and how far their training has come: {:?}", note(2));
     let equipment = model.column("equipment").unwrap();
     assert!(matches!(model.rows().cell(3, equipment), widget_models::table::TableCell::Figure(f) if f.value == fixed(5_000_000)));
     let manpower = model.column("manpower").unwrap();
