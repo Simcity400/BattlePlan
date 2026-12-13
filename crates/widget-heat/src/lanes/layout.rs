@@ -126,6 +126,7 @@ pub struct PlacedLane {
     pub name: Option<(f32, f32, ShapedText, Color)>,
     pub name_shown: Shown,
     pub name_band: Rect,
+    pub cue: Option<(f32, ShapedText, Color)>,
     pub remove: Rect,
     pub track: Rect,
     pub done: Vec<PlacedTile>,
@@ -635,6 +636,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         name: None,
         name_shown: Shown::Exact,
         name_band: Rect::default(),
+        cue: None,
         remove: Rect::default(),
         track: Rect::default(),
         done: Vec::new(),
@@ -665,7 +667,9 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         _ => name_band.x1 - st.pad,
     };
     let flag = art.as_ref().is_some_and(|(_, a)| a.is_flag());
-    let shaped = cx.fit_name(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size), flag, g.names);
+    let cue = m.spec.0.drill.as_ref().and_then(|d| d.part(key.as_str())).map(|_| widget_core::paint::drill_cue(cx));
+    let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let shaped = cx.fit_name(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size - cue_w), flag, g.names);
     let x_after = (x + shaped.width + st.flag_gap).round();
     let remove = if m.spec.0.drilled() { Rect::default() } else { Rect::from_size(x_after, f32::midpoint(band_h, -st.remove_size).round(), st.remove_size, st.remove_size) };
     let track = Rect::new(g.plot.x0, if g.stacked { g.label_h } else { st.track_inset }, g.plot.x1, height - st.track_inset);
@@ -725,6 +729,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         name: Some((x, band_h, shaped, ink)),
         name_shown: Shown::of(name.look),
         name_band,
+        cue: cue.map(|(t, ink)| ((value_room - t.width).round(), t, ink)),
         remove,
         art,
         art_unshown,

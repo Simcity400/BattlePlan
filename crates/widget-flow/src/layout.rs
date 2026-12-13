@@ -406,13 +406,16 @@ struct Label<'a> {
     named: bool,
     names: FlagSet,
     counted: Option<usize>,
+    drills: bool,
 }
 
 fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f32, l: &Label<'_>) {
     let cx = pen.cx;
     let st = &cx.styles.flow;
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let avail = (room - flag - st.label_gap - st.label_gap).max(0.0);
+    let cue = l.drills.then(|| widget_core::paint::drill_cue(cx));
+    let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let avail = (room - flag - st.label_gap - st.label_gap - cue_w).max(0.0);
     let min_name = st.name_min_width.min(avail);
     let fig_max = (avail - min_name).max(0.0);
     let room_beside = |figure: &ShapedText| (avail - figure.width).max(0.0);
@@ -462,7 +465,10 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     if name.width > 0.0 {
         pen.text(x, row, name, name_ink);
     }
-    pen.text(end - figure.width, row, figure, fig_ink);
+    if let Some((text, ink)) = cue {
+        pen.text(end - text.width, row, text, ink);
+    }
+    pen.text(end - cue_w - figure.width, row, figure, fig_ink);
     pen.shows("name", Shown::of(l.name.look));
     pen.shows("figure", Shown::of(l.figure.look));
 }
@@ -592,7 +598,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()) },
+            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()), drills: matches!(&e.end, End::Node(k) if m.spec.0.drill.as_ref().is_some_and(|d| d.part(k.as_str()).is_some())) },
         );
     }
     pen.marks.push(Mark::Follow(None));

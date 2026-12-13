@@ -592,6 +592,9 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         if line.open.is_some() {
             chrome += st.chevron_width + st.chevron_gap;
         }
+        if crate::model::detail_of(&t.rows()[line.index]).is_some_and(|(endpoint, _)| cx.offers(endpoint)) {
+            chrome += widget_core::paint::drill_cue_width(cx);
+        }
         if lane.flag.is_some() {
             chrome += st.flag_w + st.media_gap;
         } else if lane.icon.is_some() {
@@ -1018,6 +1021,14 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     if hovered {
         m.push(Mark::Band(band));
     }
+    let acts = c.model.lanes.row(lane.key).and_then(crate::model::detail_of).is_some_and(|(endpoint, _)| cx.offers(endpoint));
+    let right = if acts {
+        let (cue, ink) = widget_core::paint::drill_cue(cx);
+        m.push(Mark::Text { origin: Tween::from(Point::new((right - cue.width).round(), widget_core::ctx::baseline(0.0, h, &cue))), text: cue, ink });
+        right - widget_core::paint::drill_cue_width(cx)
+    } else {
+        right
+    };
     let hair = cx.hairline();
     if lane.kind == Kind::Group && line.top > 0.0 {
         m.push(Mark::Rect { rect: Tween::from(Rect::new(x0, 0.0, x1, hair)), radius: 0.0, ink: cx.ink(st.group_divider) });
