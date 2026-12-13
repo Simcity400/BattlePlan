@@ -1869,6 +1869,13 @@ impl<P: PlaybackProducts> MapSide<P> {
             self.took_read(&taken_steps, epoch, reset.as_deref(), &widened, &behind, essential_behind, sought, &mut frame, &mut compose);
             applied.extend(taken_steps);
         }
+        if self.superseded && !applied.is_empty() {
+            for (at, again) in self.recompose.iter_mut().enumerate() {
+                if self.reads[at].is_ok() {
+                    *again = true;
+                }
+            }
+        }
         let reader_ready = matches!(
             &self.feed,
             Feed::Reader(reader)
@@ -3120,6 +3127,10 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn composing(&self) -> bool {
         self.composing || self.superseded
+    }
+
+    pub fn worker_composing(&self) -> bool {
+        self.composing
     }
 
     pub fn view(&self) -> &View {

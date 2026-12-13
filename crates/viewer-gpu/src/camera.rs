@@ -347,7 +347,7 @@ impl Camera {
             && let Some(scale) = self.defines.projection.scale_for(viewport)
         {
             let half_tan = (lens.fov_y * 0.5).tan() * scale;
-            lens.fov_y = (2.0 * half_tan.atan()).clamp(0.05, 1.25);
+            lens.fov_y = (2.0 * half_tan.atan()).clamp(0.05, 1.50);
         }
         lens
     }

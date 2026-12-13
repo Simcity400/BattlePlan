@@ -5537,11 +5537,10 @@ impl Viewer {
             ground: None,
             keys: if native { held } else { Pan::default() },
         };
-        let stepped = zoom_key_stepped
-            || wheel_stepped
-            || self
-                .zoom
-                .step(camera, law, frame_delta, pixels, &input, &floor);
+        let pan_stepped = self
+            .zoom
+            .step(camera, law, frame_delta, pixels, &input, &floor);
+        let stepped = zoom_key_stepped || wheel_stepped || pan_stepped;
         let moved = self.zoom.ease(camera, law, frame_delta, pixels, &floor);
         self.zoom_moving = stepped || moved;
         if stepped || moved {

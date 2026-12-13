@@ -600,9 +600,10 @@ fn reference_height_keeps_world_scale_constant_across_window_sizes() {
     };
     let full = span([1920, 1080]);
     let small = span([600, 400]);
+    let uhd = span([3840, 2160]);
     assert!(
-        (full - small).abs() < 1e-3,
-        "world pixels per unit stay constant when resizing the map window: full={full}, small={small}"
+        (full - small).abs() < 1e-3 && (full - uhd).abs() < 1e-3,
+        "world pixels per unit stay constant when resizing the map window: full={full}, small={small}, uhd={uhd}"
     );
 }
 
