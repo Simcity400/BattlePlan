@@ -11,7 +11,7 @@ use widget_data::date::format_day;
 use widget_data::model::{Cell, Darkness, Paint, Valid};
 use widget_data::value::Reason;
 use widget_data::{Art, Text, TextValue, Value};
-use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineModel, Until};
+use widget_models::timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::contributions::WAR;
 use crate::war_history::{self, CAPITULATION_ROW, DEFENDER, HOUR, INSTIGATOR, KIND, LABEL, PARTICIPANTS, SLOT, VIEWPOINT, VIEWPOINT_ATTACKS, WAR_LABELS, WAR_ROW};
@@ -488,14 +488,32 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
     b.build().map_err(views::not_built)
 }
 
-fn step_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    *model = project_wars(options, slice, beside, hour)?;
-    Ok(())
+fn quiet_step(slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
+    let first = slice.window.first;
+    let target = hour.min(slice.through).max(first);
+    let base = model.hour;
+    let has_open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
+    let tenancy_moved = Labels::of(beside).tenancy().is_some_and(|t| t.changes_in(base, target));
+    let quiet = target >= base
+        && !has_open_gap
+        && !tenancy_moved
+        && gains.iter().filter(|(h, _)| *h > base && *h <= target).all(|(_, gain)| match gain {
+            Gain::History { records, .. } => records.is_empty(),
+            Gain::Series(_) | Gain::Log { .. } => false,
+        });
+    if quiet {
+        let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
+        return model.apply(&delta).map_err(views::not_built);
+    }
+    Err(views::not_recorded("wars changed"))
 }
 
-fn step_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    *model = project_countries(options, slice, beside, hour)?;
-    Ok(())
+fn step_wars(_options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
+    quiet_step(slice, beside, model, gains, hour)
+}
+
+fn step_countries(_options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
+    quiet_step(slice, beside, model, gains, hour)
 }
 
 pub static GANTT: View = View {

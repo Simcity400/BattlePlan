@@ -134,6 +134,7 @@ struct ChangesFold {
     seen: u64,
     rows: VecDeque<(i32, u64)>,
     troubled: VecDeque<(i32, u8)>,
+    pending_population: bool,
 }
 
 impl ChangesFold {
@@ -145,7 +146,7 @@ impl ChangesFold {
             Column::new(PLAYER.key, PLAYER.label),
             Column::new(SLOT.key, SLOT.label).format(Format::Integer),
         ];
-        Self { commands, shown: Shown::new(columns), seen: 0, rows: VecDeque::new(), troubled: VecDeque::new() }
+        Self { commands, shown: Shown::new(columns), seen: 0, rows: VecDeque::new(), troubled: VecDeque::new(), pending_population: false }
     }
 
     fn restart(&mut self) {
@@ -153,6 +154,7 @@ impl ChangesFold {
         self.rows.clear();
         self.troubled.clear();
         self.shown.clear();
+        self.pending_population = false;
     }
 
     fn withhold(&mut self, why: &str) {
@@ -163,6 +165,11 @@ impl ChangesFold {
 
 impl Fold for ChangesFold {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.step_into(at);
+        self.finish_steps();
+    }
+
+    fn step_into(&mut self, at: &Hour<'_>) {
         if let Some(why) = self.commands.unavailable_reason().map(str::to_owned) {
             self.withhold(&why);
             return;
@@ -183,22 +190,33 @@ impl Fold for ChangesFold {
         while self.troubled.front().is_some_and(|&(hour, _)| hour < start) {
             self.troubled.pop_front();
         }
-        let readings = self.commands.clock(at.hour);
         if !self.commands.observed(at.hour) {
             self.troubled.push_back((at.hour, MISSED));
         } else {
-            if readings.iter().any(|reading| !reading.complete) {
+            let (mut any_incomplete, mut any_speedless) = (false, false);
+            self.commands.for_each_clock(at.hour, |reading| {
+                any_incomplete |= !reading.complete;
+                any_speedless |= !reading.controls;
+            });
+            if any_incomplete {
                 self.troubled.push_back((at.hour, PART));
             }
-            if readings.iter().any(|reading| !reading.controls) {
+            if any_speedless {
                 self.troubled.push_back((at.hour, SPEEDLESS));
             }
         }
-        for change in self.commands.clock_changes(at.hour) {
+        self.commands.for_each_clock_change(at.hour, |change| {
             self.seen += 1;
             let id = u64::MAX - self.seen;
             self.shown.set(id, row_key(&change), cells(at.hour, &change));
             self.rows.push_back((at.hour, id));
+        });
+        self.pending_population = true;
+    }
+
+    fn finish_steps(&mut self) {
+        if !std::mem::take(&mut self.pending_population) {
+            return;
         }
         let mut warnings = Vec::new();
         for code in [MISSED, PART, SPEEDLESS] {
@@ -277,6 +295,7 @@ impl Fold for ChangesFold {
             Ok((seen, rows, troubled))
         })?;
         (self.seen, self.rows, self.troubled) = (seen, rows.into(), troubled.into());
+        self.pending_population = false;
         Ok(())
     }
 }

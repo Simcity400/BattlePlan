@@ -17,7 +17,8 @@ use crate::tooltip::Tooltip;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Env {
     revision: u64,
-    art: u64,
+    art_reset: u64,
+    art_load: u64,
 }
 
 struct Zoomed {
@@ -723,8 +724,30 @@ impl<F: Family> Panel<F> {
         &self.scene
     }
 
+    pub fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+
+    fn env_of(cx: &Ctx<'_>) -> Env {
+        Env { revision: cx.revision, art_reset: cx.art.invalidation_revision(), art_load: cx.art.revision() }
+    }
+
+    fn env_stale(&self, env: Env) -> bool {
+        match self.env {
+            None => true,
+            Some(held) => held.revision != env.revision || held.art_reset != env.art_reset || (held.art_load != env.art_load && !self.out.picture().wants.art.is_empty()),
+        }
+    }
+
+    pub fn reset_gpu(&mut self) {
+        self.scene.reset_sent();
+        self.out.forget();
+        self.env = None;
+        self.dirty = true;
+    }
+
     pub fn needs_rebuild(&self, cx: &Ctx<'_>) -> bool {
-        self.dirty || self.env != Some(Env { revision: cx.revision, art: cx.art.revision() })
+        self.dirty || self.env_stale(Self::env_of(cx))
     }
 
     pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
@@ -738,8 +761,9 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
-        let env = Env { revision: cx.revision, art: cx.art.revision() };
-        if !self.dirty && self.env == Some(env) {
+        let env = Self::env_of(cx);
+        let stale = self.env_stale(env);
+        if !self.dirty && !stale {
             return false;
         }
         self.dirty = false;
@@ -748,13 +772,15 @@ impl<F: Family> Panel<F> {
         self.resized |= self.built_size.is_some_and(|built| built != self.size);
         self.built_size = Some(self.size);
         let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
-        if self.env != Some(env) {
+        if stale {
             self.env = Some(env);
             self.out.forget();
             if let Some(laid) = self.laid.take() {
                 self.retire(laid.inputs);
             }
             self.frame_inputs = None;
+        } else {
+            self.env = Some(env);
         }
         self.ensure_zoom(cx);
         self.out.begin();
@@ -906,7 +932,7 @@ impl<F: Family> Panel<F> {
                 press.lost = !self.scene.hit_keys().any(|k| k == key);
             }
         }
-        let (targets, live) = (self.out.target_count(), self.scene.hit_keys().count());
+        let (targets, live) = (self.out.target_count(), self.scene.hit_key_count());
         if targets > live + live {
             let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
             self.out.retain_targets(|k| live.contains(k));

@@ -408,6 +408,7 @@ impl Chrome {
     }
 
     fn keep(&mut self, shown: &Shown<'_>, frame: crate::kept::Frame, ppp: f32) -> Option<Out> {
+        let moving = self.frame.motion.moving();
         let Self { ctx, kept, seen, work, published, mirror, time, fresh, playhead, model, .. } = self;
         let held = kept.as_mut()?;
         if !held.quiet || held.due.is_some_and(|due| due <= *time) || !held.inputs.same(shown, frame, ctx.pointer_hover_pos()) {
@@ -456,7 +457,7 @@ impl Chrome {
         }
         *fresh = true;
         let platform = egui::PlatformOutput { cursor_icon: held.cursor, accesskit_update, ..Default::default() };
-        let repaint = if held.animated() { Some(0.0) } else { held.due.map(|due| (due - *time).max(0.0)) };
+        let repaint = if held.animated() || moving { Some(0.0) } else { held.due.map(|due| (due - *time).max(0.0)) };
         Some(Out { acts: Vec::new(), scroll: held.scroll, repaint, central: held.central, typing: held.typing, speed_keys: held.speed_keys, platform })
     }
 
@@ -498,8 +499,9 @@ impl Chrome {
         self.work = crate::kept::Work::default();
         self.lay(shown, size, pixels_per_point * zoom, dt as f32);
         let moving = self.frame.motion.moving();
+        let layout_moving = self.frame.motion.layout_moving();
         let frame = crate::kept::Frame { size, pixels_per_point, zoom, focused };
-        let keepable = crate::kept::Inputs::keepable(shown) && !moving && !self.focus_search && self.scroll_by == 0.0 && self.scroll_to.is_none() && !kit_ui::any_popover_open(&self.ctx);
+        let keepable = crate::kept::Inputs::keepable(shown) && !layout_moving && !self.focus_search && self.scroll_by == 0.0 && self.scroll_to.is_none() && !kit_ui::any_popover_open(&self.ctx);
         if events.is_empty()
             && keepable
             && let Some(out) = self.keep(shown, frame, pixels_per_point * zoom)
@@ -1005,6 +1007,14 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         Chrome::run(self, shown, events, size, pixels_per_point, zoom, dt, focused)
     }
 
+    fn refresh_layout(&mut self, shown: &Shown<'_>, size: crate::shell::Pixels, pixels_per_point: f32, zoom: f32) {
+        self.lay(shown, size, pixels_per_point * zoom, 0.0);
+    }
+
+    fn moving(&self) -> bool {
+        self.frame.motion.moving()
+    }
+
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, scale: (f32, f32), focused: bool) -> Out {
         Chrome::run_popout(self, shown, events, size, scale, focused)
     }
@@ -1033,7 +1043,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         let mut static_wants = Vec::new();
         let mut planes = Vec::with_capacity(Plane::ALL.len());
         for &plane in Plane::ALL {
-            let is_static = matches!(plane, Plane::Side | Plane::SideGlass | Plane::Top);
+            let is_static = matches!(plane, Plane::SideBack | Plane::Side | Plane::SideGlass | Plane::Top);
             if is_static && reuse_static {
                 continue;
             }
@@ -1118,6 +1128,8 @@ pub use app_base::ui_types::WindowAsk;
 fn frame_plane(plane: crate::frame::paint::Plane) -> app_base::chrome_host::FramePlane {
     use crate::frame::paint::Plane;
     match plane {
+        Plane::SideBack => app_base::chrome_host::FramePlane::SideBack,
+        Plane::SideTint => app_base::chrome_host::FramePlane::SideTint,
         Plane::Side => app_base::chrome_host::FramePlane::Side,
         Plane::SideGlass => app_base::chrome_host::FramePlane::SideGlass,
         Plane::Bar => app_base::chrome_host::FramePlane::Bar,

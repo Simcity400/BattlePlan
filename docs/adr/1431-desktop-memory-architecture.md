@@ -6,7 +6,7 @@ Release runs of `battleplan.exe` previously held `499 MB` Private Working Set (`
 
 The desktop budget is under 1,000,000,000 bytes of private working set, including peaks. Measure private bytes separately. Windows includes GPU backing in private bytes even while those pages have no physical working set. Section 6 describes that cost. The earlier per-scenario figures below are historical targets for their benchmark.
 
-Opening the recording installs a reader. The embedded viewer requests its document on the first frame or export. A full-page map replaces the dashboard's widget models, branch readers and group computations. The saved layout, selection, position and shared recording survive. A map tile can still use the live dashboard alongside it. An art batch shares one catalogue until its last request finishes.
+Opening the recording installs a reader. The embedded viewer requests its document on the first frame or export. A full-page map releases the dashboard's widget models and inactive query/definition/reader caches while keeping warm branch facts and group memberships so returning from the map avoids rebuilding them. The saved layout, selection, position and shared recording survive. A map tile can still use the live dashboard alongside it. An art batch shares one catalogue until its last request finishes.
 
 The widget picker can request a still while the dashboard remains visible. Its widgets keep their displayed models and give up the live query caches before rendering the still. Hover follows the widget ID across a layout change and ends when the page is released. Embedded maps and previews on the same recording reader can reuse the open scene when the folders, verification settings, visual choices, quality and source generation agree. Each keeps its own playback position. The reader holds a weak reference so closing the last view releases the scene. Loads with explicit visual fallback decisions resolve those independently.
 
@@ -35,14 +35,14 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 ### 1. Compact compressed closed series and bounded view caches
 
 - `dataset::closed::ClosedChunk` stores up to `64` buckets per chunk in CSR + run-length form (`keys`, `offsets`, `runs`, `full_sums`, `extras`), delta-encoding `keys` and SoA-encoding `body` separately with zstd level 1 (`windowLog <= 17`) routed through `engine_allocation::zstd`.
-- `DECOMPRESSED_CACHE` is bounded to `2` chunks / `2 MiB` LRU. `keys_in_range` decodes only the tiny delta-encoded key list without decoding or caching the chunk body.
-- `views::series::Kept` deletes `Kept::present` and bounds `Kept::lines` to `48` LRU entries with chunk-major `Closed::prime_keys` so multi-line charts avoid chunk thrashing.
-- `dashboard-live` bounds window stocks (`WINDOWS_KEPT = 16`, `WINDOWS_BYTES_CAP = 12 MiB`), spans (`16`), logs (`16`), followed states (`FOLLOWED_BYTES = 3 MiB`), and formed tables (`FORMED_KEPT = 16`, `FORMED_BYTES = 2 MiB`). Switching shifts calls `Stock::drop_active_state()`, and moving to a full-page map releases the live branch owners.
+- `DECOMPRESSED_CACHE` is bounded to `16` chunks / `8 MiB` LRU. `keys_in_range` decodes only the tiny delta-encoded key list without decoding or caching the chunk body.
+- `views::series::Kept` deletes `Kept::present` and bounds `Kept::lines` to `128` LRU entries with chunk-major `Closed::prime_keys` so multi-line charts avoid chunk thrashing.
+- `dashboard-live` bounds window stocks (`WINDOWS_KEPT = 64`, `WINDOWS_BYTES_CAP = 24 MiB`), spans (`64`), logs (`64`), followed states (`FOLLOWED_BYTES = 10 MiB`), and formed tables (`FORMED_KEPT = 64`, `FORMED_BYTES = 8 MiB`). Switching shifts calls `Stock::drop_active_state()`, and moving to a full-page map releases inactive caches on the live branch owners.
 - Designed for `1,500` countries with no country caps: a `1,500`-country × `512`-bucket stress test verifies `< 1 MiB` total storage and exact key/sum recovery across every country.
 
 ### 2. Bounded recording reader and compact directory
 
-- `recording::Limits::ASSIGNED` is `{ epoch_cache: 5 MiB, materialised: 2 MiB }`, per-lane `own_cap = cap.min(1.5 MiB)`, and `set_spare_cap(1 MiB)`.
+- `recording::Limits::ASSIGNED` is `{ epoch_cache: 12 MiB, materialised: 6 MiB }`, per-lane `own_cap = cap.min(4 MiB)`, and `set_spare_cap(1 MiB)`.
 - `recording::facts::FactSlice` streams `SESSION_FACTS` directly from the recording file or temp-backed `SpilledFact` without materialising full fact packs in RAM (`facts = 0` during idle, playback, map, and post-map).
 - `recording_format::directory::EpochParts` stores the common single-part epoch inline (`Empty | One(EpochPart) | Many(Vec<EpochPart>)`), eliminating tens of thousands of tiny `Vec` allocations during `RunDir::decode`.
 - `Reader::release_inactive_caches()` clears unkept lanes, trims the epoch/keys cache to `1 MiB`, releases deferred facts, and frees reader scratch buffers.
@@ -55,14 +55,14 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `content_reader_gfx::SpriteSet` stores declarations in a lossless compact representation (`Declared::Compact`) deduplicated by `Weak` reference across `recording-facts` and `app-base::art`.
 - `content_reader_gui` exposes targeted window/button sprite readers so `country_flags` and `resources` do not build full GUI ASTs.
 - `content_reader_politics::ideas::read_tags` reads only `common/idea_tags/` (`~5 KiB`), keeping full `ideas()`, `characters()`, and `names()` lazy in `recording-facts::Definitions`.
-- `dataset::keyed::Resolved` is capped at `4,096` entries per dataset; `dashboard_base::equipment_icon` caps `chosen` at `1,024`; `dashboard_text::artwork::Table` bounds in-RAM PNGs to `6 MiB` LRU with disk reload.
+- `dataset::keyed::Resolved` is capped at `8,192` entries per dataset; `dashboard_base::equipment_icon` caps `chosen` at `1,024`; `dashboard_text::artwork::Table` bounds in-RAM PNGs to `6 MiB` LRU with disk reload.
 
 ### 4. Allocator, zstd routing, and thread pools
 
 - `engine-heap` keeps mimalloc v3 tuned for immediate OS decommit (`purge_delay = 0`, `arena_purge_mult = 1`, `purge_decommits = 1`, `page_commit_on_demand = 1`, `page_full_retain = 0`, `page_reclaim_on_free = 1`, `arena_eager_commit = 0`, `arena_reserve = 16 MiB`, `generic_collect = 1000`, `page_cross_thread_max_reclaim = 4`, `allow_thp = 0`, `minimal_purge_size = 64 KiB`).
 - `pages::LARGE` is `8 KiB` (below mimalloc v3's `10 KiB` small-object threshold), so no allocation enters 512 KiB medium pages. The heap retains at most `2 MiB` of freed large blocks across all size classes.
 - All zstd compression and decompression in `dataset::closed`, `content-reader-layers::kept`, and `content-reader-layers::content::facts` routes through `engine_allocation::zstd` so zstd contexts allocate from `pages` and decommit on drop rather than leaking into Windows `GetProcessHeap()`.
-- `viewer_runtime::parallel::name_shared_pool()` bounds the global rayon pool to `2..=4` threads; `dashboard-engine` keeps `page-update` isolated to `2` threads (preventing Frame 1 and playback work-stealing from the global rayon pool) and registers both `page-update` and `projector` pools in `dashboard_engine::broadcast_workers`.
+- `viewer_runtime::parallel::name_shared_pool()` bounds the global rayon pool to `2..=4` threads; `dashboard-engine` keeps `page-update` isolated to `2..=4` threads (`usable_processors().saturating_sub(1).clamp(2, 4)`, preventing Frame 1 and playback work-stealing from the global rayon pool) and registers both `page-update` and `projector` pools in `dashboard_engine::broadcast_workers`.
 - `engine_allocation::collect()` uses non-forced `engine_heap::collect_gentle()` (`mi_collect(false)`) throttled to `250 ms` on worker threads, while `app-base::Pool` trims idle workers via `recv_timeout` and `Shell::frame()` broadcasts `engine_heap::return_freed` at most once per second.
 
 ### 5. GPU backend, residency, and clean Map teardown
@@ -83,7 +83,7 @@ Because of this OS/driver behavior, in-process Commit after opening and closing 
 
 - **`Neon: map startup under 500 ms`:** Recycling `Gpu` on the shared `wgpu::Instance` off the UI thread on `MapEffect::Destroy` releases `~720 MB` VRAM and `~1.2 GB` Commit without stalling the leave-map transition, and cancels cleanly if the user reopens the Map before the background open completes. Warm re-opening the Map after a completed recycle rebuilds GPU resources on the fresh device (reusing disk/content caches and `scene-pipeline-cache.bin`). Shared files: `crates/viewer/src/embed.rs`, `crates/viewer-runtime/src/device_shared.rs`, `crates/viewer-gpu/src/gpu_contract.rs`, `crates/app-runtime/src/shell.rs`.
 - **`Neon: cold start under 400 ms`:** Preserves ADR 1430's `PreparedGpu` ICD startup cache, concurrent `Shell::prepare`/`assemble`, `instance_for`/`share_instance`, and `scene-pipeline-cache.bin`; adding shared artwork device, `4–8 MiB` wgpu suballocation blocks, and skipping duplicate `Localisation` keeps Library memory at `~59 MiB` PrivWS / `~131 MiB` Commit while staying under the 400 ms cold-start budget. Shared files: `crates/shader-pipeline/src/gpu.rs`, `crates/app-runtime/src/entry.rs`, `crates/viewer-runtime/src/parallel.rs`, `crates/dashboard-base/src/catalogue.rs`.
-- **`Neon: weak hardware`:** Keeping `page-update` isolated to `2` threads (trimmed via `broadcast_workers`), capping the global rayon pool to `2..=4` threads, and keeping `WINDOWS_BYTES_CAP = 12 MiB` / `pages::LARGE = 8 KiB` preserves cold-start, playback, and scrub performance while cutting playback memory by `>93%`. Shared files: `crates/dashboard-engine/src/page.rs`, `crates/dashboard-live/src/live.rs`, `crates/views/src/series.rs`, `crates/engine-heap/src/lib.rs`.
+- **`Neon: weak hardware`:** Keeping `page-update` isolated to `2..=4` threads (trimmed via `broadcast_workers`), capping the global rayon pool to `2..=4` threads, and keeping `WINDOWS_BYTES_CAP = 24 MiB` / `pages::LARGE = 8 KiB` preserves cold-start, playback, and scrub performance while scaling smoothly to 40+ concurrent widgets well inside the `< 1 GB` Private WS budget. Shared files: `crates/dashboard-engine/src/page.rs`, `crates/dashboard-live/src/live.rs`, `crates/views/src/series.rs`, `crates/engine-heap/src/lib.rs`.
 
 ## Memory benchmark
 

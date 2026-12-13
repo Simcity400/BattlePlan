@@ -1963,3 +1963,45 @@ fn updating_analytics_shows_progress_and_retries_stale_widgets_without_reopen() 
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(*page.panel(0).body(), Body::Picture);
 }
+
+#[test]
+fn deferred_widgets_restore_their_retained_picture_after_gpu_reset_during_playback() {
+    crate::install();
+    widget_frame::install();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let placements: Vec<_> = (0..20)
+        .map(|i| {
+            let mut p = placement("army-size", "race", rect);
+            p.key = 100 + i as u64;
+            p
+        })
+        .collect();
+    let mut page = Page::new(placements, timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let pool = dashboard_engine::Pool { text: &kit.text, art: &widget_core::NoArt };
+
+    let start = clock(100.0, 24.0, true, 1);
+    for request in page.requests(&start) {
+        let shows = request.hour;
+        page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
+    }
+    page.update_on(&kit.cx(), pool, &start, 1.0 / 60.0, Fades::NONE, |_| true, |_, _| {});
+    assert!((0..20).all(|i| !page.hosted(i).scene().is_unsent() && page.hosted(i).scene().mark_count() > 0));
+
+    page.reset_gpu();
+    assert!((0..20).all(|i| page.hosted(i).scene().is_unsent()));
+
+    let next = clock(101.0, 24.0, true, 1);
+    for request in page.requests(&next) {
+        let shows = request.hour;
+        page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
+    }
+    page.set_budget(0);
+    let mut patched = vec![0usize; 20];
+    let stats = page.update_on(&kit.cx(), pool, &next, 1.0 / 60.0, Fades::NONE, |_| true, |i, patch| {
+        patched[i] += patch.bytes();
+    });
+    assert!(stats.deferred > 0, "zero budget defers heavy playback updates");
+    assert!(patched.iter().all(|&bytes| bytes > 0), "every previously visible widget restores its scene on GPU replacement: {patched:?}");
+    assert!((0..20).all(|i| !page.hosted(i).scene().is_unsent()), "every restored widget clears its unsent flag");
+}
