@@ -68,7 +68,7 @@ fn names() -> Names {
         ("synth_dec_border", "Border Pact"),
         ("synth_trait_vanguard", "Vanguard Tactician"),
         ("KRR_synth_trait_vanguard", "Korr Vanguard Tactician"),
-        ("synth_ability_force", "Force Push"),
+        ("SYNTH_ABILITY_FORCE_PUSH", "Force Push"),
         ("synth_cat_works", "Public Works"),
         ("synth_council", "Civic Council"),
         ("synth_cat_economy", "Economy Spirits"),
@@ -154,6 +154,10 @@ impl DefinitionSource for Content {
             "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep" => Some(token.to_owned()),
             _ => None,
         })
+    }
+
+    fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        Ok((token == "synth_ability_force").then(|| "SYNTH_ABILITY_FORCE_PUSH".to_owned()))
     }
 
     fn digest(&self, _: &mut definitions::Hasher) {}
@@ -1038,7 +1042,7 @@ fn politics_power_spending_command_accumulates_command_items_and_lost_at_cap() {
     assert_eq!(cell(h2, "KRR#0/traits", VALUE), &Cell::Value(Value::known(Fixed::from_i64(1_500_000, 5).unwrap())));
     let krr_rows = rows_of_owner(h2, "KRR#0");
     let ability_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/abilities/")).expect("ability child row");
-    assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"));
+    assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"), "an ability reads by its definition's name key, never its token: {:?}", cell(h2, ability_child, NAME.key));
     let trait_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/traits/")).expect("trait child row");
     assert!(matches!(cell(h2, trait_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Korr Vanguard Tactician"));
 

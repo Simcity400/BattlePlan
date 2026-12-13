@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 blake3.workspace = true
+content-reader-abilities.workspace = true
 content-reader-country-names.workspace = true
 content-reader-defines.workspace = true
 content-reader-division-names.workspace = true

@@ -300,6 +300,7 @@ pub struct Decoded {
     naval_orders: Loaded<BTreeMap<String, u32>>,
     special_projects: Loaded<SpecialProjects>,
     faction_upgrades: Loaded<Arc<FactionUpgrades>>,
+    abilities: Loaded<content_reader_abilities::abilities::AbilitySprites>,
     faction_templates: Loaded<Arc<FactionTemplates>>,
     doctrines: Loaded<Doctrines>,
     factory_buildings: Loaded<Vec<dataset::definitions::FactoryBuilding>>,
@@ -623,6 +624,13 @@ impl Decoded {
         loaded(from, &self.faction_upgrades, || {
             let layers = from.layers()?;
             scripted(from, || content_reader_politics::faction_upgrades::cached(&layers))?.map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"))
+        })
+    }
+
+    pub fn abilities(&self, from: &dyn Holder) -> Result<&content_reader_abilities::abilities::AbilitySprites, String> {
+        loaded(from, &self.abilities, || {
+            let layers = from.layers()?;
+            scripted(from, || content_reader_abilities::abilities::read(&layers))?.map_err(|error| format!("The recording's abilities are unreadable: {error}"))
         })
     }
 
@@ -1690,6 +1698,10 @@ impl Decoded {
         let name = self.faction_upgrades(from)?.screen_name(token.as_bytes())?;
         text_of(name, "The faction upgrade's name key").map(Some)
     }
+
+    pub fn ability_name_key(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
+        Ok(self.abilities(from)?.name_key(token.as_bytes()).filter(|key| !key.is_empty()).map(str::to_owned))
+    }
 }
 
 impl Recorded {
@@ -2049,6 +2061,10 @@ mod source {
 
         fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
             self.decoded().faction_upgrade_name_key(&*self.content, token)
+        }
+
+        fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+            self.decoded().ability_name_key(&*self.content, token)
         }
 
         fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {

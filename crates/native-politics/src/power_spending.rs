@@ -1784,6 +1784,10 @@ impl PowerSpending {
                 Said::missing("This diplomatic action is not one the recording names")
             };
             base.appended(target)
+        } else if cause == Some(PowerCause::AbilityActivation)
+            && let Some(Ok(Some(key))) = token.map(|tok| self.definitions.ability_name_key(tok))
+        {
+            Said::looked(&self.names, &key)
         } else if let Some(name) = token.and_then(|tok| self.defined_name(at, holder, cause, tok, self.aim(&links, holders, cause, target_country))) {
             if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
                 name.appended(target)
