@@ -1233,7 +1233,14 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     b.group("cw", text("Spanish Civil War")).sub(text("Won by Nationalist Spain \u{b7} 3 sides")).outcome(text("Won by Nationalist Spain"));
     b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY));
     let m = b.build().unwrap().into_model();
-    let d = draw(&kit, &m, 640.0, 200.0);
+    let d = draw(&kit, &m, 840.0, 200.0);
+    assert!(d.layout.geo.outcome.is_some(), "a wide frame keeps its outcome column");
+    let texts: Vec<String> = d.layout.placed(&RowKey::from("cw")).unwrap().head.iter().filter_map(|mk| match mk {
+        crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        _ => None,
+    }).collect();
+    assert_eq!(texts.iter().filter(|t| t.contains("Won by")).count(), 1, "the row says its outcome once, in its outcome column, and its detail keeps the rest: {texts:?}");
+    assert!(texts.iter().any(|t| t == "3 sides"), "{texts:?}");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
     let said: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
     assert!(!said.contains(&crate::facts::OUTCOME), "an outcome its detail already says is said once: {said:?}");

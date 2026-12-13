@@ -1071,9 +1071,12 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         x += st.swatch_size + st.media_gap;
     }
     let heading = lane.kind == Kind::Heading;
-    let two = !heading && !line.inline && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
+    let outcome_said = lane.outcome.filter(|_| geo.outcome.is_some()).and_then(TextValue::text).map(|t| t.as_str());
+    let beside: Option<TextValue> = lane.sub.and_then(TextValue::text).zip(outcome_said).and_then(|(s, o)| s.as_str().strip_prefix(o)?.strip_prefix(" \u{b7} ").and_then(|tail| widget_core::Text::new(tail).ok())).map(TextValue::Known);
+    let sub = beside.as_ref().or(lane.sub).filter(|s| outcome_said.is_none_or(|o| s.text().is_none_or(|t| t.as_str() != o)));
+    let two = !heading && !line.inline && sub.is_some() && !geo.compact && h > st.lane_height_compact;
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
-    let sub_said = lane.sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
+    let sub_said = sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
     let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
     let (name_line, sub_line) = (cx.ty(font).line_height, cx.ty(st.sub_font).line_height);
     let sub_lines = sub_said.as_ref().map(|f| cx.wrap_within(&f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor() as usize)).unwrap_or_default();
@@ -1141,7 +1144,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             line_end = pair_end;
         }
     }
-    if line.inline && let Some(s) = lane.sub {
+    if line.inline && let Some(s) = sub {
         let mut sx = line_end + st.media_gap;
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
@@ -1157,7 +1160,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), name_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), (false, FlagSet::Named), c);
         shows(&mut m, "sub", shown);
     }
-    if two && let Some(s) = lane.sub {
+    if two && let Some(s) = sub {
         let mut sx = x;
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
