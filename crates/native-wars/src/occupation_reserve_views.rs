@@ -11,22 +11,9 @@ use widget_models::time_chart::{Form, TimeChartModel};
 use crate::occupation_reserve::{ABSENT, NEGATIVE, OCCUPATION_RESERVE, TOTAL};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its occupation reserve manpower";
-pub const DETAIL: &str = "occupation:reserve";
-
-pub fn holder_slot(key: &str) -> Option<u64> {
-    key.rsplit_once('#').and_then(|(_, slot)| slot.parse().ok())
-}
-
-fn held_slots(state: &dataset::State) -> std::collections::BTreeSet<u64> {
-    let table = &state.table;
-    let Some(key) = table.column(series::KEY) else { return std::collections::BTreeSet::new() };
-    table.rows().iter().filter_map(|row| row.cells[key].int()).map(|raw| series::split(raw as u64).0).collect()
-}
 
 fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hour: i32) -> Result<Valid<widget_models::bars::BarsModel>, views::Blocked> {
-    let model = mix(&MAIN_LOOK, options, state, beside, hour)?;
-    let held = held_slots(state);
-    widget_models::bars::linked(model, DETAIL, |key| holder_slot(key.as_str()).is_some_and(|slot| held.contains(&slot))).map_err(views::not_built)
+    mix(&MAIN_LOOK, options, state, beside, hour)
 }
 
 pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
@@ -248,9 +235,7 @@ mod tests {
         assert_eq!(m10.rows.cell(0, whole_col).value(), Some(&Value::known(Fixed::from(2300))));
         assert_eq!(m10.rows.cell(1, whole_col).value(), Some(&Value::known(Fixed::from(500))));
         let action = m10.rows.column(col::ACTION).unwrap();
-        for row in 0..2 {
-            assert_eq!(m10.rows.cell(row, action).text().and_then(widget_data::TextValue::text).map(|t| t.as_str()), Some(DETAIL), "every holder bar opens its reserve");
-        }
+        assert!((0..2).all(|row| m10.rows.cell(row, action).text().is_none()), "a holder bar opens no popup: its parts and hover already show the reserve, so a click shows the country");
 
         let m22 = main_at_hour(22).unwrap();
         let r1 = m22.rows.position(&RowKey::from("R01#1")).unwrap();

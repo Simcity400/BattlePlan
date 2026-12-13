@@ -20,6 +20,7 @@ pub const SECTIONS: &[(&str, &[Key])] = &[
     ("Charts", &[Key::Legend, Key::EndLabels, Key::BarLabels, Key::Area, Key::Ratio, Key::TimeAxis]),
     ("Timelines And Logs", &[Key::Art, Key::Ended]),
     ("Counting", &[Key::CountFor]),
+    ("Countries", &[Key::Names]),
 ];
 
 pub const RESET_OVERRIDES: &str = "Reset Overrides";
@@ -42,6 +43,7 @@ pub fn search_id(key: Key) -> &'static str {
         Key::Art => "widgets.art",
         Key::Ended => "widgets.ended",
         Key::CountFor => "widgets.count_for",
+        Key::Names => "widgets.country_names",
     }
 }
 
@@ -60,6 +62,7 @@ pub fn reaches(key: Key) -> &'static str {
         Key::Art => "Operations Log, Event Feeds, Idea Timeline",
         Key::Ended => "Civil Wars, Pacts, Subjects, Factions Timeline, Idea Timeline",
         Key::CountFor => "Army, Air Force, Navy",
+        Key::Names => "Bars, Tables, Meters, Matrices, Timelines, Lines, Flows",
     }
 }
 

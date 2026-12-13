@@ -21,12 +21,6 @@ pub struct Marks<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoticePress {
-    Action,
-    Dismiss,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusPress {
     Press(kit_ui::Press),
     Dismiss,
@@ -143,12 +137,6 @@ impl<'u> Menu<'u> {
 
     pub fn filler(&mut self) {
         self.add(grow(Style::default()), Kind::Box);
-    }
-
-    pub fn style_last(&mut self, f: impl FnOnce(&mut Style)) {
-        if let Some(node) = self.nodes.last_mut() {
-            f(&mut node.style);
-        }
     }
 
     pub fn prev_rect(&self, key: Id) -> Option<egui::Rect> {
@@ -312,7 +300,11 @@ impl<'u> Menu<'u> {
     }
 
     pub fn wrapped(&mut self, text: &str, role: TypeRole, ink: ColourRole) {
-        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(usize::MAX), dim: self.quiet > 0 });
+        self.lines(text, role, ink, usize::MAX);
+    }
+
+    pub fn lines(&mut self, text: &str, role: TypeRole, ink: ColourRole, most: usize) {
+        let at = self.add(Style { flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::Wrap(most), dim: self.quiet > 0 });
         self.speak(at, text);
     }
 
@@ -476,33 +468,6 @@ impl<'u> Menu<'u> {
         })
     }
 
-    pub fn notice_row(&mut self, id: Id, tone: kit_ui::Severity, text: &str, action: Option<&str>, dismissible: bool) -> Option<NoticePress> {
-        let spacing = self.kit.menu;
-        let c = self.kit.c;
-        let ink = match tone {
-            kit_ui::Severity::Warning => c.warning_mark,
-            kit_ui::Severity::Error => c.negative_ink,
-        };
-        let mut pressed = None;
-        self.boxed(Style { padding: pad(spacing.pad_x, spacing.pad_y), align_items: AlignItems::FLEX_START, ..row(spacing.gap) }, |m| {
-            m.icon(Icon::Alert, spacing.icon, ink, false);
-            m.boxed(grow(column(c.menu_item_gap)), |m| {
-                m.said(text, TypeRole::Body, c.overlay_ink, egui::accesskit::Role::Alert);
-                if let Some(action) = action {
-                    m.boxed(Style { align_self: Some(AlignSelf::FLEX_START), ..row(0.0) }, |m| {
-                        if m.button_as(id.with("action"), ButtonKind::Secondary, ButtonSize::Small, None, action, true).clicked() {
-                            pressed = Some(NoticePress::Action);
-                        }
-                    });
-                }
-            });
-            if dismissible && m.icon_button(id.with("dismiss"), Icon::Close, crate::chrome::DISMISS, false, chrome_controls::Availability::Open).clicked() {
-                pressed = Some(NoticePress::Dismiss);
-            }
-        });
-        pressed
-    }
-
     pub fn status(&mut self, id: Id, shown: &kit_ui::Status<'_>) -> Option<kit_ui::Press> {
         match self.status_row(id, shown, false) {
             Some(StatusPress::Press(press)) => Some(press),
@@ -568,17 +533,6 @@ impl<'u> Menu<'u> {
             }
         });
         pressed
-    }
-
-    pub fn accent_note(&mut self, icon: Icon, text: &str) {
-        let spacing = self.kit.menu;
-        let c = self.kit.c;
-        let radius = self.kit.tokens.radius.get(c.control_radius);
-        let at = self.add(Style { padding: pad(c.settings_row_pad_x, c.settings_row_pad_y), ..row(c.notice_gap) }, Kind::Plate { fill: Some((c.placeholder_band, 1.0)), line: Some((c.guide_line, c.edit_line_opacity)), width: c.control_stroke, radius });
-        self.inside(at, |m| {
-            m.icon(icon, spacing.icon, c.guide_line, false);
-            m.boxed(grow(column(0.0)), |m| m.wrapped(text, TypeRole::Body, c.overlay_ink));
-        });
     }
 
     pub fn reveal_key(&mut self, key: Id) -> bool {

@@ -107,13 +107,12 @@ pub struct ChartSpec {
     pub thresholds: Vec<Threshold>,
     pub facts: Vec<FactSpec>,
     pub months: Option<Months>,
-    pub detail: Option<Arc<str>>,
-    pub subject: Option<Arc<str>>,
     pub ruled: bool,
     pub soft: bool,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub moved: Option<Arc<str>>,
+    pub point: Option<widget_data::drill::Sibling>,
 }
 
 pub mod col {
@@ -298,13 +297,6 @@ pub enum Composition {
 
 pub fn ending(v: &Summary) -> Option<f32> {
     (v.has_value() && !v.breaks_after()).then_some(v.last)
-}
-
-pub fn linked(model: widget_data::model::Valid<TimeChartModel>, detail: &str, subject: Option<&str>) -> Result<widget_data::model::Valid<TimeChartModel>, widget_data::model::Refusal> {
-    let mut model = model.into_model();
-    model.spec.0.detail = Some(Arc::from(detail));
-    model.spec.0.subject = subject.map(Arc::from);
-    widget_data::model::Valid::new(model)
 }
 
 pub fn composition(col: &[Summary], share: bool, known: bool) -> Option<Composition> {
@@ -1384,13 +1376,12 @@ impl TimeChartBuilder {
                 thresholds: Vec::new(),
                 facts: Vec::new(),
                 months: None,
-                detail: None,
-                subject: None,
                 ruled: false,
                 soft: false,
                 placed: widget_data::legend_at::LegendAt::Top,
                 hidden: Vec::new(),
                 moved: None,
+                point: None,
             },
             origin,
             hour,
@@ -1523,6 +1514,11 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn point(&mut self, opens: widget_data::drill::Sibling) -> &mut Self {
+        self.spec.point = Some(opens);
+        self
+    }
+
     pub fn placed(&mut self, at: widget_data::legend_at::LegendAt) -> &mut Self {
         self.spec.placed = at;
         self
@@ -1540,11 +1536,6 @@ impl TimeChartBuilder {
 
     pub fn area(&mut self) -> &mut Self {
         self.spec.area = true;
-        self
-    }
-
-    pub fn subject(&mut self, subject: &str) -> &mut Self {
-        self.spec.subject = Some(subject.into());
         self
     }
 
@@ -1960,13 +1951,12 @@ impl Codec for ChartSpec {
                 w.i64(i64::from(*z));
             });
         });
-        w.opt(&self.detail, |w, s| w.str(s));
-        w.opt(&self.subject, |w, s| w.str(s));
         w.bool(self.ruled);
         w.bool(self.soft);
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
         w.opt(&self.moved, |w, s| w.str(s));
+        w.opt(&self.point, |w, point| point.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1999,14 +1989,13 @@ impl Codec for ChartSpec {
             let quiet = r.opt(|r| Ok((i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?)))?;
             Ok(Months { fold, yearly, quiet })
         })?;
-        let detail = r.opt(Reader::str)?;
-        let subject = r.opt(Reader::str)?;
         let ruled = r.bool()?;
         let soft = r.bool()?;
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
         let moved = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft, placed, hidden, moved })
+        let point = r.opt(widget_data::drill::Sibling::decode)?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, ruled, soft, placed, hidden, moved, point })
     }
 }
 

@@ -169,6 +169,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.art", section: Section::Widgets, title: "Game Artwork", keywords: "timelines logs icons pictures widgets" },
     SettingEntry { id: "widgets.ended", section: Section::Widgets, title: "Ended Items", keywords: "timelines former dissolved shown hidden widgets" },
     SettingEntry { id: "widgets.count_for", section: Section::Widgets, title: "Expeditionary Forces Count For", keywords: "owner host roster fleets count army air navy widgets" },
+    SettingEntry { id: "widgets.country_names", section: Section::Widgets, title: "Country Names", keywords: "flags names countries labels widgets" },
     SettingEntry { id: "about.version", section: Section::About, title: "Version", keywords: "version release channel update stable nightly" },
     SettingEntry { id: "export.encoder", section: Section::About, title: ENCODER, keywords: "export video encoding media foundation ffmpeg mp4" },
     SettingEntry { id: "export.ffmpeg", section: Section::About, title: FFMPEG_PATH, keywords: "export video ffmpeg path executable browse" },
@@ -227,11 +228,12 @@ pub fn modal_id() -> egui::Id {
 
 fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, child: bool, add: impl FnOnce(&mut Menu<'_>)) -> egui::Response {
     let c = m.kit.c;
-    let (height, pad_left) = if child { (c.settings_nav_child_height, c.settings_nav_child_inset) } else { (c.nav_row_height, c.nav_row_pad_x) };
-    let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_row_pad_x), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_row_gap) };
+    let lead = c.nav_parent_icon_size + c.nav_item_gap;
+    let (height, pad_left) = if child { (c.nav_child_height, c.nav_item_pad_left + lead - c.nav_child_indent) } else { (c.nav_parent_height, c.nav_item_pad_left) };
+    let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_item_pad_right), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_item_gap) };
     m.nav_row(id, current, style, |m| {
         if let Some(icon) = icon {
-            m.boxed(build::centred(build::fixed(c.nav_icon_size, c.nav_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, c.quiet_ink, false));
+            m.boxed(build::centred(build::fixed(c.nav_parent_icon_size, c.nav_parent_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, if current { c.shell_tint_ink } else { c.quiet_ink }, false));
         }
         m.boxed(build::grow(build::row(0.0)), add);
     })
@@ -284,7 +286,7 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
             let on_map = matches!(section, Section::Map(_)) && matches!(at, Section::Map(_));
             let current = same_section(section, at) && !on_map;
             let font = if same_section(section, at) { c.nav_parent_current_font } else { c.nav_parent_font };
-            let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, c.row_ink, false));
+            let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, if current { c.shell_tint_ink } else { c.row_ink }, false));
             nav_info(&response, label, same_section(section, at));
             if response.clicked() && !same_section(section, at) {
                 acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
@@ -363,17 +365,21 @@ fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
     if shown <= 0.0 {
         return;
     }
-    let full = c.settings_nav_child_height * MAP_PAGES.len() as f32;
+    let count = MAP_PAGES.len() as f32;
+    let full = c.nav_children_pad_top + count * c.nav_child_height + (count - 1.0) * c.side_nav_gap + c.nav_children_pad_bottom;
     m.scroll(egui::Id::new("settings map children clip"), full * shown, |m| {
-        for &(page, label) in MAP_PAGES {
-            let current = at == Section::Map(page);
-            let font = if current { c.nav_child_current_font } else { c.nav_child_font };
-            let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, c.quiet_ink, false));
-            nav_info(&response, label, current);
-            if response.clicked() && !current {
-                acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(page)))));
+        let pages = Style { padding: taffy::Rect { left: length(c.nav_child_indent), right: length(0.0), top: length(c.nav_children_pad_top), bottom: length(c.nav_children_pad_bottom) }, ..build::column(c.side_nav_gap) };
+        m.boxed(pages, |m| {
+            for &(page, label) in MAP_PAGES {
+                let current = at == Section::Map(page);
+                let font = if current { c.nav_child_current_font } else { c.nav_child_font };
+                let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, if current { c.shell_tint_ink } else { c.row_ink }, false));
+                nav_info(&response, label, current);
+                if response.clicked() && !current {
+                    acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(page)))));
+                }
             }
-        }
+        });
     });
 }
 
@@ -420,7 +426,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, at: Section, inputs: &In
     let out = crate::menu::modal(ctx, kit, &shape, |m| {
         let whole = Style { size: taffy::Size { width: auto(), height: length(size.y) }, align_items: AlignItems::STRETCH, ..build::row(0.0) };
         m.boxed(whole, |m| {
-            let gap = m.kit.space(SpaceRole::Xs);
+            let gap = c.side_nav_gap;
             let nav_width = nav_width(&c, window);
             let side = Style { size: taffy::Size { width: length(nav_width), height: auto() }, flex_shrink: 0.0, padding: build::pad(c.settings_nav_pad, c.settings_nav_pad), ..build::column(gap) };
             let results = (size.y - c.settings_nav_pad - c.settings_nav_pad - c.catalogue_search_height - c.sidebar_pad).max(0.0);

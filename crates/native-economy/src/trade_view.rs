@@ -10,9 +10,9 @@ use views::matrix::{self, MatrixLook, Ranking};
 use views::pairs;
 use views::common::TOP;
 use views::series::{LABELS, Labels};
-use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
+use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Paint, Valid};
-use widget_data::{Direction, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_data::{Direction, Fixed, Format, NumberFormat, Value};
 use widget_models::flow::FlowModel;
 use widget_models::heat::{MatrixModel, Scale};
 use widget_models::table::{TableBuilder, TableModel, Who};
@@ -106,26 +106,6 @@ fn measure(options: &Options) -> &'static Measure {
     if options.choice(MEASURE.name) == IC { &IC_MEASURE } else { &UNITS_MEASURE }
 }
 
-
-pub(crate) fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64, TextValue), views::Blocked> {
-    let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    let countries = match beside.of(&dataset::countries::COUNTRIES) {
-        Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(views::not_recorded(why)),
-        None => return Err(views::not_recorded("This view reads no country names (world.countries) at this hour".to_owned())),
-    };
-    if let Some(why) = &countries.missing {
-        return Err(views::not_recorded(why));
-    }
-    let labels = Labels::of(beside);
-    let slots = labels.slots(tag);
-    match slots.as_slice() {
-        [slot] => Ok((*slot, labels.who(*slot).0)),
-        [] => Err(views::common::country_absent()),
-        _ => Err(views::common::shared_tag()),
-    }
-}
-
 fn signed_diff(inbound: Value, outbound: Value) -> Value {
     match (inbound, outbound) {
         (Value::NotRecorded(why), _) | (_, Value::NotRecorded(why)) => Value::NotRecorded(why),
@@ -208,7 +188,7 @@ fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<
 }
 
 fn trade_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let (subject, subject_name) = chosen_slot(options, beside)?;
+    let (subject, subject_name) = views::common::chosen_slot(options, beside)?;
     let chosen = measure(options);
     let read = pairs::read(state, chosen.value, TRADE_UNREAD).map_err(views::not_recorded)?;
     let total_col = pairs::column(state, chosen.value).map_err(views::not_recorded)?;

@@ -11,12 +11,10 @@ use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
 use crate::table::{Shown, TableLook, table};
 use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
 
-pub const DETAIL: &str = "army:size";
-
 pub const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
     label: "Expeditionary Forces Count For",
-    kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
+    kind: OptionKind::Choice { choices: &[("host", "Commanding Country"), ("owner", "Sending Country")], default: "host" },
 };
 pub const MEASURES: &[(&str, &str)] = &[
     ("manpower", "Fielded Manpower"),
@@ -79,7 +77,7 @@ pub fn measured(options: &Options) -> Measured {
 }
 
 fn labelled(base: Bind, measured: &Measured, o: &Options) -> Bind {
-    Bind { label: Some(Arc::from(measured.label)), unit: Some(Arc::from(measured.unit)), format: Some(measured.format.clone()), detail: Some(Arc::from(DETAIL)), ..countries(base, o) }
+    Bind { label: Some(Arc::from(measured.label)), unit: Some(Arc::from(measured.unit)), format: Some(measured.format.clone()), ..countries(base, o) }
 }
 
 fn race(o: &Options) -> Bind {

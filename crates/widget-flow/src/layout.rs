@@ -78,6 +78,7 @@ impl FlowTarget {
 pub struct FlowState {
     pub list: ListState<FlowTarget>,
     pub legend_open: bool,
+    pub others: Option<(Side, u16)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -252,19 +253,21 @@ impl Columns {
         };
 
         let (mut want_left, mut want_right) = (0.0f32, 0.0f32);
+        let (mut bare_left, mut bare_right) = (0.0f32, 0.0f32);
         let mut left_indices = Vec::new();
         let mut right_indices = Vec::new();
         let mut flagged = Vec::new();
         for (i, e) in plan.entries.iter().enumerate() {
-            let (want, indices) = match e.side {
-                Side::Left => (&mut want_left, &mut left_indices),
-                Side::Right => (&mut want_right, &mut right_indices),
+            let (want, bare, indices) = match e.side {
+                Side::Left => (&mut want_left, &mut bare_left, &mut left_indices),
+                Side::Right => (&mut want_right, &mut bare_right, &mut right_indices),
                 Side::Centre => continue,
             };
             let (flag_w, fig_w, drawn, held, flag) = entry_info(i);
             let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
             let need = flag_w + fig_w + st.label_gap + st.label_gap + name_w;
             *want = want.max(need);
+            *bare = bare.max(if flag { need - name_w } else { need });
             if flag {
                 flagged.push((e.side, drawn, need - name_w, held));
             }
@@ -300,13 +303,17 @@ impl Columns {
             }
         };
 
+        let fits_side = |side: Side, room: f32| flagged.iter().filter(|(s, ..)| *s == side).all(|(_, name, chrome, held)| cx.names_fit(name, if *held { st.name_strong_font } else { st.name_font }, room - chrome));
+        let (left_named, _, right_named) = rooms(want_left, want_right);
+        let want_left = if fits_side(Side::Left, left_named) { want_left } else { bare_left };
+        let want_right = if fits_side(Side::Right, right_named) { want_right } else { bare_right };
         let (left_label, ribbon, right_label) = rooms(want_left, want_right);
         let spare = (total - left_label - ribbon - right_label).max(0.0);
         let x0 = body.x0 + f32::midpoint(spare, 0.0).floor();
         let left = x0 + left_label;
         let right = (x0 + total + st.node_bar_width - spare - right_label).max(left + st.node_bar_width);
         let centre = (f32::midpoint(left + st.node_bar_width, right) - f32::midpoint(st.centre_bar_width, 0.0)).round();
-        let names = |side: Side, room: f32| FlagSet::all(flagged.iter().filter(|(s, ..)| *s == side).all(|(_, name, chrome, held)| cx.shows_a_word(name, if *held { st.name_strong_font } else { st.name_font }, room - chrome)));
+        let names = |side: Side, room: f32| FlagSet::all(fits_side(side, room));
         Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label }
     }
 
@@ -341,7 +348,7 @@ fn alpha(c: Color, opacity: f32) -> Color {
 
 fn lens(state: &FlowState) -> Option<&FlowTarget> {
     let l = &state.list;
-    l.hover.as_ref().or(l.pinned.as_ref()).or(if l.keyboard { l.focus.as_ref() } else { None })
+    l.hover.as_ref().or(if l.keyboard { l.focus.as_ref() } else { None })
 }
 
 fn focused<'a>(state: &'a FlowState) -> Option<&'a FlowTarget> {
@@ -1050,7 +1057,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let split = legend_at::split(body, at, wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });
         let plot = if strip.0 > 0.0 || strip.1 > 0.0 { split.plot } else { body };
         let viewport = (plot.y1 - (plot.y0 + header_h + st.body_gap) - sizes.top).max(0.0);
-        let plan = fold(model, &cols, &ix, &reads, slots(viewport, cx), top);
+        let plan = fold(model, &cols, &ix, &reads, slots(viewport, cx), top, state.others);
         let now = read(&plan, model, &cols, &reads);
         let geo = geometry(&plan, &now, viewport, &sizes);
         let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
@@ -1059,7 +1066,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             let nc = Cols::of(n).dealt(n, cx.tokens);
             let nix = Index::of(n, &nc);
             let nreads = node_reads(n, &nc, &nix);
-            let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top);
+            let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top, state.others);
             let nread = read(&nplan, n, &nc, &nreads);
             let ngeo = geometry(&nplan, &nread, viewport, &sizes);
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);

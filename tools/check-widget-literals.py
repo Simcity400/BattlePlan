@@ -84,7 +84,7 @@ KIT = {
 CONTROL_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-details-ui", "recorder-app")
 CONTROL_HELP = "draw it with the controls kit (scene-controls and chrome-controls, or the retained adapter in crates/app-ui/src/menu/controls.rs)"
 CONTROL_CALL = re.compile(r"\bui\.(?:checkbox|radio|radio_value|selectable_label|selectable_value|toggle_value)\s*\(|\begui::(?:Checkbox|RadioButton|Slider|ComboBox|DragValue|SelectableLabel)\b|\begui::Button::selectable\b")
-CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
+CONTROL_LOOK = re.compile(r"\bLook::(?:Row|Button|Segment|Ghost|Field|Refused|Slider|Search|Nav|NavItem|Swatch)\b|\b(?:Kind|Mark)::(?:Switch|Thumb)\s*\{")
 CONTROL_SIZE = re.compile(
     r"\.(?:field_height|field_pad_x|button_small_height|button_small_pad_x|switch_width|switch_height|switch_knob_size|switch_knob_inset"
     r"|segment_height|segment_track_pad|settings_row_min_height|settings_row_tight_height|widget_settings_row_height"

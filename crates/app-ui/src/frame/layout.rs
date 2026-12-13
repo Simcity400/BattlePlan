@@ -19,7 +19,7 @@ pub enum Hover {
     Glow,
     Fill,
     Close,
-    Lift { raise: bool, shadow: bool },
+    Lift { shadow: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,7 +47,7 @@ impl Skin {
     }
 
     const fn chip(radius: f32) -> Skin {
-        Skin { glass: Some(Face::Plain), hover: Hover::Lift { raise: true, shadow: false }, press: true, radius, tint: false, chip: true, step: None }
+        Skin { glass: Some(Face::Plain), hover: Hover::Lift { shadow: false }, press: true, radius, tint: false, chip: true, step: None }
     }
 
     const fn step(icon: Icon, radius: f32) -> Skin {
@@ -449,7 +449,7 @@ impl Builder<'_> {
         chevron.style.margin = edge(c.side_title_gap, 0.0, 0.0, 0.0);
         el(
             Style { padding: pad(inset, inset, inset, inset), ..row(c.side_campaign_gap) },
-            Kind::Control(Ctl::Campaign, Skin::plain(Hover::Fill, c.nav_item_radius)),
+            Kind::Control(Ctl::Campaign, Skin::plain(Hover::Glow, c.nav_item_radius)),
             vec![flag, el(Style { ..column(0.0) }.grown(), Kind::Box, words), chevron],
         )
     }
@@ -466,11 +466,7 @@ impl Builder<'_> {
             top.push(el(Style { flex_grow: 1.0, justify_content: JustifyContent::CENTER, ..column(0.0) }, Kind::Box, vec![self.campaign_head(chip, side.width)]));
         }
         let mut kids = vec![el(Style { size: tall(head), ..column(0.0) }, Kind::Box, top)];
-        kids.push(el(
-            Style { size: tall(self.hairline()), margin: edge(-c.side_pad_left, self.hairline() - c.side_pad_right, 0.0, c.side_rule_margin_bottom), flex_shrink: 0.0, ..Default::default() },
-            Kind::Rule,
-            vec![],
-        ));
+        kids.push(el(Style { size: tall(self.hairline() + c.side_head_gap), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let mut pages_content = 0.0;
         if side.nav {
             let mut nav = vec![self.nav(Ctl::Map, Icon::Map, crate::chrome::CAMPAIGN_MAP, (side.map_current, false, true), vec![])];
@@ -495,7 +491,7 @@ impl Builder<'_> {
             kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
         }
         kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
-        let add = el(centred(c.lib_add_size, c.lib_add_size), Kind::Control(Ctl::AddRecording, Skin::glass(Face::Plain, Hover::Lift { raise: true, shadow: true }, c.lib_add_radius)), vec![self.icon(Icon::Plus, c.lib_add_glyph_size, Ink::Faint)]);
+        let add = el(centred(c.lib_add_size, c.lib_add_size), Kind::Control(Ctl::AddRecording, Skin::glass(Face::Plain, Hover::Lift { shadow: true }, c.lib_add_radius)), vec![self.icon(Icon::Plus, c.lib_add_glyph_size, Ink::Faint)]);
         let head_row = el(
             Style { justify_content: JustifyContent::SPACE_BETWEEN, size: tall(c.lib_head_height), padding: pad(c.lib_head_pad_x, c.lib_head_pad_x, 0.0, c.lib_head_pad_bottom), ..row(0.0) },
             Kind::Box,
@@ -526,7 +522,7 @@ impl Builder<'_> {
     fn transport(&self, transport: &super::Transport) -> El {
         let c = self.c;
         let play_icon = if transport.playing { Icon::Pause } else { Icon::Play };
-        let play = el(centred(c.bar_play_size, c.bar_play_size), Kind::Control(Ctl::Play, Skin::glass(Face::Tint, Hover::Lift { raise: false, shadow: false }, self.round(c.bar_play_size))), vec![self.icon(play_icon, c.bar_play_glyph_size, Ink::Tint)]);
+        let play = el(centred(c.bar_play_size, c.bar_play_size), Kind::Control(Ctl::Play, Skin::glass(Face::Tint, Hover::Lift { shadow: false }, self.round(c.bar_play_size))), vec![self.icon(play_icon, c.bar_play_glyph_size, Ink::Tint)]);
         let columns: Vec<El> = (1..=super::STEPS).map(|k| el(Style { size: sq(c.speed_step_column, c.speed_group_height), flex_shrink: 0.0, ..Default::default() }, Kind::Step(k), vec![])).collect();
         let group = c.speed_step_column * f32::from(super::STEPS) + c.speed_group_pad_x + c.speed_group_pad_x;
         let steps = el(
@@ -863,10 +859,10 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         }
         laid.side = Some(intersect(items[at].rect, visible));
     }
-    laid.edge = laid.side.map(|side| Rect::new(side.x1 - b.hairline(), side.y0, side.x1, side.y1));
     laid.bar = region(&items, 0, Region::Bar).map_or_else(|| Rect::new(0.0, 0.0, size.0, 0.0), |at| items[at].rect);
     laid.main = region(&items, 0, Region::Main).map_or_else(|| Rect::new(laid.bar.x0, laid.bar.y1, size.0, size.1), |at| items[at].rect);
     laid.line = items.iter().find(|p| matches!(p.kind, Kind::Control(Ctl::Timeline, _))).map(|p| p.rect);
+    laid.edge = laid.side.map(|side| Rect::new(side.x1 - b.hairline(), (laid.main.y0 - b.hairline()).max(side.y0), side.x1, side.y1));
     if (analytics_rule && laid.line.is_some()) || model.timeline.is_none() {
         laid.rule = Some(Rect::new(laid.main.x0, laid.main.y0 - b.hairline(), laid.main.x1, laid.main.y0));
     }
@@ -1167,9 +1163,9 @@ mod tests {
         assert!(line.y0 >= l.rect_of(Ctl::Play).expect("play").y1, "the timeline is under the top bar row");
         assert_eq!(l.rule.map(|rule| rule.y1), Some(l.main.y0));
         let edge = l.edge.expect("a docked sidebar has an edge");
-        assert_eq!((edge.x1, edge.y0, edge.y1), (l.main.x0, side.y0, side.y1), "the sidebar's edge runs its full height and ends where the main view starts");
-        let campaign_rule = l.items.iter().find(|p| p.kind == Kind::Rule && p.zone == Zone::Side).expect("the rule under the campaign");
-        assert_eq!((campaign_rule.rect.y1, campaign_rule.rect.x1), (l.main.y0, edge.x0), "the rule under the campaign continues the bar's rule up to the sidebar's edge");
+        let rule = l.rule.expect("a rule under the bar");
+        assert_eq!((edge.x1, edge.y0, edge.y1), (l.main.x0, rule.y0, side.y1), "the sidebar's edge starts at the bar's rule and ends where the main view starts, so the sidebar's head is open to the bar");
+        assert!(!l.items.iter().any(|p| p.kind == Kind::Rule && p.zone == Zone::Side && p.rect.y0 <= l.main.y0), "no line runs under the campaign");
         assert_eq!(captions(&l)[2].x1, 1600.0, "the window buttons sit flush with the window's right edge");
         let play = l.rect_of(Ctl::Play).expect("play");
         let mid = (l.bar.x0 + l.bar.x1) * 0.5;
@@ -1188,8 +1184,6 @@ mod tests {
         }
         let head = c.bar_row_height + c.line_height;
         assert_eq!(l.main.y0 - l.rule.expect("a rule").height(), head, "bar and timeline together are the sidebar head's height");
-        let head_rule = l.items.iter().find(|p| p.kind == Kind::Rule && p.zone == Zone::Side).expect("the sidebar head's rule");
-        assert_eq!(head_rule.rect.y0, head, "the head's rule is the timeline's rule");
     }
 
     #[test]
@@ -1321,8 +1315,6 @@ mod tests {
         assert!(l.line.is_none());
         let c = chrome();
         assert_eq!(l.rule.map(|rule| rule.y0), Some(c.bar_row_height), "the bar takes the hairline");
-        let head_rule = l.items.iter().find(|p| p.kind == Kind::Rule && p.zone == Zone::Side).expect("the sidebar's head rule");
-        assert_eq!(head_rule.rect.y0, c.bar_row_height, "and the sidebar's brand row meets it");
     }
 
     #[test]

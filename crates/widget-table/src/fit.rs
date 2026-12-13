@@ -58,6 +58,10 @@ fn pictured(model: &TableModel, column: usize, placed: &[usize]) -> bool {
     model.look(column).kind == Kind::Who && placed.iter().any(|&i| matches!(model.rows.cell(i, column), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| !a.is_flag())))
 }
 
+pub(crate) fn flags_alone(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx<'_>) -> f32 {
+    natural_with(model, column, sorted, false, Measure::AtRest, 0.0, cx)
+}
+
 fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
     if model.spec().media { st.media_art_w } else { st.flag_w }
 }
@@ -660,6 +664,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 shrinks(c).then_some(st.slim_width.max(name).max(least_head(model, c, sorted, cx)))
             })
             .collect();
+        let others: Vec<Option<f32>> = sized.iter().zip(&names_least).map(|(&(c, _), least)| least.filter(|_| Some(c) != identity)).collect();
+        let over = total(&sized) - width;
+        squeezed |= give_way(&mut sized, &others, over);
         let over = total(&sized) - width;
         squeezed |= give_way(&mut sized, &names_least, over);
         let heads_least: Vec<Option<f32>> = sized
@@ -715,7 +722,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let grows = |c: usize| model.look(c).grow && set(c).is_none() && !flags_only.contains(&c);
     let raw = total(&sized);
     let mut spare = (width - raw).max(0.0);
-    let held = widget_core::natural::held(cx);
+    let wide = widget_core::natural::wide(&cx.styles.frame, width);
     if spare > 0.0 && !sized.is_empty() {
         let pad2 = st.cell_pad_x + st.cell_pad_x;
         let unmet: Vec<f32> = sized
@@ -728,7 +735,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
                     let want = flag_names_width(model, c, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
-                } else if held && l.subject.is_some() {
+                } else if l.kind == Kind::Who && names(c) && set(c).is_none() && !flags_only.contains(&c) {
+                    (whole_names_width(model, c, placed, true, lane(c), cx).ceil() - w).max(0.0)
+                } else if wide && l.subject.is_some() {
                     (subject_want(model, c, cx) - w).max(0.0)
                 } else {
                     0.0
@@ -754,7 +763,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             spare -= give;
         }
     }
-    if spare > 0.0 && !sized.is_empty() && !held {
+    if spare > 0.0 && !sized.is_empty() && !wide {
         let weight = |c: usize, w: f32| if grows(c) && !model.look(c).kind.text_like() { w } else { 0.0 };
         let sum: f32 = sized.iter().map(|&(c, w)| weight(c, w)).sum();
         if sum > 0.0 {

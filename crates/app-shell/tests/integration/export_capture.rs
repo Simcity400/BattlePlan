@@ -209,10 +209,10 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         map_loading: None,
         page_note: None,
         map_pane_cut: None,
-        pin_calendar: None,
         updating: None,
         map_tile: None,
         grid_height: 0.0,
+        grid_inset: 0.0,
         semantics: &[],
         spots: &[],
         tooltips: &[],
@@ -797,7 +797,7 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
     let mut host = app_shell::details::Host::default();
     for (subject, x) in [("A", 60.0), ("B", 180.0)] {
         details.step(DetailsEvent::Open(Opening {
-            endpoint: widget_flow::OTHERS.into(),
+            endpoint: "test:facts".into(),
             subject: subject.into(),
             title: format!("{subject} partners"),
             from: Origin::Map,
@@ -810,6 +810,7 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
             parent: None,
             pauses: false,
             playing: false,
+            clock: Default::default(),
         }));
         let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded("not named".into()))];
         host.adopt(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));

@@ -15,8 +15,6 @@ pub use crate::war_choice::{NO_SHARE, NO_WAR, UNATTRIBUTED};
 use crate::contribution_sides::raw_value;
 use crate::war_choice::{MemberRow, SelectedWar, UNREAD, WAR_OPTION, as_of_text, data_paint, partial_reason, select_war, share_value};
 
-pub const DETAIL: &str = "wars:contributor";
-
 pub const MEASURES: [(&str, &str); 10] = [
     ("equipment-damage", "Equipment Destroyed"),
     ("occupation", "Territory Occupied"),
@@ -173,7 +171,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
         let left_item = left.get(i).map(|(_, who, val, _)| (who.clone(), val.clone()));
         let right_item = right.get(i).map(|(key, who, val, _)| (key.as_str(), who.clone(), val.clone()));
         let row_key = left.get(i).map_or_else(|| format!("right-only:{i}"), |(key, ..)| key.clone());
-        let mut row = b.pair_row(&row_key, left_item, right_item).detail(DETAIL);
+        let mut row = b.pair_row(&row_key, left_item, right_item);
         for (half, title) in [(left.get(i), war.side_titles[0]), (right.get(i), war.side_titles[1])] {
             if let Some((.., raw)) = half {
                 row = row.fact_value(title, raw.clone(), raw_format.clone());

@@ -446,7 +446,7 @@ fn prewarm_analytics(
     let arrangement = app_state::layout::arranged(&prewarm.placements, grid_w, prewarm.grid, |placement| prewarm.catalogue.least_rows(&placement.view));
     let inset = crate::arrange::inset(prewarm.grid);
     let area = scene_marks::Rect::new(0.0, 0.0, logical_w * ppp, (logical_h + 240.0) * ppp);
-    let (gx, gy) = (inset * ppp, inset * ppp);
+    let (gx, gy) = (inset * ppp, 0.0);
     let rects: BTreeMap<app_state::layout::PlacementId, scene_marks::Rect> = arrangement
         .widgets
         .iter()
@@ -577,7 +577,7 @@ pub enum Done {
     Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
-    GameSettings { user: PathBuf, result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
+    GameSettings { asked: (PathBuf, Option<PathBuf>), result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, picker: bool, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
@@ -594,9 +594,7 @@ pub enum Done {
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
-    TableWindow(crate::details::table_windows::Delivered),
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
-    ArmyDetail { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<crate::details::army::Loaded>, live: Option<Arc<crate::details::reading::Handle>> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
     ExportPreviewed { token: Token, result: Result<crate::export::Previewed, String> },
@@ -839,8 +837,26 @@ pub enum Turn {
     DeviceLost,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WheelOwner {
+    Widget(app_state::layout::PlacementId),
+    Page,
+}
+
+fn wheel_owner(held: Option<(WheelOwner, u64)>, now_ms: u64, gesture_ms: u64, over: Option<app_state::layout::PlacementId>) -> Option<WheelOwner> {
+    let (owner, last) = held?;
+    if now_ms.saturating_sub(last) > gesture_ms {
+        return None;
+    }
+    match owner {
+        WheelOwner::Widget(placement) if over != Some(placement) => None,
+        owner => Some(owner),
+    }
+}
+
 #[derive(Default)]
 struct Routing {
+    wheel: Option<(WheelOwner, u64)>,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
     pointer: Option<egui::Pos2>,
@@ -1013,7 +1029,7 @@ pub struct Shell {
     pub(crate) art: crate::art::Art,
     cache: Option<CacheMeasure>,
     pub(crate) game_settings: crate::map_settings::GameSettings,
-    game_asked: Option<PathBuf>,
+    game_asked: Option<(PathBuf, Option<PathBuf>)>,
     pub(crate) visual_mods: crate::map_mods::Mods,
     mods_asked: u64,
     map_framed: f64,
@@ -1090,12 +1106,8 @@ pub struct Shell {
     battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
     games: crate::details::game::Games,
     leaders: crate::details::leaders::Leaders,
-    tables: crate::details::table_windows::TableWindows,
     leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
-    pin_calendar: Option<app_base::ui_types::PinCalendar>,
     reader_windows: crate::details::reader::Readers,
-    army: crate::details::army::Army,
-    army_pressed: Option<(app_state::details::DetailId, crate::details::army::Hit)>,
     gpu_recycle: GpuRecycle,
     last_trim: std::time::Instant,
     cache_writer: Option<std::thread::JoinHandle<()>>,
@@ -1796,15 +1808,11 @@ impl Shell {
             battle_pressed: None,
             games: crate::details::game::Games::default(),
             leaders: crate::details::leaders::Leaders::default(),
-            tables: crate::details::table_windows::TableWindows::default(),
             reader_windows: crate::details::reader::Readers::default(),
-            army: crate::details::army::Army::default(),
-            army_pressed: None,
             leader_pressed: None,
             gpu_recycle: GpuRecycle::default(),
             last_trim: std::time::Instant::now(),
             cache_writer,
-            pin_calendar: None,
             exit: false,
             gpu,
         };
@@ -2217,10 +2225,6 @@ impl Shell {
         self.gpu.mark_lost(why);
     }
 
-    pub fn needs_gpu(&self) -> bool {
-        self.gpu.lost().is_some()
-    }
-
     pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
         let (gpu, cache) = self.gpu_recycle.poll()?;
         if self.map.is_open() {
@@ -2256,8 +2260,6 @@ impl Shell {
         self.battles.forget();
         self.games.forget();
         self.leaders.forget();
-        self.tables.forget();
-        self.army.forget();
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
@@ -2304,8 +2306,6 @@ impl Shell {
         self.overlaying = None;
         self.export_texture = None;
         self.map_still = None;
-        self.tables.forget();
-        self.army.forget();
         self.gpu_timer = crate::headless::draw::GpuFrameTimer::new(gpu.device(), gpu.queue());
         shader_pipeline::artwork::share_device(gpu.device().clone(), gpu.queue().clone());
         let prev_shared = shader_pipeline::gpu::share_instance(gpu.instance().clone());
@@ -2543,9 +2543,7 @@ impl Shell {
         self.hover_reads_pass();
         self.games_pass();
         self.leaders_pass();
-        self.tables_pass();
         self.reader_windows_pass();
-        self.army_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         self.passes.end(Pass::Panes);
         self.keys_pass();
@@ -2888,7 +2886,7 @@ impl Shell {
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
         let (_, arrangement) = self.shown_arrangement();
         let inset = crate::arrange::inset(self.grid);
-        let grid_height = arrangement.height + inset + inset;
+        let grid_height = arrangement.height;
         self.dashboard.offer_views(match self.app.frames() {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
@@ -2906,8 +2904,6 @@ impl Shell {
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.games.access(self.app.details(), self.pixels_per_point));
             windows.extend(self.leaders.access(self.app.details(), self.pixels_per_point));
-            windows.extend(self.tables.access(self.app.details(), self.pixels_per_point));
-            windows.extend(self.army.access(self.app.details(), self.pixels_per_point));
             windows
         } else {
             Vec::new()
@@ -2927,12 +2923,12 @@ impl Shell {
             encoders: encoders.as_ref(),
             version: app_update::current_version(),
             grid_height,
+            grid_inset: inset,
             semantics: self.seen.frames(),
             app: &self.app,
             map: map.as_ref(),
             map_refused: self.map.refused.as_deref(),
             map_pane_cut: self.map.pane_cut_note().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))),
-            pin_calendar: self.pin_calendar.as_ref(),
             map_loading: matches!(crate::popout::busy_over(self.app.map_place(), self.map.loading()), Some(MapSurface::Page | MapSurface::Widget(_))).then(|| crate::map::loading_parts(self.map.loading_parts().unwrap_or_default())),
             page_note: self.analytics_page_note().or_else(|| {
                 self.dashboard
@@ -2951,7 +2947,7 @@ impl Shell {
             widget_country_name: &|placement, tag| self.dashboard.country_name(self.app.role_for(placement.reads), placement, tag),
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 page: app_state::layout::Room::new(crate::arrange::grid_width(self.central.width(), self.grid), self.grid),
-                origin: self.central.min + egui::vec2(inset, inset - self.dashboard.offset() / self.pixels_per_point),
+                origin: self.central.min + egui::vec2(inset, -self.dashboard.offset() / self.pixels_per_point),
             }),
             unavailable: &self.unavailable,
             map_still: self.map_still.as_ref().map(|held| &held.shown),
@@ -3046,13 +3042,6 @@ impl Shell {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
-                Act::PinDossier { id, hour } => {
-                    self.pin_calendar = None;
-                    if let Some(hour) = hour {
-                        self.leaders.pin_at(id, hour);
-                    }
-                    self.redraw = true;
-                }
                 Act::CopyText(text) => {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
@@ -3106,14 +3095,10 @@ impl Shell {
                         self.press_battle(id, hit);
                     } else if let Some(hit) = self.leaders.hit_of(id, key) {
                         self.press_leader(id, hit);
-                    } else if let Some(hit) = self.army.hit_of(id, key) {
-                        self.press_army(id, hit);
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     } else if let Some(hit) = self.games.hit_of(id, key) {
                         self.press_game(id, hit, None);
-                    } else if let Some(effects) = self.tables.activate(id, key) {
-                        self.table_effects(id, effects);
                     }
                 }
                 Act::Aircraft(action) => {
@@ -3223,7 +3208,7 @@ impl Shell {
         let collected = self.collected();
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).collecting(&collected);
         let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };
-        if let Err(why) = self.dashboard.update(&cx, pool, &clock, 0.0, scene_marks::Fades::NONE, 0.0, self.look.reduced, u64::MAX, &mut self.renderer) {
+        if let Err(why) = self.dashboard.update(&cx, pool, &clock, 0.0, scene_marks::Fades::NONE, (0.0, 0.0), self.look.reduced, u64::MAX, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
         }
     }
@@ -3294,8 +3279,6 @@ impl Shell {
         let mut wanted_handles = self.dashboard.wanted_art();
         wanted_handles.extend(self.frame_wants.iter().cloned());
         wanted_handles.extend(self.leaders.wanted_art());
-        wanted_handles.extend(self.tables.wanted_art());
-        wanted_handles.extend(self.army.wanted_art());
         wanted_handles.extend(self.battles.wanted_art());
         let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
@@ -3785,15 +3768,21 @@ impl Shell {
     }
 
     fn follow_game_settings(&mut self) {
-        let Some(user) = self.app.folders().user else { return };
-        if self.game_settings.read.as_ref() == Some(&user) || self.game_asked.as_ref() == Some(&user) {
+        let folders = self.app.folders();
+        let Some(user) = folders.user else { return };
+        let asked = (user, folders.game);
+        if self.game_settings.read.as_ref() == Some(&asked) || self.game_asked.as_ref() == Some(&asked) {
             return;
         }
-        self.game_asked = Some(user.clone());
-        let asked = user.clone();
+        self.game_asked = Some(asked.clone());
+        let failed = asked.clone();
         self.pool.run(
-            move || Done::GameSettings { result: dashboard_core::map_settings::read_game(&user).map_err(|error| error.to_string()), map_scale: viewer::embed::game_map_scale(&user), user },
-            move |why| Done::GameSettings { user: asked, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
+            move || {
+                let (user, game) = (&asked.0, asked.1.as_deref());
+                let result = dashboard_core::map_settings::read_installed(user, game).map_err(|error| error.to_string());
+                Done::GameSettings { map_scale: viewer::embed::game_map_scale(user, game), result, asked }
+            },
+            move |why| Done::GameSettings { asked: failed, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
         );
     }
 
@@ -3898,7 +3887,7 @@ impl Shell {
     fn map_settle(&mut self, sample: Option<playback_clock::Sample>) {
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value(), self.game_settings.map_scale);
         let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0, text: self.app.settings().value().typography.factor() });
+        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample, scrubbing, apart: false, reveal: 0.0, corner: 0.0, text: self.app.settings().value().typography.factor() });
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
@@ -4022,7 +4011,14 @@ impl Shell {
         self.map.canvas(egui::Color32::from_rgb(canvas.srgb.r, canvas.srgb.g, canvas.srgb.b));
         self.map.set_tile(matches!(at, MapAt::Tile(..)));
         let reveal = if self.look.reduced { 0.0 } else { self.measures.page_turn };
-        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, text: self.app.settings().value().typography.factor() });
+        let corner = match at {
+            MapAt::Page if !apart => {
+                let hairline = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).hairline();
+                (self.chrome.main_corner() * self.pixels_per_point - hairline).max(0.0)
+            }
+            _ => 0.0,
+        };
+        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner, text: self.app.settings().value().typography.factor() });
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -4291,11 +4287,14 @@ impl Shell {
     fn companion(&mut self, expansion: Option<app_base::ui_types::Expansion>, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
         let wanted = expansion.filter(|expansion| expansion.grow >= 1.0 && expansion.others <= 0.0).and_then(|expansion| {
             let expanded = self.app.pages().placement(expansion.placement)?.clone();
-            let view = crate::catalogue::companion(&expanded.view)?;
-            Some((expanded, view))
+            let drilling = self.dashboard.drilling(expanded.id).unwrap_or_default();
+            let shown = drilling.steps.last().and_then(|step| step.view.as_ref()).map_or_else(|| expanded.view.clone(), |sibling| app_state::layout::ViewRef { kind: expanded.view.kind.clone(), view: sibling.view.to_string() });
+            let view = crate::catalogue::companion(&shown)?;
+            let country = drilling.country().map(str::to_owned);
+            Some((expanded, view, country))
         });
-        let room = wanted.as_ref().and_then(|(expanded, _)| self.dashboard.companion_room(expanded.id, gap));
-        let id = wanted.as_ref().map(|(expanded, _)| expanded.id);
+        let room = wanted.as_ref().and_then(|(expanded, ..)| self.dashboard.companion_room(expanded.id, gap));
+        let id = wanted.as_ref().map(|(expanded, ..)| expanded.id);
         if let Some(old) = self.reserved.filter(|&old| Some(old) != id) {
             self.dashboard.set_reserve(old, None);
         }
@@ -4303,7 +4302,7 @@ impl Shell {
             self.dashboard.set_reserve(id, room);
         }
         self.reserved = id;
-        let (expanded, view) = wanted?;
+        let (expanded, view, country) = wanted?;
         room?;
         let band = self.dashboard.band(expanded.id)?;
         let mut companion = self.app.pages().catalogue().placement(&view, crate::dashboard::COMPANION, None)?;
@@ -4311,6 +4310,14 @@ impl Shell {
             if let Some(held) = companion.options.get_mut(name) {
                 held.clone_from(value);
             }
+        }
+        let one = country.or_else(|| match expanded.options.get(views::common::COUNTRY.name) {
+            Some(app_state::layout::OptionValue::Country(Some(tag))) => Some(tag.clone()),
+            _ => None,
+        });
+        let over_time = crate::catalogue::find(&view).filter(|shown| shown.family == views::Family::TimeChart);
+        if let (Some(tag), Some(_)) = (one, over_time.filter(|shown| shown.options.iter().any(|spec| spec.name == views::common::COUNTRIES.name))) {
+            companion.options.insert(views::common::COUNTRIES.name.to_owned(), app_state::layout::OptionValue::Countries(vec![tag]));
         }
         companion.countries = expanded.countries.clone();
         companion.reads = expanded.reads;
@@ -4363,7 +4370,7 @@ impl Shell {
         {
             cached
         } else {
-            let (gx, gy) = (area.x0 + inset * ppp, area.y0 + inset * ppp);
+            let (gx, gy) = (area.x0 + inset * ppp, area.y0);
             let placed = |r: app_state::layout::Rect| scene_marks::Rect::new((gx + r.x * ppp).round(), (gy + r.y * ppp).round(), (gx + (r.x + r.w) * ppp).round(), (gy + (r.y + r.h) * ppp).round());
             let mut rects: BTreeMap<_, _> = arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect))).collect();
             if let Some(lift) = &self.lift {
@@ -4384,7 +4391,7 @@ impl Shell {
             && let Some(tile) = rects.get(&expansion.placement).copied()
         {
             let (edge, offset) = (inset * ppp, self.dashboard.offset());
-            let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + edge + offset, area.x1 - edge, area.y1 - edge + offset);
+            let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + offset, area.x1 - edge, area.y1 + offset);
             let at = |from: f32, to: f32| (from + (to - from) * expansion.grow).round();
             rects.insert(expansion.placement, scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1)));
             if self.raised != Some(expansion.placement) {
@@ -4453,6 +4460,13 @@ impl Shell {
         } else {
             std::borrow::Cow::Borrowed(self.app.pages().placements())
         };
+        let drawn_by = self.dashboard.drawn_by();
+        let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if drawn_by.is_empty() {
+            placements
+        } else {
+            let drawn = |placement: &app_state::layout::Placement| drawn_by.iter().find(|(id, _)| *id == placement.id).and_then(|(_, step)| crate::catalogue::drawn(self.app.pages().catalogue(), placement, step.view.as_ref()?));
+            std::borrow::Cow::Owned(placements.iter().map(|placement| drawn(placement).unwrap_or_else(|| placement.clone())).collect())
+        };
         let catalogue = self.app.pages().catalogue();
         let editing = crate::arrange::editing(&self.app).is_some();
         let expanded = self.app.expanded();
@@ -4477,7 +4491,7 @@ impl Shell {
         let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").4);
         let header_reads = self.header_reads(&placements);
         if self.dashboard.holds(&shown) && header_reads == self.header_reads {
-            self.dashboard.show_held(rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer);
+            self.dashboard.show_held(rects, area, arrangement.height * ppp, &mut self.renderer);
         } else {
             let source = |placement: &app_state::layout::Placement| sources.get(&self.app.role_for(placement.reads));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, source, editing);
@@ -4488,6 +4502,15 @@ impl Shell {
                 presentation.expand_note = (cut == Some(*id)).then(|| self.map.pane_cut_note()).flatten();
                 if cut == Some(*id) {
                     presentation.counted = self.map.pane_cut_foot().map(|text| widget_core::frame::Scope { text, note: None });
+                }
+            }
+            for (id, presentation) in presentations.iter_mut() {
+                if let Some((_, step)) = drawn_by.iter().find(|(drawn, _)| drawn == id) {
+                    presentation.views = None;
+                    presentation.country = None;
+                    presentation.dated = step.view.as_ref().is_some_and(|sibling| sibling.hour.is_some());
+                } else {
+                    presentation.over_time = self.over_time_view(*id).is_some();
                 }
             }
             if let Some(presentation) = presentations.get_mut(&crate::dashboard::COMPANION) {
@@ -4545,7 +4568,7 @@ impl Shell {
                 revision: self.revision,
                 compared: compared.clone(),
             };
-            if let Err(why) = self.dashboard.show(content, &rects, area, (arrangement.height + inset + inset) * ppp, &mut self.renderer) {
+            if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 return;
             }
@@ -4623,7 +4646,7 @@ impl Shell {
             } else {
                 crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns())
             };
-            let turn = if reduced { 0.0 } else { self.measures.page_turn };
+            let turn = if reduced { (0.0, 0.0) } else { (self.measures.page_turn, self.measures.page_turn_hold) };
             self.dashboard.set_bar_occupied(self.analytics_page_note().is_some());
             let updated = self.dashboard.update(&cx, pool, &clock, dt as f32, fades, turn, reduced, budget, &mut self.renderer);
             if let Err(why) = updated {
@@ -4653,10 +4676,8 @@ impl Shell {
         let shown = self.details_shown();
         let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
         let leader_windows = if shown { self.leaders.order(self.app.details(), size) } else { Vec::new() };
-        let table_windows = if shown { self.tables.order(self.app.details(), size) } else { Vec::new() };
-        let army_windows = if shown { self.army.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
-        let page = analytics.then(|| self.main_pixels()).flatten();
+        let page = analytics.then(|| self.central_pixels()).flatten();
         let ppp = self.pixels_per_point;
         let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
@@ -4694,7 +4715,7 @@ impl Shell {
         for id in order {
             if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
-            } else if let Some((_, widget, clip)) = leader_windows.iter().chain(&table_windows).chain(&army_windows).find(|(window, ..)| *window == id) {
+            } else if let Some((_, widget, clip)) = leader_windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
             } else if let Some((widget, clip, game, map)) = frames.remove(&id) {
                 let game = game.and_then(|body| pass_of.remove(&id).map(|pass| (pass as &mut dyn PreparedPass, body)));
@@ -4844,12 +4865,6 @@ impl Shell {
             self.maximised = maximised;
             self.redraw = true;
         }
-    }
-
-    fn main_pixels(&self) -> Option<crate::headless::draw::PixelClip> {
-        let main = self.chrome.main_rect()?;
-        let area = pixels(egui::Rect::from_min_max(egui::pos2(main.x0, main.y0), egui::pos2(main.x1, main.y1)), self.pixels_per_point);
-        (area.width() >= 1.0 && area.height() >= 1.0).then(|| crate::headless::draw::PixelClip { x: area.x0.max(0.0) as u32, y: area.y0.max(0.0) as u32, width: area.width() as u32, height: area.height() as u32 })
     }
 
     fn paint_frame(&mut self, dt: f64) {
@@ -5068,11 +5083,6 @@ impl Shell {
         }
         self.menu_empty = !has;
         self.frame_wants.extend(wants);
-    }
-
-    pub fn popout_reply(&mut self, event: app_state::map::PopOutEvent) {
-        self.drain([AppEvent::PopOut(event)].into());
-        self.redraw = true;
     }
 
     pub fn popout_awaits(&self, token: Token) -> bool {
@@ -5753,6 +5763,11 @@ impl Shell {
     }
 
     fn details_pass(&mut self, location: Location) {
+        if let Some(hour) = self.app.sample().map(|sample| sample.hour())
+            && self.app.details().windows().iter().any(|window| window.clock == app_state::details::Clock::Playhead && window.hour != hour)
+        {
+            self.act(AppEvent::Details(DetailsEvent::Playhead(hour)));
+        }
         let viewport = app_state::details::Area::new(self.central.min.x, self.central.min.y, self.central.width(), self.central.height());
         if viewport.w > 0.0 && viewport.h > 0.0 && self.app.details().viewport() != Some(viewport) && matches!(location, Location::Map | Location::Analytics) {
             self.act(AppEvent::Details(DetailsEvent::Viewport(viewport)));
@@ -5802,11 +5817,9 @@ impl Shell {
                     self.pixels_per_point,
                     self.revision,
                     &|tag: &str| countries.as_deref()?.iter().find(|country| country.tag == tag).map(|country| country.display_name().unwrap_or(&country.tag).to_owned()),
-                    |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
+                    |window, held| crate::details::leaders::plan_pin(&held.subject, window.clock == app_state::details::Clock::Playhead, held.hour, window.from, window_shown, shown, pages),
                 )
-            })
-            .and_then(|()| self.tables.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision))
-            .and_then(|()| self.army.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles, &*self.text, &self.art, self.pixels_per_point, self.revision));
+            });
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
@@ -5821,231 +5834,20 @@ impl Shell {
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        let (rows, battles, games, leaders, tables, army) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census(), self.tables.census(), self.army.census());
+        let (rows, battles, games, leaders) = (self.details.census(), self.battles.census(), self.games.census(), self.leaders.census());
         crate::details::Census {
-            windows: rows.windows + battles.windows + games.windows + leaders.windows + tables.windows + army.windows,
-            targets: rows.targets + battles.targets + games.targets + leaders.targets + tables.targets + army.targets,
-            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes + tables.gpu_bytes + army.gpu_bytes,
-            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes + tables.cpu_bytes + army.cpu_bytes,
+            windows: rows.windows + battles.windows + games.windows + leaders.windows,
+            targets: rows.targets + battles.targets + games.targets + leaders.targets,
+            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + games.gpu_bytes + leaders.gpu_bytes,
+            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + games.cpu_bytes + leaders.cpu_bytes,
         }
-    }
-
-    fn tables_pass(&mut self) {
-        if !self.details_shown() {
-            return;
-        }
-        let branch = self.app.campaigns().shown().map(|(_, branch)| branch.id);
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native());
-        let handle = |_: &app_state::details::Window| native.zip(branch).and_then(|(native, branch)| native.live(branch).ok()).map(|live| crate::details::reading::Handle::over(&live));
-        let mut retired = Vec::new();
-        let jobs = self.tables.follow(self.app.details(), &mut retired, &handle);
-        for widget in retired {
-            let _ = self.renderer.remove_widget(widget);
-        }
-        for job in jobs {
-            let refused = job.refusal();
-            self.pool.run(move || Done::TableWindow(job.run()), move |why| Done::TableWindow(refused(why)));
-        }
-    }
-
-    fn table_effects(&mut self, id: app_state::details::DetailId, effects: Vec<crate::details::table_windows::Effect>) {
-        use crate::details::table_windows::Effect;
-        for effect in effects {
-            match effect {
-                Effect::Raise => {
-                    for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
-                        self.act(AppEvent::Details(DetailsEvent::Close(popup)));
-                    }
-                    self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-                }
-                Effect::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-                Effect::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
-                Effect::ToChrome => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
-                Effect::Home => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-                Effect::Grab => self.routing.drag = self.routing.pointer.map(|at| (id, at)),
-                Effect::Release => self.routing.drag = None,
-                Effect::Drag { dx, dy } => {
-                    if let Some((dragged, from)) = self.routing.drag.filter(|(dragged, _)| *dragged == id) {
-                        self.routing.drag = Some((dragged, from + egui::vec2(dx, dy)));
-                    }
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-                }
-                Effect::Open { from, link } => self.open_child(id, from, link),
-            }
-        }
-        self.redraw = true;
-    }
-
-    fn army_pass(&mut self) {
-        if !self.details_shown() {
-            return;
-        }
-        let playhead = self.app.sample().map(|sample| sample.hour());
-        for want in self.army.follow(self.app.details(), playhead, &mut self.renderer) {
-            self.read_army(want);
-        }
-    }
-
-    fn read_army(&mut self, want: crate::details::army::Wanted) {
-        let Some(role) = self.app.campaigns().shown_role() else { return };
-        let Some((_, branch)) = self.app.campaigns().shown() else { return };
-        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
-        let (id, ticket, kind, branch_id, held) = (want.id, want.ticket, want.kind, branch.id, self.army.live_of(want.id));
-        self.pool.run(
-            move || {
-                let live = match held {
-                    Some(live) => Ok(live),
-                    None => reader.native().live(branch_id).map(|live| Arc::new(crate::details::reading::Handle::over(&live))),
-                };
-                match live {
-                    Ok(live) => Done::ArmyDetail { id, ticket, result: crate::details::army::read_detail(live.live(), &kind), live: Some(live) },
-                    Err(why) => Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
-                }
-            },
-            move |why| Done::ArmyDetail { id, ticket, result: app_state::details::Read::Failed(why), live: None },
-        );
-    }
-
-    fn press_army(&mut self, id: app_state::details::DetailId, hit: crate::details::army::Hit) {
-        use crate::details::army::Hit;
-        match hit {
-            Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-            Hit::Follow => {
-                let playhead = self.app.sample().map(|sample| sample.hour());
-                self.army.toggle_follow(id, playhead);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Scope => {
-                self.army.toggle_scope(id);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Measure(measure) => {
-                self.army.set_size_measure(id, measure);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Retry => {
-                self.army.retry(id);
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-            }
-            Hit::Title | Hit::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
-        }
-        self.redraw = true;
-    }
-
-    fn table_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
-        let dragging = self.routing.drag.filter(|(dragged, _)| *dragged == id).map(|(_, from)| from);
-        let effects = self.tables.input(self.app.details(), id, event, self.pixels_per_point, self.measures.detail_row, dragging);
-        self.table_effects(id, effects);
-    }
-
-    fn army_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::army::Hit> {
-        self.army.at(self.app.details(), px).filter(|(_, over, _)| *over == id).map(|(_, _, hit)| hit)
-    }
-
-    fn army_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
-        if matches!(event, egui::Event::PointerButton { pressed: true, .. })
-            && let Some(held) = self.army.get_mut(id)
-        {
-            held.keys = false;
-        }
-        use crate::details::army::Hit;
-        let ppp = self.pixels_per_point;
-        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
-        match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
-                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
-                let hit = self.army_hit(id, px(*pos));
-                self.army_pressed = hit.map(|hit| (id, hit));
-                if hit == Some(Hit::Title) {
-                    self.routing.drag = Some((id, *pos));
-                }
-            }
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
-                self.routing.drag = None;
-                let hit = self.army_hit(id, px(*pos));
-                if let Some((pressed, at)) = self.army_pressed.take()
-                    && pressed == id
-                    && hit == Some(at)
-                    && !matches!(at, Hit::Title | Hit::Body)
-                {
-                    self.press_army(id, at);
-                }
-            }
-            egui::Event::PointerMoved(at) => {
-                if let Some((dragged, from)) = self.routing.drag
-                    && dragged == id
-                {
-                    let delta = *at - from;
-                    self.routing.drag = Some((id, *at));
-                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
-                    self.redraw = true;
-                }
-            }
-            egui::Event::MouseWheel { unit, delta, .. } => {
-                let step = self.measures.dossier_line;
-                let by = match unit {
-                    egui::MouseWheelUnit::Point => -delta.y * ppp,
-                    egui::MouseWheelUnit::Line => -delta.y * step,
-                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(step, |window| window.rect.h * ppp),
-                };
-                self.army.scroll_by(id, by);
-                self.redraw = true;
-            }
-            egui::Event::Key { key, pressed: true, modifiers, .. } => self.army_key(id, *key, *modifiers),
-            _ => {}
-        }
-    }
-
-    fn army_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
-        use crate::details::army::Hit;
-        use egui::Key;
-        let nudge = app_state::details::NUDGE;
-        let step = self.measures.dossier_line;
-        let focus = self.army.get(id).and_then(|held| held.focus);
-        match key {
-            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
-            Key::Tab => {
-                let inside = self.army.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
-                if !inside {
-                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
-                }
-            }
-            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
-                let (dx, dy) = match key {
-                    Key::ArrowLeft => (-nudge, 0.0),
-                    Key::ArrowRight => (nudge, 0.0),
-                    Key::ArrowUp => (0.0, -nudge),
-                    _ => (0.0, nudge),
-                };
-                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
-            }
-            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::ArrowDown => {
-                self.army.scroll_by(id, step);
-            }
-            Key::ArrowUp => {
-                self.army.scroll_by(id, -step);
-            }
-            Key::Home => self.army.scroll_to(id, 0.0),
-            Key::End => {
-                self.army.scroll_by(id, f32::MAX / 4.0);
-            }
-            Key::Enter | Key::Space => {
-                if let Some(hit) = focus.filter(|hit| !matches!(hit, Hit::Title | Hit::Body)) {
-                    self.press_army(id, hit);
-                }
-            }
-            _ => {}
-        }
-        self.redraw = true;
     }
 
     fn leaders_pass(&mut self) {
         if !self.details_shown() {
             return;
         }
-        let playhead = self.app.sample().map(|sample| sample.hour());
-        for want in self.leaders.follow(self.app.details(), playhead, &mut self.renderer) {
+        for want in self.leaders.follow(self.app.details(), &mut self.renderer) {
             self.read_leader(want);
         }
     }
@@ -6089,10 +5891,10 @@ impl Shell {
 
     fn pin_leader(&mut self, id: app_state::details::DetailId) {
         let Some(window) = self.app.details().window(id).cloned() else { return };
-        let Some((subject, following, hour)) = self.leaders.get(id).map(|held| (held.subject.clone(), held.following, held.hour)) else { return };
+        let Some((subject, hour)) = self.leaders.get(id).map(|held| (held.subject.clone(), held.hour)) else { return };
         let plan = crate::details::leaders::plan_pin(
             &subject,
-            following,
+            window.clock == app_state::details::Clock::Playhead,
             hour,
             window.from,
             self.app.details().shown(),
@@ -6121,20 +5923,12 @@ impl Shell {
 
     fn press_leader(&mut self, id: app_state::details::DetailId, hit: crate::details::leaders::Hit) {
         use crate::details::leaders::{Hit, Menu};
-        if !matches!(hit, Hit::Time | Hit::Gear | Hit::Columns(_)) {
+        if !matches!(hit, Hit::Gear | Hit::Columns(_)) {
             self.leaders.close_menu(id);
         }
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
-            Hit::Time => self.leaders.toggle_menu(id, Menu::Time),
             Hit::Gear => self.leaders.toggle_menu(id, Menu::Gear),
-            Hit::Live => {
-                if self.leaders.get(id).is_some_and(|held| !held.following) {
-                    let playhead = self.app.sample().map(|sample| sample.hour());
-                    self.leaders.toggle_follow(id, playhead);
-                }
-            }
-            Hit::PinDate => self.open_pin_calendar(id),
             Hit::Columns(columns) => {
                 self.leaders.close_menu(id);
                 if self.app.settings().value().windows.dossier_columns != columns {
@@ -6159,17 +5953,6 @@ impl Shell {
             self.act(AppEvent::Details(DetailsEvent::Raise(id)));
         }
         self.redraw = true;
-    }
-
-    fn open_pin_calendar(&mut self, id: app_state::details::DetailId) {
-        let Some((_, branch)) = self.app.campaigns().shown() else { return };
-        let Some(chip) = self.leaders.hit_rect(id, crate::details::leaders::Hit::Time) else { return };
-        let Some(hour) = self.leaders.get(id).map(|held| held.hour) else { return };
-        let Some(window) = self.leaders.hit_rect(id, crate::details::leaders::Hit::Title) else { return };
-        let ppp = self.pixels_per_point;
-        let points = |r: scene_marks::Rect| egui::Rect::from_min_max(egui::pos2(r.x0 / ppp, r.y0 / ppp), egui::pos2(r.x1 / ppp, r.y1 / ppp));
-        let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last)).collect();
-        self.pin_calendar = Some(app_base::ui_types::PinCalendar { id, chip: points(chip), window: points(window), hour, first: branch.extent.first, last: branch.extent.last, gaps });
     }
 
     fn leader_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::leaders::Hit> {
@@ -6314,46 +6097,34 @@ impl Shell {
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
-        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some();
-        if !native && crate::details::army::is_size_endpoint(&endpoint) {
-            self.show_country(native_land::detail::army_size::tag_of_subject(&subject));
-            return;
-        }
         let Some(spec) = crate::details::spec(&endpoint).filter(|_| !self.withheld_details().contains(&endpoint.as_str())) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
         };
-        let facts = match (&open.facts, spec.facts) {
-            (Some(facts), _) => Some(Arc::clone(facts)),
-            (None, false) => None,
-            (None, true) => {
-                self.post(About::Fact(DETAIL.into()), crate::details::NOTHING_TO_SHOW.into(), Dismissal::ByUser);
-                return;
-            }
-        };
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
-        let sample = self.app.sample();
+        let playhead = self.app.sample().map(|sample| sample.hour());
         let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
-        let hour = open
-            .hour
-            .or_else(|| facts.as_ref().and_then(|facts| facts.hour))
-            .or_else(|| match source_time {
-                Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
-                Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
-                _ => None,
-            })
-            .or_else(|| sample.map(|sample| sample.hour()))
-            .unwrap_or(branch.extent.first);
-        let leader_follow = (endpoint == crate::details::leaders::DETAIL).then(|| {
-            let (playing, playhead) = sample.map_or((false, hour), |s| (s.playing, s.hour()));
-            crate::details::leaders::opens_following(source_time, hour, playing, playhead)
-        });
-        if let Some(follow) = leader_follow
+        let clock = match source_time {
+            None | Some(app_state::layout::TimeMode::Follow) if !crate::details::keeps_its_hour(&endpoint) => app_state::details::Clock::Playhead,
+            _ => app_state::details::Clock::Fixed,
+        };
+        let pinned = match source_time {
+            Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
+            Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
+            Some(app_state::layout::TimeMode::Range { to, .. }) => Some(to),
+            _ => None,
+        };
+        let hour = match clock {
+            app_state::details::Clock::Playhead => playhead,
+            app_state::details::Clock::Fixed => open.hour.or(pinned).or(playhead),
+        }
+        .unwrap_or(branch.extent.first);
+        if endpoint == crate::details::leaders::DETAIL
             && let Some(p) = placement
             && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
         {
-            self.leaders.switch_commander(existing, subject, Some(hour), Some(follow));
+            self.leaders.switch_commander(existing, subject);
             self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
             self.redraw = true;
             return;
@@ -6367,33 +6138,13 @@ impl Shell {
             Some(placement) => app_state::details::Origin::Widget { placement, key: scene_marks::Key::of(subject.as_str()).0 },
             None => app_state::details::Origin::Chrome,
         };
-        let title = match (facts.as_ref(), crate::details::battle::title_for(&endpoint), endpoint.as_str()) {
-            (Some(facts), _, _) => facts.title.clone(),
-            (None, Some(title), _) => title.to_owned(),
-            (None, None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
-            (None, None, crate::details::army::SIZE_DETAIL) => crate::details::army::SIZE_TITLE.to_owned(),
-            (None, None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::table_windows::title(&endpoint)).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
+        let title = match (crate::details::battle::title_for(&endpoint), endpoint.as_str()) {
+            (Some(title), _) => title.to_owned(),
+            (None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
+            (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
-        let branch_last = branch.extent.last;
-        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
+        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false, clock };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if let Some(follow) = leader_follow
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.leaders.set_initial_follow(window.id, follow);
-        }
-        if crate::details::army::is_size_endpoint(&endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            let (playing, playhead) = sample.map_or((false, hour), |s| (s.playing, s.hour()));
-            let opening = crate::details::army::plan_size_open(placement.and_then(|p| self.app.pages().placement(p)), hour, playing, playhead, branch_last);
-            self.army.set_initial_size(window.id, opening);
-        }
-        if let Some(facts) = facts
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, facts);
-        }
         if crate::details::reader::hosted(&endpoint)
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
@@ -6435,6 +6186,7 @@ impl Shell {
             parent: None,
             pauses: false,
             playing: false,
+            clock: Default::default(),
         };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
         if let Some(id) = self.app.details().windows().iter().find(|window| window.endpoint == MENU && window.subject == subject).map(|window| window.id) {
@@ -6449,10 +6201,17 @@ impl Shell {
         let Some(spec) = crate::details::spec(link.endpoint) else { return };
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
-        let opening = crate::details::child_opening_from(parent, from, &link, spec, shown, self.dashboard.generation());
+        let mut opening = crate::details::child_opening_from(parent, from, &link, spec, shown, self.dashboard.generation());
+        if let Some(above) = self.app.details().window(parent) {
+            opening.clock = above.clock;
+            if above.clock == app_state::details::Clock::Playhead {
+                opening.hour = above.hour;
+            }
+        }
+        let hour = opening.hour;
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == link.hour) {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, link.hour)));
+        if let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour) {
+            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
         }
         self.redraw = true;
     }
@@ -6469,13 +6228,6 @@ impl Shell {
                         MenuItem::Disabled => {}
                         MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
                     }
-                } else if let Some((open, from)) = self.app.details().windows().iter().find(|window| window.id == id).and_then(|window| Some((crate::details::drill::pick(&window.endpoint, self.details.facts(id)?, at)?, window.from))) {
-                    self.act(AppEvent::Details(DetailsEvent::Close(id)));
-                    let placement = match from {
-                        app_state::details::Origin::Widget { placement, .. } => Some(placement),
-                        _ => None,
-                    };
-                    self.open_detail(placement, open);
                 } else if let Some(link) = self.reader_windows.link(id, at).cloned() {
                     self.open_child(id, crate::details::layout::key(Part::Row(at)), link);
                 } else {
@@ -6772,9 +6524,7 @@ impl Shell {
         let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
         let games = self.games.at(details, px).map(|(index, id, _)| (index, id));
         let leaders = self.leaders.at(details, px).map(|(index, id, _)| (index, id));
-        let tables = self.tables.at(details, px);
-        let army = self.army.at(details, px).map(|(index, id, _)| (index, id));
-        rows.into_iter().chain(battles).chain(games).chain(leaders).chain(tables).chain(army).max_by_key(|(index, _)| *index).map(|(_, id)| id)
+        rows.into_iter().chain(battles).chain(games).chain(leaders).max_by_key(|(index, _)| *index).map(|(_, id)| id)
     }
 
     fn deliver(&mut self, to: Surface, event: egui::Event) {
@@ -6874,8 +6624,6 @@ impl Shell {
             Surface::Detail(id) if self.battles.has(id) => self.battle_input(id, &event),
             Surface::Detail(id) if self.games.has(id) => self.game_input(id, &event),
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
-            Surface::Detail(id) if self.tables.has(id) => self.table_input(id, &event),
-            Surface::Detail(id) if self.army.has(id) => self.army_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
@@ -6997,16 +6745,24 @@ impl Shell {
                 }
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
-                if let Some(at) = self.routing.pointer
+                let placement = focused.map(|over| self.dashboard.widgets()[over].placement);
+                let held = wheel_owner(self.routing.wheel, time_ms, self.measures.wheel_gesture_ms, placement);
+                if held != Some(WheelOwner::Page)
+                    && let Some(at) = self.routing.pointer
                     && let Some(over) = focused
                 {
                     let rect = self.dashboard.widgets()[over].rect;
                     let converted = widget_wheel_delta(*unit, *delta, ppp, self.measures.table_row, self.dashboard.zoom_of(over), rect);
                     let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: converted, step: widget_wheel_step(*unit, *delta) };
                     let handled = self.dashboard.input(over, &cx, input);
-                    used_wheel = handled.used;
+                    used_wheel = handled.used || held.is_some();
                     intents.extend(handled.intents);
                 }
+                let owner = match placement.filter(|_| used_wheel) {
+                    Some(placement) => WheelOwner::Widget(placement),
+                    None => WheelOwner::Page,
+                };
+                self.routing.wheel = Some((owner, time_ms));
             }
             egui::Event::Key { key: egui::Key::F10, pressed: true, modifiers, .. } if modifiers.shift => {
                 if let Some(widget) = focused.and_then(|at| self.dashboard.widgets().get(at)) {
@@ -7130,6 +6886,20 @@ impl Shell {
         }
     }
 
+    fn over_time_view(&self, id: app_state::layout::PlacementId) -> Option<&'static views::View> {
+        if self.dashboard.drilling(id).is_some_and(|drilling| !drilling.steps.is_empty()) {
+            return None;
+        }
+        crate::catalogue::over_time(&self.app.pages().placement(id)?.view)
+    }
+
+    fn show_over_time(&mut self, id: app_state::layout::PlacementId, view: &views::View, tag: &str) {
+        let name: Arc<str> = Arc::from(self.countries_shown().and_then(|((_, list), _)| list.iter().find(|country| country.tag == tag).and_then(|country| country.name.clone())).unwrap_or_else(|| tag.to_owned()));
+        let over_time = widget_core::drill::Sibling::new(view.view, &[(views::common::COUNTRIES.name, tag)]);
+        self.dashboard.drill(id, widget_core::drill::Into { ids: vec![Arc::from(format!("{}{tag}", widget_core::drill::COUNTRY))], name: Arc::clone(&name), title: name, view: Some(over_time) });
+        self.redraw = true;
+    }
+
     fn show_country(&mut self, tag: &str) {
         if let Some(role) = self.app.campaigns().shown_role() {
             let found = self.countries_shown().and_then(|((_, list), _)| list.iter().find(|country| country.tag == tag).map(|country| country.slot));
@@ -7158,7 +6928,10 @@ impl Shell {
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
-                IntentAction::ShowCountry(tag) => self.show_country(&tag),
+                IntentAction::ShowCountry(tag) => match placement.and_then(|id| Some((id, self.over_time_view(id)?))) {
+                    Some((id, view)) => self.show_over_time(id, view, &tag),
+                    None => self.show_country(&tag),
+                },
                 IntentAction::OpenDetail(open) => self.open_detail(placement, open),
                 IntentAction::Menu { at, hour } => match (placement, hour) {
                     (Some(placement), Some(hour)) => self.open_menu(placement, at, hour),
@@ -8791,11 +8564,11 @@ impl Shell {
                 self.visual_mods.take(folders, asked, result);
                 self.redraw = true;
             }
-            Done::GameSettings { user, result, map_scale } => {
-                if self.game_asked.as_ref() == Some(&user) {
+            Done::GameSettings { asked, result, map_scale } => {
+                if self.game_asked.as_ref() == Some(&asked) {
                     self.game_asked = None;
                 }
-                self.game_settings.take(user, result, map_scale);
+                self.game_settings.take(asked, result, map_scale);
                 self.redraw = true;
             }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
@@ -8888,18 +8661,9 @@ impl Shell {
                     self.redraw = true;
                 }
             }
-            Done::TableWindow(delivered) => {
-                self.tables.delivered(delivered);
-                self.redraw = true;
-            }
             Done::ReaderWindow { id, ticket, handle, facts, links } => {
                 if self.reader_windows.loaded(id, ticket, handle, links) {
                     self.details.replace(id, Arc::new(facts));
-                    self.redraw = true;
-                }
-            }
-            Done::ArmyDetail { id, ticket, result, live } => {
-                if self.army.loaded(id, ticket, result, live) {
                     self.redraw = true;
                 }
             }
@@ -9054,9 +8818,6 @@ impl Shell {
         self.renderer.memory()
     }
 
-    pub fn widget_count(&self) -> usize {
-        self.dashboard.widgets().len()
-    }
 }
 
 type CountriesRead = BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>;
@@ -9158,6 +8919,7 @@ fn saved<T>(token: Token, result: Result<Option<String>, String>) -> SaveEvent<T
         Err(why) => SaveEvent::NotWritten(token, why),
     }
 }
+
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum IntentAction {
@@ -9321,7 +9083,6 @@ impl Shell {
         }
         let (device, queue, format) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone(), self.gpu.format);
         let service = self.games.bind(&device, &queue, format);
-        let campaign = self.app.sample().map(|sample| sample.hour());
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
         let reading = if any_game_window {
             self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.native()).and_then(|native| native.on_reader().ok())
@@ -9330,11 +9091,12 @@ impl Shell {
         };
         let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
-        let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
+        let steps = self.games.follow(self.app.details(), &mut self.renderer, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
         for step in steps {
             match step {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
+                Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
                 Step::Compose(job) => self.compose_game(job, Arc::clone(&service)),
             }
         }
@@ -9381,12 +9143,11 @@ impl Shell {
 
     fn press_game(&mut self, id: app_state::details::DetailId, hit: crate::details::game::Hit, at: Option<[f32; 2]>) {
         use crate::details::game::{Hit, Press};
-        let campaign = self.app.sample().map(|sample| sample.hour());
         let pressed = self.games.get_mut(id).map_or(Press::Nothing, |held| {
-            if !matches!(hit, Hit::Title | Hit::Body | Hit::Notes) {
+            if hit != Hit::Body {
                 held.focus = Some(hit);
             }
-            held.press(hit, campaign, at)
+            held.press(hit, at)
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -9418,9 +9179,10 @@ impl Shell {
                 self.games.pressed = hit.map(|hit| (id, hit));
                 let at = self.games.get(id).and_then(|held| held.at_point(px(*pos)));
                 let thumb = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.thumb_at(hit)));
+                let drags = hit.is_some_and(|hit| self.games.get(id).is_some_and(|held| held.drags(hit)));
                 match hit {
-                    Some(Hit::Title) if *button == egui::PointerButton::Primary => self.routing.drag = Some((id, *pos)),
                     Some(hit) if thumb && *button == egui::PointerButton::Primary => self.press_game(id, hit, at),
+                    Some(_) if drags && *button == egui::PointerButton::Primary => self.routing.drag = Some((id, *pos)),
                     _ => {}
                 }
             }
@@ -9437,7 +9199,7 @@ impl Shell {
                     && hit == Some(down)
                     && *button == egui::PointerButton::Primary
                     && !thumb
-                    && matches!(down, Hit::Close | Hit::Follow | Hit::Region(_))
+                    && matches!(down, Hit::Close | Hit::Region(_))
                 {
                     self.press_game(id, down, at);
                 }
@@ -9482,9 +9244,9 @@ impl Shell {
         let nudge = app_state::details::NUDGE;
         let focus = self.games.get(id).and_then(|held| held.focus);
         let pressable = self.games.get(id).zip(focus).is_some_and(|(held, focus)| match focus {
-            Hit::Close | Hit::Follow => true,
+            Hit::Close => true,
             Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer::game_windows::GameWindowScrollControl::List)),
-            Hit::Title | Hit::Body | Hit::Notes => false,
+            Hit::Body => false,
         });
         match key {
             Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
@@ -9529,6 +9291,21 @@ impl Drop for Shell {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[test]
+    fn a_wheel_gesture_keeps_the_owner_it_started_with_until_it_pauses_or_leaves_the_widget() {
+        use super::{WheelOwner, wheel_owner};
+        let (chart, table) = (app_state::layout::PlacementId(1), app_state::layout::PlacementId(2));
+        assert_eq!(wheel_owner(None, 1_000, 350, Some(chart)), None, "a first turn has no owner yet");
+        let zooming = Some((WheelOwner::Widget(chart), 1_000));
+        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(chart)), Some(WheelOwner::Widget(chart)), "a chart zoomed to its limit keeps the wheel, so the page stays still");
+        assert_eq!(wheel_owner(zooming, 1_351, 350, Some(chart)), None, "after a pause the next turn is a new gesture");
+        assert_eq!(wheel_owner(zooming, 1_200, 350, Some(table)), None, "over another widget the gesture is new");
+        let scrolling = Some((WheelOwner::Page, 1_000));
+        assert_eq!(wheel_owner(scrolling, 1_200, 350, Some(chart)), Some(WheelOwner::Page), "a page scroll passing over a chart keeps scrolling the page");
+        assert_eq!(wheel_owner(scrolling, 1_200, 350, None), Some(WheelOwner::Page));
+        assert_eq!(wheel_owner(scrolling, 1_400, 350, Some(chart)), None);
+    }
 
     fn picker_still() -> super::MapStillHeld {
         let selection = app_state::session::Selection { recording: super::RecordingId("campaign".into()), revision: "saved".into(), branch: 2, joins: Default::default() };

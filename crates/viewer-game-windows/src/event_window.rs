@@ -216,7 +216,7 @@ fn options(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             diagnostics: layout.diagnostics,
             root_window: OPTION_TEMPLATE.to_owned(),
             path_prefix: format!("{path}/"),
-            close_paths: Vec::new(),
+            close_paths: vec![OPTION_TEMPLATE.to_owned()],
             tooltip_overrides: overrides,
         });
     }

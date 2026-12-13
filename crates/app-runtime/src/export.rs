@@ -245,10 +245,6 @@ fn stamp_band(inputs: &Inputs, size: [u32; 2]) -> f32 {
     widget_core::states::date_stamp_band(&tokens, &tokens.styles())
 }
 
-pub fn page_order(placements: &[Placement]) -> Vec<Placement> {
-    chosen_widgets(placements, &[], app_state::export::Shape::Wide)
-}
-
 pub fn chosen_widgets(placements: &[Placement], wanted: &[PlacementId], shape: app_state::export::Shape) -> Vec<Placement> {
     app_state::export::page_widgets(placements, wanted, shape).into_iter().cloned().collect()
 }
@@ -379,6 +375,8 @@ pub(crate) fn presented<'a>(
                 folded: placement.folded.clone(),
                 drill: Vec::new(),
                 pane: false,
+                over_time: false,
+                dated: false,
             },
         );
     }
@@ -1612,7 +1610,7 @@ impl SessionProfile {
         settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
         let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
         let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
-        let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_game(user).ok()).unwrap_or_default();
+        let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_installed(user, settings.folders.game.as_deref()).ok()).unwrap_or_default();
         let map = crate::map_settings::resolve(&game, &settings.map.choices);
         let mode = crate::style::theme_mode(&settings, true);
         let protection = crate::publish::Protection::of(Vec::new(), &settings.folders, &app_state::settings::Folders::default());

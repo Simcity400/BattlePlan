@@ -86,10 +86,6 @@ impl Family for Meters {
         MeterState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
     }
 
-    fn pinned(state: &MeterState, target: &MeterTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
-    }
-
     fn natural(_: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<widget_core::natural::Natural> {
         (!layout.visible.is_empty()).then_some(layout.natural)
     }
@@ -131,6 +127,6 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (Some(n), Some(p)) => format!("{} \u{203a} {}", n.drawn, p.drawn),
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
-    let note = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).note(note))
+    let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
+    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).sub(sub))
 }

@@ -320,11 +320,12 @@ pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<A
 pub struct Look {
     pub emphasis: bool,
     pub cues: bool,
+    pub names: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { emphasis: true, cues: true }
+        Look { emphasis: true, cues: true, names: true }
     }
 }
 
@@ -333,6 +334,12 @@ pub struct Drilled {
     pub path: Vec<Arc<str>>,
     pub root: usize,
     pub label: Option<Arc<str>>,
+}
+
+impl Drilled {
+    pub fn below(&self) -> &[Arc<str>] {
+        self.path.get(self.root..).unwrap_or_default()
+    }
 }
 
 impl Options {
@@ -367,6 +374,10 @@ impl Options {
 
     pub fn cues(&self) -> bool {
         self.4.cues
+    }
+
+    pub fn names(&self) -> bool {
+        self.4.names
     }
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {

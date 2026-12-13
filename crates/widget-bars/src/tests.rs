@@ -428,7 +428,7 @@ fn a_balance_bar_is_green_above_zero_and_red_below_with_net_in_and_out_heads() {
     for w in (200..=320).step_by(10).map(|w| w as f32) {
         let l = layout_of(&kit, &few, None, w, 260.0);
         let drawn: Vec<(String, f32, f32)> = l.heads.iter().filter_map(|h| h.text.as_ref().filter(|t| !t.glyphs.is_empty()).map(|t| (glyph_string(t), h.x, h.x + t.width))).collect();
-        let bar = drawn.iter().find(|(t, ..)| !["Resource", "Net"].contains(&t.as_str()));
+        let bar = drawn.iter().skip(1).find(|(t, ..)| t != "Net");
         assert!(bar.is_none_or(|(t, ..)| ["Surplus Or Shortage", "Balance"].contains(&t.as_str())), "at {w} px the bars' heading is whole or not drawn: {drawn:?}");
         assert!(bar.is_some(), "at {w} px the bars' heading is dropped while it fits between its neighbours: {drawn:?}");
         for (i, a) in drawn.iter().enumerate() {
@@ -459,11 +459,8 @@ fn both_sides_of_a_two_sided_tooltip_keep_partial_values_and_reasons_and_no_extr
         ],
         "each side prints as the widget does, at the measure's own decimals, and adds no further digits"
     );
-    let lines: Vec<String> = tip.lines().into_iter().map(|line| match line {
-        widget_core::tooltip::Line::Row(r) => r.label,
-        widget_core::tooltip::Line::Why(why) => why.reason.as_str().to_owned(),
-    }).collect();
-    assert_eq!(lines, [tip.rows[0].label.clone(), "Left coverage missing".to_owned(), tip.rows[1].label.clone(), "Right coverage missing".to_owned()], "so the card has one line a side, each with its own reason under it");
+    let lines: Vec<String> = tip.lines().into_iter().map(|row| row.label).collect();
+    assert_eq!(lines, [tip.rows[0].label.clone(), tip.rows[1].label.clone()], "so the card has one line a side and no reason sentence under it");
 }
 
 fn share_model(parts_b: Value) -> Valid<BarsModel> {
@@ -740,7 +737,7 @@ fn layout_of(kit: &Kit, m: &BarsModel, next: Option<&BarsModel>, w: f32, h: f32)
 }
 
 #[test]
-fn split_names_grow_whole_in_a_wide_frame_while_the_bars_keep_their_reading_width_and_a_tile_keeps_its_cap() {
+fn split_names_take_what_they_need_while_the_bars_between_keep_their_least() {
     let kit = Kit::new();
     let cx = kit.cx();
     let st = &kit.styles.bars;
@@ -751,27 +748,9 @@ fn split_names_grow_whole_in_a_wide_frame_while_the_bars_keep_their_reading_widt
     let need = cx.text.width(long, &cx.ty(st.name_font));
     let wide = layout_of(&kit, &m, None, 1600.0, 300.0).geo;
     assert!(wide.name_w >= need && wide.right_name_w >= need, "both sides show the longest name whole: {} and {} for {need}", wide.name_w, wide.right_name_w);
-    assert!(wide.right_name_x - wide.name_x - wide.name_w >= kit.styles.frame.plot_keep_width, "while the bars between keep their reading width");
+    assert!(wide.name_w <= (need + st.ordered_name_pad).ceil(), "and no more than they need: {}", wide.name_w);
     let tile = layout_of(&kit, &m, None, 540.0, 200.0).geo;
-    assert!(tile.name_w <= st.split_name_max, "a tile keeps its name cap: {}", tile.name_w);
-}
-
-#[test]
-fn a_name_too_long_for_its_column_in_a_fitted_body_wraps_into_its_row_on_both_sides() {
-    let kit = Kit::new();
-    let scale = Scale::new(2.0).unwrap();
-    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale).type_capped(Scale::ONE, kit.styles.frame.title_font, kit.styles.frame.fit_type_title_ratio);
-    let styles = FamilyStyles::at(scale);
-    let cx = Ctx::new(&tokens, &styles, &kit.text, 0);
-    let long = "Littoral Harbour Council of Vessin";
-    let mut b = BarsBuilder::opponents(1, "Equipment Destroyed", Format::Integer);
-    b.pair_row("r", Some((who(long, 1), known(1))), Some(("N", who(long, 2), known(98))));
-    let m = b.build().unwrap();
-    let l = Bars::layout(&m, None, &BarsState::default(), Rect::new(14.0, 50.0, 1662.0, 900.0), &cx);
-    let texts: Vec<String> = l.visible[0].marks.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect();
-    let pieces: Vec<&String> = texts.iter().filter(|t| !t.is_empty() && long.contains(t.as_str())).collect();
-    assert_eq!(pieces.len(), 4, "each side's name takes two lines rather than a cut: {texts:?}");
-    assert_eq!(format!("{} {}", pieces[0], pieces[1]), long, "and reads whole: {texts:?}");
+    assert!(tile.plot_right - tile.plot_left >= kit.styles.frame.plot_least - 1.0, "in a tile the bars keep their least while the names take the rest: {} beside {}", tile.plot_right - tile.plot_left, tile.name_w);
 }
 
 fn bar_rects(p: &crate::Placed) -> Vec<scene_marks::Tween<Rect>> {
@@ -1777,11 +1756,9 @@ fn interaction_state_is_settled_when_the_displayed_model_changes() {
     p.rebuild(&cx, Fades::NONE);
     p.set_model(race_of(&[("A", 9)]), None);
     nav(&mut p, &cx, widget_core::Nav::End);
-    nav(&mut p, &cx, widget_core::Nav::Pin);
-    assert_eq!(p.state().list.pinned.as_ref().map(|t| t.row().map_or("", |k| k.as_str())), Some("B"), "input reads the displayed model");
+    assert_eq!(p.state().list.focus.as_ref().map(|t| t.row().map_or("", |k| k.as_str())), Some("B"), "input reads the displayed model");
     p.rebuild(&cx, Fades::NONE);
-    assert_eq!(p.state().list.pinned, None, "B left with the model it was made for");
-    assert_eq!(p.state().list.focus, None);
+    assert_eq!(p.state().list.focus, None, "B left with the model it was made for");
     let mut p = panel(&kit, (400.0, 200.0));
     p.set_model(big_race(1500), None);
     p.rebuild(&cx, Fades::NONE);
@@ -1791,35 +1768,6 @@ fn interaction_state_is_settled_when_the_displayed_model_changes() {
     p.set_model(race_of(&[("A", 9), ("B", 5)]), None);
     p.rebuild(&cx, Fades::NONE);
     assert_eq!(p.state().list.scroll.at(), 0.0, "the scroll is clamped to the shorter list");
-}
-
-#[test]
-fn a_pinned_part_names_its_column_by_key() {
-    let kit = Kit::new();
-    let cx = kit.cx();
-    let parts = |order: [&str; 2]| order.map(|k| PartSpec::new(k, if k == "a" { "Alpha" } else { "Beta" }, Paint::Series(0)));
-    let model = |order: [&str; 2]| {
-        let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts(order));
-        b.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(50)), (Arc::from("b"), known(50))]);
-        b.build().unwrap()
-    };
-    let mut p = panel(&kit, (600.0, 200.0));
-    p.set_model(model(["a", "b"]), None);
-    p.rebuild(&cx, Fades::NONE);
-    let (w, _) = p.size();
-    let y = p.layout().expect("layout").row_rect(0).centre().y;
-    let alpha = (0..600)
-        .map(|x| Point::new(x as f32 * w / 600.0, y))
-        .find(|&at| matches!(p.over(at), Some(Target::Body(BarTarget::Part(..)))))
-        .expect("a part under the pointer");
-    let _ = p.press(&cx, alpha, widget_core::Button::Primary);
-    let _ = p.release(&cx, alpha, widget_core::Button::Primary);
-    nav(&mut p, &cx, widget_core::Nav::Pin);
-    let lit = |p: &widget_core::Panel<Bars>| p.tooltip().and_then(|t| t.rows.into_iter().find(|r| r.tone == widget_core::Tone::Positive)).map(|r| r.label);
-    assert_eq!(lit(&p).as_deref(), Some("Alpha"));
-    p.set_model(model(["b", "a"]), None);
-    p.rebuild(&cx, Fades::NONE);
-    assert_eq!(lit(&p).as_deref(), Some("Alpha"), "the pin follows Alpha, not its old column number");
 }
 
 #[test]
@@ -1850,7 +1798,7 @@ fn a_one_sided_pair_row_focuses_and_explains_the_side_it_has() {
 }
 
 #[test]
-fn headings_are_not_navigable_or_pinnable() {
+fn headings_are_not_navigable() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
@@ -1868,8 +1816,6 @@ fn headings_are_not_navigable_or_pinnable() {
     nav(&mut p, &cx, widget_core::Nav::Up);
     nav(&mut p, &cx, widget_core::Nav::Up);
     assert_eq!(p.state().list.focus.as_ref().map(|t| t.row().map_or("", |k| k.as_str())), Some("a"));
-    nav(&mut p, &cx, widget_core::Nav::Pin);
-    assert_eq!(p.state().list.pinned.as_ref().map(|t| t.row().map_or("", |k| k.as_str())), Some("a"));
 }
 
 fn partial(v: i64) -> Value {
@@ -2204,26 +2150,8 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let check = bars_kit(&kit, &view, &[], 0);
     let size = (600.0, 200.0);
     let step = |m: Valid<BarsModel>, next: Option<Valid<BarsModel>>, pokes: Vec<Poke>| Step { model: Some((m, next)), revision: 0, size, pokes };
-    let parts = |order: [&str; 2]| order.map(|k| PartSpec::new(k, if k == "a" { "Alpha" } else { "Beta" }, Paint::Series(0)));
-    let split = |order: [&str; 2]| {
-        let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts(order));
-        b.share_row("r", who("Region", 1), known(100), [(Arc::from("a"), known(30)), (Arc::from("b"), known(70))]);
-        b.build().unwrap()
-    };
     use widget_core::Panel;
-    let first = split(["a", "b"]);
-    let mut probe = Panel::<Bars>::new(check.frame.clone(), check.subject.clone(), size);
-    probe.set_body(widget_core::Body::Picture);
-    probe.set_model(first.clone(), None);
-    probe.rebuild(&kit.cx(), Fades::NONE);
-    let l = probe.layout().expect("laid out");
-    let alpha = owned_bars(l, 0.0).into_iter().find(|(t, _)| matches!(t, BarTarget::Part(_, k) if &**k == "part:a")).map(|(_, r)| r.centre()).expect("Alpha's segment");
     let row = |p: &Panel<Bars>| p.layout().and_then(|l| l.placed(&RowKey::from("r")).cloned()).ok_or_else(|| "no row".to_owned());
-    let lit = |p: &Panel<Bars>| {
-        let tip = p.tooltip().ok_or("no tooltip")?;
-        let on: Vec<String> = tip.rows.into_iter().filter(|r| r.tone == widget_core::Tone::Positive).map(|r| r.label).collect();
-        if on == ["Alpha"] { Ok(()) } else { Err(format!("lit {on:?}")) }
-    };
     let eighth = |p: &Panel<Bars>| {
         let r = row(p)?;
         if r.spoken.spoken.contains("1 (12.5%)") { Ok(()) } else { Err(r.spoken.spoken) }
@@ -2258,7 +2186,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         other => Err(format!("shown as {other:?}")),
     };
     let facts = [
-        Expected { name: "pinning Alpha still highlights Alpha after the columns reverse", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Click(alpha), Poke::Key(widget_core::Nav::Pin)]), step(split(["b", "a"]), None, Vec::new())], holds: &lit },
         Expected { name: "a known 1 of 8 shows an exact 12.5%", steps: vec![step(shares_of(known(8), known(1), known(7)), None, Vec::new())], holds: &eighth },
         Expected { name: "parts over their whole withhold the shares and keep the counts", steps: vec![step(shares_of(known(100), known(80), known(80)), None, Vec::new())], holds: &withheld },
         Expected { name: "a partial share too narrow for its label is a plain share", steps: vec![step(shares_of(known(100), partial(2), known(98)), None, Vec::new())], holds: &narrow_partial },
@@ -2486,6 +2413,21 @@ fn a_country_bar_selects_its_country_by_click_and_by_keyboard_and_a_detail_comes
     assert_eq!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0), vec![widget_core::Intent::OpenDetail(widget_core::family::Open::new("detail:VXX", "VXX#3"))]);
     nav(&mut p, &cx, widget_core::Nav::Down);
     assert!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0).is_empty(), "a row that is no country offers nothing");
+
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("KRR#0", who("Korr", 0), known(30)).country("KRR");
+    let mut m = b.finish().unwrap();
+    let into = widget_core::drill::Into { ids: vec![Arc::from("KRR#0")], name: Arc::from("Korr"), title: Arc::from("Korr"), view: None };
+    m.spec.0.drill = Some(widget_core::Drillable { parts: vec![(Arc::from("KRR#0"), into)], ..widget_core::Drillable::default() });
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let at = p.layout().expect("layout").row_rect(0).centre();
+    let _ = p.pointer_move(&cx, at);
+    assert_eq!(p.tooltip().and_then(|tip| tip.click), Some(widget_core::tooltip::Click::Drill), "the hover says a click breaks the bar down");
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    assert!(p.release(&cx, at, widget_core::Button::Primary).is_empty(), "a bar with a breakdown opens it in place, before it would show its country");
+    assert_eq!(p.drilling().path(), [Arc::from("KRR#0")]);
 }
 
 #[test]
@@ -2758,11 +2700,10 @@ fn b7_the_opponent_is_part_of_a_split_rows_identity() {
     let y_mid = p.layout().unwrap().row_rect(0).centre().y;
     let at = (0..600).map(|k| Point::new(k as f32, y_mid)).find(|&at| matches!(p.over(at), Some(Target::Body(BarTarget::Opponent(..))))).expect("the opponent under the pointer");
     let _ = p.pointer_move(&cx, at);
-    nav(&mut p, &cx, widget_core::Nav::Pin);
-    assert!(p.tooltip().is_some_and(|t| t.title.contains('X')), "the pin explains X: {:?}", p.tooltip().map(|t| t.title));
+    assert!(p.tooltip().is_some_and(|t| t.title.contains('X')), "the hover explains X: {:?}", p.tooltip().map(|t| t.title));
     p.set_model(y, None);
     p.rebuild(&cx, Fades::NONE);
-    assert!(!p.tooltip().is_some_and(|t| t.title.contains('Y')), "a pin on X does not explain Y: {:?}", p.tooltip().map(|t| t.title));
+    assert!(!p.tooltip().is_some_and(|t| t.title.contains('Y')), "a hover on X does not explain Y: {:?}", p.tooltip().map(|t| t.title));
 }
 
 #[test]
@@ -2893,7 +2834,8 @@ fn paired_bars_keep_every_country_name_and_shorten_one_that_overflows_never_to_i
     let fitting = b.build().unwrap();
 
     let l = layout_of(&kit, &fitting, None, 404.0, 200.0);
-    assert!(l.geo.name_w >= kit.styles.bars.paired_name_narrow, "paired name column keeps at least its narrow width: {}", l.geo.name_w);
+    let cx = kit.cx();
+    assert!(l.geo.name_w >= cx.text.width(uk, &cx.ty(kit.styles.bars.name_font)), "the paired name column holds United Kingdom whole: {}", l.geo.name_w);
     assert_eq!(l.geo.gutter_left, kit.styles.bars.paired_value_narrow, "short values keep the narrow value column, so the sides line up");
     let uk_drawn: String = l.visible[0]
         .marks
@@ -3186,6 +3128,44 @@ fn a_cut_ranked_race_says_which_of_its_rows_are_in_view_and_keeps_the_followed_r
     assert!(short.layout.placed(&RowKey::from("R40")).is_some(), "the followed row keeps its place");
 }
 
+#[test]
+fn a_followed_bar_held_at_the_foot_stays_put_and_whole_while_the_rows_scroll() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let frame = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
+    for (top, height) in [(None, 300.0), (Some(10), 290.0), (Some(10), 296.0), (Some(10), 302.0)] {
+        let mut b = BarsBuilder::race(1, "Manpower", Format::Integer);
+        b.unit("Manpower").sorted(Direction::Descending).ranked().follow("R30");
+        if let Some(top) = top {
+            b.top(top);
+        }
+        for i in 0..40i64 {
+            b.row(&format!("R{i}"), who(&format!("Country {i}"), u8::try_from(i).unwrap()), known(1000 - i));
+        }
+        let followed = scene_marks::Key::of(("bars", "row", &RowKey::from("R30")));
+        let mut p = panel(&kit, (500.0, height));
+        p.set_model(b.build().unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.pose(&cx, &Clock::still(0.0));
+        let l = p.layout().unwrap();
+        let _ = p.wheel(&cx, Point::new(l.body.x0 + 20.0, l.rows_top + 10.0), Point::new(0.0, 0.0), widget_core::Step::Notches(3));
+        let mut checked = 0;
+        for step in 0..90 {
+            p.pose(&cx, &frame);
+            p.rebuild(&cx, Fades::NONE);
+            p.pose(&cx, &Clock { dt: 0.0, ..frame });
+            let l = p.layout().unwrap();
+            let Some(kept) = l.placed(&RowKey::from("R30")) else { continue };
+            let posed = p.scene().transform(followed).unwrap().translate.y;
+            let held = l.rows_top + kept.top - l.scroll;
+            assert!((posed - held).abs() < 1.0, "{top:?} at {height} px, frame {step}: the followed bar is drawn where it is held, not carried by the scroll: drawn {posed}, held {held}");
+            assert!(kept.top >= l.scroll - 0.5 && kept.top + kept.height <= l.scroll + l.window + 0.5, "{top:?} at {height} px, frame {step}: the followed bar is whole inside the rows: {}..{} in {}..{}", kept.top, kept.top + kept.height, l.scroll, l.scroll + l.window);
+            checked += 1;
+        }
+        assert!(checked > 30, "{top:?} at {height} px: the followed bar stays in sight through the scroll: {checked}");
+    }
+}
+
 fn value_label(l: &BarsLayout, key: &str) -> (String, Rect) {
     let p = l.placed(&RowKey::from(key)).unwrap();
     let text = p.marks.iter().find_map(|m| match m {
@@ -3212,7 +3192,7 @@ fn ranked_values_are_never_cut_narrow_widths_print_compact_figures_and_the_top_v
         }
         assert_eq!(value_label(l, "SPR").0, if short { "17.9K" } else { "17,900" });
         let plot = l.geo.plot_right - l.geo.plot_left;
-        assert!(plot >= ((l.geo.right - l.geo.name_x) * kit.styles.bars.race_plot_ratio).floor(), "at {w} px the name column gives width back so the bars keep {plot} px");
+        assert!(plot >= kit.styles.frame.plot_least - 1.0, "at {w} px the bars keep at least their least width: {plot} px");
         let spr = l.placed(&RowKey::from("SPR")).unwrap();
         assert!(bar_rects(spr).iter().all(|r| r.from.width() * l.axes[0].scale() >= kit.styles.bars.min_bar - 1e-3), "at {w} px a small bar keeps a visible width");
 
@@ -3234,7 +3214,7 @@ fn ranked_values_are_never_cut_narrow_widths_print_compact_figures_and_the_top_v
 }
 
 #[test]
-fn a_fixed_set_of_bars_spreads_over_the_plot_and_marks_its_need_even_when_use_meets_it() {
+fn a_fixed_set_of_bars_keeps_the_row_pitch_of_every_race_and_marks_its_need_even_when_use_meets_it() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Received", Format::Integer);
     b.unit("Fuel Per Day");
@@ -3242,12 +3222,11 @@ fn a_fixed_set_of_bars_spreads_over_the_plot_and_marks_its_need_even_when_use_me
     b.row("air", who("Air", 1), known(0));
     b.row("navy", who("Navy", 2), known(10)).target(known(20));
     let l = layout_of(&kit, &b.build().unwrap(), None, 680.0, 330.0);
-    let last = l.visible.last().unwrap();
-    assert!(last.top + last.height >= l.viewport * 0.75, "three branches use the plot's height, not its top third: rows end at {} of {}", last.top + last.height, l.viewport);
+    assert_eq!(l.row_height, kit.styles.bars.row_height, "three branches keep the pitch every race has, whatever room is left below them");
     let army = l.placed(&RowKey::from("army")).unwrap();
     assert!(army.marks.iter().any(|m| matches!(m, Mark::Tick { .. })), "use that meets its need still marks the need");
     let ranked = layout_of(&kit, &army_race(), None, 680.0, 600.0);
-    assert_eq!(ranked.row_height, kit.styles.bars.row_height.get(scene_style::Density::Comfortable), "a ranked list keeps its row pitch so rows glide");
+    assert_eq!(ranked.row_height, kit.styles.bars.row_height, "and so does a ranked list of any length");
 }
 
 #[test]
@@ -3289,7 +3268,7 @@ fn a_drill_whose_parts_are_not_named_under_the_part_still_widens_from_it_and_clo
     use widget_core::drill::{Drillable, Into};
     let kit = Kit::new();
     let cx = kit.cx();
-    let into = |ids: &[&str]| Into { ids: ids.iter().map(|i| Arc::from(*i)).collect(), name: Arc::from("Part"), title: Arc::from("Part Produced") };
+    let into = |ids: &[&str]| Into { ids: ids.iter().map(|i| Arc::from(*i)).collect(), name: Arc::from("Part"), title: Arc::from("Part Produced"), view: None };
     let model = |parts: &[(&str, i64)], trail: &[&[&str]]| {
         let specs: Vec<PartSpec> = parts.iter().enumerate().map(|(i, (k, _))| PartSpec::new(*k, k.to_uppercase(), Paint::Series(u8::try_from(i).unwrap()))).collect();
         let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &specs);
@@ -3638,34 +3617,60 @@ fn a_signed_race_never_runs_its_bars_into_its_figures() {
 }
 
 #[test]
-fn a_paired_name_column_takes_free_room_and_keeps_a_word_of_every_country_beside_its_flag() {
+fn a_race_of_pairs_shows_both_flags_so_flags_alone_still_say_who_and_whom() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = BarsBuilder::race(1, "Operatives", Format::Integer);
+    for (i, (spy, target, name)) in [("ENG", "ITA", "United Kingdom \u{2192} Italy"), ("PHI", "GER", "Commonwealth of the Philippines \u{2192} German Reich")].into_iter().enumerate() {
+        b.row(&format!("{spy}>{target}"), Who::named(name, Paint::Series(i as u8)).art(flag(spy)), known(4 - i as i64)).pair_art(flag(target));
+    }
+    let m = b.build().unwrap();
+    for w in [1400.0, 420.0] {
+        let l = layout_of(&kit, &m, None, w, 200.0);
+        for p in &l.visible {
+            let flags: Vec<Rect> = p.marks.iter().filter_map(|mk| if let Mark::Art { rect, .. } = mk { Some(*rect) } else { None }).collect();
+            assert_eq!(flags.len(), 2, "at {w} px a pair row draws the spy's flag and its target's: {flags:?}");
+            assert!(flags[0].x1 <= flags[1].x0, "side by side, spy first");
+            assert!(p.marks.iter().any(|mk| matches!(mk, Mark::Text { text, origin, .. } if glyph_string(text) == "\u{203a}" && origin.from.x >= flags[0].x1 && origin.from.x < flags[1].x0)), "with the arrow between them, as a cipher row draws its pair");
+            assert!(l.geo.name_x >= flags[1].x1, "and a name, when shown, starts after both");
+        }
+    }
+    let narrow = layout_of(&kit, &m, None, 420.0, 200.0);
+    assert!(!narrow.geo.names.named() || narrow.geo.name_w <= 0.5, "a narrow race of long pair names shows the two flags alone");
+}
+
+#[test]
+fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_their_room_to_the_bars() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
-    let mut b = BarsBuilder::butterfly(1, "Industry Received", "Industry Sent", Format::Integer);
-    b.name_header("Country").ratio(RatioTone::Neutral, 2);
-    for (i, (tag, name)) in [("VES", "Vessin"), ("KOR", "Korrland of the Upper Valleys"), ("GDW", long)].into_iter().enumerate() {
-        b.sides_row(tag, Who::named(name, Paint::Series(i as u8)).art(flag(tag)), known(100 * (i as i64 + 1)), known(50));
-    }
-    let m = b.build().unwrap();
-    let mut cut = 0;
-    for w in [560.0, 420.0, 330.0] {
-        let l = layout_of(&kit, &m, None, w, 260.0);
-        let said = |k: &str| texts(&l, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ");
-        let (ves, kor, gdw) = (said("VES"), said("KOR"), said("GDW"));
-        if l.geo.names.named() {
-            assert_eq!(ves, "Vessin", "at {w} px a short name stays whole beside a long one");
-            for (t, n) in [(&kor, "Korrland of the Upper Valleys"), (&gdw, long)] {
-                let kept = t.trim_end_matches('\u{2026}');
-                assert!(t == n || (t.ends_with('\u{2026}') && n.starts_with(&format!("{kept} "))), "at {w} px {t:?} is whole or cut after a whole word");
-                cut += usize::from(t.ends_with('\u{2026}'));
+    let model = |names: &[(&str, &str)]| {
+        let mut b = BarsBuilder::butterfly(1, "Industry Received", "Industry Sent", Format::Integer);
+        b.name_header("Country").ratio(RatioTone::Neutral, 2);
+        for (i, (tag, name)) in names.iter().enumerate() {
+            b.sides_row(tag, Who::named(name, Paint::Series(i as u8)).art(flag(tag)), known(100 * (i as i64 + 1)), known(50));
+        }
+        b.build().unwrap()
+    };
+    let middling = model(&[("VES", "Vessin"), ("KOR", "Korrland of the Upper Valleys")]);
+    let with_long = model(&[("VES", "Vessin"), ("KOR", "Korrland of the Upper Valleys"), ("GDW", long)]);
+    let said = |l: &BarsLayout, k: &str| texts(l, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic) && *t != "Country").collect::<Vec<_>>().join(" ");
+    let wide = layout_of(&kit, &middling, None, 760.0, 260.0);
+    assert_eq!((said(&wide, "VES"), said(&wide, "KOR")), ("Vessin".to_owned(), "Korrland of the Upper Valleys".to_owned()), "names that fit whole beside a roomy plot are shown whole");
+    for (m, keys) in [(&middling, &["VES", "KOR"][..]), (&with_long, &["VES", "KOR", "GDW"][..])] {
+        for w in [900.0, 760.0, 560.0, 420.0, 330.0, 260.0] {
+            let l = layout_of(&kit, m, None, w, 260.0);
+            let shown: Vec<String> = keys.iter().map(|k| said(&l, k)).collect();
+            assert!(shown.iter().all(|t| !t.contains('\u{2026}')), "at {w} px no name beside a flag is cut: {shown:?}");
+            assert!(shown.iter().all(String::is_empty) || shown.iter().all(|t| !t.is_empty()), "at {w} px the names show together or not at all: {shown:?}");
+            if shown.iter().all(String::is_empty) {
+                assert!(l.geo.name_w <= 0.5, "at {w} px flags alone keep no empty name column, heading included: {}", l.geo.name_w);
             }
-        } else {
-            assert!(ves.is_empty() && kor.is_empty() && gdw.is_empty(), "at {w} px a column too narrow for a first word shows every flag alone");
         }
     }
-    let l = layout_of(&kit, &m, None, 560.0, 260.0);
-    let said = |k: &str| texts(&l, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ");
-    assert_eq!(said("KOR"), "Korrland of the Upper Valleys", "at the default size the name column takes the room a middling name needs");
-    assert!(cut > 0, "the longest name is shortened after whole words rather than costing the column its names");
+    let crowded = layout_of(&kit, &with_long, None, 760.0, 260.0);
+    assert!(said(&crowded, "VES").is_empty() && said(&crowded, "GDW").is_empty(), "a name too long to fit whole sends the whole column to flags rather than being cut");
+    assert!(crowded.geo.plot_right - crowded.geo.plot_left > wide.geo.plot_right - wide.geo.plot_left, "and the bars take the room the names gave up");
+    let unnamed = Bars::layout(&middling, None, &BarsState::default(), canvas(&kit, 700.0, 260.0), &kit.cx().naming(false));
+    assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "KOR").is_empty(), "with country names off the flags stand alone however wide the widget");
 }

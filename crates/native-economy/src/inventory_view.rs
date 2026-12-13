@@ -1,5 +1,5 @@
 use dataset::State;
-use views::table::{Link, Shown, Subject, TableLook, linked};
+use views::table::{Shown, TableLook, table};
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_data::Direction;
 use widget_data::model::Valid;
@@ -24,10 +24,8 @@ const LOOK: TableLook = TableLook {
     why: None,
 };
 
-pub const LINK: Link = Link { detail: crate::market::DETAIL, subject: Subject::Key(|key| Some(format!("{}{key}", crate::market::INVENTORY_SUBJECT))) };
-
 fn inventory_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    linked(&LOOK, &LINK, options, state, population, beside, hour)
+    table(&LOOK, options, state, population, beside, hour)
 }
 
 pub static INVENTORY_VIEW: View = View {

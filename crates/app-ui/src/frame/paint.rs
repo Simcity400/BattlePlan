@@ -47,15 +47,14 @@ pub struct Painter<'a> {
 struct Pose {
     centre: Point,
     scale: f32,
-    dy: f32,
     lift: f32,
 }
 
 impl Pose {
-    const REST: Pose = Pose { centre: Point { x: 0.0, y: 0.0 }, scale: 1.0, dy: 0.0, lift: 1.0 };
+    const REST: Pose = Pose { centre: Point { x: 0.0, y: 0.0 }, scale: 1.0, lift: 1.0 };
 
     fn point(&self, p: Point) -> Point {
-        Point::new(self.centre.x + (p.x - self.centre.x) * self.scale, self.centre.y + (p.y - self.centre.y) * self.scale + self.dy)
+        Point::new(self.centre.x + (p.x - self.centre.x) * self.scale, self.centre.y + (p.y - self.centre.y) * self.scale)
     }
 
     fn rect(&self, r: Rect) -> Rect {
@@ -87,6 +86,15 @@ impl Painter<'_> {
 
     fn divider(&self, b: &mut scene_marks::SceneBuilder, key: Key, r: Rect) {
         b.rect(key, crate::style::divider(self.r(r), self.cx.hairline()), &RectStyle::fill(self.colour(self.c.shell_rule)));
+    }
+
+    fn join(&self, b: &mut scene_marks::SceneBuilder, rule: Rect, edge: Rect) {
+        let hairline = self.cx.hairline();
+        let (top, left) = (crate::style::divider(self.r(rule), hairline), crate::style::divider(self.r(edge), hairline));
+        let radius = self.c.shell_join_radius * self.s;
+        let beyond = radius + hairline;
+        let frame = Rect::new(left.x0, top.y0, top.x1 + beyond, left.y1 + beyond);
+        b.rect(Key::of("main-frame"), frame, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(hairline, self.colour(self.c.shell_rule)));
     }
 
     fn colour(&self, role: ColourRole) -> Color {
@@ -135,10 +143,10 @@ impl Painter<'_> {
         let centre = Point::new(c.x, c.y);
         let h = &self.cx.tokens.lens.hover;
         if skin.press && self.look.pressed == Some(ctl) && self.enabled(ctl) {
-            return Pose { centre, scale: h.press_scale, dy: 0.0, lift: h.press_lift };
+            return Pose { centre, scale: h.press_scale, lift: h.press_lift };
         }
         match skin.hover {
-            Hover::Lift { raise, .. } if self.look.hovered == Some(ctl) && self.enabled(ctl) => Pose { centre, scale: 1.0, dy: if raise { -h.raise } else { 0.0 }, lift: h.lift },
+            Hover::Lift { .. } if self.look.hovered == Some(ctl) && self.enabled(ctl) => Pose { centre, scale: 1.0, lift: h.lift },
             _ => Pose { centre, ..Pose::REST },
         }
     }
@@ -403,8 +411,7 @@ impl Painter<'_> {
             let fill = match skin.hover {
                 Hover::Glow => {
                     let amount = self.look.glow_of(ctl);
-                    let glow: Color = self.cx.tokens.lens.hover.glow.into();
-                    (amount > 0.0).then(|| faded(glow, amount))
+                    (amount > 0.0).then(|| faded(self.colour(self.c.side_hover_band), amount))
                 }
                 Hover::Fill if self.look.pressed == Some(ctl) => Some(self.colour(self.c.shell_press_ground)),
                 Hover::Fill if self.look.hovered == Some(ctl) || self.speed_open(ctl) => Some(self.colour(self.c.shell_hover_ground)),
@@ -518,9 +525,14 @@ impl Painter<'_> {
         }
         match plane {
             Plane::Bar => {
-                for (name, rule) in [("main-rule", self.laid.rule), ("side-edge", self.laid.edge)] {
-                    if let Some(rule) = rule {
-                        self.divider(&mut out.b, Key::of(name), rule);
+                match (self.laid.rule, self.laid.edge) {
+                    (Some(rule), Some(edge)) => self.join(&mut out.b, rule, edge),
+                    (rule, edge) => {
+                        for (name, line) in [("main-rule", rule), ("side-edge", edge)] {
+                            if let Some(line) = line {
+                                self.divider(&mut out.b, Key::of(name), line);
+                            }
+                        }
                     }
                 }
                 if let (Some(timeline), Some(rect)) = (&self.model.timeline, self.laid.line) {
@@ -583,12 +595,6 @@ impl Painter<'_> {
         let dim = self.line_dim();
         let (quiet, faint, track) = (faded(self.ink(Ink::Quiet), dim), faded(self.ink(Ink::Faint), dim), faded(self.colour(c.shell_track), dim));
         let load = faded(self.colour(c.line_load_dot_ink), dim);
-        let clear = geometry.on.then(|| (geometry.knob - half(c.line_knob_width) + c.line_knob_clear, geometry.knob + half(c.line_knob_width) - c.line_knob_clear));
-        let clear_y = base + c.line_clear_y;
-        let sides: Vec<ClipId> = match clear {
-            Some((c0, c1)) => vec![out.b.clip(lr(-1.0, 0.0, c0, clear_y)), out.b.clip(lr(c1, 0.0, tl.width() + 1.0, clear_y))],
-            None => vec![out.b.clip(lr(-1.0, 0.0, tl.width() + 1.0, clear_y))],
-        };
         let thin = half(c.line_track_height);
         let mut spans: Vec<(f32, f32)> = Vec::new();
         let mut from = left;
@@ -600,36 +606,32 @@ impl Painter<'_> {
         }
         spans.push((from, right));
         let played = faded(self.colour(c.shell_accent_tint), c.line_played_opacity * dim);
-        for (si, clip) in sides.iter().enumerate() {
-            out.b.set_clip(*clip);
-            for (k, &(a, z)) in spans.iter().enumerate() {
-                for (layer, (end, colour)) in [(z, track), (z.min(px), played)].into_iter().enumerate() {
-                    let (x0, x1) = (a.max(left), end.min(right));
-                    if x1 - x0 > 0.0 {
-                        out.b.rect(Key::of(("bar", si, k, layer)), lr(x0, base - thin, x1, base + thin), &RectStyle::fill(colour).radius(thin * self.s));
-                    }
+        for (k, &(a, z)) in spans.iter().enumerate() {
+            for (layer, (end, colour)) in [(z, track), (z.min(px), played)].into_iter().enumerate() {
+                let (x0, x1) = (a.max(left), end.min(right));
+                if x1 - x0 > 0.0 {
+                    out.b.rect(Key::of(("bar", k, layer)), lr(x0, base - thin, x1, base + thin), &RectStyle::fill(colour).radius(thin * self.s));
                 }
-            }
-            let gap_half = half(c.line_gap_height);
-            for (k, &(g0, g1)) in gaps.iter().enumerate() {
-                let (h0, h1) = (g0.max(left), g1.min(right).max(g0.max(left) + c.line_mark_width));
-                out.b.hatch(
-                    Key::of(("gap", si, k)),
-                    lr(h0, base - gap_half, h1, base + gap_half),
-                    &Hatch { pitch: c.line_hatch_pitch * self.s, width: c.line_hatch_stroke * self.s, radius: c.line_hatch_radius * self.s, line: self.colour(c.shell_hatch), ground: Color::TRANSPARENT },
-                );
-            }
-            let dot = half(c.line_load_dot_size);
-            for (k, (at, _)) in timeline.loads.iter().enumerate() {
-                let x = snap(scale.x(*at));
-                if x < left || x > right {
-                    continue;
-                }
-                let y = base - c.line_load_dot_rise;
-                out.b.rect(Key::of(("load", si, k)), lr(x - dot, y - dot, x + dot, y + dot), &RectStyle::fill(load).radius(dot * self.s));
             }
         }
-        out.b.set_clip(ClipId::WIDGET);
+        let gap_half = half(c.line_gap_height);
+        for (k, &(g0, g1)) in gaps.iter().enumerate() {
+            let (h0, h1) = (g0.max(left), g1.min(right).max(g0.max(left) + c.line_mark_width));
+            out.b.hatch(
+                Key::of(("gap", k)),
+                lr(h0, base - gap_half, h1, base + gap_half),
+                &Hatch { pitch: c.line_hatch_pitch * self.s, width: c.line_hatch_stroke * self.s, radius: c.line_hatch_radius * self.s, line: self.colour(c.shell_hatch), ground: Color::TRANSPARENT },
+            );
+        }
+        let dot = half(c.line_load_dot_size);
+        for (k, (at, _)) in timeline.loads.iter().enumerate() {
+            let x = snap(scale.x(*at));
+            if x < left || x > right {
+                continue;
+            }
+            let y = base - c.line_load_dot_rise;
+            out.b.rect(Key::of(("load", k)), lr(x - dot, y - dot, x + dot, y + dot), &RectStyle::fill(load).radius(dot * self.s));
+        }
         let ticks = out.b.clip(lr(left - 1.0, 0.0, right + 1.0, c.line_height - c.line_strip_inset - c.line_strip_height));
         out.b.set_clip(ticks);
         let axis = &self.cx.styles.date_axis;
@@ -657,12 +659,6 @@ impl Painter<'_> {
         let mut n = 0usize;
         let mut tick = |b: &mut scene_marks::SceneBuilder, h: f64, length: f32, (on, off): (f32, f32), width: f32| {
             let x = scale.x(h);
-            if let Some((c0, c1)) = clear
-                && x + half(width) > c0
-                && x - half(width) < c1
-            {
-                return;
-            }
             let played = x <= px;
             let alpha = if played { on } else { off } * if in_gap(h) { c.line_gap_tick_opacity } else { 1.0 };
             let colour = if played { quiet } else { faint };
@@ -736,6 +732,11 @@ impl Painter<'_> {
         let dim = self.line_dim();
         let pressed = self.look.pressed == Some(Ctl::Date);
         let pose = if pressed { self.cx.tokens.lens.hover.press_lift } else { 1.0 };
+        if geometry.on {
+            let x = ((tl.x0 + geometry.playhead) * self.s).round() / self.s;
+            let stem = Rect::new(x - half(c.line_head_width), rect.y1, x + half(c.line_head_width), tl.y0 + c.line_base_y + half(c.line_track_height) + c.line_head_reach);
+            out.b.rect(Key::of("knob-stem"), self.r(stem), &RectStyle::fill(faded(self.colour(c.shell_accent_tint), dim)));
+        }
         self.lens(&mut out.b, Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, Face::Tint, pose, self.face_shadow(Face::Tint, false), self.frosted());
         if self.look.focused == Some(Ctl::Timeline) || self.look.focused == Some(Ctl::Date) {
             chrome_controls::scene::ring(&mut out.b, &self.kit(), Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, false);
@@ -761,25 +762,30 @@ impl Painter<'_> {
         }
         if let Some(hx) = self.look.line_hover.filter(|_| !self.look.scrubbing) {
             let tip_x = hx.clamp(geometry.left, geometry.right);
-            if (tip_x - geometry.knob).abs() > half(c.line_knob_width) + c.line_tip_gap {
-                let gx = ((tl.x0 + tip_x) * self.s).round() / self.s;
-                let ghost = Rect::new(gx - half(c.line_ghost_width), tl.y0 + c.line_base_y - c.line_major_tick - c.line_tick_inset, gx + half(c.line_ghost_width), tl.y0 + c.line_base_y + c.line_major_tick);
-                out.b.rect(Key::of("ghost"), self.r(ghost), &RectStyle::fill(faded(self.ink(Ink::Faint), dim)));
-                let h = geometry.scale.hour(tip_x);
-                let text = if timeline.gaps.iter().any(|&(a, z)| h > a && h < z) {
-                    crate::missing::RECORDING_GAP.to_owned()
-                } else {
-                    widget_core::date::format_date_time(h.floor() as i32)
-                };
-                let shaped = self.shape(&text, c.line_tick_major_font, None);
-                let w = shaped.width / self.s + c.line_tip_pad_x + c.line_tip_pad_x;
-                let x0 = (tl.x0 + tip_x - half(w)).clamp(tl.x0, tl.x1 - w);
-                let tip = Rect::new(x0, rect.y0, x0 + w, rect.y1);
-                self.lens(&mut out.b, Key::of("tip"), self.r(tip), c.line_knob_radius * self.s, Face::Plain, 1.0, self.face_shadow(Face::Plain, false), self.frosted());
-                let t = self.r(tip);
-                let baseline = (mid(t.y0, t.y1) + half(shaped.ascent - shaped.descent)).round();
-                out.b.text(Key::of("tip-text"), Point::new((t.x0 + c.line_tip_pad_x * self.s).round(), baseline), &shaped, self.ink(Ink::Text));
-            }
+            let gx = ((tl.x0 + tip_x) * self.s).round() / self.s;
+            let ghost = Rect::new(gx - half(c.line_ghost_width), tl.y0 + c.line_base_y - c.line_major_tick - c.line_tick_inset, gx + half(c.line_ghost_width), tl.y0 + c.line_base_y + c.line_major_tick);
+            out.b.rect(Key::of("ghost"), self.r(ghost), &RectStyle::fill(faded(self.ink(Ink::Faint), dim)));
+            let h = geometry.scale.hour(tip_x);
+            let text = if timeline.gaps.iter().any(|&(a, z)| h > a && h < z) {
+                crate::missing::RECORDING_GAP.to_owned()
+            } else {
+                widget_core::date::format_date_time(h.floor() as i32)
+            };
+            let shaped = self.shape(&text, c.line_tick_major_font, None);
+            let w = shaped.width / self.s + c.line_tip_pad_x + c.line_tip_pad_x;
+            let x0 = (tl.x0 + tip_x - half(w)).clamp(tl.x0, tl.x1 - w);
+            let (before, after) = (rect.x0 - c.line_tip_gap - w, rect.x1 + c.line_tip_gap);
+            let x0 = if x0 > before && x0 < after {
+                let ahead = tl.x0 + tip_x >= mid(rect.x0, rect.x1);
+                if (ahead && after + w <= tl.x1) || before < tl.x0 { after } else { before }
+            } else {
+                x0
+            };
+            let tip = Rect::new(x0, rect.y0, x0 + w, rect.y1);
+            self.lens(&mut out.b, Key::of("tip"), self.r(tip), c.line_knob_radius * self.s, Face::Plain, 1.0, self.face_shadow(Face::Plain, false), self.frosted());
+            let t = self.r(tip);
+            let baseline = (mid(t.y0, t.y1) + half(shaped.ascent - shaped.descent)).round();
+            out.b.text(Key::of("tip-text"), Point::new((t.x0 + c.line_tip_pad_x * self.s).round(), baseline), &shaped, self.ink(Ink::Text));
         }
     }
 }
@@ -810,4 +816,5 @@ impl Geometry {
         let kx = ((tl.x0 + self.knob) * s).round() / s;
         Rect::new(kx - half(c.line_knob_width), tl.y0 + c.line_knob_top, kx + half(c.line_knob_width), tl.y0 + c.line_knob_top + c.line_knob_height)
     }
+
 }

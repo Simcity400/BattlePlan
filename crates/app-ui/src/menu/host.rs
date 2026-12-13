@@ -269,7 +269,7 @@ pub struct Hosted<R> {
     pub origin: egui::Pos2,
 }
 
-pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: PopoverScope, opacity: f32, place: impl FnOnce(Vec2) -> egui::Pos2, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
+pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: PopoverScope, opacity: f32, place: impl Fn(Vec2) -> egui::Pos2, add: impl FnOnce(&mut Menu<'_>) -> R) -> Hosted<R> {
     let c = kit.c;
     let prev = if scope.just_opened { Arc::new(Laid::default()) } else { last_laid(ctx, surface.id).unwrap_or_default() };
     let estimated = if prev.size.0 > 0.0 { Vec2::new(prev.size.0, prev.size.1) } else { Vec2::new(surface.width.unwrap_or(surface.min_width.max(c.menu_width)), c.popover_initial_extent) };
@@ -312,6 +312,7 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     if moved || (laid.size.0 - estimated.x).abs() > 1.0 || (laid.size.1 - estimated.y).abs() > 1.0 {
         ctx.request_repaint();
     }
+    let origin = if surface.interactable { origin } else { place(Vec2::new(laid.size.0, laid.size.1)) };
     let rect = egui::Rect::from_min_size(origin, Vec2::new(laid.size.0, laid.size.1));
     ctx.data_mut(|data| data.insert_temp(laid_id(surface.id), Arc::clone(&laid)));
     let scrim = surface.scrim.then(|| super::from_egui(viewport));

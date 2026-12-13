@@ -122,6 +122,7 @@ impl DefinitionSource for Content {
                 hidden: false,
             })),
             "synth_quiet" => Ok(Some(definitions::Event { title_key: Ok(Some("synth_quiet.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(None)], hidden: false })),
+            "synth_ace_up" => Ok(Some(definitions::Event { title_key: Ok(Some("synth_ace_up.t".to_owned())), description_key: Ok(None), picture: Ok(None), option_keys: vec![Ok(Some("synth_ace_up.a".to_owned()))], hidden: false })),
             "synth_tally" => Ok(Some(definitions::Event {
                 title_key: Ok(Some("synth_tally.t".to_owned())),
                 description_key: Ok(Some("synth_tally.d".to_owned())),
@@ -131,6 +132,10 @@ impl DefinitionSource for Content {
             })),
             _ => Ok(None),
         }
+    }
+
+    fn ace_event(&self, token: &str) -> Result<bool, String> {
+        Ok(token == "synth_ace_up")
     }
 
     fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
@@ -155,6 +160,8 @@ fn names() -> Names {
     names.insert("synth_news_tide.b", "Evacuate the shore");
     names.insert("synth_omen.t", "The Omen");
     names.insert("synth_quiet.t", "A Quiet Day");
+    names.insert("synth_ace_up.t", "Ace Promoted");
+    names.insert("synth_ace_up.a", "Fly on");
     names.insert("synth_tally.t", "The Tally");
     names.insert("synth_tally.d", "[?synth_count] ships were lost.");
     names
@@ -230,6 +237,11 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
         ],
         6 => vec![FeedEventRow { state: Recorded::Value(Some(7)), ..native(9, h, feed::code::STATE_TRANSFERRED, 0, 2) }],
         11 => vec![derived(11, h, FeedEventRow::CEASED_TO_EXIST, 2, NONE, 10)],
+        12 => vec![
+            FeedEventRow { instance: Some(30), ..token(native(14, h, feed::code::SCRIPT_EVENT, NONE, 0), "synth_ace_up") },
+            token(native(15, h, feed::code::SCRIPT_EVENT, NONE, 1), "synth_quiet"),
+        ],
+        13 => vec![FeedEventRow { instance: Some(30), option: Some(0), ..token(native(16, h, feed::code::EVENT_OPTION, 0, 0), "synth_ace_up") }],
         _ => Vec::new(),
     }
 }
@@ -405,6 +417,16 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     assert!(!read_in_part.contains("read 5") && !read_in_part.contains("at read"), "the reason shows no internal read number: {read_in_part}");
     let transferred = baked.page(6, all());
     assert_eq!(words(&detail(row(&transferred, "State transferred"), "State")[column::EVENT]).as_deref(), Some("Glass Coast"), "the state named through the recording's definitions");
+
+    let aces = baked.page(13, all());
+    assert_eq!(rows_of(&aces, feed::AIR_ACE_EVENT).len(), 1, "a country event an ace hook fires is an air ace event");
+    assert_eq!(rows_of(&aces, "Country event").iter().map(|o| why(&o.cells[column::KIND])).collect::<Vec<_>>(), vec![None], "and every other country event stays one, read in full");
+    let mut unread = self::campaign();
+    unread.facts.definitions = Arc::new(Definitions::unavailable("synthetic: the content was not read"));
+    let untold = dataset_fixtures::log(&unread, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults())).page(13, all());
+    assert!(rows_of(&untold, feed::AIR_ACE_EVENT).is_empty(), "without the ace hooks no event is guessed an air ace event");
+    let country = rows_of(&untold, "Country event");
+    assert!(!country.is_empty() && country.iter().all(|o| why(&o.cells[column::KIND]).is_some_and(|why| why == format!("{}: synthetic: the content was not read", feed::ACE_UNTOLD))), "each stays a country event, partial, naming why");
 }
 
 #[test]
@@ -754,13 +776,13 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.label, CARDS.kind, CARDS.view, CARDS.label), ("event-feed", "default", "Day", "event-feed", "cards", "Cards"));
     let campaign = campaign();
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
-    let page = baked.page(6, all());
-    let sides = [Side::Read(Arc::new(labels(&campaign, 6)))];
+    let page = baked.page(13, all());
+    let sides = [Side::Read(Arc::new(labels(&campaign, 13)))];
     let beside = Beside::new(DEFAULT.beside(), &sides);
     let options = DEFAULT.options(std::iter::empty()).unwrap();
-    let model = (*feed_table(&options, &page, &beside, 6).unwrap()).clone();
+    let model = (*feed_table(&options, &page, &beside, 13).unwrap()).clone();
     assert_eq!(model.spec().log.and_then(|l| l.feed), Some(Feed::Day));
-    assert_eq!((*feed_cards(&options, &page, &beside, 6).unwrap()).spec().log.and_then(|l| l.feed), Some(Feed::Cards), "Cards reads the same moments");
+    assert_eq!((*feed_cards(&options, &page, &beside, 13).unwrap()).spec().log.and_then(|l| l.feed), Some(Feed::Cards), "Cards reads the same moments");
     let at = |key: &str| model.rows().position(&RowKey::from(key));
     let text = |key: &str, column: &str| widget_models::table::exact_text(&model, at(key).unwrap_or_else(|| panic!("no row {key}")), model.column(column).unwrap());
     let tops: Vec<&str> = (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str()).collect();
@@ -783,13 +805,24 @@ fn event_feed_view_shows_country_events_world_news_and_merged_war_and_diplomacy_
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
 
     let defaults = DEFAULT.options(std::iter::empty()).unwrap();
-    assert!(KINDS.iter().all(|(spec, kind)| defaults.toggle(spec.name) == (*kind != "Peace conference")), "every kind is on by default except Peace Conference");
+    assert!(KINDS.iter().all(|(spec, kind)| defaults.toggle(spec.name) == !["Peace conference", feed::AIR_ACE_EVENT].contains(kind)), "every kind is on by default except Peace Conference and Air Ace Events");
     let every_on = || KINDS.iter().map(|(spec, _)| (spec.name.to_owned(), OptionValue::Toggle(true)));
     let drawn = |options: &views::Options| -> BTreeSet<String> {
-        let model = feed_table(options, &page, &beside, 6).unwrap();
+        let model = feed_table(options, &page, &beside, 13).unwrap();
         (0..model.len()).filter(|&r| model.rows().info(r).parent.is_none()).map(|r| model.rows().key(r).as_str().to_owned()).collect()
     };
+    let titled = |options: &views::Options, title: &str| -> Option<(String, String)> {
+        let model = feed_table(options, &page, &beside, 13).unwrap();
+        let shown = |r: usize, column: &str| widget_models::table::exact_text(&model, r, model.column(column).unwrap());
+        (0..model.len()).find(|&r| model.rows().info(r).parent.is_none() && shown(r, key::TITLE) == title).map(|r| (model.rows().key(r).as_str().to_owned(), shown(r, key::CHOSEN)))
+    };
+    assert_eq!(titled(&defaults, "Ace Promoted"), None, "an air ace event is not drawn by default");
+    assert!(titled(&defaults, "A Quiet Day").is_some(), "a country event no ace hook fires stays a country event");
     let every = drawn(&DEFAULT.options(every_on()).unwrap());
+    let (ace, chosen) = titled(&DEFAULT.options(every_on()).unwrap(), "Ace Promoted").expect("an air ace event is drawn when its switch is on");
+    assert_eq!(chosen, "Fly on", "the option chosen is folded into the air ace event, under the same switch");
+    let without_aces = drawn(&DEFAULT.options(every_on().chain([(views::table::kinds::AIR_ACE_EVENTS.to_owned(), OptionValue::Toggle(false))])).unwrap());
+    assert_eq!(every.difference(&without_aces).cloned().collect::<Vec<_>>(), vec![ace], "the Air Ace Events switch hides only the air ace event");
     let mut explained = BTreeSet::new();
     let counted = native_politics::feed_view::count_occurrences(page.rows.iter().map(|row| &row.occurrence));
     for (spec, kind) in &KINDS {

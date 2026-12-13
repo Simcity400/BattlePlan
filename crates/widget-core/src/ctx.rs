@@ -13,6 +13,7 @@ pub struct Ctx<'a> {
     pub withheld: &'a [&'a str],
     pub collected: &'a [std::sync::Arc<str>],
     pub family: Option<TypeFamily>,
+    pub names: bool,
 }
 
 pub const COLLECTED: char = '\u{1f}';
@@ -39,7 +40,11 @@ fn ends(text: &str) -> Vec<usize> {
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], collected: &[], family: None }
+        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], collected: &[], family: None, names: true }
+    }
+
+    pub fn naming(self, names: bool) -> Self {
+        Self { names, ..self }
     }
 
     pub fn in_family(self, family: TypeFamily) -> Self {
@@ -108,18 +113,19 @@ impl<'a> Ctx<'a> {
         fits.checked_sub(1).and_then(|n| cut(ends[n])).or_else(|| first_end(text).filter(|&end| ends.first().is_none_or(|&e| end < e)).and_then(cut))
     }
 
-    pub fn shows_a_word(&self, name: &str, role: TypeRole, room: f32) -> bool {
-        name.is_empty() || self.fit_words(name, role, room).is_some()
+    pub fn names_fit(&self, name: &str, role: TypeRole, room: f32) -> bool {
+        self.names && (name.is_empty() || self.fit_entire(name, role, room).is_some())
     }
 
     pub fn flag_set<'t>(&self, flagged: impl IntoIterator<Item = (&'t str, f32)>, role: TypeRole) -> FlagSet {
-        FlagSet::all(flagged.into_iter().all(|(name, room)| self.shows_a_word(name, role, room)))
+        FlagSet::all(flagged.into_iter().all(|(name, room)| self.names_fit(name, role, room)))
     }
 
     pub fn fit_beside(&self, text: &str, role: TypeRole, max_width: f32, flag: bool, set: FlagSet) -> Option<ShapedText> {
         match (flag, set) {
+            (false, _) => self.fit_words(text, role, max_width),
             (true, FlagSet::Bare) => None,
-            _ => self.fit_words(text, role, max_width),
+            (true, FlagSet::Named) => self.fit_entire(text, role, max_width).filter(|_| self.names),
         }
     }
 

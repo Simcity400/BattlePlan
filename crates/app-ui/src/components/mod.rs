@@ -6,7 +6,6 @@ use std::f32::consts::FRAC_PI_2;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
-use widget_core::tooltip::{Line, State, Why};
 use widget_core::{TipValue, Tone, Tooltip};
 
 use crate::icons::{self, Icon};
@@ -1027,8 +1026,8 @@ pub fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rec
     } else {
         (faded, 0.0)
     };
-    let card_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
-    let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
+    let most_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
+    let inner_w = (most_w - c.notice_pad_x - c.notice_pad_x).max(c.popover_min_size);
     let shown_area = egui::Area::new(id)
         .order(egui::Order::Middle)
         .pivot(egui::Align2::CENTER_CENTER)
@@ -1038,10 +1037,10 @@ pub fn status_over(ctx: &egui::Context, kit: &Kit, id: egui::Id, area: egui::Rec
         .show(ctx, |ui| {
             ui.multiply_opacity(opacity);
             floating_plate(kit)
-                .inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y))
+                .inner_margin(Kit::margin(c.notice_pad_x, c.notice_pad_y))
                 .show(ui, |ui| {
-                    ui.set_width(inner_w);
-                    status(ui, kit, id.with("status"), &held.status(), StatusLayout::Card, Disclosure::Host)
+                    ui.set_max_width(inner_w);
+                    status(ui, kit, id.with("status"), &held.status(), StatusLayout::Inline, Disclosure::Host)
                 })
                 .inner
         });
@@ -1171,35 +1170,20 @@ fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole
     }
 }
 
-fn causes(reason: &str) -> Vec<&str> {
-    const JOINS: &[&str] = &["; ", ". "];
-    let kept = |join: &str| join.strip_prefix('.').map_or(usize::default(), |_| '.'.len_utf8());
-    let mut out = Vec::new();
-    let mut rest = reason;
-    loop {
-        let next = JOINS
-            .iter()
-            .filter_map(|join| rest.match_indices(join).map(|(at, _)| at).find(|&at| rest[at + join.len()..].chars().next().is_some_and(char::is_uppercase)).map(|at| (at, at + kept(join), at + join.len())))
-            .min();
-        let Some((_, end, resume)) = next else { break };
-        out.push(&rest[..end]);
-        rest = &rest[resume..];
-    }
-    out.push(rest);
-    out
-}
-
-fn said(why: &Why) -> &str {
-    chrome_controls::status::short_reason(why.reason.as_str()).filter(|&reason| reason != widget_core::value::NO_VALUE).unwrap_or(why.state.words())
-}
-
 pub fn tooltip_origin_above(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
     use scene_style::ChromeTooltipAlign;
     let x = match c.tooltip_align {
         ChromeTooltipAlign::Cursor => pointer.filter(|p| anchor.contains(*p)).map_or(anchor.right(), |p| p.x) + c.tooltip_offset,
         ChromeTooltipAlign::Above | ChromeTooltipAlign::Below => anchor.center().x - f32::midpoint(size.x, 0.0),
     };
-    let floor = within.top().max(viewport.top() + c.text_tooltip_edge);
+    let edge = c.text_tooltip_edge;
+    if let Some(p) = pointer.filter(|p| c.tooltip_align == ChromeTooltipAlign::Cursor && anchor.height() > anchor.width() && anchor.contains(*p)) {
+        let right = p.x + c.tooltip_offset;
+        let x = if right + size.x <= viewport.right() - edge { right } else { p.x - c.tooltip_offset - size.x };
+        let top = anchor.top().clamp(viewport.top() + edge, (viewport.bottom() - edge - size.y).max(viewport.top() + edge));
+        return egui::pos2(tip_left(c, x, size.x, viewport), top);
+    }
+    let floor = within.top().max(viewport.top() + edge);
     egui::pos2(tip_left(c, x, size.x, viewport), tip_top(c, anchor, size.y, viewport, floor, c.tooltip_align == ChromeTooltipAlign::Below))
 }
 
@@ -1207,13 +1191,17 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let on = kit.floating();
     let c = &on.c;
     let viewport = ctx.content_rect();
+    let frame_nr = ctx.cumulative_frame_nr();
+    let held_key = id.with("tip held width");
+    let held_over = [within.left(), within.top(), within.right(), within.bottom()].map(f32::to_bits);
+    let held_width = ctx.data(|data| data.get_temp::<(f32, u64, [u32; 4])>(held_key)).filter(|(_, last, over)| last.saturating_add(1) >= frame_nr && *over == held_over).map_or(0.0, |(width, ..)| width);
     let shape = crate::menu::Surface {
         id,
         label: "",
         order: egui::Order::Tooltip,
         padding: Vec2::new(c.tooltip_pad_x, c.tooltip_pad_y),
         width: None,
-        min_width: c.tooltip_min_width,
+        min_width: c.tooltip_min_width.max(held_width),
         max_height: None,
         interactable: false,
         scrim: false,
@@ -1231,13 +1219,15 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     });
     let (title, sub, hour_line) = tip.heading();
     let dated = hour_line.as_deref().map_or(0.0, |line| natural(line, TypeRole::Label));
-    let pinned = if tip.pinned { natural(widget_core::tooltip::PINNED, TypeRole::Label) } else { 0.0 };
-    let named = sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&title, c.tooltip_title_font) + keyed).max(dated).max(pinned);
+    let named = sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&title, c.tooltip_title_font) + keyed).max(dated);
     let beside = if tip.art.is_some() { c.tooltip_flag_width + c.tooltip_head_gap } else { 0.0 };
     let head = named.min((inner - beside).max(0.0));
-    let lines = tip.lines();
-    let note = tip.shown_note();
-    let _ = crate::menu::surface(ctx, &on, &shape, PopoverScope::opened(false, false), 1.0, place, |m| {
+    let (lines, folded) = tip.summary(c.tooltip_rows_count as usize);
+    if tip.click.is_some() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let note = tip.shown_note().filter(|_| lines.is_empty());
+    let hosted = crate::menu::surface(ctx, &on, &shape, PopoverScope::opened(false, false), 1.0, place, |m| {
         m.boxed(taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(inner), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
             m.row(c.tooltip_head_gap, |m| {
                 if let Some(art) = &tip.art {
@@ -1259,9 +1249,6 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     if let Some(line) = &hour_line {
                         m.text(line, TypeRole::Label, c.overlay_quiet_ink);
                     }
-                    if tip.pinned {
-                        m.text(widget_core::tooltip::PINNED, TypeRole::Label, c.overlay_quiet_ink);
-                    }
                 });
             });
             if !lines.is_empty() {
@@ -1269,26 +1256,8 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                 m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
                 m.space(c.tooltip_rule_below);
             }
-            for why in &tip.said_once {
-                if matches!(why.state, State::NotRecorded | State::Partial) {
-                    widget_core::missing::met_as(&tip.title, why.reason.as_str(), why.reason.cause(), tip.hour);
-                }
-            }
             m.column(c.tooltip_row_gap, |m| {
-                for line in &lines {
-                    let row = match line {
-                        Line::Row(row) => row,
-                        Line::Why(why) => {
-                            let sentences = causes(said(why));
-                            let wide = taffy::Size { width: taffy::prelude::length(sentences.iter().map(|sentence| natural(sentence, TypeRole::Label)).fold(0.0, f32::max).min(inner)), height: taffy::prelude::auto() };
-                            m.boxed(taffy::Style { size: wide, ..crate::menu::build::column(c.tooltip_mark_gap) }, |m| {
-                                for sentence in &sentences {
-                                    m.wrapped(sentence, TypeRole::Label, c.overlay_quiet_ink);
-                                }
-                            });
-                            continue;
-                        }
-                    };
+                for row in &lines {
                     if row.divider {
                         m.space(c.tooltip_mark_gap);
                         m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
@@ -1321,14 +1290,27 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         });
                     });
                 }
+                if folded > 0 {
+                    m.text(&widget_core::tooltip::more(folded), TypeRole::Label, c.overlay_quiet_ink);
+                }
             });
             if let Some(note) = &note {
                 m.space(c.tooltip_row_gap);
                 let width = note.lines().map(|line| natural(line, TypeRole::Label)).fold(0.0, f32::max).min(inner);
                 m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| m.wrapped(note, TypeRole::Label, c.overlay_quiet_ink));
             }
+            if let Some(click) = tip.click {
+                m.space(c.tooltip_rule_above);
+                m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
+                m.space(c.tooltip_rule_below);
+                m.row(c.tooltip_value_gap, |m| {
+                    m.boxed(taffy::Style { flex_grow: 1.0, ..crate::menu::build::column(0.0) }, |m| m.text(widget_core::tooltip::CLICK, TypeRole::Label, c.overlay_quiet_ink));
+                    m.text(click.words(), TypeRole::Label, c.overlay_ink);
+                });
+            }
         });
     });
+    ctx.data_mut(|data| data.insert_temp(held_key, (hosted.rect.width().max(held_width), frame_nr, held_over)));
 }
 
 pub fn tooltip_scene(cx: &widget_core::Ctx<'_>, tip: &Tooltip, pointer: Option<(f32, f32)>, size: (u32, u32)) -> scene_marks::Build {
@@ -1495,7 +1477,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hover_card_draws_the_reason_behind_a_stateful_value_once_and_the_state_in_words_when_the_reason_is_not_fit_to_show() {
+    fn a_hover_card_says_a_missing_value_in_words_on_its_row_and_draws_no_reason_sentence() {
         let scale = Scale::new(1.0).unwrap();
         let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
         let styles = FamilyStyles::at(scale);
@@ -1520,42 +1502,20 @@ mod tests {
             let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("stateful card"), &tip, anchor, screen, Some(egui::pos2(300.0, 315.0))));
             out.textures_delta.clear();
         }
-        let texts: Vec<String> = crate::menu::sheets(&ctx).iter().flat_map(|sheet| sheet.laid.items.iter()).filter_map(|placed| match &placed.kind {
+        let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("stateful card")).expect("the card is drawn");
+        let texts: Vec<String> = sheet.laid.items.iter().filter_map(|placed| match &placed.kind {
             crate::menu::Kind::Text { text, .. } => Some(text.clone()),
             _ => None,
         }).collect();
         let drawn = |words: &str| texts.iter().filter(|text| text.as_str() == words).count();
-        assert_eq!(drawn(casualties), 1, "a not-recorded value's reason is drawn on the card: {texts:?}");
-        assert_eq!(drawn(gap), 1, "a reason two adjacent values share is drawn once, under both: {texts:?}");
-        assert_eq!(drawn(widget_core::body::STATE_NOT_RECORDED), 1, "a reason not fit to show is said as the state in words: {texts:?}");
-        assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and its text stays in the log: {texts:?}");
-
-        let narrow = Tooltip::new("Imperial Japan", Some(43_000), vec![widget_core::TipRow::new("eAPM", TipValue::Partial { figure: "20.2".into(), reason: why(gap) })], tip.anchor);
-        for frame in 3..6 {
-            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
-            let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("narrow card"), &narrow, anchor, screen, Some(egui::pos2(300.0, 315.0))));
-            out.textures_delta.clear();
-        }
-        let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("narrow card")).expect("the narrow card is drawn");
-        let reason = sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == gap)).expect("the reason is drawn");
-        assert!(reason.rect.y1 <= sheet.laid.size.1, "a reason that wraps in a narrow card stays inside it: {:?} in {:?}", reason.rect, sheet.laid.size);
-
-        let (paused, partial) = ("May miss anything done while the game was paused at 4 loads", "May miss anything in an hour read only in part");
-        let causes = Tooltip::new("Heavy Tank", Some(43_000), vec![widget_core::TipRow::new("IC Lost", TipValue::Partial { figure: "880".into(), reason: why(&format!("{paused}; {partial}")) })], tip.anchor);
-        for frame in 6..9 {
-            let raw = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() };
-            let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("causes card"), &causes, anchor, screen, Some(egui::pos2(300.0, 315.0))));
-            out.textures_delta.clear();
-        }
-        let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("causes card")).expect("the causes card is drawn");
+        assert_eq!((drawn(casualties), drawn(gap)), (0, 0), "no reason sentence is drawn on the card: {texts:?}");
+        assert_eq!(drawn(widget_core::body::STATE_NOT_RECORDED), 2, "each value not recorded says so on its own row: {texts:?}");
+        let part = |figure: &str| format!("{figure} \u{b7} {}", widget_core::tooltip::State::Partial.words());
+        assert_eq!((drawn(&part("171")), drawn(&part("0:08:26"))), (1, 1), "a figure known in part says so beside it: {texts:?}");
+        assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and a reason not written for a reader stays in the log: {texts:?}");
         assert_eq!(sheet.elevation, Some(kit.c.tooltip_elevation), "a hover card lifts by the tooltip's own, tighter elevation");
         let reach = |role| tokens.elevation.get(role).iter().map(|layer| layer.y + layer.blur + layer.spread).fold(0.0, f32::max);
         assert!(reach(kit.c.tooltip_elevation) < reach(scene_style::ElevationRole::Overlay), "a tooltip's shadow reaches less far than a menu's");
-        let line_of = |words: &str| sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == words)).map(|placed| placed.rect);
-        let (first, second) = (line_of(paused).expect("the first cause is its own line"), line_of(partial).expect("the second cause is its own line"));
-        assert!(second.y0 >= first.y1, "each cause of a coverage reason starts its own line: {first:?} {second:?}");
-        assert_eq!(super::causes("Hours were not recorded. An hour was read in part."), ["Hours were not recorded.", "An hour was read in part."], "causes joined as sentences part the same way");
-        assert_eq!(super::causes("Part of this period was not recorded; its orders are left out."), ["Part of this period was not recorded; its orders are left out."], "one sentence stays whole");
     }
 
     #[test]

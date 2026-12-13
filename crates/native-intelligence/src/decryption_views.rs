@@ -292,7 +292,10 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
             continue;
         }
         for row in group {
-            let mut meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).sub(row.status.clone()).fact(STARTED, row.started.clone());
+            let mut meter = b.pair(&row.key, row.owner.clone(), row.target.clone(), row.progress.clone(), max.clone()).fact(STARTED, row.started.clone());
+            if kind == Bucket::BreakUnknown {
+                meter = meter.sub(row.status.clone());
+            }
             if let Some(note) = &row.note {
                 meter = meter.note(note.clone());
             }

@@ -554,17 +554,6 @@ impl Menu<'_> {
         })
     }
 
-    pub fn setting_row_wrapping<R>(&mut self, label: &str, control: impl FnOnce(&mut Self) -> R) -> R {
-        let c = self.kit.c;
-        let metrics = self.kit.row();
-        let style = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(metrics.gap), height: length(self.kit.menu.compact_pad) }, min_size: Size { width: auto(), height: length(metrics.height) }, padding: pad(metrics.pad_x, 0.0), ..row(metrics.gap) };
-        self.boxed(style, |m| {
-            m.text(label, metrics.label, c.overlay_ink);
-            m.filler();
-            control(m)
-        })
-    }
-
     pub fn setting_row<R>(&mut self, label: &str, height: Height, control: impl FnOnce(&mut Self) -> R) -> R {
         let style = self.row_style(height);
         self.boxed(style, |m| m.labelled(label, control))
@@ -941,7 +930,7 @@ impl Menu<'_> {
     }
 
     pub fn nav_row(&mut self, id: Id, current: bool, style: Style, f: impl FnOnce(&mut Self)) -> Response {
-        let (response, ()) = self.hit(id, Look::Nav { current }, Sense::click(), style, |m, _| f(m));
+        let (response, ()) = self.hit(id, Look::NavItem { current }, Sense::click(), style, |m, _| f(m));
         response
     }
 

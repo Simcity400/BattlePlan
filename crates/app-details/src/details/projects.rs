@@ -20,7 +20,7 @@ pub const ENTITY: &str = "research:entity";
 pub const ENDPOINTS: [&str; 3] = [PROJECT, TECHNOLOGY, ENTITY];
 
 const fn spec(endpoint: &'static str, size: (f32, f32)) -> Spec {
-    Spec { endpoint, size, fit: Fit::Anchored, pauses: false, facts: false }
+    Spec { endpoint, size, fit: Fit::Anchored, pauses: false }
 }
 pub const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
 

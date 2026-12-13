@@ -13,7 +13,7 @@ use widget_data::model::{Cell, Valid};
 use widget_data::{Art, Bound, Text, TextValue, Value};
 use widget_models::table::{Feed, TableBuilder, TableModel, Who, feed as key};
 
-use crate::feed::{BECAME_SUBJECT, CAPITULATED, FACTION_JOINED, FACTION_LEFT, FEED_LOG, NUCLEAR_STRIKE, PEACE, WAR_STARTED, column};
+use crate::feed::{AIR_ACE_EVENT, BECAME_SUBJECT, CAPITULATED, FACTION_JOINED, FACTION_LEFT, FEED_LOG, NUCLEAR_STRIKE, PEACE, WAR_STARTED, column};
 
 pub const NO_EVENTS: &str = "No Matching Events";
 const NOT_A_READING: &str = "The log holds no reading here";
@@ -22,15 +22,16 @@ const NO_ACTOR: &str = "World news names no single country";
 const NO_CHOICE: &str = "No option chosen was recorded for this event";
 const NO_TARGETS: &str = "This moment names no other country";
 const NO_VIEWERS: &str = "Only world news is seen by countries";
-const NO_KIND: &str = "Country events and world news are named by their title";
+const NO_KIND: &str = "Country events, air ace events and world news are named by their title";
 
 const fn switch(name: &'static str, label: &'static str, default: bool) -> OptionSpec {
     OptionSpec { name, label, kind: OptionKind::Toggle { default } }
 }
 
-pub const KINDS: [(OptionSpec, &str); 18] = [
+pub const KINDS: [(OptionSpec, &str); 19] = [
     (switch(kinds::COUNTRY_EVENTS, "Country Events", true), COUNTRY_EVENT),
     (switch(kinds::WORLD_NEWS, "World News", true), NEWS_EVENT),
+    (switch(kinds::AIR_ACE_EVENTS, "Air Ace Events", false), AIR_ACE_EVENT),
     (switch(kinds::WAR_DECLARED, "War Declared", true), WAR_DECLARED),
     (switch(kinds::WAR_STARTED, "War Started", true), WAR_STARTED),
     (switch(kinds::JOINED_WAR, "Joined A War", true), JOINED),
@@ -69,11 +70,12 @@ const OPTIONS: &[OptionSpec] = &[
     KINDS[15].0,
     KINDS[16].0,
     KINDS[17].0,
+    KINDS[18].0,
 ];
 const READS: &[Read] = &[Read { dataset: &FEED_LOG, params: &[] }, LABELS];
 
-const COUNTRY_EVENT: &str = "Country event";
-const NEWS_EVENT: &str = "News event";
+pub(crate) const COUNTRY_EVENT: &str = "Country event";
+pub(crate) const NEWS_EVENT: &str = "News event";
 #[cfg(test)]
 const OPTION_CHOSEN: &str = "Option chosen";
 const EVENT_WINDOW: &str = "Event window";
@@ -177,7 +179,7 @@ struct Moment<'p> {
 
 fn class_of(kind: &str) -> Class {
     match kind {
-        COUNTRY_EVENT => Class::Country,
+        COUNTRY_EVENT | AIR_ACE_EVENT => Class::Country,
         NEWS_EVENT => Class::News,
         _ => Class::War,
     }
@@ -375,7 +377,7 @@ pub struct EventShown {
     pub seen: Vec<String>,
 }
 
-fn shown_text(text: &TextValue) -> Result<String, String> {
+pub(crate) fn shown_text(text: &TextValue) -> Result<String, String> {
     let printed = widget_models::table::name_of(text);
     match text.text() {
         Some(_) => Ok(printed.drawn),
@@ -383,7 +385,7 @@ fn shown_text(text: &TextValue) -> Result<String, String> {
     }
 }
 
-fn described_text(text: &TextValue) -> Result<String, String> {
+pub(crate) fn described_text(text: &TextValue) -> Result<String, String> {
     match text {
         TextValue::NotApplicable(why) => Ok(why.as_str().to_owned()),
         other => shown_text(other),
@@ -394,7 +396,7 @@ fn named_title(m: &Moment<'_>) -> TextValue {
     m.item.clone()
 }
 
-fn picture_of(art: Option<&Art>) -> Result<String, String> {
+pub(crate) fn picture_of(art: Option<&Art>) -> Result<String, String> {
     let Some(art) = art else { return Err(NO_PICTURE.to_owned()) };
     if let Some(why) = art.why_missing() {
         return Err(why.to_owned());
@@ -669,6 +671,7 @@ mod tests {
             row(10, 20, WAR_STARTED, "", Some(1), Some(2)),
             row(11, 20, JOINED, "", Some(1), Some(2)),
             row(12, 22, JOINED, "", Some(3), Some(2)),
+            row(13, 24, AIR_ACE_EVENT, "Ace Promoted", Some(1), None),
         ];
         let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
         let tallied = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
@@ -680,6 +683,7 @@ mod tests {
         let expected: Vec<(Arc<str>, u64)> = KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), by_kind.get(kind).copied().unwrap_or(0))).collect();
         assert_eq!(&*tallied, expected.as_slice(), "shallow kind tally matches full moment grouping across events, news and wars");
         assert_eq!(tallied.iter().map(|(_, n)| n).sum::<u64>(), grouped.len() as u64, "every grouped moment is of a counted kind");
+        assert_eq!(tallied.iter().find(|(name, _)| &**name == kinds::AIR_ACE_EVENTS).map(|(_, n)| *n), Some(1), "an air ace event is counted under its own switch, not as a country event");
         assert!(!is_shown_kind(&Cell::Text(known(OPTION_CHOSEN))) && !is_shown_kind(&Cell::Text(known(EVENT_WINDOW))), "option-chosen and event-window rows are not counted as events");
 
         let facts = dataset::Facts::default();

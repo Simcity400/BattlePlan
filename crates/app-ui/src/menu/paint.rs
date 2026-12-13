@@ -99,6 +99,7 @@ impl Sheeted<'_> {
             }
             Look::Search { holding } => scene::search(b, &kit, key, rect, holding, shown),
             Look::Nav { current } => scene::nav(b, &kit, key, rect, current, shown),
+            Look::NavItem { current } => scene::nav_item(b, &kit, key, rect, current, shown),
             Look::Swatch { colour } => scene::swatch(b, &kit, key, rect, colour, chip, shown),
             Look::Cell { selected, ring, band, gap } => {
                 let fill = if selected {

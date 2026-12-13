@@ -281,7 +281,7 @@ pub const CLOSED: &str = "Closed";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ended {
     pub(crate) by: i32,
-    ending: Ending,
+    pub(crate) ending: Ending,
     seen: i32,
 }
 
@@ -970,6 +970,15 @@ mod tests {
         let days = table.column("days").unwrap();
         let guide_days = (0..table.len()).find(|&row| matches!(rows.cell(row, completed), widget_models::table::TableCell::Text(text, _) if text.text().is_some_and(|t| t.as_str() == format_day(19)))).map(|row| rows.cell(row, days).clone());
         assert!(matches!(&guide_days, Some(widget_models::table::TableCell::Figure(f)) if f.value == Value::known(Fixed::integer(0))), "days count from where it started, exact there: {guide_days:?}");
+        let started = table.column("started").unwrap();
+        let started_texts: Vec<String> = (0..table.len()).filter_map(|row| match rows.cell(row, started) { widget_models::table::TableCell::Text(text, _) => text.text().map(|t| t.as_str().to_owned()), _ => None }).collect();
+        assert!(started_texts.iter().any(|t| *t == format!("< {}", format_day(0))), "research already under way when the recording began reads as before its first day: {started_texts:?}");
+        for row in 0..table.len() {
+            match rows.cell(row, days) {
+                widget_models::table::TableCell::Figure(f) => assert!(!matches!(f.value, Value::NotRecorded(_)), "every row with dates has days, partial at worst, never a refusal: {:?}", f.value),
+                other => panic!("days is a figure: {other:?}"),
+            }
+        }
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();

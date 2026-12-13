@@ -319,7 +319,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                         known(&format!("{unlocked} {step_word} unlocked"))
                     }
                 };
-                let mut meter = b.meter(key, who, mastery, max).sub(sub).detail(crate::detail::doctrine::DETAIL);
+                let mut meter = b.meter(key, who, mastery, max).sub(sub);
                 if let Some(eff) = cells[c.effective].value()
                     && let Some(note) = daily_note(eff)
                 {
@@ -449,7 +449,6 @@ mod tests {
         assert_eq!(m.rows.cell(t0, tick2_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick2_label).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
         assert_eq!(m.rows.cell(t0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("+0.55 A Day"));
-        assert_eq!(m.rows.cell(t0, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::detail::doctrine::DETAIL));
         let fact = |row: usize, label: &str| {
             let at = m.rows.columns().iter().position(|c| c.key.starts_with(col::FACT) && &*c.label == label)?;
             m.rows.cell(row, at).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())

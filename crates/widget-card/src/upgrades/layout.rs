@@ -29,7 +29,6 @@ impl Size {
 pub struct Dims {
     pub medallion: f32,
     pub row: f32,
-    pub floor: f32,
     pub label: f32,
     pub flag: (f32, f32),
     pub lead: f32,
@@ -40,9 +39,9 @@ pub struct Dims {
 impl Dims {
     pub fn of(size: Size, st: &UpgradesStyle) -> Dims {
         match size {
-            Size::Wide => Dims { medallion: st.medallion_wide, row: st.row_wide, floor: st.row_wide_floor, label: st.label_wide, flag: (st.flag_wide_w, st.flag_wide_h), lead: st.lead_wide_height, ring_offset: st.ring_offset, ring_stroke: st.ring_stroke },
-            Size::Standard => Dims { medallion: st.medallion_standard, row: st.row_standard, floor: st.row_standard_floor, label: st.label_standard, flag: (st.flag_w, st.flag_h), lead: st.lead_height, ring_offset: st.ring_offset, ring_stroke: st.ring_stroke },
-            Size::Compact => Dims { medallion: st.medallion_compact, row: st.row_compact, floor: st.row_compact_floor, label: st.label_compact, flag: (st.flag_compact_w, st.flag_compact_h), lead: st.lead_compact_height, ring_offset: st.ring_compact_offset, ring_stroke: st.ring_compact_stroke },
+            Size::Wide => Dims { medallion: st.medallion_wide, row: st.row_wide, label: st.label_wide, flag: (st.flag_wide_w, st.flag_wide_h), lead: st.lead_wide_height, ring_offset: st.ring_offset, ring_stroke: st.ring_stroke },
+            Size::Standard => Dims { medallion: st.medallion_standard, row: st.row_standard, label: st.label_standard, flag: (st.flag_w, st.flag_h), lead: st.lead_height, ring_offset: st.ring_offset, ring_stroke: st.ring_stroke },
+            Size::Compact => Dims { medallion: st.medallion_compact, row: st.row_compact, label: st.label_compact, flag: (st.flag_compact_w, st.flag_compact_h), lead: st.lead_compact_height, ring_offset: st.ring_compact_offset, ring_stroke: st.ring_compact_stroke },
         }
     }
 
@@ -209,9 +208,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
     let (refusal, extent) = match &tree.branches {
         Err(_) => (Some(Rect::new(x.0, top, x.1, top + d.row)), top + d.row),
         Ok(branches) => {
-            let n = branches.len();
-            let room = (body.height() - top).max(0.0);
-            let height = if n == 0 { 0.0 } else { (room / n as f32).clamp(d.floor, d.row) };
+            let height = d.row;
             let widest = branches.iter().map(|b| b.upgrades.len()).max().unwrap_or(0).max(1);
             let tally = (size == Size::Standard).then_some(st.tally_width);
             let x0 = x.0 + d.label + st.label_gap;
@@ -243,7 +240,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
                 }
                 rows.push(row);
             }
-            (None, top + n as f32 * height)
+            (None, top + branches.len() as f32 * height)
         }
     };
     let next = working(tree).and_then(|(b, u)| {

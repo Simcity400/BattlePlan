@@ -4,12 +4,46 @@ use crate::frame::Drill;
 use crate::model::{Codec, CodecError, Reader, Writer};
 
 pub const LABEL: &str = "n:";
+pub const COUNTRY: &str = "t:";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Into {
     pub ids: Vec<Arc<str>>,
     pub name: Arc<str>,
     pub title: Arc<str>,
+    pub view: Option<Sibling>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Sibling {
+    pub view: Arc<str>,
+    pub options: Vec<(Arc<str>, Arc<str>)>,
+    pub hour: Option<i32>,
+}
+
+impl Sibling {
+    pub fn new(view: &str, options: &[(&str, &str)]) -> Sibling {
+        Sibling { view: Arc::from(view), options: options.iter().map(|(name, value)| (Arc::from(*name), Arc::from(*value))).collect(), hour: None }
+    }
+
+    pub fn at(self, hour: i32) -> Sibling {
+        Sibling { hour: Some(hour), ..self }
+    }
+}
+
+impl Codec for Sibling {
+    fn encode(&self, w: &mut Writer) {
+        w.str(&self.view);
+        w.list(&self.options, |w, (name, value)| {
+            w.str(name);
+            w.str(value);
+        });
+        w.opt(&self.hour, |w, hour| w.i64(i64::from(*hour)));
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(Sibling { view: r.str()?, options: r.list(|r| Ok((r.str()?, r.str()?)))?, hour: r.opt(Reader::i64)?.and_then(|hour| i32::try_from(hour).ok()) })
+    }
 }
 
 impl Codec for Into {
@@ -17,10 +51,11 @@ impl Codec for Into {
         w.list(&self.ids, |w, id| w.str(id));
         w.str(&self.name);
         w.str(&self.title);
+        w.opt(&self.view, |w, view| view.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Into { ids: r.list(Reader::str)?, name: r.str()?, title: r.str()? })
+        Ok(Into { ids: r.list(Reader::str)?, name: r.str()?, title: r.str()?, view: r.opt(Sibling::decode)? })
     }
 }
 
@@ -98,6 +133,10 @@ impl Drilling {
         self.root.iter().cloned().chain(self.steps.iter().flat_map(|s| s.ids.iter().cloned())).collect()
     }
 
+    pub fn country(&self) -> Option<&str> {
+        self.root.iter().chain(self.steps.iter().flat_map(|step| &step.ids)).find_map(|id| id.strip_prefix(COUNTRY))
+    }
+
     pub fn is_rooted(&self) -> bool {
         !self.root.is_empty()
     }
@@ -160,7 +199,7 @@ impl Drilling {
         let held = Drilling::rooted(drill);
         let below = held.root.strip_prefix(self.root.as_slice()).unwrap_or_default();
         let name = held.label.clone().unwrap_or_default();
-        let steps = (!below.is_empty()).then(|| Into { ids: below.to_vec(), name: Arc::clone(&name), title: name }).into_iter().collect();
+        let steps = (!below.is_empty()).then(|| Into { ids: below.to_vec(), name: Arc::clone(&name), title: name, view: None }).into_iter().collect();
         Drilling { root: self.root.clone(), label: self.label.clone(), steps, kept: Kept::default() }
     }
 
@@ -206,7 +245,7 @@ mod tests {
     use super::{Drillable, Drilling, Into};
 
     fn level(ids: &[&str], name: &str) -> Into {
-        Into { ids: ids.iter().map(|id| Arc::from(*id)).collect(), name: Arc::from(name), title: Arc::from(format!("{name} Produced")) }
+        Into { ids: ids.iter().map(|id| Arc::from(*id)).collect(), name: Arc::from(name), title: Arc::from(format!("{name} Produced")), view: None }
     }
 
     fn light_hull_new_ships() -> (Drilling, Drillable) {

@@ -86,10 +86,6 @@ impl Family for Upgrades {
         UpgradesState { list: state.list.settled(layout) }
     }
 
-    fn pinned(state: &UpgradesState, target: &UpgradesTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
-    }
-
     fn drawn(model: &UpgradesModel, _: &UpgradesLayout) -> Vec<Drawn> {
         drawn(model)
     }

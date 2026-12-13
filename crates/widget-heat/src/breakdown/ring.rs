@@ -210,7 +210,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
             (d, Rect::new(upper.x0, d.y1 + st.bar_gap, upper.x1, upper.y1))
         } else {
             let size = dial_size(c, upper);
-            let size = if size > st.ring_wide { size.min(upper.width() - st.ring_list_gap - list_nat_w).max(st.ring_wide) } else { size };
+            let size = size.min(upper.width() - st.ring_list_gap - list_nat_w).max(st.ring_compressed.min(size));
             let list_w = (upper.width() - size - st.ring_list_gap).clamp(0.0, list_nat_w);
             let list_h = layout::list_rows(c).iter().map(|r| if r.sub { st.sub_row_height } else { st.row_height }).sum::<f32>().min(upper.height());
             let (group_w, group_h) = (size + st.ring_list_gap + list_w, size.max(list_h));

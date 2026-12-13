@@ -718,7 +718,7 @@ fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
 }
 
 fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
-    let rank = |option: &&OptionEntry| [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::chart::LEGEND.name].iter().position(|name| *name == option.name).unwrap_or(usize::MAX);
+    let rank = |option: &&OptionEntry| [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::common::NAMES.name, views::chart::LEGEND.name].iter().position(|name| *name == option.name).unwrap_or(usize::MAX);
     chart.sort_by_key(rank);
     chart
 }
@@ -767,7 +767,7 @@ pub fn inherit(catalogue: &app_state::layout::Catalogue, placement: &Placement, 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
     let produced = native_production::produced_view::widget(&view.kind).is_some() && option.name == native_production::produced_view::SPLIT.name;
     let breakdown = crate::catalogue::find(view).is_some_and(|found| found.family == views::Family::Breakdown) && views::breakdown::CHART.contains(&option.name.as_str());
-    let look = option.name == views::common::HIGHLIGHT.name || option.name == views::common::RANK_CHANGES.name;
+    let look = [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::common::NAMES.name].contains(&option.name.as_str());
     look || produced || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 

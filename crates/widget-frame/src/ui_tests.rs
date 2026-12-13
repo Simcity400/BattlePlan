@@ -519,10 +519,8 @@ fn the_list_reducer_moves_focus_scrolls_it_into_view_and_activates_on_click() {
     assert_eq!((s.focus, s.scroll.target()), (Some(0), 0.0));
     let (s, e) = s.reduce(&key(Nav::Activate), &Five, &rules);
     assert_eq!(e, vec![ListEvent::Activate(0)]);
-    let (s, _) = s.reduce(&key(Nav::Pin), &Five, &rules);
-    assert_eq!(s.pinned, Some(0));
-    let (s, _) = s.reduce(&key(Nav::Escape), &Five, &rules);
-    assert_eq!(s.pinned, None);
+    let (escaped, _) = s.reduce(&key(Nav::Escape), &Five, &rules);
+    assert_eq!(escaped.focus, None, "Escape leaves the list");
     let typed = |c, t| Input::Key { nav: Nav::Char(c), mods: Mods::default(), time_ms: t };
     let (s, _) = s.reduce(&typed('b', 1000), &Five, &rules);
     assert_eq!(s.focus, Some(1));
@@ -569,22 +567,19 @@ impl Rows<u8> for NoRows {
 }
 
 #[test]
-fn a_row_that_left_the_model_is_no_longer_focused_hovered_or_pinned() {
+fn a_row_that_left_the_model_is_no_longer_focused_or_hovered() {
     crate::install();
     let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
     let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
     let at = Point::new(10.0, 90.0);
     let (focused, _) = ListState::<u8>::default().reduce(&key(Nav::End), &Five, &rules);
-    let (pinned, _) = focused.reduce(&key(Nav::Pin), &Five, &rules);
-    let (hovered, _) = pinned.reduce(&Input::Move { at, over: hit(4, at) }, &Five, &rules);
+    let (hovered, _) = focused.reduce(&Input::Move { at, over: hit(4, at) }, &Five, &rules);
     let (_, e) = focused.reduce(&key(Nav::Menu), &NoRows, &rules);
     assert_eq!(e, vec![ListEvent::Menu { target: None, at: None }], "no menu for a removed row");
     let (_, e) = focused.reduce(&key(Nav::Activate), &NoRows, &rules);
     assert!(e.is_empty(), "no activation of a removed row");
-    let (s, _) = focused.reduce(&key(Nav::Pin), &NoRows, &rules);
-    assert_eq!(s.pinned, None, "a removed row cannot be pinned");
     let (s, _) = hovered.reduce(&Input::Wheel { at, delta: Point::new(0.0, 0.0), step: widget_core::Step::Free }, &NoRows, &rules);
-    assert_eq!((s.hover, s.focus, s.pinned, s.pointed(&NoRows)), (None, None, None, None));
+    assert_eq!((s.hover, s.focus, s.pointed(&NoRows)), (None, None, None));
     assert_eq!((hovered.pointed(&NoRows), hovered.pointed(&Five)), (None, Some(4)), "a tooltip resolves only a row the list still holds");
 }
 
@@ -1597,6 +1592,18 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     panel.set_frame(FrameContent { time: Some(TimeChip::Held { hour: 6 }), ..content() });
     panel.rebuild(&cx, Fades::NONE);
     assert_eq!(time(&panel), "Army size: time, Live", "a new hold starts again");
+    let playing = Clock { dt: spin * 0.6, playing: true, ..paused };
+    for hour in 7..12 {
+        panel.pose(&cx, &playing);
+        panel.set_body(Body::Held { since: hour });
+        panel.set_frame(FrameContent { time: Some(TimeChip::Held { hour }), ..content() });
+        panel.rebuild(&cx, Fades::NONE);
+        assert_eq!(time(&panel), "Army size: time, Live", "a widget an hour behind playback whose picture keeps moving on is not stalled, so its chip never spins (hour {hour})");
+    }
+    panel.pose(&cx, &playing);
+    panel.pose(&cx, &playing);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live, reading", "once one picture has been held for half a second the chip spins");
 }
 
 type Declare = fn(&mut Out<u8>);
@@ -2330,7 +2337,7 @@ impl Family for Glide {
         match input {
             Input::Move { over, .. } => (over.clone(), Vec::new()),
             Input::Leave => (None, Vec::new()),
-            Input::Key { nav: Nav::Pin, .. } => (Some(Hit { target: 0, rect: Rect::default(), local: Point::new(0.0, 0.0) }), Vec::new()),
+            Input::Key { nav: Nav::Char('p'), .. } => (Some(Hit { target: 0, rect: Rect::default(), local: Point::new(0.0, 0.0) }), Vec::new()),
             _ => (s.clone(), Vec::new()),
         }
     }
@@ -2546,7 +2553,7 @@ fn a_family_is_handed_its_target_as_it_is_drawn_mid_tween() {
     assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(100.0)), "the tooltip is anchored where the target is drawn");
     p.pose(&cx, &Clock::still(1.0));
     assert_eq!((p.state(), p.tooltip()), (&None, None), "the target slid out from under the resting pointer, so it is no longer hovered");
-    p.key(&cx, Nav::Pin, Mods::default(), 0);
+    p.key(&cx, Nav::Char('p'), Mods::default(), 0);
     assert_eq!(p.tooltip().map(|t| t.anchor), Some(at(200.0)), "a pointed target the pointer is not over is anchored where it is drawn");
     assert_eq!(nodes(&p), settled, "the accessibility node describes the settled picture at every fraction");
     p.pointer_leave(&cx);

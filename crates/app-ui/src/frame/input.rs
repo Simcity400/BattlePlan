@@ -893,7 +893,10 @@ fn window_edges(ui: &mut egui::Ui, model: &Model, laid: &Laid, c_edge: f32, acts
         (D::East, Rect::new(w - e, e, w, h - e), egui::CursorIcon::ResizeEast),
     ];
     for (direction, rect, cursor) in edges {
-        let response = ui.interact(egui_rect(rect), egui::Id::new(("window edge", format!("{direction:?}"))), egui::Sense::DRAG).on_hover_cursor(cursor);
+        let rect = egui_rect(rect);
+        let area = egui::Area::new(egui::Id::new(("window edge", format!("{direction:?}")))).order(egui::Order::Middle).fixed_pos(rect.min).sense(egui::Sense::DRAG).fade_in(false);
+        let response = area.show(ui.ctx(), |edge| edge.allocate_space(rect.size())).response.on_hover_cursor(cursor);
+        ui.ctx().move_to_top(response.layer_id);
         if response.drag_started() {
             acts.push(Act::Window(WindowAsk::Resize(direction)));
         }
@@ -1062,7 +1065,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         }
         Ctl::ZoomOut if clicked => view_step(frame, model, f64::from(c.line_zoom_out_ratio), None),
         Ctl::ZoomIn if clicked => view_step(frame, model, f64::from(c.line_zoom_in_ratio), None),
-        Ctl::Timeline => timeline(ui, frame, laid, model, kit, response, acts, look),
+        Ctl::Timeline => timeline(ui, frame, laid, model, kit, response, acts, look, false),
         Ctl::Date => date_chip(ui, frame, laid, model, kit, response, acts, look),
         Ctl::Tool(tool) => map_tool(ui, shown, tool, response, clicked, acts),
         Ctl::Minimise if clicked => acts.push(Act::Window(WindowAsk::Minimise)),
@@ -1383,7 +1386,7 @@ fn scrub_state() -> egui::Id {
 }
 
 #[expect(clippy::too_many_arguments, reason = "the timeline reads the frame, layout and model, and writes acts and look")]
-fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look) {
+fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look, chip: bool) {
     let (Some(timeline), Some(tl)) = (&model.timeline, laid.line) else { return };
     let c = &kit.c;
     if !timeline.enabled {
@@ -1394,7 +1397,7 @@ fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, ki
     let local = |x: f32| x - tl.x0;
     let hour_at = |x: f32| geometry.scale.hour(local(x)).clamp(timeline.extent.first, timeline.extent.last);
     let pointer = ui.input(|input| input.pointer.interact_pos());
-    let hover = ui.input(|input| input.pointer.hover_pos()).filter(|_| response.hovered() || response.dragged());
+    let hover = ui.input(|input| input.pointer.hover_pos()).filter(|_| !chip && (response.hovered() || response.dragged()));
     look.line_hover = hover.map(|at| local(at.x));
     let strip_y = tl.y0 + c.line_height - c.line_strip_inset - c.line_strip_height - c.line_strip_inset;
     let zoomed = view.span() < timeline.extent.span() * (1.0 - f64::from(c.line_edge_ratio));
@@ -1405,7 +1408,7 @@ fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, ki
         if zoomed && at.y >= strip_y {
             ui.ctx().data_mut(|data| data.insert_temp(scrub_state(), (f64::NAN, true)));
         } else {
-            let grip = (local(at.x) - geometry.playhead).abs() < c.line_knob_clear;
+            let grip = chip || (local(at.x) - geometry.playhead).abs() < c.line_grab_reach;
             let grab = if grip { hour_at(at.x) - timeline.position } else { 0.0 };
             ui.ctx().data_mut(|data| data.insert_temp(scrub_state(), (grab, false)));
             app(acts, AppEvent::Playback(PlaybackEvent::ScrubBegin((hour_at(at.x) - grab).clamp(timeline.extent.first, timeline.extent.last))));
@@ -1496,23 +1499,18 @@ fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, ki
 
 #[expect(clippy::too_many_arguments, reason = "the date chip reads the frame, layout and model, and writes acts and look")]
 fn date_chip(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look) {
-    let Some(timeline) = &model.timeline else { return };
-    if !timeline.enabled {
+    let Some(line) = &model.timeline else { return };
+    if !line.enabled {
         return;
     }
     if response.dragged() || response.drag_started() || response.drag_stopped() {
-        timeline_from_chip(ui, frame, laid, model, kit, response, acts, look);
+        timeline(ui, frame, laid, model, kit, response, acts, look, true);
         return;
     }
-    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: timeline.extent.first as i32, last: timeline.extent.last as i32 }, &timeline.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32)).collect::<Vec<_>>()).with_loads(timeline.loads.iter().map(|&(at, _)| at as i32)));
-    if let Some(hour) = crate::components::calendar::chip_picker(ui, kit, response, Some(timeline.position.floor() as i32), bounds.as_ref()) {
+    let bounds = Some(crate::components::calendar::CalendarBounds::from_extent(playback_clock::Extent { first: line.extent.first as i32, last: line.extent.last as i32 }, &line.gaps.iter().map(|&(a, z)| (a.ceil() as i32, z.floor() as i32)).collect::<Vec<_>>()).with_loads(line.loads.iter().map(|&(at, _)| at as i32)));
+    if let Some(hour) = crate::components::calendar::chip_picker(ui, kit, response, Some(line.position.floor() as i32), bounds.as_ref()) {
         app(acts, AppEvent::Playback(PlaybackEvent::Seek(hour)));
     }
-}
-
-#[expect(clippy::too_many_arguments, reason = "dragging the chip scrubs the timeline, with the timeline's own inputs")]
-fn timeline_from_chip(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look) {
-    timeline(ui, frame, laid, model, kit, response, acts, look);
 }
 
 fn map_tool(ui: &mut egui::Ui, shown: &Shown<'_>, tool: Tool, response: &egui::Response, clicked: bool, acts: &mut Vec<Act>) {

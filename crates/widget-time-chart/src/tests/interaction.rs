@@ -35,7 +35,7 @@ fn moved(kit: &Kit, panel: &mut widget_core::Panel<TimeChart>, at: Point) {
 }
 
 #[test]
-fn a_click_pins_what_the_hover_showed() {
+fn a_click_on_a_gap_keeps_the_hover_and_pins_nothing() {
     let kit = Kit::new();
     let end = H1936 + 24 * 365 * 3;
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
@@ -50,36 +50,7 @@ fn a_click_pins_what_the_hover_showed() {
     assert_eq!(hovered.title, format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(H1936 + 5000, H1936 + 5000)), "the gap says Recording gap and its dates: {hovered:?}");
     assert_eq!(hovered.note, None);
     click(&kit, &mut panel, mid);
-    assert_eq!(panel.tooltip(), Some(widget_core::Tooltip { pinned: true, ..hovered }), "the pin shows what the hover showed, and says it is pinned");
-}
-
-#[test]
-fn a_linked_chart_opens_its_window_at_the_clicked_hour_and_a_gap_still_pins() {
-    let kit = Kit::new();
-    let mut b = TimeChartBuilder::lines(H1936, H1936 + 240, "Fuel", Format::Integer);
-    b.gap(H1936 + 180, Some(H1936 + 180), crate::Darkness::Gap, "Game not running");
-    b.line("A", who("A", 0)).readings((H1936..=H1936 + 240).filter(|&hour| hour != H1936 + 180).map(|hour| (hour, known(i64::from(hour % 7)))));
-    let linked = crate::linked(b.build().unwrap(), "economy:fuel", Some("ZZA")).unwrap();
-    assert_eq!(widget_core::model::Valid::<TimeChartModel>::read(&linked.to_bytes()).unwrap().into_model(), linked.clone().into_model(), "the link and its subject survive the codec");
-    let mut panel = shown_panel(&kit, linked.into_model(), (600.0, 300.0));
-    let l = panel.layout().unwrap().clone();
-    let at = Point::new(l.plot.x0 + l.plot.width() / 4.0, l.plot.centre().y);
-    moved(&kit, &mut panel, at);
-    let hour = panel.tooltip().and_then(|tip| tip.hour).expect("the hover names its hour");
-    let opened: Vec<(String, String, Option<i32>)> = click(&kit, &mut panel, at)
-        .into_iter()
-        .filter_map(|intent| match intent {
-            Intent::OpenDetail(open) => Some((open.endpoint.0.to_string(), open.subject.0.to_string(), open.hour)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(opened, [("economy:fuel".to_owned(), "ZZA/A".to_owned(), Some(hour))], "a plot click opens the linked window for the line at the hour shown");
-    assert!(!panel.tooltip().is_some_and(|tip| tip.pinned), "opening the window pins nothing");
-    let g = &l.gaps[0];
-    let mid = Point::new(l.to_px(f32::midpoint(g.x0, g.x1)), l.plot.centre().y);
-    moved(&kit, &mut panel, mid);
-    assert!(click(&kit, &mut panel, mid).iter().all(|intent| !matches!(intent, Intent::OpenDetail(_))), "a gap opens no window");
-    assert!(panel.tooltip().is_some_and(|tip| tip.pinned), "a click on a gap pins it as before");
+    assert_eq!(panel.tooltip(), Some(hovered), "a click pins nothing");
 }
 
 fn branch(origin: i32, hour: i32) -> TimeChartModel {
@@ -189,7 +160,7 @@ fn a_drag_is_consumed_before_any_click_action() {
     let m = crowded();
     let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 260.0);
     let l = &d.layout;
-    let dragged = ChartState { drag: Some(crate::layout::Drag { x: l.plot.x0 + 10.0, window: (m.series().origin(), m.hour()), moved: true, pin: None }), ..ChartState::default() };
+    let dragged = ChartState { drag: Some(crate::layout::Drag { x: l.plot.x0 + 10.0, window: (m.series().origin(), m.hour()), moved: true, pressed: None }), ..ChartState::default() };
     let marker = l.markers.iter().find(|x| x.key == RowKey::from("m1")).unwrap().hit.centre();
     let release = |over: ChartTarget, at: Point| Input::Release { at, over: Some(widget_core::Hit { target: over, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: widget_core::Button::Primary };
     let (s, intents) = TimeChart::reduce(&m, l, &dragged, &release(ChartTarget::Marker(RowKey::from("m1")), marker), &kit.cx());
@@ -254,8 +225,8 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
     if let Some(d) = s.drag.as_ref() {
         drag_held(d.window, first, last)?;
     }
-    if let Some(p) = s.drag.as_ref().and_then(|d| d.pin.as_ref()).filter(|p| !inside(p.hour)) {
-        return Err(format!("a press holds the hour {} outside {first}..={last}", p.hour));
+    if let Some(h) = s.drag.as_ref().and_then(|d| d.pressed).filter(|h| !inside(*h)) {
+        return Err(format!("a press holds the hour {h} outside {first}..={last}"));
     }
     if let Some(crate::Zoom::Window(a, z)) = s.zoom
         && !(inside(a) && a < z)
@@ -475,7 +446,7 @@ fn resting_in_a_glide(kit: &Kit, x: f32) -> widget_core::Panel<TimeChart> {
 }
 
 #[test]
-fn keyboard_pin_uses_the_hour_shown_under_a_resting_pointer() {
+fn a_resting_pointer_names_the_hour_shown_mid_glide() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut panel = resting_in_a_glide(&kit, 0.5);
@@ -486,8 +457,6 @@ fn keyboard_pin_uses_the_hour_shown_under_a_resting_pointer() {
     panel.pose(&cx, &Clock::still(0.5));
     assert_eq!(panel.layout().unwrap().hover.as_ref().map(|h| h.hour), Some(H1936 + 60), "the crosshair stands at the hour the tooltip names");
     assert_eq!(panel.tooltip().and_then(|t| t.hour), Some(H1936 + 60));
-    let _ = keyed(&kit, &mut panel, Nav::Pin);
-    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: H1936 + 60, gap: None }), "Pin pins the hour the tooltip named");
 }
 
 #[test]
@@ -566,38 +535,6 @@ fn replacing_a_marker_during_a_press_cannot_seek_to_its_replacement() {
     let again = panel.layout().unwrap();
     assert!((again.markers[0].hit.centre().x - at.x).abs() < 0.5, "the replacement stands where the pressed marker stood");
     assert_eq!(panel.release(&cx, at, widget_core::Button::Primary), Vec::new(), "the pressed marker is gone, so its release seeks nowhere");
-}
-
-fn pinned_gap_recordings() -> (TimeChartModel, TimeChartModel) {
-    let mut b = TimeChartBuilder::lines(H1936, H1936 + 80, "V", Format::Integer);
-    b.gap(H1936 + 15, Some(H1936 + 35), crate::Darkness::Gap, "Game not running");
-    b.line("A", who("A", 0)).readings([(H1936, known(1)), (H1936 + 10, known(2)), (H1936 + 40, known(3)), (H1936 + 80, known(4))]);
-    let a = b.build().unwrap().into_model();
-    let mut b = TimeChartBuilder::lines(H1936, H1936 + 80, "V", Format::Integer);
-    b.first(H1936 + 25);
-    b.gap(H1936 + 15, Some(H1936 + 24), crate::Darkness::Gap, "Game not running");
-    b.line("A", who("A", 0)).readings([(H1936 + 30, known(3)), (H1936 + 80, known(4))]);
-    (a, b.build().unwrap().into_model())
-}
-
-#[test]
-fn a_gap_pin_settles_once_when_the_new_recording_starts_after_the_gap() {
-    let kit = Kit::new();
-    let size = (600.0, 300.0);
-    let (a, b) = pinned_gap_recordings();
-    let mut panel = shown_panel(&kit, a.clone(), size);
-    let l = panel.layout().unwrap().clone();
-    let at = Point::new(l.to_px(25.0), l.plot.centre().y);
-    let _ = click(&kit, &mut panel, at);
-    assert_eq!(panel.state().pinned, Some(crate::layout::Pin { hour: H1936 + 25, gap: Some(RowKey::from(format!("gap:{}", H1936 + 15).as_str())) }), "the click pins hour 25 in the gap");
-    let valid = |m: &TimeChartModel| Some((widget_core::model::Valid::new(m.clone()).unwrap(), None));
-    let step = |model, pokes| widget_core::testing::Step { model, revision: 1, size, pokes };
-    let steps = vec![step(valid(&a), Vec::new()), step(None, vec![widget_core::testing::Poke::Click(at)]), step(valid(&b), vec![widget_core::testing::Poke::Leave])];
-    let check = widget_core::testing::KeptKit { seed: 1, ..super::reading::kit_of(&kit) };
-    let result = widget_core::testing::kept_matches_full(&check, &steps);
-    assert!(result.is_ok(), "{result:?}");
-    shown(&kit, &mut panel, b);
-    assert_eq!(panel.state().pinned, None, "the gap now ends before the recording's first hour, so the pin goes on the first settle");
 }
 
 fn many_gaps(n: i32) -> TimeChartModel {

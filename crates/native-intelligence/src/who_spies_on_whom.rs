@@ -9,7 +9,7 @@ use crate::operative_pairs::PAIRS;
 const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }];
 
 pub fn bind() -> Bind {
-    Bind { facts: vec![std::sync::Arc::from("names")], ..Bind::race("operatives") }
+    Bind { facts: vec![std::sync::Arc::from("names")], pair_art: Some(std::sync::Arc::from("target_art")), ..Bind::race("operatives") }
 }
 
 fn holds(end: &str, tag: &str) -> bool {

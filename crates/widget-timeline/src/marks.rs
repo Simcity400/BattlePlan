@@ -59,8 +59,9 @@ fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
         Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
         Mark::Art { rect, art: a, radius, alone: false } => art(out, at, *rect, a, *radius, cx),
         Mark::Art { rect, art: a, radius, alone: true } => art_alone(out, at, *rect, a, *radius, cx),
+        Mark::Plated { rect, art: a } => widget_core::art::plated(out, at, *rect, a, cx),
         Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
-        Mark::Plate { rect, radius, ink, edge } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius).stroke(cx.hairline(), *edge)),
+        Mark::Chip(chip) => widget_core::date_chip::marks(at, chip, widget_core::date_chip::Look::Playhead, cx, out),
         Mark::Diamond { centre, half, fill, edge, stroke } => diamond(out, at, *centre, *half, (*fill, *edge), *stroke),
         Mark::Own(_) | Mark::Area { .. } | Mark::Node { .. } | Mark::Shown { .. } => {}
     }

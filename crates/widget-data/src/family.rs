@@ -5,7 +5,6 @@ use scene_marks::Rect;
 
 use crate::body::Action;
 use crate::frame::FrameControl;
-use crate::tooltip::Tooltip;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Endpoint(pub Arc<str>);
@@ -18,21 +17,16 @@ pub struct Open {
     pub endpoint: Endpoint,
     pub subject: DetailSubject,
     pub source: Option<Rect>,
-    pub facts: Option<Arc<Tooltip>>,
     pub hour: Option<i32>,
 }
 
 impl Open {
     pub fn new(endpoint: impl Into<Arc<str>>, subject: impl Into<Arc<str>>) -> Self {
-        Open { endpoint: Endpoint(endpoint.into()), subject: DetailSubject(subject.into()), source: None, facts: None, hour: None }
+        Open { endpoint: Endpoint(endpoint.into()), subject: DetailSubject(subject.into()), source: None, hour: None }
     }
 
     pub fn at(self, hour: i32) -> Self {
         Open { hour: Some(hour), ..self }
-    }
-
-    pub fn with_facts(self, facts: Tooltip) -> Self {
-        Open { facts: Some(Arc::new(facts)), ..self }
     }
 
     pub fn from(self, source: Rect) -> Self {

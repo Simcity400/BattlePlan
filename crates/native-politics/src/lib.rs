@@ -18,7 +18,7 @@ pub mod stability;
 pub mod stability_markers;
 pub mod stability_view;
 pub mod stability_names;
-pub mod detail;
+pub mod stability_parts;
 pub mod ideas;
 pub mod national_spirits;
 pub mod idea_timelines;
@@ -40,6 +40,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&power_balance::DATASET),
     dataset::Registration::Chain(&power_spending::DATASET),
     dataset::Registration::Stream(&stability::DATASET),
+    dataset::Registration::Chain(&stability_parts::DATASET),
     dataset::Registration::Chain(&focus::DATASET),
     dataset::Registration::Stream(&ideas::DATASET),
     dataset::Registration::Chain(&ideas::NAMES_DATASET),
@@ -54,6 +55,7 @@ pub static DATASETS: &[dataset::Registration] = &[
 pub static VIEWS: &[&views::View] = &[
     &command_power_view::DEFAULT,
     &stability_view::DEFAULT,
+    &stability_view::FACTORS,
     &ruling_party_view::DEFAULT,
     &balance_of_power_view::DEFAULT,
     &next_elections::DEFAULT,

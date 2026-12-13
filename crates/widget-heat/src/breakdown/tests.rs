@@ -422,7 +422,7 @@ fn a_row_keyed_by_its_swatch_draws_no_category_picture_and_a_country_keeps_its_f
 }
 
 #[test]
-fn a_part_list_keeps_a_word_of_every_country_name_beside_its_flag() {
+fn a_part_list_names_its_flags_whole_or_shows_them_all_alone() {
     let kit = Kit::new();
     let flag = |tag: &str| widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let mut b = BreakdownBuilder::new(10, Form::Parts, "Used", Format::Integer);
@@ -430,8 +430,8 @@ fn a_part_list_keeps_a_word_of_every_country_name_beside_its_flag() {
     b.part("ita", plain("Vessin").art(flag("ITA")), known(500)).country("ITA");
     b.part("boh", plain("Grand Duchy of the Western Marches and Isles").art(flag("BOH")), known(400)).country("BOH");
     let model = b.build().unwrap();
-    let mut bare = 0;
-    for w in [900.0, 600.0, 420.0, 330.0, 260.0] {
+    let (mut named, mut bare) = (0, 0);
+    for w in [1400.0, 900.0, 600.0, 420.0, 330.0, 260.0] {
         let p = panel(&kit, model.clone(), (w, 300.0));
         let l = p.layout().unwrap();
         let name = |k: &str| -> String {
@@ -443,14 +443,14 @@ fn a_part_list_keeps_a_word_of_every_country_name_beside_its_flag() {
         let (ita, boh) = (name("ita"), name("boh"));
         let long = "Grand Duchy of the Western Marches and Isles";
         assert_eq!(ita.is_empty(), boh.is_empty(), "at {w} one part is named and another shows its flag alone: {ita:?} {boh:?}");
-        if !ita.is_empty() {
-            assert_eq!(ita, "Vessin", "at {w} a name that fits stays whole");
-            let kept = boh.trim_end_matches('\u{2026}');
-            assert!(boh == long || (boh.ends_with('\u{2026}') && long.starts_with(&format!("{kept} "))), "at {w} the long name is whole or cut after a whole word: {boh:?}");
-            bare += usize::from(boh.ends_with('\u{2026}'));
+        if ita.is_empty() {
+            bare += 1;
+        } else {
+            assert_eq!((ita.as_str(), boh.as_str()), ("Vessin", long), "at {w} names beside flags are whole, never cut");
+            named += 1;
         }
     }
-    assert!(bare > 0, "some width shortens the long name rather than dropping every name");
+    assert!(named > 0 && bare > 0, "a wide list names its flags and a narrow one shows them alone: {named} {bare}");
 }
 
 #[test]
@@ -506,11 +506,7 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.80 IC".into()))), "{rows:?}");
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text("Not Recorded".into())));
-    let said: Vec<String> = tip.lines().into_iter().filter_map(|line| match line {
-        widget_core::tooltip::Line::Why(why) => Some(why.reason.as_str().to_owned()),
-        widget_core::tooltip::Line::Row(_) => None,
-    }).collect();
-    assert_eq!(said.iter().filter(|r| r.contains("no production cost")).count(), 1, "the reason is said once, under the figure: {said:?}");
+    assert_eq!(tip.lines().len(), tip.rows.len(), "no reason sentence is added under the figure");
     assert!(tip.shown_note().is_none_or(|n| !n.contains("no production cost")), "and not again in the note");
 }
 
@@ -966,7 +962,7 @@ fn named_rows(l: &level::Level) -> Vec<String> {
 }
 
 #[test]
-fn a_breakdown_grows_its_type_only_as_far_as_every_part_named_at_its_base_size_still_fits() {
+fn a_lone_part_whose_last_child_runs_past_the_room_keeps_its_name_and_other_never_stands_for_one_part() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Lost", Format::Integer);
     b.title("Casualties Breakdown").unit("Casualties").whole(known(21_544));
@@ -979,15 +975,11 @@ fn a_breakdown_grows_its_type_only_as_far_as_every_part_named_at_its_base_size_s
         }
     }
     let m = b.build().unwrap();
-    let mut grown = false;
     for height in (300..=360).step_by(4) {
         let p = panel(&kit, m.clone(), (560.0, height as f32));
         let base = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), p.layout().unwrap().body, &kit.cx());
         assert!(base.level.parts.iter().all(|s| !matches!(s.piece, Piece::Other { .. })), "at {height}: a lone war whose last country runs past the room keeps its name: {:?}", named_rows(&base.level));
-        assert_eq!(named_rows(&p.layout().unwrap().level), named_rows(&base.level), "at {height}: the fitted type (factor {}) names every part the base size names", p.fit());
-        grown |= p.fit() > 1.0;
     }
-    assert!(grown, "some of these frames grow the type");
     let tokens = light();
     let tree = Tree::of(&m.rows);
     let two = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: Rules { named: 2, ..rules(&tokens) }, tokens: &tokens });

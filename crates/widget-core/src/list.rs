@@ -240,7 +240,7 @@ pub fn whole(v: f32) -> f32 {
     v.round()
 }
 
-pub fn stack(tops: &mut [(f32, f32)], extent: f32, viewport: f32, most: f32, spread: Option<(crate::natural::Rules, f32)>) -> (f32, f32) {
+pub fn stack(tops: &mut [(f32, f32)], extent: f32, viewport: f32, most: f32) -> (f32, f32) {
     let Some(&(origin, _)) = tops.first() else { return (extent, 0.0) };
     let (mut was, mut now) = (origin, origin);
     for (top, h) in tops.iter_mut() {
@@ -250,10 +250,6 @@ pub fn stack(tops: &mut [(f32, f32)], extent: f32, viewport: f32, most: f32, spr
     }
     let extent = now + whole(extent - was);
     let trim = spans(tops, extent, viewport).tighten(origin, most);
-    let trim = match spread {
-        Some((rules, row)) if trim == 0.0 => -rules.grow(row, extent - origin, tops.iter().filter(|(_, h)| *h > 0.0).count(), viewport - origin),
-        _ => trim,
-    };
     (extent - tightened(tops, trim), trim)
 }
 
@@ -307,15 +303,27 @@ pub fn rail_across(columns: Rect, view: (f32, f32, f32), f: &scene_style::FrameS
 }
 
 pub fn kept_in_sight(row: usize, height: f32, seen: std::ops::Range<usize>, span: impl Fn(usize) -> (f32, f32), (scroll, window): (f32, f32)) -> Option<(usize, f32)> {
-    if seen.is_empty() || seen.contains(&row) {
+    if seen.is_empty() {
         return None;
     }
-    if row < seen.start {
+    let (top, h) = span(row);
+    if seen.contains(&row) && !above(scroll, top) && !above(top + h, scroll + window) {
+        return None;
+    }
+    if row < seen.start || above(scroll, top) {
         return Some((seen.start, span(seen.start).0.max(scroll)));
     }
     let at = seen.end - 1;
     let (top, h) = span(at);
     Some((at, ((top + h).min(scroll + window) - height).max(scroll)))
+}
+
+pub fn beside_held(held: Option<(f32, f32)>, (top, bottom): (f32, f32)) -> (f32, f32) {
+    match held {
+        Some((y, h)) if !above(y, top) => ((y + h).clamp(top, bottom), bottom),
+        Some((y, _)) => (top, y.clamp(top, bottom)),
+        None => (top, bottom),
+    }
 }
 
 pub fn spans(tops: &[(f32, f32)], extent: f32, viewport: f32) -> Track<impl Fn(f32) -> (f32, f32) + '_> {
@@ -501,7 +509,6 @@ pub enum ListEvent<T> {
 pub struct ListState<T> {
     pub hover: Option<T>,
     pub focus: Option<T>,
-    pub pinned: Option<T>,
     pub scroll: Scroll,
     pub keyboard: bool,
     pub focused: bool,
@@ -515,7 +522,6 @@ impl<T> Default for ListState<T> {
         Self {
             hover: None,
             focus: None,
-            pinned: None,
             scroll: Scroll::default(),
             keyboard: false,
             focused: false,
@@ -528,18 +534,18 @@ impl<T> Default for ListState<T> {
 
 impl<T: PartialEq> ListState<T> {
     pub fn draws_as(&self, other: &Self) -> bool {
-        self.hover == other.hover && self.focus == other.focus && self.pinned == other.pinned && self.scroll.at == other.scroll.at && self.keyboard == other.keyboard && self.focused == other.focused && self.press == other.press
+        self.hover == other.hover && self.focus == other.focus && self.scroll.at == other.scroll.at && self.keyboard == other.keyboard && self.focused == other.focused && self.press == other.press
     }
 }
 
 impl<T: Clone + PartialEq> ListState<T> {
     pub fn pointed(&self, rows: &impl Rows<T>) -> Option<T> {
         let held = |t: &Option<T>| t.clone().filter(|t| rows.position(t).is_some());
-        held(&self.pinned).or_else(|| held(&self.hover)).or_else(|| if self.keyboard { held(&self.focus) } else { None })
+        held(&self.hover).or_else(|| if self.keyboard { held(&self.focus) } else { None })
     }
 
     fn reconcile(&mut self, rows: &impl Rows<T>) {
-        for slot in [&mut self.hover, &mut self.focus, &mut self.pinned] {
+        for slot in [&mut self.hover, &mut self.focus] {
             if slot.as_ref().is_some_and(|t| rows.position(t).is_none()) {
                 *slot = None;
             }
@@ -559,7 +565,6 @@ impl<T: Clone + PartialEq> ListState<T> {
     pub fn same_but_scroll(&self, other: &Self) -> bool {
         self.hover == other.hover
             && self.focus == other.focus
-            && self.pinned == other.pinned
             && self.keyboard == other.keyboard
             && self.focused == other.focused
             && self.press == other.press
@@ -684,16 +689,8 @@ impl<T: Clone + PartialEq> ListState<T> {
                 events.push(ListEvent::Menu { target: self.focus.clone(), at: None });
                 None
             }
-            Nav::Pin => {
-                self.pinned = if self.pinned.is_some() { None } else { self.focus.clone() };
-                None
-            }
             Nav::Escape => {
-                if self.pinned.is_some() {
-                    self.pinned = None;
-                } else {
-                    self.focus = None;
-                }
+                self.focus = None;
                 None
             }
             Nav::Char(c) if !c.is_control() && n > 0 => {
@@ -835,7 +832,7 @@ mod tests {
     #[test]
     fn rows_stack_on_whole_pixels_at_a_fractional_scale() {
         let mut tops = vec![(12.25, 37.5), (49.75, 25.0), (74.75, 37.5), (74.75, 37.5), (112.25, 0.0), (112.25, 37.5)];
-        assert_eq!(stack(&mut tops, 154.75, 1_000.0, 1.0, None), (156.25, 0.0));
+        assert_eq!(stack(&mut tops, 154.75, 1_000.0, 1.0), (156.25, 0.0));
         assert_eq!(tops, vec![(12.25, 38.0), (50.25, 25.0), (75.25, 38.0), (75.25, 38.0), (113.25, 0.0), (113.25, 38.0)], "heights and the steps between tops round alike, so rows that touched still touch and rows on one line stay on it");
         let pitch = 25.0f32 * 1.1;
         let mut drifting: Vec<(f32, f32)> = (0..400).scan(0.0f32, |y, _| {
@@ -844,15 +841,9 @@ mod tests {
             Some(span)
         }).collect();
         let end = drifting.last().map_or(0.0, |(t, h)| t + h);
-        let (extent, _) = stack(&mut drifting, end, 300.0, 1.0, None);
+        let (extent, _) = stack(&mut drifting, end, 300.0, 1.0);
         assert!(drifting.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0 && w[0].1.fract() == 0.0), "a float step at a half pixel never splits a row from the next");
         assert_eq!(extent, drifting.last().map_or(0.0, |(t, h)| t + h));
-        let rules = crate::natural::Rules { max: 2.0, step: 0.0625, chart_max: 1.5, chart_power: 0.5, tile: (500.0, 250.0), kept: 3, spread: 1.5, title: scene_style::TypeRole::Title, type_title: 1.5, column: 2400.0, stop: 1.75 };
-        let mut spread = vec![(0.0, 27.5), (27.5, 27.5), (55.0, 0.0), (55.0, 27.5), (82.5, 27.5)];
-        assert_eq!(stack(&mut spread, 110.0, 200.0, 1.0, Some((rules, 27.5))), (164.0, -13.0), "rows a fit factor left short spread into the spare height by whole pixels");
-        assert_eq!(spread, vec![(0.0, 41.0), (41.0, 41.0), (82.0, 0.0), (82.0, 41.0), (123.0, 41.0)], "spread rows stay on whole pixels and a folded row stays shut");
-        let mut scrolling = vec![(0.0, 27.5), (27.5, 27.5)];
-        assert_eq!(stack(&mut scrolling, 55.0, 40.0, 1.0, Some((rules, 27.5))).1, 0.0, "a list that scrolls never spreads");
     }
 
     #[test]
@@ -879,6 +870,29 @@ mod tests {
             s.tick(0.016, settle(), 0.12, false);
         }
         assert_eq!((s.at(), s.is_resting(), s.due(0.12)), (40.0, true, None));
+    }
+
+    #[test]
+    fn a_followed_row_is_held_at_the_nearer_edge_until_it_is_wholly_in_sight() {
+        let span = |i: usize| (i as f32 * ROW, ROW);
+        let window = 5.0 * ROW;
+        let seen = |scroll: f32| {
+            let shown: Vec<usize> = (0..30).filter(|&i| span(i).0 < scroll + window && span(i).0 + ROW > scroll).collect();
+            shown[0]..shown[shown.len() - 1] + 1
+        };
+        let kept = |row: usize, scroll: f32| super::kept_in_sight(row, ROW, seen(scroll), span, (scroll, window));
+        assert_eq!(kept(3, 10.0), None, "a row wholly in sight keeps its own place");
+        assert_eq!(kept(5, 10.0), Some((5, 10.0 + 4.0 * ROW)), "a row cut by the foot is held whole at the foot while it scrolls in");
+        assert_eq!(kept(0, 10.0), Some((0, 10.0)), "a row cut by the top is held whole at the top while it scrolls out");
+        assert_eq!(kept(5, 20.0), None, "once it is wholly in sight it is in its own place, which is where it was held");
+        assert_eq!(kept(20, 10.0), Some((5, 10.0 + 4.0 * ROW)), "a row far below takes the foot");
+    }
+
+    #[test]
+    fn rows_beside_a_held_row_show_only_on_its_open_side() {
+        assert_eq!(super::beside_held(None, (100.0, 200.0)), (100.0, 200.0));
+        assert_eq!(super::beside_held(Some((180.0, 20.0)), (100.0, 200.0)), (100.0, 180.0), "held at the foot, the rest show above it");
+        assert_eq!(super::beside_held(Some((100.0, 20.0)), (100.0, 200.0)), (120.0, 200.0), "held at the top, the rest show below it");
     }
 
     #[test]

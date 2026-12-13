@@ -104,10 +104,6 @@ impl Family for Card {
         CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
     }
 
-    fn pinned(state: &CardState, target: &CardTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
-    }
-
     fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {
         (!crate::marks::says_nothing(model, layout)).then_some(layout.natural)
     }
@@ -218,8 +214,9 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             };
             let mut rows = rows;
             rows.extend(crate::facts::tip_rows(&model.tips, key.as_str()));
-            let hour = exact.filter(|_| rows.is_empty() && note.is_none() && sub.is_none());
-            Some(Tooltip::new(title, hour, rows, anchor).art(art).sub(sub).note(note))
+            let sub = sub.or(note);
+            let hour = exact.filter(|_| rows.is_empty() && sub.is_none());
+            Some(Tooltip::new(title, hour, rows, anchor).art(art).sub(sub))
         }
     }
 }

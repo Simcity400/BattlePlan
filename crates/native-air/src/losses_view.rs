@@ -19,7 +19,6 @@ pub const MEASURE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("taken", "Own Losses"), ("dealt", "Enemy Losses")], default: "taken" },
 };
 
-pub const DETAIL: &str = "air:loss-causes";
 pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank By", kind: MEASURE.kind };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES, views::chart::RATIO];
@@ -66,12 +65,8 @@ fn pair_spec(options: &Options) -> PairedSpec {
     }
 }
 
-fn linked(state: &State, model: Valid<BarsModel>) -> Result<Valid<BarsModel>, views::Blocked> {
-    widget_models::bars::linked(model, DETAIL, |key| state.table.position(key).is_some()).map_err(views::not_built)
-}
-
 fn butterfly(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    linked(state, paired_bars::project(&pair_spec(options), options, state, population, beside, hour)?)
+    paired_bars::project(&pair_spec(options), options, state, population, beside, hour)
 }
 
 fn breakdown_bind(options: &Options) -> Bind {
@@ -83,8 +78,7 @@ fn breakdown(options: &Options, state: &State, population: &Population, beside: 
         return Err(views::not_recorded(why));
     }
     let population = widget_models::bars::Population { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    let model = widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
-    linked(state, model)
+    widget_models::bars::project_population(&views::common::followed(breakdown_bind(options), options, beside), &state.table, &population, hour).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 pub static LINES: View = View {

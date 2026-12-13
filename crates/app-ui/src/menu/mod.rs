@@ -42,6 +42,7 @@ pub enum Look {
     Tile { selected: bool, filled: bool },
     Search { holding: bool },
     Nav { current: bool },
+    NavItem { current: bool },
     Swatch { colour: Option<scene_marks::Color> },
     KeyGroup,
     KeyField { refused: bool },

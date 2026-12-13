@@ -1037,7 +1037,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
         }
         plan.push((g, revision, size, gives, pokes.clone()));
     }
-    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Pin];
+    let navs = [Nav::Down, Nav::Up, Nav::End, Nav::Home, Nav::PageDown, Nav::Escape];
     (0..plan.len())
         .map(|k| {
             let (g, revision, size, gives, pokes) = &plan[k];
@@ -1049,7 +1049,7 @@ fn steps_of(g: Gen, changes: &[(Change, Vec<u8>)], with_next: bool, size: (f32, 
                     3 => Poke::Move(Point::new(size.0 * 0.5, size.1 * 0.4)),
                     4 => Poke::Leave,
                     5 => Poke::Wheel(Point::new(0.0, 60.0)),
-                    _ => Poke::Key(Nav::Pin),
+                    _ => Poke::Key(Nav::Escape),
                 })
                 .collect();
             Step { model: gives.then(|| (v(model_of(g)), next.map(v))), revision: *revision, size: *size, pokes }
@@ -1207,27 +1207,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let check = card_kit(&kit, &summary, &refused, 0);
     let size = (640.0, 400.0);
     let step = |m: CardModel, next: Option<CardModel>, pokes: Vec<Poke>| Step { model: Some((v(m), next.map(v))), revision: 0, size, pokes };
-    let heroes = |reversed: bool| {
-        let mut b = CardBuilder::new(HOUR, "Level", percent());
-        let mut all = vec![("div", "Divisions", 412), ("mp", "Manpower", 900)];
-        if reversed {
-            all.reverse();
-        }
-        for (k, label, n) in all {
-            b.hero(k, label, Format::Integer, known(n)).change(known(n - 10));
-        }
-        b.build().unwrap().into_model()
-    };
-    let first = heroes(false);
-    let mut probe = panel(size);
-    probe.set_model(v(first.clone()), None);
-    probe.rebuild(&kit.cx(), Fades::NONE);
-    let mp = probe.layout().unwrap().hero_rect("mp").unwrap().centre();
     let shown_in = |p: &Panel<Card>, subject: &str, fact: &str| p.drawn().into_iter().find(|d| &*d.subject == subject && d.fact == fact).map(|d| d.shown);
-    let pinned_mp = |p: &Panel<Card>| match p.tooltip() {
-        Some(t) if t.title == "Manpower" => Ok(()),
-        other => Err(format!("{:?}", other.map(|t| t.title))),
-    };
     let withheld = move |p: &Panel<Card>| match (shown_in(p, "head:div", "figure"), shown_in(p, "head:div", "change")) {
         (Some(Shown::Exact), Some(Shown::Withheld)) => Ok(()),
         other => Err(format!("{other:?}")),
@@ -1247,7 +1227,6 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let partial_then = glance([known(412), known(1), known(2)], [partial(400), known(1), known(2)]);
     let unread_now = glance([unread(), known(1), known(2)], [known(400), known(1), known(2)]);
     let facts = [
-        Expected { name: "Manpower, clicked and pinned, is still named after the heroes reverse with the pointer resting on Divisions", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(mp), Poke::Click(mp), Poke::Key(Nav::Pin)]), step(heroes(true), None, Vec::new())], holds: &pinned_mp },
         Expected { name: "a partial earlier reading withholds the change and keeps the figure exact", steps: vec![step(partial_then, None, Vec::new())], holds: &withheld },
         Expected { name: "an unread hero figure prints no digit", steps: vec![step(plain_glance(), Some(unread_now.clone()), Vec::new()), step(unread_now, None, Vec::new())], holds: &no_digit },
         Expected { name: "an unread meter arriving as the next reading prints no digit and leaves its track empty", steps: vec![step(dossier(known(190), false), Some(dossier(unread(), false)), Vec::new()), step(dossier(unread(), false), None, Vec::new())], holds: &unread_meter },
@@ -1697,14 +1676,13 @@ fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and
     assert!(title_texts.iter().all(|s| s != "\u{2026}"), "project name must never collapse to a bare ellipsis: {title_texts:?}");
     assert!(title_texts[0].starts_with("5th"), "drawn title keeps its beginning: {title_texts:?}");
     assert_eq!(row.spoken.name, full);
-    let st = &cx.styles.card;
     let plate = row.marks.iter().find_map(|mk| match mk {
-        crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.art_plate) => Some(*rect),
+        crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(cx.styles.frame.art_plate) => Some(*rect),
         _ => None,
     });
     let art = row.marks.iter().find_map(|mk| if let crate::Mark::Art { rect, .. } = mk { Some(*rect) } else { None });
     let (plate, art) = (plate.expect("the icon sits on a plate"), art.expect("the icon is drawn"));
-    let pad = st.art_plate_pad;
+    let pad = cx.styles.frame.art_plate_pad;
     assert_eq!(art, Rect::new(plate.x0 + pad, plate.y0 + pad, plate.x1 - pad, plate.y1 - pad), "inside the plate by its pad");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("sp:1"))).unwrap();
     assert_eq!(tip.title, full);
@@ -1911,13 +1889,8 @@ fn row_words(p: &crate::Placed) -> Vec<String> {
         .collect()
 }
 
-fn whole_or_cut(t: &str, names: &[&str]) -> bool {
-    let kept = t.trim_end_matches('\u{2026}');
-    names.contains(&t) || (t.ends_with('\u{2026}') && names.iter().any(|n| n.starts_with(&format!("{kept} "))))
-}
-
 #[test]
-fn card_tiles_and_card_meter_rows_keep_a_word_of_every_name_beside_its_flag() {
+fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and Isles";
@@ -1932,26 +1905,35 @@ fn card_tiles_and_card_meter_rows_keep_a_word_of_every_name_beside_its_flag() {
         b.meter(&format!("meter:{tag}"), None, Who::named(name).art(flag(tag)), fraction(450), known(1));
     }
     let meters = b.build().unwrap().into_model();
-    let (mut tile_cut, mut meter_cut) = (0, 0);
-    for w in [900.0, 600.0, 420.0, 330.0] {
+    let (mut tile_bare, mut meter_bare) = (0, 0);
+    for w in [1200.0, 900.0, 600.0, 420.0, 330.0] {
         let d = draw(&kit, &tiles, w, 400.0);
         for k in ["tile:0", "tile:1"] {
             let said = row_words(placed(&d.layout, k));
+            assert!(said.iter().all(|t| !t.contains('\u{2026}')), "at {w} px tile {k} never cuts a name beside its flag: {said:?}");
             if d.layout.geo.tile_names.named() {
-                assert!(said.len() == 1 && whole_or_cut(&said[0], &names), "at {w} px tile {k} keeps a word of its name: {said:?}");
-                tile_cut += usize::from(said[0].ends_with('\u{2026}'));
+                assert!(said.len() == 1 && names.contains(&said[0].as_str()), "at {w} px tile {k} shows its whole name: {said:?}");
+            } else {
+                tile_bare += 1;
             }
         }
         let d = draw(&kit, &meters, w, 400.0);
         for k in ["meter:VES", "meter:GDW"] {
             let said = row_words(placed(&d.layout, k));
+            assert!(said.iter().all(|t| !t.contains('\u{2026}')), "at {w} px card meter row {k} never cuts a name beside its flag: {said:?}");
             if d.layout.geo.meter_names.named() {
-                assert!(said.iter().any(|t| whole_or_cut(t, &names)), "at {w} px card meter row {k} keeps a word of its name: {said:?}");
-                meter_cut += usize::from(said.iter().any(|t| t.ends_with('\u{2026}')));
+                assert!(said.iter().any(|t| names.contains(&t.as_str())), "at {w} px card meter row {k} shows its whole name: {said:?}");
+            } else {
+                meter_bare += 1;
             }
         }
     }
-    assert!(tile_cut > 0 && meter_cut > 0, "a long name is shortened after whole words rather than dropped, in tiles ({tile_cut}) and card meter rows ({meter_cut})");
-    let wide = draw(&kit, &tiles, 900.0, 400.0);
-    assert!(wide.layout.geo.tile_names.named() && row_words(placed(&wide.layout, "tile:0")) == ["Vessin"], "a short tile name stays whole beside a long one");
+    assert!(tile_bare > 0 && meter_bare > 0, "a narrow card shows its flags alone in tiles ({tile_bare}) and meter rows ({meter_bare})");
+    let mut b = CardBuilder::new(HOUR, "Level", percent());
+    for (k, (tag, name)) in [("VES", "Vessin"), ("KOR", "Korrland")].into_iter().enumerate() {
+        b.item(&format!("tile:{k}"), text(name)).flag(flag(tag)).look(crate::model::ItemLook::Tile);
+    }
+    let short = b.build().unwrap().into_model();
+    let wide = draw(&kit, &short, 1200.0, 400.0);
+    assert!(wide.layout.geo.tile_names.named() && row_words(placed(&wide.layout, "tile:0")) == ["Vessin"], "tiles whose names fit whole are named");
 }

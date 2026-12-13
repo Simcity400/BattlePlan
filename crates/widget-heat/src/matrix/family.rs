@@ -172,7 +172,7 @@ impl Family for HeatMatrix {
         }
         let (list, events) = s.list.reduce(input, &layout.rows(model), &rules);
         s.list = list;
-        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Legend(_))) {
+        if matches!(s.list.focus, Some(MatrixTarget::Column(_) | MatrixTarget::Legend(_))) {
             s.list.focus = None;
         }
         for e in events {
@@ -240,7 +240,7 @@ impl Family for HeatMatrix {
         if state.dragging() {
             return None;
         }
-        state.list.pointed(&layout.rows(model)).filter(|t| !matches!(t, MatrixTarget::Remove(_) | MatrixTarget::Add | MatrixTarget::Legend(_)))
+        state.list.pointed(&layout.rows(model)).filter(|t| !matches!(t, MatrixTarget::Remove(_) | MatrixTarget::Legend(_)))
     }
 
     fn scroll(state: &mut MatrixState) -> Option<&mut widget_core::Scroll> {
@@ -262,13 +262,6 @@ impl Family for HeatMatrix {
         });
         let g = &layout.geo;
         MatrixState { list: s.list.settled(&layout.rows(model)), scroll_x: s.scroll_x.clamp(0.0, (g.extent_x - g.grid.width()).max(0.0)), ..s }
-    }
-
-    fn pinned(state: &MatrixState, target: &MatrixTarget) -> bool {
-        match target {
-            MatrixTarget::Part(p) => state.parts.list.pinned.as_ref() == Some(p),
-            _ => state.list.pinned.as_ref() == Some(target),
-        }
     }
 
     fn natural(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<widget_core::natural::Natural> {
@@ -376,6 +369,9 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
     let model = layout.model(model);
     if let MatrixTarget::Legend(id) = target {
         return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
+    }
+    if *target == MatrixTarget::Add {
+        return layout.add.map(|r| Tooltip::new(crate::matrix::layout::ADD.to_owned(), None, Vec::new(), r));
     }
     if let MatrixTarget::Column(c) = target {
         let ci = model.columns.position(&RowKey(c.clone()))?;

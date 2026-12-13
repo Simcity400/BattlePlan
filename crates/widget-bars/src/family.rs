@@ -62,7 +62,9 @@ impl Family for Bars {
                 ListEvent::Activate(target) => {
                     let Some(row) = target.row() else { continue };
                     let Some(i) = model.rows.position(row) else { continue };
-                    if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
+                    if let Some(into) = drill_of(model, row.as_str()) {
+                        intents.push(Intent::Drill(into.clone()));
+                    } else if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
                         let subject = match &target {
                             BarTarget::Opponent(_, Some(facing)) => facing.0.clone(),
                             _ => row.0.clone(),
@@ -144,10 +146,6 @@ impl Family for Bars {
 
     fn tooltip(model: &BarsModel, layout: &BarsLayout, target: &BarTarget, posed: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
-    }
-
-    fn pinned(state: &BarsState, target: &BarTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
     }
 
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {

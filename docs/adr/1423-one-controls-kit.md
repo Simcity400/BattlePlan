@@ -17,3 +17,5 @@ A tooltip adds to what the control shows or does not appear (`chrome_controls::t
 `tools/check-widget-literals.py` refuses a control drawn outside the kit: an egui checkbox, radio, slider or combo box, a control look or mark, or a read of a control's own size token, in the app's UI crates and every widget crate. It allows none: a surface that needs a control's size reads it from the kit's metrics, as a widget's state buttons do.
 
 [Faces](../../crates/scene-controls/src/lib.rs) · [Flags](../../crates/widget-core/src/flag.rs) · [Kit](../../crates/chrome-controls/src/lib.rs) · [Retained adapter](../../crates/app-ui/src/menu/controls.rs) · [Detail windows](../../crates/app-details-ui/src/controls.rs) · [Check](../../tools/check-widget-literals.py)
+
+**Hover never moves a control.** A hovered chip or button changes its fill, glass lift and shadow in place; nothing rises, shifts or scales on hover (`lens.hover` has no raise). A press may still shrink a control slightly (`pressScale`), because that answers the click.

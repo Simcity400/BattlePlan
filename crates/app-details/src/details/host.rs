@@ -170,7 +170,7 @@ impl Host {
             .filter_map(|window| {
                 let shown = self.shown.get(&window.id)?;
                 let laid = shown.laid.as_ref()?;
-                let facts = self.facts.get(&window.id)?;
+                self.facts.get(&window.id)?;
                 let rect = egui::Rect::from_min_max(egui::pos2(shown.rect.x0 / ppp, shown.rect.y0 / ppp), egui::pos2(shown.rect.x1 / ppp, shown.rect.y1 / ppp));
                 let nodes = laid
                     .nodes
@@ -180,10 +180,8 @@ impl Host {
                         if let Part::Row(row) = *part {
                             let role = if menu_enabled(window.id, row) {
                                 Some(Role::MenuItem)
-                            } else if readers.link(window.id, row).is_some() {
-                                Some(Role::Link)
                             } else {
-                                super::drill::choice(&window.endpoint, facts, row).map(|_| Role::Button)
+                                readers.link(window.id, row).map(|_| Role::Link)
                             };
                             if let Some(role) = role {
                                 node.role = role;

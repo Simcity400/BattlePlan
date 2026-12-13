@@ -142,7 +142,7 @@ impl Grid {
     }
 
     pub fn content_origin(&self) -> egui::Pos2 {
-        self.origin - egui::Vec2::splat(self.page.metrics.gap)
+        self.origin - egui::vec2(self.page.metrics.gap, 0.0)
     }
 
     pub fn relative(&self, rect: egui::Rect) -> Rect {
@@ -361,20 +361,8 @@ pub enum WindowAsk {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PinCalendar {
-    pub id: app_state::details::DetailId,
-    pub chip: egui::Rect,
-    pub window: egui::Rect,
-    pub hour: i32,
-    pub first: i32,
-    pub last: i32,
-    pub gaps: Vec<(i32, i32)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     App(Box<AppEvent>),
-    PinDossier { id: app_state::details::DetailId, hour: Option<i32> },
     AgentStop,
     RetryMap,
     RetryCountries,
