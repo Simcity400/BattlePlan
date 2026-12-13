@@ -154,8 +154,8 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     let date = t.date("date", "Date").id();
     let parties = t.flags("parties", "Countries").id();
     let operation = t.who("operation", "Operation").id();
-    let progress = t.text("progress", "Progress").id();
-    let state = t.status("status", "Status").id();
+    let progress = t.text("progress", "Duration").id();
+    let state = t.status("status", "Status").keep().id();
     let outcome = t.text("outcome", "Outcome").id();
     t.title(OPERATIONS_LOG.title);
     views::log::gaps(&mut t, page);
