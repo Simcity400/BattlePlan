@@ -174,6 +174,14 @@ impl Choices {
         self.with_column(key, |c| c.shown = (shown == optional).then_some(shown))
     }
 
+    pub fn kept(&self, model: &TableModel, column: usize) -> bool {
+        model.look(column).hideable && self.column(&model.columns()[column].key).shown == Some(true)
+    }
+
+    pub fn kept_as(&self, key: &Arc<str>) -> Choices {
+        self.with_column(key, |c| c.shown = Some(true))
+    }
+
     pub fn named_as(&self, key: &Arc<str>, names: bool) -> Choices {
         self.with_column(key, |c| c.names = Some(names))
     }
@@ -232,6 +240,10 @@ impl Menu {
     pub fn moved(&self, key: &str, by: isize) -> Choices {
         let Some(at) = self.columns.iter().position(|c| &*c.key == key) else { return self.choices().clone() };
         self.placed(key, at.saturating_add_signed(by))
+    }
+
+    pub fn kept(&self, key: &Arc<str>) -> Choices {
+        self.choices().kept_as(key)
     }
 
     pub fn shown(&self, key: &Arc<str>, shown: bool) -> Choices {

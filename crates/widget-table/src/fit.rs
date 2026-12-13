@@ -558,7 +558,7 @@ pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, p
         .cols
         .iter()
         .map(|c| c.column)
-        .filter(|&c| Some(c) != first && c != anchor && Some(c) != sorted && !model.look(c).hideable && stacks(model.look(c).kind) && choices.width(&model.columns()[c].key).is_none())
+        .filter(|&c| Some(c) != first && c != anchor && Some(c) != sorted && (!model.look(c).hideable || choices.kept(model, c)) && stacks(model.look(c).kind) && choices.width(&model.columns()[c].key).is_none())
         .collect();
     if stack.is_empty() {
         return one_line;
@@ -712,7 +712,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 .enumerate()
                 .filter(|(_, (c, _))| {
                     let l = model.look(*c);
-                    l.hideable && !l.pinned && set(*c).is_none() && Some(*c) != sorted && Some(*c) != identity && Some(*c) != logged
+                    l.hideable && !choices.kept(model, *c) && !l.pinned && set(*c).is_none() && Some(*c) != sorted && Some(*c) != identity && Some(*c) != logged
                 })
                 .max_by(|(ia, (a, _)), (ib, (b, _))| {
                     let (la, lb) = (model.look(*a), model.look(*b));

@@ -19,8 +19,6 @@ pub const RESET_ORDER: &str = "Reset Order";
 pub const RANK_CHANGES: &str = "Rank Changes";
 pub const ALWAYS: &str = "Always Shown";
 pub const NAMES: &str = "Names";
-pub const NO_ROOM: &str = "Widen the widget to show this column";
-pub const HIDDEN_FOR_ROOM: &str = "Hidden For Room";
 pub const NOT_RECORDED: &str = widget_core::body::STATE_NOT_RECORDED;
 pub const NOT_RECORDED_WHY: &str = "The recording holds this column for no row";
 
@@ -74,7 +72,9 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
                 if column.unrecorded {
                     state_word(m, key.with("unrecorded"), (NOT_RECORDED, NOT_RECORDED_WHY));
                 } else if column.cramped {
-                    state_word(m, key.with("cramped"), (HIDDEN_FOR_ROOM, NO_ROOM));
+                    if let Some(true) = m.switch(key.with("kept"), false, &column_switch(label, false), Availability::Open).to {
+                        acts.push(put(menu, set, menu.kept(&column.key)));
+                    }
                 } else if !column.locked && let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
                     acts.push(put(menu, set, menu.shown(&column.key, shown)));
                 }

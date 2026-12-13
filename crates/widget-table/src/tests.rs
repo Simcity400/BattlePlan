@@ -369,6 +369,12 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let cramped: Vec<&str> = chooser.columns.iter().filter(|c| c.cramped).map(|c| &*c.label).collect();
     assert_eq!(cramped.len(), hidden.len(), "the chooser marks the same columns as hidden for room: {cramped:?}");
     assert!(chooser.columns.iter().filter(|c| c.cramped).all(|c| c.shown), "a column the reader turned off is not one the room hid");
+    let waiting = chooser.columns.iter().find(|c| c.cramped).unwrap().key.clone();
+    let kept = TableState { choices: std::sync::Arc::new(chooser.kept(&waiting)), ..TableState::default() };
+    let again = draw(&kit, &m, None, &kept, body(420.0, 200.0));
+    let at = m.column(&waiting).unwrap();
+    assert!(again.layout.fit.cols.iter().any(|c| c.column == at), "a column the reader switches on while it waits for room is kept");
+    assert_eq!(again.layout.fit.hidden.len(), narrow.layout.fit.hidden.len(), "and the next column that may hide makes the room");
 
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Name").priority(99).id();
