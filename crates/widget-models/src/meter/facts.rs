@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_data::format::{FormatOptions, format_share_value, format_text};
+use widget_data::format::{FormatOptions, Percent, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
 use widget_data::value::{Bound, Reason};
@@ -318,11 +318,40 @@ impl Facts<'_> {
         said.join(", ")
     }
 
+    fn full_track(&self) -> bool {
+        let whole = match self.value.format() {
+            Format::Share => Fixed::integer(1),
+            Format::Progress | Format::RecordedPercent(_) | Format::WholePercent | Format::Percent2 => Fixed::integer(100),
+            Format::Number(n) if n.percent == Percent::Fraction => Fixed::integer(1),
+            Format::Number(n) if n.percent == Percent::Points => Fixed::integer(100),
+            _ => return false,
+        };
+        self.max.value().exact() == Some(whole)
+    }
+
+    fn reading_rows(&self) -> Vec<TipRow> {
+        let value = TipRow::of(self.value.label, self.value.text());
+        let max = self.max.text();
+        if self.figure == Figure::OfMax && !max.look.is_missing() && max.reason.is_none() {
+            let of = |figure: String| format!("{figure} / {}", max.unabbreviated);
+            let joined = match value.value {
+                TipValue::Figure(f) => TipValue::Figure(of(f)),
+                TipValue::Partial { figure, reason } => TipValue::Partial { figure: of(figure), reason },
+                other => other,
+            };
+            return vec![TipRow { value: joined, ..value }];
+        }
+        if self.full_track() {
+            return vec![value];
+        }
+        vec![value, TipRow::of(self.max.label, max)]
+    }
+
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = match self.chip {
             Some((label, said)) => vec![text_row(label, said)],
             None if self.standalone_note().is_some() => Vec::new(),
-            None => vec![TipRow::of(self.value.label, self.value.text()), TipRow::of(self.max.label, self.max.text())],
+            None => self.reading_rows(),
         };
         if let Some(f) = self.fill_text().filter(|_| self.chip.is_none()) {
             rows.push(TipRow::of(FILL, &f));
