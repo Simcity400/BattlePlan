@@ -344,6 +344,8 @@ fn a_total_beside_a_matrix_of_some_countries_shows_what_the_rest_of_the_world_ho
     b.row("B", head("B", 1)).margin(known(2)).cell("A", Entry::value(known(2)));
     let adds_up = draw::<HeatMatrix>(&kit, &b.build().unwrap(), None, &MatrixState::default(), body(700.0, 300.0));
     assert!(whole.layout.rest_head.is_some() && adds_up.layout.rest_head.is_none() && adds_up.layout.geo.rest == 0.0, "the Others column shows only while some row holds something outside the matrix");
+    let narrow = draw::<HeatMatrix>(&kit, &model(30, false), None, &MatrixState::default(), body(240.0, 300.0));
+    assert!(narrow.layout.rest_head.is_none() && narrow.layout.geo.margin.is_some(), "a matrix too narrow for all its columns gives up Others before the Total: {:?}", narrow.layout.geo);
     assert!(cx.styles.heat_matrix.margin_gap > 0.0);
 }
 

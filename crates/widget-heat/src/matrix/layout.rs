@@ -504,16 +504,6 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
     let captions = spec.axes.as_ref().map_or(0.0, |a| cx.text.width(&a.rows, &cx.ty(st.head_font)) + st.margin_gap + cx.text.width(&format!("{} \u{2192}", a.columns), &cx.ty(st.head_font)) + st.head_gap);
     let wanted = (flag_part + Sums::widest(&sums.names).ceil() + st.pad).max(captions.ceil());
-    let rest_head = spec.margin.as_ref().and_then(|m| m.rest.as_deref()).filter(|_| sums.rested > 0);
-    let margin_width = |full: bool| {
-        let Some(margin) = spec.margin.as_ref().filter(|_| !tiny) else { return (0.0, 0.0) };
-        let width = |head: &str, values: &BTreeMap<u32, usize>| Sums::widest(values).max(cx.text.width(head, &cx.ty(st.head_font))).ceil() + st.margin_gap;
-        let (values, rests) = if full { (&sums.margins_full, &sums.rests_full) } else { (&sums.margins, &sums.rests) };
-        let rest = rest_head.map_or(0.0, |h| width(h, rests));
-        (width(&margin.header, values) + rest, rest)
-    };
-    let least = margin_width(false);
-    let least_margin = least.0;
     let flagged = |i: usize| model.rows.column(col::ART).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag);
     let all_flagged = flags && !model.rows.is_empty() && (0..model.rows.len()).all(flagged);
     let named_in = |gutter: f32| (0..model.rows.len()).all(|i| cx.names_fit(&facts::row_head(model, i).name.drawn, st.name_font, fits(gutter - flag_part - st.pad)));
@@ -521,6 +511,18 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let minimum = if all_flagged { st.flag_w + st.head_gap } else { name_width(size, cx) };
     let cols = model.columns.len().max(1) as f32;
     let mut least_cell = figure_need(model, sums, false, cx);
+    let widths = |full: bool, rest_head: Option<&str>| {
+        let Some(margin) = spec.margin.as_ref().filter(|_| !tiny) else { return (0.0, 0.0) };
+        let width = |head: &str, values: &BTreeMap<u32, usize>| Sums::widest(values).max(cx.text.width(head, &cx.ty(st.head_font))).ceil() + st.margin_gap;
+        let (values, rests) = if full { (&sums.margins_full, &sums.rests_full) } else { (&sums.margins, &sums.rests) };
+        let rest = rest_head.map_or(0.0, |h| width(h, rests));
+        (width(&margin.header, values) + rest, rest)
+    };
+    let rest_head = spec.margin.as_ref().and_then(|m| m.rest.as_deref()).filter(|_| sums.rested > 0);
+    let rest_head = rest_head.filter(|_| cols * least_cell <= plot.width() - widths(false, rest_head).0 - minimum.min(wanted));
+    let margin_width = |full: bool| widths(full, rest_head);
+    let least = margin_width(false);
+    let least_margin = least.0;
     let can_shorten = spec.scale.format == widget_core::Format::Integer || (legend_marks.ramp && spec.scale.format == widget_core::Format::WholePercent);
     let narrow_figures = can_shorten && cols * least_cell > plot.width() - least_margin - minimum.min(wanted);
     if narrow_figures {
