@@ -8,7 +8,7 @@ use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_data::model::{Cell, Valid};
-use widget_data::date::format_date_time;
+use widget_data::date::{format_date_time, format_day};
 use widget_data::{Text, TextValue};
 use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
@@ -60,7 +60,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
-    let countries = t.flags("countries", "Killer and victim").id();
+    let countries = t.flags("countries", "Sunk By And Owner").led().id();
     let ship = t.who("ship", "Ship").id();
     let class = t.text("class", "Class").id();
     let sea_zone = t.text("sea_zone", "Sea Zone").id();
@@ -85,6 +85,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
             _ => Who::new(text(&cells[COL_SHIP])),
         };
         let subject = encode_sinking_subject(sink_hour, OccurrenceId { born: o.born, id: o.id });
+        let later = (format_day(o.born) != format_day(sink_hour)).then(|| TipLine::text(FIRST_RECORDED, first_recorded(o.born)));
         t.row(&key)
             .hour(sink_hour)
             .at(date, sink_hour)
@@ -93,7 +94,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
             .text(class, text(&cells[COL_CLASS]))
             .text(sea_zone, text(&cells[COL_SEA_ZONE]))
             .text(cause, text(&cells[COL_CAUSE]))
-            .tips(vec![TipLine::text(FIRST_RECORDED, first_recorded(o.born))])
+            .tips(later.into_iter().collect())
             .detail(DETAIL, &subject);
     }
 
@@ -199,8 +200,12 @@ mod tests {
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_models::table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Bexholm") && flags_text.contains("Aldenmark"), "{flags_text}");
-        let tips: Vec<(&str, &widget_models::table::TipFigure)> = model.rows().info(0).tips.iter().map(|line| (&*line.label, &line.figure)).collect();
-        assert_eq!(tips, [(FIRST_RECORDED, &widget_models::table::TipFigure::Text(TextValue::Known(Text::new(format_date_time(2)).unwrap())))], "the hover gives the hour the sinking was first recorded");
+        assert!(model.rows().info(0).tips.is_empty(), "a sinking recorded the day it happened needs no word on when it was recorded");
+        let mut later = page.clone();
+        later.rows[0].occurrence.born = 50;
+        let model_later = sinkings_table(&options, &later, &beside, 60).unwrap();
+        let tips: Vec<(&str, &widget_models::table::TipFigure)> = model_later.rows().info(0).tips.iter().map(|line| (&*line.label, &line.figure)).collect();
+        assert_eq!(tips, [(FIRST_RECORDED, &widget_models::table::TipFigure::Text(TextValue::Known(Text::new(format_date_time(50)).unwrap())))], "one the recording first listed on a later day gives the hour it was first recorded");
         let detail = model.rows().info(0).detail.clone().expect("a sinking row opens the sinking window");
         assert_eq!((&*detail.detail, &*detail.subject), (DETAIL, "sinking:2@2.0"));
 

@@ -7,7 +7,7 @@ use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
-use widget_models::table::{MarkCell, Segment, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_models::table::{Segment, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::battles_log::{
     BATTLES_LOG, COL_ATTACKER, COL_ATTACKER_CONVOYS, COL_ATTACKER_CONVOYS_SUNK, COL_ATTACKER_IC, COL_ATTACKER_SHIPS, COL_ATTACKER_SUNK, COL_BATTLE, COL_DATE, COL_DEFENDER,
@@ -20,8 +20,6 @@ pub const DETAIL: &str = "battle:naval";
 const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
 
 pub const EMPTY: &str = "No Matching Battles";
-pub const KIND_SPRITE: &str = "GFX_naval_combat_icon";
-pub const KIND_LABEL: &str = "Naval battle";
 pub const SIDES: [&str; 2] = ["Attacker", "Defender"];
 
 struct SideCells<'a> {
@@ -153,26 +151,37 @@ fn split_bar(a: &Value, b: &Value, paints: [Option<Paint>; 2]) -> Vec<Segment> {
     out
 }
 
-fn status_cell(cell: &Cell) -> (Status, bool) {
-    let word = text(cell);
-    match word.text().map(|t| t.as_str()) {
-        Some(STATUS_ONGOING) => (Status { word, mark: StatusMark::Dot, tone: Tone::Positive }, true),
-        Some(STATUS_ATTACKER_WON | STATUS_DEFENDER_WON) => (Status { word, mark: StatusMark::Fill, tone: Tone::Plain }, false),
-        _ => (Status { word, mark: StatusMark::Outline, tone: Tone::Grey }, false),
-    }
+fn led_by(cell: &Cell, chosen: &Filter) -> bool {
+    matches!(cell, Cell::Int(slot) if u64::try_from(*slot).is_ok_and(|slot| chosen.contains(slot)))
+}
+
+fn status_cell(cells: &[Cell], chosen: Option<&Filter>) -> (Status, bool) {
+    let word = text(&cells[COL_RESULT]);
+    let led = |at: usize| chosen.is_some_and(|chosen| led_by(&cells[at], chosen));
+    let outcome = |won: bool| if won { Tone::Positive } else { Tone::Negative };
+    let tone = match word.text().map(|t| t.as_str()) {
+        Some(STATUS_ONGOING) => return (Status { word, mark: StatusMark::Dot, tone: Tone::Accent }, true),
+        Some(won @ (STATUS_ATTACKER_WON | STATUS_DEFENDER_WON)) => match (led(COL_ATTACKER), led(COL_DEFENDER)) {
+            (true, false) => outcome(won == STATUS_ATTACKER_WON),
+            (false, true) => outcome(won == STATUS_DEFENDER_WON),
+            _ => Tone::Plain,
+        },
+        _ => return (Status { word, mark: StatusMark::Outline, tone: Tone::Grey }, false),
+    };
+    (Status { word, mark: StatusMark::Fill, tone }, false)
 }
 
 pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
+    let chosen = filter(options);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
-    let kind = t.mark("kind", "Type").id();
-    let countries = t.flags("countries", "Countries").id();
+    let countries = t.flags("countries", "Attacker And Defender").led().id();
     let battle = t.text("battle", "Battle").id();
     let ships_sunk = t.pair("ships_sunk", "Ships Sunk", Format::Integer, ("Atk", "Def")).id();
     let ic_lost = t.pair("ic_lost", "IC Lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).id();
     let ships = t.pair("ships", "Ships", Format::Integer, ("Atk", "Def")).id();
-    let result = t.status("result", "Result").id();
+    let result = t.status("result", "Result").keep().id();
     t.title(BATTLES_LOG.title);
 
     views::log::gaps(&mut t, page);
@@ -215,12 +224,11 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         let atk_ships = sum_vessels(&cells[COL_ATTACKER_SHIPS], &cells[COL_ATTACKER_CONVOYS]);
         let def_ships = sum_vessels(&cells[COL_DEFENDER_SHIPS], &cells[COL_DEFENDER_CONVOYS]);
 
-        let (status, is_live) = status_cell(&cells[COL_RESULT]);
+        let (status, is_live) = status_cell(cells, chosen.as_ref());
         let r = t
             .row(&key)
             .hour(battle_hour)
             .at(date, battle_hour)
-            .mark(kind, MarkCell::Art(dataset::art::sprite(KIND_SPRITE, KIND_LABEL)))
             .flags(countries, flags)
             .text(battle, text(&cells[COL_BATTLE]))
             .pair(ships_sunk, atk_sunk, def_sunk, sunk_split)
@@ -349,8 +357,9 @@ mod tests {
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_models::table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");
-        let kind_col = model.column("kind").unwrap();
-        assert!(matches!(model.rows().cell(0, kind_col), widget_models::table::TableCell::Mark(widget_models::table::MarkCell::Art(art)) if art.handle.ends_with(KIND_SPRITE)), "every naval battle row carries the naval battle mark");
+        assert!(model.column("kind").is_none(), "no column of one identical battle icon");
+        let result_col = model.column("result").unwrap();
+        assert!(!model.look(result_col).hideable, "the result is the last column to give up its room");
         let tips = &model.rows().info(0).tips;
         let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
         assert_eq!(labels, ["Attacker", "Ships", "Ships Sunk", "IC Lost", "Defender", "Ships", "Ships Sunk", "IC Lost"], "each side's readings, convoys left out where a side had none");
@@ -362,5 +371,18 @@ mod tests {
 
         let opts_filter = NAVAL_BATTLES.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQB#2"))))]).unwrap();
         assert_eq!(filter(&opts_filter), Some(Filter::one(COL_COUNTRY as u8, 2)));
+
+        let mut won = page.clone();
+        if let Some(row) = won.rows.first_mut() {
+            row.occurrence.cells[COL_RESULT] = known(STATUS_ATTACKER_WON);
+        }
+        let tone = |options: &Options| match battles_table(options, &won, &beside, 10).unwrap().rows().cell(0, result_col) {
+            widget_models::table::TableCell::Status(status) => (status.mark, status.tone),
+            other => panic!("a result is a status: {other:?}"),
+        };
+        let chosen = |tag: &str| NAVAL_BATTLES.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+        assert_eq!(tone(&chosen("KQA#1")), (StatusMark::Fill, Tone::Positive), "the chosen country led the winning side");
+        assert_eq!(tone(&chosen("KQB#2")), (StatusMark::Fill, Tone::Negative), "the chosen country led the losing side");
+        assert_eq!(tone(&options), (StatusMark::Fill, Tone::Plain), "with no country chosen a result is neither");
     }
 }

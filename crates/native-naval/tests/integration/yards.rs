@@ -349,8 +349,11 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     let model = project(view, h0, "KRR", 0);
     assert_eq!(keys(&model), ["KRR#0/p7001", "KRR#0/p7001/q0", "KRR#0/p7001/q1", "KRR#0/p7002", "KRR#0/p7002/q0"], "each port with its queue beneath, the country's own row left out");
     assert_eq!(model.spec().title.as_deref(), Some("2 ships waiting · 4 / 9 repair dockyards in use"));
+    let waiting = model.column("waiting").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(waiting).unwrap(), widget_data::Direction::Descending)), "ports with ships waiting first, the queue in its own column");
     let priority = model.column("priority").unwrap();
-    assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_data::Direction::Descending)));
+    assert_eq!(widget_models::table::exact_text(&model, 0, priority), "Zq yard first", "the port's priority in the game's words, as its hover names it");
+    assert_eq!(widget_models::table::exact_text(&model, 0, waiting), "2");
     assert_eq!(tips(&model, 0), [("Repair policy", "Zq yard first".to_owned()), ("Ships waiting", "2".to_owned())]);
     assert_eq!(tips(&model, 2)[0], ("Name", ships::DESIGN_NAME.to_owned()));
     assert_eq!(tips(&model, 2)[4], ("Class", "—".to_owned()), "a class the recording does not hold is a dash");

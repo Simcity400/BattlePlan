@@ -34,7 +34,7 @@ pub fn table(options: &Options, state: &State, population: &Population, beside: 
     }
     let lines: Vec<usize> = rows.iter().filter(|(_, parent)| parent.is_none()).map(|&(row, _)| row).collect();
     if lines.is_empty() {
-        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| held_back.is_none()).map(|name| format!("No ship of {name} is being refitted at this hour"));
+        let why = views::series::Labels::of(beside).tag_name(tag).filter(|_| held_back.is_none()).map(|name| format!("{name} \u{b7} {}", widget_data::date::format_day(hour)));
         b.empty("No Refits", why.as_deref());
     }
     let total = lines.iter().try_fold(0i128, |sum, &row| number(t, row, c[6]).map(|n| sum + n));

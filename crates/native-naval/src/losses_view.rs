@@ -52,8 +52,8 @@ const fn look(measure: &'static str) -> Look {
 }
 
 static LOOKS: [[Look; 3]; 2] = [
-    [look("Ships Lost"), look("Convoys Lost"), look("Ships and Convoys Lost")],
-    [look("Ships Sunk By"), look("Convoys Sunk By"), look("Ships and Convoys Sunk By")],
+    [look("Ships Lost"), look("Convoys Lost"), look("Ships And Convoys Lost")],
+    [look("Ships Sunk By"), look("Convoys Sunk By"), look("Ships And Convoys Sunk By")],
 ];
 
 fn unit_of(kind: u8) -> &'static str {
