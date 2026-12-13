@@ -24,7 +24,7 @@ const ONE: i64 = 100_000;
 
 pub static CIVILIAN_USE: Descriptor = Descriptor {
     name: "production.civilian-use",
-    version: 2,
+    version: 3,
     title: "Civilian factory use",
     shape: Shape::Table,
     key: "?>slot>part: the holder slot of the country whose civilian factories are in use, and the part, 0 for the country's whole",
@@ -76,7 +76,7 @@ const TOPS: [(&str, &str); 8] = [
     ("consumer-goods", "Consumer Goods"),
     ("market-contracts", "Market Contracts"),
     (NATIONAL_PROJECTS, "National Projects"),
-    ("license-imports", "License Imports"),
+    ("license-imports", "Licence Imports"),
     ("trade-imports", "Trade Imports"),
     ("overlord", "Given to Overlord"),
     ("others", "Given to Other Countries"),

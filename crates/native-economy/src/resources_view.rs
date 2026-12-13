@@ -102,7 +102,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
 
     let net_fmt = Format::Number(NumberFormat::new(0).signed());
     let flow_fmt = Format::Number(NumberFormat::new(0));
-    let mut b = BarsBuilder::net(hour, NET_HEAD, net_fmt.clone(), ("In", "Out"), flow_fmt);
+    let mut b = BarsBuilder::net(hour, NET_HEAD, net_fmt.clone(), ("In/Day", "Out/Day"), flow_fmt);
     b.unit(UNIT).name_header(RESOURCE_HEAD).bar_header(BALANCE_HEAD.0, BALANCE_HEAD.1).balance().foot(&summary(short, unrecorded));
     if let Some(why) = &population.refused {
         b.warn(why.as_str());

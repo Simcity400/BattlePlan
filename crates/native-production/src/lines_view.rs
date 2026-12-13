@@ -39,9 +39,9 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     let bar = if options.toggle(EFFICIENCY_BAR.name) { Kind::Track } else { Kind::Figure };
     let mut b = TableBuilder::new(hour);
     let first = b.who("item", "Equipment").pinned().width(Width::Cut).id();
-    let factories = b.figure_as(ACTIVE.key, ACTIVE.label, format(active), Kind::OutOf).absent(absent.clone()).id();
+    let factories = b.figure_as(ACTIVE.key, &format!("{} / {}", ACTIVE.label, REQUESTED.label), format(active), Kind::OutOf).short(ACTIVE.label).absent(absent.clone()).id();
     let eff = b.figure_as(EFFICIENCY.key, EFFICIENCY.label, format(efficiency), bar).priority(2).absent(absent.clone()).id();
-    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).unit("Units").short("Output").priority(3).bars().absent(absent.clone()).id();
+    let out = b.figure(OUTPUT.key, OUTPUT.label, format(output)).unit("Units/Week").short("Output").priority(3).bars().absent(absent.clone()).id();
     let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(1).bars().absent(absent.clone()).id();
     let ic = b.figure(COST.key, COST.label, format(cost)).unit("IC").optional().bars().absent(absent.clone()).id();
     let org = b.who(MIO.key, "Industrial Organisation").optional().id();
