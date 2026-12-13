@@ -217,7 +217,7 @@ impl Surface {
         map.options(&ViewerOptions { picker_hidden: true, ..(*job.framed.map).clone() });
         map.interface_scale(Some(app_state::export::map_interface_scale(run.recipe.size, job.config.interface)));
         let area = embed::Area { x: rect.x0 as u32, y: rect.y0 as u32, width: rect.width() as u32, height: rect.height() as u32 };
-        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, text: 1.0 };
+        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, corner: 0.0, text: 1.0 };
         Ok(Self { placement, map, woken, view })
     }
 

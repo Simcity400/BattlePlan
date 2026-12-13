@@ -37,6 +37,7 @@ pub static PAIRS: Descriptor = Descriptor {
             "The names of the operatives the pair counts, in the order the recording keeps them, localised as the roster's names are; a name that is not recorded is a dash, and makes the list partial naming why",
         )
         .label("Names"),
+        ColumnSpec::new("target_art", CellKind::Art, "The target country's recorded flag chain at the hour; empty where the target is not known"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -242,13 +243,13 @@ impl Pairs {
             let id = u64::from(spy) << 32 | u64::from(target);
             let name = label(named(&s.cells[0], &s.cells[3]), Ok(named(&t.cells[0], &t.cells[3])));
             let count = i64::try_from(names.len()).unwrap_or(i64::MAX);
-            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count))), short(&s.cells[3], Some(&t.cells[3])), names_of(&names)];
+            let cells = vec![Cell::Text(name), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(count))), short(&s.cells[3], Some(&t.cells[3])), names_of(&names), t.cells[2].clone()];
             rows.push((id, RowKey::new(format!("{}>{}", s.key.as_str(), t.key.as_str())), cells));
         }
         for (spy, unknown) in unknown {
             let s = who(spy);
             let id = u64::from(spy) << 32 | u64::from(UNKNOWN);
-            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives()), short(&s.cells[3], None), names_of(&unknown.names)];
+            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives()), short(&s.cells[3], None), names_of(&unknown.names), Cell::Empty];
             rows.push((id, RowKey::new(format!("{}>?", s.key.as_str())), cells));
         }
         for (id, key, cells) in rows {

@@ -17,6 +17,25 @@ impl GlassTier {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatingSurface {
+    Menu,
+    Hover,
+    Popup,
+    Dialog,
+}
+
+impl FloatingSurface {
+    pub const ALL: [Self; 4] = [Self::Menu, Self::Hover, Self::Popup, Self::Dialog];
+
+    pub(crate) fn surface(self) -> GlassSurface {
+        match self {
+            Self::Menu | Self::Hover | Self::Popup => GlassSurface::Overlay,
+            Self::Dialog => GlassSurface::Window,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowLayer {
     pub x: f32,
@@ -163,7 +182,6 @@ pub struct LensFace {
 pub struct LensHover {
     pub glow: Colour,
     pub lift: f32,
-    pub raise: f32,
     pub shadow: [ShadowLayer; SHADOW_LAYERS],
     pub press_scale: f32,
     pub press_lift: f32,
@@ -250,7 +268,7 @@ impl LiquidGlass {
             refraction: Refraction { fraction: design.refraction.fraction, min: scale.px(design.refraction.min), max: scale.px(design.refraction.max) },
             frost: frost(design.frost.blur, design.frost.saturation[m], design.frost.brightness[m]),
             faces,
-            hover: LensHover { glow: colour.get(h.glow), lift: h.lift[m], raise: scale.px(h.raise), shadow: elevation.get(h.shadow), press_scale: h.press_scale, press_lift: h.press_lift },
+            hover: LensHover { glow: colour.get(h.glow), lift: h.lift[m], shadow: elevation.get(h.shadow), press_scale: h.press_scale, press_lift: h.press_lift },
             veil: Veil { fill: colour.get(v.fill), frost: frost(v.blur, v.saturation, v.brightness), fade: v.fade, reach: scale.px(v.reach) },
             flat: colour.get(design.flat),
         }
@@ -282,7 +300,6 @@ pub(crate) struct FaceDesign {
 pub(crate) struct HoverDesign {
     pub glow: ColourRole,
     pub lift: [f32; 2],
-    pub raise: f32,
     pub shadow: ElevationRole,
     pub press_scale: f32,
     pub press_lift: f32,
@@ -385,7 +402,29 @@ fn bounds(tint: Colour, inks: &[Colour], target: f64) -> (f64, f64) {
 
 fn extreme(samples: &[Rgb], tint: Colour, window: [f64; 2], top: bool) -> f64 {
     let ls = samples.iter().map(|&c| luminance(tinted(held_in(c, window), tint)));
-    if top { ls.fold(f64::NEG_INFINITY, f64::max) } else { ls.fold(f64::INFINITY, f64::min) }
+    if top {
+        return ls.fold(f64::NEG_INFINITY, f64::max);
+    }
+    let mut darkest = ls.fold(f64::INFINITY, f64::min);
+    let floor = window[0];
+    if floor > 0.0 {
+        for channel in 0..3 {
+            let (a, b) = ((channel + 1) % 3, (channel + 2) % 3);
+            for x in [0.0, 1.0] {
+                for y in [0.0, 1.0] {
+                    let value = (floor - x * LUMA[a] - y * LUMA[b]) / LUMA[channel];
+                    if (0.0..=1.0).contains(&value) {
+                        let mut rgb = [0.0; 3];
+                        rgb[a] = x;
+                        rgb[b] = y;
+                        rgb[channel] = encode(value);
+                        darkest = darkest.min(luminance(tinted(rgb, tint)));
+                    }
+                }
+            }
+        }
+    }
+    darkest
 }
 
 fn solve(samples: &[Rgb], tint: Colour, (brightest, darkest): (f64, f64)) -> Option<[f64; 2]> {

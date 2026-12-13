@@ -77,7 +77,6 @@ pub fn back(state: &BreakdownState) -> BreakdownState {
         s.path.pop();
     }
     s.list.hover = None;
-    s.list.pinned = None;
     s.list.focus = None;
     s.list.scroll = widget_core::Scroll::default();
     s
@@ -109,7 +108,6 @@ impl Family for Breakdown {
     fn reduce(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState, input: &Input<Piece>, cx: &Ctx<'_>) -> (BreakdownState, Vec<Intent>) {
         if let Input::Key { nav: Nav::Escape, .. } = input
             && state.path.len() > state.root
-            && state.list.pinned.is_none()
         {
             return (back(state), Vec::new());
         }
@@ -129,13 +127,7 @@ impl Family for Breakdown {
                         next.list = widget_core::ListState::default();
                     }
                 }
-                ListEvent::Menu { target, at } => {
-                    let subject = match target {
-                        Some(Piece::Row(k)) => Some(k.0),
-                        _ => None,
-                    };
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject, hour: None });
-                }
+                ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
         (next, intents)
@@ -157,7 +149,7 @@ impl Family for Breakdown {
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
         let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || *t == Piece::Whole));
-        held(&state.list.pinned).or_else(|| held(&state.list.hover)).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
+        held(&state.list.hover).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
     }
 
     fn scroll(state: &mut BreakdownState) -> Option<&mut widget_core::Scroll> {
@@ -207,10 +199,6 @@ impl Family for Breakdown {
             _ => posed.unwrap_or(tip.anchor),
         };
         Some(Tooltip { anchor, ..tip })
-    }
-
-    fn pinned(state: &BreakdownState, target: &Piece) -> bool {
-        state.list.pinned.as_ref() == Some(target)
     }
 
     fn natural(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<widget_core::natural::Natural> {
@@ -364,9 +352,9 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             {
                 rows.push(TipRow::of(label, &facts::figure(units, &Format::Integer, false)));
                 if let Some(per) = spec.per_unit.as_deref() {
-                    let avg = match (level::amount(&s.value), level::amount(units)) {
-                        (Some(v), Some(u)) if u > 0.0 => TipValue::Figure(format!("{:.2} {}", v / u, spec.unit.as_deref().unwrap_or(""))),
-                        _ => TipValue::Text(facts::NOT_RECORDED.to_owned()),
+                    let avg = match facts::ratio(&s.value, units, spec.unit.as_deref()) {
+                        Some(text) => TipValue::Figure(text),
+                        None => TipValue::Text(facts::NOT_RECORDED.to_owned()),
                     };
                     rows.push(TipRow::new(per, avg));
                 }

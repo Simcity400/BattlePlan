@@ -38,6 +38,7 @@ fn opening(endpoint: &str, subject: &str, playing: bool) -> Opening {
         parent: None,
         pauses: spec.pauses,
         playing,
+        clock: Default::default(),
     }
 }
 

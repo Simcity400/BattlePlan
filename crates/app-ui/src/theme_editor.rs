@@ -2,7 +2,7 @@ use app_base::chrome_host::{InspectAsk, Inspected, Paint, UsageAsk, Use};
 use app_state::app::{App, AppEvent};
 use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Half, Panels, Pattern, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
 use egui::{Pos2, Rect, Sense, Vec2};
-use scene_style::{ColourRole, Hsv, SpaceRole, Srgb8, TypeRole};
+use scene_style::{ColourRole, FloatingSurface, Hsv, SpaceRole, Srgb8, TypeRole};
 use taffy::prelude::*;
 
 use crate::chrome::Act;
@@ -42,7 +42,7 @@ pub const BACKDROP: &str = "Backdrop";
 pub const CLEAR_NOT_YET: &str = "Not Available Yet";
 pub const PATTERN: &str = "Pattern";
 pub const PANELS: &str = "Panels";
-pub const GLASS: &str = "Glass";
+pub const GLASS: &str = "Widget Glass";
 pub const CORNERS: &str = "Corners";
 pub const EACH_CORNER: &str = "Each Corner";
 pub const FONTS: &str = "Fonts";
@@ -106,6 +106,7 @@ enum Tab {
 struct State {
     at: Option<Pos2>,
     size: Option<Vec2>,
+    resize_inset: Option<Vec2>,
     minimised: bool,
     advanced: bool,
     tab: Tab,
@@ -372,9 +373,8 @@ fn picker_id(pick: Pick) -> egui::Id {
     egui::Id::new(("theme editor picker", pick))
 }
 
-fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
+pub(crate) fn colour_picker(m: &mut Menu<'_>, id: egui::Id, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
     let c = m.kit.c;
-    let id = picker_id(pick);
     let ctx = m.ctx();
     let base = colour.unwrap_or(scene_style::Colour::opaque(Srgb8::new(0, 0, 0)));
     let hsv_key = id.with("hsv");
@@ -390,7 +390,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
             m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(HEX, c.group_font, c.quiet_ink);
                 let hex_id = id.with("hex");
-                let shown = hex_of(base);
+                let shown = colour.map(hex_of).unwrap_or_default();
                 let mut draft = crate::popovers::drafted(&ctx, hex_id, shown.clone());
                 let response = m.field(hex_id, &mut draft, HEX, "", None);
                 crate::popovers::keep(&ctx, hex_id, &draft);
@@ -400,7 +400,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
             });
             m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(RGB, c.group_font, c.quiet_ink);
-                let shown = format!("{}, {}, {}", base.srgb.r, base.srgb.g, base.srgb.b);
+                let shown = colour.map(|colour| format!("{}, {}, {}", colour.srgb.r, colour.srgb.g, colour.srgb.b)).unwrap_or_default();
                 let rgb_id = id.with("rgb");
                 let mut draft = crate::popovers::drafted(&ctx, rgb_id, shown.clone());
                 let response = m.field(rgb_id, &mut draft, RGB, "", None);
@@ -415,6 +415,9 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
         });
     });
     let next = chosen.map_or(base.srgb, |colour| colour.srgb);
+    if chosen.is_some() && hsv.srgb() != next {
+        hsv = Hsv::of(next);
+    }
     ctx.data_mut(|data| data.insert_temp(hsv_key, (next, hsv)));
     chosen
 }
@@ -492,7 +495,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
     let clip = picker_id(field.pick).with("clip");
     let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + m.kit.field().height + m.kit.button(Size::Small).height, |(_, content, _)| content);
     let mut chosen = None;
-    m.scroll(clip, full * shown, |m| chosen = picker(m, field.pick, colour));
+    m.scroll(clip, full * shown, |m| chosen = colour_picker(m, picker_id(field.pick), colour));
     if let Some(chosen) = chosen {
         edit(acts, with_colour(theme, half, field.pick, Some(chosen)));
     }
@@ -524,8 +527,8 @@ fn labelled(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
     let style = Style { min_size: taffy::Size { width: auto(), height: length(c.builder_row_height) }, ..build::row(gap) };
     m.boxed(style, |m| {
         m.boxed(Style { size: taffy::Size { width: length(c.builder_label_width), height: auto() }, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.label(label, TypeRole::Body, c.quiet_ink, false));
-        m.filler();
-        m.row(gap, add);
+        let controls = Style { justify_content: JustifyContent::FLEX_END, ..build::grow(build::row(gap)) };
+        m.boxed(controls, add);
     });
 }
 
@@ -541,7 +544,7 @@ fn above(m: &mut Menu<'_>, label: &str, add: impl FnOnce(&mut Menu<'_>)) {
 fn slider(m: &mut Menu<'_>, id: egui::Id, label: &str, value: f32, range: std::ops::RangeInclusive<f32>, text: &dyn Fn(f64) -> String) -> Option<f32> {
     let mut moved = f64::from(value);
     let steps = Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text };
-    let response = m.range(id, &mut moved, &steps, label, chrome_controls::Availability::Open);
+    let response = m.range_wide(id, &mut moved, &steps, label, chrome_controls::Availability::Open);
     response.changed().then_some(moved as f32)
 }
 
@@ -686,7 +689,7 @@ fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: 
 
 fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&[scene_text::InstalledFamily]>, acts: &mut Vec<Act>) {
     let s = &theme.style;
-    heading(m, STYLE, None, |_| {});
+    m.space(m.kit.space(SpaceRole::Sm));
     let with = |edit: &dyn Fn(&mut Theme)| {
         let mut next = theme.clone();
         edit(&mut next);
@@ -731,6 +734,26 @@ fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&
             edit(acts, with(&|t| t.style.glass = value.round() as u8));
         }
     });
+    heading(m, OPACITY, None, |_| {});
+    for kind in FloatingSurface::ALL {
+        let label = match kind {
+            FloatingSurface::Menu => "Menus",
+            FloatingSurface::Hover => "Hovers",
+            FloatingSurface::Popup => "Popups",
+            FloatingSurface::Dialog => "Settings & Dialogs",
+        };
+        labelled(m, label, |m| {
+            let range = app_state::look::OPACITY;
+            let range = f32::from(*range.start())..=f32::from(*range.end());
+            let current = s.opacity.get(kind);
+            let id = egui::Id::new(("theme editor opacity", kind));
+            if let Some(value) = slider(m, id, label, f32::from(current), range, &crate::settings_page::percent_readout)
+                && value.round() as u8 != current
+            {
+                edit(acts, with(&|t| t.style.opacity = s.opacity.with(kind, value.round() as u8)));
+            }
+        });
+    }
     corners(m, state, theme, acts);
     fonts(m, theme, installed, acts);
 }
@@ -744,7 +767,7 @@ fn corners(m: &mut Menu<'_>, state: &mut State, theme: &Theme, acts: &mut Vec<Ac
     if flip {
         state.each_corner = !state.each_corner;
     }
-    labelled(m, CORNERS, |m| {
+    labelled(m, "Scale", |m| {
         let range = f32::from(*app_state::look::CORNER_SCALE.start())..=f32::from(*app_state::look::CORNER_SCALE.end());
         if let Some(value) = slider(m, egui::Id::new("theme editor corners"), CORNERS, f32::from(corners.scale), range, &crate::settings_page::percent_readout)
             && value.round() as u16 != corners.scale
@@ -932,7 +955,29 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     };
     let laid = crate::menu::host::last_laid(ctx, id());
     let shown_height = laid.as_ref().map_or(c.builder_header_height, |laid| laid.size.1);
-    let panel_rect = Rect::from_min_size(at, Vec2::new(width, shown_height));
+    let mut panel_rect = Rect::from_min_size(at, Vec2::new(width, shown_height));
+    let resize_id = id().with("resize");
+    if let Some(resize) = ctx.read_response(resize_id) {
+        if resize.drag_started() {
+            state.resize_inset = ctx.input(|input| input.pointer.press_origin()).map(|press| panel_rect.max - press);
+        }
+        if (resize.dragged() || resize.drag_stopped())
+            && let (Some(inset), Some(pointer)) = (state.resize_inset, resize.interact_pointer_pos())
+        {
+            let min = Vec2::new(c.builder_min_width, c.builder_min_height);
+            let max = Vec2::new(screen.right() - at.x, (screen.bottom() - at.y).min(most));
+            let size = (pointer + inset - at).min(max).max(min);
+            if size != panel_rect.size() {
+                state.at = Some(at);
+                state.size = Some(size);
+                panel_rect.max = at + size;
+            }
+        }
+        if resize.drag_stopped() {
+            state.resize_inset = None;
+        }
+    }
+    let width = panel_rect.width();
     let skip = vec![panel_rect.expand(c.popover_gap)];
     let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !ctx.memory(|memory| memory.focused().is_some_and(|focused| egui::text_edit::TextEditState::load(ctx, focused).is_some()));
     let (inspect_ask, hover) = if state.inspecting {
@@ -965,7 +1010,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
     }
     crate::menu::host::spot(ctx, crate::spotlight::Overlay { cuts: state.shown.clone(), opacity, hover });
     let count = state.selected.map(|pick| (pick, seen.uses.len()));
-    let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), elevation: Some(c.modal_elevation) };
+    let shape = crate::menu::Surface { id: id(), label: title, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: Some(most), interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Dialog, elevation: Some(c.modal_elevation) };
     let scope = kit_ui::PopoverScope::opened(!state.drawn, kit_ui::keyboard_led(ctx));
     let floating = kit.floating();
     let (min_changed, min_before) = since(ctx, id().with("minimised"), &state.minimised);
@@ -1066,12 +1111,9 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
             });
             let grip = m.kit.icon_button().hit;
             let corner = Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: auto(), bottom: length(0.0) }, size: build::sq(grip, grip), ..Default::default() };
-            let (resize, ()) = m.hit(id().with("resize"), Look::Bare, Sense::drag(), corner, |_, _| {});
+            let (resize, ()) = m.hit(resize_id, Look::Bare, Sense::drag(), corner, |_, _| {});
             if resize.hovered() || resize.dragged() {
                 resize.ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-            }
-            if resize.dragged() {
-                state.size = Some(Vec2::new(width, shown_height) + resize.drag_delta());
             }
         });
     });
@@ -1110,10 +1152,7 @@ mod tests {
         assert_eq!(background.first(), Some(&Paint::Role(ColourRole::SurfaceCanvas)));
     }
 
-    #[test]
-    fn inspect_waits_for_the_hover_delay_outlines_the_resolved_mark_and_a_click_selects_its_role() {
-        let (styled, ctx) = crate::popovers::tests::kit_and_context();
-        let kit = Kit::new(&styled.tokens, &styled.styles, false);
+    fn editor_frames(ctx: &egui::Context, kit: &Kit) -> impl FnMut(Vec<egui::Event>, Option<&Inspected>) -> Vec<(String, Pos2)> {
         let (mut app, _) = App::new(app_state::app::Start {
             catalogue: crate::catalogue::build(),
             pages: app_state::notice::Restored::Missing,
@@ -1131,18 +1170,49 @@ mod tests {
         draft.id = "theme-1".to_owned();
         assert!(app.step(AppEvent::Theme(ThemeEvent::Begin { base: None, draft, half: Half::Dark })).applied());
         let refused = DraftRefused::default();
-        let mark = Use { rect: Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(180.0, 120.0)), radius: 4.0 };
         let mut time = 0.0;
-        let mut frame = |events: Vec<egui::Event>, inspected: Option<&Inspected>| {
+        move |events: Vec<egui::Event>, inspected: Option<&Inspected>| {
             time += 0.05;
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 1000.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
                 let seen = Seen { refused: &refused, fonts: None, uses: &[], inspected };
-                panel(ui.ctx(), &kit, &app, &seen, &mut Vec::new());
+                panel(ui.ctx(), kit, &app, &seen, &mut Vec::new());
             });
             out.textures_delta.clear();
             out.platform_output.accesskit_update.map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().zip(node.bounds()).map(|(label, at)| (label.to_owned(), Pos2::new(((at.x0 + at.x1) / 2.0) as f32, ((at.y0 + at.y1) / 2.0) as f32)))).collect::<Vec<_>>()).unwrap_or_default()
-        };
+        }
+    }
+
+    #[test]
+    fn resizing_the_theme_editor_tracks_its_bottom_right_corner_from_the_press() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let mut frame = editor_frames(&ctx, &kit);
+        let rect = || asks(&ctx).2[0];
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(Vec::new(), None);
+        frame(vec![egui::Event::PointerMoved(Pos2::new(100.0, 100.0))], None);
+        let before = rect();
+        let grip = before.max - Vec2::splat(5.0);
+        frame(vec![egui::Event::PointerMoved(grip), button(grip, true)], None);
+        frame(Vec::new(), None);
+        assert_eq!(rect(), before, "the trip to the grip is outside the drag");
+        let delta = Vec2::new(-32.0, 48.0);
+        frame(vec![egui::Event::PointerMoved(grip + delta)], None);
+        assert_eq!(rect(), Rect::from_min_max(before.min, before.max + delta));
+        let past_min = grip - before.size();
+        frame(vec![egui::Event::PointerMoved(past_min)], None);
+        assert_eq!(rect().size(), Vec2::new(kit.c.builder_min_width, kit.c.builder_min_height));
+        frame(vec![egui::Event::PointerMoved(grip), button(grip, false)], None);
+        assert_eq!(rect(), before, "returning to the start after crossing a limit restores the original size");
+    }
+
+    #[test]
+    fn inspect_waits_for_the_hover_delay_outlines_the_resolved_mark_and_a_click_selects_its_role() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, false);
+        let mut frame = editor_frames(&ctx, &kit);
+        let mark = Use { rect: Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(180.0, 120.0)), radius: 4.0 };
         frame(Vec::new(), None);
         let nodes = frame(Vec::new(), None);
         let button = nodes.iter().find(|(label, _)| label == INSPECT).map(|(_, at)| *at).expect("the Inspect button");

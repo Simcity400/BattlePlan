@@ -4,7 +4,7 @@ Factory counts, production lines and credit, construction, settled fuel awards a
 
 ## Derive factory counts from the same recorded country columns
 
-The game's factory counts use the CountryFactories row and its military, naval and civilian column groups. Built is the stored total. Top bar subtracts damage and factories given away. Available also subtracts civilian consumer goods, contracts, projects, licences and trade imports from the civilian group. The channel sums only the requested groups. Missing required columns withhold the result instead of supplying an assumed count. Fixed5 totals truncate toward zero and must fit the displayed signed integer.
+The game's factory counts use the CountryFactories row and its military, naval and civilian column groups. Built is the stored total. The game's top bar subtracts damage and factories given away. Available also subtracts civilian consumer goods, contracts, projects, licences and trade imports from the civilian group. The dashboard offers Built and Available; the top bar's count is not a measure of its own, since it differs from Available only by what civilian factories withhold, which the breakdown shows (ADR 1442). The channel sums only the requested groups. Missing required columns withhold the result instead of supplying an assumed count. Fixed5 totals truncate toward zero and must fit the displayed signed integer.
 
 [Factory counts](../../crates/replay-derive/src/factories.rs)
 
@@ -68,6 +68,8 @@ Each category is named by the game's own filter heading, read from the recording
 - Its icon is the screen's checkbox sprite, from the installed game, with the named placeholder when missing.
 
 "Military Factories" (infantry and artillery, armour, air) and "Dockyards" (the three ship categories) are app labels for the two kinds of production line, not game text.
+
+Equipment Produced and Ships Produced split a country's output by the design's category: a ship hull or a convoy is Ships Produced alone, never equipment. Rocket site deliveries are new production in their design's category in every view, as `production.produced` counts them in its factory totals, so Race, Mix and Table agree with Lines. A rocket row is not recorded while the world's rocket output was not, and its units are not recorded where the site did not count them exactly.
 
 Datasets that name a design or an equipment type carry `factory`, `category`, `category-art` and `category-key` columns, the key being the game token for grouping in any language. Type rows give the type's own category; design rows give the design's, so a capital-classified design may sit under a type of another category. Stored forms keep these as display columns, rebuilt on read from the kept type spelling or design key, so their stored layout and versions are unchanged. A form written before a resolved column existed reads with it: the reader appends each column its resolver names that the form's stored column list lacks, after the stored columns, so stored cells keep their places.
 

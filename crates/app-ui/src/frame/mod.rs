@@ -23,11 +23,14 @@ pub enum Ctl {
     Analytics,
     AddPage,
     Page(usize),
+    Archive,
     AddRecording,
     Search,
     Line(usize),
+    Pin(usize),
     Close(usize),
     Settings,
+    Recorder,
     Update,
     Rail,
     Scrim,
@@ -102,10 +105,8 @@ pub enum Enter {
     PickFolder,
     Refresh,
     Setup,
-    More,
     EditsRetry,
     EditsDismiss,
-    ClearSearch,
     Campaign(Role, app_state::session::CampaignEvent),
     Detail(Box<crate::chrome::FailureDetail>),
 }
@@ -160,7 +161,9 @@ pub struct Side {
     pub map_current: bool,
     pub analytics_open: bool,
     pub pages: Vec<PageRow>,
-    pub library: Vec<LibLine>,
+    pub archive: bool,
+    pub library: Arc<[LibLine]>,
+    pub sole: Option<app_state::library::Sole>,
     pub settings_current: bool,
 }
 
@@ -187,6 +190,7 @@ impl Side {
             && self.map_current == other.map_current
             && self.analytics_open == other.analytics_open
             && self.pages == other.pages
+            && self.archive == other.archive
             && self.library == other.library
             && self.settings_current == other.settings_current
     }
@@ -446,6 +450,7 @@ pub struct Frame {
     pub look: Look,
     pub scroll: Scroll,
     pub current_page: Option<usize>,
+    pub library_query: Option<String>,
     pub view: Option<(u64, line::View, line::View)>,
     pub least: f64,
 }
@@ -513,10 +518,14 @@ mod tests {
             map_current: false,
             analytics_open: true,
             pages: vec![],
-            library: vec![],
+            archive: false,
+            library: Arc::default(),
+            sole: None,
             settings_current: false,
         };
         assert!(make(Some(12.0)).same_layout(&make(Some(64.0))), "sliding tint_at keeps the sidebar layout cached");
         assert!(!make(None).same_layout(&make(Some(12.0))), "showing or hiding tint_at still invalidates layout");
+        let opened = Side { archive: true, ..make(None) };
+        assert!(!opened.same_layout(&make(None)), "opening an empty archive still needs space for search");
     }
 }

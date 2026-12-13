@@ -97,7 +97,7 @@ struct Orbs {
 }
 
 fn orbs(ctx: &egui::Context, theme: &Theme, share: f32) -> Orbs {
-    let key = egui::Id::new(("theme orbs", format!("{:?}{:?}{:?}", theme.dark, theme.light, theme.style)));
+    let key = egui::Id::new(("theme orbs", share.to_bits(), format!("{:?}{:?}{:?}", theme.dark, theme.light, theme.style)));
     if let Some(held) = ctx.data(|data| data.get_temp::<Orbs>(key)) {
         return held;
     }
@@ -118,9 +118,9 @@ fn orb_slot(m: &mut Menu<'_>, shown: Option<Orb>, picked: Option<Mode>) {
         let ring = Style { position: Position::Absolute, inset: taffy::Rect { left: length(0.0), right: auto(), top: length(0.0), bottom: auto() }, size: build::sq(slot, slot), ..Default::default() };
         m.add(ring, Kind::Plate { fill: None, line: Some((c.focus_line, 1.0)), width: c.settings_theme_orb_ring_stroke, radius: f32::midpoint(slot, 0.0) });
         let badge = c.settings_theme_orb_badge_size;
-        let corner = slot - badge - c.control_stroke;
+        let corner = slot - badge + c.settings_theme_orb_ring_stroke;
         let style = Style { position: Position::Absolute, inset: taffy::Rect { left: length(corner), right: auto(), top: length(corner), bottom: auto() }, size: build::sq(badge, badge), ..build::centred(build::row(0.0)) };
-        let held = m.add(style, Kind::Plate { fill: Some((c.overlay_plate, 1.0)), line: Some((c.divider_line, 1.0)), width: c.control_stroke, radius: f32::midpoint(badge, 0.0) });
+        let held = m.add(style, Kind::Plate { fill: Some((c.overlay_ground, 1.0)), line: Some((c.control_line, 1.0)), width: c.control_stroke, radius: f32::midpoint(badge, 0.0) });
         m.inside(held, |m| m.icon(if mode == Mode::Light { Icon::Sun } else { Icon::Moon }, c.popover_small_icon_size, c.overlay_ink, false));
     });
 }
@@ -136,14 +136,22 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
     let picked = chosen.then_some(m.kit.tokens.mode);
     let mut pressed = None;
     let mut delete = false;
-    let style = Style { padding: build::pad(pad, pad), flex_grow: 1.0, ..build::column(m.kit.tokens.space.get(SpaceRole::Sm)) };
+    let gap = m.kit.space(SpaceRole::Md);
+    let layout = if card.built_in { build::row(gap) } else { build::column(gap) };
+    let style = Style { padding: build::pad(pad, pad), flex_grow: 1.0, ..layout };
     let (response, ()) = m.hit(id, Look::Card { selected: chosen }, Sense::click(), style, |m, _| {
-        m.boxed(Style { justify_content: JustifyContent::CENTER, ..build::row(c.settings_theme_orb_gap) }, |m| {
-            orb_slot(m, light, picked.filter(|mode| *mode == Mode::Light));
-            orb_slot(m, dark, picked.filter(|mode| *mode == Mode::Dark));
+        let label = build::row(gap);
+        m.boxed(if card.built_in { build::grow(label) } else { label }, |m| {
+            m.row(c.settings_theme_orb_gap, |m| {
+                orb_slot(m, light, picked.filter(|mode| *mode == Mode::Light));
+                orb_slot(m, dark, picked.filter(|mode| *mode == Mode::Dark));
+            });
+            m.label(&theme.name, if chosen { TypeRole::BodyStrong } else { TypeRole::Body }, c.overlay_ink, false);
         });
-        m.row(m.kit.tokens.space.get(SpaceRole::Xs), |m| {
-            m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..build::grow(build::row(0.0)) }, |m| m.label(&theme.name, TypeRole::BodyStrong, c.overlay_ink, false));
+        m.row(m.kit.space(SpaceRole::Xs), |m| {
+            if !card.built_in {
+                m.filler();
+            }
             let actions: &[(Icon, &str, bool)] = if card.built_in { &[(Icon::Copy, DUPLICATE, false)] } else { &[(Icon::Copy, DUPLICATE, false), (Icon::Edit, EDIT, false), (Icon::Upload, EXPORT, false), (Icon::Trash, DELETE, true)] };
             for &(icon, label, danger) in actions {
                 let button = m.icon_button(id.with(label), icon, &format!("{label}: {}", theme.name), danger, crate::components::Availability::Open);
@@ -156,7 +164,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
         });
     });
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Theme: {}", theme.name)));
-    let response = kit_ui::on_hover_tooltip(response, &m.kit, card.subtitle, true);
+    let response = kit_ui::on_hover_tooltip(response, &m.kit, if card.built_in { card.subtitle } else { &theme.name }, true);
     match pressed {
         Some(EDIT) => acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: page::editing_half(&m.kit) }))),
         Some(DUPLICATE) => {
@@ -207,8 +215,7 @@ fn grid(m: &mut Menu<'_>, title: &str, cards: &[Card<'_>], settings: &Settings, 
 }
 
 pub fn library(m: &mut Menu<'_>, settings: &Settings, room: (f32, bool), out: &mut Vec<Settings>, acts: &mut Vec<Act>) {
-    let gap = m.kit.tokens.space.get(SpaceRole::Sm);
-    m.column(gap, |m| {
+    m.column(m.kit.space(SpaceRole::Lg), |m| {
         let yours: Vec<Card<'_>> = settings.themes.iter().map(|theme| Card { theme, subtitle: page::CUSTOM, built_in: false }).collect();
         let built: Vec<(Theme, &'static scene_style::BuiltInTheme)> = app_state::look::built_ins().map(|built| (app_state::look::built_in_theme(built), built)).collect();
         let of = |kinds: &[ThemeKind]| built.iter().filter(|(_, b)| kinds.contains(&b.kind)).map(|(theme, b)| Card { theme, subtitle: b.mood, built_in: true }).collect::<Vec<_>>();

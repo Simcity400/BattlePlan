@@ -8,13 +8,13 @@ use scene_marks::Rect;
 use widget_core::fact::Shown;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Tone, Value};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Upgrade, UpgradesDelta, UpgradesModel};
 
 pub use layout::{Size, UpgradesLayout, UpgradesState, UpgradesTarget, latest, working};
 pub use marks::{BRANCHES, LATEST, State, list_key, state};
 
-pub const NOT_TAKEN: &str = "Not Taken";
+pub const NOT_UPGRADED: &str = "Not Upgraded";
 pub const IN_PROGRESS: &str = "In Progress";
 pub const ACQUIRED: &str = "Acquired";
 pub const PROGRESS: &str = "Progress";
@@ -54,7 +54,7 @@ impl Family for Upgrades {
             .into_iter()
             .filter_map(|e| match e {
                 ListEvent::Activate(_) => None,
-                ListEvent::Menu { target, at } => Some(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.id().into()), hour: None }),
+                ListEvent::Menu => Some(Intent::Control(widget_core::FrameControl::Menu)),
             })
             .collect();
         (UpgradesState { list }, intents)
@@ -84,10 +84,6 @@ impl Family for Upgrades {
 
     fn settle(_: &UpgradesModel, layout: &UpgradesLayout, state: &UpgradesState) -> UpgradesState {
         UpgradesState { list: state.list.settled(layout) }
-    }
-
-    fn pinned(state: &UpgradesState, target: &UpgradesTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
     }
 
     fn drawn(model: &UpgradesModel, _: &UpgradesLayout) -> Vec<Drawn> {
@@ -136,7 +132,6 @@ fn date(value: &Value) -> TipValue {
 }
 
 fn level_rows(upgrade: &Upgrade) -> Vec<TipRow> {
-    let target = upgrade.work.as_ref().and_then(|w| w.target());
     let levels = match &upgrade.held {
         Held::Levels(levels) => levels,
         Held::NotRecorded(why) => return vec![TipRow::new(LEVEL, TipValue::NotRecorded(why.clone()))],
@@ -144,19 +139,15 @@ fn level_rows(upgrade: &Upgrade) -> Vec<TipRow> {
     if upgrade.levels <= 1 {
         return match levels.first() {
             Some(reached) => vec![TipRow::new(ACQUIRED, date(reached))],
-            None if target.is_some() => Vec::new(),
             None => Vec::new(),
         };
     }
     let mut rows = vec![TipRow::new(LEVEL, TipValue::Figure(format!("{} / {}", levels.len(), upgrade.levels))).strong()];
-    for level in 1..=upgrade.levels {
-        let label = format!("{LEVEL} {level}");
-        let row = match levels.get(level as usize - 1) {
-            Some(reached) => TipRow::new(label, date(reached)),
-            None if Some(level) == target => TipRow::new(label, TipValue::Text(IN_PROGRESS.to_owned())),
-            None => TipRow::new(label, TipValue::Text(NOT_TAKEN.to_owned())).tone(Tone::Muted),
-        };
-        rows.push(TipRow { indent: true, ..row });
+    for (index, reached) in levels.iter().enumerate() {
+        rows.push(TipRow { indent: true, ..TipRow::new(format!("{LEVEL} {}", index + 1), date(reached)) });
+    }
+    if let Some(level) = upgrade.work.as_ref().and_then(|w| w.target()).filter(|&n| n as usize > levels.len() && n <= upgrade.levels) {
+        rows.push(TipRow { indent: true, ..TipRow::new(format!("{LEVEL} {level}"), TipValue::Text(IN_PROGRESS.to_owned())) });
     }
     rows
 }
@@ -182,8 +173,8 @@ fn sub(branch: &Branch, upgrade: &Upgrade, created: bool) -> String {
     let name = words(&branch.name);
     if upgrade.work.is_some() && created {
         format!("{name} \u{b7} {IN_PROGRESS}")
-    } else if upgrade.levels <= 1 && upgrade.held.count() == Some(0) {
-        format!("{name} \u{b7} {NOT_TAKEN}")
+    } else if upgrade.held.count() == Some(0) {
+        format!("{name} \u{b7} {NOT_UPGRADED}")
     } else {
         name
     }

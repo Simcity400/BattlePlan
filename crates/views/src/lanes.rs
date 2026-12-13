@@ -696,5 +696,5 @@ pub fn drilled_region(options: &crate::Options) -> Result<Option<(u32, bool, Str
 
 pub fn region_into(region: u32, name: &widget_data::TextValue, title: &str) -> widget_data::drill::Into {
     let name = name.text().map_or_else(|| format!("Region {region}"), |t| t.as_str().to_owned());
-    widget_data::drill::Into { ids: vec![Arc::from(region.to_string())], title: Arc::from(format!("{name} {title}")), name: Arc::from(name) }
+    widget_data::drill::Into { ids: vec![Arc::from(region.to_string())], title: Arc::from(format!("{name} {title}")), name: Arc::from(name), view: None }
 }

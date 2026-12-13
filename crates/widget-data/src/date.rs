@@ -135,6 +135,10 @@ pub fn format_day(hour: i32) -> String {
     }
 }
 
+pub fn format_game_day(hour: i32) -> String {
+    game_date(hour).map_or_else(|| unknown_hour(hour), format_date)
+}
+
 pub fn format_transport_date(hour: i32) -> String {
     match clock(hour) {
         Some(date) => format_long_date(date),
@@ -302,13 +306,6 @@ pub fn day_tick(date: GameDate, with_year: bool) -> String {
         format_date(date)
     } else {
         format!("{} {}", date.day, short_month(date.month))
-    }
-}
-
-pub fn jump_label(hour: i32) -> String {
-    match clock(hour) {
-        Some(date) => format!("Jump to {}", format_date(date)),
-        None => format!("Jump to hour {hour}"),
     }
 }
 

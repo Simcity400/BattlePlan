@@ -7,12 +7,22 @@ use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, StrokeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::fixed::Fixed;
-use crate::format::{Format, Formatted, format_shown};
+use crate::format::{Format, Formatted, MAX_DISPLAY_DECIMALS, NumberFormat, Percent, format_shown};
 use crate::legend_at::LegendAt;
 use crate::out::Out;
+pub use crate::tooltip::{Pattern, Swatch};
 
 pub trait Resolve {
     fn resolve(self, tokens: &scene_style::Tokens) -> Color;
+}
+
+impl Resolve for Swatch {
+    fn resolve(self, tokens: &scene_style::Tokens) -> Color {
+        match self {
+            Self::Paint(paint, _) => paint.resolve(tokens),
+            Self::Legend(colour, _) => colour,
+        }
+    }
 }
 
 impl Resolve for crate::model::Paint {
@@ -45,6 +55,17 @@ pub fn hatch(cx: &Ctx<'_>, radius: f32) -> Hatch {
         line: cx.ink(cx.styles.missing.hatch_line),
         ground: cx.ink(cx.styles.missing.hatch_ground),
     }
+}
+
+pub fn missing_cell_hatch(rect: Rect, radius: f32, cx: &Ctx<'_>) -> Option<Hatch> {
+    let st = &cx.styles.missing;
+    (rect.width().min(rect.height()) >= st.cell_hatch_min).then(|| Hatch {
+        pitch: st.cell_hatch_pitch,
+        width: cx.stroke(StrokeRole::Hatch),
+        radius,
+        line: cx.ink(st.hatch_line),
+        ground: Color::TRANSPARENT,
+    })
 }
 
 pub fn stripes(cx: &Ctx<'_>, radius: f32) -> Hatch {
@@ -165,7 +186,9 @@ pub struct LegendEntry {
     pub id: Option<Arc<str>>,
     pub hidden: bool,
     pub size: Option<f64>,
-    pub folded: Vec<String>,
+    pub art: Option<crate::Art>,
+    pub folded: Vec<crate::TipRow>,
+    pub folded_ids: Vec<Arc<str>>,
 }
 
 impl LegendEntry {
@@ -183,17 +206,20 @@ impl LegendEntry {
         let hidden = crate::legend_toggle::is_hidden(hidden, &id);
         Self { id: Some(id), hidden, ..self }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Pattern {
-    #[default]
-    Solid,
-    Hatched,
-    Striped,
-    Outlined,
-    Words,
-    Stroke,
+    fn sample(&self, cx: &Ctx<'_>) -> Swatch {
+        if self.hidden {
+            return Swatch::Legend(cx.ink(cx.styles.legend.hidden_ink), Pattern::Outlined);
+        }
+        let pattern = if self.hatched {
+            Pattern::Missing
+        } else if self.dash.is_some() {
+            Pattern::Dashed
+        } else {
+            self.pattern
+        };
+        Swatch::Legend(self.colour, pattern)
+    }
 }
 
 pub use crate::legend_toggle::{FEWER, MORE, more_label};
@@ -208,14 +234,26 @@ fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> 
 }
 
 
-pub fn legend_more(count: usize, folded: Vec<String>) -> LegendEntry {
-    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, folded, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
+fn more_entry(count: usize) -> LegendEntry {
+    LegendEntry { pattern: Pattern::Words, id: Some(Arc::from(crate::legend_toggle::MORE_ID)), hidden: true, ..LegendEntry::new(more_label(count), Color::TRANSPARENT) }
+}
+
+pub fn legend_row(name: impl Into<String>, swatch: Option<Swatch>, art: Option<crate::Art>) -> crate::TipRow {
+    crate::TipRow { swatch, art, ..crate::TipRow::new(name, crate::TipValue::Text(String::new())) }
+}
+
+pub fn legend_more(count: usize, rows: impl Iterator<Item = crate::TipRow>, named: usize, cx: &Ctx<'_>) -> LegendEntry {
+    let cap = named.min(cx.styles.chrome.tooltip_rows_count as usize);
+    let mut folded: Vec<_> = rows.take(cap).collect();
+    if count > cap {
+        folded.push(legend_row(more_label(count - cap), None, None));
+    }
+    LegendEntry { folded, ..more_entry(count) }
 }
 
 pub fn more_tip(entries: &[LegendEntry], anchor: Rect) -> Option<crate::Tooltip> {
     let more = entries.iter().find(|e| e.hidden && e.id.as_deref().is_some_and(crate::legend_toggle::is_more))?;
-    let rows = more.folded.iter().map(|name| crate::TipRow::new(name.clone(), crate::TipValue::Text(String::new()))).collect();
-    Some(crate::Tooltip::new(more.label.clone(), None, rows, anchor))
+    Some(crate::Tooltip::new(more.label.clone(), None, more.folded.clone(), anchor))
 }
 
 pub fn legend_fewer() -> LegendEntry {
@@ -263,12 +301,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         let mut kept = vec![false; n];
         rank[..shown].iter().for_each(|&i| kept[i] = true);
         let mut e: Vec<LegendEntry> = entries.iter().zip(&kept).filter(|(_, k)| **k).map(|(e, _)| e.clone()).collect();
-        let hidden = &rank[shown..];
-        let mut folded: Vec<String> = hidden.iter().take(named).map(|&i| entries[i].label.clone()).collect();
-        if hidden.len() > named {
-            folded.push(more_label(hidden.len() - named));
-        }
-        e.push(legend_more(n - shown, folded));
+        e.push(more_entry(n - shown));
         e
     };
     let (mut lo, mut hi) = match most {
@@ -279,7 +312,19 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         let mid = lo.midpoint(hi + 1);
         if fits(&with_more(mid)) { lo = mid } else { hi = mid - 1 }
     }
-    if fits(&with_more(lo)) { with_more(lo) } else { with_more(0) }
+    let mut kept = with_more(lo);
+    if !fits(&kept) {
+        kept = with_more(0);
+    }
+    kept.pop();
+    let hidden = &rank[kept.len()..];
+    let rows = hidden.iter().map(|&i| {
+        let entry = &entries[i];
+        legend_row(&entry.label, Some(entry.sample(cx)), entry.art.clone())
+    });
+    let folded_ids = hidden.iter().filter_map(|&i| entries[i].id.clone()).collect();
+    kept.push(LegendEntry { folded_ids, ..legend_more(hidden.len(), rows, named, cx) });
+    kept
 }
 
 pub fn legend_rows(entries: &[LegendEntry], width: f32, note: Option<&str>, cx: &Ctx<'_>) -> Vec<std::ops::Range<usize>> {
@@ -335,6 +380,43 @@ pub fn swatch(colour: Color, radius: f32, cx: &Ctx<'_>) -> RectStyle {
     if colour == cx.ink(cx.styles.missing.hatch_ground) { style.stroke(cx.hairline(), cx.ink(cx.styles.legend.missing_swatch_mark)) } else { style }
 }
 
+pub fn draw_swatch(b: &mut scene_marks::SceneBuilder, key: Key, rect: Rect, sample: Swatch, radius: f32, cx: &Ctx<'_>) {
+    let colour = sample.resolve(cx.tokens);
+    let pattern = match sample {
+        Swatch::Paint(_, pattern) | Swatch::Legend(_, pattern) => pattern,
+    };
+    match pattern {
+        Pattern::Solid => b.rect(key, rect, &swatch(colour, radius, cx)),
+        Pattern::Missing => b.hatch(key, rect, &hatch(cx, radius)),
+        Pattern::MissingCell => {
+            b.rect(key, rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx));
+            if let Some(hatch) = missing_cell_hatch(rect, radius, cx) {
+                b.hatch(key.child("hatch"), rect, &hatch);
+            }
+        }
+        Pattern::Hatched => b.hatch(key, rect, &hatch_in(cx, colour, radius)),
+        Pattern::Striped => {
+            b.rect(key, rect, &swatch(colour, radius, cx));
+            b.hatch(key.child("stripes"), rect, &stripes(cx, radius));
+        }
+        Pattern::Outlined => b.rect(key, rect, &outline_in(cx, colour, radius)),
+        Pattern::Stroke | Pattern::Dashed => {
+            let st = &cx.styles.time_chart;
+            let dash = if pattern == Pattern::Dashed { (st.paired_dash, st.paired_gap) } else { (0.0, 0.0) };
+            let y = rect.centre().y;
+            b.dashed(key, (Point::new(rect.x0, y), Point::new(rect.x1, y)), cx.stroke(StrokeRole::Series), colour, dash, 0.0);
+        }
+        Pattern::Dot => {
+            let st = &cx.styles.heat_matrix;
+            b.rect(key, rect, &RectStyle::fill(cx.ink(st.track_ground)).radius(radius));
+            let d = st.own_dot.min(rect.width()).min(rect.height());
+            let dot = Rect::from_size((rect.x0 + f32::midpoint(rect.width(), -d)).round(), (rect.y0 + f32::midpoint(rect.height(), -d)).round(), d, d);
+            b.rect(key.child("dot"), dot, &RectStyle::fill(colour).radius(d));
+        }
+        Pattern::Words => {}
+    }
+}
+
 pub fn legend_places(entries: &[LegendEntry], rect: Rect, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<Rect> {
     let l = &cx.styles.legend;
     let rows = legend_rows_at(entries, rect.width(), note, at, cx);
@@ -383,32 +465,7 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 }
                 continue;
             }
-            let dash = e.dash.or((e.pattern == Pattern::Stroke).then_some((0.0, 0.0)));
-            let (fill, lines) = if e.hidden {
-                (Some(outline_in(cx, hidden_ink, radius)), None)
-            } else if e.hatched {
-                (None, Some(hatch(cx, radius)))
-            } else if e.pattern == Pattern::Hatched {
-                (None, Some(hatch_in(cx, e.colour, radius)))
-            } else if e.pattern == Pattern::Striped {
-                (Some(swatch(e.colour, radius, cx)), Some(stripes(cx, radius)))
-            } else if e.pattern == Pattern::Outlined {
-                (Some(outline_in(cx, e.colour, radius)), None)
-            } else if dash.is_some() {
-                (None, None)
-            } else {
-                (Some(swatch(e.colour, radius, cx)), None)
-            };
-            if let Some(fill) = &fill {
-                out.b.rect(k, sw, fill);
-            }
-            if let Some(lines) = &lines {
-                out.b.hatch(if fill.is_some() { k.child("stripes") } else { k }, sw, lines);
-            }
-            if let Some(dash) = dash.filter(|_| fill.is_none() && lines.is_none()) {
-                let y = f32::midpoint(sw.y0, sw.y1);
-                out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), cx.stroke(StrokeRole::Series), e.colour, dash, 0.0);
-            }
+            draw_swatch(&mut out.b, k, sw, e.sample(cx), radius, cx);
             let tx = sw.x1 + l.swatch_gap;
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
@@ -450,7 +507,7 @@ pub fn softened(paint: crate::model::Paint, soft: bool, cx: &Ctx<'_>) -> Color {
 
 pub fn tick_label(tick: Decimal, format: &Format) -> String {
     let fixed = Fixed::new(tick.units, tick.scale).unwrap_or(Fixed::ZERO);
-    format_shown(fixed, format).unwrap_or_else(|_| fixed.to_string())
+    format_shown(fixed, format).unwrap_or_else(|_| format_shown(fixed, &Format::Amount).expect("amounts have no range limit"))
 }
 
 fn significant(text: &str) -> String {
@@ -468,13 +525,19 @@ pub fn tick_labels(ticks: &[Decimal], format: &Format) -> Vec<String> {
         })
         .collect();
     let labels = compact.filter(|labels| ticks.iter().zip(labels).any(|(d, l)| l.len() < tick_label(*d, format).len())).unwrap_or_else(|| ticks.iter().map(|d| tick_label(*d, format)).collect());
-    let labels = whole_ticks(labels);
     if !blurred(&labels) {
         return labels;
     }
-    let exact: Vec<String> = ticks.iter().map(|d| crate::format::format_exact(Fixed::new(d.units, d.scale).unwrap_or(Fixed::ZERO), format).unwrap_or_else(|_| tick_label(*d, format))).collect();
-    let mut kept: Vec<String> = Vec::with_capacity(exact.len());
-    for label in exact {
+    let detailed = match format {
+        Format::Date | Format::ClockSeconds => format.clone(),
+        Format::Share => Format::Number(NumberFormat::new(MAX_DISPLAY_DECIMALS).percent(Percent::Fraction)),
+        Format::Percent2 | Format::Progress | Format::WholePercent | Format::RecordedPercent(_) => Format::Percent2,
+        Format::Number(number) => Format::Number(NumberFormat { decimals: MAX_DISPLAY_DECIMALS, ..number.clone() }),
+        Format::Amount | Format::Decimal1 | Format::Integer | Format::Width => Format::Amount,
+    };
+    let mut kept: Vec<String> = Vec::with_capacity(ticks.len());
+    for tick in ticks {
+        let label = tick_label(*tick, &detailed);
         let repeated = kept.contains(&label);
         kept.push(if repeated { String::new() } else { label });
     }
@@ -483,21 +546,6 @@ pub fn tick_labels(ticks: &[Decimal], format: &Format) -> Vec<String> {
 
 fn blurred(labels: &[String]) -> bool {
     labels.iter().enumerate().any(|(i, l)| l.starts_with('<') || l.starts_with(&format!("{}<", crate::format::MINUS)) || labels[..i].contains(l))
-}
-
-fn zero_decimals(label: &str) -> Option<(usize, usize)> {
-    let dot = label.find('.')?;
-    let digits = label[dot + 1..].chars().take_while(char::is_ascii_digit).count();
-    (digits > 0 && label[dot + 1..dot + 1 + digits].bytes().all(|b| b == b'0')).then_some((dot, dot + 1 + digits))
-}
-
-fn whole_ticks(labels: Vec<String>) -> Vec<String> {
-    let cut: Vec<Option<(usize, usize)>> = labels.iter().map(|l| zero_decimals(l)).collect();
-    let fractional = labels.iter().zip(&cut).any(|(l, c)| c.is_none() && l.contains('.'));
-    if fractional || cut.iter().all(Option::is_none) {
-        return labels;
-    }
-    labels.into_iter().zip(cut).map(|(l, c)| c.map_or_else(|| l.clone(), |(a, z)| format!("{}{}", &l[..a], &l[z..]))).collect()
 }
 
 pub fn text_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, text: &ShapedText, x: f32, row: (f32, f32), ink: Color) -> Rect {
@@ -524,13 +572,33 @@ mod tests {
         let cx = Ctx::new(&tokens, &styles, &text, 0);
         let entries: Vec<LegendEntry> = [("Armour", 3.0), ("Support", 1.0), ("Infantry", 50.0), ("Cavalry", 8.0), ("Marines", 2.0)]
             .into_iter()
-            .map(|(name, size)| LegendEntry { size: Some(size), ..LegendEntry::new(name, Color::TRANSPARENT) })
+            .enumerate()
+            .map(|(slot, (name, size))| LegendEntry::new(name, Paint::Series(slot as u8).resolve(&tokens)).sized(Some(size)))
             .collect();
         let width = (1..400).map(|w| w as f32).find(|&w| legend_fold(entries.clone(), w, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx).len() == 3).expect("some width keeps two keys");
         let kept = legend_fold(entries.clone(), width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
         let names: Vec<&str> = kept.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(names, ["Infantry", "Cavalry", "+3 More"], "the two largest keys stay, in the order their marks are drawn");
-        assert_eq!(kept[2].folded, ["Armour", "Marines", "Support"], "+3 More names what it hides, largest first");
+        let toggles = entries.iter().map(|e| e.clone().toggles(e.label.as_str().into(), &[])).collect();
+        let one = legend_fold(toggles, width, Fold { lines: 1, open: false, named: 1 }, Some(1), None, LegendAt::Top, &cx);
+        let ids = crate::legend_toggle::ids(&one);
+        assert!(crate::legend_toggle::can_hide(&[], &ids, "Infantry"), "the only visible key can be hidden while other series are folded");
+        let hidden = ["Armour", "Support", "Cavalry", "Marines"].map(std::sync::Arc::from);
+        assert!(!crate::legend_toggle::can_hide(&hidden, &ids, "Infantry"), "the last plotted series stays visible");
+        assert!(crate::legend_toggle::can_hide(&hidden[..3], &ids, "Infantry"), "a plotted series beyond the hover list still counts");
+        let tip = super::more_tip(&kept, scene_marks::Rect::default()).expect("the folded legend opens a key");
+        let names: Vec<&str> = tip.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(names, ["Armour", "Marines", "Support"], "+3 More names what it hides, largest first");
+        for (row, i) in tip.rows.iter().zip([0, 4, 1]) {
+            assert_eq!(row.swatch.map(|p| p.resolve(&tokens)), Some(entries[i].colour), "{} keeps its legend colour", row.label);
+        }
+        let limit = styles.chrome.tooltip_rows_count as usize;
+        let many = entries.iter().cycle().take(limit + 7).cloned().collect();
+        let kept = legend_fold(many, width, Fold { lines: 1, open: false, named: limit + 4 }, Some(0), None, LegendAt::Top, &cx);
+        let tip = super::more_tip(&kept, scene_marks::Rect::default()).unwrap();
+        let (rows, extra) = tip.summary(limit);
+        assert_eq!(extra, 0, "the overflow hover must not count a folded list as one extra category");
+        assert_eq!(rows.last().unwrap().label, "+7 More");
         let plain: Vec<LegendEntry> = entries.iter().map(|e| LegendEntry { size: None, ..e.clone() }).collect();
         let first = legend_fold(plain, width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
         assert_eq!(first.iter().map(|e| e.label.as_str()).collect::<Vec<_>>()[..2], ["Armour", "Support"], "keys without a size keep the order they come in");

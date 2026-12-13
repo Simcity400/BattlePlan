@@ -5,11 +5,11 @@ fn said(kit: &Kit, m: &TimeChartModel, hover: i32) -> (Vec<String>, Option<Vec<T
     let state = ChartState { hover: Some(hover), ..ChartState::default() };
     let d = draw(kit, m, None, &state, 700.0, 300.0);
     let nodes = d.scene.semantics().into_iter().map(|n| format!("{:?} {:?} {:?}", n.role, n.name, n.value)).collect();
-    let tip = crate::tooltip(m, &d.layout, &ChartTarget::Hour(hover)).map(|t| t.rows.into_iter().map(|r| (r.label, format!("{:?}", r.value), r.exact, r.hour)).collect());
+    let tip = crate::tooltip(m, &d.layout, &ChartTarget::Hour(hover)).map(|t| t.rows.into_iter().map(|r| (r.label, format!("{:?}", r.value), r.hour)).collect());
     (nodes, tip)
 }
 
-type TipRowText = (String, String, Option<String>, Option<i32>);
+type TipRowText = (String, String, Option<i32>);
 
 fn with(m: &TimeChartModel, edit: impl FnOnce(&mut crate::ChartSpec)) -> TimeChartModel {
     let mut m = m.clone();

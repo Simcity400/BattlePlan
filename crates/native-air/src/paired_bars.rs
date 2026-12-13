@@ -289,7 +289,9 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
         match pick {
             Pick::Row(i) => {
                 let row = &table.rows()[i];
-                builder.sides_row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[l]), value_of(&row.cells[r]));
+                let mut country = who(table, i, name, paint, art);
+                country.paint = widget_data::series::country_paint(options.country_colours(), row.key.as_str()).or(country.paint);
+                builder.sides_row(row.key.as_str(), country, value_of(&row.cells[l]), value_of(&row.cells[r]));
             }
             Pick::Missing { key, value } => {
                 let who = followed_who.clone().filter(|_| follow.as_ref() == Some(&key)).unwrap_or_else(|| absent_who(&key, spec.no_row));

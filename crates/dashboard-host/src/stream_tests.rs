@@ -238,7 +238,7 @@ static MARKED_BY_PAIRS: View = View {
 };
 
 #[test]
-fn a_detached_chart_uses_the_marker_history_that_arrived_while_it_was_queued() {
+fn a_detached_chart_waits_for_its_marker_history_and_draws_with_it() {
     use dashboard_engine::core::Delivery;
     use views::{Base, Slice, Window};
 
@@ -266,7 +266,7 @@ fn a_detached_chart_uses_the_marker_history_that_arrived_while_it_was_queued() {
     let update = |page: &mut Page| page.update(&kit.cx(), &clock, 0.0, Fades::NONE, |_, _| {});
     assert!(page.deliver(scores));
     update(&mut page);
-    assert_eq!(queue.lock().unwrap().len(), 1);
+    assert_eq!(queue.lock().unwrap().len(), 0, "nothing is projected until the marker history has answered, so the first chart drawn is the whole one");
     assert!(page.deliver(pairs));
     for _ in 0..2 {
         for job in std::mem::take(&mut *queue.lock().unwrap()) {

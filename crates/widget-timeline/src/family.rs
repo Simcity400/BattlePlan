@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use scene_marks::{Point, Rect};
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -66,13 +64,6 @@ impl Family for Timeline {
         let mut intents = Vec::new();
         for e in events {
             match e {
-                ListEvent::Activate(TimelineTarget::Run(lane, run)) => {
-                    if let Some((endpoint, subject)) = model.lanes.row(&lane).and_then(detail_of).filter(|(endpoint, _)| cx.offers(endpoint)) {
-                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(endpoint, subject)));
-                    } else if let Some(hour) = model.runs.row(&run).and_then(start_of).and_then(|h| i32::try_from(h).ok()) {
-                        intents.push(Intent::Seek { hour });
-                    }
-                }
                 ListEvent::Activate(TimelineTarget::Gap(..) | TimelineTarget::Blank(..)) => {}
                 ListEvent::Activate(TimelineTarget::Legend(id)) if widget_core::legend_toggle::is_more(id.as_str()) => next.legend_open = !next.legend_open,
                 ListEvent::Activate(TimelineTarget::Legend(id)) => {
@@ -82,18 +73,15 @@ impl Family for Timeline {
                 ListEvent::Activate(TimelineTarget::Toggle(lane)) => {
                     toggle(model, &mut next, &lane);
                 }
-                ListEvent::Activate(TimelineTarget::Lane(lane)) => {
-                    if let Some((endpoint, subject)) = model.lanes.row(&lane).and_then(detail_of).filter(|(endpoint, _)| cx.offers(endpoint)) {
+                ListEvent::Activate(target @ (TimelineTarget::Lane(_) | TimelineTarget::Run(..))) => {
+                    let lane = target.lane();
+                    if let Some((endpoint, subject)) = model.lanes.row(lane).and_then(detail_of).filter(|(endpoint, _)| cx.offers(endpoint)) {
                         intents.push(Intent::OpenDetail(widget_core::family::Open::new(endpoint, subject)));
-                    } else if !toggle(model, &mut next, &lane)
-                        && let Some(hour) = layout.index.runs(&lane).iter().rev().find_map(|k| model.runs.row(k).and_then(start_of)).and_then(|h| i32::try_from(h).ok())
-                    {
-                        intents.push(Intent::Seek { hour });
+                    } else if matches!(target, TimelineTarget::Lane(_)) {
+                        toggle(model, &mut next, lane);
                     }
                 }
-                ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.lane().0.clone()), hour: None });
-                }
+                ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
         (next, intents)
@@ -113,6 +101,10 @@ impl Family for Timeline {
         rest.over.as_ref().map(|h| h.target.clone())
     }
 
+    fn wheels(layout: &TimelineLayout, at: Point) -> bool {
+        over_axis(layout, at)
+    }
+
     fn pointed(model: &TimelineModel, state: &TimelineState, layout: &TimelineLayout) -> Option<TimelineTarget> {
         state.list.pointed(&layout.rows(model))
     }
@@ -124,10 +116,6 @@ impl Family for Timeline {
     fn settle(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState) -> TimelineState {
         let flipped = state.flipped.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
         TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref()), flipped, legend_open: state.legend_open }
-    }
-
-    fn pinned(state: &TimelineState, target: &TimelineTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
     }
 
     fn natural(_: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<widget_core::natural::Natural> {
@@ -182,9 +170,9 @@ fn stepped(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState
     }
 }
 
-fn toggle(model: &TimelineModel, state: &mut TimelineState, lane: &widget_core::model::RowKey) -> bool {
+fn toggle(model: &TimelineModel, state: &mut TimelineState, lane: &widget_core::model::RowKey) {
     if !model.lanes.row(lane).is_some_and(|r| opens_of(r).is_some()) {
-        return false;
+        return;
     }
     match state.flipped.iter().position(|k| k == lane) {
         Some(i) => {
@@ -192,7 +180,6 @@ fn toggle(model: &TimelineModel, state: &mut TimelineState, lane: &widget_core::
         }
         None => state.flipped.push(lane.clone()),
     }
-    true
 }
 
 fn over_axis(l: &TimelineLayout, at: Point) -> bool {
@@ -246,18 +233,19 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
     let mut lane = facts::lane(&model.lanes, i);
     lane.unshown = l.placed(target.lane()).map(|p| p.unshown.clone()).unwrap_or_default();
     let band = l.lane_rect(line);
+    let art = lane.flag.or(lane.icon);
     match target {
         TimelineTarget::Toggle(_) | TimelineTarget::Legend(_) => None,
         TimelineTarget::Blank(key, first) => {
             let (from, to) = l.blank(model, key, *first)?;
             let status = lane.blank?;
             let anchor = Rect::new(l.x(from).max(l.geo.plot.0), band.y0, l.x(to).min(l.geo.plot.1).max(l.x(from)), band.y1);
-            Some(Tooltip::new(lane.title(), Some(model.hour), facts::blank_rows(status, (from, to), model.hour), anchor))
+            Some(Tooltip::new(lane.title(), Some(model.hour), facts::blank_rows(status, (from, to), model.hour), anchor).pictures(art, lane.pair_flag))
         }
         TimelineTarget::Gap(_, first) => {
             let g = model.spec.0.gaps.iter().find(|g| g.first == *first).map(|g| facts::gap(g, model.hour))?;
             let anchor = Rect::new(l.x(g.first).max(l.geo.plot.0), band.y0, l.x(g.last.saturating_add(1)).min(l.geo.plot.1).max(l.x(g.first)), band.y1);
-            Some(Tooltip::new(lane.title(), Some(model.hour), vec![g.tip()], anchor))
+            Some(Tooltip::new(lane.title(), Some(model.hour), vec![g.tip()], anchor).pictures(art, lane.pair_flag))
         }
         TimelineTarget::Run(_, run) => {
             let row = model.runs.row(run)?;
@@ -265,23 +253,35 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let (title, named) = f.titled(&lane);
             let end = f.end.map_or(model.hour.saturating_add(1), |e| e.saturating_add(1));
             let anchor = Rect::new(l.x(f.start).max(l.geo.plot.0), band.y0, l.x(end).min(l.geo.plot.1).max(l.x(f.start)), band.y1);
-            Some(Tooltip::new(title, Some(model.hour), f.tip_rows(&lane, named, model.hour), anchor).art(f.icon.cloned()))
+            let mut rows = f.tip_rows(&lane, named, model.hour);
+            if let Some(paint) = f.paint
+                && let Some(entry) = model.spec.0.legend.iter().find(|e| e.paint == Some(paint))
+                && let Some(name) = entry.label.text()
+                && let Some(row) = rows.iter_mut().find(|r| matches!(&r.value, TipValue::Text(v) if v == name.as_str()))
+            {
+                row.swatch = l.swatch(paint);
+            }
+            let tip = Tooltip::new(title, Some(model.hour), rows, anchor);
+            Some(if named { tip.pictures(lane.flag.or(f.icon).or(lane.icon), lane.pair_flag) } else { tip.art(f.icon.cloned()) })
         }
         TimelineTarget::Lane(key) => {
+            let title = lane.title();
+            let detail = lane.sub.and_then(|sub| sub.text()).map(|text| text.as_str()).unwrap_or_default();
             let mut rows = lane.tip_rows();
             for k in l.index.runs(key) {
                 let Some(f) = model.runs.row(k).and_then(|r| facts::run(model, r)).filter(facts::RunFacts::ongoing) else { continue };
-                let label = f.label_said().map_or_else(|| ONGOING_SINCE.to_owned(), |s| s.drawn);
+                let label = f.label_said().map(|s| s.drawn).filter(|name| {
+                    let in_detail = detail.strip_prefix(name.as_str()).is_some_and(|tail| tail.is_empty() || tail.starts_with(" \u{b7} "));
+                    !name.is_empty() && name != &title && !in_detail
+                });
                 let began = said(&f.began(), STARTED);
                 let value = match TipValue::of(&began) {
-                    TipValue::Figure(e) => TipValue::Text(format!("{ONGOING_SINCE} {e}")),
+                    TipValue::Figure(e) if label.is_some() => TipValue::Text(format!("{ONGOING_SINCE} {e}")),
                     other => other,
                 };
-                rows.push(TipRow::new(label, value));
+                rows.push(TipRow::new(label.as_deref().unwrap_or(ONGOING_SINCE), value));
             }
-            let title = lane.title();
-            let _: Arc<str> = Arc::from(key.as_str());
-            Some(Tooltip::new(title, Some(model.hour), rows, band).note(lane.note().map(str::to_owned)))
+            Some(Tooltip::new(title, Some(model.hour), rows, band).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned)))
         }
     }
 }

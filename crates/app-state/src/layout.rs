@@ -478,6 +478,21 @@ impl Catalogue {
         })
     }
 
+    pub fn reset_target(&self, current: &Placement) -> Option<Placement> {
+        let mut target = self.placement(&current.view, current.id, Some(current.cell))?;
+        target.reads = current.reads;
+        target.root.clone_from(&current.root);
+        target.options.retain(|name, _| current.options.contains_key(name));
+        let held_default = |(name, value): (&String, &OptionValue)| {
+            self.views.iter().filter(|entry| entry.view.kind == current.view.kind).flat_map(|entry| &entry.options)
+                .any(|option| option.name == *name && bound(option).is_none() && option.kind.default_value() == *value)
+        };
+        if current.aside.iter().all(held_default) {
+            target.aside.clone_from(&current.aside);
+        }
+        Some(target)
+    }
+
     pub fn defaults(&self, page: &PageId) -> Vec<Placement> {
         let Some(defaults) = self.pages.iter().find(|default| default.id == *page) else { return Vec::new() };
         let placements = defaults.views.iter().enumerate().filter_map(|(at, (view, cell))| self.placement(view, PlacementId(at as u32 + 1), Some(*cell))).map(|placement| self.fitted(placement)).collect();

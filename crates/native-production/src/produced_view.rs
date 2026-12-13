@@ -19,8 +19,6 @@ use crate::produced::{ABSENT, AMOUNT, COUNT as COUNT_PARAM, MEASURE as MEASURE_P
 use crate::produced_tree::{self, Counting, Level, Node, Produced, Purpose, Scope, shown};
 use crate::produced_types::TYPES;
 
-pub const DETAIL: &str = "production:produced";
-
 pub const IC: &str = "ic";
 pub const UNITS: &str = "units";
 pub const TOTAL: &str = "total";
@@ -183,7 +181,7 @@ fn percent(share: f64) -> String {
     if p >= 10.0 {
         format!("{p:.0}%")
     } else if p >= 1.0 {
-        format!("{p:.1}%")
+        format!("{}%", (p * 10.0).round() / 10.0)
     } else if p > 0.0 {
         "<1%".to_owned()
     } else {
@@ -221,7 +219,7 @@ pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, b
     let level = scope.level(&nodes, &kept);
     let mut trail = Vec::new();
     for at in 1..steps.len() {
-        trail.push(Into { ids: steps[at].1.clone(), name: Arc::from(shown(&produced.name_of(&steps[at].0, w.factory))), title: Arc::from(produced_tree::title_of(produced, &nodes[..=at], w.title)) });
+        trail.push(Into { ids: steps[at].1.clone(), name: Arc::from(shown(&produced.name_of(&steps[at].0, w.factory))), title: Arc::from(produced_tree::title_of(produced, &nodes[..=at], w.title)), view: None });
     }
     let root_nodes = {
         let mut ids = 0;
@@ -288,7 +286,7 @@ fn drillable(r: &Read2<'_>, keys: &[Arc<str>]) -> Drillable {
         .zip(keys)
         .filter_map(|(p, key)| {
             let title = p.title.clone()?;
-            Some((Arc::clone(key), Into { ids: p.steps.clone(), name: Arc::from(shown(&p.name)), title: Arc::from(title) }))
+            Some((Arc::clone(key), Into { ids: p.steps.clone(), name: Arc::from(shown(&p.name)), title: Arc::from(title), view: None }))
         })
         .collect();
     Drillable { trail: r.trail.clone(), parts, share: r.share.clone(), held: r.held.clone(), moved: r.moved.map(Arc::from) }
@@ -440,7 +438,7 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
     let facts = HOVER_FACTS.iter().filter(|key| table.column(key).is_some()).map(|key| Arc::from(*key)).collect();
     let secondary = (!mix && table.column(BESIDE).is_some()).then(|| (Some(Arc::from(SAID)), Some(Arc::from(BESIDE))));
     let (readout, readout_note) = secondary.unwrap_or_default();
-    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), detail: Some(Arc::from(DETAIL)), own_parts, kept: Some(kept), facts, readout, readout_note, ..bind };
+    let bind = Bind { unit: Some(Arc::clone(&r.unit)), format: Some(Format::Integer), own_parts, kept: Some(kept), facts, readout, readout_note, ..bind };
     let Population { refused, unplaced, breakdown } = population.clone();
     let model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &table, &widget_models::bars::Population { refused, unplaced, breakdown }, hour).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     with_drill(model, &r, &keys)

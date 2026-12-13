@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::check::Explore;
-use crate::details::{place, Area, DetailId, Details, DetailsEffect, DetailsEvent, Fit, Opening, Origin, Owner, Read, ReadKey, Reads, Shown, CASCADE, GAP, HEADER, REACH};
+use crate::details::{place, Area, Clock, DetailId, Details, DetailsEffect, DetailsEvent, Fit, Opening, Origin, Owner, Read, ReadKey, Reads, Shown, CASCADE, GAP, HEADER, REACH};
 use crate::layout::PlacementId;
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::session::RecordingId;
@@ -25,6 +25,7 @@ fn opening(shown: &Shown, subject: &str, fit: Fit, pauses: bool, playing: bool) 
         parent: None,
         pauses,
         playing,
+        clock: Default::default(),
     }
 }
 
@@ -69,8 +70,11 @@ fn detail_windows_keep_one_order_a_reachable_header_and_a_lease_only_while_pausi
         decode: |details, choice, pick| {
             let id = details.windows().get(pick as usize % details.windows().len().max(1)).map_or(DetailId(u64::from(pick % 4)), |window| window.id);
             let fit = [Fit::Anchored, Fit::Centred, Fit::Popup][pick as usize % 3];
-            match choice % 11 {
-                0 | 1 => DetailsEvent::Open(opening(&shown(u64::from(pick % 5 == 0) + 1), ["A", "B", "C"][pick as usize / 3 % 3], fit, pick % 2 == 0, pick % 4 < 2)),
+            match choice % 12 {
+                0 | 1 => DetailsEvent::Open(Opening {
+                    clock: if pick % 3 == 0 { Clock::Playhead } else { Clock::Fixed },
+                    ..opening(&shown(u64::from(pick % 5 == 0) + 1), ["A", "B", "C"][pick as usize / 3 % 3], fit, pick % 2 == 0, pick % 4 < 2)
+                }),
                 2 => DetailsEvent::Raise(id),
                 3 => DetailsEvent::Drag { id, dx: [f32::NAN, -5000.0, 30.0, 0.0][pick as usize % 4], dy: [9000.0, -12.0, 0.0][pick as usize % 3] },
                 4 => DetailsEvent::Home(id),
@@ -79,6 +83,7 @@ fn detail_windows_keep_one_order_a_reachable_header_and_a_lease_only_while_pausi
                 7 => DetailsEvent::Viewport([Area::new(0.0, 0.0, 640.0, 360.0), viewport(), Area::new(0.0, 0.0, 0.0, 10.0)][pick as usize % 3]),
                 8 => DetailsEvent::Shown(Some(Shown { revision: ["r1", "r2"][pick as usize / 3 % 2].into(), ..shown(u64::from(pick % 3)) })),
                 9 => DetailsEvent::Resize { id, rect: [Area::new(-400.0, 900.0, 3000.0, 2000.0), Area::new(200.0, 100.0, 560.0, 700.0), Area::new(0.0, 0.0, f32::NAN, 10.0)][pick as usize % 3] },
+                10 => DetailsEvent::Playhead([24, 30, 99][pick as usize % 3]),
                 _ => DetailsEvent::Transport,
             }
         },
@@ -98,6 +103,16 @@ fn detail_windows_keep_one_order_a_reachable_header_and_a_lease_only_while_pausi
         },
     }
     .run();
+}
+
+#[test]
+fn a_following_popup_moves_with_the_playhead_and_a_fixed_one_keeps_its_hour() {
+    let mut details = ready();
+    let moving = opened(&mut details, Opening { clock: Clock::Playhead, ..opening(&shown(1), "A", Fit::Anchored, false, false) });
+    let kept = opened(&mut details, opening(&shown(1), "B", Fit::Anchored, false, false));
+    assert!(details.step(DetailsEvent::Playhead(30)).applied());
+    assert_eq!((details.window(moving).unwrap().hour, details.window(kept).unwrap().hour), (30, 24));
+    assert_eq!(details.step(DetailsEvent::Playhead(30)), Outcome::Ignored(Ignored::Unchanged), "the same hour moves nothing");
 }
 
 #[test]

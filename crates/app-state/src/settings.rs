@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use scene_style::FloatingSurface;
 use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
@@ -41,7 +42,13 @@ pub struct Appearance {
     pub theme: String,
     pub motion: Motion,
     pub chart_motion: ChartMotion,
+    #[serde(default = "smooth_numbers")]
+    pub smooth_numbers: bool,
     pub frame_rate: FrameRate,
+}
+
+fn smooth_numbers() -> bool {
+    scene_style::Appearance::REFERENCE.smooth_numbers
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +188,43 @@ impl ThemeFonts {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceOpacity {
+    pub menus: u8,
+    pub hovers: u8,
+    pub popups: u8,
+    pub dialogs: u8,
+}
+
+impl Default for SurfaceOpacity {
+    fn default() -> Self {
+        let [menus, hovers, popups, dialogs] = scene_style::FLOATING_OPACITY;
+        Self { menus, hovers, popups, dialogs }
+    }
+}
+
+impl SurfaceOpacity {
+    pub fn get(self, kind: FloatingSurface) -> u8 {
+        match kind {
+            FloatingSurface::Menu => self.menus,
+            FloatingSurface::Hover => self.hovers,
+            FloatingSurface::Popup => self.popups,
+            FloatingSurface::Dialog => self.dialogs,
+        }
+    }
+
+    pub fn with(mut self, kind: FloatingSurface, value: u8) -> Self {
+        *match kind {
+            FloatingSurface::Menu => &mut self.menus,
+            FloatingSurface::Hover => &mut self.hovers,
+            FloatingSurface::Popup => &mut self.popups,
+            FloatingSurface::Dialog => &mut self.dialogs,
+        } = value;
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeStyle {
@@ -188,6 +232,7 @@ pub struct ThemeStyle {
     pub pattern: Pattern,
     pub panels: Panels,
     pub glass: u8,
+    pub opacity: SurfaceOpacity,
     pub corners: Corners,
     pub fonts: ThemeFonts,
 }
@@ -361,11 +406,16 @@ pub struct MapSettings {
     pub frame_limit: Option<u16>,
     pub fog: bool,
     pub diagnostics: bool,
+    #[serde(default = "map_muted")]
     pub muted: bool,
     #[serde(default)]
     pub choices: crate::map_settings::MapChoices,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay: Option<OverlayPlace>,
+}
+
+fn map_muted() -> bool {
+    true
 }
 
 pub const PLACE_WHOLE: u16 = 10_000;
@@ -482,14 +532,14 @@ pub const SIDEBAR_WIDTHS: std::ops::RangeInclusive<u16> = 200..=400;
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            appearance: Appearance { scheme: Scheme::Dark, theme: DEFAULT_THEME.into(), motion: Motion::System, chart_motion: ChartMotion::Smooth, frame_rate: FrameRate::Sixty },
+            appearance: Appearance { scheme: Scheme::Dark, theme: DEFAULT_THEME.into(), motion: Motion::System, chart_motion: ChartMotion::Smooth, smooth_numbers: smooth_numbers(), frame_rate: FrameRate::Sixty },
             typography: Typography::default(),
             sidebar_icons: BTreeMap::new(),
             widget_icons: BTreeMap::new(),
             themes: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
-            map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default(), overlay: None },
+            map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: map_muted(), choices: crate::map_settings::MapChoices::default(), overlay: None },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),

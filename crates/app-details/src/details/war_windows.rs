@@ -4,8 +4,7 @@ use std::sync::Arc;
 use dataset::State;
 use dataset::stream_replay::Run;
 use views::series::Labels;
-use views::{Beside, OptionValue, Side};
-use widget_data::date::{format_date_time, month_name};
+use widget_data::date::format_date_time;
 use widget_data::model::{Cell, RowKey, Table};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::{Format, Value};
@@ -14,8 +13,6 @@ use super::reader::{BAD_SUBJECT, NO_ROW, NOWHERE, Source, heading, indented, lab
 use crate::missing::DASH;
 
 pub const FACTION: &str = native_wars::faction_timeline::DETAIL;
-pub const CONTRIBUTOR: &str = native_wars::contribution_measure::DETAIL;
-pub const LOSSES: &str = native_land::losses_months_view::DETAIL;
 
 pub const LOGO: &str = "faction: the faction's logo is read by no dataset";
 pub const BY_HOUR: &str = "contributor: contribution by hour is read by no dataset; wars.contributions answers one hour at a time";
@@ -44,18 +41,13 @@ pub const AS_OF: &str = "As of";
 pub const JOINED: &str = "Joined";
 pub const LEFT: &str = "Left";
 pub const CAPITULATED: &str = "Capitulated";
-pub const BY_HOUR_LABEL: &str = "Contribution by Hour";
 pub const MONTH: &str = "Month";
 pub const TOTAL: &str = "Total";
-pub const ARMIES_LABEL: &str = "Each Army and Army Group";
-pub const EQUIPMENT_LABEL: &str = "Equipment Lost";
 
 const NO_RUNS: &str = "no membership of this faction is recorded up to this hour";
 const NO_MANIFEST_ROW: &str = "no manifest of this faction is recorded at this hour";
 const BEFORE: &str = "it began before the recorded hours";
 const UNSEEN: &str = "it ended inside a recording gap";
-const NO_MEMBER: &str = "the country is not on either side of this war at this hour";
-const NO_COUNTRY: &str = "the country held no slot at this hour";
 
 fn date(hour: i32) -> TipValue {
     TipValue::Text(format_date_time(hour))
@@ -74,10 +66,11 @@ fn ended(run: &Run) -> TipValue {
 }
 
 fn span_text(first: &Run, last: &Run) -> String {
-    let from = text_of_tip(&begun(first));
+    let (from, missing) = begun(first).printed();
     match last.end {
+        None if missing => format!("{JOINED} · {from}"),
         None => format!("Since {from}"),
-        Some(_) => format!("{from} – {}", text_of_tip(&ended(last))),
+        Some(_) => format!("{from} – {}", ended(last).printed().0),
     }
 }
 
@@ -202,7 +195,7 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
                     None => cell_of(table, row, STATE.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &Format::Integer, None)),
                 };
                 let art = cell_of(table, row, dataset::ART.key).and_then(Cell::art).cloned();
-                let term = text_at(table, row, TERM.key).unwrap_or_else(|| DASH.to_owned());
+                let term = text_at(table, row, TERM.key).unwrap_or_else(|| format!("{} · {}", TERM.label, widget_data::tooltip::State::NotRecorded.words()));
                 terms.entry(term).or_default().push(indented(TipRow::new(name, value).art(art)));
             }
             rows.push(heading(GOALS));
@@ -247,156 +240,4 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
     }
     rows.push(refused(LOGO_LABEL, LOGO));
     Ok(Tooltip::new(title, Some(hour), rows, NOWHERE))
-}
-
-fn war_id(text: &str) -> Option<native_wars::war_view::WarId> {
-    let (first_hour, number) = text.split_once('.')?;
-    Some(native_wars::war_view::WarId { first_hour: first_hour.parse().ok()?, number: number.parse().ok()? })
-}
-
-pub fn contributor(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, String> {
-    use native_wars::contribution_measure::{MEASURE_INDEX, MEASURES, shares};
-    use native_wars::contributions::{CONTRIBUTIONS, PARTICIPATION};
-    use native_wars::war_choice::{partial_reason, reads, select_war, share_value, war_options};
-    use native_wars::war_history::{CAPITULATION_ROW, HOUR, KIND, PARTICIPANTS, SLOT, WAR_LABELS, lane, run_slot};
-    let war_text = subject.split_once(':').map(|(war, _)| war).ok_or_else(|| BAD_SUBJECT.to_owned())?;
-    let ask: Vec<&dataset::Descriptor> = std::iter::once(&CONTRIBUTIONS).chain(std::iter::once(&WAR_LABELS)).collect();
-    let mut read = source.tables(&ask, hour).into_iter();
-    let contributions = usable(read.next().unwrap_or_else(|| Err(NO_ROW.to_owned())))?;
-    let war_labels = usable(read.next().unwrap_or_else(|| Err(NO_ROW.to_owned())));
-    let table = &contributions.table;
-    let row = table.position(&RowKey::new(subject)).ok_or_else(|| NO_ROW.to_owned())?;
-    let slot = whole(cell_of(table, row, native_wars::contributions::SLOT.key));
-    let name = cell_of(table, row, dataset::NAME.key).map_or_else(|| DASH.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None)));
-
-    let side = match &war_labels {
-        Ok(state) => Side::Read(Arc::clone(state)),
-        Err(why_not) => Side::Without(Arc::from(why_not.as_str())),
-    };
-    let sides = [side];
-    let beside = Beside::new(&reads()[1..], &sides);
-    let war_opts = war_options();
-    let options = views::Options::of(war_opts, [(war_opts[0].name.to_owned(), OptionValue::Row(Some(Arc::from(war_text))))]).map_err(|why_not| why_not.to_string())?;
-    let war = match select_war(&options, &contributions, &beside, hour) {
-        Ok(views::Followed::Row(war)) => Ok(war),
-        Ok(views::Followed::Absent(why_not)) => Err(why_not),
-        Err(why_not) => Err(why_not.to_string()),
-    };
-
-    let mut rows = Vec::new();
-    match &war {
-        Ok(war) => {
-            rows.push(TipRow::new(WAR, war.label.as_ref().map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |label| shown(&Cell::Text(label.clone()), &Format::Integer, None))));
-            let placed = war.sides.iter().enumerate().find_map(|(pos, side)| side.members.iter().position(|member| member.key.as_str() == subject).map(|idx| (pos, idx)));
-            match placed {
-                Some((pos, idx)) => {
-                    rows.push(TipRow::new(SIDE, TipValue::Text(war.side_titles[pos].to_owned())));
-                    rows.push(TipRow::new(STATUS, TipValue::Text(if war.active { ONGOING } else { ENDED }.to_owned())));
-                    if !war.active {
-                        rows.push(TipRow::new(AS_OF, date(war.as_of)));
-                    }
-                    for (&(_, label), &col) in MEASURES.iter().zip(&MEASURE_INDEX) {
-                        let (computed, missing) = shares(war, col);
-                        let value = match computed[pos].members.iter().find(|member| member.who == idx) {
-                            Some(member) => {
-                                let permyriad = if col == PARTICIPATION { member.share_of_side } else { member.share_of_war };
-                                share_value(permyriad, member.value, partial_reason(war.partial_group.as_deref(), member.partial).as_deref(), &missing)
-                            }
-                            None => Value::NotRecorded(why(war.sides[pos].members[idx].values[col].as_ref().err().map_or(missing.as_str(), String::as_str))),
-                        };
-                        let recorded = native_wars::contributions::MEASURE_COLUMNS[col];
-                        let exact = cell_of(table, row, recorded.key).map(|cell| text_of_tip(&shown(cell, &table.columns()[table.column(recorded.key).unwrap_or(0)].format, None)));
-                        rows.push(TipRow { exact, ..TipRow::new(label, shown(&Cell::Value(value), &Format::Share, None)) });
-                    }
-                }
-                None => rows.push(TipRow::new(SIDE, TipValue::NotRecorded(why(NO_MEMBER)))),
-            }
-        }
-        Err(why_not) => rows.push(TipRow::new(WAR, TipValue::NotRecorded(why(why_not)))),
-    }
-
-    let spans = match (war_id(war_text), slot.and_then(|slot| u32::try_from(slot).ok())) {
-        (Some(id), Some(slot)) => source.spans(&PARTICIPANTS, hour).map(|runs| runs.into_iter().filter(|run| run.lane == lane(id) && run_slot(run.key) == slot).collect::<Vec<Run>>()),
-        _ => Err(BAD_SUBJECT.to_owned()),
-    };
-    match spans {
-        Ok(spans) if !spans.is_empty() => {
-            let first = spans.iter().min_by_key(|run| run.start).unwrap_or(&spans[0]);
-            rows.push(TipRow::new(JOINED, begun(first)));
-            if spans.iter().all(|run| run.end.is_some())
-                && let Some(last) = spans.iter().max_by_key(|run| run.end)
-            {
-                rows.push(TipRow::new(LEFT, ended(last)));
-            }
-        }
-        Ok(_) => rows.push(TipRow::new(JOINED, TipValue::NotRecorded(why(NO_MEMBER)))),
-        Err(why_not) => rows.push(TipRow::new(JOINED, TipValue::NotRecorded(why(&why_not)))),
-    }
-    if let (Ok(state), Some(slot)) = (&war_labels, slot) {
-        let labels = &state.table;
-        let fell = (0..labels.len()).find(|&at| text_at(labels, at, KIND.key).as_deref() == Some(CAPITULATION_ROW) && text_at(labels, at, native_wars::contributions::WAR.key).as_deref() == Some(war_text) && whole(cell_of(labels, at, SLOT.key)) == Some(slot));
-        if let Some(at) = fell {
-            rows.push(TipRow::new(CAPITULATED, whole(cell_of(labels, at, HOUR.key)).and_then(|at| i32::try_from(at).ok()).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), date)));
-        }
-    }
-    rows.push(refused(BY_HOUR_LABEL, BY_HOUR));
-    Ok(Tooltip::new(name, Some(hour), rows, NOWHERE))
-}
-
-pub fn losses_month(source: &dyn Source, subject: &str, at: i32) -> Result<Tooltip, String> {
-    use native_land::losses_months::{LOSSES_MONTHS, month_last_hour};
-    use views::series::{KEY, split};
-    let tag = subject.split('/').next().filter(|tag| !tag.is_empty()).ok_or_else(|| BAD_SUBJECT.to_owned())?;
-    let last = month_last_hour(at);
-    let read_at = source.through().map_or(last, |through| last.min(through)).max(at);
-    let ask: [&dataset::Descriptor; 2] = [&LOSSES_MONTHS, &dataset::countries::COUNTRIES];
-    let mut read = source.tables(&ask, read_at).into_iter();
-    let losses = usable(read.next().unwrap_or_else(|| Err(NO_ROW.to_owned())))?;
-    let countries = usable(read.next().unwrap_or_else(|| Err(NO_ROW.to_owned())))?;
-    let prefix = format!("{tag}#");
-    let slot: u64 = countries.table.rows().iter().find_map(|row| row.key.as_str().strip_prefix(&prefix)?.parse().ok()).ok_or_else(|| NO_COUNTRY.to_owned())?;
-    let labels = labels_of(Ok(Arc::clone(&countries)));
-    let country = text_of_tip(&shown(&Cell::Text(labels.who(slot).0), &Format::Integer, None));
-    let table = &losses.table;
-    let key = table.column(KEY).ok_or_else(|| NO_ROW.to_owned())?;
-    let fallback = table.columns().iter().position(|column| ![dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, views::series::SLOT, views::series::PART, KEY].contains(&&*column.key));
-    let mut parts: [Option<(Value, Format)>; 3] = [None, None, None];
-    for row in table.rows() {
-        let Some((owner, part)) = row.cells[key].int().map(|raw| split(raw.cast_unsigned())) else { continue };
-        let Some(spec) = LOSSES_MONTHS.columns.get(part as usize) else { continue };
-        if owner != slot {
-            continue;
-        }
-        let Some(at) = table.column(spec.key).or(fallback) else { continue };
-        parts[part as usize] = Some((row.cells[at].value().cloned().unwrap_or_else(|| Value::NotRecorded(why(NO_ROW))), table.columns()[at].format.clone()));
-    }
-    let date = widget_data::date::game_date(at);
-    let month = date.map_or_else(|| DASH.to_owned(), |date| format!("{} {}", month_name(date.month), date.year));
-    let mut rows = vec![TipRow::new(MONTH, TipValue::Text(month.clone()))];
-    if read_at < last {
-        rows.push(TipRow::new(AS_OF, TipValue::Text(format_date_time(read_at))));
-    }
-    let mut total = Some(widget_data::Fixed::ZERO);
-    let mut total_why: Option<String> = None;
-    for (spec, part) in LOSSES_MONTHS.columns.iter().zip(&parts) {
-        let (value, format) = part.clone().unwrap_or_else(|| (Value::NotRecorded(why(NO_ROW)), Format::Integer));
-        match &value {
-            Value::Known(known) => total = total.and_then(|sum| sum.checked_add(known.get()).ok()),
-            Value::Zero => {}
-            Value::NotRecorded(reason) | Value::NotApplicable(reason) | Value::Pending(reason) => {
-                total = None;
-                total_why.get_or_insert_with(|| reason.as_str().to_owned());
-            }
-            Value::Partial { reason, .. } => {
-                total = None;
-                total_why.get_or_insert_with(|| reason.as_str().to_owned());
-            }
-        }
-        rows.push(TipRow::new(spec.label, shown(&Cell::Value(value), &format, spec.unit)));
-    }
-    let total = total.map_or_else(|| Value::NotRecorded(why(total_why.as_deref().unwrap_or(NO_ROW))), Value::known);
-    rows.push(TipRow::new(TOTAL, shown(&Cell::Value(total), &Format::Integer, LOSSES_MONTHS.columns[0].unit)).strong());
-    rows.push(refused(ARMIES_LABEL, ARMIES));
-    rows.push(refused(EQUIPMENT_LABEL, EQUIPMENT));
-    Ok(Tooltip::new(format!("{country}: army losses, {month}"), Some(read_at), rows, NOWHERE))
 }

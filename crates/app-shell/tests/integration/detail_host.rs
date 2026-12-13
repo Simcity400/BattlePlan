@@ -20,7 +20,7 @@ fn shown() -> Shown {
 
 fn opening(subject: &str, source: Area) -> Opening {
     Opening {
-        endpoint: widget_flow::OTHERS.into(),
+        endpoint: app_shell::details::reader::FACTION.into(),
         subject: subject.into(),
         title: format!("{subject} partners"),
         from: Origin::Widget { placement: PlacementId(2), key: 1 },
@@ -33,6 +33,7 @@ fn opening(subject: &str, source: Area) -> Opening {
         parent: None,
         pauses: false,
         playing: false,
+        clock: Default::default(),
     }
 }
 
@@ -94,7 +95,8 @@ impl Bench {
     fn sync(&mut self) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
-        self.host.sync(&self.details, px, &mut self.renderer, &self.tokens, &self.styles, self.styles.chrome.detail_row_height, &*self.text, self.ppp, 1).expect("windows draw");
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, 1);
+        self.host.sync(&self.details, px, &mut self.renderer, &cx, self.ppp, &Default::default()).expect("windows draw");
     }
 
     fn at(&self, x: f32, y: f32) -> Option<(DetailId, Part)> {
@@ -102,7 +104,7 @@ impl Bench {
     }
 
     fn access(&self) -> Vec<Window> {
-        self.host.access(&self.details, self.ppp, &Default::default(), |_, _| false)
+        self.host.access(&self.details, self.ppp, &Default::default())
     }
 }
 
@@ -157,7 +159,7 @@ fn a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(ben
     assert!(!names(&last).contains(&"Country 0".to_owned()), "rows above the visible area leave the tree");
     assert!(names(&last).contains(&"Country 39".to_owned()) && names(&last).contains(&"Unknown partner".to_owned()), "scrolled to the end: {:?}", names(&last));
     let unknown = last[0].nodes.iter().find(|node| node.name == "Unknown partner").unwrap();
-    assert_eq!(unknown.value.as_deref(), Some(app_shell::missing::DASH), "a missing figure is read as a dash, with no reason");
+    assert_eq!(unknown.value.as_deref(), Some(widget_core::tooltip::State::NotRecorded.words()), "a missing figure whose reason is a sentence reads as Not Recorded, never the sentence");
 }
 
 fn the_host_retains_no_colour_target_and_reports_what_each_window_costs(bench: &mut Bench) {
@@ -223,39 +225,7 @@ fn a_window_is_a_dialog_whose_close_button_activates_only_from_the_stamp_the_rea
     assert_eq!(acts, [Act::StaleActivation], "a late activation from a window replaced since is refused");
 }
 
-fn the_stability_chooser_offers_each_country_as_an_action(bench: &mut Bench) {
-    use app_shell::details::drill;
-    bench.reset(Area::new(0.0, 0.0, 800.0, 600.0), 1.0);
-    let mut chooser = opening("ZZA,ZZB", Area::new(100.0, 100.0, 40.0, 20.0));
-    chooser.endpoint = drill::STABILITY.into();
-    bench.details.step(DetailsEvent::Open(chooser));
-    let id = bench.details.top().unwrap().id;
-    let rows = vec![
-        TipRow::new(drill::CHOOSE_PROMPT, TipValue::Text(String::new())),
-        TipRow::new("Zedland", TipValue::Text("ZZA".into())),
-        TipRow::new("Bexmark", TipValue::Text("ZZB".into())),
-    ];
-    bench.host.replace(id, Arc::new(Tooltip::new(drill::STABILITY_TITLE, Some(48), rows, Rect::new(0.0, 0.0, 0.0, 0.0))));
-    bench.sync();
-    let windows = bench.access();
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let (tree, _) = pass(&ctx, &windows, Vec::new());
-    let click = |label| {
-        let (target_node, _) = find(&tree, label).expect("published row");
-        let request = ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None };
-        pass(&ctx, &windows, vec![egui::Event::AccessKitActionRequest(request)]).1
-    };
-    assert!(click(drill::CHOOSE_PROMPT).is_empty());
-    for (label, row) in [("Zedland", 1), ("Bexmark", 2)] {
-        let key = app_shell::details::layout::key(Part::Row(row));
-        assert_eq!(find(&tree, label).unwrap().1, egui::accesskit::Role::Button);
-        assert_eq!(click(label), [Act::ActivateDetail { id, key }]);
-        assert_eq!(bench.host.part_of(id, key), Some(Part::Row(row)));
-    }
-}
-
-fn only_loaded_links_and_enabled_menu_rows_are_actions(bench: &mut Bench) {
+fn only_loaded_links_are_actions(bench: &mut Bench) {
     use app_shell::details::{projects, reader::Readers};
     use egui::accesskit::Role;
     bench.reset(Area::new(0.0, 0.0, 800.0, 600.0), 1.0);
@@ -266,9 +236,8 @@ fn only_loaded_links_and_enabled_menu_rows_are_actions(bench: &mut Bench) {
     let job = readers.follow(&bench.details).pop().unwrap();
     let link = projects::Link { endpoint: projects::TECHNOLOGY, subject: "tech".into(), title: "Technology".into(), hour: job.hour };
     bench.host.adopt(job.id, facts(1));
-    let menu = bench.open("Menu", Area::new(500.0, 100.0, 40.0, 20.0), 1);
     bench.sync();
-    let access = |readers: &Readers| bench.host.access(&bench.details, bench.ppp, readers, |id, row| id == menu && row == 1);
+    let access = |readers: &Readers| bench.host.access(&bench.details, bench.ppp, readers);
     let row = |windows: &[Window], id, at| {
         let window = windows.iter().find(|window| window.id == id).unwrap();
         let node = window.nodes.iter().find(|node| node.key == app_shell::details::layout::key(Part::Row(at))).unwrap();
@@ -279,14 +248,6 @@ fn only_loaded_links_and_enabled_menu_rows_are_actions(bench: &mut Bench) {
     let windows = access(&readers);
     assert_eq!(row(&windows, job.id, 1), (Role::Link, true));
     assert_eq!(row(&windows, job.id, 0), (Role::ListItem, false));
-    assert_eq!(row(&windows, menu, 0), (Role::ListItem, false));
-    assert_eq!(row(&windows, menu, 1), (Role::MenuItem, true));
-}
-
-fn the_folded_list_endpoint_is_registered_under_the_name_the_flow_family_opens() {
-    assert_eq!(app_shell::details::flow::OTHERS, widget_flow::OTHERS);
-    assert!(app_shell::details::spec(widget_flow::OTHERS).is_some_and(|spec| spec.facts));
-    assert!(app_shell::details::spec("event").is_none(), "an unbuilt body keeps its named refusal");
 }
 
 #[test]
@@ -298,7 +259,5 @@ fn detail_host_windows_hit_test_scroll_clip_report_cost_and_activate() {
     a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(&mut bench);
     the_host_retains_no_colour_target_and_reports_what_each_window_costs(&mut bench);
     a_window_is_a_dialog_whose_close_button_activates_only_from_the_stamp_the_reader_saw(&mut bench);
-    the_stability_chooser_offers_each_country_as_an_action(&mut bench);
-    only_loaded_links_and_enabled_menu_rows_are_actions(&mut bench);
-    the_folded_list_endpoint_is_registered_under_the_name_the_flow_family_opens();
+    only_loaded_links_are_actions(&mut bench);
 }

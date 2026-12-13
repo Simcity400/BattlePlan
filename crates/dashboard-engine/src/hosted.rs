@@ -90,6 +90,7 @@ pub struct Presentation {
     pub zoom: u16,
     pub editing: bool,
     pub time_static: bool,
+    pub footers: bool,
     pub table: Option<widget_models::table::Saved>,
     pub exported: Option<widget_core::Exported>,
     pub expand: Option<widget_core::Expand>,
@@ -101,6 +102,8 @@ pub struct Presentation {
     pub drill: Vec<String>,
     pub folded: Vec<String>,
     pub pane: bool,
+    pub over_time: Option<&'static str>,
+    pub dated: bool,
 }
 
 impl Presentation {
@@ -110,6 +113,7 @@ impl Presentation {
 }
 
 pub const DETACHED_JOBS: usize = 2;
+pub const KEPT_JOBS: usize = 2 * DETACHED_JOBS;
 const INLINE_BUDGET_NS: u64 = 400_000;
 
 #[derive(Clone, Copy, Debug)]
@@ -136,7 +140,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false }
     }
 }
 
@@ -223,8 +227,6 @@ pub trait Hosted: Send {
 
     fn settled(&self, decision: &Decision) -> bool;
 
-    fn late(&mut self, frames: u64) -> bool;
-
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool;
 
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted>;
@@ -285,6 +287,10 @@ pub trait Hosted: Send {
 
     fn table_saved(&self) -> Option<widget_models::table::Saved> {
         None
+    }
+
+    fn column_resize_cursor(&self) -> bool {
+        false
     }
 
     fn hovered_table_detail(&self) -> Option<(std::sync::Arc<str>, std::sync::Arc<str>, u64, Option<i32>)> {

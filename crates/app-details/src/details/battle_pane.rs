@@ -31,6 +31,7 @@ pub const MOST_IN_RESERVE: &str = "Most In Reserve";
 pub const ARRIVALS: &str = "Arrivals";
 pub const TACTICS: &str = "Tactics";
 pub const WEATHER: &str = "Weather";
+pub const DAY: &str = "Day";
 pub const DAYS: &str = "Days";
 pub const DAMAGE_BY_SOURCE: &str = "Damage By Source";
 pub const DAMAGE_TO: &str = "Damage To";

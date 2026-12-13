@@ -1,13 +1,14 @@
 use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::art::flag;
 use widget_core::ctx::{Ctx, baseline};
+use widget_core::date_chip::{self, Look};
 use widget_core::icons::{self, Icon};
 use widget_core::out::{Eased, Exit, Leave, Moving, Out, Slide, UNSCALED};
 use widget_core::paint::{focus_ring, hatch, lift_plate, ramp_id};
 use widget_core::project::{Projection, Window};
 use widget_core::states::{Nothing, nothing};
 
-use crate::lanes::layout::{DateChip, LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, TileLook};
+use crate::lanes::layout::{LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, TileLook};
 use crate::lanes::model::LanesModel;
 use crate::legend;
 
@@ -17,10 +18,6 @@ pub fn list_key() -> Key {
 
 pub fn lane_slot(rk: &str) -> Key {
     Key::of(("heat-lanes", "slot", "lane", rk))
-}
-
-fn add_slot() -> Key {
-    Key::of(("heat-lanes", "slot", "add"))
 }
 
 fn level_member(drilled: bool) -> Key {
@@ -67,27 +64,12 @@ fn plot_clip(l: &LanesLayout) -> Rect {
     Rect::new(g.plot.x0, g.rows_top, g.plot.x1, g.rows_top + l.whole)
 }
 
-fn draw_date_chip(key: Key, chip: &DateChip, plate: Color, ink: Color, edged: bool, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
-    let st = &cx.styles.heat_lanes;
-    let mut style = RectStyle::fill(plate).radius(st.date_chip_radius);
-    if edged {
-        style = style.stroke(cx.hairline(), cx.ink(st.date_chip_rule));
-    }
-    out.b.rect(key.child("plate"), chip.rect, &style);
-    let r = chip.rect;
-    let x = r.x0 + st.date_chip_pad;
-    for (i, (text, at)) in chip.date.parts.iter().enumerate() {
-        out.b.text(key.child(("text", i)), Point::new((x + at).round(), baseline(r.y0, r.height(), text)), text, ink);
-    }
-}
-
 pub fn says_nothing(model: &LanesModel, l: &LanesLayout) -> bool {
     l.visible.is_empty() && model.spec.0.gaps.is_empty() && model.lanes.is_empty()
 }
 
 pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let g = &l.geo;
-    let st = &cx.styles.heat_lanes;
     if says_nothing(model, l) {
         let said = Nothing::of(model.spec.0.empty.as_ref(), false);
         nothing("heat-lanes", model.hour, &said, g.body, cx, out);
@@ -101,7 +83,8 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     let window = Window { px: (g.plot.x0, g.plot.x1), data: Tween::from((0.0, span)), origin: 0.0 };
     out.project(Projection { key: playhead_slot(), x: Some(window), y: None, point: Some(Tween::new(Point::new(at(l.playhead.from), 0.0), Point::new(at(l.playhead.to), 0.0))), fade: None, opacity: 1.0 });
     out.still();
-    out.node(Node::new(list_key(), Role::List, rows_clip(l)).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(list_key(), Role::List, rows_clip(l)).clocked());
     out.members([level_member(model.spec.0.drilled())]);
     out.group(Key::of(("heat-lanes", "chrome")), l.chrome, |out| chrome(l, cx, out));
     out.group(Key::of(("heat-lanes", "under")), l.overlay, |out| under(model, l, state, cx, out));
@@ -130,27 +113,6 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
         out.group(Key::of(("heat-lanes", "done", rk)), p.done_stamp, |out| done(l, p, cx, out));
         out.group(Key::of(("heat-lanes", "live", rk)), p.live_stamp, |out| live(l, p, cx, out));
     }
-    if let Some((top, text)) = &l.add {
-        out.moving(Moving { key: add_slot(), x: 0.0, y: g.rows_top + top, offset: -l.scroll, glide: true, axis: None, opacity: 1.0 });
-        let hovered = state.list.hover == Some(LaneTarget::Add);
-        let ink = if hovered { cx.ink(st.name_ink) } else { cx.ink(st.muted_ink) };
-        let clip = rows_clip(l);
-        let stamp = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            ([clip.x0, clip.y0, clip.x1, clip.y1, g.body.x0, st.add_height, text.width].map(f32::to_bits), ink.0).hash(&mut h);
-            scene_marks::Stamp::of(h.finish())
-        };
-        out.group(Key::of(("heat-lanes", "add-group")), stamp, |out| {
-            let c = out.b.clip(clip);
-            out.b.set_clip(c);
-            let h = st.add_height;
-            let r = Rect::new(g.body.x0, 0.0, g.body.x0 + text.width, h);
-            out.b.text(Key::of(("heat-lanes", "add")), Point::new(g.body.x0, baseline(0.0, h, text)), text, ink);
-            out.area(LaneTarget::Add, r);
-            out.b.node_in(Node::new(Key::of(("heat-lanes", "add-node")), Role::Button, r).name(crate::lanes::layout::ADD.to_owned()), list_key());
-        });
-    }
     out.still();
     if let Some(d) = &l.detail {
         let (to, lane) = (d.area, l.drill.grow.unwrap_or(d.area));
@@ -162,6 +124,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     }
     out.group(Key::of(("heat-lanes", "playhead-rule")), l.chrome, |out| playhead(l, cx, out));
     out.group(Key::of(("heat-lanes", "over")), l.overlay, |out| over(model, l, state, cx, out));
+    widget_core::frame::row_rail(Key::of(("heat-lanes", "rail")), g.body.with_y(g.rows_top, g.rows_top + g.viewport), l.scroll, &l.rows(model), cx, out);
 }
 
 fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
@@ -173,7 +136,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
         let key = Key::of(("heat-lanes", "legend-entry", &**id));
         out.area(LaneTarget::Legend(id.clone()), *rect);
         let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { widget_core::paint::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
-        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), *hidden));
+        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), id, *hidden));
     }
     let grid = cx.ink(st.grid_rule);
     for (i, x) in l.grid.iter().enumerate() {
@@ -185,7 +148,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
         out.b.text(Key::of(("heat-lanes", "tick", i)), Point::new(t.x, baseline(g.axis.y0, g.axis.height(), &t.text)), &t.text, muted);
     }
     if let Some(chip) = &l.playhead_chip {
-        draw_date_chip(Key::of(("heat-lanes", "playhead-chip")), chip, cx.ink(st.date_chip_plate), cx.ink(st.date_chip_ink), true, cx, out);
+        date_chip::marks(Key::of(("heat-lanes", "playhead-chip")), chip, Look::Playhead, cx, out);
     }
 }
 
@@ -221,14 +184,14 @@ fn draw_tile(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, l
             out.b.rect(key, rect, &legend::shade(crate::scale::Ramp::Status, *at, cx).radius(radius).corners(corners));
         }
         TileLook::Ramp { t: at } => {
-            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
+            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).grained().radius(radius).corners(corners));
         }
         TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
         TileLook::Missing => {
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
             legend::missing_hatch(out, key.child("hatch"), rect, radius, cx);
         }
-        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
+        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).grained().radius(radius).corners(corners)),
         TileLook::Track | TileLook::Nothing => {}
     }
 }
@@ -256,7 +219,6 @@ fn tile_key(t: &PlacedTile) -> Key {
         LaneTarget::Run(k, s) => Key::of(("heat-lanes", "run", k.as_str(), *s, t.part)),
         LaneTarget::Hole(k, s) => Key::of(("heat-lanes", "hole", k.as_str(), *s)),
         LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Remove(k) => Key::of(("heat-lanes", "tile", k.as_str())),
-        LaneTarget::Add => Key::of(("heat-lanes", "tile", "add")),
         LaneTarget::Legend(id) => Key::of(("heat-lanes", "legend-hit", &**id)),
     }
 }
@@ -332,15 +294,8 @@ fn under(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, 
     }
     let rows = l.rows(model);
     select(out, body_slot(), Some(rows_clip(l)));
-    let shown = [(state.list.pinned.clone(), st.selected_band), (state.list.hover.clone().filter(|h| state.list.pinned.as_ref().is_none_or(|p| p.lane() != h.lane())), st.hover_band)];
-    for (n, (t, role)) in shown.iter().enumerate() {
-        let Some(t) = t.as_ref().filter(|t| widget_core::Rows::position(&rows, t).is_some()) else { continue };
-        if let Some(r) = t.lane().and_then(|lane| row_band(model, l, lane)) {
-            out.b.rect(Key::of(("heat-lanes", "band", n)), r, &RectStyle::fill(cx.ink(*role)).radius(st.row_band_radius));
-            if n == 0 {
-                out.b.rect(Key::of(("heat-lanes", "selected edge")), Rect::new(r.x0, r.y0, r.x0 + st.selected_edge, r.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
-            }
-        }
+    if let Some(r) = state.list.hover.as_ref().filter(|t| widget_core::Rows::position(&rows, *t).is_some()).and_then(LaneTarget::lane).and_then(|lane| row_band(model, l, lane)) {
+        widget_core::paint::band(out, Key::of(("heat-lanes", "band")), r, st.hover_band, cx);
     }
     select(out, body_slot(), None);
 }
@@ -362,7 +317,7 @@ fn over(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, o
         let x = hx.round();
         select(out, body_slot(), None);
         out.b.rect(Key::of(("heat-lanes", "crosshair")), Rect::new(x - half, g.rows_top, x + half, g.axis.y0), &RectStyle::fill(cx.ink(st.crosshair)));
-        draw_date_chip(Key::of(("heat-lanes", "hover-chip")), chip, cx.ink(st.hover_chip_plate), cx.ink(st.hover_chip_ink), false, cx, out);
+        date_chip::marks(Key::of(("heat-lanes", "hover-chip")), chip, Look::Hover, cx, out);
     }
     let dragging = state.drag.as_ref().is_some_and(|d| d.moved);
     if !dragging

@@ -175,12 +175,14 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     };
     assert_eq!(side("KRR#0", "margin"), Some(Cell::Value(Value::known(Fixed::from(3)))), "a spy's active operatives beside it");
     assert_eq!(side("KRR#0", "cap"), Some(Cell::Value(Value::known(Fixed::from(5)))), "out of its maximum");
-    assert_eq!(side("MNN#1", "trailing"), Some(known_text("No Agency")), "a country that has not created its agency says so");
-    assert!(matches!(side("PQQ#2", "trailing"), Some(c) if c == known_text("No Agency")), "as does one with no agency row");
+    for key in ["MNN#1", "PQQ#2"] {
+        assert!(matches!(side(key, "trailing"), Some(Cell::Text(TextValue::NotApplicable(why))) if why.as_str() == "No Agency"), "{key} has no agency to count operatives for");
+    }
     let said = |row: &str| widget_models::heat::matrix_facts::row(&model, model.rows.position(&RowKey::from(row)).unwrap());
     assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), ("No Agency".to_owned(), 1), "a country with no agency has no operatives to count: its row says so, never that its operatives were not recorded");
     assert_eq!(said("KRR#0").speech(), "Operatives 3 of 5", "a spy still counts its operatives");
     assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Operatives"));
+    assert_eq!(model.spec.0.margin.as_ref().and_then(|m| m.icon), Some(widget_data::icons::Icon::Spy));
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let held: Vec<&str> = model.columns.rows().iter().map(|r| r.key.as_str()).filter(|k| *k != "unknown").collect();
     assert_eq!(order, held, "one order on both axes, the unknown-target column last");
@@ -439,6 +441,8 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     assert_eq!(&*model.rows.columns()[chip_col].label, "Broken");
     assert_eq!((text_at("0>2", fact_col("Started")), text_at("0>2", chip_col)), (Some(day(0)), Some(day(0))), "its hover dates the attempt and the break");
     assert_eq!((text_at("0>1", fact_col("Started")), text_at("0>1", chip_col)), (Some(day(0)), None), "a cipher not broken has no break date");
+    let sub_col = model.rows.column(mcol::SUB);
+    assert!(sub_col.is_none_or(|c| text_at("0>1", c).is_none() && text_at("1>0", c).is_none()), "a cipher under its status heading does not repeat the status beneath its name");
 
     let chosen = |tag: &str, role: Option<&str>| {
         let mut given = vec![("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)]))];

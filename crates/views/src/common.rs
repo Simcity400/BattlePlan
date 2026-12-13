@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use widget_models::bars::{Bind, Who};
+use widget_data::format::format_shown;
 use widget_data::model::{RowKey, Table};
+use widget_data::{Format, Text, TextValue, Value};
 
 use crate::labels::Labels;
 use crate::{Beside, CountryScope, OptionKind, OptionSpec, Options, When};
@@ -17,6 +19,7 @@ pub fn top_choices(spec: &OptionSpec) -> &'static [u32] {
 pub const FOLLOW: OptionSpec = OptionSpec { name: "follow", label: "Always Show", kind: OptionKind::Country };
 pub const HIGHLIGHT: OptionSpec = OptionSpec { name: "highlight", label: "Highlight Selected Country", kind: OptionKind::Toggle { default: true } };
 pub const RANK_CHANGES: OptionSpec = OptionSpec { name: "rankChanges", label: "Rank Changes", kind: OptionKind::Toggle { default: true } };
+pub const NAMES: OptionSpec = OptionSpec { name: "countryNames", label: "Country Names", kind: OptionKind::Toggle { default: true } };
 pub const COUNTRIES: OptionSpec = OptionSpec { name: "countries", label: "Countries", kind: OptionKind::Countries };
 pub const COUNTRY: OptionSpec = OptionSpec { name: "country", label: "Country", kind: OptionKind::Country };
 
@@ -33,6 +36,16 @@ pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen Countries",
 
 pub const SHARED_TAG: &str = "More than one country holds this tag at this hour.";
 pub const COUNTRY_ABSENT: &str = "Country Not Present";
+
+pub fn banked_days(value: Option<&Value>) -> TextValue {
+    let days = value.and_then(Value::exact).and_then(|n| format_shown(n, &Format::Amount).ok());
+    let Some(days) = days else {
+        let why = value.and_then(Value::reason).cloned().unwrap_or_else(|| dataset::rows::reason("Banked days were not recorded"));
+        return TextValue::NotRecorded(why);
+    };
+    let unit = if days == "1" { "Day" } else { "Days" };
+    TextValue::Known(Text::new(format!("{days} {unit} Banked")).expect("a formatted day count"))
+}
 
 pub fn choose_country() -> crate::Blocked {
     use widget_data::body::{Action, Ask, Blocked};
@@ -54,6 +67,24 @@ pub fn drill_gone(label: &str) -> crate::Blocked {
     use widget_data::body::{Ask, Blocked};
     let why = if label.is_empty() { "This level is not in this recording.".to_owned() } else { format!("{label} is not in this recording.") };
     Blocked::Gone(Ask::titled(LEVEL_GONE).because(&why).offering(leave(label)))
+}
+
+pub fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64, widget_data::TextValue), crate::Blocked> {
+    let tag = options.country(COUNTRY.name).ok_or_else(choose_country)?;
+    let countries = match beside.of(&dataset::countries::COUNTRIES) {
+        Some(crate::Side::Read(state)) => state,
+        Some(crate::Side::Without(why)) => return Err(crate::not_recorded(why)),
+        None => return Err(crate::not_recorded("This view reads no country names (world.countries) at this hour".to_owned())),
+    };
+    if let Some(why) = &countries.missing {
+        return Err(crate::not_recorded(why));
+    }
+    let labels = Labels::of(beside);
+    match labels.slots(tag).as_slice() {
+        [slot] => Ok((*slot, labels.who(*slot).0)),
+        [] => Err(country_absent()),
+        _ => Err(shared_tag()),
+    }
 }
 
 pub fn country_absent() -> crate::Blocked {
@@ -157,6 +188,7 @@ pub fn countries(mut bind: Bind, options: &Options) -> Bind {
         bind.only = Some(chosen.iter().map(|tag| RowKey::new(tag.clone())).collect());
     }
     bind.followed = options.country(FOLLOW.name).map(RowKey::from);
+    bind.country_colours = options.country_colours().cloned();
     bind.emphasis = options.emphasis();
     bind.cues = options.cues();
     bind.legend = crate::chart::legend_at(options);

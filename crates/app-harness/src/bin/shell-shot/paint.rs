@@ -96,7 +96,7 @@ impl Painter<'_> {
             return Pose { centre, scale: h.press_scale, dy: 0.0, lift: h.press_lift };
         }
         match skin.hover {
-            Hover::Lift { raise, .. } if self.state.hovered == Some(ctl) => Pose { centre, scale: 1.0, dy: if raise { -h.raise } else { 0.0 }, lift: h.lift },
+            Hover::Lift { .. } if self.state.hovered == Some(ctl) => Pose { centre, scale: 1.0, dy: 0.0, lift: h.lift },
             _ => Pose { centre, ..Pose::REST },
         }
     }

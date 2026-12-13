@@ -214,6 +214,7 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
                 ("buildings", decoded.building(&held, "zz_any").map(drop)),
                 ("interface", decoded.gui_button_tooltip(&held, "zz_any", "zz_any").map(drop)),
                 ("medals", decoded.medal(&held, 0, "zz_any").map(drop)),
+                ("air ace on_actions", decoded.ace_event(&held, "zz_any").map(drop)),
                 ("operations", decoded.operation(&held, "zz_any").map(drop)),
                 ("ideologies", decoded.ideology(&held, "zz_any").map(drop)),
                 ("power balances", decoded.power_balance(&held, "zz_any").map(drop)),

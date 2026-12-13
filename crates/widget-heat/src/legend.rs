@@ -3,14 +3,14 @@ use std::borrow::Cow;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Color, Corners, GradientStyle, Hatch, Key, Point, Rect, RectStyle, ShapedText, Tween};
-use scene_style::{ColourRole, RampKind, StrokeRole};
+use scene_marks::{Color, Corners, GradientStyle, Key, Point, Rect, RectStyle, ShapedText, Tween};
+use scene_style::{ColourRole, RampKind};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
 use widget_core::model::Paint;
 use widget_core::series::{Dealt, SeriesColours};
 use widget_core::missing::{NOT_RECORDED, READ_IN_PART, RECORDING_GAP};
-use widget_core::paint::{hatch, ramp_id, swatch};
+use widget_core::paint::{Pattern, Swatch, draw_swatch, missing_cell_hatch, ramp_id};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
 use crate::scale::Ramp;
@@ -147,6 +147,15 @@ pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
 }
 
 impl Legend {
+    pub fn category_swatch(&self, key: &str) -> Option<Swatch> {
+        let entry = self.entries.iter().find(|e| e.id.as_deref() == Some(key))?;
+        match entry.look {
+            Sample::Fill(colour) => Some(Swatch::Legend(colour, Pattern::Solid)),
+            Sample::Outline(colour) if colour != Color::TRANSPARENT => Some(Swatch::Legend(colour, Pattern::Outlined)),
+            _ => None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ramp.is_none() && self.entries.is_empty() && self.states.is_empty() && self.unit.is_none()
     }
@@ -282,14 +291,35 @@ impl Placed {
     }
 }
 
+fn sample(look: Sample, cx: &Ctx<'_>) -> Option<Swatch> {
+    let (colour, pattern) = match look {
+        Sample::Fill(colour) => (colour, Pattern::Solid),
+        Sample::Shade(Ramp::Status, t) => (status_colour(t, cx), Pattern::Solid),
+        Sample::Shade(ramp, t) => (cx.tokens.ramp(kind_of(ramp)).at(t).into(), Pattern::Solid),
+        Sample::Hatch => (cx.ink(cx.styles.missing.hatch_line), Pattern::Missing),
+        Sample::Missing => (cx.ink(cx.styles.missing.hatch_line), Pattern::MissingCell),
+        Sample::Unaccounted => (cx.ink(cx.styles.missing.hatch_ground), Pattern::Solid),
+        Sample::Outline(colour) => {
+            let ink = if colour == Color::TRANSPARENT { cx.ink(cx.styles.heat_lanes.track_ground) } else { colour };
+            (ink, Pattern::Outlined)
+        }
+        Sample::Own => (cx.ink(cx.styles.heat_matrix.own_mark), Pattern::Dot),
+        Sample::Blank => return None,
+    };
+    Some(Swatch::Legend(colour, pattern))
+}
+
 fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core::paint::LegendEntry> {
-    let names: Vec<&str> = all.get(shown..)?.iter().filter_map(|i| if let Item::Entry(e) = i { Some(e.label.as_str()) } else { None }).collect();
+    let folded = all.get(shown..).filter(|items| !items.is_empty())?;
     let cap = usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX);
-    let mut listed: Vec<String> = names.iter().take(cap).map(|&n| n.to_owned()).collect();
-    if names.len() > cap {
-        listed.push(more(names.len() - cap));
-    }
-    (shown < all.len()).then(|| widget_core::paint::legend_more(all.len() - shown, listed))
+    let rows = folded.iter().map(|item| match item {
+        Item::Entry(e) => {
+            let look = if e.hidden { Sample::Outline(cx.ink(cx.styles.legend.hidden_ink)) } else { e.look };
+            widget_core::paint::legend_row(&e.label, sample(look, cx), None)
+        }
+        Item::Ramp(ramp) => widget_core::paint::legend_row(format!("{} – {}", ramp.low.0, ramp.high.0), None, None),
+    });
+    Some(widget_core::paint::legend_more(folded.len(), rows, cap, cx))
 }
 
 struct Pen<'a, 'c> {
@@ -411,11 +441,9 @@ pub fn place_column(legend: &Legend, rect: Rect, row_h: f32, step: f32, ramp_rad
 
 pub fn missing_hatch<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: impl Into<Tween<Rect>>, radius: f32, cx: &Ctx<'_>) {
     let rect = rect.into();
-    let m = &cx.styles.missing;
-    if rect.to.width().min(rect.to.height()) < m.cell_hatch_min {
-        return;
+    if let Some(hatch) = missing_cell_hatch(rect.to, radius, cx) {
+        out.b.hatch(key, rect, &hatch);
     }
-    out.b.hatch(key, rect, &Hatch { pitch: m.cell_hatch_pitch, width: cx.stroke(StrokeRole::Hatch), radius, line: cx.ink(m.hatch_line), ground: Color::TRANSPARENT });
 }
 
 fn status_bar<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, cx: &Ctx<'_>) {
@@ -429,11 +457,8 @@ fn status_bar<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f
 }
 
 pub fn own_mark<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, cx: &Ctx<'_>) {
-    let st = &cx.styles.heat_matrix;
-    out.b.rect(key, rect, &RectStyle::fill(cx.ink(st.track_ground)).radius(radius));
-    let d = st.own_dot.min(rect.width()).min(rect.height());
-    let dot = Rect::from_size((rect.x0 + f32::midpoint(rect.width(), -d)).round(), (rect.y0 + f32::midpoint(rect.height(), -d)).round(), d, d);
-    out.b.rect(key.child("dot"), dot, &RectStyle::fill(cx.ink(st.own_mark)).radius(d));
+    let dot = Swatch::Legend(cx.ink(cx.styles.heat_matrix.own_mark), Pattern::Dot);
+    draw_swatch(&mut out.b, key, rect, dot, radius, cx);
 }
 
 pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ctx<'_>) {
@@ -465,20 +490,12 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                 }
             }
             Mark::Swatch { rect, look } => match look {
-                Sample::Fill(c) => out.b.rect(k, *rect, &RectStyle::fill(*c).radius(radius)),
                 Sample::Shade(ramp, t) => out.b.rect(k, *rect, &shade(*ramp, *t, cx).radius(radius)),
-                Sample::Hatch => out.b.hatch(k, *rect, &hatch(cx, radius)),
-                Sample::Missing => {
-                    out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx));
-                    missing_hatch(out, k.child("hatch"), *rect, radius, cx);
+                _ => {
+                    if let Some(mark) = sample(*look, cx) {
+                        draw_swatch(&mut out.b, k, *rect, mark, radius, cx);
+                    }
                 }
-                Sample::Unaccounted => out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
-                Sample::Outline(c) => {
-                    let line = if *c == Color::TRANSPARENT { cx.ink(cx.styles.heat_lanes.track_ground) } else { *c };
-                    out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), line));
-                }
-                Sample::Own => own_mark(out, k, *rect, radius, cx),
-                Sample::Blank => {}
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Strike { from: (x0, x1), y, ink } => out.b.line(k, (Point::new(*x0, *y), Point::new(*x1, *y)), cx.hairline(), *ink),

@@ -52,15 +52,17 @@ pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_
 
 fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
     match m {
-        Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
+        Mark::Band(rect) => widget_core::paint::band(out, at, *rect, cx.styles.timeline.hover_band, cx),
+        Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).grained().radius(*radius)),
         Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
         Mark::Stripes { rect, radius } => out.b.hatch(at, *rect, &widget_core::paint::stripes(cx, *radius)),
         Mark::Line { ends, width, ink } => out.b.line(at, *ends, *width, *ink),
         Mark::Text { origin, text, ink } => out.b.text(at, *origin, text, *ink),
         Mark::Art { rect, art: a, radius, alone: false } => art(out, at, *rect, a, *radius, cx),
         Mark::Art { rect, art: a, radius, alone: true } => art_alone(out, at, *rect, a, *radius, cx),
+        Mark::Plated { rect, art: a } => widget_core::art::plated(out, at, *rect, a, cx),
         Mark::Ring { rect } => focus_ring(out, at, *rect, cx),
-        Mark::Plate { rect, radius, ink, edge } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius).stroke(cx.hairline(), *edge)),
+        Mark::Chip(chip) => widget_core::date_chip::marks(at, chip, widget_core::date_chip::Look::Playhead, cx, out),
         Mark::Diamond { centre, half, fill, edge, stroke } => diamond(out, at, *centre, *half, (*fill, *edge), *stroke),
         Mark::Own(_) | Mark::Area { .. } | Mark::Node { .. } | Mark::Shown { .. } => {}
     }
@@ -100,7 +102,8 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
     let bottom = geo.rows_top + l.whole;
     let window = Window { px: geo.plot, data: Tween::new(data(l, l.window), data(l, l.next_window.unwrap_or(l.window))), origin: 0.0 };
     out.domain(Domain { key: lanes_y(), target: (0.0, 1.0), data: Tween::from((0.0, 1.0)) });
-    out.node(Node::new(list_key(), Role::List, Rect::new(body.x0, geo.rows_top, body.x1, bottom)).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(list_key(), Role::List, Rect::new(body.x0, geo.rows_top, body.x1, bottom)).clocked());
     if let Some((r, entries, stamp)) = &l.legend {
         out.still();
         let key = Key::of(("timeline", "legend"));
@@ -167,4 +170,5 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
     out.group(playhead, l.playhead.stamp, |out| draw(out, playhead.child("marks"), &l.playhead.marks, cx));
     out.b.set_clip(ClipId::WIDGET);
     out.still();
+    widget_core::frame::row_rail(Key::of(("timeline", "rail")), body.with_y(geo.rows_top, geo.rows_top + geo.viewport), l.scroll, &l.rows(model), cx, out);
 }

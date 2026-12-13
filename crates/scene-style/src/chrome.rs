@@ -4,7 +4,6 @@ impl ChromeStyle {
     pub fn floating(self) -> Self {
         Self {
             button_band: self.menu_control_band,
-            tab_track_band: self.menu_control_band,
             tab_selected_band: self.menu_selected_band,
             control_line: self.menu_control_line,
             switch_band: self.menu_switch_band,
@@ -23,7 +22,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_controls_draw_as_the_page_s_in_light_and_without_outlines_in_dark() {
+    fn floating_controls_share_page_outlines_and_keep_the_switch_accent_in_both_schemes() {
         let page = FamilyStyles::at(Scale::ONE).chrome;
         let floating = page.floating();
         let swapped = |c: &ChromeStyle| [c.button_band, c.tab_track_band, c.tab_selected_band, c.control_line, c.switch_band, c.switch_line];
@@ -35,11 +34,17 @@ mod tests {
             }
         }
         let dark = Tokens::resolve(Theme::dark(), Scale::ONE);
-        for line in [floating.control_line, floating.switch_line] {
-            assert_eq!(dark.colour(line).alpha, 0.0, "{line:?} draws no outline in a dark menu");
+        assert_eq!(dark.colour(floating.control_line), dark.colour(page.control_line));
+        assert!(dark.colour(floating.control_line).alpha > 0.0);
+        assert_eq!(dark.colour(floating.switch_line).alpha, 0.0);
+        for theme in [Theme::light(), Theme::dark(), &custom] {
+            let tokens = Tokens::resolve(theme, Scale::ONE);
+            assert_eq!(tokens.colour(floating.switch_on_band), tokens.colour(ColourRole::Accent));
+            for c in [&page, &floating] {
+                let track = tokens.colour(c.tab_track_band).over(tokens.colour(c.overlay_ground));
+                let selected = tokens.colour(c.tab_selected_band).over(track);
+                assert_ne!(selected.srgb, track.srgb, "the selected segment stands out from its track");
+            }
         }
-        assert_eq!(dark.colour(floating.switch_on_band), dark.colour(page.switch_on_band), "a dark menu's switch is on in the page's switch fill");
-        let light = Tokens::resolve(Theme::light(), Scale::ONE);
-        assert_eq!(dark.colour(page.switch_on_band).srgb, light.colour(ColourRole::Accent).srgb, "a dark switch is on in the light theme's deeper accent, not dark's lighter one");
     }
 }

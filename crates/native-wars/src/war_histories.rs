@@ -198,15 +198,15 @@ struct WarEntry {
     sides: [Vec<Member>; 2],
 }
 
-struct Replayed {
-    runs: Vec<Run>,
+pub(crate) struct Replayed {
+    pub(crate) runs: Vec<Run>,
     gaps: Vec<Gap>,
     first: i32,
     hour: i32,
     dark: bool,
 }
 
-fn replay(slice: &Slice, hour: i32) -> Result<Replayed, String> {
+pub(crate) fn replay(slice: &Slice, hour: i32) -> Result<Replayed, String> {
     if !matches!(slice.window.base, Base::History { .. }) {
         return Err(NOT_HISTORY.to_owned());
     }

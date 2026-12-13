@@ -5,7 +5,7 @@ use scene_style::{ChromeStyle, Tokens};
 use crate::metrics::{self, Density};
 use crate::state::Availability;
 use crate::text::{colour, radius, rich_text};
-use crate::{access, focus};
+use crate::{access, focus, scene};
 
 pub fn roving(ctx: &egui::Context, ids: &[Id], selected: Option<usize>) -> Option<usize> {
     let focused = ctx.memory(|memory| memory.focused())?;
@@ -42,15 +42,14 @@ fn faces<T: PartialEq + Copy>(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, den
     let face = metrics::segment(c, density);
     let corner = radius(tokens, c.chip_radius);
     let group = ui.unique_id();
-    let galleys: Vec<_> = options.iter().map(|(value, label)| {
-        let ink = if *value == current { c.tab_selected_ink } else { c.tab_ink };
-        egui::WidgetText::from(rich_text(tokens, *label, c.tab_font, colour(tokens, ink))).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
+    let galleys: Vec<_> = options.iter().map(|(_, label)| {
+        egui::WidgetText::from(rich_text(tokens, *label, c.tab_font, egui::Color32::PLACEHOLDER)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
     }).collect();
     let widths: Vec<f32> = galleys.iter().map(|galley| (galley.size().x + face.pad_x + face.pad_x).max(face.face)).collect();
     let gaps = face.gap * options.len().saturating_sub(1) as f32;
     let width = widths.iter().sum::<f32>() + gaps + face.track_pad + face.track_pad;
     let (track, _) = ui.allocate_exact_size(Vec2::new(width, face.track()), Sense::hover());
-    ui.painter().rect_filled(track, corner, colour(tokens, c.tab_track_band));
+    ui.painter().rect_filled(track, radius(tokens, c.control_radius), colour(tokens, c.tab_track_band));
     let open = availability.open();
     let fade = if open { 1.0 } else { c.disabled_opacity };
     let selected = options.iter().position(|(value, _)| *value == current);
@@ -64,11 +63,15 @@ fn faces<T: PartialEq + Copy>(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, den
         let on = *value == current;
         let ring = focus::ring(&response);
         if on {
+            if open {
+                crate::style::control_shadow(ui.painter(), tokens, rect, corner);
+            }
             ui.painter().rect_filled(rect, corner, colour(tokens, c.tab_selected_band).gamma_multiply(fade));
         } else if open && (response.hovered() || ring) {
             ui.painter().rect_filled(rect, corner, colour(tokens, c.row_hover_band));
         }
-        let ink = colour(tokens, if on { c.tab_selected_ink } else { c.tab_ink }).gamma_multiply(fade);
+        let live = scene::Live { hovered: response.hovered(), ring, held: !open, ..Default::default() };
+        let ink = colour(tokens, scene::segment_ink(c, on, live)).gamma_multiply(fade);
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
         if ring {
             focus::paint_ring(ui, tokens, rect, corner, false);

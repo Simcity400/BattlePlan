@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use app_shell::details::leaders::{
     self, Hit, Leaders, PIN_HISTORY_CHANGED, PIN_NO_CAMPAIGN, PIN_NO_REFERENCE, PIN_NO_WIDGET, PIN_NOT_FROM_WIDGET, PIN_OUTSIDE_HISTORY,
-    PIN_UNRECORDED_TIME, configure_pinned, opens_following, plan_pin,
+    PIN_UNRECORDED_TIME, configure_pinned, plan_pin,
 };
-use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Read, Shown};
+use app_state::details::{Area, Clock, DetailId, Details, DetailsEvent, Opening, Origin, Read, Shown};
 use app_state::settings::DossierColumns;
 use app_state::layout::{Change, OptionValue, PageId, PlacementId, TimeMode, ViewRef, fresh_placement};
 use app_state::pages::{Pages, PagesEffect, PagesEvent};
@@ -172,7 +172,7 @@ impl Bench {
         self.details = Details::default();
         self.details.step(DetailsEvent::Shown(Some(shown())));
         self.details.step(DetailsEvent::Viewport(viewport));
-        let _ = self.leaders.follow(&self.details, None, &mut self.renderer);
+        let _ = self.leaders.follow(&self.details, &mut self.renderer);
         self.leaders = Leaders::default();
     }
 
@@ -192,11 +192,10 @@ impl Bench {
             parent: None,
             pauses: spec.pauses,
             playing: false,
+            clock: if follow { Clock::Playhead } else { Clock::Fixed },
         };
         self.details.step(DetailsEvent::Open(opening));
-        let id = self.details.top().expect("opened").id;
-        self.leaders.set_initial_follow(id, follow);
-        id
+        self.details.top().expect("opened").id
     }
 
     fn sync(&mut self, recording: Option<&Recording>, pages: &Pages) {
@@ -216,7 +215,7 @@ impl Bench {
                 self.ppp,
                 1,
                 &|_: &str| None,
-                |window, held| plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, active, pages),
+                |window, held| plan_pin(&held.subject, window.clock == Clock::Playhead, held.hour, window.from, window_shown, active, pages),
             )
             .expect("commander dossier draws");
     }
@@ -229,13 +228,13 @@ fn commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_la
     let id = bench.open("101", 25, generals_id, false);
     assert_eq!(bench.leaders.find_for_widget(&bench.details, generals_id), Some(id));
 
-    let wanted_a = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    let wanted_a = bench.leaders.follow(&bench.details, &mut bench.renderer);
     assert_eq!(wanted_a.len(), 1);
     assert_eq!((wanted_a[0].subject.as_str(), wanted_a[0].hour), ("101", 25));
     let ticket_a = wanted_a[0].ticket;
 
-    assert!(bench.leaders.switch_commander(id, "202".into(), Some(25), None));
-    let wanted_b = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    assert!(bench.leaders.switch_commander(id, "202".into()));
+    let wanted_b = bench.leaders.follow(&bench.details, &mut bench.renderer);
     assert_eq!(wanted_b.len(), 1);
     assert_eq!(wanted_b[0].subject.as_str(), "202");
     let ticket_b = wanted_b[0].ticket;
@@ -253,7 +252,7 @@ fn commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_la
     assert!(node_names.contains(&leaders::PREV_NAME) && node_names.contains(&leaders::NEXT_NAME), "switcher buttons are published");
 
     assert!(bench.leaders.step_commander(id, 1), "stepping commander cycles back to the army general");
-    let wanted_back = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    let wanted_back = bench.leaders.follow(&bench.details, &mut bench.renderer);
     assert_eq!(wanted_back.len(), 1);
     assert_eq!(wanted_back[0].subject.as_str(), "101");
     assert!(bench.leaders.loaded(id, wanted_back[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 25))));
@@ -277,7 +276,7 @@ fn the_columns_setting_resizes_each_dossier_once_and_lays_traits_beside_trait_ex
     let (pages, generals_id) = army_pages();
     bench.reset(Area::new(0.0, 40.0, 1600.0, 960.0));
     let id = bench.open("101", 25, generals_id, false);
-    let wanted = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    let wanted = bench.leaders.follow(&bench.details, &mut bench.renderer);
     bench.leaders.loaded(id, wanted[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 25)));
     bench.sync(Some(&rec), &pages);
     assert!(bench.leaders.take_resizes().is_empty(), "a dossier opened at the One size keeps it");
@@ -369,7 +368,7 @@ fn pin_as_widget_refuses_by_name_without_a_valid_history(bench: &mut Bench) {
 
     bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0));
     let id = bench.open("101", 45, generals_id, false);
-    let wanted = bench.leaders.follow(&bench.details, Some(45), &mut bench.renderer);
+    let wanted = bench.leaders.follow(&bench.details, &mut bench.renderer);
     bench.leaders.loaded(id, wanted[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 45)));
     bench.sync(Some(&rec), &pages);
     let windows = bench.leaders.access(&bench.details, 1.0);
@@ -378,28 +377,36 @@ fn pin_as_widget_refuses_by_name_without_a_valid_history(bench: &mut Bench) {
     assert_eq!(pin_node.name, format!("Can’t pin: {PIN_UNRECORDED_TIME}"));
 }
 
-fn follow_toggle_tracks_playback_holds_hour_when_paused_and_retains_no_colour_target(bench: &mut Bench) {
+fn a_dossier_takes_its_widgets_time_and_retains_no_colour_target(bench: &mut Bench) {
     let rec = recording_with_gap();
     let (pages, generals_id) = army_pages();
-    assert!(opens_following(Some(TimeMode::Follow), 25, false, 30));
-    assert!(!opens_following(Some(TimeMode::Pin(25)), 25, true, 30));
 
     bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0));
     let before = bench.renderer.memory();
-    let id = bench.open("101", 25, generals_id, true);
-    let w1 = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    let live = bench.open("101", 25, generals_id, true);
+    let w1 = bench.leaders.follow(&bench.details, &mut bench.renderer);
     assert_eq!(w1[0].hour, 25);
-    bench.leaders.loaded(id, w1[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 25)));
-
-    let w2 = bench.leaders.follow(&bench.details, Some(30), &mut bench.renderer);
+    bench.leaders.loaded(live, w1[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 25)));
+    bench.details.step(DetailsEvent::Playhead(30));
+    let w2 = bench.leaders.follow(&bench.details, &mut bench.renderer);
     assert_eq!(w2.len(), 1);
-    assert_eq!(w2[0].hour, 30, "a following dossier advances with the campaign playhead");
-    bench.leaders.loaded(id, w2[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 30)));
+    assert_eq!(w2[0].hour, 30, "a dossier from a live widget moves with the timeline");
+    bench.details.step(DetailsEvent::Playhead(31));
+    assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty(), "the hour moving on while a read is in flight asks nothing more");
+    assert!(bench.leaders.loaded(live, w2[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 30))), "the read in flight is never superseded");
+    assert_eq!(bench.leaders.dossier(live).map(|dossier| dossier.hour), Some(30), "the newest finished read shows while the next is asked");
+    let w3 = bench.leaders.follow(&bench.details, &mut bench.renderer);
+    assert_eq!(w3.iter().map(|wanted| wanted.hour).collect::<Vec<_>>(), [31], "once it lands the latest hour is asked");
+    assert_eq!(bench.leaders.dossier(live).map(|dossier| dossier.hour), Some(30), "and the last picture stays until that reply");
 
-    assert!(bench.leaders.toggle_follow(id, Some(30)));
-    assert!(!bench.leaders.get(id).unwrap().following);
-    let w3 = bench.leaders.follow(&bench.details, Some(60), &mut bench.renderer);
-    assert!(w3.is_empty(), "a paused dossier holds its hour as the campaign moves on");
+    bench.details.step(DetailsEvent::Close(live));
+    let _ = bench.leaders.follow(&bench.details, &mut bench.renderer);
+    let id = bench.open("101", 30, generals_id, false);
+    let w3 = bench.leaders.follow(&bench.details, &mut bench.renderer);
+    assert_eq!(w3[0].hour, 30);
+    bench.leaders.loaded(id, w3[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 30)));
+    bench.details.step(DetailsEvent::Playhead(60));
+    assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty(), "a dossier from a pinned widget keeps its hour as the timeline moves");
     assert_eq!(bench.leaders.get(id).unwrap().hour, 30);
 
     bench.sync(Some(&rec), &pages);
@@ -485,7 +492,7 @@ fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stal
     let (pages, generals_id) = army_pages();
     bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0));
     let id = bench.open(&subject(1), 35, generals_id, false);
-    let wanted = bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer);
+    let wanted = bench.leaders.follow(&bench.details, &mut bench.renderer);
     assert_eq!(wanted.len(), 1, "the first picture is one ask");
     let live = bench.leaders.reading(id, branch, || native.window_live(branch)).expect("the window is open").unwrap();
     let again = bench.leaders.reading(id, branch, || panic!("the window keeps its own handle")).unwrap().unwrap();
@@ -497,11 +504,11 @@ fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stal
     assert_eq!(counts.hours_read, 1, "the first picture reads one hour of the recording's tables, not a replay: {counts:?}");
     assert_eq!(counts.hours_fed, 0, "nothing is folded for the first picture: {counts:?}");
     assert!(bench.leaders.loaded(id, wanted[0].ticket, read));
-    assert!(bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer).is_empty(), "the same commander and hour ask nothing again");
+    assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty(), "the same commander and hour ask nothing again");
     assert_eq!(on.counts(), counts);
 
-    assert!(bench.leaders.switch_commander(id, subject(2), Some(35), None));
-    let switched = bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer);
+    assert!(bench.leaders.switch_commander(id, subject(2)));
+    let switched = bench.leaders.follow(&bench.details, &mut bench.renderer);
     let stale = leaders::read_dossier(&live, &subject(1), 35);
     assert!(!bench.leaders.loaded(id, wanted[0].ticket, stale), "a reply for the earlier commander is rejected");
     assert!(bench.leaders.loaded(id, switched[0].ticket, leaders::read_dossier(&live, &switched[0].subject, switched[0].hour)));
@@ -510,7 +517,7 @@ fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stal
 
     drop((live, again, on));
     bench.details.step(DetailsEvent::Close(id));
-    assert!(bench.leaders.follow(&bench.details, Some(35), &mut bench.renderer).is_empty());
+    assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty());
     assert!(!bench.leaders.has(id));
     assert!(handle.upgrade().is_none(), "the closed window's own handle on the reader is released");
     assert!(native.reader().interest_held().is_empty(), "a closed dossier leaves no interest on the reader");
@@ -523,6 +530,6 @@ fn commander_dossier_windows_switch_layout_pin_follow_and_read_on_one_renderer()
     the_columns_setting_resizes_each_dossier_once_and_lays_traits_beside_trait_experience(&mut bench);
     pin_as_widget_succeeds_with_valid_history_for_following_and_pinned_states();
     pin_as_widget_refuses_by_name_without_a_valid_history(&mut bench);
-    follow_toggle_tracks_playback_holds_hour_when_paused_and_retains_no_colour_target(&mut bench);
+    a_dossier_takes_its_widgets_time_and_retains_no_colour_target(&mut bench);
     a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stale_reply_and_leaves_no_interest_when_closed(&mut bench);
 }

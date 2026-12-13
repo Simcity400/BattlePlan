@@ -13,8 +13,11 @@ pub use viewer_playback::{on_reader, reader_frames};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
-pub fn game_map_scale(user: &Path) -> (f32, Option<String>) {
-    let display = content_reader_settings::settings::read_display(user).map_err(|error| error.to_string());
+pub fn game_map_scale(user: &Path, game: Option<&Path>) -> (f32, Option<String>) {
+    let display = game
+        .ok_or_else(|| std::io::Error::other(dashboard_core::map_settings::NO_GAME_FOLDER))
+        .and_then(|game| engine_executable::executable_tables::or_installed(game, || content_reader_settings::settings::read_display(user)))
+        .map_err(|error| error.to_string());
     let monitors = content_reader_settings::settings::desktops().map_err(|error| error.to_string());
     viewer_gpu::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
 }
@@ -233,6 +236,7 @@ pub struct View {
     pub scrubbing: bool,
     pub apart: bool,
     pub reveal: f32,
+    pub corner: f32,
     pub text: f32,
 }
 
@@ -635,6 +639,7 @@ impl Map {
         held.viewer.chrome_apart = view.apart;
         held.viewer.host_canvas = held.canvas;
         held.viewer.reveal_seconds = view.reveal;
+        held.viewer.corner = view.corner / view.pixels_per_point.max(f32::EPSILON);
         held.viewer.text_scale = viewer_combat::TextScale(view.text);
         if let Some(sample) = view.sample {
             held.viewer.follow_sample(sample);
@@ -679,7 +684,7 @@ impl Map {
         let mut shapes = output.shapes;
         shapes.insert(0, egui::epaint::ClippedShape {
             clip_rect: rect,
-            shape: egui::Shape::rect_filled(rect, 0.0, opaque(clear)),
+            shape: egui::Shape::rect_filled(rect, viewer_runtime::map_frame::top_left(held.viewer.corner), opaque(clear)),
         });
         let mut primitives = held.ctx.tessellate(shapes, output.pixels_per_point);
         within(&mut primitives, rect);
@@ -721,10 +726,6 @@ impl Map {
 
     pub fn set_export(&mut self, projection: Option<f32>) {
         self.held().viewer.set_export(projection);
-    }
-
-    pub fn has_apart(&self) -> bool {
-        self.0.as_ref().is_some_and(|held| held.apart.is_some())
     }
 
     pub fn apart_bounds(&self) -> Option<egui::Rect> {

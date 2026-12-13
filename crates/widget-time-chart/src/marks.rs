@@ -201,7 +201,11 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     let (labels, leaders) = if l.labels.is_empty() {
         (Vec::new(), Vec::new())
     } else {
-        let leader = |e: &EndLabel| Some(Leader { key: Key::of((l.stacked.ns, "leader", e.key.as_str())), x: plot.x1 + st.leader_inset, min: st.leader_min_gap });
+        let leader = |e: &EndLabel| Some(Leader {
+            key: Key::of((l.stacked.ns, "leader", e.key.as_str())),
+            x: plot.x1 + if e.value_only { 0.0 } else { st.leader_inset },
+            min: if e.value_only { 0.0 } else { st.leader_min_gap },
+        });
         let items: Vec<StackItem> = l.labels.iter().map(|e| StackItem { key: Key::of((l.stacked.ns, "label", e.key.as_str())), x: l.label_x, anchor: e.anchor, height: st.end_label_height, leader: leader(e) }).collect();
         let keys = items.iter().map(|i| i.key).collect();
         let leaders = items.iter().map(|i| i.leader.map(|d| d.key)).collect();
@@ -360,7 +364,7 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     for (i, p) in col.parts.iter().enumerate().filter(|(_, p)| p.hi > p.lo) {
         let edges = BandEdges { a0: p.hi, a1: p.lo, b0: p.hi, b1: p.lo };
         out.eased(Eased::band(key.child((i, "eased")), bars, Tween::from(edges)));
-        out.b.band(key.child(i), s.bar, edges, &BandStyle::solid(p.colour.with_alpha(p.opacity * faded)));
+        out.b.band(key.child(i), s.bar, edges, &BandStyle::grained(p.colour.with_alpha(p.opacity * faded)));
         out.b.select_slot(bars);
     }
 }
@@ -411,7 +415,7 @@ fn readout(l: &ChartLayout, r: &crate::layout::Readout, cx: &Ctx<'_>, out: &mut 
         out.b.text(k.child("figure"), Point::new(r.rect.x0.round(), y), &r.figure, cx.ink(st.value_ink));
         out.b.text(k.child("said"), Point::new((r.rect.x0 + r.figure.width + st.end_label_offset).round(), y), &r.said, cx.ink(st.tick_ink));
     });
-    out.node(Node::new(k.child("button"), Role::Button, r.rect).name(widget_core::frame::EXPAND.to_owned()).value(r.spoken.clone(), r.spoken.clone()));
+    out.node(Node::new(k.child("label"), Role::Label, r.rect).name(r.spoken.clone()).hour(l.hour));
 }
 
 pub(crate) fn says_nothing(l: &ChartLayout) -> bool {
@@ -558,8 +562,8 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.group(Key::of((l.stacked.ns, "g", "dots")), stamps.dots, |out| dots(l, &slots, cx, out));
     }
     out.group(Key::of((l.stacked.ns, "g", "tlabels")), stamps.tlabels, |out| tlabels(l, &slots, cx, out));
-    if let Some(chip) = &l.playhead {
-        out.group(Key::of((l.stacked.ns, "g", "playhead")), stamps.playhead, |out| playhead(l, chip, cx, out));
+    if l.playhead.is_some() {
+        out.group(Key::of((l.stacked.ns, "g", "playhead")), stamps.playhead, |out| playhead(l, cx, out));
     }
     if let Some((lane, clip)) = slots.lane {
         out.b.set_clip(clip);
@@ -569,7 +573,9 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if cx.styles.time_chart.show_end_labels {
         for ((e, slot), leader) in l.labels.iter().zip(&slots.labels).zip(&slots.leaders) {
             out.group(Key::of((l.stacked.ns, "g", "who", e.key.as_str())), e.who, |out| {
-                who(e, *slot, l.stacked, cx, out);
+                if !e.value_only {
+                    who(e, *slot, l.stacked, cx, out);
+                }
                 if let Some(leader) = leader {
                     lead(e, *leader, l.stacked.ns, cx, out);
                 }
@@ -585,7 +591,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         out.group(Key::of((l.stacked.ns, "g", "hover")), stamps.hover, |out| hover(l, &slots, cx, out));
         out.b.set_clip(ClipId::WIDGET);
         if let Some(chip) = h.chip.as_ref().filter(|_| l.stacked.dates) {
-            out.group(Key::of((l.stacked.ns, "g", "hover-chip")), stamps.hover, |out| date_chip(Key::of((l.stacked.ns, "hover-chip")), chip, cx.ink(cx.styles.time_chart.hover_chip_plate), cx.ink(cx.styles.time_chart.hover_chip_ink), false, cx, out));
+            out.group(Key::of((l.stacked.ns, "g", "hover-chip")), stamps.hover, |out| {
+                out.still();
+                widget_core::date_chip::marks(Key::of((l.stacked.ns, "hover-chip")), chip, widget_core::date_chip::Look::Hover, cx, out);
+            });
         }
     }
     semantics(model, l, out);
@@ -769,37 +778,48 @@ fn who_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTa
     let row = (-f32::midpoint(h, 0.0), h);
     if let Some(a) = &e.art {
         let r = Rect::from_size(0.0, (-f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
-        if e.name.is_some() {
+        if e.opacity < 1.0 {
+            widget_core::art::art_toned(out, k.child("art"), r, a, widget_core::art::flag_radius(cx), widget_core::flag::Tone { grey: 0.0, opacity: e.opacity }, cx);
+        } else if e.name.is_some() {
             flag(out, k.child("art"), r, a, cx);
         } else {
             flag_alone(out, k.child("art"), r, a, cx);
         }
     } else {
         let sw = cx.styles.legend.swatch;
-        out.b.rect(k.child("swatch"), Rect::from_size(0.0, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(e.colour).radius(cx.radius(RadiusRole::Mark)));
+        out.b.rect(k.child("swatch"), Rect::from_size(0.0, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(faded(e.colour, e.opacity)).radius(cx.radius(RadiusRole::Mark)));
     }
     if let Some(sample) = e.sample {
         let x = sample_x(e, cx);
         let ends = (Point::new(x, 0.0), Point::new(x + cx.styles.time_chart.end_label_sample, 0.0));
         let width = cx.stroke(cx.styles.time_chart.series_stroke);
         match sample {
-            crate::layout::Sample::Solid => out.b.line(k.child("sample"), ends, width, e.colour),
-            crate::layout::Sample::Dashed(dash) => out.b.dashed(k.child("sample"), ends, width, e.colour, dash, 0.0),
+            crate::layout::Sample::Solid => out.b.line(k.child("sample"), ends, width, faded(e.colour, e.opacity)),
+            crate::layout::Sample::Dashed(dash) => out.b.dashed(k.child("sample"), ends, width, faded(e.colour, e.opacity), dash, 0.0),
         }
     }
     if let Some(n) = &e.name {
-        out.b.text(k.child("name"), Point::new(label_x(e, cx).0.round(), baseline(row.0, row.1, n)), n, cx.ink(cx.styles.time_chart.name_ink));
+        out.b.text(k.child("name"), Point::new(label_x(e, cx).0.round(), baseline(row.0, row.1, n)), n, faded(cx.ink(cx.styles.time_chart.name_ink), e.opacity));
     }
+}
+
+fn faded(colour: Color, opacity: f32) -> Color {
+    colour.with_alpha(opacity * f32::from(colour.a()) / f32::from(u8::MAX))
 }
 
 fn lead(e: &EndLabel, slot: Key, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
-    let reach = (st.end_label_offset - st.leader_inset - st.leader_gap).max(0.0);
+    let inset = if e.value_only { 0.0 } else { st.leader_inset };
+    let reach = (st.end_label_offset - inset - st.leader_gap).max(0.0);
     let bend = reach * st.leader_bend_ratio;
-    let ink = cx.ink(st.leader_line);
+    let ink = if e.value_only { faded(e.colour, e.opacity) } else { cx.ink(st.leader_line) };
     out.b.select_slot(slot);
     let k = Key::of((ns, "leader-marks", e.key.as_str()));
     let (start, out_of, into, end) = (Point::new(0.0, 0.0), Point::new(bend, 0.0), Point::new(reach - bend, 1.0), Point::new(reach, 1.0));
+    if e.value_only && let Some(crate::layout::Sample::Dashed(dash)) = e.sample {
+        out.b.dashed(k.child("across"), (start, end), cx.hairline(), ink, dash, 0.0);
+        return;
+    }
     out.b.line(k.child("out"), (start, out_of), cx.hairline(), ink);
     out.b.line(k.child("across"), (out_of, into), cx.hairline(), ink);
     out.b.line(k.child("in"), (into, end), cx.hairline(), ink);
@@ -818,8 +838,8 @@ fn label_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<Chart
     let h = cx.styles.time_chart.end_label_height;
     let k = Key::of((ns, "label-marks", e.key.as_str()));
     let row = (-f32::midpoint(h, 0.0), h);
-    let x = label_x(e, cx).1;
-    out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, e.value_ink);
+    let x = if e.value_only { 0.0 } else { label_x(e, cx).1 };
+    out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, faded(e.value_ink, e.opacity));
 }
 
 fn legend_entries(out: &mut Out<ChartTarget>, ns: &'static str, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], at: widget_core::legend_at::LegendAt, cx: &Ctx<'_>) {
@@ -828,7 +848,7 @@ fn legend_entries(out: &mut Out<ChartTarget>, ns: &'static str, rect: Rect, entr
     for (i, ((target, r), entry)) in placed.iter().zip(entries).enumerate() {
         out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
         if let Some(id) = &entry.id {
-            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &widget_core::legend_toggle::spoken(entry), entry.hidden));
+            out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &widget_core::legend_toggle::spoken(entry), id, entry.hidden));
         }
     }
     let said = &entries[placed.len().min(entries.len())..];
@@ -840,7 +860,7 @@ fn legend_entries(out: &mut Out<ChartTarget>, ns: &'static str, rect: Rect, entr
     }
 }
 
-fn playhead(l: &ChartLayout, chip: &crate::layout::DateChip, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+fn playhead(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     out.still();
     match l.playback {
@@ -853,22 +873,8 @@ fn playhead(l: &ChartLayout, chip: &crate::layout::DateChip, cx: &Ctx<'_>, out: 
             out.b.line(Key::of((l.stacked.ns, "playhead")).child("rule"), (Point::new(x, l.plot.y0), Point::new(x, l.axis_band.y0)), cx.hairline(), cx.ink(st.playhead_rule));
         }
     }
-    if l.stacked.dates {
-        date_chip(Key::of((l.stacked.ns, "playhead-chip")), chip, cx.ink(st.date_chip_plate), cx.ink(st.date_chip_ink), true, cx, out);
-    }
-}
-
-fn date_chip(key: Key, chip: &crate::layout::DateChip, plate: Color, ink: Color, edged: bool, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    out.still();
-    let mut style = RectStyle::fill(plate).radius(cx.styles.time_chart.date_chip_radius);
-    if edged {
-        style = style.stroke(cx.hairline(), cx.ink(cx.styles.time_chart.grid));
-    }
-    out.b.rect(key.child("plate"), chip.rect, &style);
-    let r = chip.rect;
-    let x = r.x0 + cx.styles.time_chart.date_chip_pad;
-    for (i, (text, at)) in chip.date.parts.iter().enumerate() {
-        out.b.text(key.child(("text", i)), Point::new((x + at).round(), baseline(r.y0, r.height(), text)), text, ink);
+    if l.stacked.dates && let Some(chip) = l.playhead_chip(cx) {
+        widget_core::date_chip::marks(Key::of((l.stacked.ns, "playhead-chip")), chip, widget_core::date_chip::Look::Playhead, cx, out);
     }
 }
 
@@ -1024,7 +1030,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             Some((p, _)) => {
                 lone = None;
                 if let Some(fill) = area {
-                    out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { first }, bottom: 0.0 }, &AreaPaint::Solid(fill));
+                    out.b.tiled_area(next(gk, &mut n), Area { x0: p.x, x1: x, top0: p.y, top1: if step { p.y } else { first }, bottom: 0.0 }, &AreaPaint::Grained(fill));
                 }
                 if run.is_some_and(|r| r.2 != ink) {
                     flush(out, &mut run, line, gk, &mut n, o);
@@ -1537,7 +1543,7 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, (slots, orig
             let fill = line.colour.with_alpha(st.stack_fill_opacity * line.opacity);
             for &(x0, x1, e) in bands {
                 match edges {
-                    false => out.b.band(next(lk, &mut n), (x0, x1), e, &BandStyle::solid(fill).tiled()),
+                    false => out.b.band(next(lk, &mut n), (x0, x1), e, &BandStyle::grained(fill).tiled()),
                     true => out.b.line(next(lk, &mut n), (Point::new(x0, e.a0), Point::new(x1, e.b0)), st.stack_edge, separator.with_alpha(line.opacity)),
                 }
             }
@@ -1667,7 +1673,7 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
 
 fn semantics(model: &TimeChartModel, l: &ChartLayout, out: &mut Out<ChartTarget>) {
     let spec = model.spec();
-    let range = widget_core::date::format_date_range(l.origin.saturating_add(l.window.0.max(0.0) as i32), l.origin.saturating_add(l.window.1.max(0.0) as i32));
+    let range = widget_core::date::format_date_range(l.origin.saturating_add(l.window.0.max(0.0) as i32), l.origin.saturating_add(l.window.1.max(0.0) as i32).min(model.hour()));
     let n = l.lines.len();
     let name = format!("{}: {n} series, {range}", spec.measure);
     let chart = out.node(Node::new(Key::of((l.stacked.ns, "chart")), Role::Chart, l.plot).name(name).hour(l.hour));

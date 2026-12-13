@@ -95,9 +95,9 @@ fn settings_write_only_the_widget_defaults_set() {
     assert!(!text.contains("\"widgets\""), "no global set writes no widgets field: {text}");
     assert!(serde_json::from_str::<Stored<Settings>>(&text).unwrap().0.widgets.is_empty());
     let mut set = Settings::default();
-    set.widgets = set.widgets.with(Key::Highlight, Some("off")).with(Key::Top, Some("15"));
+    set.widgets = set.widgets.with(Key::Highlight, Some("off")).with(Key::Top, Some("15")).with(Key::Footers, Some("off"));
     let written = serde_json::to_string(&Stored(set.clone())).unwrap();
-    assert!(written.contains("\"widgets\":{\"highlight\":false,\"top\":\"Fifteen\"}"), "{written}");
+    assert!(written.contains("\"widgets\":{\"footers\":false,\"highlight\":false,\"top\":\"Fifteen\"}"), "{written}");
     assert_eq!(serde_json::from_str::<Stored<Settings>>(&written).unwrap().0, set);
     assert_eq!(set.widgets.with(Key::Top, Some("10")).top, None, "choosing the code default clears the global instead of pinning it");
 }
@@ -200,7 +200,7 @@ fn pages_ids(pages: &Pages, key: Key) -> Vec<u32> {
 #[test]
 fn every_global_value_and_label_is_named_and_its_id_finds_it() {
     let labels: BTreeMap<Key, &str> = Key::ALL.into_iter().map(|key| (key, key.label())).collect();
-    assert_eq!(labels.len(), 15);
+    assert_eq!(labels.len(), Key::ALL.len());
     for key in Key::ALL {
         assert_eq!(Key::of(key.id()), Some(key));
         assert!(key.values().iter().any(|(token, _)| *token == key.code_default()), "{key:?}'s code default is one of its values");

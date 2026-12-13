@@ -255,9 +255,9 @@ fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_o
     let labels = |row: usize| model.rows().info(row).tips.iter().map(|t| t.label.to_string()).collect::<Vec<_>>();
     assert_eq!(labels(1), ["Line Battalions", "Support Companies", "Locked", "Recruits Regardless Of Manpower", "Accepts New Equipment", "Accepts Foreign Equipment", "Manpower"], "a template's hover lists its units and settings");
     assert_eq!(labels(3).last().map(String::as_str), Some("Obsolete Since"), "an obsolete template's hover names when it was marked");
-    let host = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
-    assert_eq!(view.sources(&host).unwrap()[0], host_templates(), "expeditionary forces count for the host when the option says so");
-    assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], instance(&crate::templates::TEMPLATES), "and for their owner by default");
+    let owner = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))), ("countFor".to_owned(), OptionValue::Choice(Arc::from("owner")))]).unwrap();
+    assert_eq!(view.sources(&owner).unwrap()[0], instance(&crate::templates::TEMPLATES), "expeditionary forces count for the sending country when the option says so");
+    assert_eq!(view.sources(&chosen(view, "KRR")).unwrap()[0], host_templates(), "and for the commanding country by default");
     let other = program(view)(&chosen(view, "MNN"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let rows: Vec<&str> = (0..other.len()).map(|row| other.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["status-unknown", "502", "obsolete", "506"], "a template whose settings were not read sits under a row that says so, apart from the obsolete ones");

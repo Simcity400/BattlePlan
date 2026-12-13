@@ -35,10 +35,12 @@ pub fn visuals(tokens: &Tokens, c: &ChromeStyle) -> egui::Visuals {
     visuals.error_fg_color = ink(ColourRole::TextNegative);
     let chrome = chrome_fill(tokens);
     visuals.panel_fill = chrome;
-    visuals.window_fill = paint(tokens.colour(c.overlay_plate).over(tokens.colour(c.overlay_ground)));
-    visuals.window_stroke = Stroke::new(line, ink(c.overlay_edge));
-    visuals.window_corner_radius = radius(tokens, c.overlay_radius);
-    visuals.menu_corner_radius = radius(tokens, c.overlay_radius);
+    let popup = crate::menu::surface_frame(c, tokens, tokens.floating_material(scene_style::FloatingSurface::Hover));
+    visuals.window_fill = popup.fill;
+    visuals.window_stroke = popup.stroke;
+    visuals.window_corner_radius = popup.corner_radius;
+    visuals.menu_corner_radius = popup.corner_radius;
+    visuals.popup_shadow = popup.shadow;
     visuals.extreme_bg_color = ink(c.button_band);
     visuals.text_edit_bg_color = Some(ink(c.button_band));
     visuals.faint_bg_color = ink(c.row_hover_band);
@@ -101,6 +103,21 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
 
 pub fn paint(colour: scene_style::Colour) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(colour.srgb.r, colour.srgb.g, colour.srgb.b, scene_style::pack_alpha(colour.alpha))
+}
+
+pub fn shadow_of(layer: &scene_style::ShadowLayer) -> egui::Shadow {
+    let whole = |v: f32| v.round().clamp(0.0, f32::from(u8::MAX)) as u8;
+    egui::Shadow {
+        offset: [layer.x.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8, layer.y.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8],
+        blur: whole(layer.blur),
+        spread: whole(layer.spread),
+        color: paint(layer.colour),
+    }
+}
+
+pub(crate) fn control_shadow(painter: &egui::Painter, tokens: &Tokens, rect: egui::Rect, corner: egui::CornerRadius) {
+    let shadow = shadow_of(&crate::scene::control_shadow(tokens));
+    painter.add(shadow.as_shape(rect, corner));
 }
 
 pub fn chrome_fill(tokens: &Tokens) -> egui::Color32 {

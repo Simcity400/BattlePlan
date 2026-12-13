@@ -107,13 +107,12 @@ pub struct ChartSpec {
     pub thresholds: Vec<Threshold>,
     pub facts: Vec<FactSpec>,
     pub months: Option<Months>,
-    pub detail: Option<Arc<str>>,
-    pub subject: Option<Arc<str>>,
     pub ruled: bool,
     pub soft: bool,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub moved: Option<Arc<str>>,
+    pub point: Option<widget_data::drill::Sibling>,
 }
 
 pub mod col {
@@ -121,7 +120,6 @@ pub mod col {
     pub const PAINT: &str = "paint";
     pub const ART: &str = "art";
     pub const ROLE: &str = "role";
-    pub const STROKE: &str = "stroke";
     pub const HOUR: &str = "hour";
     pub const TITLE: &str = "title";
     pub const DETAIL: &str = "detail";
@@ -139,10 +137,9 @@ pub struct Cols {
     pub paint: usize,
     pub art: usize,
     pub role: usize,
-    pub stroke: usize,
 }
 
-pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1, stroke: 1 + 1 + 1 + 1 };
+pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1 };
 
 fn look_columns() -> Vec<Column> {
     LOOK_KEYS.iter().copied().map(|k| Column::new(k, k)).collect()
@@ -298,13 +295,6 @@ pub enum Composition {
 
 pub fn ending(v: &Summary) -> Option<f32> {
     (v.has_value() && !v.breaks_after()).then_some(v.last)
-}
-
-pub fn linked(model: widget_data::model::Valid<TimeChartModel>, detail: &str, subject: Option<&str>) -> Result<widget_data::model::Valid<TimeChartModel>, widget_data::model::Refusal> {
-    let mut model = model.into_model();
-    model.spec.0.detail = Some(Arc::from(detail));
-    model.spec.0.subject = subject.map(Arc::from);
-    widget_data::model::Valid::new(model)
 }
 
 pub fn composition(col: &[Summary], share: bool, known: bool) -> Option<Composition> {
@@ -535,10 +525,6 @@ impl TimeChartModel {
     pub fn art(&self, line: &RowKey) -> Option<&Art> {
         let i = self.looks.position(line)?;
         self.looks.cell(i, LOOK_COLS.art).art()
-    }
-
-    pub fn stroke(&self, line: &RowKey) -> u8 {
-        self.looks.position(line).and_then(|i| self.looks.cell(i, LOOK_COLS.stroke).int()).and_then(|s| u8::try_from(s).ok()).unwrap_or(0)
     }
 
     pub fn parts_of(&self, line: &RowKey) -> impl Iterator<Item = &RowKey> + '_ {
@@ -1046,18 +1032,13 @@ pub struct Who {
     pub paint: Paint,
     pub art: Option<Art>,
     pub role: Role,
-    pub stroke: u8,
 }
 
 pub const NO_NAME: &str = "This recording does not hold this name.";
 
-pub fn dash(stroke: u8, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
-    (stroke > 0).then(|| (style.reuse_dash * f32::from(stroke), style.reuse_gap))
-}
-
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
-        Self { name, paint, art: None, role: Role::Primary, stroke: 0 }
+        Self { name, paint, art: None, role: Role::Primary }
     }
 
     pub fn named(name: &str, paint: Paint) -> Self {
@@ -1071,13 +1052,9 @@ impl Who {
     pub fn role(self, role: Role) -> Self {
         Self { role, ..self }
     }
-
-    pub fn stroke(self, stroke: u8) -> Self {
-        Self { stroke, ..self }
-    }
 }
 
-const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE, col::STROKE];
+const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE];
 const MARKER_KEYS: &[&str] = &[col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
 const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::KIND, col::REASON];
 
@@ -1384,13 +1361,12 @@ impl TimeChartBuilder {
                 thresholds: Vec::new(),
                 facts: Vec::new(),
                 months: None,
-                detail: None,
-                subject: None,
                 ruled: false,
                 soft: false,
                 placed: widget_data::legend_at::LegendAt::Top,
                 hidden: Vec::new(),
                 moved: None,
+                point: None,
             },
             origin,
             hour,
@@ -1523,6 +1499,11 @@ impl TimeChartBuilder {
         self
     }
 
+    pub fn point(&mut self, opens: widget_data::drill::Sibling) -> &mut Self {
+        self.spec.point = Some(opens);
+        self
+    }
+
     pub fn placed(&mut self, at: widget_data::legend_at::LegendAt) -> &mut Self {
         self.spec.placed = at;
         self
@@ -1540,11 +1521,6 @@ impl TimeChartBuilder {
 
     pub fn area(&mut self) -> &mut Self {
         self.spec.area = true;
-        self
-    }
-
-    pub fn subject(&mut self, subject: &str) -> &mut Self {
-        self.spec.subject = Some(subject.into());
         self
     }
 
@@ -1594,7 +1570,7 @@ impl TimeChartBuilder {
     }
 
     pub fn line(&mut self, key: &str, who: Who) -> LineMut<'_> {
-        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role)), Cell::Int(i64::from(who.stroke))];
+        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role))];
         let line = match self.looks.push(RowKey::from(key), cells) {
             Ok(_) => {
                 self.lines.push((RowKey::from(key), Vec::new()));
@@ -1960,13 +1936,12 @@ impl Codec for ChartSpec {
                 w.i64(i64::from(*z));
             });
         });
-        w.opt(&self.detail, |w, s| w.str(s));
-        w.opt(&self.subject, |w, s| w.str(s));
         w.bool(self.ruled);
         w.bool(self.soft);
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
         w.opt(&self.moved, |w, s| w.str(s));
+        w.opt(&self.point, |w, point| point.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1999,14 +1974,13 @@ impl Codec for ChartSpec {
             let quiet = r.opt(|r| Ok((i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?, i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?)))?;
             Ok(Months { fold, yearly, quiet })
         })?;
-        let detail = r.opt(Reader::str)?;
-        let subject = r.opt(Reader::str)?;
         let ruled = r.bool()?;
         let soft = r.bool()?;
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
         let moved = r.opt(Reader::str)?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, detail, subject, ruled, soft, placed, hidden, moved })
+        let point = r.opt(widget_data::drill::Sibling::decode)?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, log, legend, area, split, followed, emphasis, first, partly, empty, bands, thresholds, facts, months, ruled, soft, placed, hidden, moved, point })
     }
 }
 

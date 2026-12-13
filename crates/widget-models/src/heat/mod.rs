@@ -7,7 +7,6 @@ pub mod span;
 pub const PICKS: &str = "regions";
 pub const ORDER: &str = "laneOrder";
 pub const MATRIX_ORDER: &str = "countryOrder";
-pub const MATRIX_SHOWN: &str = "countries";
 
 pub use lanes_model::{Gap, LaneHead, LanesBuilder, LanesDelta, LanesModel, LanesSpec, Run, Score, Tile};
 pub use matrix_facts::cell_tips;

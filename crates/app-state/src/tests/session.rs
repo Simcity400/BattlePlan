@@ -206,6 +206,12 @@ fn campaign_notes_keep_names_flags_and_faction_styles_and_forget_empty_entries()
     let notes = notes.edited(NoteEdit::Rename(id.clone(), " ".into())).edited(NoteEdit::Flag(id, None));
     assert_eq!(notes, CampaignNotes::default());
     assert_eq!(notes.name(&recording), recording.name);
+    let id = recording.id;
+    let edited = notes.edited(NoteEdit::CountryColour(id.clone(), "ZZZ#2".into(), Some([30, 90, 160])));
+    assert_eq!(edited.country_colours(&id).unwrap()["ZZZ#2"], [30, 90, 160]);
+    assert_eq!(edited.country_colours(&RecordingId("other mod".into())), None);
+    super::document::unknown_version_is_refused_by_name(edited.clone());
+    assert_eq!(edited.edited(NoteEdit::CountryColour(id, "ZZZ#2".into(), None)), notes);
 }
 
 #[test]

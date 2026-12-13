@@ -12,11 +12,11 @@ use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
 use widget_models::table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
+use crate::feed_view::{COUNTRY_EVENT, EventShown, NEWS_EVENT, picture_of, shown_text};
 
 pub const NO_DECISIONS: &str = "No Matching Decisions";
 pub const NO_CHOICES: &str = "No Matching Events";
-pub const EVENT_DETAIL: &str = "politics:event";
-pub const DECISION_DETAIL: &str = "politics:decision";
+pub const EVENT_DETAIL: &str = crate::feed_view::DETAIL;
 pub const VIEW: &str = "View";
 pub const SINCE_FIRED: &str = "Since Fired";
 pub const EXPIRES: &str = "Expires";
@@ -105,28 +105,6 @@ fn status(cell: &Cell) -> Status {
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
-}
-
-pub fn subject(row: &dataset::log_read::Row, read: Option<&Filter>) -> String {
-    let at = format!("{}-{}@{}", row.occurrence.born, row.occurrence.id, row.position);
-    match read {
-        Some(filter) => format!("{at}~{}:{}", filter.column, filter.values().iter().map(u64::to_string).collect::<Vec<_>>().join(",")),
-        None => at,
-    }
-}
-
-pub fn parse_subject(subject: &str) -> Option<(i32, u64, u64)> {
-    let at = subject.split_once('~').map_or(subject, |(at, _)| at);
-    let (occurrence, position) = at.split_once('@')?;
-    let (born, id) = occurrence.rsplit_once('-')?;
-    Some((born.parse().ok()?, id.parse().ok()?, position.parse().ok()?))
-}
-
-pub fn subject_filter(subject: &str) -> Option<Option<Filter>> {
-    let Some((_, read)) = subject.split_once('~') else { return Some(None) };
-    let (column, values) = read.split_once(':')?;
-    let values = values.split(',').map(str::parse).collect::<Result<Vec<u64>, _>>().ok()?;
-    Some(Some(Filter::new(column.parse().ok()?, values)))
 }
 
 fn timer_share(row: &[Cell], hour: i32) -> Option<Value> {
@@ -351,7 +329,6 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let state = t.status("status", "Status").id();
     let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).id();
     let spent = t.text("cost", "Cost").id();
-    let view = t.action("view", VIEW).id();
     t.title(DECISIONS.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -378,8 +355,6 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
             .status(state, status(&cells[decision::STATUS]))
             .figure(left, Figure { bar, ..Figure::of(left_value) })
             .text(spent, cost(&cells[decision::PP_COST], &cells[decision::CP_COST]))
-            .action(view, VIEW)
-            .detail(DECISION_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(decision_tips(o, hour));
         if !o.children.is_empty() {
             r.branch();
@@ -408,6 +383,32 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     t.build().map_err(views::not_built)
 }
 
+
+fn event_shown(cells: &[Cell], state: &ChoiceState, labels: &Labels) -> Option<EventShown> {
+    let news = match word_of(&cells[choice::KIND])? {
+        NEWS_EVENT => true,
+        COUNTRY_EVENT => false,
+        _ => return None,
+    };
+    let options = match state {
+        ChoiceState::Chosen { .. } => vec![(shown_text(&text(&cells[choice::OPTION])), true)],
+        _ => Vec::new(),
+    };
+    let seen = match &cells[choice::RECEIVER] {
+        Cell::Int(slot) if news => u64::try_from(*slot).map(|slot| vec![widget_models::table::name_of(&labels.who(slot).0).drawn]).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    Some(EventShown {
+        news,
+        offered: false,
+        title: shown_text(&text(&cells[choice::NAME])),
+        description: shown_text(&text(&cells[choice::DESCRIPTION])),
+        picture: picture_of(art_of(&cells[choice::ART]).as_ref()),
+        options,
+        options_note: None,
+        seen,
+    })
+}
 
 pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let artwork = options.toggle(ARTWORK.name);
@@ -459,9 +460,11 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .flags(country, parties)
             .text(option, lettered(&cells[choice::LETTER], picked))
             .text(description, text(&cells[choice::DESCRIPTION]))
-            .action(view, VIEW)
-            .detail(EVENT_DETAIL, &subject(row, page.ask.filter.as_ref()))
             .tips(tips);
+        let r = match event_shown(cells, &state, &labels) {
+            Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, &shown.subject()),
+            None => r,
+        };
         let r = match (&state, &cells[choice::RESOLVED]) {
             (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.at(resolved, *at),
             (_, Cell::Value(absent)) => r.date(resolved, absent.clone()),

@@ -4,7 +4,7 @@ use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue};
 
-use crate::meter::facts::{cell, compose, is_heading, name_of, text_of};
+use crate::meter::facts::{cell, compose, heading, is_heading, name_of, text_of};
 use crate::meter::layout::{self, MeterLayout, MeterState, MeterTarget};
 use crate::meter::marks;
 use crate::meter::model::MeterModel;
@@ -42,19 +42,18 @@ impl Family for Meters {
             match e {
                 ListEvent::Activate(target) => {
                     let row = target.row();
-                    if model.rows.position(row).is_some_and(|i| is_heading(&model.rows, &layout.cols, i)) {
-                        folded = MeterState { list: state.list.clone(), folded }.toggled(row).folded;
+                    let Some(i) = model.rows.position(row) else { continue };
+                    if is_heading(&model.rows, &layout.cols, i) {
+                        if layout::has_children(&model.rows, &layout.cols, i) {
+                            folded = MeterState { list: state.list.clone(), folded }.toggled(row).folded;
+                        }
                         continue;
                     }
-                    if let Some(i) = model.rows.position(row)
-                        && let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str()))
-                    {
+                    if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
                         intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), row.0.clone())));
                     }
                 }
-                ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()), hour: None });
-                }
+                ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
         (MeterState { list, folded }, intents)
@@ -86,10 +85,6 @@ impl Family for Meters {
         MeterState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
     }
 
-    fn pinned(state: &MeterState, target: &MeterTarget) -> bool {
-        state.list.pinned.as_ref() == Some(target)
-    }
-
     fn natural(_: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<widget_core::natural::Natural> {
         (!layout.visible.is_empty()).then_some(layout.natural)
     }
@@ -115,7 +110,14 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let t = &model.rows;
     let i = t.position(target.row())?;
     if is_heading(t, &l.cols, i) {
-        return None;
+        let placed = l.placed(target.row())?;
+        if !placed.row.shortened() {
+            return None;
+        }
+        let h = heading(t, &l.cols, i);
+        let title = name_of(h.title?).drawn;
+        let detail = [h.count, h.caption].into_iter().flatten().map(|value| text_of(value, "Detail").spoken).collect::<Vec<_>>().join(" · ");
+        return Some(Tooltip::new(title, None, Vec::new(), l.row_rect(i)).sub((!detail.is_empty()).then_some(detail)));
     }
     let mut facts = compose(t, &l.cols, &model.spec.0, i);
     facts.unshown = l.placed(target.row()).map(|p| p.row.unshown.clone()).unwrap_or_default();
@@ -131,6 +133,6 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (Some(n), Some(p)) => format!("{} \u{203a} {}", n.drawn, p.drawn),
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
-    let note = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).note(note))
+    let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
+    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub))
 }

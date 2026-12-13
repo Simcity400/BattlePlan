@@ -52,23 +52,8 @@ pub fn sample_widest_with<T>(
     widest
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Spare(f32);
-
-impl Spare {
-    pub fn beside(width: f32, standard: f32, keep: f32) -> Self {
-        Spare((width - standard - keep).max(0.0))
-    }
-
-    pub fn shared(self, columns: usize) -> Self {
-        Spare(self.0 / columns.max(1) as f32)
-    }
-
-    pub fn grow(&mut self, standard: f32, wanted: Option<f32>, cap: f32) -> f32 {
-        let more = wanted.map_or(0.0, |w| (w.ceil() - standard).max(0.0)).min((cap - standard).max(0.0)).min(self.0);
-        self.0 -= more;
-        standard + more
-    }
+pub fn label_beside(room: f32, wanted: f32, keep: f32) -> f32 {
+    wanted.max(0.0).ceil().min((room - keep).max(0.0)).floor()
 }
 
 pub fn allocate(available: f32, slots: &[Slot]) -> Vec<f32> {
@@ -179,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_beside_a_flag_is_whole_or_cut_after_its_whole_words_and_the_set_shows_flags_alone_only_when_a_first_word_cannot_fit() {
+    fn a_name_beside_a_flag_is_whole_or_left_out_and_the_set_is_named_only_when_every_name_fits_whole() {
         use crate::ctx::FlagSet;
         let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), MonoMeasure { em: 0.55 });
         let cx = Ctx::new(&tokens, &styles, &text, 0);
@@ -190,17 +175,21 @@ mod tests {
         assert_eq!(set, FlagSet::Named, "a set whose every name fits shows them all");
         assert_eq!(cx.fit_beside(name, TypeRole::Body, whole, true, set).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name that fits is drawn whole beside its flag");
         let set = cx.flag_set([("Vessin", whole - 1.0), (name, whole - 1.0)], TypeRole::Body);
-        assert_eq!(set, FlagSet::Named, "one name a point too long does not cost the set its names");
-        assert_eq!(cx.fit_beside("Vessin", TypeRole::Body, whole - 1.0, true, set).map(|t| glyph_text(&t)).as_deref(), Some("Vessin"), "a name that fits stays whole");
-        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true, set).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name that does not fit keeps its whole words that do, and says it was cut");
-        let narrow = width("Nat\u{2026}");
-        let set = cx.flag_set([("Vessin", narrow), (name, narrow)], TypeRole::Body);
-        assert_eq!(set, FlagSet::Bare, "a set where one name cannot show even its first word shows every flag alone");
-        assert!(cx.fit_name("Vessin", TypeRole::Body, narrow, true, set).glyphs.is_empty(), "and the short name goes with it, so no row looks missing");
+        assert_eq!(set, FlagSet::Bare, "one name a point too long shows every flag alone, rather than one name cut");
+        assert!(cx.fit_name("Vessin", TypeRole::Body, whole - 1.0, true, set).glyphs.is_empty(), "and the short name goes with it, so no row looks missing");
+        assert_eq!(cx.fit_beside(name, TypeRole::Body, whole - 1.0, true, FlagSet::Named), None, "a name beside a flag is never cut: the flag already says who it is");
         assert_eq!(cx.fit_beside(name, TypeRole::Body, width("Nationalist\u{2026}"), false, set).map(|t| glyph_text(&t)).as_deref(), Some("Nationalist\u{2026}"), "a name with no flag beside it shortens after a whole word whatever the set");
+        let unnamed = cx.naming(false);
+        assert_eq!(unnamed.flag_set([("Vessin", whole), (name, whole)], TypeRole::Body), FlagSet::Bare, "with country names off every flag stands alone, however much room there is");
+        assert_eq!(unnamed.fit_beside(name, TypeRole::Body, whole, true, FlagSet::Named), None);
+        assert_eq!(unnamed.fit_beside(name, TypeRole::Body, whole, false, FlagSet::Bare).map(|t| glyph_text(&t)).as_deref(), Some(name), "a name with no flag is the row's only name, so it stays");
         assert!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Bare).is_empty(), "a set of flags alone wraps no name");
         assert_eq!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Named).len(), 2, "a named set wraps a name onto the lines its row has");
         let short = |name: &str, room: &str| cx.fit_words(name, TypeRole::Body, cx.text.width(room, &cx.ty(TypeRole::Body))).map(|t| glyph_text(&t));
+        let header = cx.fit_whole("Counter-Intelligence", TypeRole::Body, width("Counter\u{2026}"));
+        assert!(header.truncated, "a header shortened at a word boundary needs its full label on hover");
+        let hidden = cx.fit_whole("Counter-Intelligence", TypeRole::Body, width("Count"));
+        assert!(hidden.truncated && hidden.glyphs.is_empty(), "a label too narrow for its first word still needs its full name on hover");
         assert_eq!(short("Vessin-Marrowfen Harbour", "Vessin-Marrow"), Some("Vessin\u{2026}".to_owned()), "a hyphen ends a word, so a joined name shortens after its first part");
         assert_eq!(short("6 Brigada de Vessin", "6 Brigada de"), Some("6 Brigada\u{2026}".to_owned()), "a name keeps a word that begins with a letter, never its number alone");
         assert_eq!(short("6 Brigada de Vessin", "6 Briga"), Some("6\u{2026}".to_owned()), "a name too narrow for its first lettered word keeps its first word rather than nothing");
@@ -245,8 +234,8 @@ mod tests {
         let drawn: Vec<(String, Vec<String>)> = lines.iter().map(|l| (glyph_text(l), pilled(l))).collect();
         assert_eq!(drawn[0], ("Adjective Exile".to_owned(), vec!["Adjective".to_owned()]), "a wrapped line holds the pill whole: {drawn:?}");
         assert!(drawn[1..].iter().all(|(_, p)| p.is_empty()), "and no other line holds part of it: {drawn:?}");
-        let set = cx.flag_set([(name, to_pill)], TypeRole::Body);
-        assert_eq!(set, crate::ctx::FlagSet::Named, "a pill counts as a whole word for the names rule beside flags");
+        let set = cx.flag_set([(name, whole)], TypeRole::Body);
+        assert_eq!(set, crate::ctx::FlagSet::Named, "a pill is part of a whole name beside a flag");
     }
 
     #[test]

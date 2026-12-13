@@ -92,7 +92,7 @@ pub struct GlyphBitmap {
     pub data: Vec<u8>,
 }
 
-pub const STEM_DARKENING: [f32; 2] = [0.0, 0.46];
+pub const STEM_DARKENING: [f32; 2] = [0.0, 0.16];
 pub const GLYPH_ID_LIMIT: u32 = 1 << 31;
 static NEXT_GLYPH: AtomicU32 = AtomicU32::new(0);
 
@@ -522,7 +522,7 @@ impl Inner {
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false, pills: Vec::new() })
+        Some(ShapedText { glyphs, width: pen, ascent, descent, ..ShapedText::default() })
     }
 
     fn numeral(&mut self, c: char, style: &Style) -> Option<(GlyphId, f32)> {
@@ -573,7 +573,7 @@ impl Inner {
         let primary = self.fonts.primary();
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        Some(ShapedText { glyphs, width: pen, ascent, descent, truncated: false, pills: Vec::new() })
+        Some(ShapedText { glyphs, width: pen, ascent, descent, ..ShapedText::default() })
     }
 
     fn intern(&mut self, face: u16, glyph: u32, size_dev: f32, weight: f32) -> GlyphId {
@@ -676,7 +676,7 @@ impl Inner {
         let primary = self.fonts.face(first);
         let ascent = primary.ascent * style.size / primary.upem;
         let descent = primary.descent * style.size / primary.upem;
-        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated, pills: Vec::new() }
+        ShapedText { glyphs: laid.glyphs, width: laid.pen, ascent, descent, truncated, ..ShapedText::default() }
     }
 
     fn truncate(&mut self, text: &str, style: &Style, max: f32, levels: &[Level], first: Option<u16>, last: usize) -> Laid {

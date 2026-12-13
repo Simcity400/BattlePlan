@@ -174,7 +174,7 @@ fn players_apm_keeps_running_totals_per_country_and_a_rate_over_the_last_unpause
     assert_eq!(value(nineteen, QRL, ORDERS.key), gap(Fixed::integer(2)), "a new stretch starts its totals again");
     assert_eq!(value(nineteen, KRR, ORDERS.key), gap(Fixed::integer(1)), "the seam hour 18 is unobserved, so the new stretch is partial");
     assert_eq!(lines.at(19, QRL), Held::Missing(Arc::from(UNPAUSED.window_short)), "a new stretch starts its minute again");
-    let unclear = format!("{GAP} {}", unattributed(1));
+    let unclear = format!("{GAP}\n{}", unattributed(1));
     assert!(
         matches!(value(&decoded[&20], QRL, EAPM.key), Value::Partial { reason, bound: Bound::Partial, .. } if reason.as_str() == unclear),
         "an unresolved order leaves the rate shown, named as a bound, not withheld"

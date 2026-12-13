@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dataset::State;
 use dataset::rows::reason;
 use views::common::COUNTRY;
@@ -5,20 +7,20 @@ use views::series::{self, HOLDERS, LABELS, Lines, Look, Names, PART_OPTIONS, Par
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Readout, Who};
 use widget_data::model::{Paint, Valid};
-use widget_data::{Format, NumberFormat, Text, TextValue, Value};
+use widget_data::drill::{Into, Sibling};
+use widget_data::{Drillable, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::time_chart::TimeChartModel;
 
 use crate::fuel_branches::{ABSENT, FUEL_BRANCHES, SHARE};
 use crate::fuel_consumers::{FUEL_CONSUMERS, RECEIVED, REQUESTED, consumer_key};
-use crate::trade_view::chosen_slot;
+use views::common::chosen_slot;
 
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
-pub const DETAIL: &str = "economy:fuel-branch";
 pub const NONE_REQUESTED: &str = "No fuel requested";
 pub const NEED: &str = "Need";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
-pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel Decimals", kind: OptionKind::Count { min: 0, max: 5, default: Some(0) } };
+pub const FUEL_DECIMALS: OptionSpec = OptionSpec { name: "fuelDecimals", label: "Fuel Decimals", kind: OptionKind::decimals(0) };
 
 fn fuel_format(options: &Options) -> Format {
     match options.count(FUEL_DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0) {
@@ -46,10 +48,16 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         b.warn(why.as_str());
     }
     let mut shown = 0;
+    let mut over_time = Vec::new();
     for (at, row) in t.rows().iter().enumerate() {
         let Some(index) = row.key.as_str().strip_prefix("branch#").and_then(|index| index.parse::<u32>().ok()) else { continue };
         let Some(consumer) = t.position(&consumer_key(slot, index)) else { continue };
         let named = t.cell(at, name).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
+        if let (Some(branch), Some(tag)) = (named.text(), options.country(COUNTRY.name)) {
+            let branch: Arc<str> = Arc::from(branch.as_str());
+            let key = consumer_key(slot, index).0;
+            over_time.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&branch), title: branch, view: Some(Sibling::new(TIME_VIEW.view, &[(COUNTRY.name, tag)])) }));
+        }
         let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
         let (need, used) = (figure(state, consumer, requested), figure(state, consumer, received));
         let readout = Readout { note: Some(need_words(&need, &format)), ..Readout::of(words(&used, &format)) };
@@ -60,7 +68,9 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         shown += 1;
     }
     b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
-    widget_models::bars::linked(b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)?, DETAIL, |_| true).map_err(views::not_built)
+    let mut model = b.finish().map_err(|e| e.to_string()).map_err(views::not_recorded)?;
+    model.spec.0.drill = Some(Drillable { parts: over_time, ..Drillable::default() });
+    Valid::new(model).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
 fn words(value: &Value, format: &Format) -> TextValue {
@@ -97,7 +107,7 @@ fn look() -> Look {
 const PARTS: Parts = Parts::lines(Names::Labels(&FUEL_CONSUMERS));
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    widget_models::time_chart::linked(series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)?, DETAIL, options.country(COUNTRY.name)).map_err(views::not_built)
+    series::chart(&look(), &Lines::parts(options, beside, &PARTS), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {

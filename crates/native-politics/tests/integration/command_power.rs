@@ -237,13 +237,13 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
             ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
             ("ceiling".to_owned(), OptionValue::Toggle(false)),
             ("area".to_owned(), OptionValue::Toggle(false)),
-            ("decimals".to_owned(), OptionValue::Count(Some(3))),
+            ("decimals".to_owned(), OptionValue::Count(Some(2))),
         ])
         .unwrap();
     let plain = (stepping.project)(&without_maximum, &slice_full, &beside, 10).unwrap();
     assert_eq!(plain.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>(), [line(0, VALUE_PART)], "Maximum switched off leaves the balance alone");
     assert!(!plain.spec().area, "Area fill switched off");
-    assert_eq!(plain.spec().format, widget_data::Format::Number(widget_data::NumberFormat::new(3)));
+    assert_eq!(plain.spec().format, widget_data::Format::Number(widget_data::NumberFormat::new(2)));
 
     assert_eq!((stepping.trailing)(&chosen), None, "a new chart grows from the campaign start");
     assert!(chosen.choice(views::chart::WINDOW.name) == views::chart::START && model.spec().span == widget_models::time_chart::Span::All && model.spec().end_labels && !model.spec().log);

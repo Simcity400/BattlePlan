@@ -18,9 +18,8 @@ use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
 pub const LATE_FRAMES: u64 = 1;
-pub const WEAKER: f64 = 4.0;
+pub const UPDATE_SHARE: f64 = 0.5;
 pub const AFTER_UPDATE_NS: u64 = 1_250_000;
-pub const PROJECTION_THREADS: usize = 2;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
@@ -33,6 +32,7 @@ pub struct Content {
     pub unavailable: BTreeMap<PlacementId, String>,
     pub waiting: std::collections::BTreeSet<PlacementId>,
     pub recording: RecordingId,
+    pub country_colours: Option<views::CountryColours>,
     pub role: Option<Role>,
     pub branch: u64,
     pub extent: Extent,
@@ -44,6 +44,7 @@ pub struct Content {
 pub struct Track {
     pub role: Role,
     pub recording: RecordingId,
+    pub country_colours: Option<views::CountryColours>,
     pub revision: String,
     pub branch: u64,
     pub extent: Extent,
@@ -152,6 +153,7 @@ impl HeldSource {
 
 struct Inputs {
     sources: BTreeMap<Role, HeldSource>,
+    widgets: app_state::widget_defaults::WidgetDefaults,
     editing: bool,
     expanded: Option<PlacementId>,
     cut: Option<PlacementId>,
@@ -160,8 +162,10 @@ struct Inputs {
 
 pub(crate) struct Shown<'a> {
     pub placements: &'a [Placement],
+    pub widgets: &'a app_state::widget_defaults::WidgetDefaults,
     pub page: &'a PageId,
     pub recording: &'a RecordingId,
+    pub country_colours: Option<&'a views::CountryColours>,
     pub role: Role,
     pub branch: u64,
     pub extent: Extent,
@@ -186,6 +190,13 @@ pub struct HoveredDetail {
     pub subject: std::sync::Arc<str>,
     pub row_key: u64,
     pub hour: i32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Solo {
+    pub placement: PlacementId,
+    pub others: f32,
+    pub viewport: Rect,
 }
 
 const MAX_PARKED_PAGES: usize = 12;
@@ -229,7 +240,7 @@ pub struct Dashboard {
     measure: Option<(u64, dashboard_engine::Measure)>,
     inputs: Option<Inputs>,
     turn: Turn,
-    solo: Option<(PlacementId, f32)>,
+    solo: Option<Solo>,
     read: Option<widget_core::page_read::PageRead>,
     note: Option<widget_core::page_read::PageNote>,
     bar_occupied: bool,
@@ -240,6 +251,7 @@ pub struct Dashboard {
 struct Turn {
     leaving: Vec<(WidgetId, f32)>,
     entering: Vec<(WidgetId, f32)>,
+    held: f32,
 }
 
 impl Turn {
@@ -258,6 +270,7 @@ impl Turn {
 
     fn enter(&mut self, id: WidgetId) {
         self.entering.push((id, 0.0));
+        self.held = 0.0;
     }
 
     fn shown(&self, id: WidgetId) -> f32 {
@@ -285,6 +298,7 @@ impl Turn {
             let _ = renderer.remove_widget(id);
         }
         self.entering.clear();
+        self.held = 0.0;
     }
 }
 
@@ -316,6 +330,7 @@ fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, 
     let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), editing: presentation.editing, expand: presentation.expand.filter(|_| !presentation.editing), expand_key: presentation.expand_key.clone(), expand_note: presentation.expand_note.clone(), counted: presentation.counted.clone(), ..FrameContent::default() };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
+    panel.set_footers(presentation.footers);
     panel.set_body(body);
     panel
 }
@@ -397,6 +412,11 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
             (title, Resolved::Alone(Box::new(panel)))
         }
         (Some((view, Ok(options))), None) => {
+            use app_state::layout::{COUNTRY_OPTION, OptionValue};
+            let following = matches!(placement.options.get(COUNTRY_OPTION), None | Some(OptionValue::Country(None))) && options.country(COUNTRY_OPTION).is_some();
+            let options = if following { options.following_header() } else { options };
+            let colours = part.flatten().map_or(&content.country_colours, |index| &content.compared[index].country_colours);
+            let options = options.with_country_colours(colours.clone());
             let built = dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect };
             let time = time_bind(placement.time, presentation.exported.map(|_| extent.last));
             (titled(&built), Resolved::Engine(Box::new((built, presentation, time))))
@@ -412,10 +432,9 @@ pub fn projection_threads() -> usize {
 
 pub fn update_budget(frame_rate: f64, spent: u64) -> u64 {
     let rate = frame_rate.max(1.0);
-    let weak_frame = (1e9 / rate.min(60.0) / WEAKER) as u64;
-    let real_share = (1e9 / rate * 0.55) as u64;
+    let frame = (1e9 / rate * UPDATE_SHARE) as u64;
     let after = if rate >= 120.0 { AFTER_UPDATE_NS / 2 } else { AFTER_UPDATE_NS };
-    weak_frame.min(real_share).saturating_sub(after).saturating_sub(spent)
+    frame.saturating_sub(after).saturating_sub(spent)
 }
 
 pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
@@ -468,10 +487,6 @@ impl Dashboard {
         }
         self.scrubbed = Some((sample.generation, sample.branch, sample.position));
         Clock { generation: plain.generation.wrapping_add(self.epoch.wrapping_mul(EPOCH)), ..plain }
-    }
-
-    pub fn ask_again(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub fn set_analytics_updating(&mut self, role: Role, updating: Option<(Option<String>, String)>) {
@@ -647,6 +662,7 @@ impl Dashboard {
         alone_unchanged
             && held.page == content.page
             && held.placements == content.placements
+            && held.country_colours == content.country_colours
             && held.effective_options == content.effective_options
             && held.unavailable == content.unavailable
             && held.waiting == content.waiting
@@ -726,8 +742,10 @@ impl Dashboard {
     pub(crate) fn holds(&self, shown: &Shown<'_>) -> bool {
         let (Some(content), Some(inputs)) = (self.content.as_ref(), self.inputs.as_ref()) else { return false };
         content.placements == shown.placements
+            && inputs.widgets == *shown.widgets
             && content.page == *shown.page
             && content.recording == *shown.recording
+            && content.country_colours.as_ref() == shown.country_colours
             && (content.role, content.branch, content.extent, content.revision) == (Some(shown.role), shown.branch, shown.extent, shown.revision)
             && inputs.editing == shown.editing
             && inputs.expanded == shown.expanded
@@ -762,6 +780,7 @@ impl Dashboard {
     pub(crate) fn remember(&mut self, shown: &Shown<'_>) {
         self.inputs = Some(Inputs {
             sources: shown.sources.iter().map(|(&role, source)| (role, HeldSource::new(source))).collect(),
+            widgets: shown.widgets.clone(),
             editing: shown.editing,
             expanded: shown.expanded,
             cut: shown.cut,
@@ -781,7 +800,7 @@ impl Dashboard {
         }
     }
 
-    pub fn set_solo(&mut self, solo: Option<(PlacementId, f32)>, renderer: &mut Renderer) {
+    pub(crate) fn set_solo(&mut self, solo: Option<Solo>, renderer: &mut Renderer) {
         if self.solo != solo {
             self.solo = solo;
             self.apply_solo(renderer);
@@ -789,13 +808,18 @@ impl Dashboard {
     }
 
     fn apply_solo(&mut self, renderer: &mut Renderer) {
+        let viewport = self.solo.map(|solo| self.scrolled(solo.viewport));
         for widget in &mut self.widgets {
-            let solo = match self.solo {
-                Some((expanded, others)) if widget.placement != expanded && !is_preview(widget.placement) && !is_companion(widget.placement) => others,
-                _ => 1.0,
+            let (opacity, clip) = match self.solo {
+                Some(solo) if widget.placement == solo.placement => (1.0, viewport),
+                Some(solo) if !is_preview(widget.placement) && !is_companion(widget.placement) => (solo.others, None),
+                _ => (1.0, None),
             };
-            widget.excluded = solo <= 0.0;
-            let _ = renderer.set_fade(widget.id, solo * self.turn.shown(widget.id));
+            if !is_preview(widget.placement) {
+                let _ = renderer.set_clip(widget.id, clip);
+            }
+            widget.excluded = opacity <= 0.0;
+            let _ = renderer.set_fade(widget.id, opacity * self.turn.shown(widget.id));
         }
         self.reveal();
     }
@@ -1053,7 +1077,17 @@ impl Dashboard {
     }
 
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
-        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && !is_preview(widget.placement)).filter_map(|(at, widget)| self.page_of(&widget.drawn).and_then(|(page, index)| page.hosted(index).tooltip()).map(|tip| (at, tip))).collect()
+        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && !widget.excluded && !is_preview(widget.placement)).filter_map(|(at, widget)| {
+            let tip = match &widget.drawn {
+                Drawn::Alone(panel) => {
+                    let mut tip = panel.tooltip()?;
+                    tip.anchor = tip.anchor.translate(widget.rect.x0, widget.rect.y0);
+                    tip
+                }
+                _ => self.hosted(at)?.tooltip()?,
+            };
+            Some((at, tip))
+        }).collect()
     }
 
     pub fn hovered_detail(&self, at: usize) -> Option<HoveredDetail> {
@@ -1164,16 +1198,23 @@ impl Dashboard {
         !self.turn.is_empty()
     }
 
+    fn entering_unready(&self) -> bool {
+        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && self.turn.entering.iter().any(|(id, shown)| *id == widget.id && *shown == 0.0)).any(|(at, _)| self.body(at).is_none_or(|body| matches!(body, Body::Loading { .. } | Body::Waiting)))
+    }
+
     pub fn turn_counts(&self) -> (usize, usize) {
         (self.turn.leaving.len(), self.turn.entering.len())
     }
 
-    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, turn: f32, reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
+    pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, (turn, hold): (f32, f32), reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
         if !self.turn.is_empty() {
-            self.turn.step(if turn > 0.0 { dt / turn } else { 1.0 }, renderer);
-            self.apply_solo(renderer);
-            self.turn.entering.retain(|(_, shown)| *shown < 1.0);
+            self.turn.held += dt;
+            if self.turn.held >= hold || !self.entering_unready() {
+                self.turn.step(if turn > 0.0 { dt / turn } else { 1.0 }, renderer);
+                self.apply_solo(renderer);
+                self.turn.entering.retain(|(_, shown)| *shown < 1.0);
+            }
         }
         let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
         self.measure(cx);
@@ -1346,6 +1387,19 @@ impl Dashboard {
         self.hosted(at)?.drilled()
     }
 
+    pub fn drilling(&self, placement: PlacementId) -> Option<widget_core::Drilling> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        Some(self.hosted(at)?.drilling())
+    }
+
+    pub fn drawn_by(&self) -> Vec<(PlacementId, widget_core::drill::Into)> {
+        (0..self.widgets.len()).filter_map(|at| Some((self.widgets[at].placement, self.drawn_by_at(at)?))).collect()
+    }
+
+    pub fn drawn_by_at(&self, at: usize) -> Option<widget_core::drill::Into> {
+        self.hosted(at)?.drilling().steps.pop().filter(|step| step.view.is_some())
+    }
+
     pub fn moves(&self) -> Vec<(PlacementId, String)> {
         (0..self.widgets.len()).filter_map(|at| Some((self.widgets[at].placement, self.hosted(at)?.moved()?.to_owned()))).collect()
     }
@@ -1373,6 +1427,10 @@ impl Dashboard {
 
     pub fn table_menu(&self, at: usize) -> Option<widget_models::table::Menu> {
         self.hosted(at)?.table_menu()
+    }
+
+    pub fn column_resize_cursor(&self) -> bool {
+        self.hovered.and_then(|at| self.hosted(at)).is_some_and(|widget| widget.column_resize_cursor())
     }
 
     fn table_saved(&self, at: usize) -> Option<(PlacementId, widget_models::table::Saved)> {
@@ -1527,13 +1585,13 @@ impl Dashboard {
 
     pub fn map_body(&self, placement: PlacementId) -> Option<Rect> {
         let widget = self.widgets.iter().find(|widget| widget.map && widget.placement == placement)?;
-        if self.solo.is_some_and(|(expanded, _)| expanded != placement) {
+        if self.solo.is_some_and(|expanded| expanded.placement != placement) {
             return None;
         }
         let Drawn::Alone(panel) = &widget.drawn else { return None };
-        let shown = self.scrolled(widget.rect);
+        let shown = self.shown_rect(widget);
         let body = panel.picture_rect()?;
-        Some(Rect::new(shown.x0 + body.x0, shown.y0 + body.y0, shown.x0 + body.x1, shown.y0 + body.y1))
+        Some(Rect::new(shown.x0 + body.x0, shown.y0 + body.y0, (shown.x0 + body.x1).min(shown.x1), (shown.y0 + body.y1).min(shown.y1)))
     }
 
     pub fn scrolled(&self, rect: Rect) -> Rect {
@@ -1541,7 +1599,8 @@ impl Dashboard {
     }
 
     pub fn shown_rect(&self, widget: &Widget) -> Rect {
-        self.scrolled(widget.rect)
+        let expanded = self.solo.filter(|solo| solo.placement == widget.placement);
+        self.scrolled(expanded.map_or(widget.rect, |solo| solo.viewport))
     }
 
     pub fn offset(&self) -> f32 {
@@ -1604,7 +1663,9 @@ impl Dashboard {
             !widget.excluded && at[0] >= rect.x0 && at[0] < rect.x1 && at[1] >= rect.y0 && at[1] < rect.y1
         };
         let widgets = self.widgets();
-        widgets.iter().position(|widget| is_companion(widget.placement) && under(widget)).or_else(|| widgets.iter().position(under))
+        widgets.iter().position(|widget| is_companion(widget.placement) && under(widget)).or_else(|| {
+            widgets.iter().position(|widget| self.solo.is_none_or(|solo| solo.placement == widget.placement) && under(widget))
+        })
     }
 
     pub fn page_point(&self, at: [f32; 2]) -> scene_marks::Point {
@@ -1944,6 +2005,7 @@ mod tests {
             unavailable: std::collections::BTreeMap::new(),
             waiting: std::collections::BTreeSet::new(),
             recording: app_state::session::RecordingId("one campaign".into()),
+            country_colours: None,
             role: Some(app_state::session::Role(0)),
             branch,
             extent: playback_clock::Extent { first: 0, last },
@@ -1958,7 +2020,9 @@ mod tests {
         use app_state::layout::{OptionValue, PlacementId, Reads, TimeMode, ViewRef};
         use app_state::session::Role;
         let mut compared = content(1, 100);
+        compared.country_colours = Some(std::sync::Arc::new([("ZZA#4".into(), [40, 180, 70])].into()));
         compared.compared.push(super::Track {
+            country_colours: None,
             role: Role(1), recording: app_state::session::RecordingId("later".into()), revision: "one".into(), branch: 2,
             extent: playback_clock::Extent { first: 300, last: 400 }, offset: Some(300),
         });
@@ -1970,6 +2034,7 @@ mod tests {
             trade.time = time;
             let (_, super::Resolved::Engine(placed)) = super::resolve(&compared, &trade, scene_marks::Rect::new(0.0, 0.0, 640.0, 300.0)) else { panic!("the trade widget resolves") };
             assert_eq!(placed.0.options.number(views::flow::UNTIL.name), Some(end), "flow totals end on the compared branch's clock");
+            assert!(placed.0.options.country_colours().is_none(), "the reference campaign's colours cannot leak into another campaign");
         }
 
         let exported = Some(widget_core::Exported { title: false, country: false });

@@ -29,8 +29,8 @@ pub const MEDALS: ColumnSpec = ColumnSpec::new("medals", CellKind::Value, "The d
 pub const EXPERIENCE: ColumnSpec = ColumnSpec::new("experience", CellKind::Value, "Manpower-normalised division experience, fixed-point with five decimals").label("Experience").decimals(5);
 pub const LEVEL: ColumnSpec = ColumnSpec::new("level", CellKind::Value, "Zero-based experience level from NMilitary.UNIT_EXP_LEVELS").label("Level");
 pub const LEVEL_NAME: ColumnSpec = ColumnSpec::new("level-name", CellKind::Text, "The division's in-game experience level name").label("Experience Level");
-pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "Casualties taken by the division as shown on its panel").label("Casualties Taken").unit("Casualties");
-pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Enemy Killed").unit("Casualties");
+pub const CASUALTIES: ColumnSpec = ColumnSpec::new("casualties", CellKind::Value, "Casualties taken by the division as shown on its panel").label("Casualties").unit("Casualties");
+pub const KILLED: ColumnSpec = ColumnSpec::new("enemy-killed", CellKind::Value, "Enemy men killed by the division in recorded battles since the branch began, across loads, rounded to whole men: DivisionKills.killed_raw of this run added to what earlier runs handed over at each carried join, at least when a join missed hours").label("Kills").unit("Casualties");
 pub const AWARDS: ColumnSpec = ColumnSpec::new("awards", CellKind::Text, "Summary of the division's identified medals and counts").label("Honours");
 pub const RECORD: ColumnSpec = ColumnSpec::new("record", CellKind::Value, "How many entries the game keeps in the division's career and award history").label("Record Entries");
 

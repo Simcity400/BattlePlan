@@ -127,6 +127,7 @@ fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_
     let settings = Settings::default();
     let chosen = Chosen {
         pages: &pages,
+        notes: &Default::default(),
         settings: &settings,
         mode: scene_style::Mode::Dark,
         follow: Follow::Player,

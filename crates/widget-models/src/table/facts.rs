@@ -110,7 +110,7 @@ pub struct Item<'a> {
 }
 
 fn signed(mut f: Formatted) -> Formatted {
-    for s in [&mut f.drawn, &mut f.exact, &mut f.spoken] {
+    for s in [&mut f.drawn, &mut f.unabbreviated, &mut f.exact, &mut f.spoken] {
         if !s.starts_with('+') {
             s.insert(0, '+');
         }
@@ -120,6 +120,7 @@ fn signed(mut f: Formatted) -> Formatted {
 
 fn counted(mut f: Formatted, count: u32) -> Formatted {
     let mark = format!(" \u{d7}{count}");
+    f.unabbreviated.push_str(&mark);
     f.exact.push_str(&mark);
     f.spoken.push_str(&mark);
     f
@@ -204,11 +205,7 @@ impl<'a> Item<'a> {
     }
 
     fn tip(&self, label: impl Into<String>) -> TipRow {
-        let t = self.text();
-        match (&self.of, self.count()) {
-            (Of::Figure(_) | Of::Rate(_), None) => TipRow::of(label, t),
-            _ => TipRow::of(label, &Formatted { drawn: t.exact.clone(), unabbreviated: t.exact.clone(), ..t.clone() }),
-        }
+        TipRow::of(label, self.text())
     }
 
     fn row(&self) -> TipRow {

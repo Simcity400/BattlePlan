@@ -13,7 +13,7 @@ use widget_data::{Bound, Fixed, Format, TextValue, Value};
 
 pub const NOT_RECORDED: &str = "Player orders were not recorded in this campaign.";
 pub const ABSENT: &str = "No player of this country was observed in this hour.";
-pub const GAP: &str = "Part of this period was not recorded; its orders and minutes are both left out.";
+pub const GAP: &str = "Totals exclude gaps in player order tracking.";
 pub const HOUR_UNKNOWN: &str = "Player orders or play time were not fully recorded for this hour; the rate is unknown.";
 pub const RATE_UNKNOWN: &str = "Player orders or play time were not fully recorded for this period; the rate is unknown.";
 pub const ORDERS_UNKNOWN: &str = "Player orders were not recorded for this period.";
@@ -212,7 +212,7 @@ fn covers(minutes: Minutes) -> bool {
 
 pub fn unattributed(count: u64) -> String {
     let orders = if count == 1 { "order" } else { "orders" };
-    format!("{count} {orders} could not be confirmed as player gameplay {orders} and {} left out, so the true figure is at least this.", if count == 1 { "is" } else { "are" })
+    format!("{count} unconfirmed player {orders} excluded.")
 }
 
 fn rate(orders: u64, unclear: u64, minutes: Minutes) -> Reading {
@@ -360,7 +360,7 @@ impl Total {
             (false, None) => Value::known(value),
             (true, None) => Value::partial(value, reason(GAP), Bound::Partial),
             (false, Some(why)) => Value::partial(value, reason(why), Bound::AtLeast),
-            (true, Some(why)) => Value::partial(value, reason(&format!("{GAP} {why}")), Bound::Partial),
+            (true, Some(why)) => Value::partial(value, reason(&format!("{GAP}\n{why}")), Bound::Partial),
         };
         let measured = self.measured && !self.incomplete;
         let complete = measured && (mode.paused == Paused::LeftOut || !self.paused_incomplete);

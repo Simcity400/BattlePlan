@@ -171,6 +171,7 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     let slot = t.rows()[i].key.as_str().rsplit_once('#').map_or("", |(_, slot)| slot).to_owned();
     let created = matches!(t.cell(i, status), Cell::Empty);
     let defense = at("defense").map_err(views::not_recorded)?;
+    let level = t.cell(i, defense);
     let work_key = t.cell(i, at(UPGRADE_KEY).map_err(views::not_recorded)?);
     let lead = Lead {
         flag: t.cell(i, at(ART.key).map_err(views::not_recorded)?).art().cloned(),
@@ -178,7 +179,7 @@ fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         sub: text(t.cell(i, at(NAME.key).map_err(views::not_recorded)?)),
         status: (!created).then(|| raw(NOT_CREATED)),
         figures: vec![
-            Figure { label: t.columns()[defense].label.clone(), value: t.cell(i, defense).clone(), of: None, format: Format::Amount, compact: false },
+            Figure { label: t.columns()[defense].label.clone(), value: crate::agencies::displayed_level(level).unwrap_or_else(|| level.clone()), of: None, format: Format::Amount, compact: false },
             Figure { label: Arc::from(OPERATIVES), value: t.cell(i, at("active").map_err(views::not_recorded)?).clone(), of: Some(t.cell(i, at("maximum").map_err(views::not_recorded)?).clone()), format: Format::Integer, compact: true },
         ],
         work: match work_key {

@@ -1712,7 +1712,7 @@ pub(crate) mod tests {
                         cost_scale_raw: 100_000,
                         research_speed_raw: 100_000,
                         speed_bonus_raw: if h >= 25 { 100_000 } else { 0 },
-                        banked_days_raw: 0,
+                        banked_days_raw: if h >= 25 { 250_000 } else { 0 },
                         ..Default::default()
                     },
                     ResearchInputRow {

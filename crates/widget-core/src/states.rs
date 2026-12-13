@@ -199,7 +199,7 @@ pub fn marks<T: Hash + Clone>(body: &Body, text: &StateText, rect: Rect, cx: &Ct
 
     let kit = &cx.styles.chrome;
     let pad = cx.space(SpaceRole::Lg);
-    let page = rect.width() >= f.fit_tile_width * f.state_page_ratio && rect.height() >= f.fit_tile_height * f.state_page_ratio;
+    let page = crate::natural::page(f, (rect.width(), rect.height()));
     let title_role = if page { kit.empty_title_font } else if strong { TypeRole::BodyStrong } else { TypeRole::Body };
     let line = cx.ty(TypeRole::Body).line_height;
     let title_line = cx.ty(title_role).line_height.max(line);

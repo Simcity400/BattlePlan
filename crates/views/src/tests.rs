@@ -20,7 +20,7 @@ fn find(kind: &str, view: &str) -> Option<&'static View> {
 #[test]
 fn registration_enumerates_every_declared_view_and_each_reads_a_registered_dataset() {
     let ids: Vec<String> = all().map(|v| v.id()).collect();
-    assert_eq!(ids, ["army-size/race", "army-size/mix", "army-size/table", "army-size/lines", "factories/race", "factories/mix", "factories/country", "factories/lines"]);
+    assert_eq!(ids, ["army-size/race", "army-size/mix", "army-size/table", "army-size/lines", "factories/race", "factories/mix", "factories/country", "factories/sources", "factories/lines"]);
     for view in all() {
         let options = view.options(Vec::new()).unwrap();
         let sources = view.sources(&options).unwrap();
@@ -32,10 +32,10 @@ fn registration_enumerates_every_declared_view_and_each_reads_a_registered_datas
 #[test]
 fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     let race = find("army-size", "race").unwrap();
-    let host = race.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host")))]).unwrap();
-    assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host&parts=none");
-    let owner = race.options(Vec::new()).unwrap();
+    let owner = race.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("owner")))]).unwrap();
     assert_eq!(race.sources(&owner).unwrap()[0].to_string(), "land.army?count=owner&parts=none");
+    let host = race.options(Vec::new()).unwrap();
+    assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host&parts=none", "by default an army counts under the country commanding it");
     for (measure, parts) in [("battalions", "line"), ("support", "support"), ("equipment", "equipment"), ("divisions", "none"), ("strength", "none")] {
         let chosen = race.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap();
         assert_eq!(race.sources(&chosen).unwrap()[0].params.get("parts"), Some(parts), "{measure} reads the parts it splits into, and measures without parts share one instance");
@@ -59,7 +59,7 @@ fn factories() -> State {
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
     let sets = ["military", "naval", "civilian", "all", "military+naval", "military+civilian", "naval+civilian"];
     for (g, label) in RENAMED.into_iter().chain([("military+naval", "Factories"), ("military+civilian", "Factories"), ("naval+civilian", "Factories")]) {
-        for m in ["built", "available", "top-bar"] {
+        for m in ["built", "available"] {
             columns.push(Column::new(format!("{g}.{m}"), label));
         }
     }
@@ -72,19 +72,29 @@ fn factories() -> State {
     }
     for (g, label) in RENAMED.into_iter().take(3) {
         columns.push(Column::new(format!("{g}.own-available"), label));
-        columns.push(Column::new(format!("{g}.own-top-bar"), label));
+    }
+    for (g, _) in RENAMED.into_iter().take(3) {
+        for flow in dataset::factories::FACTORY_FLOWS {
+            columns.push(Column::new(format!("{g}.{flow}"), flow));
+        }
+    }
+    for used in dataset::factories::CIVILIAN_USES {
+        columns.push(Column::new(format!("civilian.{used}"), used));
+    }
+    for (g, _) in RENAMED.into_iter().take(3) {
+        columns.push(Column::new(format!("{g}.own-built"), "Own"));
     }
     let mut t = Table::new(columns);
     let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
     for (tag, base) in [("AAA", 10), ("BBB", 30), ("CCC", 20)] {
         let mut cells = vec![Cell::Text(TextValue::from_option(Some(tag), Reason::new("no name").unwrap())), Cell::Paint(Paint::Series(0)), Cell::Empty];
         for g in 1..=4 {
-            for m in 1..=3 {
+            for m in 1..=2 {
                 cells.push(n(base * g + m));
             }
         }
         for (a, b) in [(1, 2), (1, 3), (2, 3)] {
-            for m in 1..=3 {
+            for m in 1..=2 {
                 cells.push(n(base * a + m + base * b + m));
             }
         }
@@ -98,29 +108,44 @@ fn factories() -> State {
         }
         for (g, received) in [(1, 1), (2, 0), (3, 2)] {
             cells.push(n(base * g + 2 - received));
-            cells.push(n(base * g + 3 - received));
         }
+        for _ in 0..3 {
+            cells.extend([1, 0, 0, 2].map(n));
+        }
+        cells.extend([3, 1, 0, 2, 1].map(n));
+        cells.extend([1, 2, 3].map(|g| n(base * g)));
         t.push(RowKey::from(tag), cells).unwrap();
     }
     State::new(t)
 }
 
 #[test]
-fn a_bars_view_is_its_dataset_bound_by_options_with_no_per_hour_code() {
+fn the_factories_race_ranks_its_dataset_by_the_chosen_options_and_a_bar_breaks_down_into_sources_and_uses() {
     let race = find("factories", "race").unwrap();
-    let Program::Bars(program) = race.program else { panic!("race is a plain binding") };
+    let Program::BarsAt(program) = race.program else { panic!("the race is projected at its hour") };
     let options = race.options([("top".to_owned(), OptionValue::Count(Some(2))), ("mode".to_owned(), OptionValue::Choice(Arc::from("built")))]).unwrap();
-    let model = widget_models::bars::project(&program(&options), &factories().table, 5).unwrap();
+    let project = |options: &crate::Options| program(options, &factories(), &crate::Population::default(), &crate::Beside::NONE, 5).unwrap();
+    let drill = project(&options).spec.0.drill.clone().expect("each bar breaks down");
+    assert_eq!(drill.part("BBB").map(|into| (&*into.ids[0], &*into.name)), Some(("t:BBB", "BBB")), "a bar drills into its own country");
+    let broken = project(&options.drilled(Some(crate::Drilled { path: vec![Arc::from("t:AAA")], root: 0, label: None })));
+    let keys: Vec<&str> = broken.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["From", "From/civilian", "From/naval", "From/military", "Used", "Used/civilian", "Used/naval", "Used/military"], "sources then uses, each type largest first");
+    let part = |row: &str, part: &str| cell_of(&broken, row, &format!("{}{part}", widget_models::bars::col::PART)).measured();
+    assert_eq!((part("From/military", "own-built"), part("From/military", "from-subjects"), part("From/military", "available")), (Some(Fixed::integer(10)), Some(Fixed::integer(1)), Some(Fixed::ZERO)), "a source row holds what the country built less what it received, and what it received");
+    assert_eq!((part("Used/civilian", "available"), part("Used/civilian", "consumer-goods"), part("Used/civilian", "to-others"), part("Used/military", "consumer-goods")), (Some(Fixed::integer(32)), Some(Fixed::integer(3)), Some(Fixed::integer(2)), Some(Fixed::ZERO)), "a use row holds where the built factories go, civilian uses on the civilian row only");
+    let below = broken.spec.0.drill.as_ref().expect("the breakdown drills on");
+    assert_eq!(below.trail.last().map(|into| &*into.title), Some("AAA"), "the breakdown names its country for the way back");
+    assert_eq!(below.part("Used/civilian").and_then(|into| into.view.clone()), Some(widget_data::drill::Sibling::new("sources", &[("country", "AAA"), ("group", "civilian"), ("side", "Used")])), "a breakdown bar opens its parts over time for that country, type and side");
+    assert!(!part_labels(&broken).iter().any(|label| label == "to-overlord"), "a part no row holds is left out: {:?}", part_labels(&broken));
+    let model = project(&options);
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["BBB", "CCC"]);
     let value = model.rows.column(widget_models::bars::col::VALUE).unwrap();
     assert_eq!(model.rows.cell(0, value).value().and_then(Value::measured), Some(Fixed::integer(121)));
-    let action = model.rows.column(widget_models::bars::col::ACTION).unwrap();
-    assert_eq!(model.rows.cell(0, action).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::factories::DETAIL), "a country's bar opens its factory parts");
 }
 
 #[test]
-fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
+fn the_one_country_view_breaks_the_chosen_country_down_and_names_what_is_missing() {
     let view = find("factories", "country").unwrap();
     let Program::Stamped(crate::Stamped::Bars(program)) = view.program else { panic!("the one-country view is per hour") };
     let none = view.options(Vec::new()).unwrap();
@@ -128,20 +153,27 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let ccc = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("CCC"))))]).unwrap();
     let model = program(&ccc, &factories(), &crate::Population::default(), &crate::Beside::NONE, 7).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["civilian", "naval", "military"]);
+    assert_eq!(keys, ["From", "From/civilian", "From/naval", "From/military", "Used", "Used/civilian", "Used/naval", "Used/military"], "the same breakdown a race bar drills into");
     let name = model.rows.column(widget_models::bars::col::NAME).unwrap();
-    let names: Vec<&Cell> = (0..model.rows.len()).map(|r| model.rows.cell(r, name)).collect();
+    let names: Vec<&Cell> = (1..=3).map(|r| model.rows.cell(r, name)).collect();
     assert!(matches!(names[0], Cell::Text(TextValue::Known(t)) if t.as_str() == "Mill"), "a renamed group is named by the recording: {:?}", names[0]);
     assert!(matches!(names[1], Cell::Text(TextValue::NotRecorded(_))), "a group label the recording does not hold is not recorded, never a word: {:?}", names[1]);
     assert!(matches!(names[2], Cell::Text(TextValue::Known(t)) if t.as_str() == "Foundry \u{b7} Works"), "{:?}", names[2]);
+    let drill = model.spec.0.drill.as_ref().expect("its bars open over time");
+    assert!(drill.trail.is_empty() && drill.held.is_empty(), "chosen by its own option, it has no way back and holds no option");
+    assert_eq!(drill.part("From/naval").and_then(|into| into.view.as_ref()).map(|sibling| &*sibling.view), Some("sources"));
     let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
-    assert!(program(&gone, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().to_string().contains("ZZZ"));
+    assert!(program(&gone, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().to_string().contains("No factories recorded"));
 }
 
 fn bound(kind: &str, view: &str, options: Vec<(String, OptionValue)>, state: &State) -> widget_data::model::Valid<widget_models::bars::BarsModel> {
     let view = find(kind, view).unwrap();
-    let Program::Bars(program) = view.program else { panic!("a plain binding") };
-    widget_models::bars::project(&program(&view.options(options).unwrap()), &state.table, 5).unwrap()
+    let options = view.options(options).unwrap();
+    match view.program {
+        Program::Bars(program) => widget_models::bars::project(&program(&options), &state.table, 5).unwrap(),
+        Program::BarsAt(program) => program(&options, state, &crate::Population::default(), &crate::Beside::NONE, 5).unwrap(),
+        _ => panic!("a bars view"),
+    }
 }
 
 fn cell_of<'a>(model: &'a widget_models::bars::BarsModel, row: &str, column: &str) -> &'a Value {
@@ -180,8 +212,6 @@ fn the_factory_types_filter_counts_and_splits_only_the_chosen_types() {
     assert_eq!(parts, ["part:naval.own-available", "part:civilian.own-available", "part:naval+civilian.received"], "split bars split into the chosen types only, and what those types received");
     assert_eq!(parts.iter().map(|part| cell_of(&split, "AAA", part).measured()).collect::<Vec<_>>(), [Some(Fixed::integer(22)), Some(Fixed::integer(30)), Some(Fixed::integer(2))]);
     assert_eq!(cell_of(&split, "AAA", widget_models::bars::col::VALUE).measured(), Some(Fixed::integer(54)));
-    let top_bar = bound("factories", "race", types("military", vec![("split".to_owned(), OptionValue::Toggle(true)), ("mode".to_owned(), OptionValue::Choice(Arc::from("top-bar")))]), &factories());
-    assert_eq!(parts_of(&top_bar), ["part:military.own-top-bar", "part:military.received"], "the top bar splits the same way");
     let mix = bound("factories", "mix", types("naval", Vec::new()), &factories());
     assert_eq!(parts_of(&mix).len(), 2);
     assert_eq!(cell_of(&mix, "CCC", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(42)), "the mix's whole is the chosen type's count");
@@ -235,7 +265,7 @@ fn item_r3_17_an_unbound_country_is_its_own_outcome_not_a_missing_reading() {
     assert_eq!(view.unbound(&ccc), None);
     let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
     assert_eq!(view.unbound(&gone), None, "a chosen country with no reading is not unbound");
-    for other in all().filter(|v| v.id() != "factories/country") {
+    for other in all().filter(|v| v.choose.is_none()) {
         assert_eq!(other.unbound(&other.options(Vec::new()).unwrap()), None, "{}", other.id());
     }
 }
@@ -1042,9 +1072,7 @@ fn a_lines_colour_is_its_keys_own_slot_and_a_step_gives_what_a_projection_gives(
         }
     });
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
-    let looks = |m: &widget_models::time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), (m.paint(&r.key), m.stroke(&r.key)))).collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(looks(&stepped), looks(&projected), "a step gives the colours and strokes a projection gives");
-    assert!(looks(&projected).values().all(|(_, stroke)| *stroke == 0), "the data gives no strokes; the chart chooses them");
+    assert_eq!(slots_of(&stepped), slots_of(&projected), "a step gives each series the colour a projection gives");
 }
 
 #[test]
@@ -1408,6 +1436,17 @@ fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_rea
     assert_eq!(names(&model), [("AAA".to_owned(), Some("Alpha".to_owned())), ("BBB".to_owned(), Some("BBB".to_owned()))], "a line is a country named as itself; an unnamed country shows its tag; a slot no country held is not listed");
     let alpha = RowKey::from("AAA");
     assert_eq!((model.paint(&alpha), model.art(&alpha).map(|a| a.handle.to_string())), (Paint::Series(4), Some("flag-chain/1/AAA".to_owned())), "the recorded colour and the flag");
+    let colours = Arc::new([("AAA#3".to_owned(), [30, 90, 160])].into());
+    let options = crate::Options::of(crate::series::OPTIONS, all.clone()).unwrap().with_country_colours(Some(colours));
+    let sides = [crate::Side::Read(holders_state(&[("AAA", 3, 0, None, "Alpha", 4), ("AAA", 5, 0, None, "Other", 2)]))];
+    let beside = crate::Beside::new(&[crate::series::HOLDERS], &sides).for_options(&options);
+    let customised = crate::series::chart(&score_look(), &crate::series::Lines::of(&options, &beside), &played.slice(10), 10).unwrap();
+    assert_eq!(customised.paint(&RowKey::from("AAA#3")), Paint::rgb([30, 90, 160]));
+    assert_eq!(customised.paint(&RowKey::from("AAA#5")), Paint::Series(2), "a second holder of a mod tag keeps its own colour");
+    let names = [crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 4)]))];
+    let plain = crate::Beside::new(&[crate::series::LABELS], &names);
+    assert_eq!(crate::series::Labels::of(&plain.for_options(&options)).who(3).1, Some(Paint::rgb([30, 90, 160])));
+    assert_eq!(crate::series::Labels::of(&plain).who(3).1, Some(Paint::Series(4)), "display choices leave the source data intact");
     let reason = |key: &str| match model.name(&RowKey::from(key)) {
         Some(TextValue::NotRecorded(why)) | Some(TextValue::Partial { reason: why, .. }) => why.as_str().to_owned(),
         other => panic!("{key} is named {other:?}"),
@@ -2378,16 +2417,24 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         Column::new("equipment", "Equipment Value"),
         Column::new("part:infantry", "Infantry"),
         Column::new("part:armour", "Armour"),
+        Column::new("tag", "Tag"),
     ]);
     let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
     let s = |v: i64| Cell::Value(Value::known(Fixed::new(i128::from(v), 5).unwrap()));
     let nm = |t: &str| Cell::Text(TextValue::from_option(Some(t), Reason::new("no name").unwrap()));
-    army_table.push(RowKey::from("KAA#3"), vec![nm("Kandor"), Cell::Paint(Paint::Series(0)), Cell::Empty, n(40), n(9), n(4), n(30_000), s(900_000), s(70_000_000), n(30), n(10)]).unwrap();
-    army_table.push(RowKey::from("KBB#5"), vec![nm("Brelen"), Cell::Paint(Paint::Series(1)), Cell::Empty, n(20), n(12), n(6), n(50_000), s(1_500_000), s(40_000_000), n(15), n(5)]).unwrap();
+    army_table.push(RowKey::from("KAA#3"), vec![nm("Kandor"), Cell::Paint(Paint::Series(0)), Cell::Empty, n(40), n(9), n(4), n(30_000), s(900_000), s(70_000_000), n(30), n(10), nm("KAA")]).unwrap();
+    army_table.push(RowKey::from("KBB#5"), vec![nm("Brelen"), Cell::Paint(Paint::Series(1)), Cell::Empty, n(20), n(12), n(6), n(50_000), s(1_500_000), s(40_000_000), n(15), n(5), nm("KBB")]).unwrap();
     let army_state = State::new(army_table);
 
     let race_view = find("army-size", "race").unwrap();
     let Program::Bars(race_bind) = race_view.program else { panic!("army-size/race is Bars") };
+    let colours = Arc::new([("KAA#3".to_owned(), [30, 90, 160])].into());
+    let customised = race_view.options(Vec::new()).unwrap().with_country_colours(Some(colours));
+    let race = widget_models::bars::project(&race_bind(&customised), &army_state.table, 5).unwrap();
+    let paint = race.rows.column(widget_models::bars::col::PAINT).unwrap();
+    let paint_of = |key: &str| race.rows.cell(race.rows.position(&RowKey::from(key)).unwrap(), paint).paint();
+    assert_eq!(paint_of("KAA#3"), Some(Paint::rgb([30, 90, 160])));
+    assert_eq!(paint_of("KBB#5"), Some(Paint::Series(1)));
     for (measure, first_key, expected) in [
         ("battalions", "KAA#3", Fixed::integer(40)),
         ("divisions", "KBB#5", Fixed::integer(6)),
@@ -2405,7 +2452,12 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let stacked = widget_models::bars::project(&race_bind(&stacked_opts), &army_state.table, 5).unwrap();
     assert_eq!(parts_of(&stacked).len(), 2, "byType splits battalion race bars by unit group");
     let action_col = stacked.rows.column(widget_models::bars::col::ACTION).unwrap();
-    assert_eq!(stacked.rows.cell(0, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
+    let country_col = stacked.rows.column(widget_models::bars::col::COUNTRY).unwrap();
+    assert_eq!(
+        (stacked.rows.cell(0, action_col).text(), stacked.rows.cell(0, country_col).text().and_then(TextValue::text).map(|t| t.as_str())),
+        (None, Some("KAA")),
+        "a race bar opens no popup: its parts and hover already show the breakdown, so a click shows its country"
+    );
 
     let mix_view = find("army-size", "mix").unwrap();
     let Program::Bars(mix_bind) = mix_view.program else { panic!("army-size/mix is Bars") };
@@ -2424,7 +2476,8 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let support_mix = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("support")))]).unwrap()), &army_state.table, 5).unwrap();
     assert_eq!(cell_of(&support_mix, "KAA#3", widget_models::bars::col::WHOLE).measured(), Some(Fixed::integer(9)), "and counts support companies when they are chosen");
     let mix_action_col = mix_model.rows.column(widget_models::bars::col::ACTION).unwrap();
-    assert_eq!(mix_model.rows.cell(0, mix_action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
+    let mix_country_col = mix_model.rows.column(widget_models::bars::col::COUNTRY).unwrap();
+    assert_eq!((mix_model.rows.cell(0, mix_action_col).text(), mix_model.rows.cell(0, mix_country_col).text().and_then(TextValue::text).map(|t| t.as_str())), (None, Some("KAA")), "a mix row opens no popup either and shows its country");
 
     let army_lines = find("army-size", "lines").unwrap();
     let host_opts = army_lines.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("strength")))]).unwrap();
@@ -2473,7 +2526,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let army_sides = [crate::Side::Read(holders_state(&[("KAA", 3, 0, None, "Kandor", 1), ("KBB", 5, 0, None, "Brelen", 2)])), crate::Side::Read(Arc::new(army_state))];
     let army_beside = crate::Beside::new(&army_reads, &army_sides);
     let split_opts = army_lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("battalions"))), ("split".to_owned(), OptionValue::Toggle(true))]).unwrap();
-    assert_eq!(army_lines.sources(&split_opts).unwrap()[0].to_string(), "land.army?count=owner&parts=line");
+    assert_eq!(army_lines.sources(&split_opts).unwrap()[0].to_string(), "land.army?count=host&parts=line");
     let mut parted = Played::open(&mut parted_src, 0, 6, 0);
     let mut stepped = (army_step.project)(&split_opts, &parted.slice(6), &army_beside, 6).unwrap();
     let gains = parted.extend(&mut parted_src, 9);
@@ -2507,16 +2560,17 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let Program::TimeChart(fac_step) = fac_lines.program else { panic!("factories/lines is TimeChart") };
     let mut fac_src = series_hours(0, 10, |_, out| {
         out.lit();
-        out.set(part_key(3, dataset::factories::PART_BUILT), Stored::Value(18));
-        out.set(part_key(3, dataset::factories::PART_AVAILABLE), Stored::Value(13));
-        out.set(part_key(3, dataset::factories::PART_TOP_BAR), Stored::Value(16));
+        out.set(part_key(3, dataset::factories::series_part("all", dataset::factories::PART_BUILT).unwrap()), Stored::Value(18));
+        out.set(part_key(3, dataset::factories::series_part("all", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(13));
         out.set(part_key(3, dataset::factories::series_part("military+civilian", dataset::factories::PART_BUILT).unwrap()), Stored::Value(17));
         out.set(part_key(3, dataset::factories::series_part("naval", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(2));
         out.set(part_key(3, dataset::factories::series_part("military", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(7));
         out.set(part_key(3, dataset::factories::series_part("civilian", dataset::factories::PART_AVAILABLE).unwrap()), Stored::Value(4));
+        out.set(part_key(3, dataset::factories::use_part(0)), Stored::Value(3));
+        out.set(part_key(3, dataset::factories::own_built_part(2)), Stored::Value(9));
     });
     let fplayed = Played::open(&mut fac_src, 0, 10, 0);
-    for (mode, label, expected) in [("available", "Available", 13), ("built", "Built", 18), ("top-bar", "Top Bar", 16)] {
+    for (mode, label, expected) in [("available", "Available", 13), ("built", "Built", 18)] {
         let opts = fac_lines.options([("mode".to_owned(), OptionValue::Choice(Arc::from(mode)))]).unwrap();
         let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
         assert_eq!(model.spec().measure.as_ref(), label);
@@ -2525,7 +2579,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
             other => panic!("unexpected factory {mode} answer: {other:?}"),
         }
     }
-    for (mode, types, expected) in [("built", "military+civilian", 17), ("available", "naval", 2), ("top-bar", "all", 16)] {
+    for (mode, types, expected) in [("built", "military+civilian", 17), ("available", "naval", 2)] {
         let opts = fac_lines.options([("mode".to_owned(), OptionValue::Choice(Arc::from(mode))), ("types".to_owned(), OptionValue::Choice(Arc::from(types)))]).unwrap();
         let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
         match model.answer(&RowKey::from("KAA"), 10) {
@@ -2549,6 +2603,18 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         .collect();
     assert_eq!(parts, [("Military".to_owned(), Some(Fixed::integer(7))), ("Naval".to_owned(), Some(Fixed::integer(2))), ("Civilian".to_owned(), Some(Fixed::integer(4)))], "the country's parts follow its line, which keeps its tag");
     assert!(model.keys().all(|k| k.as_str() == "KAA" || model.role(k) == widget_models::time_chart::Role::Part));
+
+    let sources = find("factories", "sources").unwrap();
+    let Program::TimeChart(sources_step) = sources.program else { panic!("factories/sources is TimeChart") };
+    let layers = |side: &str| {
+        let options = sources.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KAA")))), ("side".to_owned(), OptionValue::Choice(Arc::from(side)))]).unwrap();
+        let model = (sources_step.project)(&options, &fplayed.slice(10), &beside, 10).unwrap();
+        assert_eq!(model.spec().form, widget_models::time_chart::Form::Stacked);
+        let named = |k: &RowKey| (model.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()).unwrap_or_default(), model.paint(k));
+        model.keys().map(named).collect::<Vec<_>>()
+    };
+    assert_eq!(layers("Used"), [("Available".to_owned(), Paint::Series(3)), ("Consumer Goods".to_owned(), Paint::Series(7))], "one country's civilian factories over time, by where they go, named and coloured as the breakdown bars");
+    assert_eq!(layers("From"), [("Own".to_owned(), Paint::Series(0))], "and by where they come from");
 }
 
 #[test]
@@ -2911,12 +2977,15 @@ fn named_facts_give_each_line_one_fact_per_slot_its_parts_name_and_a_step_equals
 fn highlight_and_rank_changes_reach_a_views_options_beside_its_schema_and_its_bars_binding() {
     let race = &crate::army_size::RACE;
     let names: Vec<&str> = race.looks().iter().map(|spec| spec.name).collect();
-    assert_eq!(names, [crate::common::HIGHLIGHT.name, crate::common::RANK_CHANGES.name], "a Race with a followed row offers both");
+    assert_eq!(names, [crate::common::HIGHLIGHT.name, crate::common::RANK_CHANGES.name, crate::common::NAMES.name], "a Race with a followed row offers both, and country names beside its flags");
     let table: Vec<&str> = crate::army_size::TABLE.looks().iter().map(|spec| spec.name).collect();
-    assert_eq!(table, [crate::common::HIGHLIGHT.name], "a table offers the highlight; its rank changes are table choices");
-    assert!(crate::VIEWS.iter().chain(std::iter::once(&&crate::army_size::RACE)).all(|view| view.looks().is_empty() || matches!(view.family, crate::Family::Bars | crate::Family::Table | crate::Family::TimeChart)), "only families that draw a followed row offer the highlight");
+    assert_eq!(table, [crate::common::HIGHLIGHT.name, crate::common::NAMES.name], "a table offers the highlight and country names; its rank changes are table choices");
+    assert!(crate::VIEWS.iter().chain(std::iter::once(&&crate::army_size::RACE)).all(|view| !view.looks().contains(&&crate::common::HIGHLIGHT) || matches!(view.family, crate::Family::Bars | crate::Family::Table | crate::Family::TimeChart)), "only families that draw a followed row offer the highlight");
+    assert!(crate::VIEWS.iter().all(|view| !view.looks().contains(&&crate::common::NAMES) || view.family != crate::Family::Upgrades), "a view that draws no country names offers no switch for them");
     let plain = race.options(Vec::new()).unwrap();
-    assert!(plain.emphasis() && plain.cues(), "both default on");
+    assert!(plain.emphasis() && plain.cues() && plain.names(), "all default on");
+    let unnamed = race.options([(crate::common::NAMES.name.to_owned(), OptionValue::Toggle(false))]).unwrap();
+    assert!(!unnamed.names() && unnamed.emphasis() && unnamed.cues(), "country names turn off on their own");
     let off = race.options([(crate::common::HIGHLIGHT.name.to_owned(), OptionValue::Toggle(false)), (crate::common::RANK_CHANGES.name.to_owned(), OptionValue::Toggle(false))]).unwrap();
     assert!(!off.emphasis() && !off.cues());
     assert_ne!(off, plain, "flipping the highlight rebuilds the widget");

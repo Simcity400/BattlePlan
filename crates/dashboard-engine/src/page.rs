@@ -69,7 +69,6 @@ pub struct FrameStats {
     pub build_ns: u64,
     pub admitted: usize,
     pub deferred: usize,
-    pub late: usize,
     pub updated: usize,
 }
 
@@ -177,7 +176,15 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, view.options, options, &views::Beside::NONE), shallow: false });
+    let log = view.program.log().map(|program| views::LogAsk {
+        offset: 0,
+        limit: views::log::ROWS,
+        filter: views::log::asked(&program, view.options, options, &views::Beside::NONE),
+        shallow: false,
+        feed_kinds: (view.kind == "event-feed").then(|| {
+            view.options.iter().map(|spec| spec.name).filter(|&name| views::table::kinds::section(name).is_some() && options.toggle(name)).collect()
+        }),
+    });
     Some(Scope { trailing, px, zoom: None, log })
 }
 
@@ -220,7 +227,7 @@ fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true }) }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None }) }),
     }
 }
 
@@ -231,8 +238,6 @@ fn source_of(placement: &Placement) -> Result<Sourced, ViewError> {
     let scope = scope(placement.view, &placement.options, &instance, placement.rect);
     Ok((instance, scope, sources.collect()))
 }
-
-pub const HOLD_FRAMES: u64 = 3;
 
 const OUTSIDE: &str = "The hour is outside the recording";
 const UNREASONED: &str = "The recording gives no reason";
@@ -906,52 +911,26 @@ impl Page {
     pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let motion = self.motion(clock);
         let budget = self.budget;
-        let allow_late = !clock.playing;
-        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due, allow_late), |task| task.defer(cx, allow_late)))
+        self.update_with(motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
-        let Ctx { tokens, styles, revision, withheld, collected, family, .. } = *cx;
+        let Ctx { tokens, styles, revision, withheld, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
         let budget = self.budget;
         let playing = clock.playing;
         self.update_with(motion, dt, admit, out, |mut tasks, due, _| {
-            let allow_late = !playing;
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>| {
-                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, collected, family };
+                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, country_history, collected, family, names };
                 task.widget.set_room(room);
-                if task.admitted { task.run(&cx, fades, due, allow_late) } else { task.defer(&cx, allow_late) }
+                if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }
             };
             if playing && budget < u64::MAX {
-                let mut heavy_indices: Vec<(u64, u64, usize, usize, u64)> = tasks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, task)| task.heavy && task.admitted)
-                    .map(|(pos, task)| (task.last_admitted, task.since, task.index, pos, task.estimate))
-                    .collect();
-                if !heavy_indices.is_empty() {
-                    const MAX_HEAVY_PER_FRAME: usize = 16;
-                    heavy_indices.sort_unstable_by_key(|&(last_admitted, since, idx, _, _)| (last_admitted, since, idx));
-                    let workers = job_priority::usable_processors().saturating_sub(1).clamp(1, 4) as u64;
-                    let total_budget = budget.saturating_mul(workers);
-                    let mut used = 0u64;
-                    let mut kept = 0usize;
-                    for &(_, _, _, pos, estimate) in &heavy_indices {
-                        let cost = if estimate == 0 { 350_000 } else { estimate.clamp(60_000, 4_000_000) };
-                        let waited = tasks[pos].frame.saturating_sub(tasks[pos].since);
-                        let fits = (kept == 0 && (budget > 0 || waited >= 2))
-                            || (kept < MAX_HEAVY_PER_FRAME && used.saturating_add(cost) <= total_budget);
-                        if fits {
-                            used = used.saturating_add(cost);
-                            kept += 1;
-                        } else {
-                            tasks[pos].admitted = false;
-                        }
-                    }
-                }
+                let lanes = if job_priority::usable_processors() <= 1 { 1 } else { update_pool().map_or(1, |pool| pool.current_num_threads() as u64) };
+                admit_within(&mut tasks, budget.saturating_mul(lanes));
             }
             let heavy = tasks.iter().filter(|task| task.heavy && task.admitted).count();
             let restoring = tasks.iter().any(|task| task.restore);
@@ -1058,7 +1037,7 @@ impl Page {
                 .into_iter()
                 .map(|task| {
                     task.widget.set_room(u64::MAX);
-                    task.run(cx, Fades::NONE, due, !playing)
+                    task.run(cx, Fades::NONE, due)
                 })
                 .collect()
         })
@@ -1209,7 +1188,7 @@ impl Page {
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
             let admitted = admit(index);
             let restore = admitted && widget.scene().is_unsent() && widget.scene().mark_count() > 0;
-            tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, frame, estimate, restore });
+            tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, estimate, restore });
         }
         let done = build(tasks, &due, began);
         let mut deferred: Vec<SourceId> = Vec::new();
@@ -1238,7 +1217,6 @@ impl Page {
                 }
             }
             stats.deferred += usize::from(done.deferred);
-            stats.late += usize::from(done.late);
             stats.placements_visited += 1;
             stats.due_scans += done.offered;
             stats.models += usize::from(done.built);
@@ -1315,7 +1293,6 @@ struct Task<'a> {
     heavy: bool,
     since: u64,
     last_admitted: u64,
-    frame: u64,
     estimate: u64,
     restore: bool,
 }
@@ -1328,7 +1305,6 @@ struct Done {
     heavy: bool,
     deferred: bool,
     waiting: bool,
-    late: bool,
     cost: u64,
     patch: Patch,
     offered: usize,
@@ -1341,8 +1317,8 @@ struct Done {
 }
 
 impl Task<'_> {
-    fn run(self, cx: &Ctx<'_>, fades: Fades, due: &[(SourceId, Reading)], allow_late: bool) -> Done {
-        let Task { index, key, widget, decision, readings, pose, heavy, since, frame, .. } = self;
+    fn run(self, cx: &Ctx<'_>, fades: Fades, due: &[(SourceId, Reading)]) -> Done {
+        let Task { index, key, widget, decision, readings, pose, heavy, since, .. } = self;
         let before = widget.work();
         let source = widget.source();
         let t0 = now();
@@ -1352,28 +1328,39 @@ impl Task<'_> {
         }
         let built = widget.apply(decision);
         let waiting = widget.waiting();
-        let late = allow_late && waiting && widget.late(frame - since);
         let t1 = now();
         let rebuilt = widget.rebuild(cx, fades);
         let t2 = now();
         let restamped = widget.pose(cx, pose, fades);
         let patch = widget.patch();
         let cost = now().saturating_sub(t0);
-        Done { index, key, source, since, heavy, deferred: false, waiting, late, cost, patch, offered, built, rebuilt, restamped, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
+        Done { index, key, source, since, heavy, deferred: false, waiting, cost, patch, offered, built, rebuilt, restamped, delta: widget.work().delta(before), model_ns: t1.saturating_sub(t0), build_ns: t2.saturating_sub(t1) }
     }
 
-    fn defer(self, cx: &Ctx<'_>, allow_late: bool) -> Done {
-        let Task { index, key, widget, pose, heavy, since, frame, restore, .. } = self;
+    fn defer(self, cx: &Ctx<'_>) -> Done {
+        let Task { index, key, widget, pose, heavy, since, restore, .. } = self;
         let before = widget.work();
         let source = widget.source();
-        let late = allow_late && widget.late(frame - since);
-        let draw = late || restore;
-        let rebuilt = draw && widget.rebuild(cx, Fades::NONE);
-        if draw {
-            widget.pose(cx, widget_core::Clock { fraction: 0.0, ..pose }, Fades::NONE);
+        let rebuilt = restore && widget.rebuild(cx, Fades::NONE);
+        let restamped = restore && widget.pose(cx, widget_core::Clock { fraction: 0.0, ..pose }, Fades::NONE);
+        let patch = if restore { widget.patch() } else { Patch::default() };
+        Done { index, key, source, since, heavy, deferred: true, waiting: false, cost: 0, patch, offered: 0, built: false, rebuilt, restamped, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
+    }
+}
+
+fn admit_within(tasks: &mut [Task<'_>], room: u64) {
+    const MAX_HEAVY_PER_FRAME: usize = 16;
+    let mut heavy: Vec<_> = tasks.iter_mut().filter(|task| task.heavy && task.admitted && !task.widget.in_flight()).collect();
+    heavy.sort_unstable_by_key(|task| (task.last_admitted, task.since, task.index));
+    let mut admitted = 0;
+    let mut spent = 0u64;
+    for task in heavy {
+        let cost = if task.estimate == 0 { 350_000 } else { task.estimate.clamp(60_000, 4_000_000) };
+        task.admitted = admitted == 0 || (admitted < MAX_HEAVY_PER_FRAME && spent.saturating_add(cost) <= room);
+        if task.admitted {
+            spent = spent.saturating_add(cost);
+            admitted += 1;
         }
-        let patch = if draw { widget.patch() } else { Patch::default() };
-        Done { index, key, source, since, heavy, deferred: true, waiting: false, late, cost: 0, patch, offered: 0, built: false, rebuilt, restamped: false, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
     }
 }
 
@@ -1410,10 +1397,7 @@ fn budgeted<'a>(tasks: Vec<Task<'a>>, budget: u64, began: u64, mut run: impl FnM
         } else {
             room(&mut task);
             ran += 1;
-            let began = now();
-            let mut done = run(task);
-            done.cost = now().saturating_sub(began);
-            out.push(done);
+            out.push(run(task));
         }
     }
     out

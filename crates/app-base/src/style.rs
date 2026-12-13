@@ -120,11 +120,11 @@ pub fn theme_mode(settings: &Settings, system_dark: bool) -> Mode {
 }
 
 pub fn built_in(settings: &Settings, mode: Mode) -> Theme {
-    app_state::look::fallback(mode, settings.appearance.chart_motion)
+    app_state::look::fallback(mode, settings.appearance.chart_motion).with_smooth_numbers(settings.appearance.smooth_numbers)
 }
 
 pub fn theme(settings: &Settings, mode: Mode) -> Result<Theme, String> {
-    app_state::look::resolve(settings, mode)
+    app_state::look::resolve(settings, mode).map(|theme| theme.with_smooth_numbers(settings.appearance.smooth_numbers))
 }
 
 pub fn reduced(settings: &Settings, system_reduced: bool) -> bool {

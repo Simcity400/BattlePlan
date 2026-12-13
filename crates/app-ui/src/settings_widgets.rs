@@ -7,6 +7,7 @@ use app_state::widget_defaults::Key;
 use taffy::prelude::*;
 
 use crate::chrome::Act;
+use crate::components::picker::{self, PickerAction};
 use crate::components::{self as kit_ui, AnchorRect, Availability, ConfirmChoice, Confirmation, MenuItem, PopoverAlign, PopoverConfig};
 use crate::icons::Icon;
 use crate::menu::build::{Height, Segments};
@@ -14,19 +15,23 @@ use crate::menu::{Look, Menu, build};
 use crate::settings_page::{change, section, settings_row};
 
 pub const SECTIONS: &[(&str, &[Key])] = &[
+    ("Display", &[Key::Footers]),
     ("Selected Country", &[Key::Highlight, Key::AlwaysShow]),
     ("Rankings", &[Key::Top, Key::RankChanges]),
     ("Tables", &[Key::RowHeight, Key::Bars]),
     ("Charts", &[Key::Legend, Key::EndLabels, Key::BarLabels, Key::Area, Key::Ratio, Key::TimeAxis]),
     ("Timelines And Logs", &[Key::Art, Key::Ended]),
     ("Counting", &[Key::CountFor]),
+    ("Countries", &[Key::Names]),
 ];
 
 pub const RESET_OVERRIDES: &str = "Reset Overrides";
 pub const RESET: &str = "Reset";
+pub const COUNTRY_COLOURS: &str = "Country Colours";
 
 pub fn search_id(key: Key) -> &'static str {
     match key {
+        Key::Footers => "widgets.footers",
         Key::Highlight => "widgets.highlight",
         Key::AlwaysShow => "widgets.always_show",
         Key::Top => "widgets.top",
@@ -42,13 +47,15 @@ pub fn search_id(key: Key) -> &'static str {
         Key::Art => "widgets.art",
         Key::Ended => "widgets.ended",
         Key::CountFor => "widgets.count_for",
+        Key::Names => "widgets.country_names",
     }
 }
 
 pub fn reaches(key: Key) -> &'static str {
     match key {
-        Key::Highlight | Key::AlwaysShow => "Race, Mix, Butterfly, Tables, Lines",
-        Key::Top => "Race, Mix, Butterfly, Tables, Lines",
+        Key::Footers => "Counts, units and totals below each widget",
+        Key::Highlight | Key::Top => "Race, Mix, Butterfly, Tables, Lines",
+        Key::AlwaysShow => "Race, Mix, Butterfly, Tables, Lines, Event Feed",
         Key::RankChanges => "Race, and Tables with Bars And Tables",
         Key::RowHeight | Key::Bars => "Tables",
         Key::Legend => "Mix, Race splits, Lines, Breakdowns",
@@ -60,6 +67,7 @@ pub fn reaches(key: Key) -> &'static str {
         Key::Art => "Operations Log, Event Feeds, Idea Timeline",
         Key::Ended => "Civil Wars, Pacts, Subjects, Factions Timeline, Idea Timeline",
         Key::CountFor => "Army, Air Force, Navy",
+        Key::Names => "Bars, Tables, Meters, Matrices, Timelines, Lines, Flows",
     }
 }
 
@@ -141,7 +149,7 @@ pub fn held(app: &App, key: Key) -> Vec<Held> {
         .collect()
 }
 
-pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, room: f32, acts: &mut Vec<Act>) {
+pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, countries: &[crate::header::Country], room: f32, acts: &mut Vec<Act>) {
     let mut out = Vec::new();
     for (title, keys) in SECTIONS {
         section(m, title, None, |_| {}, |m| {
@@ -151,11 +159,117 @@ pub fn page(m: &mut Menu<'_>, app: &App, settings: &Settings, room: f32, acts: &
                     next.widgets = settings.widgets.with(*key, Some(token));
                     out.push(next);
                 }
+                if *key == Key::Names {
+                    crate::settings_page::row(m, "widgets.country_colours", false, COUNTRY_COLOURS, |m| country_colours(m, app, countries, acts));
+                }
             }
         });
     }
     for next in out {
         change(acts, next);
+    }
+}
+
+#[derive(Clone)]
+struct ColourDraft {
+    country: crate::header::Country,
+    colour: Option<[u8; 3]>,
+}
+
+fn country_colours(m: &mut Menu<'_>, app: &App, countries: &[crate::header::Country], acts: &mut Vec<Act>) {
+    use kit_ui::{Kind, Size};
+    let slot = app.campaigns().shown_role().and_then(|role| app.campaigns().slot(role));
+    let Some((slot, recording)) = slot.and_then(|slot| slot.shown().map(|(recording, _)| (slot, recording))) else {
+        m.text("Open a campaign", scene_style::TypeRole::Label, m.kit.c.quiet_ink);
+        return;
+    };
+    let notes = app.notes().value();
+    let colours = notes.country_colours(&recording.id);
+    let id = egui::Id::new(("country colours", &recording.id));
+    let ctx = m.ctx();
+    let trigger = m.button_as(id.with("edit"), Kind::Secondary, Size::Small, Some(Icon::Palette), "This Campaign", true);
+    if trigger.clicked() {
+        ctx.data_mut(|data| data.remove::<ColourDraft>(id));
+        kit_ui::popover_toggle(&ctx, id, Some(trigger.id));
+    }
+    if !kit_ui::popover_is_open(&ctx, id) {
+        return;
+    }
+    let config = PopoverConfig::new(id, AnchorRect::of(trigger.rect), COUNTRY_COLOURS)
+        .align(PopoverAlign::End)
+        .width(m.kit.c.country_menu_width)
+        .padding(egui::Vec2::splat(m.kit.space(scene_style::SpaceRole::Sm)))
+        .opener(Some(trigger.id));
+    let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
+        let c = m.kit.c;
+        let Some(mut draft) = ctx.data(|data| data.get_temp::<ColourDraft>(id)) else {
+            let head = m.heading(&crate::chrome::campaign_name(app, slot), kit_ui::PopoverHeadingActions { close: "Close", ..Default::default() });
+            if head.close {
+                m.scope.close();
+            }
+            let mut entries: Vec<_> = countries
+                .iter()
+                .map(|country| {
+                    let saved = colours.and_then(|colours| colours.get(&country.holder_key()).copied());
+                    let mut entry = picker::displayed_country(country, saved.is_some());
+                    entry.swatch = saved.or(country.colour).map(widget_core::Paint::rgb);
+                    entry
+                })
+                .collect();
+            if colours.is_some() {
+                entries.sort_by_key(|entry| !entry.selected);
+            }
+            let (loading, error) = picker::countries_status(&ctx);
+            let config = crate::popovers::country_picker_config(id.with("countries"), c.picker_list_max_height, false, loading && entries.is_empty(), error.as_deref(), &[], true, true);
+            let picked = picker::picker(m, config, &entries);
+            if let Some(PickerAction::Choose(tag)) = picked.filter(|action| !crate::popovers::retried(action, acts))
+                && let Some(country) = countries.iter().find(|country| country.tag == tag)
+            {
+                let colour = colours.and_then(|colours| colours.get(&country.holder_key()).copied()).or(country.colour);
+                ctx.data_mut(|data| data.insert_temp(id, ColourDraft { country: country.clone(), colour }));
+            }
+            return;
+        };
+        let key = draft.country.holder_key();
+        let saved = colours.and_then(|colours| colours.get(&key).copied());
+        let mut back = false;
+        m.row(c.button_gap, |m| {
+            back = m.icon_button(id.with("back"), Icon::ChevronLeft, "Back to countries", false, Availability::Open).clicked();
+            m.flag(picker::flag_art(draft.country.art.as_ref(), &draft.country.tag), c.picker_row_flag_width, c.picker_row_flag_height);
+            m.label(&draft.country.title(), c.heading_font, c.overlay_ink, false);
+        });
+        let base = draft.colour.map(|[r, g, b]| scene_style::Colour::opaque(scene_style::Srgb8::new(r, g, b)));
+        if let Some(chosen) = crate::theme_editor::colour_picker(m, id.with(&key), base) {
+            draft.colour = Some([chosen.srgb.r, chosen.srgb.g, chosen.srgb.b]);
+        }
+        let save = |colour| Act::app(AppEvent::Note(app_state::session::NoteEdit::CountryColour(recording.id.clone(), key.clone(), colour)));
+        m.row(c.button_gap, |m| {
+            if let Some(rgb) = draft.colour {
+                m.swatch(widget_core::Paint::rgb(rgb).into(), c.builder_swatch_size, m.kit.tokens.radius.get(c.control_radius));
+            } else {
+                m.text("Not recorded", c.group_font, c.quiet_ink);
+            }
+            m.filler();
+            if saved.is_some() && m.icon_button(id.with("reset"), Icon::Undo, "Reset colour", false, Availability::Open).clicked() {
+                acts.push(save(None));
+                m.scope.close();
+            }
+            if m.button_as(id.with("apply"), Kind::Primary, Size::Small, None, "Apply", true).clicked() {
+                if draft.colour != saved.or(draft.country.colour) {
+                    acts.push(save(draft.colour.filter(|rgb| Some(*rgb) != draft.country.colour)));
+                }
+                m.scope.close();
+            }
+        });
+        if back {
+            ctx.data_mut(|data| data.remove::<ColourDraft>(id));
+        } else {
+            ctx.data_mut(|data| data.insert_temp(id, draft));
+        }
+    });
+    if out.closed {
+        ctx.data_mut(|data| data.remove::<ColourDraft>(id));
+        kit_ui::popover_close(&ctx, id, true);
     }
 }
 
@@ -171,7 +285,7 @@ fn row(m: &mut Menu<'_>, app: &App, settings: &Settings, key: Key, first: bool, 
     let c = m.kit.c;
     let metrics = m.kit.row();
     let id = egui::Id::new(("settings widgets", key.id()));
-    let held = held(app, key);
+    let held = if key == Key::Footers { Vec::new() } else { held(app, key) };
     let token = settings.widgets.token(key);
     let labels: Vec<&str> = key.values().iter().map(|(_, label)| *label).collect();
     let at = key.values().iter().position(|(value, _)| *value == token);

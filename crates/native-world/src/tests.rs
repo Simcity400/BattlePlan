@@ -1726,6 +1726,14 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
             assert_eq!(column.label.ends_with(" \u{d7}0"), zero(&column.key), "a column the campaign multiplies by 0 says so at its head, and only such a column: {} under {raw:?}", column.label);
         }
         let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
+        for key in keys {
+            let look = rows.look(rows.column(key).unwrap());
+            if sorted.as_deref() == Some(key) {
+                assert!(!look.optional, "the ranked score must be visible");
+            } else if zero(key) {
+                assert!(look.optional, "the campaign disables {key}, so it belongs in the column chooser");
+            }
+        }
         match zeroed {
             None => {
                 assert_eq!((rows.spec().empty.as_ref(), rows.spec().end_note.as_deref(), rows.spec().end_why.as_deref()), (None, None, None), "a live score keeps the ordinary state and foot");

@@ -50,6 +50,11 @@ pub trait Family {
         cx: &Ctx<'_>,
     ) -> (Self::State, Vec<Intent>);
 
+    fn wheels(layout: &Self::Layout, at: Point) -> bool {
+        let _ = (layout, at);
+        false
+    }
+
     fn pointed(model: &Self::Model, state: &Self::State, layout: &Self::Layout) -> Option<Self::Target>;
 
     fn hover(state: &Self::State) -> Self::Hover {
@@ -77,14 +82,14 @@ pub trait Family {
         None
     }
 
+    fn scroll_x(state: &mut Self::State) -> Option<&mut f32> {
+        let _ = state;
+        None
+    }
+
     fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;
-
-    fn pinned(state: &Self::State, target: &Self::Target) -> bool {
-        let _ = (state, target);
-        false
-    }
 
     fn back(model: Option<&Self::Model>, state: &Self::State) -> Option<crate::frame::Drill> {
         let _ = (model, state);
@@ -208,7 +213,6 @@ pub enum Nav {
     PageDown,
     Activate,
     Menu,
-    Pin,
     Escape,
     Char(char),
 }

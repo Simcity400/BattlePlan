@@ -169,7 +169,7 @@ fn build_version_info(version: &str, product_name: &str, file_name: &str, descri
     version_block("VS_VERSION_INFO", 0, 52, &fixed, &[string_file_info, var_file_info])
 }
 
-fn build_res(manifest: &[u8], icon: &[u8], version: &str, file_name: &str, description: &str) -> Vec<u8> {
+fn build_res(manifest: Option<&[u8]>, icon: &[u8], (version, channel): (&str, &str), file_name: &str, description: &str) -> Vec<u8> {
     let mut res = Vec::new();
     res.extend_from_slice(&res_header(0, 0, 0, 0, 0));
 
@@ -180,10 +180,12 @@ fn build_res(manifest: &[u8], icon: &[u8], version: &str, file_name: &str, descr
     }
     append_resource(&mut res, RT_GROUP_ICON, 1, &group);
 
-    let product_name = format!("BattlePlan ({})", channel_label(version));
+    let product_name = format!("BattlePlan ({channel})");
     let version_info = build_version_info(version, &product_name, file_name, description);
     append_resource(&mut res, RT_VERSION, 1, &version_info);
-    append_resource(&mut res, RT_MANIFEST, 1, manifest);
+    if let Some(manifest) = manifest {
+        append_resource(&mut res, RT_MANIFEST, 1, manifest);
+    }
     res
 }
 
@@ -193,12 +195,13 @@ fn repo_file(manifest_dir: &Path, relative: &str) -> PathBuf {
     path
 }
 
-pub fn emit(bin: &str, description: &str) {
+pub fn emit(bin: &str, description: &str, dev: bool) {
     println!("cargo:rerun-if-env-changed=BATTLEPLAN_VERSION");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let manifest_path = repo_file(&manifest_dir, "../engine-heap/segment-heap.manifest");
     let alpha_icon_path = repo_file(&manifest_dir, "../../packaging/windows/assets/icon.ico");
     let nightly_icon_path = repo_file(&manifest_dir, "../../packaging/windows/assets/nightly.ico");
+    let dev_icon_path = repo_file(&manifest_dir, "../../packaging/windows/assets/dev.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
@@ -210,16 +213,17 @@ pub fn emit(bin: &str, description: &str) {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION"));
-    let icon_path = if channel_label(&version) == "Nightly" {
-        &nightly_icon_path
-    } else {
-        &alpha_icon_path
+    let channel = if dev { "Dev" } else { channel_label(&version) };
+    let icon_path = match channel {
+        "Dev" => &dev_icon_path,
+        "Nightly" => &nightly_icon_path,
+        _ => &alpha_icon_path,
     };
-    let manifest = fs::read(&manifest_path).expect("read segment-heap.manifest");
+    let manifest = (!dev).then(|| fs::read(&manifest_path).expect("read segment-heap.manifest"));
     let icon = fs::read(icon_path).expect("read Windows icon");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let res_path = out_dir.join(format!("{bin}.res"));
-    fs::write(&res_path, build_res(&manifest, &icon, &version, &format!("{bin}.exe"), description))
+    fs::write(&res_path, build_res(manifest.as_deref(), &icon, (&version, channel), &format!("{bin}.exe"), description))
         .expect("write the program's resources");
     println!("cargo:rustc-link-arg-bin={bin}={}", res_path.display());
 }

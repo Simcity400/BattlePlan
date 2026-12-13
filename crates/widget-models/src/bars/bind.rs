@@ -35,7 +35,9 @@ pub struct Bind {
     pub name: Arc<str>,
     pub paint: Arc<str>,
     pub art: Arc<str>,
+    pub pair_art: Option<Arc<str>>,
     pub country: Arc<str>,
+    pub country_colours: Option<widget_data::series::CountryColours>,
     pub label: Option<Arc<str>>,
     pub format: Option<Format>,
     pub unit: Option<Arc<str>>,
@@ -76,7 +78,9 @@ impl Bind {
             name: Arc::from("name"),
             paint: Arc::from("paint"),
             art: Arc::from("art"),
+            pair_art: None,
             country: Arc::from("tag"),
+            country_colours: None,
             label: None,
             format: None,
             unit: None,
@@ -447,6 +451,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     let table = shown.as_ref().map_or(table, |filtered| &filtered.table);
     let column = |key: &Arc<str>| table.column(key).ok_or_else(|| BindError::Column(key.clone()));
     let (name, paint, art) = (table.column(&bind.name), table.column(&bind.paint), table.column(&bind.art));
+    let subject = |row: usize| {
+        let mut subject = who(table, row, name, paint, art);
+        subject.paint = widget_data::series::country_paint(bind.country_colours.as_ref(), table.rows()[row].key.as_str()).or(subject.paint);
+        subject
+    };
     let mut followed_rank: Option<(RowKey, i64)> = None;
     let mut nothing: Option<widget_data::body::Empty> = None;
     let chosen = choose(bind, table);
@@ -505,7 +514,10 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 match pick {
                     Pick::Row(i) => {
                         let row = &table.rows()[i];
-                        let mut r = b.row(row.key.as_str(), who(table, i, name, paint, art), value_of(&row.cells[v]));
+                        let mut r = b.row(row.key.as_str(), subject(i), value_of(&row.cells[v]));
+                        if let Some(pair) = bind.pair_art.as_ref().and_then(|k| table.column(k)).and_then(|c| table.cell(i, c).art().cloned()) {
+                            r = r.pair_art(pair);
+                        }
                         if let Some(need) = need {
                             r = r.target(value_of(&row.cells[need]));
                         }
@@ -567,10 +579,10 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 match below_zero(&whole) {
                     Some(n) => {
                         let why = || withheld(format!("{label} is below zero here ({n}), so it cannot be drawn as a bar split into its parts."));
-                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole.clone(), declared.iter().map(|p| (p.key.clone(), why())));
+                        b.share_row(row.key.as_str(), subject(i), whole.clone(), declared.iter().map(|p| (p.key.clone(), why())));
                     }
                     None => {
-                        b.share_row(row.key.as_str(), who(table, i, name, paint, art), whole, breakdown(table, i, &columns, &declared));
+                        b.share_row(row.key.as_str(), subject(i), whole, breakdown(table, i, &columns, &declared));
                     }
                 }
             }
@@ -602,7 +614,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         let cells = &table.rows()[i].cells;
                         let (first, second) = (value_of(&cells[l]), value_of(&cells[r]));
                         let (left, right) = if *stacked { (second, first) } else { (first, second) };
-                        b.sides_row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), left, right);
+                        b.sides_row(table.rows()[i].key.as_str(), subject(i), left, right);
                     }
                     Pick::Missing { key, value } => {
                         b.sides_row(key.as_str(), absent_who(bind, &key), value.clone(), value);
@@ -622,7 +634,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
-                        b.row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), value_of(&cells[v])).in_out(value_of(&cells[inward]), value_of(&cells[outward]));
+                        b.row(table.rows()[i].key.as_str(), subject(i), value_of(&cells[v])).in_out(value_of(&cells[inward]), value_of(&cells[outward]));
                     }
                     Pick::Missing { key, value } => {
                         b.row(key.as_str(), absent_who(bind, &key), value.clone()).in_out(value.clone(), value);
@@ -646,7 +658,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                         let row = &table.rows()[i];
                         let opponent = format!("{}{against}", row.key.as_str());
                         let them = (opponent.as_str(), who(table, i, Some(their_name), their_paint, their_art), value_of(&row.cells[their_value]));
-                        b.pair_row(row.key.as_str(), Some((who(table, i, name, paint, art), value_of(&row.cells[v]))), Some(them));
+                        b.pair_row(row.key.as_str(), Some((subject(i), value_of(&row.cells[v]))), Some(them));
                     }
                     Pick::Missing { key, value } => {
                         b.pair_row(key.as_str(), Some((absent_who(bind, &key), value)), None);

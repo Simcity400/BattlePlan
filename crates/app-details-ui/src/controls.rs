@@ -45,7 +45,7 @@ pub fn button(b: &mut SceneBuilder, look: &Look<'_>, button: &Button<'_>) -> (No
     let (role, ink) = match button.face {
         Face::Choice { selected } | Face::Option { selected } | Face::Toggle { pressed: selected } => {
             scene::tab(b, &p, button.key.child("face"), button.rect, selected, live);
-            (c.tab_font, if selected { c.tab_selected_ink } else { c.tab_ink })
+            (c.tab_font, scene::segment_ink(c, selected, live))
         }
         Face::Action => {
             scene::button(b, &p, button.key.child("face"), button.rect, chrome_controls::Kind::Secondary, live);

@@ -10,7 +10,6 @@ use crate::designs::{DESIGN_ART, DESIGN_NAME, EQUIPMENT};
 use crate::lines::{ACTIVE, COST, EFFICIENCY, LINES, MAX, MIO, MIO_ART, OUTPUT, PRIORITY, PRODUCED, REQUESTED};
 use crate::organisations::filter_country_rows;
 
-pub const DETAIL: &str = "production:line";
 
 pub const EFFICIENCY_BAR: OptionSpec = OptionSpec { name: views::table::EFFICIENCY_BAR, label: "Efficiency As Bar", kind: OptionKind::Toggle { default: true } };
 
@@ -67,8 +66,7 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
             .value(made, value(i, produced))
             .value(ic, value(i, cost))
             .who(org, organisation)
-            .value(rank, value(i, priority))
-            .detail(DETAIL, key);
+            .value(rank, value(i, priority));
     }
     if t.len() == 0 {
         b.empty(EMPTY, None);

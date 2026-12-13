@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::{Cell, RowKey, Table};
-use widget_data::tooltip::{TipRow, TipValue};
+use widget_data::tooltip::{NOT_APPLICABLE_COMPACT, TipRow, TipValue};
 use widget_data::{Art, Fact, Formatted, Look, Shown, TextValue, Value};
 
 use super::matrix_model::{Entry, MCell, MatrixModel, Part, TipFact, col};
@@ -173,7 +173,14 @@ pub struct RowFacts<'a> {
 pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
     let spec = &m.spec.0;
     let base = |name: &str| at(&m.rows, i, name, MCell::base);
-    let trailing = base(col::TRAILING).text().map(name_of);
+    let trailing = base(col::TRAILING).text().map(|text| {
+        let mut formatted = name_of(text);
+        if let TextValue::NotApplicable(reason) = text {
+            formatted.drawn = NOT_APPLICABLE_COMPACT.to_owned();
+            formatted.spoken = reason.as_str().to_owned();
+        }
+        formatted
+    });
     let fact = |name: &str| {
         let margin = spec.margin.as_ref()?;
         base(name).value().map(|v| Fact::new(&margin.header, Cow::Borrowed(v), &margin.format))
@@ -188,10 +195,16 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
 
 impl RowFacts<'_> {
     pub fn margin_shown(&self) -> Option<Shown> {
+        if let Some(text) = &self.trailing {
+            return Some(Shown::of(text.look));
+        }
         Some(Shown::of(self.margin.as_ref()?.text().look))
     }
 
     pub fn margin_printed(&self) -> Option<String> {
+        if let Some(text) = &self.trailing {
+            return Some(text.drawn.clone());
+        }
         let m = self.margin.as_ref()?;
         Some(match &self.cap {
             Some(c) => format!("{} / {}", m.text().drawn, c.text().drawn),
@@ -211,11 +224,13 @@ impl RowFacts<'_> {
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
-        if let Some(m) = &self.margin {
-            rows.push(TipRow::of(m.label, m.text()));
-        }
-        if let Some(c) = &self.cap {
-            rows.push(TipRow::of(format!("{} of", c.label), c.text()));
+        let margin = self.margin.as_ref().map(|m| TipRow::of(m.label, m.text()));
+        let cap = self.cap.as_ref().map(|c| TipRow::of("Maximum", c.text()));
+        match (&margin, &cap) {
+            (Some(TipRow { label, value: TipValue::Figure(active), .. }), Some(TipRow { value: TipValue::Figure(maximum), .. })) => {
+                rows.push(TipRow::new(label, TipValue::Figure(format!("{active} / {maximum}"))));
+            }
+            _ => rows.extend(margin.into_iter().chain(cap)),
         }
         if let Some(t) = &self.trailing {
             rows.push(TipRow::of("", t));

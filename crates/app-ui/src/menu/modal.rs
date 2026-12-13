@@ -136,7 +136,7 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
     let typing = ctx.memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     let backdrop = egui::Area::new(modal.id.with("backdrop")).order(egui::Order::Middle).fixed_pos(viewport.min).constrain(false).show(ctx, |ui| ui.interact(viewport, modal.id.with("backdrop hit"), egui::Sense::CLICK));
     let width = modal.width;
-    let shape = Surface { id: modal.id, label: modal.label, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: modal.height, interactable: true, scrim: true, radius: modal.radius, elevation: Some(c.modal_elevation) };
+    let shape = Surface { id: modal.id, label: modal.label, order: egui::Order::Foreground, padding: Vec2::ZERO, width: Some(width), min_width: width, max_height: modal.height, interactable: true, scrim: true, radius: modal.radius, material: scene_style::FloatingSurface::Dialog, elevation: Some(c.modal_elevation) };
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
     let place = |estimated: Vec2| {
         let centred = egui::Align2::CENTER_CENTER.align_size_within_rect(Vec2::new(width, modal.height.unwrap_or(estimated.y)), viewport).min.round();

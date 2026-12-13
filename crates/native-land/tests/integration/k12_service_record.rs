@@ -381,7 +381,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
         other => panic!("expected who summary cell: {other:?}"),
     }
     match model.rows().cell(0, model.column("place").unwrap()) {
-        TableCell::Text(TextValue::Known(text), _) => assert_eq!(text.as_str(), "1 medal \u{00b7} 4 enemy killed \u{00b7} 240 casualties"),
+        TableCell::Text(TextValue::Known(text), _) => assert_eq!(text.as_str(), "1 medal \u{00b7} 4 kills \u{00b7} 240 casualties"),
         other => panic!("expected summary figures text: {other:?}"),
     }
     match model.rows().cell(0, model.column("status").unwrap()) {
