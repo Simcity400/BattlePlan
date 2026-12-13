@@ -1808,6 +1808,49 @@ fn every_cell_kind_draws_and_speaks() {
 }
 
 #[test]
+fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_from_a_drawn_zero() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let st = &cx.styles.table;
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Division").id();
+    let training = t.figure("training", "Training", Format::Progress).bars().id();
+    let net = t.figure_as("net", "Net", Format::Integer, Kind::TwoWay).id();
+    t.sort(net, Direction::Descending);
+    t.row("full").label(name, "Full").value(training, Value::known(Fixed::integer(1))).value(net, known(4));
+    t.row("most").label(name, "Most").value(training, Value::known(Fixed::new(81, 2).unwrap())).value(net, known(-2));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
+    let fills = |key: &str, column: usize| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        p.outs.iter().find(|o| o.column == column).unwrap().marks.iter().filter_map(|m| match m {
+            Mark::Fill { rect, colour, is_bar, .. } => Some((rect.to, *colour, *is_bar)),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let (full, most) = (fills("full", training.index()), fills("most", training.index()));
+    let ground = cx.ink(st.track_ground);
+    let track = |f: &[(Rect, scene_marks::Color, bool)]| f.iter().find(|(_, c, bar)| *c == ground && !bar).map(|(r, ..)| *r).expect("a track ground");
+    let filled = |f: &[(Rect, scene_marks::Color, bool)]| f.iter().find(|(_, _, bar)| *bar).map(|(r, ..)| *r).expect("a track fill");
+    assert_eq!(track(&full).x0, filled(&full).x0, "the fill starts at the track's left end");
+    assert!((filled(&full).width() - track(&full).width()).abs() < 0.5, "100% fills the whole track");
+    assert!((filled(&most).width() / track(&most).width() - 0.81).abs() < 0.02, "81% fills 81% of its track, whatever the other rows hold");
+    assert_eq!(track(&full), Rect::new(track(&most).x0, track(&full).y0, track(&most).x1, track(&full).y1), "every row's track has one length");
+    let rule = |key: &str| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        p.outs.iter().find(|o| o.column == net.index()).unwrap().marks.iter().find_map(|m| match m {
+            Mark::Rule { rect, .. } => Some(*rect),
+            _ => None,
+        })
+    };
+    let zero = rule("full").expect("a zero line");
+    assert_eq!(zero.height(), d.layout.placed(&RowKey::from("full")).unwrap().height, "the zero runs the row's full height, so rows draw one line");
+    let (gain, loss) = (fills("full", net.index())[0], fills("most", net.index())[0]);
+    assert!(gain.0.x0 >= zero.x0 && loss.0.x1 <= zero.x1, "a gain grows right of zero and a loss left of it");
+    assert_eq!((gain.1, loss.1), (cx.ink(st.positive_mark), cx.ink(st.negative_mark)), "and each takes its signed tone");
+}
+
+#[test]
 fn each_lifecycle_state_draws_its_own_shape_whatever_its_tone() {
     let kit = Kit::new();
     let marks = [StatusMark::Outline, StatusMark::Half, StatusMark::Fill, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];

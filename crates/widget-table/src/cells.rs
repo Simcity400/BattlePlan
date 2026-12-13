@@ -389,15 +389,19 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
                 && let Some(m) = measured
                 && let Some(n) = now.or(zero.then_some(0.0))
             {
-                let f_now = n * if m.is_negative() { -1.0 } else { 1.0 };
+                let sign = if m.is_negative() { -1.0 } else { 1.0 };
                 let half = f32::midpoint(st.two_way_slot, 0.0);
-                let centre = left + half;
-                let h = st.two_way_bar_height;
-                let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
-                cc.marks.push(Mark::Rule { rect: Rect::new(centre, y, centre + cc.cx.hairline(), y + h), role: st.axis_rule });
-                let r = |f: f32| if f >= 0.0 { Rect::new(centre, y, centre + half * f, y + h) } else { Rect::new(centre + half * f, y, centre, y + h) };
-                let colour = if f_now == 0.0 { cc.ink(st.track_ground) } else { cc.ink(st.tertiary_mark) };
-                cc.marks.push(Mark::Fill { rect: Tween::from(r(f_now)), colour, radius: cc.cx.radius(RadiusRole::Mark), is_bar: true });
+                let centre = (left + half).round();
+                cc.marks.push(Mark::Rule { rect: Rect::new(centre, 0.0, centre + cc.cx.hairline(), cc.height), role: st.axis_rule });
+                if !zero {
+                    let h = st.behind_bar_height.get(cc.density).min(cc.height);
+                    let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
+                    let reach = |f: f32| if f > 0.0 { (half * f).max(st.behind_bar_min_width.min(half)) } else { 0.0 };
+                    let r = |f: f32| if sign > 0.0 { Rect::new(centre + cc.cx.hairline(), y, centre + cc.cx.hairline() + reach(f), y + h) } else { Rect::new(centre - reach(f), y, centre, y + h) };
+                    let colour = if sign > 0.0 { cc.ink(st.positive_mark) } else { cc.ink(st.negative_mark) };
+                    let later = cc.later(n, f.bar.is_some());
+                    cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
+                }
             }
         }
         Kind::Shaded => {
@@ -430,7 +434,20 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         cc.shown(Field::Prefix, Shown::Exact);
         head = format!("{p} ");
     }
+    let progress = crate::fit::progress(cc.model, cc.column);
+    if progress && let Some(fill) = measured.map(|m| (m.approx_f64() as f32).clamp(0.0, 1.0)) {
+        let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
+        let tw = st.track_width.min(right_edge - left - figure - st.bar_gap);
+        if tw >= st.track_min_width {
+            let colour = if f.alert { cc.ink(st.negative_mark) } else { cc.fill_tone(cc.model.look(cc.column).tone) };
+            let later = cc.later(fill, true);
+            cc.track(left, tw.floor(), fill, later, colour);
+        } else {
+            cc.partial = true;
+        }
+    }
     if st.show_behind_bars
+        && !progress
         && cc.col.bars
         && (!cc.strong || f.mark.is_some())
         && measured.is_some_and(|m| !m.is_zero())

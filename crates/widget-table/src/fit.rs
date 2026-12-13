@@ -259,6 +259,11 @@ fn column_values(model: &TableModel, column: usize) -> impl Iterator<Item = widg
     (0..model.rows.len()).filter_map(move |row| model.rows.cell(row, column).figure()).flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(widget_core::Value::measured)]).flatten()
 }
 
+pub(crate) fn progress(model: &TableModel, column: usize) -> bool {
+    let look = model.look(column);
+    look.kind == Kind::Figure && look.bars && model.columns()[column].format == widget_core::Format::Progress
+}
+
 pub(crate) fn column_form(model: &TableModel, column: usize, compact: bool) -> Shared {
     shared_form(&model.columns()[column].format, compact)
 }
@@ -412,6 +417,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     };
     let sample = (measure != Measure::AtRest).then(|| drawn_sample(model, column, st.figure_sample_count as usize)).flatten().unwrap_or_else(|| widest_sample(&col.format));
     let content = match look.kind {
+        Kind::Figure if progress(model, column) && measure == Measure::AtRest => widest(&sample) + st.track_width + st.bar_gap,
         Kind::Figure => widest(&sample),
         Kind::OutOf => {
             let w = widest(&sample).max(cx.text.width(crate::facts::inapplicable(look), &figure));
