@@ -2862,7 +2862,7 @@ fn a_hovered_header_and_a_focused_cell_have_their_own_tooltips() {
     p.key(&cx, Nav::Right, Mods::default(), 2);
     p.rebuild(&cx, Fades::NONE);
     let tip = p.tooltip().expect("the focused cell's figure is partial, and its card gives the reason");
-    assert!(tip.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's line is marked: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.strong && r.tone == widget_core::Tone::Default), "the focused cell's line is marked strong, not in a good-news tone: {:?}", tip.rows);
 }
 
 #[test]
@@ -3901,7 +3901,7 @@ fn the_focused_table_cell_emphasises_its_figure() {
     press(&mut p, &cx, Nav::Home, 1);
     press(&mut p, &cx, Nav::Right, 2);
     let focused = p.tooltip().unwrap();
-    assert!(focused.rows.iter().any(|r| r.tone == widget_core::Tone::Positive), "the focused cell's figure is emphasised: {:?}", focused.rows);
+    assert!(focused.rows.iter().any(|r| r.strong && r.tone == widget_core::Tone::Default), "the focused cell's figure is emphasised, not toned as good news: {:?}", focused.rows);
 }
 
 fn dated(hour: i32, rows: &[(&str, i32, i64)], panes: bool) -> TableModel {
