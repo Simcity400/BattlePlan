@@ -244,14 +244,11 @@ fn read_stretch(reader: &Reader, line: &Line, raws: &[u32], first: i32, last: i3
     Ok((standings, points))
 }
 
-fn at_hour(points: &[Point], hour: i32) -> Option<&Cell<'static>> {
-    points
-        .iter()
-        .filter_map(|point| match point {
-            Point::Value { hour: at, cell, .. } if *at <= hour => Some(cell),
-            _ => None,
-        })
-        .next_back()
+fn placement_of(cell: Option<&Cell<'static>>) -> Placement {
+    match cell.and_then(slot_of) {
+        Some(slot) => Placement::Placed(slot),
+        None => Placement::Unplaced("This country is not known at this hour".to_owned()),
+    }
 }
 
 fn resolve(reader: &Reader, line: &Line, stretches: &[(u32, i32, i32)], raws: &[u32]) -> Placements {
@@ -268,8 +265,28 @@ fn resolve(reader: &Reader, line: &Line, stretches: &[(u32, i32, i32)], raws: &[
                 }
             }
             Ok((standings, points)) => {
-                for hour in first..=last {
-                    let stood = standings.iter().find(|run| run.first <= hour && hour <= run.last).map(|run| &run.stood);
+                let values: Vec<Vec<(i32, &Cell<'static>)>> = points
+                    .iter()
+                    .map(|pts| {
+                        pts.iter()
+                            .filter_map(|point| match point {
+                                Point::Value { hour, cell, .. } => Some((*hour, cell)),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let mut cur = first;
+                let mut s_idx = 0usize;
+                while cur <= last {
+                    while s_idx < standings.len() && standings[s_idx].last < cur {
+                        s_idx += 1;
+                    }
+                    let (seg_last, stood) = match standings.get(s_idx) {
+                        Some(run) if run.first <= cur => (run.last.min(last), Some(&run.stood)),
+                        Some(run) => (run.first.saturating_sub(1).min(last), None),
+                        None => (last, None),
+                    };
                     let refused = match stood {
                         Some(Stood::Held { standing, .. }) => refusal(standing),
                         Some(Stood::Gap(_)) => Some(GAP_REASON.to_owned()),
@@ -278,19 +295,30 @@ fn resolve(reader: &Reader, line: &Line, stretches: &[(u32, i32, i32)], raws: &[
                     match refused {
                         Some(reason) => {
                             for entry in &mut runs {
-                                push_run(entry, hour, Placement::Unplaced(reason.clone()));
+                                push_run(entry, cur, Placement::Unplaced(reason.clone()));
                             }
                         }
                         None => {
-                            for (entry, points) in runs.iter_mut().zip(&points) {
-                                let placement = match at_hour(points, hour).and_then(slot_of) {
-                                    Some(slot) => Placement::Placed(slot),
-                                    None => Placement::Unplaced("This country is not known at this hour".to_owned()),
-                                };
-                                push_run(entry, hour, placement);
+                            for (entry, vals) in runs.iter_mut().zip(&values) {
+                                let after = vals.partition_point(|&(at, _)| at <= cur);
+                                let initial = after.checked_sub(1).map(|i| vals[i].1);
+                                push_run(entry, cur, placement_of(initial));
+                                let mut idx = after;
+                                while idx < vals.len() && vals[idx].0 <= seg_last {
+                                    let at = vals[idx].0;
+                                    while idx + 1 < vals.len() && vals[idx + 1].0 == at {
+                                        idx += 1;
+                                    }
+                                    push_run(entry, at, placement_of(Some(vals[idx].1)));
+                                    idx += 1;
+                                }
                             }
                         }
                     }
+                    if seg_last == last {
+                        break;
+                    }
+                    cur = seg_last.saturating_add(1);
                 }
             }
         }

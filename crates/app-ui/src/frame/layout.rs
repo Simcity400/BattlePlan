@@ -125,6 +125,7 @@ pub struct Laid {
     pub rule: Option<Rect>,
     pub edge: Option<Rect>,
     pub pages: Option<(Rect, f32)>,
+    pub pages_clip: Option<(Rect, Rect, f32)>,
     pub library: Option<(Rect, f32)>,
     pub tint: Option<(Rect, Rect)>,
     pub scrim: Option<(Rect, f32)>,
@@ -919,6 +920,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
             }
             laid.side = laid.side.map(|side| side.translate(dx, 0.0));
             laid.pages = laid.pages.map(|(rect, content)| (rect.translate(dx, 0.0), content));
+            laid.pages_clip = laid.pages_clip.map(|(rect, clip, radius)| (rect.translate(dx, 0.0), clip.translate(dx, 0.0), radius));
             laid.library = laid.library.map(|(rect, content)| (rect.translate(dx, 0.0), content));
             laid.tint = laid.tint.map(|(rect, clip)| (rect.translate(dx, 0.0), clip.translate(dx, 0.0)));
         }
@@ -1001,6 +1003,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
         let max = (contents.0 - region.height()).max(0.0);
         let offset = scroll.pages.clamp(0.0, max);
         laid.pages = Some((region, contents.0));
+        laid.pages_clip = Some((region, clip, offset));
         let step = c.nav_child_height + c.side_nav_gap;
         let x = region.x0 + c.nav_child_indent;
         if let Some(at) = side.tint_at {

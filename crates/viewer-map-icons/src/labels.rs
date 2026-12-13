@@ -712,7 +712,12 @@ impl PreparedLabels {
             .flat_map(|(pool, view)| view.drawn_generations().map(move |drawn| (pool, drawn)))
             .map(|(pool, (drawn, generation))| (&self.placed[labels[&drawn.owner]], drawn, pool, generation))
             .collect();
-        drawn.sort_by(|a, b| b.0.depth.total_cmp(&a.0.depth));
+        drawn.sort_by(|a, b| {
+            b.0.depth
+                .total_cmp(&a.0.depth)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.1.owner.cmp(&b.1.owner))
+        });
         let painted = &mut view.painted;
         for (ordinal, (label, drawn, pool, generation)) in drawn.into_iter().enumerate() {
             let layer = sprites::layer(label.priority, ordinal as u32, 0);

@@ -20,7 +20,6 @@ pub const ASSIGNED: &str = "This widget reads another campaign. The native dashb
 pub const LATE_FRAMES: u64 = 1;
 pub const UPDATE_SHARE: f64 = 0.5;
 pub const AFTER_UPDATE_NS: u64 = 1_250_000;
-pub const PROJECTION_THREADS: usize = 2;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
@@ -124,11 +123,12 @@ struct HeldSource {
 
 impl HeldSource {
     fn new(source: &crate::export::Source) -> Self {
-        let valid = if source.memberships.is_some() {
-            (source.hour, source.hour)
-        } else {
-            source.countries.as_ref().map_or((i32::MIN, i32::MAX), |countries| countries.valid_range(source.hour))
+        let countries = source.countries.as_ref().map_or((i32::MIN, i32::MAX), |countries| countries.valid_range(source.hour));
+        let groups = match &source.memberships {
+            Some(Ok(memberships)) => memberships.valid_range(source.hour),
+            Some(Err(_)) | None => (i32::MIN, i32::MAX),
         };
+        let valid = (countries.0.max(groups.0), countries.1.min(groups.1));
         Self { source: source.clone(), valid }
     }
 
@@ -199,11 +199,22 @@ pub(crate) struct Solo {
     pub viewport: Rect,
 }
 
+const MAX_PARKED_PAGES: usize = 12;
+
+struct ParkedPage {
+    content: Content,
+    page: Page,
+    parts: Vec<Part>,
+    widgets: Vec<Widget>,
+}
+
 #[derive(Default)]
 pub struct Dashboard {
     content: Option<Content>,
     page: Option<Page>,
     parts: Vec<Part>,
+    parked: Vec<ParkedPage>,
+    cold_turn: bool,
     minted: u64,
     widgets: Vec<Widget>,
     generation: u64,
@@ -415,9 +426,15 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     }
 }
 
+pub fn projection_threads() -> usize {
+    viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 4)
+}
+
 pub fn update_budget(frame_rate: f64, spent: u64) -> u64 {
-    let frame = (1e9 / frame_rate * UPDATE_SHARE) as u64;
-    frame.saturating_sub(AFTER_UPDATE_NS).saturating_sub(spent)
+    let rate = frame_rate.max(1.0);
+    let frame = (1e9 / rate * UPDATE_SHARE) as u64;
+    let after = if rate >= 120.0 { AFTER_UPDATE_NS / 2 } else { AFTER_UPDATE_NS };
+    frame.saturating_sub(after).saturating_sub(spent)
 }
 
 pub fn clock(sample: &Sample, frame_rate: f64) -> Clock {
@@ -483,6 +500,16 @@ impl Dashboard {
                 part.page.set_analytics_updating(updating.clone());
             }
         }
+        for parked in &mut self.parked {
+            if parked.content.role == Some(role) {
+                parked.page.set_analytics_updating(updating.clone());
+            }
+            for part in &mut parked.parts {
+                if part.track.role == role {
+                    part.page.set_analytics_updating(updating.clone());
+                }
+            }
+        }
     }
 
     pub fn refresh_not_up_to_date(&mut self, role: Role) -> bool {
@@ -495,6 +522,16 @@ impl Dashboard {
         for part in &mut self.parts {
             if part.track.role == role {
                 retried |= part.page.retry_not_up_to_date();
+            }
+        }
+        for parked in &mut self.parked {
+            if parked.content.role == Some(role) {
+                retried |= parked.page.retry_not_up_to_date();
+            }
+            for part in &mut parked.parts {
+                if part.track.role == role {
+                    retried |= part.page.retry_not_up_to_date();
+                }
             }
         }
         retried
@@ -559,9 +596,40 @@ impl Dashboard {
         self.waiting.clear();
         self.page = None;
         self.parts.clear();
+        self.parked.clear();
+        self.cold_turn = false;
         if self.content.take().is_some() {
             self.generation += 1;
         }
+    }
+
+    pub fn reattach(&mut self, renderer: &mut Renderer) -> Result<(), String> {
+        self.turn = Turn::default();
+        self.parked.clear();
+        self.cold_turn = false;
+        if let Some(page) = self.page.as_mut() {
+            page.reset_gpu();
+        }
+        for part in &mut self.parts {
+            part.page.reset_gpu();
+        }
+        let placements: Vec<scene_render::Placement> = self.widgets.iter().map(|w| self.laid(w.placement, w.rect)).collect();
+        for (widget, laid) in self.widgets.iter_mut().zip(placements) {
+            widget.id = renderer.add_widget(laid).map_err(|error| error.to_string())?;
+            if let Drawn::Alone(panel) = &mut widget.drawn {
+                panel.reset_gpu();
+            }
+        }
+        self.apply_solo(renderer);
+        Ok(())
+    }
+
+    pub fn take_cold_turn(&mut self) -> bool {
+        std::mem::take(&mut self.cold_turn)
+    }
+
+    pub fn has_parked(&self, page: &PageId) -> bool {
+        self.parked.iter().any(|p| p.content.page == *page)
     }
 
     fn page_of(&self, drawn: &Drawn) -> Option<(&Page, usize)> {
@@ -782,6 +850,124 @@ impl Dashboard {
         if fresh {
             self.clear(renderer);
             self.generation += 1;
+        }
+        let has_previews = content.placements.iter().any(|p| is_preview(p.id));
+        let shares_widget = self.content.as_ref().is_some_and(|held| {
+            held.placements.iter().any(|a| content.placements.iter().any(|b| a.id == b.id && a.view == b.view))
+        });
+        if turning && !has_previews && !shares_widget && !self.widgets.iter().any(|w| is_preview(w.placement)) {
+            if let (Some(held_content), Some(mut held_page)) = (self.content.take(), self.page.take()) {
+                let mut held_parts = std::mem::take(&mut self.parts);
+                let held_widgets = std::mem::take(&mut self.widgets);
+                self.hovered = None;
+                self.waiting.clear();
+                held_page.cancel_pending();
+                for part in &mut held_parts {
+                    part.page.cancel_pending();
+                }
+                for widget in &held_widgets {
+                    self.turn.retire(widget.id, renderer);
+                }
+                self.parked.retain(|p| p.content.page != held_content.page);
+                self.parked.push(ParkedPage { content: held_content, page: held_page, parts: held_parts, widgets: held_widgets });
+                if self.parked.len() > MAX_PARKED_PAGES {
+                    self.parked.remove(0);
+                }
+            }
+            if let Some(at) = self.parked.iter().position(|p| {
+                p.content.page == content.page
+                    && p.content.recording == content.recording
+                    && p.content.role == content.role
+                    && p.content.branch == content.branch
+                    && p.content.extent.first == content.extent.first
+                    && p.content.extent.last <= content.extent.last
+                    && p.content.revision == content.revision
+            }) {
+                let mut parked = self.parked.remove(at);
+                self.generation += 1;
+                for part in &mut parked.parts {
+                    self.minted += 1;
+                    part.generation = PARTS | self.minted;
+                }
+                self.page = Some(parked.page);
+                self.parts = parked.parts;
+                self.widgets = parked.widgets;
+                self.content = Some(parked.content);
+                for at in 0..self.widgets.len() {
+                    let placement = self.widgets[at].placement;
+                    let rect = rects.get(&placement).copied().unwrap_or(self.widgets[at].rect);
+                    let id = renderer.add_widget(self.laid(placement, rect)).map_err(|error| error.to_string())?;
+                    self.widgets[at].id = id;
+                    self.turn.enter(id);
+                    if let Some(scene) = self.scene_mut(at) {
+                        let patch = scene.full_patch();
+                        if !patch.is_empty() && renderer.apply(id, &patch).is_err() {
+                            match &mut self.widgets[at].drawn {
+                                Drawn::Alone(panel) => panel.reset_gpu(),
+                                drawn => {
+                                    if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, drawn) {
+                                        page.hosted_reset_gpu(index);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if self.content.as_ref() == Some(&content) {
+                    self.place(rects, renderer);
+                    self.apply_solo(renderer);
+                    return Ok(());
+                }
+                if self.presentations_only(&content) {
+                    for widget in &self.widgets {
+                        if let Some(presentation) = content.presentations.get(&widget.placement)
+                            && let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn)
+                        {
+                            page.set_presentation(index, presentation.clone());
+                        }
+                    }
+                    self.content = Some(content);
+                    self.place(rects, renderer);
+                    self.apply_solo(renderer);
+                    return Ok(());
+                }
+                let ((placements, presentations, times), lists) = self.build(&content, rects, false, renderer)?;
+                if let Some(page) = self.page.as_mut() {
+                    if let Some(span) = timeline::Span::new(content.extent.first, content.extent.last) {
+                        page.set_extent(span);
+                    }
+                    page.arrange(placements).map_err(|error| error.to_string())?;
+                    present(page, presentations, times);
+                    self.arranged += 1;
+                }
+                let mut old = std::mem::take(&mut self.parts);
+                for (track, (placements, presentations, times)) in content.compared.iter().zip(lists) {
+                    let held = old.iter().position(|part| part.track.same_base(track)).map(|at| old.remove(at));
+                    let part = match held {
+                        Some(mut part) => {
+                            part.page.arrange(placements).map_err(|error| error.to_string())?;
+                            present(&mut part.page, presentations, times);
+                            part.track = track.clone();
+                            part
+                        }
+                        None => {
+                            let span = timeline::Span::new(track.extent.first, track.extent.last).ok_or("The compared history holds no hours.")?;
+                            let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
+                            page.set_late(LATE_FRAMES);
+                            self.engage(&mut page);
+                            present(&mut page, presentations, times);
+                            self.minted += 1;
+                            Part { track: track.clone(), page, generation: PARTS | self.minted, asked: BTreeMap::new() }
+                        }
+                    };
+                    self.parts.push(part);
+                }
+                self.content = Some(content);
+                self.apply_solo(renderer);
+                return Ok(());
+            }
+            self.generation += 1;
+            self.cold_turn = true;
         }
         let ((placements, presentations, times), lists) = self.build(&content, rects, turning, renderer)?;
         match self.page.as_mut() {
@@ -1328,6 +1514,13 @@ impl Dashboard {
         }
     }
 
+    fn scene_mut(&mut self, at: usize) -> Option<&mut scene_marks::Scene> {
+        match &mut self.widgets.get_mut(at)?.drawn {
+            Drawn::Alone(panel) => Some(panel.scene_mut()),
+            drawn => page_in(&mut self.page, &mut self.parts, drawn).map(|(page, index)| page.hosted_mut(index).scene_mut()),
+        }
+    }
+
     pub fn painted_bounds(&self, id: WidgetId, key: scene_marks::Key) -> Option<(Rect, f32)> {
         let at = self.widgets.iter().position(|widget| widget.id == id && !widget.hidden)?;
         let shown = self.shown_rect(&self.widgets[at]);
@@ -1363,8 +1556,8 @@ impl Dashboard {
     pub fn semantics_epoch(&self, at: usize) -> Option<u64> {
         let widget = self.widgets.get(at)?;
         match &widget.drawn {
-            Drawn::Alone(panel) => Some(panel.scene().pick_epoch()),
-            _ => self.hosted(at).map(|hosted| hosted.scene().pick_epoch()),
+            Drawn::Alone(panel) => Some(panel.scene().semantics_epoch()),
+            _ => self.hosted(at).map(|hosted| hosted.scene().semantics_epoch()),
         }
     }
 
@@ -1898,6 +2091,14 @@ mod tests {
                 let decision = page.engine().decide(source, false);
                 assert_eq!((decision.hour, &decision.body), (hour, &widget_core::Body::Picture), "{instance} shows the pointer's hour in the frame it was answered");
             }
+        }
+    }
+
+    #[test]
+    fn update_budget_never_starves_high_refresh_displays() {
+        for (rate, spent) in [(60.0, 1_500_000), (120.0, 1_500_000), (144.0, 1_500_000), (240.0, 1_000_000)] {
+            let budget = super::update_budget(rate, spent);
+            assert!(budget > 0, "at {rate} Hz with {spent} ns already spent, widgets still get update budget");
         }
     }
 }

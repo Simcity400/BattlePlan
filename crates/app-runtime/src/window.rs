@@ -709,10 +709,14 @@ impl ApplicationHandler<Back> for Main {
 
 fn mark_keypad(event: &WindowEvent, events: &mut [egui::Event]) {
     if let WindowEvent::KeyboardInput { event: key, .. } = event
-        && let winit::keyboard::PhysicalKey::Code(code) = key.physical_key
         && let Some(last) = events.iter_mut().rev().find(|event| matches!(event, egui::Event::Key { .. }))
     {
-        crate::input::keypad(last, code);
+        if let egui::Event::Key { repeat, .. } = last {
+            *repeat = key.repeat;
+        }
+        if let winit::keyboard::PhysicalKey::Code(code) = key.physical_key {
+            crate::input::keypad(last, code);
+        }
     }
 }
 
@@ -1123,17 +1127,28 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shell.retire_gpu_async(old, Some(old_instance), prev_shared);
             }
             Turn::Drawn | Turn::Hidden | Turn::Idle if recycled.is_some() => {
+                if let SurfaceAction::End(why) = action {
+                    return Err(format!("The window can’t be drawn any more: {why}"));
+                }
                 if let Some((gpu, cache)) = recycled {
                     let (old, prev_shared) = shell.replace_gpu(gpu, cache.as_deref())?;
                     let next_instance = shell.gpu().instance().clone();
-                    surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
-                    configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+                    let needs_recreate = matches!(action, SurfaceAction::Recreate);
+                    if needs_recreate || configure(&surface, shell.gpu(), state.size, shell.vsync()).is_err() {
+                        surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
+                        configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+                    }
                     configured = (state.size, shell.vsync());
                     if let Some(held) = popped.as_mut() {
-                        let remade = next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
+                        let remade = configure_popout(&held.surface, shell.gpu(), held.state.size)
+                            .map(|()| None)
+                            .or_else(|_| next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| Some(remade))));
                         match remade {
-                            Ok(remade) => {
+                            Ok(Some(remade)) => {
                                 held.surface = remade;
+                                held.configured = held.state.size;
+                            }
+                            Ok(None) => {
                                 held.configured = held.state.size;
                             }
                             Err(why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
@@ -1180,8 +1195,10 @@ fn pending_frame(pending: &mut FrameInput, dt: f64, stepped: bool) -> FrameInput
 }
 
 fn drawing_state(main: &Window, popped: Option<&Popped>) -> Window {
-    let popout_visible = popped.is_some_and(|held| held.state.visible());
-    Window { minimised: main.minimised && !popout_visible, occluded: main.occluded && !popout_visible, size: main.size }
+    let popout = popped.filter(|held| held.state.visible());
+    let popout_visible = popout.is_some();
+    let size = if main.size[0] > 0 && main.size[1] > 0 { main.size } else { popout.map_or(main.size, |held| held.state.size) };
+    Window { minimised: main.minimised && !popout_visible, occluded: main.occluded && !popout_visible, size }
 }
 
 fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped: &mut Option<Popped>, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {

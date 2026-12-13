@@ -12,8 +12,8 @@ use crate::stream::Dark;
 
 pub const CHUNK_BUCKETS: usize = 64;
 const COMPRESS_THRESHOLD_BYTES: usize = 4 << 10;
-const MAX_DECOMPRESSED_CHUNKS: usize = 2;
-const MAX_DECOMPRESSED_BYTES: usize = 2 << 20;
+const MAX_DECOMPRESSED_CHUNKS: usize = 16;
+const MAX_DECOMPRESSED_BYTES: usize = 8 << 20;
 
 static NEXT_CHUNK_ID: AtomicU64 = AtomicU64::new(1);
 

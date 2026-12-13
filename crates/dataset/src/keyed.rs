@@ -880,7 +880,7 @@ impl Keyed {
     }
 }
 
-const MAX_RESOLVED_PER_DATASET: usize = 4_096;
+const MAX_RESOLVED_PER_DATASET: usize = 8_192;
 
 #[derive(Debug, Default)]
 pub struct Resolved {

@@ -1279,7 +1279,7 @@ impl App {
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
                 let hour = self.playhead(branch.extent);
-                let framed = crate::export::Framed { reader: crate::export::ReaderBinding::shown(&self.campaigns), hour, place: self.map.kept().place, map: Box::new(self.map_options()), span: self.timeline_span, ..crate::export::Framed::default() };
+                let framed = crate::export::Framed { reader: crate::export::ReaderBinding::shown(&self.campaigns), hour, place: self.map.kept().place, projection_scale: self.map.kept().projection_scale, map: Box::new(self.map_options()), span: self.timeline_span, ..crate::export::Framed::default() };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
                 self.export.step(event).map(AppEffect::Export)
             }
@@ -1858,7 +1858,15 @@ impl App {
             return;
         }
         let followed = match (&before, self.campaigns.shown(), axis) {
-            (Some((id, _, held)), Some((recording, branch)), Some(axis)) if *id == recording.id && *held == branch.id && self.playback.sample().is_some_and(|sample| sample.branch == branch.id) => Some(PlaybackEvent::Follow { branch: branch.id, extent: axis }),
+            (Some((id, revision, held)), Some((recording, branch)), Some(axis))
+                if *id == recording.id && *held == branch.id && self.playback.sample().is_some_and(|sample| sample.branch == branch.id) =>
+            {
+                Some(if *revision == recording.revision {
+                    PlaybackEvent::Extend { branch: branch.id, extent: axis }
+                } else {
+                    PlaybackEvent::Follow { branch: branch.id, extent: axis }
+                })
+            }
             _ => None,
         };
         if let Some(follow) = followed

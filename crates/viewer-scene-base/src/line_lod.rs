@@ -13,7 +13,7 @@ pub fn drawn(fine: u32, coarse: u32, at_coarse: bool) -> std::ops::Range<u32> {
 }
 
 pub fn threshold_height(camera: &Camera, viewport_height: u32) -> f32 {
-    let tan = (camera.lens().fov_y * 0.5).tan();
+    let tan = (camera.lens_for([viewport_height.max(1), viewport_height.max(1)]).fov_y * 0.5).tan();
     TOLERANCE / MAX_SHIFT_PIXELS * viewport_height as f32 / (2.0 * tan)
 }
 

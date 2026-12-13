@@ -243,7 +243,7 @@ pub struct Counters {
     statuses: HashMap<usize, Status>,
     frame: u64,
     marked: usize,
-    camera: Option<(Placement, [u32; 2])>,
+    camera: Option<(Placement, [u32; 2], viewer_gpu::camera::Projection)>,
     camera_dirty: bool,
     admits: Option<Admits>,
     asked: Vec<u64>,
@@ -852,7 +852,8 @@ impl Counters {
         self.camera_dirty = false;
         let content = Arc::clone(&self.content);
         let admits: Option<Admits> = match (self.camera, content.map, content.counters.as_ref()) {
-            (Some((placement, viewport)), Some((size, defines)), Some(counters)) if viewport != [0, 0] => {
+            (Some((placement, viewport, projection)), Some((size, mut defines)), Some(counters)) if viewport != [0, 0] => {
+                defines.projection = projection;
                 let admission = Admission::new(placement.on(size, defines), viewport);
                 let counters = Arc::clone(counters);
                 Some(Arc::new(move |province| admission.admits_province(&counters.bounds, province)))
@@ -1637,7 +1638,7 @@ impl Layer for Counters {
     }
 
     fn placed(&mut self, view: &viewer_layer_core::layers::View) -> Option<u64> {
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;
@@ -1656,7 +1657,7 @@ impl Layer for Counters {
         if self.reads_layer {
             inputs.after("vision");
         }
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;

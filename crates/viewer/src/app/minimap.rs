@@ -154,11 +154,11 @@ impl Viewer {
                 .events
                 .iter()
                 .filter_map(|event| match event {
-                    egui::Event::MouseWheel {
-                        unit: egui::MouseWheelUnit::Line,
-                        delta,
-                        ..
-                    } => Some(delta.y),
+                    egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                        egui::MouseWheelUnit::Line => Some(delta.y),
+                        egui::MouseWheelUnit::Point => Some(delta.y / 40.0),
+                        egui::MouseWheelUnit::Page => Some(delta.y * 3.0),
+                    },
                     _ => None,
                 })
                 .collect()
@@ -220,15 +220,16 @@ impl Viewer {
         };
         let find_input = input.clone().map(|input| input.filter(|at| !covered(&over_find, at)));
         let input = input.map(|input| input.filter(|at| !covered(&over_minimap, at)));
+        let (defines, footprint_viewport) = self.last_view.as_ref().map_or_else(
+            || (document.map_defines, extent.map(|value| value.max(1.0) as u32)),
+            |view| (view.camera.defines, view.viewport),
+        );
         let footprint = self.camera.map(|placement| {
             let camera = placement.on(
                 viewer_gpu::camera::MapSize::of(&document.map),
-                document.map_defines,
+                defines,
             );
-            viewer_gpu::province_admission::water_footprint(
-                camera,
-                extent.map(|value| value.max(1.0) as u32),
-            )
+            viewer_gpu::province_admission::water_footprint(camera, footprint_viewport)
         });
         let mut refused = BTreeMap::new();
         let viewport = extent.map(|value| value as i32);

@@ -321,6 +321,7 @@ pub struct Art {
     swept: u64,
     next: u32,
     revision: u64,
+    invalidation: u64,
     pub loaded: u64,
     pub placeholders: u64,
     pub unloaded: u64,
@@ -346,6 +347,10 @@ impl ArtAtlas for Art {
 
     fn revision(&self) -> u64 {
         self.revision
+    }
+
+    fn invalidation_revision(&self) -> u64 {
+        self.invalidation
     }
 
     fn placeholder(&self, sprite: ArtId) -> bool {
@@ -478,6 +483,7 @@ impl Art {
         self.retries.clear();
         self.asked.clear();
         self.revision += 1;
+        self.invalidation += 1;
     }
 
     pub fn drop_atlas(&mut self) {
@@ -491,6 +497,7 @@ impl Art {
         self.retired.clear();
         self.unregistered.clear();
         self.revision += 1;
+        self.invalidation += 1;
         if let Some((_, why)) = self.refused.take() {
             self.refuse(why);
         }
@@ -536,6 +543,7 @@ impl Art {
             self.scales += 1;
             self.crowded.clear();
             self.revision += 1;
+            self.invalidation += 1;
         }
     }
 
@@ -677,6 +685,7 @@ impl Art {
         self.sprites.retain(|_, list| !list.is_empty());
         if self.held() != before {
             self.revision += 1;
+            self.invalidation += 1;
         }
         let mut pictures = false;
         for id in &released {

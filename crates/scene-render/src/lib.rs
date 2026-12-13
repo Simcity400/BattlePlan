@@ -353,7 +353,7 @@ pub struct Renderer {
     clock: f64,
     external_still: bool,
     backdrop_drawn: bool,
-    external_dirty: Option<[u32; 4]>,
+    external_dirty: Vec<[u32; 4]>,
     last_size: (u32, u32),
     tier: GlassTier,
     text_gamma: [f32; 2],
@@ -670,7 +670,7 @@ impl Renderer {
             clock: 0.0,
             external_still: false,
             backdrop_drawn: false,
-            external_dirty: None,
+            external_dirty: Vec::new(),
             last_size: (0, 0),
             marks,
             layout,
@@ -791,10 +791,7 @@ impl Renderer {
         if rect[2] <= rect[0] || rect[3] <= rect[1] {
             return;
         }
-        self.external_dirty = Some(match self.external_dirty {
-            Some(prev) => [prev[0].min(rect[0]), prev[1].min(rect[1]), prev[2].max(rect[2]), prev[3].max(rect[3])],
-            None => rect,
-        });
+        self.external_dirty.push(rect);
     }
 
     pub fn set_clock(&mut self, seconds: f64) {
@@ -1451,7 +1448,7 @@ impl Renderer {
         }
         if let Some(px) = rect_to_px(rect) {
             self.page_dirty_rects.push(px);
-            if self.page_dirty_rects.len() > 32 {
+            if self.page_dirty_rects.len() > 128 {
                 self.page_full_dirty = true;
                 self.page_dirty_rects.clear();
             }
@@ -1519,7 +1516,7 @@ impl Renderer {
         let mut pass = begin(encoder, target.view, None);
         self.backdrop.draw_sharp(&mut pass);
         self.backdrop_drawn = true;
-        self.external_dirty = None;
+        self.external_dirty.clear();
     }
 
     pub fn render_backdrop_and_page(
@@ -1546,7 +1543,7 @@ impl Renderer {
             let mut pass = begin(encoder, target.view, None);
             self.backdrop.draw_sharp(&mut pass);
             self.backdrop_drawn = true;
-            self.external_dirty = None;
+            self.external_dirty.clear();
             return;
         }
         let clipped_scissor = [x0, y0, x1, y1];
@@ -1619,7 +1616,7 @@ impl Renderer {
                 }
             }
         }
-        let mut dirty_union: Option<[u32; 4]> = None;
+        let mut dirty_out: Vec<[u32; 4]> = Vec::new();
         if full {
             let cache = self.page_cache.as_ref().expect("allocated above");
             let mut pass = begin(encoder, &cache.view, None);
@@ -1635,7 +1632,7 @@ impl Renderer {
             cache.scissor = clipped_scissor;
             cache.backdrop_gen = self.backdrop_gen;
             cache.clock_bits = clock_bits;
-            dirty_union = Some(clipped_scissor);
+            dirty_out.push(clipped_scissor);
         } else if !dirty_raw.is_empty() {
             let rects = coalesce_dirty_rects(dirty_raw, clipped_scissor);
             let page_area = u64::from(x1 - x0) * u64::from(y1 - y0);
@@ -1650,7 +1647,7 @@ impl Renderer {
                     pass.set_bind_group(0, &bind, &[]);
                     pass.set_bind_group(1, &page_band, &[]);
                     self.draw_layer(&mut pass, Layer::Page);
-                    dirty_union = Some(clipped_scissor);
+                    dirty_out.push(clipped_scissor);
                 } else {
                     self.backdrop.draw_sharp_rects(&mut pass, &rects);
                     pass.set_pipeline(&self.marks);
@@ -1659,11 +1656,8 @@ impl Renderer {
                     for d in &rects {
                         pass.set_scissor_rect(d[0], d[1], d[2] - d[0], d[3] - d[1]);
                         self.draw_layer_intersecting(&mut pass, Layer::Page, *d);
-                        dirty_union = Some(match dirty_union {
-                            Some(prev) => [prev[0].min(d[0]), prev[1].min(d[1]), prev[2].max(d[2]), prev[3].max(d[3])],
-                            None => *d,
-                        });
                     }
+                    dirty_out = rects;
                 }
             }
             self.page_cache.as_mut().expect("allocated above").clock_bits = clock_bits;
@@ -1685,7 +1679,7 @@ impl Renderer {
             self.backdrop.draw_copy(&mut pass, &cache.copy_bind);
         }
         self.backdrop_drawn = true;
-        self.external_dirty = dirty_union;
+        self.external_dirty = dirty_out;
     }
 
     fn bake_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) {
@@ -1711,7 +1705,7 @@ impl Renderer {
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
         let backdrop_drawn = std::mem::take(&mut self.backdrop_drawn);
-        let external_dirty = self.external_dirty.take();
+        let external_dirty = std::mem::take(&mut self.external_dirty);
         let mut fresh = [0u32; 3];
         let mut source = [0, 1, 2];
         let mut shared: Option<usize> = None;
@@ -1735,7 +1729,7 @@ impl Renderer {
                     band.seen.resize(shaped.len(), None);
                     let mut mask = 0u32;
                     for (i, &(rect, shape)) in shaped.iter().enumerate() {
-                        let touches_external = external_dirty.is_some_and(|ext| {
+                        let touches_external = external_dirty.iter().any(|ext| {
                             rect[0] < ext[2] && rect[2] > ext[0] && rect[1] < ext[3] && rect[3] > ext[1]
                         });
                         let pure_backdrop = !still && backdrop_drawn && !touches_external;

@@ -235,6 +235,7 @@ pub struct Scene {
     generation: u64,
     received: u64,
     pick_epoch: u64,
+    semantics_epoch: u64,
     stats: ReconcileStats,
     faults: Vec<Fault>,
     clock: Option<i32>,
@@ -334,6 +335,7 @@ impl Scene {
             generation: 0,
             received: fresh_epoch(),
             pick_epoch: fresh_epoch(),
+            semantics_epoch: fresh_epoch(),
             stats: ReconcileStats::default(),
             faults: Vec::new(),
             clock: None,
@@ -416,6 +418,7 @@ impl Scene {
         self.received = fresh_epoch();
         self.generation += 1;
         self.pick_epoch = fresh_epoch();
+        self.semantics_epoch = fresh_epoch();
         self.owned = std::cell::OnceCell::new();
         let generation = self.generation;
         let revived = self.reconcile_slots(build, fades);
@@ -1136,6 +1139,7 @@ impl Scene {
         }
         if any {
             self.pick_epoch = fresh_epoch();
+            self.semantics_epoch = fresh_epoch();
             self.bury();
             let slots = &self.slots;
             self.moving.retain(|&i| slots[usize::from(i)].is_some());
@@ -1155,6 +1159,7 @@ impl Scene {
             st.base = transform;
             self.dirty_slots.push(u32::from(idx));
             self.pick_epoch = fresh_epoch();
+            self.semantics_epoch = fresh_epoch();
             if let Some(owned) = self.owned.get_mut()
                 && owned.slot_used.get(usize::from(idx)).copied().unwrap_or(false)
             {
@@ -1191,6 +1196,10 @@ impl Scene {
 
     pub fn pick_epoch(&self) -> u64 {
         self.pick_epoch
+    }
+
+    pub fn semantics_epoch(&self) -> u64 {
+        self.semantics_epoch
     }
 
     pub fn transform(&self, key: Key) -> Option<Transform> {
@@ -1257,6 +1266,47 @@ impl Scene {
         p
     }
 
+    pub fn full_patch(&mut self) -> Patch {
+        for &i in &self.free {
+            if let Some(slot) = self.pool.get_mut(i as usize) {
+                *slot = Record::default();
+            }
+        }
+        let pool_len = self.pool.len() as u32;
+        let order_len = self.order.len() as u32;
+        let slot_len = self.slots.len() as u32;
+        Patch {
+            pool_len: Some(pool_len),
+            record_runs: if pool_len > 0 { vec![Run { first: 0, count: pool_len }] } else { Vec::new() },
+            records: self.pool.clone(),
+            order_len: Some(order_len),
+            order_runs: if order_len > 0 { vec![Run { first: 0, count: order_len }] } else { Vec::new() },
+            order: self.order.clone(),
+            slot_len: Some(slot_len),
+            slot_runs: if slot_len > 0 { vec![Run { first: 0, count: slot_len }] } else { Vec::new() },
+            slots: (0..slot_len).map(|s| self.slot_record(s as usize)).collect(),
+            clips: Some(self.clips.clone()),
+            widget: Some(WidgetState { fraction: self.fraction, opacity: self.opacity }),
+        }
+    }
+
+    pub fn is_unsent(&self) -> bool {
+        self.sent_pool_len == u32::MAX
+    }
+
+    pub fn reset_sent(&mut self) {
+        self.sent_pool_len = u32::MAX;
+        self.sent_order_len = u32::MAX;
+        self.sent_slot_len = u32::MAX;
+        self.dirty_records.clear();
+        self.dirty_order.clear();
+        self.dirty_order.extend(0..self.order.len() as u32);
+        self.dirty_slots.clear();
+        self.dirty_slots.extend(0..self.slots.len() as u32);
+        self.clips_dirty = true;
+        self.widget_dirty = true;
+    }
+
     pub fn patch_into(&mut self, p: &mut Patch) {
         p.pool_len = None;
         p.record_runs.clear();
@@ -1277,6 +1327,11 @@ impl Scene {
         }
         let mut dirty = std::mem::take(&mut self.dirty_records);
         if unsent {
+            for &i in &self.free {
+                if let Some(slot) = self.pool.get_mut(i as usize) {
+                    *slot = Record::default();
+                }
+            }
             dirty.clear();
             dirty.extend(0..pool_len);
         }
@@ -1803,12 +1858,24 @@ impl Scene {
         owned.chain(self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key))).chain(self.fading.iter().map(|f| f.hit.key))
     }
 
+    pub fn hit_key_count(&self) -> usize {
+        let owned = if let Some(owned) = self.owned.get() {
+            owned.regions.len()
+        } else {
+            self.marks.values().filter(|st| st.owner.is_some()).count()
+        };
+        owned + self.items.iter().map(|it| it.hits.len()).sum::<usize>() + self.fading.len()
+    }
+
     pub fn clock(&self) -> Option<i32> {
         self.clock
     }
 
     pub fn set_clock(&mut self, hour: i32) {
-        self.clock = Some(hour);
+        if self.clock != Some(hour) {
+            self.clock = Some(hour);
+            self.semantics_epoch = fresh_epoch();
+        }
     }
 
     pub fn semantics(&self) -> Vec<Node> {

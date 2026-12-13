@@ -69,8 +69,22 @@ pub struct Request {
     pub window: Option<Scope>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Wanted(Arc<Mutex<HashSet<u64>>>);
+#[derive(Clone, Debug)]
+pub struct Wanted {
+    serials: Arc<Mutex<HashSet<u64>>>,
+    generation: dataset::live::Generation,
+    lifetime: dataset::live::Generation,
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Self {
+            serials: Arc::new(Mutex::new(HashSet::new())),
+            generation: dataset::live::Generation::new(0),
+            lifetime: dataset::live::Generation::new(0),
+        }
+    }
+}
 
 impl Wanted {
     pub fn of(serials: impl IntoIterator<Item = u64>) -> Self {
@@ -79,18 +93,46 @@ impl Wanted {
         wanted
     }
 
+    pub fn with_generation(serials: impl IntoIterator<Item = u64>, generation: u64) -> Self {
+        let wanted = Self {
+            serials: Arc::new(Mutex::new(HashSet::new())),
+            generation: dataset::live::Generation::new(generation),
+            lifetime: dataset::live::Generation::new(0),
+        };
+        wanted.set(serials);
+        wanted
+    }
+
     pub fn wants(&self, request: &Request) -> bool {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(&request.serial)
+        self.serials.lock().unwrap_or_else(PoisonError::into_inner).contains(&request.serial)
+    }
+
+    pub fn generation(&self) -> &dataset::live::Generation {
+        &self.generation
+    }
+
+    pub fn lifetime(&self) -> &dataset::live::Generation {
+        &self.lifetime
+    }
+
+    pub fn cancel(&self) {
+        self.serials.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.generation.move_to(u64::MAX);
+        self.lifetime.move_to(1);
+    }
+
+    fn set_generation(&self, generation: u64) {
+        self.generation.move_to(generation);
     }
 
     fn set(&self, serials: impl IntoIterator<Item = u64>) {
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.serials.lock().unwrap_or_else(PoisonError::into_inner);
         held.clear();
         held.extend(serials);
     }
 
     fn drop_serial(&self, serial: u64) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&serial);
+        self.serials.lock().unwrap_or_else(PoisonError::into_inner).remove(&serial);
     }
 }
 
@@ -570,6 +612,18 @@ impl Engine {
         self.wanted.clone()
     }
 
+    pub fn cancel_pending(&mut self) {
+        for source in &mut self.sources {
+            source.asked.clear();
+            source.stale.clear();
+            source.read = None;
+        }
+        self.pace = None;
+        self.step = 0.0;
+        self.wanted.cancel();
+        self.wanted = Wanted::with_generation([], self.generation);
+    }
+
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -604,6 +658,7 @@ impl Engine {
     pub fn frame(&mut self, clock: &Clock) -> Frame {
         if clock.generation != self.generation {
             let left = std::mem::replace(&mut self.generation, clock.generation);
+            self.wanted.set_generation(self.generation);
             let mut retired_answers = Vec::new();
             let mut retired_ahead = Vec::new();
             for source in &mut self.sources {
@@ -756,6 +811,9 @@ impl Engine {
     pub fn exact(&mut self, posed: &[(SourceId, Posed)], generation: u64) -> Vec<Request> {
         let moved = generation != self.generation;
         self.generation = generation;
+        if moved {
+            self.wanted.set_generation(self.generation);
+        }
         self.cadence = None;
         let mut out = Vec::new();
         for source in &mut self.sources {
@@ -1169,6 +1227,49 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.wanted.set([]);
+        self.wanted.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_pending_revokes_old_wanted_resets_pace_and_issues_fresh_wanted() {
+        let mut engine = Engine::new();
+        engine.set_extent(timeline::Span::new(0, 5000).unwrap());
+        engine.set_late(1);
+        let desc = catalogue::dataset("world.countries").expect("world.countries").descriptor();
+        let follow = engine.source(desc.instance(desc.defaults()), None);
+        let pinned = engine.source_bound(desc.instance(desc.defaults()), None, TimeBind::Pin(10));
+
+        let clock1 = Clock { position: 100.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+        let frame1 = engine.frame(&clock1);
+        assert!(frame1.requests.iter().any(|r| r.source == follow && r.generation == 1));
+        assert!(frame1.requests.iter().any(|r| r.source == pinned && r.generation == 0));
+
+        let old_wanted = engine.wanted();
+        assert_eq!(old_wanted.generation().load(), 1);
+        assert_eq!(old_wanted.lifetime().load(), 0);
+        assert!(frame1.requests.iter().all(|r| old_wanted.wants(r)));
+
+        engine.cancel_pending();
+        assert_eq!(old_wanted.generation().load(), u64::MAX);
+        assert_eq!(old_wanted.lifetime().load(), 1);
+        assert!(frame1.requests.iter().all(|r| !old_wanted.wants(r)));
+
+        let fresh_wanted = engine.wanted();
+        assert_eq!(fresh_wanted.generation().load(), 1);
+        assert_eq!(fresh_wanted.lifetime().load(), 0);
+
+        let clock2 = Clock { position: 220.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+        let frame2 = engine.frame(&clock2);
+        let follow_hours: Vec<i32> = frame2.requests.iter().filter(|r| r.source == follow).map(|r| r.hour).collect();
+        assert!(
+            follow_hours.iter().all(|&h| h <= 222),
+            "restoring a parked engine after 120 hours must not inflate lookahead: {follow_hours:?}"
+        );
+        assert!(frame2.requests.iter().any(|r| r.source == pinned && r.hour == 10), "unanswered pinned source is re-asked");
     }
 }

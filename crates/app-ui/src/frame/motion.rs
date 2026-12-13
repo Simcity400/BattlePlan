@@ -214,6 +214,10 @@ impl Motion {
     pub fn moving(&self) -> bool {
         self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.grow.moving() || self.others.moving() || self.tint.is_some_and(|tint| tint.moving()) || self.speed.is_some() || self.seek.is_some()
     }
+
+    pub fn layout_moving(&self) -> bool {
+        self.side.moving() || self.over.moving() || self.play.moving() || self.edit.moving() || self.level.moving() || self.grow.moving() || self.others.moving() || self.speed.is_some() || self.seek.is_some()
+    }
 }
 
 #[cfg(test)]

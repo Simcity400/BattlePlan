@@ -227,12 +227,12 @@ impl Presentation {
     }
 
     pub fn takes_parts(&self, snow: &SnowMud, continuity: Continuity) -> bool {
-        continuity == Continuity::Reset
-            || (self.size == [snow.width, snow.height]
-                && !self.texels.is_empty()
-                && self.refresh.is_none()
-                && snow.refresh.is_none()
-                && !self.dirty)
+        continuity == Continuity::Continue
+            && self.size == [snow.width, snow.height]
+            && !self.texels.is_empty()
+            && self.refresh.is_none()
+            && snow.refresh.is_none()
+            && !self.dirty
     }
 
     pub fn begin_parts(&mut self, snow: &SnowMud, continuity: Continuity) -> io::Result<()> {
@@ -649,14 +649,10 @@ mod tests {
         let mut whole = Presentation::default();
         whole.set_shared(&first, Reset).unwrap();
         let mut parts = Presentation::default();
-        assert!(parts.takes_parts(&first, Reset));
-        parts.begin_parts(&first, Reset).unwrap();
-        for band in (0..height).step_by(8) {
-            parts.take_rect(&first, band..(band + 8).min(height), 0..width).unwrap();
-        }
-        parts.finish_parts(&first, Reset);
+        assert!(!parts.takes_parts(&first, Reset));
+        parts.set_shared(&first, Reset).unwrap();
         parts.planes();
-        assert_eq!(parts.planes_shown().to_vec(), whole.planes_shown().to_vec(), "a reset in rectangles writes every plane");
+        assert_eq!(parts.planes_shown().to_vec(), whole.planes_shown().to_vec(), "a reset installs whole so every plane matches");
         assert_eq!((parts.unknown.clone(), parts.coverage().cloned()), (whole.unknown.clone(), whole.coverage().cloned()));
         (parts.clear_hatch(), whole.clear_hatch());
 
@@ -702,7 +698,7 @@ mod tests {
         let third = last;
 
         let refreshed = Arc::new(SnowMud { refresh: Some(Refresh { interval: 25_000, identity: 1 }), ..SnowMud::clone(&third) });
-        assert!(!parts.takes_parts(&refreshed, Continue) && parts.takes_parts(&refreshed, Reset));
+        assert!(!parts.takes_parts(&refreshed, Continue) && !parts.takes_parts(&refreshed, Reset));
     }
 
     #[test]
@@ -1072,5 +1068,20 @@ mod tests {
         assert!(player.changing());
         player.advance(33.5, 1.0).unwrap();
         assert!(!player.changing());
+    }
+
+    #[test]
+    fn takes_parts_refuses_reset_and_refresh_grids() {
+        let mut player = Presentation::default();
+        let refreshed = snapshot(10, 20, 1);
+        assert!(
+            !player.takes_parts(&refreshed, Reset),
+            "Reset must upload the whole snow grid so bands outside the initial view are never stranded"
+        );
+        player.set_shared(&refreshed, Reset).unwrap();
+        assert!(
+            !player.takes_parts(&refreshed, Continue),
+            "refreshed weather grids must stay on the whole-grid fade path"
+        );
     }
 }

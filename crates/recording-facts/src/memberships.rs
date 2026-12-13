@@ -238,6 +238,52 @@ impl Memberships {
         at.or(before).or_else(|| faction.names.iter().find(named)).and_then(|named| named.name.clone()).unwrap_or_else(|| UNNAMED_FACTION.to_owned())
     }
 
+    pub fn valid_range(&self, hour: Hour) -> (Hour, Hour) {
+        let (mut lo, mut hi) = (Hour::MIN, Hour::MAX);
+        let mut clamp = |first: Hour, last: Hour| {
+            if hour < first {
+                hi = hi.min(first.saturating_sub(1));
+            } else if hour > last {
+                lo = lo.max(last.saturating_add(1));
+            } else {
+                lo = lo.max(first);
+                hi = hi.min(last);
+            }
+        };
+        for run in &self.humans {
+            clamp(run.first, run.last);
+        }
+        for faction in self.factions.values() {
+            for named in &faction.names {
+                clamp(named.first, named.last);
+            }
+            for run in &faction.members {
+                clamp(run.first, run.last);
+            }
+            for &(first, last) in &faction.incomplete {
+                clamp(first, last);
+            }
+        }
+        for war in &self.wars {
+            clamp(war.one.first, war.one.last);
+            clamp(war.other.first, war.other.last);
+        }
+        for &(first, last) in self.unobserved.humans.iter().chain(&self.unobserved.factions).chain(&self.unobserved.wars) {
+            clamp(first, last);
+        }
+        for tenures in self.holders.values() {
+            for tenure in tenures {
+                clamp(tenure.first, tenure.last);
+            }
+        }
+        for spans in self.overlaps.values() {
+            for &(first, last) in spans {
+                clamp(first, last);
+            }
+        }
+        (lo, hi)
+    }
+
     fn qualified(&self, tag: &str, counted: Counted, hour: Hour) -> bool {
         let Some(spans) = self.overlaps.get(tag) else { return false };
         match counted {

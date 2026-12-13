@@ -257,25 +257,32 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
 
     let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
-    let mut lanes: BTreeMap<u32, Lane> = BTreeMap::new();
-    for &region in &regions {
-        let lane = lanes.entry(region).or_default();
-        for i in 0..read.closed.len() {
-            let at = read.first + i as i64;
-            let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
-            let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
-            let tile = match stints.iter().find(|(_, a, z)| *a <= start && *z >= end) {
-                Some((slot, ..)) => read
+    let mut lanes: BTreeMap<u32, Lane> = regions.iter().map(|&r| (r, Lane::default())).collect();
+    for i in 0..read.closed.len() {
+        let at = read.first + i as i64;
+        let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
+        let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
+        let slot = stints.iter().find(|(_, a, z)| *a <= start && *z >= end).map(|(slot, ..)| *slot);
+        let moved = slot.is_none() && stints.iter().any(|(_, a, z)| *a <= end && *z >= start);
+        let fallback = slot.and_then(|s| {
+            read.closed
+                .bucket_at(i, series_key(s, TRAFFIC_UNKNOWN_REGION))
+                .as_ref()
+                .and_then(summarised_tile)
+                .or_else(|| read.closed.bucket_at(i, WORLD_TRAFFIC_UNKNOWN_KEY).as_ref().and_then(summarised_tile))
+        });
+        for &region in &regions {
+            let tile = match slot {
+                Some(slot) => read
                     .closed
-                    .bucket_at(i, series_key(*slot, region))
+                    .bucket_at(i, series_key(slot, region))
                     .as_ref()
                     .and_then(summarised_tile)
-                    .or_else(|| read.closed.bucket_at(i, series_key(*slot, TRAFFIC_UNKNOWN_REGION)).as_ref().and_then(summarised_tile))
-                    .or_else(|| read.closed.bucket_at(i, WORLD_TRAFFIC_UNKNOWN_KEY).as_ref().and_then(summarised_tile)),
-                None if stints.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason(MOVED)))),
+                    .or_else(|| fallback.clone()),
+                None if moved => Some(Tile::Level(Value::NotRecorded(reason(MOVED)))),
                 None => None,
             };
-            lane.at(start, tile);
+            lanes.get_mut(&region).expect("seeded").at(start, tile);
         }
     }
 

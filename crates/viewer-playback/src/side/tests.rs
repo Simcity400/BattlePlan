@@ -705,3 +705,155 @@ fn first_picture_shown_wakes_unframed_side_thread() {
         "first_picture_shown must bypass the !turn.framed wait and let the side thread advance"
     );
 }
+
+#[test]
+fn cancelled_compose_followed_by_late_replacement_read_recovers_without_new_request() {
+    use replay_data::rows::TableId;
+    use std::sync::mpsc;
+    use viewer_layer_core::{
+        layers::{Carried, Inputs, Settling},
+        playhead_host::{OrdersPolicy, at_hour::HourTables, feed::ReaderClock, mirror::Mirrors},
+        test_support::dual::{Rng, plain, plain_campaign, state_tables},
+    };
+
+    struct SwitchableClock(AtomicBool);
+
+    impl recording::Clock for SwitchableClock {
+        fn now(&self) -> std::time::Instant {
+            let now = recording::Wall.now();
+            if self.0.load(Ordering::Acquire) {
+                now + Duration::from_secs(3600)
+            } else {
+                now
+            }
+        }
+    }
+
+    struct GatedLayer {
+        table: TableId,
+        entered: mpsc::Sender<()>,
+        release: Arc<Mutex<mpsc::Receiver<()>>>,
+        hour: Option<i32>,
+    }
+
+    impl Layer for GatedLayer {
+        fn name(&self) -> &'static str {
+            "gated"
+        }
+
+        fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> std::io::Result<()> {
+            inputs.table(self.table, true)?;
+            Ok(())
+        }
+
+        fn compose(&mut self, mirrors: &Mirrors) -> std::io::Result<()> {
+            let _ = self.entered.send(());
+            let _ = self.release.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
+            self.hour = mirrors.get(self.table).and_then(viewer_layer_core::playhead_host::mirror::Mirror::head);
+            Ok(())
+        }
+
+        fn apply(&mut self, _step: &playhead::Step, _mirrors: &Mirrors) {}
+
+        fn settle(&mut self, mirrors: &Mirrors, _settling: Settling) -> std::io::Result<()> {
+            self.hour = mirrors.get(self.table).and_then(viewer_layer_core::playhead_host::mirror::Mirror::head);
+            Ok(())
+        }
+
+        fn carried(&self) -> Carried {
+            Carried { entities: 0 }
+        }
+
+        fn held(&self) -> usize {
+            usize::from(self.hour.is_some())
+        }
+
+        fn any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    let mut rng = Rng::new(91);
+    let mut tables: Vec<TableId> = state_tables().into_iter().filter(|&table| plain(table)).collect();
+    let table = tables.swap_remove(rng.below(tables.len() as u64) as usize);
+    let campaign = plain_campaign(92, &[table], 160);
+    let clock_gate = Arc::new(SwitchableClock(AtomicBool::new(false)));
+    let (reader, line) = campaign.clocked(Arc::clone(&clock_gate) as Arc<dyn recording::Clock>);
+    let (first, last) = (line.stretches.first().unwrap().first, line.stretches.last().unwrap().last);
+    let reader_clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let layer = GatedLayer { table, entered: entered_tx, release: Arc::new(Mutex::new(release_rx)), hour: None };
+    let host = MapSide::on_reader(reader_clock, source, 0, None, vec![Box::new(layer)], View::default(), OrdersPolicy::Bounded).unwrap();
+    let (woke_tx, woke_rx) = mpsc::channel::<()>();
+    let mut side = SideThread::new(host, Arc::new(move || { let _ = woke_tx.send(()); })).unwrap();
+
+    let pump_ui = |side: &mut SideThread| {
+        side.begin_frame(true);
+        if let Some(mut window) = side.window() {
+            window.take(super::Wants::default());
+        }
+    };
+
+    side.anchor(120, false, 0.0, true);
+    side.ask(View::default(), Head::Still(120), None, None);
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    release_tx.send(()).unwrap();
+    let mut reached_initial = false;
+    for _ in 0..200 {
+        if side.on_screen().is_some_and(|on| on.drawn == Some(120)) {
+            reached_initial = true;
+            break;
+        }
+        let _ = woke_rx.recv_timeout(Duration::from_millis(50));
+        pump_ui(&mut side);
+    }
+    assert!(reached_initial, "side scheduler reached initial hour 120");
+
+    side.anchor(60, false, 0.0, true);
+    side.ask(View::default(), Head::Still(60), None, None);
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    clock_gate.0.store(true, Ordering::Release);
+    side.anchor(80, false, 0.0, true);
+    side.ask(View::default(), Head::Still(80), None, None);
+    let mut saw_cancel_target = false;
+    for _ in 0..200 {
+        if super::lock(&side.shared.held).answered.is_some_and(|(_, head)| head == 80) {
+            saw_cancel_target = true;
+            break;
+        }
+        let _ = woke_rx.recv_timeout(Duration::from_millis(50));
+        pump_ui(&mut side);
+    }
+    assert!(saw_cancel_target, "side scheduler received the replacement target hour 80 before releasing the blocked compose");
+    release_tx.send(()).unwrap();
+
+    let mut stranded_state_seen = false;
+    for _ in 0..200 {
+        let _ = woke_rx.recv_timeout(Duration::from_millis(50));
+        pump_ui(&mut side);
+        let turn = super::lock(&side.shared.held);
+        if turn.side.composing() && !turn.side.worker_composing() && turn.side.reader_feed().is_some_and(|feed| feed.late() > 0) {
+            stranded_state_seen = true;
+            break;
+        }
+    }
+    assert!(stranded_state_seen, "cancelled compose followed by a late read leaves superseded set with no worker running");
+
+    clock_gate.0.store(false, Ordering::Release);
+    let mut recovered = false;
+    for _ in 0..200 {
+        if entered_rx.try_recv().is_ok() {
+            release_tx.send(()).unwrap();
+        }
+        let _ = woke_rx.recv_timeout(Duration::from_millis(50));
+        pump_ui(&mut side);
+        if side.on_screen().is_some_and(|on| on.drawn == Some(80)) && !side.composing() {
+            recovered = true;
+            break;
+        }
+    }
+    assert!(recovered, "side scheduler retries the late replacement read and finishes hour 80 without a new request");
+}

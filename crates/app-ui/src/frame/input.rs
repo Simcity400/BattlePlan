@@ -998,6 +998,11 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
         }
         Ctl::Map if clicked => {
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
             set_sidebar_over(&ctx, false);
             app(acts, AppEvent::Go(Location::Map));
         }

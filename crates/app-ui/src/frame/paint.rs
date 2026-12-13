@@ -14,6 +14,8 @@ use super::{Ctl, Look, Model, Timeline, half, mid};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Plane {
+    SideBack,
+    SideTint,
     Side,
     SideGlass,
     Bar,
@@ -22,12 +24,12 @@ pub enum Plane {
 }
 
 impl Plane {
-    pub const ALL: &'static [Plane] = &[Plane::Side, Plane::SideGlass, Plane::Bar, Plane::BarGlass, Plane::Top];
+    pub const ALL: &'static [Plane] = &[Plane::SideBack, Plane::SideTint, Plane::Side, Plane::SideGlass, Plane::Bar, Plane::BarGlass, Plane::Top];
 
     pub fn layer(self, floating: bool) -> scene_render::Layer {
         match self {
-            Plane::Side | Plane::SideGlass if floating => scene_render::Layer::Overlay,
-            Plane::Side | Plane::SideGlass | Plane::Bar => scene_render::Layer::Chrome,
+            Plane::SideBack | Plane::SideTint | Plane::Side | Plane::SideGlass if floating => scene_render::Layer::Overlay,
+            Plane::SideBack | Plane::SideTint | Plane::Side | Plane::SideGlass | Plane::Bar => scene_render::Layer::Chrome,
             Plane::BarGlass | Plane::Top => scene_render::Layer::Window,
         }
     }
@@ -447,32 +449,46 @@ impl Painter<'_> {
         out.b.text(Key::of("zoom-label"), Point::new(x.round(), baseline.round()), &label, ink);
     }
 
+    fn tint_rect(&self) -> Option<(Rect, Rect)> {
+        if let (Some(at), Some((region, clip, offset))) = (self.model.side.as_ref().and_then(|s| s.tint_at), self.laid.pages_clip) {
+            let step = self.c.nav_child_height + self.c.side_nav_gap;
+            let x = region.x0 + self.c.nav_child_indent;
+            let y = region.y0 + self.c.nav_children_pad_top + at * step - offset;
+            return Some((Rect::new(x, y, region.x1, y + self.c.nav_child_height), clip));
+        }
+        self.laid.tint
+    }
+
     pub fn build(&self, plane: Plane) -> (Build, Vec<(Arc<str>, ArtSize)>) {
         let mut out: Out<()> = Out::new();
-        if plane == Plane::Side
-            && let Some((scrim, shown)) = self.laid.scrim
-        {
-            out.b.rect(Key::of("scrim"), self.r(scrim), &RectStyle::fill(faded(self.colour(self.c.scrim_light_band), shown)));
-        }
-        if plane == Plane::Side && let Some(side) = self.laid.side {
-            if self.laid.floating() {
+        if plane == Plane::SideBack {
+            if let Some((scrim, shown)) = self.laid.scrim {
+                out.b.rect(Key::of("scrim"), self.r(scrim), &RectStyle::fill(faded(self.colour(self.c.scrim_light_band), shown)));
+            }
+            if self.laid.floating()
+                && let Some(side) = self.laid.side
+            {
                 for (k, layer) in shadows(self.cx.tokens.lens.hover.shadow).iter().enumerate() {
                     out.b.shadow(Key::of(("side-lift", k)), self.r(side), 0.0, layer);
                 }
                 let material = self.cx.tokens.material(GlassSurface::Chrome);
                 out.b.glass_surface(Key::of("peek"), self.r(side), &material);
-            } else {
+            } else if let Some(side) = self.laid.side {
                 let chrome = self.cx.tokens.glass(GlassTier::Solid, GlassSurface::Chrome);
                 out.b.rect(Key::of("sidebar"), self.r(side), &RectStyle::fill(chrome.tint.into()));
             }
+            let (build, picture) = out.finish();
+            return (build, picture.wants.art);
         }
-        if plane == Plane::Side
-            && let Some((tint, clip)) = self.laid.tint
-        {
-            let clip = out.b.clip(self.r(clip));
-            out.b.set_clip(clip);
-            out.b.rect(Key::of("page-tint"), self.r(tint), &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(self.c.nav_item_radius * self.s));
-            out.b.set_clip(ClipId::WIDGET);
+        if plane == Plane::SideTint {
+            if let Some((tint, clip)) = self.tint_rect() {
+                let clip = out.b.clip(self.r(clip));
+                out.b.set_clip(clip);
+                out.b.rect(Key::of("page-tint"), self.r(tint), &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(self.c.nav_item_radius * self.s));
+                out.b.set_clip(ClipId::WIDGET);
+            }
+            let (build, picture) = out.finish();
+            return (build, picture.wants.art);
         }
         self.items(&mut out, plane);
         if let Some(was) = self.model.bar.actions_was.filter(|_| !self.laid.leaving.is_empty()) {

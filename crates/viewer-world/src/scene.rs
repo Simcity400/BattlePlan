@@ -483,12 +483,11 @@ impl SceneTextures {
             &sources.water_specular,
             ColorSpace::Linear,
         )?);
-        let height_normal = Arc::new(data_texture(
+        let height_normal = Arc::new(viewer_gpu::textures::normal_map_texture(
             device,
             queue,
             "HeightNormal (world_normal.bmp)",
             [sources.world_normal.width, sources.world_normal.height],
-            wgpu::TextureFormat::Rgba8Unorm,
             &sources.world_normal.pixels,
         )?);
         let (height_size, height_texels) = match &sources.padded_heights {
@@ -3421,15 +3420,14 @@ impl Scene {
             device.limits().max_texture_dimension_2d,
         )
         .map_err(|error| invalid(format!("Map post seed: {error}")))?;
-        let sea_bed = if !no_water && self.graphics.water {
-            self.water.sea_bed(
+        if !no_water && self.graphics.water {
+            let _ = self.water.sea_bed(
                 device,
                 self.graphics.high_gfx_shaders,
                 self.graphics.water_reflections,
-            )
-        } else {
-            viewer_gpu::gpu_contract::SeaBed::Half
-        };
+            );
+        }
+        let sea_bed = viewer_gpu::gpu_contract::SeaBed::Full;
         let generation_changed = self.targets.as_ref().is_none_or(|t| {
             t.size() != size || t.world_size() != world_size || t.sea_bed() != sea_bed
         });
@@ -5407,13 +5405,7 @@ impl Scene {
         if let Some(trees) = self.trees.as_ref().filter(|_| self.graphics.trees) {
             trees.warm(device, high);
         }
-        let mut full = false;
-        self.shadow_texel_reads(&mut |_, _| full = true);
-        if full {
-            viewer_scene_base::shadow::Screen::Full
-        } else {
-            viewer_scene_base::shadow::Screen::Half
-        }
+        viewer_scene_base::shadow::Screen::Full
     }
 
     fn shadow_texel_reads(&self, visit: &mut dyn FnMut(&str, &str)) {
