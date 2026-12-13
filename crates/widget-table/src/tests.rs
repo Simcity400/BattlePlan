@@ -718,7 +718,33 @@ fn a_tree_aligns_its_rows_indents_children_past_their_parents_name_and_counts_wh
 }
 
 #[test]
-fn a_crowded_tree_column_keeps_room_only_for_the_levels_it_places() {
+fn opening_a_tree_row_keeps_the_columns_it_was_fitted_with() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Contract").id();
+    let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("c{i}"), &format!("Column {i}"), Format::Integer).priority(i as u16 + 1).id()).collect();
+    for (key, label, parent) in [("p", "Steel", None), ("p/a", "A delivery request with a much longer name", Some("p")), ("q", "Oil", None)] {
+        let mut r = t.row(key).label(name, label);
+        for c in &cols {
+            r = r.value(*c, known(12_345));
+        }
+        if let Some(parent) = parent {
+            r.parent(parent);
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    let open = TableState { open: std::sync::Arc::new([(RowKey::from("p"), true)].into_iter().collect()), ..TableState::default() };
+    for w in [260.0, 340.0, 420.0] {
+        let fitted = |state: &TableState| {
+            let d = draw(&kit, &m, None, state, body(w, 300.0));
+            (d.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>(), d.layout.fit.hidden.clone())
+        };
+        assert_eq!(fitted(&TableState::default()), fitted(&open), "at {w} px opening a row leaves every column where it was");
+    }
+}
+
+#[test]
+fn a_tree_column_keeps_room_for_each_level_of_the_rows_it_is_fitted_with() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut t = TableBuilder::new(1);
@@ -731,7 +757,7 @@ fn a_crowded_tree_column_keeps_room_only_for_the_levels_it_places() {
     let m = t.build().unwrap().into_model();
     let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, &crate::choices::Choices::default(), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
     let lane = cx.styles.table.tree_indent;
-    assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "two collapsed levels below the only placed row hold no room in a crowded table");
+    assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "each level among the rows fitted holds a lane, and levels outside them hold none");
 }
 
 #[test]

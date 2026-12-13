@@ -457,6 +457,32 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
     Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None, dash: None }
 }
 
+fn with_descendants(model: &TableModel, rows: &[usize]) -> Vec<usize> {
+    let store = &model.rows;
+    let mut out = rows.to_vec();
+    if !rows.iter().any(|&row| store.info(row).branch) {
+        return out;
+    }
+    let shown = order::shown_rows(store, model.hour);
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    for row in (0..store.len()).filter(|&row| shown.as_ref().is_none_or(|s| s[row])) {
+        if let Some(parent) = store.info(row).parent.as_ref().and_then(|key| store.position(key)) {
+            children.entry(parent).or_default().push(row);
+        }
+    }
+    let mut seen: std::collections::HashSet<usize> = rows.iter().copied().collect();
+    let mut stack = rows.to_vec();
+    while let Some(row) = stack.pop() {
+        for &child in children.get(&row).into_iter().flatten() {
+            if seen.insert(child) {
+                out.push(child);
+                stack.push(child);
+            }
+        }
+    }
+    out
+}
+
 fn counted(model: &TableModel, row: usize) -> bool {
     let store = &model.rows;
     if store.info(row).total || model.heading(row) {
@@ -531,6 +557,7 @@ pub struct TableLayout {
     pub fit: Fit,
     pub fitted_foot: Option<widget_core::frame::Foot>,
     pub measured: Vec<usize>,
+    pub fitted: Vec<usize>,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
@@ -952,13 +979,14 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         })
         .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
         .collect();
-    let reusable = |measured: &[usize]| same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.measured == measured);
-    let mut fit_reused = reusable(&measured);
+    let mut fitted = with_descendants(model, &measured);
+    let reusable = |fitted: &[usize]| same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted);
+    let mut fit_reused = reusable(&fitted);
     let mut side_fit = None;
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
         _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
-            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &measured, &state.choices, cx);
+            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &fitted, &state.choices, cx);
             let whole = heads_whole(model, &beside, sorted, cx);
             side_fit = whole.then_some(beside);
             !whole
@@ -1029,7 +1057,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 top_n = Some(more);
                 let lines: Vec<usize> = panes[0].pick.as_ref().map_or_else(|| panes[0].lines.clone().collect(), |pick| pick.iter().map(|&l| l as usize).collect());
                 measured = lines.into_iter().filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize)).collect();
-                fit_reused = reusable(&measured);
+                fitted = with_descendants(model, &measured);
+                fit_reused = reusable(&fitted);
                 break;
             }
             more -= 1;
@@ -1039,9 +1068,9 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
+        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, &state.choices, cx),
     };
-    let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, &order, (&measured, sorted), cx) };
+    let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
     let frame = &cx.styles.frame;
     let rail = if fit.content > fit.room { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 };
     let viewport = (viewport - rail).max(1.0);
@@ -1080,7 +1109,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         })
         .collect();
     let fitted_foot = match old.as_mut() {
-        Some(o) if fit_reused && o.top == top_n && o.chosen == chosen => o.fitted_foot.take(),
+        Some(o) if fit_reused && o.measured == measured && o.top == top_n && o.chosen == chosen => o.fitted_foot.take(),
         _ => fitted_foot(model, state, top_n, &fit, &measured),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
@@ -1221,7 +1250,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_shown: next_shown.as_deref(),
         digits: order.lines.len().max(1).to_string().len(),
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
-        treed: fit::treed(model, &measured),
+        treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
         cx,
     };
@@ -1266,6 +1295,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         fit,
         fitted_foot,
         measured,
+        fitted,
         panes,
         head,
         heads,
@@ -1385,8 +1415,8 @@ pub fn view_width(cx: &Ctx<'_>) -> f32 {
     st.glyph_size + st.cell_pad_x + st.cell_pad_x
 }
 
-fn names_beside_flags(model: &TableModel, fit: Fit, order: &Ordered, (drawn, sorted): (&[usize], Option<usize>), cx: &Ctx<'_>) -> Fit {
-    let mut out = named_beside_flags(model, fit, order, drawn, cx);
+fn names_beside_flags(model: &TableModel, fit: Fit, (drawn, sorted): (&[usize], Option<usize>), cx: &Ctx<'_>) -> Fit {
+    let mut out = named_beside_flags(model, fit, drawn, cx);
     let acting = acts_in(model, out.cols.iter().map(|c| c.column));
     let mut shift = 0.0;
     for c in &mut out.cols {
@@ -1418,7 +1448,7 @@ fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
     seen.peek().is_some() && seen.all(|f| f)
 }
 
-fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
+fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
     let treed = fit::treed(model, drawn);
@@ -1440,8 +1470,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: 
             continue;
         }
         let mut flagged = 0usize;
-        let some = order.lines.iter().filter(|l| l.is_row() && shown.contains(&(l.row as usize))).any(|l| {
-            let row = l.row as usize;
+        let some = drawn.iter().any(|&row| {
             let TableCell::Who(w) = model.rows.cell(row, c.column) else { return false };
             let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
             let Some(art) = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some()) else { return false };
