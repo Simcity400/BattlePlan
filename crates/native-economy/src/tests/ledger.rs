@@ -173,7 +173,7 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     assert!(text.contains("Korr Republic") && text.contains("Menn Directorate"), "both parties named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1, "the gap is placed");
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Contracts"), "the count is plain: {:?}", model.spec().end_note);
-    assert!(["date", "equipment"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact ledger keeps what each contract trades beside its date");
+    assert!(["date", "equipment", "status"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact ledger keeps what each contract trades and where it stands beside its date");
     let _ = request;
 
     let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });
@@ -329,4 +329,12 @@ fn a_contract_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_
         "the request the loaded game no longer holds ended unseen at the load, and says so: {:?}",
         want.cells[ledger::STATUS]
     );
+}
+
+#[test]
+fn equipment_the_recording_does_not_name_takes_a_named_fallback_never_a_dash() {
+    let mut cells = vec![Cell::Empty; ledger::ART.max(ledger::EQUIPMENT) + 1];
+    cells[ledger::EQUIPMENT] = Cell::Text(widget_data::TextValue::NotRecorded(widget_data::Reason::new("The equipment was not recorded").unwrap()));
+    let who = crate::ledger_view::equipment_who(&cells);
+    assert!(matches!(&who.name, widget_data::TextValue::Partial { text, .. } if text.as_str() == "Unnamed Equipment"), "a row's card is titled by a name, not a dash: {:?}", who.name);
 }
