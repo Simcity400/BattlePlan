@@ -400,12 +400,12 @@ fn production_scene_targets_and_post_recover() -> io::Result<()> {
     let mut control = fixture.scene()?;
     let mut generation = 0;
     for (step, (size, full, postfx, replaces, sea_bed)) in [
-        ([256, 144], true, true, true, [128, 72]),
-        ([256, 144], true, true, false, [128, 72]),
-        ([2049, 1153], true, true, true, [1025, 577]),
-        ([2049, 1153], false, true, true, [1025, 577]),
-        ([2049, 1153], false, false, false, [1025, 577]),
-        ([2049, 1153], false, true, false, [1025, 577]),
+        ([256, 144], true, true, true, [256, 144]),
+        ([256, 144], true, true, false, [256, 144]),
+        ([2049, 1153], true, true, true, [2049, 1153]),
+        ([2049, 1153], false, true, true, [2049, 1153]),
+        ([2049, 1153], false, false, false, [2049, 1153]),
+        ([2049, 1153], false, true, false, [2049, 1153]),
     ]
     .into_iter()
     .enumerate()
@@ -459,12 +459,12 @@ fn production_scene_targets_and_post_recover() -> io::Result<()> {
                 targets.refraction_view.texture().height()
             ],
             sea_bed,
-            "the water samples the half-size sea bed"
+            "the water samples the full-size sea bed"
         );
         assert_eq!(
             scene.shadow_screen(),
-            Some(viewer_scene_base::shadow::Screen::Half),
-            "the shipped shadow readers sample the half-size screen buffer"
+            Some(viewer_scene_base::shadow::Screen::Full),
+            "the shipped shadow readers sample the full-size screen buffer"
         );
         assert_eq!(
             fixture.pixels(&scene, &format!("step-{step}"))?,

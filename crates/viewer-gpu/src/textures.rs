@@ -898,6 +898,102 @@ pub fn data_texture(
     Ok(Bound::new(texture, &Default::default()))
 }
 
+pub fn normal_map_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    size: [u32; 2],
+    data: &[u8],
+) -> io::Result<Bound> {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let expected = size[0] as usize * size[1] as usize * 4;
+    if data.len() != expected {
+        return Err(invalid(format!(
+            "{label} needs {expected} bytes for {}x{}, got {}",
+            size[0],
+            size[1],
+            data.len()
+        )));
+    }
+    let levels = size[0].max(size[1]).max(1).ilog2() + 1;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut cur_size = size;
+    let mut owned: Vec<u8> = Vec::new();
+    for level in 0..levels {
+        let pixels = if level == 0 { data } else { owned.as_slice() };
+        let mut dst = texture.as_image_copy();
+        dst.mip_level = level;
+        write_texture_bounded(
+            device,
+            queue,
+            dst,
+            pixels,
+            cur_size[0] * 4,
+            wgpu::Extent3d {
+                width: cur_size[0],
+                height: cur_size[1],
+                depth_or_array_layers: 1,
+            },
+            format,
+        );
+        if level + 1 >= levels {
+            break;
+        }
+        let next_size = [(cur_size[0] / 2).max(1), (cur_size[1] / 2).max(1)];
+        owned = downsample_normal_rgba8(pixels, cur_size, next_size);
+        cur_size = next_size;
+    }
+    Ok(Bound::new(texture, &Default::default()))
+}
+
+fn downsample_normal_rgba8(src: &[u8], src_size: [u32; 2], dst_size: [u32; 2]) -> Vec<u8> {
+    let [sw, sh] = src_size.map(|v| v as usize);
+    let [dw, dh] = dst_size.map(|v| v as usize);
+    let mut out = vec![0u8; dw * dh * 4];
+    for y in 0..dh {
+        let sy0 = (y * 2).min(sh - 1);
+        let sy1 = (y * 2 + 1).min(sh - 1);
+        for x in 0..dw {
+            let sx0 = (x * 2).min(sw - 1);
+            let sx1 = (x * 2 + 1).min(sw - 1);
+            let coords = [(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)];
+            let (mut nx, mut ny, mut nz, mut a) = (0.0f32, 0.0f32, 0.0f32, 0u32);
+            for (sx, sy) in coords {
+                let i = (sy * sw + sx) * 4;
+                nx += f32::from(src[i]) * (2.0 / 255.0) - 1.0;
+                ny += f32::from(src[i + 1]) * (2.0 / 255.0) - 1.0;
+                nz += f32::from(src[i + 2]) * (2.0 / 255.0) - 1.0;
+                a += u32::from(src[i + 3]);
+            }
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            let (rx, ry, rz) = if len > 1e-6 {
+                (nx / len, ny / len, nz / len)
+            } else {
+                (0.0, 0.0, 1.0)
+            };
+            let o = (y * dw + x) * 4;
+            out[o] = ((rx * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[o + 1] = ((ry * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[o + 2] = ((rz * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[o + 3] = ((a + 2) / 4) as u8;
+        }
+    }
+    out
+}
+
 fn create_data_texture(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),

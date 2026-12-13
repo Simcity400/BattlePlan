@@ -12,12 +12,12 @@ pub(crate) fn followed_east(document: &Document, frame: &DecodedFrame, choice: &
 }
 
 impl Viewer {
-    pub(super) fn opening_camera(&mut self, document: &Document, viewport: [u32; 2]) -> Camera {
+    pub(super) fn opening_camera(&mut self, document: &Document, defines: viewer_gpu::camera::MapDefines, viewport: [u32; 2]) -> Camera {
         if self.opening_east.is_none()
             && let Ok(frame) = document.frame()
         {
             self.opening_east = Some(followed_east(document, frame, &self.perspective));
         }
-        Camera::opening(MapSize::of(&document.map), document.map_defines, viewport, self.opening_east.flatten())
+        Camera::opening(MapSize::of(&document.map), defines, viewport, self.opening_east.flatten())
     }
 }

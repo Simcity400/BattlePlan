@@ -127,6 +127,7 @@ struct Held {
     sent: Option<dashboard_core::protocol::MapOptions>,
     moving: Option<Place>,
     placed: Option<Place>,
+    projection_scale: Option<f32>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
     ring: Option<egui::Rect>,
     settings: dashboard_core::protocol::ResolvedMapSettings,
@@ -226,7 +227,7 @@ impl MapView {
         apply(&mut map, &camera);
         map.context().enable_accesskit();
         self.opened += 1;
-        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: None, followed: false, sent: None, moving: kept.place, placed: kept.place, access: None, ring: None, settings: settings.clone(), host });
+        self.held = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: None, pane_cut: None, followed: false, sent: None, moving: kept.place, placed: kept.place, projection_scale: kept.projection_scale, access: None, ring: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -262,19 +263,19 @@ impl MapView {
         Some(Place { x: placed.x, z: placed.z, height: placed.height })
     }
 
-    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Place> {
-        let placed = self.held.as_ref()?.map.reframed(viewer::embed::Place { x: from.x, z: from.z, height: from.height }, frame, drag, notches, at)?;
+    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2], projection_scale: Option<f32>) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.reframed(viewer::embed::Place { x: from.x, z: from.z, height: from.height }, frame, drag, notches, at, projection_scale)?;
         Some(Place { x: placed.x, z: placed.z, height: placed.height })
     }
 
-    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4]) -> Option<Place> {
-        let placed = self.held.as_ref()?.map.crop_camera(viewer::embed::Place { x: reference.x, z: reference.z, height: reference.height }, view, crop)?;
+    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4], projection_scale: Option<f32>) -> Option<Place> {
+        let placed = self.held.as_ref()?.map.crop_camera(viewer::embed::Place { x: reference.x, z: reference.z, height: reference.height }, view, crop, projection_scale)?;
         Some(Place { x: placed.x, z: placed.z, height: placed.height })
     }
 
-    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2]) -> Option<[f32; 4]> {
+    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2], projection_scale: Option<f32>) -> Option<[f32; 4]> {
         let to = |place: Place| viewer::embed::Place { x: place.x, z: place.z, height: place.height };
-        self.held.as_ref()?.map.camera_crop(to(reference), view, to(framing), output)
+        self.held.as_ref()?.map.camera_crop(to(reference), view, to(framing), output, projection_scale)
     }
 
     pub fn camera_limits(&self) -> Option<[f32; 2]> {
@@ -379,6 +380,10 @@ impl MapView {
         self.held.as_ref().is_some_and(|held| held.map.holds_focus())
     }
 
+    pub fn holds_playback_keys(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.holds_playback_keys())
+    }
+
     pub fn focus_ring(&self) -> Option<egui::Rect> {
         self.held.as_ref().and_then(|held| held.ring)
     }
@@ -413,6 +418,10 @@ impl MapView {
             changes.extend(place.map(ViewerChange::Place));
         }
         held.moving = place;
+        if output.projection_scale.is_some() && output.projection_scale != held.projection_scale {
+            held.projection_scale = output.projection_scale;
+            changes.push(ViewerChange::ProjectionScale(output.projection_scale));
+        }
         let actual_mode = state_mode(output.camera.mode);
         if actual_mode != held.camera.mode || output.camera.overlays != held.camera.overlays {
             held.camera.mode = actual_mode;
@@ -464,6 +473,12 @@ impl MapView {
     pub fn set_tile(&mut self, tile: bool) {
         if let Some(held) = &mut self.held {
             held.map.set_tile(tile);
+        }
+    }
+
+    pub fn set_export(&mut self, projection: Option<f32>) {
+        if let Some(held) = &mut self.held {
+            held.map.set_export(projection);
         }
     }
 

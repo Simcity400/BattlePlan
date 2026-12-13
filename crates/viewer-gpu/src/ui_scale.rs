@@ -47,22 +47,7 @@ impl Setting {
         monitors: Result<&[Result<Desktop, String>], &str>,
     ) -> (Raster, Option<String>) {
         let (screen_scale, note) = self.resolve(display, monitors);
-        let raster = match (self, display, monitors, &note) {
-            (Self::MatchGame, Ok(display), Ok(monitors), None) => {
-                let frame = display.frame_result(monitors).expect("validated display frame");
-                let gui_scale = display
-                    .effective_gui_scale_result(monitors)
-                    .expect("validated display gui scale");
-                Raster {
-                    ui_scale: display.interface_to_frame(frame, gui_scale),
-                    stretch: display
-                        .stretch_result(monitors)
-                        .expect("validated display stretch"),
-                }
-            }
-            _ => Raster::direct(screen_scale),
-        };
-        (raster, note)
+        (Raster::direct(screen_scale), note)
     }
     pub fn from_stored(scale: Option<f32>) -> Self {
         match scale {

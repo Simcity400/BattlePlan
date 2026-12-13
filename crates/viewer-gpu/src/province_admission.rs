@@ -73,8 +73,14 @@ fn views_out(mut camera: Camera, viewport: [u32; 2], slack: Slack) -> Vec<Camera
     let width = camera.map.x();
     let corners = footprint(camera, viewport);
     let [west_top, east_top, west_bottom, east_bottom] = corners;
-    let [east, west] = reaches([west_top - pad, east_top + pad, west_bottom - pad, east_bottom + pad], width);
-    camera.center[0] += crossed(corners, width);
+    let [orig_east, orig_west] = reaches([west_top - pad, east_top + pad, west_bottom - pad, east_bottom + pad], width);
+    let shift = crossed(corners, width);
+    camera.center[0] += shift;
+    let [next_east, next_west] = reaches(
+        [west_top + shift - pad, east_top + shift + pad, west_bottom + shift - pad, east_bottom + shift + pad],
+        width,
+    );
+    let [east, west] = [orig_east || next_east, orig_west || next_west];
     let mut views = vec![camera];
     for (shift, reached) in [(-width, east), (width, west)] {
         if reached {
@@ -94,11 +100,14 @@ pub fn seam_shift(camera: Camera, viewport: [u32; 2]) -> f32 {
 }
 
 fn crossed([west_top, east_top, west_bottom, east_bottom]: [f32; 4], width: f32) -> f32 {
+    let min_x = west_top.min(west_bottom);
+    let max_x = east_top.max(east_bottom);
+    let mid = 0.5 * (min_x + max_x);
     let mut shift = 0.0;
-    if east_top < 0.0 && east_bottom < 0.0 {
+    if (east_top < 0.0 && east_bottom < 0.0) || (min_x < -width && mid < 0.0) {
         shift += width;
     }
-    if width < west_top && width < west_bottom {
+    if (width < west_top && width < west_bottom) || (max_x > 2.0 * width && mid > width) {
         shift -= width;
     }
     shift
@@ -351,6 +360,19 @@ mod tests {
         assert_eq!(seam_shift(straddling, VIEWPORT), 0.);
         let far = camera([2.5 * width, 1000.], 300.);
         assert_eq!(seam_shift(far, VIEWPORT), -width);
+
+        let mut wide_defines = MapDefines::test();
+        wide_defines.projection = super::super::camera::Projection::ReferenceHeight(1080.0);
+        let wide_vp = [3840, 2160];
+        let mut swept = Placement::map([7300.0, 1000.0], 3000.0).on(MapSize::TEST, wide_defines);
+        let shift = seam_shift(swept, wide_vp);
+        assert_eq!(shift, -width, "wide 4K camera recenters before exceeding the +width terrain copy");
+        swept.center[0] += shift;
+        let corners = footprint(swept, wide_vp);
+        let [wt, et, wb, eb] = corners;
+        assert!(wt.min(wb) >= -width && et.max(eb) <= 2.0 * width, "recentered 4K footprint stays within [-width, 2*width]: {corners:?}");
+        assert_eq!(seam_shift(swept, wide_vp), 0., "recentered 4K camera does not oscillate");
+        assert_eq!(views(Placement::map([7300.0, 1000.0], 3000.0).on(MapSize::TEST, wide_defines), wide_vp).len(), 3, "recentered 4K admission includes both wrapped seam copies");
     }
 
     #[test]

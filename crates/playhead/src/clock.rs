@@ -76,6 +76,10 @@ impl Clock {
         self.held.map(|(epoch, _)| epoch)
     }
 
+    pub fn held_hour(&self) -> Option<Hour> {
+        self.held.map(|(_, hour)| hour)
+    }
+
     pub fn frame(&mut self, now: Instant) -> Hour {
         if self.held.is_some() {
             self.asked = Some(now);

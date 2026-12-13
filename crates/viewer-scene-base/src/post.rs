@@ -717,7 +717,7 @@ impl ReductionSchedule {
         }
         Self {
             seed,
-            bloom: seed.map(|value| value.div_ceil(2)),
+            bloom: seed,
             backing,
             steps,
             gather: active,

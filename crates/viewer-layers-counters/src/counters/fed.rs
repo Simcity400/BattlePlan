@@ -21,7 +21,7 @@ type Relating = Option<(Arc<type_tint::Index>, Option<Arc<relations::Facts>>)>;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Viewing {
-    camera: Option<(Placement, [u32; 2])>,
+    camera: Option<(Placement, [u32; 2], viewer_gpu::camera::Projection)>,
     hidden: bool,
 }
 

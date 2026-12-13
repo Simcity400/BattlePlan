@@ -29,6 +29,14 @@ fn fog_id() -> egui::Id {
     egui::Id::new("map settings fog")
 }
 
+fn scale_id() -> egui::Id {
+    egui::Id::new("map settings scale")
+}
+
+fn match_scale_id() -> egui::Id {
+    egui::Id::new("map settings match scale")
+}
+
 fn switch_id(switch: Switch) -> egui::Id {
     egui::Id::new(("map settings switch", switch))
 }
@@ -38,7 +46,10 @@ fn all_id() -> egui::Id {
 }
 
 pub fn row_ids() -> Vec<egui::Id> {
-    std::iter::once(fog_id()).chain(SWITCHES.iter().map(|(switch, _)| switch_id(*switch))).chain(std::iter::once(all_id())).collect()
+    std::iter::once(fog_id())
+        .chain(SWITCHES.iter().map(|(switch, _)| switch_id(*switch)))
+        .chain([scale_id(), match_scale_id(), all_id()])
+        .collect()
 }
 
 pub fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, id: egui::Id, anchor: AnchorRect, align: PopoverAlign, acts: &mut Vec<Act>) {
@@ -57,6 +68,31 @@ pub fn popover(ctx: &egui::Context, kit: &Kit, app: &App, inputs: &Inputs<'_>, i
             }
             for (switch, label) in SWITCHES {
                 crate::map_rows::switch_row_as(m, &global, *switch, label, switch_id(*switch), acts);
+            }
+            let settings = app.settings().value();
+            match settings.map.map_scale {
+                Some(scale) => {
+                    m.setting_row(crate::settings_map::MAP_SCALE, Height::Row, |m| {
+                        if let Some(picked) = crate::settings_page::slider(m, scale_id(), crate::settings_map::MAP_SCALE, scale, app_state::settings::MAP_SCALE) {
+                            acts.push(crate::chrome::changed_settings(app, |s| s.map.map_scale = Some(picked)));
+                        }
+                    });
+                }
+                None => {
+                    m.setting_row(crate::settings_map::MAP_SCALE, Height::Row, |m| {
+                        let game = app_state::settings::map_percent(inputs.game.map_scale);
+                        let mut shown = f64::from(game);
+                        let reason = format!("{}: {game}%", crate::map_rows::FOLLOWING_GAME);
+                        m.range(scale_id(), &mut shown, &crate::settings_page::percent_steps(&app_state::settings::MAP_SCALE), crate::settings_map::MAP_SCALE, Availability::Held(&reason));
+                    });
+                }
+            }
+            let matched = m.setting_row(crate::settings_page::MATCH_GAME_SCALE, Height::Row, |m| {
+                m.switch(match_scale_id(), settings.map.map_scale.is_none(), crate::settings_page::MATCH_GAME_SCALE, Availability::Open)
+            });
+            if let Some(follow) = matched.to {
+                let fallback = app_state::settings::map_percent(inputs.game.map_scale);
+                acts.push(crate::chrome::changed_settings(app, |s| s.map.map_scale = (!follow).then_some(fallback)));
             }
         });
         m.rule();

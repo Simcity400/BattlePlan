@@ -50,7 +50,13 @@ pub fn busy_over(place: Option<MapSurface>, loading: bool) -> Option<MapSurface>
 
 pub fn tile_sample(sample: playback_clock::Sample, time: Option<app_state::layout::TimeMode>, last: Option<i32>) -> playback_clock::Sample {
     use app_state::layout::TimeMode;
-    let held = |hour: i32| playback_clock::Sample { position: f64::from(hour), playing: false, ..sample };
+    let held = |hour: i32| playback_clock::Sample {
+        position: f64::from(hour),
+        playing: false,
+        hours_per_second: 0.0,
+        generation: 0,
+        ..sample
+    };
     match (time, last) {
         (Some(TimeMode::Pin(hour)), _) => held(hour),
         (Some(TimeMode::Campaign), Some(last)) => held(last),
@@ -111,6 +117,8 @@ mod tests {
         assert_eq!(tile_sample(sample, Some(TimeMode::Follow), Some(200)), sample);
         let pinned = tile_sample(sample, Some(TimeMode::Pin(12)), Some(200));
         assert_eq!((pinned.hour(), pinned.playing, pinned.branch), (12, false, 1));
+        let scrubbed = playback_clock::Sample { generation: 9, position: 99.0, ..sample };
+        assert_eq!(tile_sample(scrubbed, Some(TimeMode::Pin(12)), Some(200)), pinned, "scrubbing the main timeline does not churn a pinned tile's seek generation");
         let ended = tile_sample(sample, Some(TimeMode::Campaign), Some(200));
         assert_eq!((ended.hour(), ended.playing), (200, false));
     }

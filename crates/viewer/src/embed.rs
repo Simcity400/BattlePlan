@@ -278,6 +278,7 @@ pub struct Output {
     pub changes: Vec<Change>,
     pub camera: Camera,
     pub place: Option<Place>,
+    pub projection_scale: Option<f32>,
     pub captured: bool,
     pub aircraft: Option<dashboard_core::protocol::FlyAircraftStatus>,
     pub repaint: Option<Duration>,
@@ -461,6 +462,10 @@ impl Map {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
     }
 
+    pub fn holds_playback_keys(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.holds_playback_keys())
+    }
+
     pub fn enter(&mut self, back: bool) {
         let held = self.held();
         held.viewer.map_enter(back);
@@ -563,19 +568,19 @@ impl Map {
         Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
     }
 
-    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2]) -> Option<Place> {
-        let placed = self.0.as_ref()?.viewer.reframed(viewer_gpu::camera::Placement::map([from.x, from.z], from.height), frame, drag, notches, at)?;
+    pub fn reframed(&self, from: Place, frame: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2], projection_scale: Option<f32>) -> Option<Place> {
+        let placed = self.0.as_ref()?.viewer.reframed(viewer_gpu::camera::Placement::map([from.x, from.z], from.height), frame, drag, notches, at, projection_scale)?;
         Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
     }
 
-    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4]) -> Option<Place> {
+    pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4], projection_scale: Option<f32>) -> Option<Place> {
         let [x, y, width, height] = crop;
-        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::video_export::CropRect { x, y, width, height })?;
+        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::video_export::CropRect { x, y, width, height }, projection_scale)?;
         Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
     }
 
-    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2]) -> Option<[f32; 4]> {
-        let crop = self.0.as_ref()?.viewer.camera_crop(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, viewer_gpu::camera::Placement::map([framing.x, framing.z], framing.height), output)?;
+    pub fn camera_crop(&self, reference: Place, view: [u32; 2], framing: Place, output: [u32; 2], projection_scale: Option<f32>) -> Option<[f32; 4]> {
+        let crop = self.0.as_ref()?.viewer.camera_crop(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, viewer_gpu::camera::Placement::map([framing.x, framing.z], framing.height), output, projection_scale)?;
         Some([crop.x, crop.y, crop.width, crop.height])
     }
 
@@ -585,8 +590,9 @@ impl Map {
 
     pub fn interface_scale(&mut self, scale: Option<f32>) {
         let held = self.held();
-        held.viewer.set_interface_scale(scale);
-        held.ctx.request_repaint();
+        if held.viewer.set_interface_scale(scale) {
+            held.ctx.request_repaint();
+        }
     }
 
     pub fn crop(&mut self, viewport: [u32; 2], crop: crate::video_export::CropRect) {
@@ -651,6 +657,7 @@ impl Map {
             changes: held.viewer.take_changes(),
             camera: Camera { mode: camera_mode, overlays },
             place: held.viewer.placed().filter(|placed| placed.pose == viewer_gpu::camera::Pose::Map).map(|placed| Place { x: placed.center[0], z: placed.center[1], height: placed.height }),
+            projection_scale: held.viewer.projection_scale(),
             captured,
             aircraft,
             escape_kept: held.viewer.take_escape_kept(),
@@ -710,6 +717,10 @@ impl Map {
 
     pub fn set_tile(&mut self, tile: bool) {
         self.held().viewer.set_tile(tile);
+    }
+
+    pub fn set_export(&mut self, projection: Option<f32>) {
+        self.held().viewer.set_export(projection);
     }
 
     pub fn has_apart(&self) -> bool {

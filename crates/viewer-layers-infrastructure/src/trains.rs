@@ -927,6 +927,14 @@ impl Layer for Trains {
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         let Some(continuity) = self.drawn_stale else { return Ok(()) };
         let drawn = self.shown && self.refused.is_none();
+        if !drawn && !gpu.content.trains.is_ready() {
+            self.drawn_stale = None;
+            return Ok(());
+        }
+        if !gpu.whole && !gpu.content.trains.is_ready() {
+            gpu.content.trains.warm(|| {});
+            return Ok(());
+        }
         let plan = match self.to_scene.take() {
             Some(plan) if drawn => plan,
             other => {
@@ -934,10 +942,6 @@ impl Layer for Trains {
                 if drawn { self.plan.clone() } else { TrainPlan::default() }
             }
         };
-        if !drawn && !gpu.content.trains.is_ready() {
-            self.drawn_stale = None;
-            return Ok(());
-        }
         let trains = gpu.content.trains.try_load()?;
         self.trash.extend(gpu.scene.set_trains(Arc::clone(trains), plan, continuity)?);
         self.drawn_stale = None;

@@ -1856,14 +1856,34 @@ impl<P: PlaybackProducts> MapSide<P> {
             (waiting, after_reset) = (waiting || reset, after_reset || reset);
         }
         let mut sought_now = false;
+        let mut essential_behind_now = false;
+        let fed_late = matches!(fed, feed::Fed::Late);
         if let feed::Fed::Took { steps: taken_steps, epoch, reset, widened, moved: glide, behind, essential_behind, sought } = fed {
             moved = glide;
             sought_now = sought;
-            after_reset |= taken_steps.iter().any(|step| step.reset());
+            essential_behind_now = essential_behind;
+            let backward = taken_steps.last().is_some_and(|step| self.applied.is_some_and(|prev| step.last() < prev));
+            after_reset |= taken_steps.iter().any(|step| step.reset())
+                || backward
+                || (sought && reset.as_ref().is_none_or(|tables| !tables.is_empty()));
             self.took_read(&taken_steps, epoch, reset.as_deref(), &widened, &behind, essential_behind, sought, &mut frame, &mut compose);
             applied.extend(taken_steps);
         }
-        if self.superseded && self.resets_taken == resets_before {
+        if self.superseded && !applied.is_empty() {
+            for (at, again) in self.recompose.iter_mut().enumerate() {
+                if self.reads[at].is_ok() {
+                    *again = true;
+                }
+            }
+        }
+        let reader_ready = matches!(
+            &self.feed,
+            Feed::Reader(reader)
+                if !fed_late
+                    && !essential_behind_now
+                    && !reader.composing_superseded(self.applied, self.epoch)
+        );
+        if self.superseded && self.resets_taken == resets_before && !reader_ready {
             compose.fill(false);
         } else if !self.composing {
             for (wanted, &again) in compose.iter_mut().zip(&self.recompose) {
@@ -1900,6 +1920,9 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         let composed_here = !after_reset && self.drawn.is_some() && !self.composing && !self.superseded && compose.contains(&true);
+        if self.superseded && !self.composing && reader_ready && !compose.contains(&true) && self.applied.is_some() {
+            self.superseded = false;
+        }
         let skipped_apply = if composed_here {
             self.compose_here(&compose, &mut frame);
             std::mem::replace(&mut compose, vec![false; self.layers.len()])
@@ -3049,11 +3072,16 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn take_home(&mut self, away: Away) {
-        let Away { mirrors, layers, results, .. } = away;
+        let Away { mirrors, layers, compose, results, .. } = away;
         self.mirrors = Some(mirrors);
         self.layers = layers;
         self.composing = false;
         self.superseded = true;
+        for (at, &wanted) in compose.iter().enumerate() {
+            if wanted && at < self.recompose.len() {
+                self.recompose[at] = true;
+            }
+        }
         for (at, (result, _, _)) in results.into_iter().enumerate() {
             if let Err(error) = result {
                 self.reads[at] = Err(error.to_string());
@@ -3099,6 +3127,10 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn composing(&self) -> bool {
         self.composing || self.superseded
+    }
+
+    pub fn worker_composing(&self) -> bool {
+        self.composing
     }
 
     pub fn view(&self) -> &View {

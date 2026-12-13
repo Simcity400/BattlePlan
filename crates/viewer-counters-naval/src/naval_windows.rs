@@ -36,7 +36,7 @@ use viewer_native_gui::gui_resources::refused_cause;
 use viewer_native_gui::gui_resources::viewport as gui_resources_viewport;
 use viewer_native_gui::icon_windows::Retry;
 use viewer_native_gui::icon_windows::visible_layout_kept;
-use viewer_native_gui::icon_windows::{POOL_EXHAUSTED, admission, frame, point, rectangle_inside};
+use viewer_native_gui::icon_windows::{POOL_EXHAUSTED, admission, frame, point, rectangle_admitted};
 use viewer_native_gui::sprites::hovered_layer;
 
 use viewer_engagements::icon_frames::Kept;
@@ -564,7 +564,7 @@ pub fn icon_point(
 }
 
 pub fn inside(inputs: &CounterInputs<'_>, point: [i32; 2], size: [i32; 2]) -> bool {
-    rectangle_inside(
+    rectangle_admitted(
         point,
         size,
         gui_resources_viewport(inputs.viewport, inputs.ui_scale),

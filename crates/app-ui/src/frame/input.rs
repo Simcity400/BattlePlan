@@ -956,6 +956,11 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
         }
         Ctl::Map if clicked => {
+            ctx.memory_mut(|memory| {
+                if let Some(id) = memory.focused() {
+                    memory.surrender_focus(id);
+                }
+            });
             set_sidebar_over(&ctx, false);
             app(acts, AppEvent::Go(Location::Map));
         }
@@ -1412,19 +1417,24 @@ fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, ki
         }
     }
     let state = ui.ctx().data(|data| data.get_temp::<(f64, bool)>(scrub_state()));
-    if let (Some((grab, strip)), Some(at)) = (state, pointer) {
+    let clicked_line = response.clicked() && pointer.is_some_and(|at| !zoomed || at.y < strip_y);
+    if let Some((grab, strip)) = state {
         if strip {
-            let whole = line::Scale { left: geometry.left, width: geometry.right - geometry.left, view: View::whole(timeline.extent) };
-            let centre = whole.hour(local(at.x));
-            let span = frame.goal(timeline).span();
-            let reach = f64::midpoint(span, 0.0);
-            frame.set_goal(timeline, View { from: centre - reach, to: centre + reach }.within(timeline.extent, frame.least));
-            frame.view = frame.view.map(|(key, goal, _)| (key, goal, goal));
-        } else if response.dragged() || response.drag_stopped() {
-            let target = (hour_at(at.x) - grab).clamp(timeline.extent.first, timeline.extent.last);
-            look.scrubbing = true;
-            if (target - timeline.position).abs() > 0.0 || response.drag_stopped() {
-                app(acts, AppEvent::Playback(PlaybackEvent::ScrubMove(target)));
+            if let Some(at) = pointer {
+                let whole = line::Scale { left: geometry.left, width: geometry.right - geometry.left, view: View::whole(timeline.extent) };
+                let centre = whole.hour(local(at.x));
+                let span = frame.goal(timeline).span();
+                let reach = f64::midpoint(span, 0.0);
+                frame.set_goal(timeline, View { from: centre - reach, to: centre + reach }.within(timeline.extent, frame.least));
+                frame.view = frame.view.map(|(key, goal, _)| (key, goal, goal));
+            }
+        } else if (response.dragged() || response.drag_stopped()) && !(response.drag_stopped() && clicked_line) {
+            if let Some(at) = pointer {
+                let target = (hour_at(at.x) - grab).clamp(timeline.extent.first, timeline.extent.last);
+                look.scrubbing = true;
+                if (target - timeline.position).abs() > 0.0 || response.drag_stopped() {
+                    app(acts, AppEvent::Playback(PlaybackEvent::ScrubMove(target)));
+                }
             }
             if response.drag_stopped() {
                 app(acts, AppEvent::Playback(PlaybackEvent::ScrubEnd));
@@ -1434,10 +1444,7 @@ fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, ki
     if response.drag_stopped() {
         ui.ctx().data_mut(|data| data.remove_temp::<(f64, bool)>(scrub_state()));
     }
-    if response.clicked()
-        && let Some(at) = pointer
-        && at.y < strip_y
-    {
+    if clicked_line && let Some(at) = pointer {
         response.request_focus();
         app(acts, AppEvent::Playback(PlaybackEvent::Seek(hour_at(at.x).round() as i32)));
     }

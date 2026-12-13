@@ -423,6 +423,24 @@ impl HourTables {
         self.declared.iter().all(|table| table.at == Some(shown)).then_some(shown.hour)
     }
 
+    pub fn uniform_hour(&self, subset: &BTreeSet<usize>) -> Option<Hour> {
+        let revision = self.reader.revision();
+        let line = self.line.id;
+        let mut common: Option<Hour> = None;
+        for table in &self.declared {
+            if !subset.contains(&table.table.index()) {
+                continue;
+            }
+            let at = table.at.filter(|at| at.revision == revision && at.line == line)?;
+            match common {
+                None => common = Some(at.hour),
+                Some(hour) if hour == at.hour => {}
+                Some(_) => return None,
+            }
+        }
+        common.or_else(|| self.read_hour())
+    }
+
     pub fn mirrors(&self) -> &Arc<Mirrors> {
         &self.mirrors
     }

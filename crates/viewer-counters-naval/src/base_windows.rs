@@ -509,7 +509,12 @@ impl PreparedBases {
         if quiet {
             return;
         }
-        layouts.sort_by(|a, b| b.3.depth.total_cmp(&a.3.depth));
+        layouts.sort_by(|a, b| {
+            b.3.depth
+                .total_cmp(&a.3.depth)
+                .then_with(|| a.1.cmp(b.1))
+                .then_with(|| a.4.0.owner.cmp(&b.4.0.owner))
+        });
         for (family, name, priority, placed, (drawn, generation)) in layouts {
             let key = layer(priority, report.base_ordinal(), 0);
             batch.at_layer(key);

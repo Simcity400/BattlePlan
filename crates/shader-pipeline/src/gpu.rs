@@ -2174,6 +2174,13 @@ impl Core {
                     wgpu::FilterMode::Nearest
                 }
             };
+            let border_color = if fact.name.eq_ignore_ascii_case("ShadowMap")
+                || fact.name.eq_ignore_ascii_case("LightIndexMap")
+            {
+                wgpu::SamplerBorderColor::OpaqueWhite
+            } else {
+                wgpu::SamplerBorderColor::TransparentBlack
+            };
             let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(&fact.name),
                 address_mode_u: address(fact.u)?,
@@ -2189,7 +2196,7 @@ impl Core {
                 anisotropy_clamp: if anisotropic { 16 } else { 1 },
                 lod_min_clamp: fact.min_lod.max(0) as f32,
                 lod_max_clamp: fact.max_lod.max(0) as f32,
-                border_color: Some(wgpu::SamplerBorderColor::TransparentBlack),
+                border_color: Some(border_color),
                 ..Default::default()
             });
             samplers.push((*binding, sampler));

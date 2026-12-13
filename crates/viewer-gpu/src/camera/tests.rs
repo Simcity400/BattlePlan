@@ -148,19 +148,23 @@ fn the_centre_is_clamped_to_the_map_plus_the_outside_distance() {
 
 #[test]
 fn the_opening_view_shows_the_maps_whole_height_and_no_more_centred_east_to_west_on_the_place_given() {
-    let defines = MapDefines::test();
     let map = MapSize::TEST;
-    for viewport in [VIEWPORT, [1688, 955], [1048, 675], [947, 277], [640, 328], [328, 640]] {
-        let camera = Camera::opening(map, defines, viewport, Some(2750.0));
-        assert_eq!(camera.center[0], 2750.0, "{viewport:?}");
-        assert!((defines.heights[0]..=defines.heights[1]).contains(&camera.height), "{viewport:?}");
-        let [_, south, _, north] = camera.visible_ground(viewport, 0.0).unwrap();
-        assert!(south > -1.0 && north < map.y() + 1.0, "nothing past the north or south edge at {viewport:?}: {south}..{north}");
-        assert!(
-            (south < 1.0 && north > map.y() - 1.0) || camera.height == defines.heights[1],
-            "the whole height unless the engine's ceiling stops it at {viewport:?}: {south}..{north}"
-        );
+    for projection in [Projection::FitHeight, Projection::ReferenceHeight(1080.0)] {
+        let mut defines = MapDefines::test();
+        defines.projection = projection;
+        for viewport in [VIEWPORT, [1688, 955], [1048, 675], [947, 277], [640, 328], [328, 640]] {
+            let camera = Camera::opening(map, defines, viewport, Some(2750.0));
+            assert_eq!(camera.center[0], 2750.0, "{viewport:?}");
+            assert!((defines.heights[0]..=defines.heights[1]).contains(&camera.height), "{viewport:?}");
+            let [_, south, _, north] = camera.visible_ground(viewport, 0.0).unwrap();
+            assert!(south > -1.0 && north < map.y() + 1.0, "nothing past the north or south edge at {viewport:?}: {south}..{north}");
+            assert!(
+                (south < 1.0 && north > map.y() - 1.0) || camera.height == defines.heights[1],
+                "the whole height unless the engine's ceiling stops it at {viewport:?} ({projection:?}): {south}..{north}"
+            );
+        }
     }
+    let defines = MapDefines::test();
     let middle = Camera::opening(map, defines, VIEWPORT, None);
     assert_eq!(middle.center[0], map.x() * 0.5, "with no place, the middle of the map");
     let small = MapSize { width: 100, height: 20 };
@@ -574,4 +578,59 @@ fn fixed5_camera_distances_convert_the_stored_integer_before_dividing_in_single_
         (1_074_218_815_f64 / 100_000.0) as f32
     );
     assert_eq!(fixed5_camera_distance(90_000_000), 900.0);
+}
+
+#[test]
+fn reference_height_keeps_world_scale_constant_across_window_sizes() {
+    let mut defines = MapDefines::test();
+    defines.projection = Projection::ReferenceHeight(1080.0);
+    let cam = Camera {
+        center: [2800.0, 1000.0],
+        height: 400.0,
+        map: MapSize::TEST,
+        defines,
+        pose: Pose::Map,
+    };
+    let a = [2800.0, WATER_HEIGHT, 1000.0];
+    let b = [2810.0, WATER_HEIGHT, 1000.0];
+    let span = |vp: [u32; 2]| {
+        let p0 = cam.project(a, vp).unwrap();
+        let p1 = cam.project(b, vp).unwrap();
+        (p1[0] - p0[0]).hypot(p1[1] - p0[1])
+    };
+    let full = span([1920, 1080]);
+    let small = span([600, 400]);
+    let uhd = span([3840, 2160]);
+    assert!(
+        (full - small).abs() < 1e-3 && (full - uhd).abs() < 1e-3,
+        "world pixels per unit stay constant when resizing the map window: full={full}, small={small}, uhd={uhd}"
+    );
+    let low_mod = Camera { height: 32.0, ..cam };
+    assert!(
+        low_mod.visible_ground([3840, 2160], 0.0).is_some(),
+        "modded low minimum height stays below the horizon at 4K"
+    );
+}
+
+#[test]
+fn fixed_scale_freezes_live_framing_across_export_resolutions() {
+    let live_vp = [1280, 720];
+    let mut live_defines = MapDefines::test();
+    live_defines.projection = Projection::ReferenceHeight(1080.0);
+    let live_cam = Placement::map([2800.0, 1000.0], 400.0).on(MapSize::TEST, live_defines);
+    let scale = live_defines.projection.scale_for(live_vp).unwrap();
+    let live_ground = live_cam.visible_ground(live_vp, 0.0).unwrap();
+
+    let mut export_defines = MapDefines::test();
+    export_defines.projection = Projection::FixedScale(scale);
+    let export_cam = Placement::map([2800.0, 1000.0], 400.0).on(MapSize::TEST, export_defines);
+    for out_vp in [[1280, 720], [1920, 1080], [3840, 2160]] {
+        let out_ground = export_cam.visible_ground(out_vp, 0.0).unwrap();
+        for axis in 0..4 {
+            assert!(
+                (out_ground[axis] - live_ground[axis]).abs() < 1e-2,
+                "export framing at {out_vp:?} matches 720p live map on axis {axis}: out={out_ground:?}, live={live_ground:?}"
+            );
+        }
+    }
 }

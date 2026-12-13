@@ -80,6 +80,22 @@ impl Clock {
         Ok(())
     }
 
+    pub fn extend(&mut self, branch: u64, extent: Extent) -> Result<(), Refused> {
+        if extent.first > extent.last {
+            return Err(Refused(format!("Branch {branch} holds no hour ({}..{})", extent.first, extent.last)));
+        }
+        let Some(opened) = &mut self.opened else { return Err(Refused("The clock has no branch open".into())) };
+        if opened.branch != branch {
+            return Err(Refused(format!("Branch {branch} is not open")));
+        }
+        if let Some(refused) = outside(branch, extent, opened.position) {
+            return Err(refused);
+        }
+        opened.extent = extent;
+        self.playing &= opened.position < f64::from(extent.last);
+        Ok(())
+    }
+
     pub fn seek(&mut self, position: f64) -> Result<(), Refused> {
         let Some(opened) = &mut self.opened else { return Err(Refused("The clock has no branch open".into())) };
         if let Some(refused) = outside(opened.branch, opened.extent, position) {
@@ -214,6 +230,13 @@ mod tests {
         }
         assert_eq!(Clock::new(0.0), Err(Refused("Speed 0 hours a second cannot play".into())));
         assert_eq!(Clock::new(1.0).unwrap().open(1, Extent { first: 5, last: 3 }, 4.0), Err(Refused("Branch 1 holds no hour (5..3)".into())));
+        let mut live = Clock::new(2.0).unwrap();
+        live.open(1, Extent { first: 0, last: 10 }, 5.0).unwrap();
+        let before = live.sample().unwrap();
+        live.extend(1, Extent { first: 0, last: 20 }).unwrap();
+        let after = live.sample().unwrap();
+        assert_eq!(after.generation, before.generation, "extending a live branch keeps its generation");
+        assert_eq!(live.extent(), Some(Extent { first: 0, last: 20 }));
     }
 
     #[test]

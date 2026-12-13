@@ -145,6 +145,8 @@ pub struct Place {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     pub place: Option<Place>,
+    #[serde(default)]
+    pub projection_scale: Option<f32>,
     pub options: Option<ViewerOptions>,
 }
 
@@ -152,6 +154,7 @@ pub struct Kept {
 pub enum ViewerChange {
     Options(ViewerOptions),
     Place(Place),
+    ProjectionScale(Option<f32>),
     Toggle(MapSetting),
     Modes(Vec<MapModeChoice>),
     Observe(ObservedCountry),
@@ -410,6 +413,13 @@ impl Machine for Map {
                             return Outcome::Ignored(Ignored::Unchanged);
                         }
                         self.kept.place = Some(place);
+                        Outcome::none()
+                    }
+                    ViewerChange::ProjectionScale(scale) => {
+                        if self.kept.projection_scale == scale {
+                            return Outcome::Ignored(Ignored::Unchanged);
+                        }
+                        self.kept.projection_scale = scale;
                         Outcome::none()
                     }
                     ViewerChange::Modes(modes) => {
