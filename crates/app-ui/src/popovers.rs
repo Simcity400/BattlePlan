@@ -436,32 +436,46 @@ pub fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot]
     {
         return;
     }
-    let arrived = Id::new("focus reading arrived");
-    let keyed = match app.input().focus() {
-        app_state::input::Surface::Widget(focused) if kit_ui::keyboard_led(ctx) => spots.iter().find(|spot| spot.placement == focused),
-        _ => None,
-    };
-    let Some(spot) = keyed else {
-        ctx.data_mut(|data| data.remove::<(u32, f64)>(arrived));
-        return;
-    };
-    let focused = spot.placement;
-    let now = ctx.input(|input| input.time);
-    let since = ctx.data_mut(|data| match data.get_temp::<(u32, f64)>(arrived) {
-        Some((held, at)) if held == focused.0 => at,
-        _ => {
-            data.insert_temp(arrived, (focused.0, now));
-            now
-        }
-    });
-    let left = std::time::Duration::from_millis(u64::from(kit.c.toast_ms)).as_secs_f64() - (now - since);
-    if left <= 0.0 {
-        return;
+    let Some(spot) = keyed_reading(ctx, kit.c.toast_ms, app.input().focus()).and_then(|placement| spots.iter().find(|spot| spot.placement == placement)) else { return };
+    if let Some(chip) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
+        kit_ui::header_reading(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), chip);
     }
+}
+
+#[derive(Clone, Copy)]
+struct Arrival {
+    placement: PlacementId,
+    at: f64,
+    frame: u64,
+    landed: bool,
+}
+
+fn arrival_key() -> Id {
+    Id::new("keys arrived at widget")
+}
+
+pub(crate) fn keys_arrived(ctx: &egui::Context, into: app_state::input::Surface) {
+    let app_state::input::Surface::Widget(placement) = into else { return };
+    let (at, frame) = (ctx.input(|input| input.time), ctx.cumulative_frame_nr());
+    ctx.data_mut(|data| data.insert_temp(arrival_key(), Arrival { placement, at, frame, landed: false }));
+}
+
+fn keyed_reading(ctx: &egui::Context, toast_ms: u32, focus: app_state::input::Surface) -> Option<PlacementId> {
+    let mut arrival = ctx.data(|data| data.get_temp::<Arrival>(arrival_key()))?;
+    let (now, frame) = (ctx.input(|input| input.time), ctx.cumulative_frame_nr());
+    let moved = ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_))));
+    let focused = focus == app_state::input::Surface::Widget(arrival.placement);
+    let left = std::time::Duration::from_millis(u64::from(toast_ms)).as_secs_f64() - (now - arrival.at);
+    let interrupted = arrival.frame.saturating_add(1) < frame;
+    if moved || left <= 0.0 || interrupted || (arrival.landed && !focused) || !kit_ui::keyboard_led(ctx) {
+        ctx.data_mut(|data| data.remove::<Arrival>(arrival_key()));
+        return None;
+    }
+    arrival.landed |= focused;
+    arrival.frame = frame;
+    ctx.data_mut(|data| data.insert_temp(arrival_key(), arrival));
     ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-    if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
-        kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
-    }
+    focused.then_some(arrival.placement)
 }
 
 fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: egui::Pos2) -> bool {
@@ -2219,6 +2233,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_time_reading_opens_only_when_keys_move_into_a_widget_and_goes_with_the_pointer() {
+        use app_state::input::Surface;
+        let ctx = egui::Context::default();
+        let widget = PlacementId(3);
+        let into = Surface::Widget(widget);
+        let mut time = 0.0;
+        let mut step = |seconds: f64, events: Vec<egui::Event>, focus: Option<Surface>, arrive: bool| {
+            time += seconds;
+            kit_ui::note_input(&ctx, &events);
+            let mut shown = None;
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
+                if arrive {
+                    keys_arrived(ui.ctx(), into);
+                }
+                shown = focus.and_then(|focus| keyed_reading(ui.ctx(), 5_000, focus));
+            });
+            out.textures_delta.clear();
+            shown
+        };
+        let (chrome, held) = (Some(Surface::Chrome), Some(into));
+        assert_eq!(step(0.0, vec![key(egui::Key::Tab)], chrome, true), None, "Tab moves the keys into the widget, which holds them from the next frame");
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget), "the reading opens once the widget holds the keys");
+        assert_eq!(step(1.0, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(0.1, vec![egui::Event::PointerMoved(egui::pos2(40.0, 40.0))], held, false), None, "moving the pointer dismisses it");
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "and it stays dismissed");
+        assert_eq!(step(0.1, vec![key(egui::Key::Escape)], held, false), None, "Expand, Restore and Escape hand the widget the keys without moving them into it, so nothing opens");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(5.0, Vec::new(), held, false), None, "it closes after its time");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(0.1, Vec::new(), chrome, false), None);
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "once the keys leave, coming back by Escape opens nothing");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        step(0.1, Vec::new(), None, false);
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "a frame without the reading, as when a menu or Expand comes between, ends it");
+    }
+
+    #[test]
     fn feed_filters_expand_by_group_and_change_in_place_from_the_keyboard() {
         check_group("event-feed", "Events", "Air Ace Events", "World News", Some("War Declared"));
     }
@@ -2246,6 +2303,7 @@ pub(crate) mod tests {
             held: Vec::new(),
             drawn_view: None,
             table: None,
+            sibling: None,
         };
         let (styled, ctx) = kit_and_context();
         let kit = Kit::new(&styled.tokens, &styled.styles, true);

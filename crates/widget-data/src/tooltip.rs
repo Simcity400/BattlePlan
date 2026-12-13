@@ -92,7 +92,8 @@ impl TipValue {
         match self {
             TipValue::Figure(_) | TipValue::Text(_) => None,
             TipValue::Partial { figure, .. } if figure.strip_prefix(crate::format::AT_LEAST).is_some_and(|rest| rest.starts_with(' ')) => self.short(),
-            TipValue::Partial { .. } | TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => Some(self.short().unwrap_or_else(|| self.why().map_or("", |why| why.state.words()))),
+            TipValue::NotApplicable(_) => Some(self.short().unwrap_or(crate::format::NOT_APPLICABLE_LABEL)),
+            TipValue::Partial { .. } | TipValue::NotRecorded(_) | TipValue::Pending(_) => Some(self.short().unwrap_or_else(|| self.why().map_or("", |why| why.state.words()))),
         }
     }
 
@@ -217,6 +218,23 @@ impl TipRow {
     pub fn strong(self) -> Self {
         Self { strong: true, ..self }
     }
+
+    fn figure(&self) -> Option<&str> {
+        match &self.value {
+            TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. } => Some(text),
+            TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => None,
+        }
+    }
+
+    fn unprefixed(self) -> Self {
+        let label = self.label.trim();
+        let begins = |value: &str| value.get(..label.len()).is_some_and(|head| head.eq_ignore_ascii_case(label)) && value[label.len()..].chars().next().is_none_or(char::is_whitespace);
+        if !label.is_empty() && self.figure().is_some_and(begins) { Self { label: String::new(), ..self } } else { self }
+    }
+
+    fn repeats(&self, earlier: &TipRow) -> bool {
+        self.label.trim().eq_ignore_ascii_case(earlier.label.trim()) && (&self.value, self.hour, self.swatch, &self.art, self.indent) == (&earlier.value, earlier.hour, earlier.swatch, &earlier.art, earlier.indent)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -259,7 +277,14 @@ impl Tooltip {
     }
 
     pub fn lines(&self) -> Vec<TipRow> {
-        let mut lines = self.rows.clone();
+        let headed = |value: &str| std::iter::once(self.title.as_str()).chain(self.sub.as_deref()).any(|line| line.trim().eq_ignore_ascii_case(value.trim()));
+        let mut lines: Vec<TipRow> = Vec::with_capacity(self.rows.len());
+        for row in &self.rows {
+            let row = row.clone().unprefixed();
+            if !row.figure().is_some_and(headed) && !lines.iter().any(|earlier| row.repeats(earlier)) {
+                lines.push(row);
+            }
+        }
         for kind in self.unrecorded() {
             lines.push(TipRow::new(kind.word(), TipValue::Text(State::NotRecorded.words().to_owned())));
         }
@@ -327,44 +352,6 @@ impl Tooltip {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct RowFit {
-    pub label: f32,
-    pub value: Vec<String>,
-}
-
-pub fn fit_row(label: f32, value: &str, room: f32, gap: f32, width: impl Fn(&str) -> f32) -> RowFit {
-    let share = (room - gap).max(0.0);
-    let whole = width(value);
-    if label + whole <= share {
-        return RowFit { label, value: vec![value.to_owned()] };
-    }
-    let label = label.min(f32::midpoint(0.0, share).max(share - whole));
-    let room = share - label;
-    let mut lines: Vec<String> = Vec::new();
-    let mut line = String::new();
-    for word in value.split_whitespace() {
-        let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-        if !line.is_empty() && width(&candidate) > room {
-            lines.push(std::mem::replace(&mut line, word.to_owned()));
-        } else {
-            line = candidate;
-        }
-    }
-    lines.push(line);
-    let value = lines.into_iter().map(|line| shortened(line, room, &width)).collect();
-    RowFit { label, value }
-}
-
-fn shortened(line: String, room: f32, width: &impl Fn(&str) -> f32) -> String {
-    if width(&line) <= room {
-        return line;
-    }
-    let ends: Vec<usize> = scene_marks::cuts(&line).into_iter().filter(|&at| at > 0).collect();
-    let fits = ends.partition_point(|&end| width(&format!("{}\u{2026}", &line[..end])) <= room);
-    fits.checked_sub(1).map_or_else(|| "\u{2026}".to_owned(), |n| format!("{}\u{2026}", &line[..ends[n]]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{TipRow, TipValue, Tooltip};
@@ -415,6 +402,8 @@ mod tests {
         assert_eq!(TipValue::NotRecorded(Reason::from(why)).said(), Some(State::NotRecorded.words()), "a long reason is said as the state on the value's own line");
         assert_eq!(TipValue::NotRecorded(Reason::from("Before recording")).said(), Some("Before recording"), "a reason of a few words is said as it is");
         assert_eq!(TipValue::NotRecorded(Reason::from("fleet.ships[3]")).said(), Some(State::NotRecorded.words()), "a reason not written for a reader is said as the state");
+        assert_eq!(TipValue::NotApplicable(Reason::from(why)).said(), Some(crate::format::NOT_APPLICABLE_LABEL), "a reading that does not apply says the word its row draws, never a second word for the same state");
+        assert_eq!(TipValue::NotApplicable(Reason::from("Not at war")).said(), Some("Not at war"));
         assert_eq!(TipValue::Figure("5".into()).said(), None);
         assert_eq!(partial("PP Spent", "550").value.said(), Some(State::Partial.words()), "a figure known in part says so in the state's words");
         let bound = partial("PP Spent", "At least 550").value;
@@ -426,6 +415,20 @@ mod tests {
         assert_eq!(repeated.shown_note(), None, "a note that only repeats a stated reason is left out");
         let own = Tooltip { note: Some("Counted at noon".to_owned()), ..tip };
         assert_eq!(own.shown_note().as_deref(), Some("Counted at noon"));
+    }
+
+    #[test]
+    fn a_card_says_each_thing_once_and_never_names_a_value_by_its_own_first_word() {
+        let at = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let row = |label: &str, value: &str| TipRow::new(label, TipValue::Figure(value.into()));
+        let rows = vec![row("Artwork", "Laws"), row("Spent", "447"), row("Target", "Greater Italy"), row("Target", "Greater Italy"), row("Since", "Since 1 Jan 1936"), row("Stored", "0"), row("Need", "0"), row("Attacker", "German Reich"), row("Winner", "German Reich"), row("Signed", "Peace").at(10), row("Signed", "Peace").at(20)];
+        let tip = Tooltip::new("Laws", Some(100), rows, at).sub(Some("Political Power".to_owned()));
+        let lines: Vec<(String, String)> = tip.lines().into_iter().map(|row| (row.label, row.value.printed().0)).collect();
+        let expected = [("Spent", "447"), ("Target", "Greater Italy"), ("", "Since 1 Jan 1936"), ("Stored", "0"), ("Need", "0"), ("Attacker", "German Reich"), ("Winner", "German Reich"), ("Signed", "Peace"), ("Signed", "Peace")].map(|(label, value)| (label.to_owned(), value.to_owned()));
+        assert_eq!(lines, expected, "a value the title already says and a row met before are left out, a label the value begins with is dropped, and equal figures under different labels or hours are separate facts");
+        let named = Tooltip::new("Hellenic State", None, vec![row("Country", "Political Power")], at).sub(Some("Political Power".to_owned()));
+        assert!(named.lines().is_empty(), "a value the subtitle already says is left out");
+        assert_eq!(Tooltip::new("t", None, vec![row("Since", "Sincerely")], at).lines()[0].label, "Since", "a label is dropped only before a whole word");
     }
 
     #[test]
@@ -446,25 +449,6 @@ mod tests {
         assert_eq!(tip.rows.iter().map(|r| tip.row_hour(r)).collect::<Vec<_>>(), [None, Some(64), None]);
         let undated = Tooltip { hour: None, ..tip };
         assert_eq!(undated.rows.iter().map(|r| undated.row_hour(r)).collect::<Vec<_>>(), [Some(100), Some(64), None]);
-    }
-
-    #[test]
-    fn a_long_value_wraps_beside_its_label_and_never_pushes_it_out() {
-        let width = |text: &str| 6.0 * text.chars().count() as f32;
-        let defenders = "France, Spain, Regional Defense Council of Aragón";
-        let short = super::fit_row(width("Attackers"), "Nationalist Spain", 300.0, 12.0, width);
-        assert_eq!(short, super::RowFit { label: 54.0, value: vec!["Nationalist Spain".into()] }, "a value that fits keeps one line");
-        let long = super::fit_row(width("Defenders"), defenders, 300.0, 12.0, width);
-        assert_eq!(long.label, 54.0, "the label keeps its whole width");
-        assert_eq!(long.value, ["France, Spain, Regional Defense Council", "of Aragón"], "the value wraps after whole words into the room beside it");
-        assert!(long.value.iter().all(|line| long.label + 12.0 + width(line) <= 300.0));
-        let named = super::fit_row(width("A label as long as the card is wide, or longer"), defenders, 300.0, 12.0, width);
-        assert_eq!(named.label, 144.0, "a label too long for the line keeps half of it and shortens");
-        assert!(named.value.iter().all(|line| width(line) <= 144.0), "{:?}", named.value);
-        let word = super::fit_row(width("Name"), "Supercalifragilisticexpialidocious-and-more", 120.0, 12.0, width);
-        assert_eq!(word.value, ["Supercalifrag\u{2026}"], "a word too long for its line shortens with an ellipsis");
-        let pilled = super::fit_row(width("Decision"), "Eliminate\u{2039}adjective\u{203a}Guerrillas", 130.0, 12.0, width);
-        assert_eq!(pilled.value, ["Eliminate\u{2026}"], "a cut never ends inside a part that was not recorded");
     }
 
     #[test]
