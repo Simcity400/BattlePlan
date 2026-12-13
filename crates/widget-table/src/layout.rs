@@ -296,6 +296,7 @@ pub struct RowCx {
     pub open: Option<bool>,
     pub followed: bool,
     pub hovered: bool,
+    pub pointed: Option<TableTarget>,
     pub focused: bool,
     pub cell_focus: Option<usize>,
     pub new_day: bool,
@@ -458,10 +459,7 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
         None => words,
     };
     let note = spec.end_why.as_deref().filter(|_| spec.end_note.is_some()).map(str::to_owned);
-    let scope = match folded(model, &state.choices) {
-        Some((said, why)) => Scope { text: format!("{text} \u{b7} {said}"), note: Some(note.into_iter().chain(why).collect::<Vec<_>>().join("\n")) },
-        None => Scope { text, note },
-    };
+    let scope = Scope { text, note };
     Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None, dash: None }
 }
 
@@ -531,26 +529,6 @@ fn counted(model: &TableModel, row: usize) -> bool {
         depth += 1;
     }
     true
-}
-
-pub fn folded(model: &TableModel, choices: &Choices) -> Option<(String, Vec<String>)> {
-    let mut named = Vec::new();
-    let mut reasons: Vec<String> = Vec::new();
-    for column in fit::kept(model, choices).2 {
-        let Some(why) = model.unheld(column) else { continue };
-        named.push(&*model.columns()[column].label);
-        for reason in why {
-            if !reasons.iter().any(|r| r == reason.as_str()) {
-                reasons.push(reason.to_string());
-            }
-        }
-    }
-    let said = match named.as_slice() {
-        [] => return None,
-        [one] => format!("{one} {}", widget_core::body::STATE_NOT_RECORDED),
-        many => format!("{} Columns {}", many.len(), widget_core::body::STATE_NOT_RECORDED),
-    };
-    Some((said, reasons))
 }
 
 pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {
@@ -1586,7 +1564,7 @@ fn actions_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
     Some((x0 + c.inner(st.cell_pad_x).1 + st.cell_pad_x - shift, c.pinned))
 }
 
-fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Option<bool>), hot: bool, cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> (Option<Rect>, Option<Rect>) {
+fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Option<bool>), (hot, pointed): (bool, Option<&TableTarget>), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> (Option<Rect>, Option<Rect>) {
     let st = &cx.styles.table;
     let w = view_width(cx);
     let s = st.glyph_size;
@@ -1598,6 +1576,13 @@ fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Opt
     let mut button = |icon: widget_core::icons::Icon, ink: Color, target: TableTarget, marks: &mut Vec<(u16, Mark)>| {
         let room = Rect::new(x, 0.0, x + w, height);
         let glyph = Rect::from_size((room.x0 + f32::midpoint(w, -s)).round(), f32::midpoint(height, -s).round(), s, s);
+        let ink = if pointed == Some(&target) {
+            let plate = st.action_height.min(height);
+            marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::from_size(room.x0, f32::midpoint(height, -plate).round(), w, plate)), colour: cx.ink(st.control_hover_band), radius: cx.radius(scene_style::RadiusRole::Control), is_bar: false }));
+            cx.ink(st.primary_ink)
+        } else {
+            ink
+        };
         marks.push((ROW, Mark::Icon { rect: glyph, icon, ink }));
         areas.push((target, room));
         x += w + st.action_gap;
@@ -1961,6 +1946,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         open: info.branch.then(|| if g.page { g.state.open.get(key).copied().unwrap_or(true) } else { order::is_open(&model.rows, row, &g.state.open) }),
         followed: model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
+        pointed: list.hover.clone().filter(|t| t.is_action() && t.row() == Some(key)),
         focused,
         cell_focus,
         new_day,
@@ -2006,7 +1992,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     match actions_end(g, x0) {
         Some((end, pinned)) if view || collect.is_some() => {
             let own = if pinned { &mut p.marks } else { &mut p.scrolled };
-            let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), hot, cx, own, &mut p.areas);
+            let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), (hot, r.pointed.as_ref()), cx, own, &mut p.areas);
             p.view = view_rect;
             p.collect = collect_rect.zip(collect);
         }

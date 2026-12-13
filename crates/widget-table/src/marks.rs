@@ -472,12 +472,14 @@ fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rec
         return;
     }
     let hovered = match &state.list.hover {
-        Some(TableTarget::Head(c) | TableTarget::HeadTool(c, _)) => c.clone(),
-        _ => return,
+        Some(TableTarget::Head(c) | TableTarget::HeadTool(c, _)) => Some(c.clone()),
+        _ => None,
     };
     let st = &cx.styles.table;
     let subjects: Vec<usize> = (0..model.columns().len()).filter(|&c| model.look(c).subject.is_some()).collect();
-    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.columns()[head.column].key == hovered && model.look(head.column).subject.is_some()) {
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.look(head.column).subject.is_some()) {
+        let column = model.columns()[head.column].key.clone();
+        let hot = hovered.as_ref() == Some(&column);
         let pane = i / l.fit.cols.len().max(1);
         let clip = head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
         out.b.set_clip(clip);
@@ -488,15 +490,18 @@ fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rec
         for &tool in tools {
             let rect = Rect::from_size(x.round(), y.round(), size, size);
             let key = Key::of(("table", "head-tool", head.column, tool.label()));
-            let pressed = state.list.hover.as_ref() == Some(&TableTarget::HeadTool(hovered.clone(), tool));
-            band(out, key.child("band"), rect, if pressed { st.head_tool_band } else { st.control_band }, cx);
+            let pressed = state.list.hover.as_ref() == Some(&TableTarget::HeadTool(column.clone(), tool));
+            if hot {
+                band(out, key.child("band"), rect, if pressed { st.head_tool_band } else { st.control_band }, cx);
+            }
             let s = st.glyph_size;
             let icon = match tool {
                 crate::layout::HeadTool::Baseline => widget_core::icons::Icon::Pin,
                 crate::layout::HeadTool::Remove => widget_core::icons::Icon::Close,
             };
-            widget_core::icons::draw(out, key.child("icon"), Rect::from_size((rect.x0 + f32::midpoint(size, -s)).round(), (rect.y0 + f32::midpoint(size, -s)).round(), s, s), icon, cx.ink(st.secondary_ink));
-            out.area(TableTarget::HeadTool(hovered.clone(), tool), rect);
+            let ink = cx.ink(if hot { st.secondary_ink } else { st.tertiary_ink });
+            widget_core::icons::draw(out, key.child("icon"), Rect::from_size((rect.x0 + f32::midpoint(size, -s)).round(), (rect.y0 + f32::midpoint(size, -s)).round(), s, s), icon, ink);
+            out.area(TableTarget::HeadTool(column.clone(), tool), rect);
             out.b.node_in(Node::new(key, Role::Button, rect).name(tool.label()), table_key());
             x += size + st.action_gap;
         }
