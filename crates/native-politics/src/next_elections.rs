@@ -25,7 +25,7 @@ const TABLE_LOOK: TableLook = TableLook {
     absent: ABSENT,
     missing: MISSING,
     empty: "No Upcoming Elections",
-    hints: &[],
+    hints: &[("days", "Days until the next election.")],
     noun: None,
     words: &[],
     why: None,
@@ -90,7 +90,7 @@ fn elections_table(options: &Options, state: &State, population: &Population, be
         Column::new(ART.key, ART.label),
         Column::new(TAG.key, TAG.label),
         Column::new("term", "Term Served").format(Format::Progress),
-        Column::new("days", "Days Until").format(Format::Integer),
+        Column::new("days", "Days").format(Format::Integer),
         Column::new("next", "Election"),
         Column::new("interval", "Election Interval"),
     ]);

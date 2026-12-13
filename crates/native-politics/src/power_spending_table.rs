@@ -183,7 +183,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
 
     let mut b = TableBuilder::new(hour);
     let item_col = b.who("item", "Spent On").pinned().id();
-    let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(spec.decimals))).unit(spec.unit).bars().id();
+    let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(spec.decimals))).bars().id();
     let share_col = b.figure_as("share", "Share", Format::Number(NumberFormat::new(1).percent(Percent::Points)), Kind::Share).id();
     let date_col = b.date("last", "Last").id();
     b.sort(spent_col, Direction::Descending);
@@ -273,7 +273,9 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         }
     }
 
-    b.build().map_err(views::not_built)
+    let mut model = b.build().map_err(views::not_built)?.into_model();
+    model.spec.0.total = Some(widget_data::frame::Total { value: whole_val, format: Format::Number(NumberFormat::new(spec.decimals)), unit: Some(std::sync::Arc::from(spec.unit)), out: None });
+    Valid::new(model).map_err(views::not_built)
 }
 
 fn political_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

@@ -3,7 +3,7 @@ use dataset::{ART, NAME, State};
 use views::common::COUNTRY;
 use views::{Beside, Choices, Choose, Family, Followed, OptionKind, OptionSpec, Options, Population, Program, Read, Unset, View};
 use widget_data::model::{Cell, Valid};
-use widget_data::{Direction, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_data::{Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
@@ -75,6 +75,18 @@ fn state_tone(state: Option<&str>) -> Tone {
     }
 }
 
+const STATE_RANK: &str = "state-rank";
+
+fn state_rank(state: Option<&str>) -> i64 {
+    match state {
+        Some("In progress" | "Completing") => 0,
+        Some("Cancelling") => 1,
+        Some("Completed") => 2,
+        Some("Cancelled") => 3,
+        _ => 4,
+    }
+}
+
 fn matches_filter(filter: &str, state: Option<&str>, key: &str) -> bool {
     match filter {
         "in-progress" => matches!(state, Some("In progress" | "Completing" | "Cancelling")) || (state.is_none() && key.contains("/held#")),
@@ -119,6 +131,11 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
             faction_rows.push(at);
         }
     }
+    let text_at = |at: usize, col: usize| match t.cell(at, col) {
+        Cell::Text(tv) => tv.text().map(|t| t.as_str().to_owned()),
+        _ => None,
+    };
+    faction_rows.sort_by_cached_key(|&at| (state_rank(text_at(at, state_col).as_deref()), text_at(at, name_col)));
     if faction_rows.is_empty() {
         return no_goals(hour, NO_GOALS, Some("This faction holds no goals at this hour"));
     }
@@ -131,8 +148,9 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         .bars()
         .absent(reason(ABSENT))
         .id();
-    let status_col = b.status(STATE.key, STATE.label).keep().id();
-    b.sort(prog_col, Direction::Descending);
+    let rank_col = b.figure(STATE_RANK, STATE.label, Format::Integer).hidden().id();
+    let status_col = b.status(STATE.key, STATE.label).keep().sort_by(rank_col).id();
+    b.sort(status_col, Direction::Ascending).product_ties();
 
     let mut shown = 0usize;
     for at in faction_rows {
@@ -175,6 +193,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
             .row(row.key.as_str())
             .who(who_col, who)
             .value(prog_col, progress)
+            .value(rank_col, Value::known(Fixed::from(state_rank(state_str))))
             .status(status_col, Status { word: state_tv, mark: StatusMark::Dot, tone });
         if muted {
             out = out.muted();
@@ -248,6 +267,9 @@ mod tests {
         let done0 = full.rows().position(&widget_data::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "completed#0").as_str())).unwrap();
         assert!(!full.rows().info(held0).muted, "active goal is not muted");
         assert!(full.rows().info(done0).muted, "completed goal is muted");
+        let state_col = full.column(crate::faction_goals::STATE.key).unwrap();
+        assert_eq!(full.spec().sort.map(|(c, d)| (usize::from(c), d)), Some((state_col, widget_data::Direction::Ascending)), "goals sort by state, those in progress first, so a completed goal never sits among them");
+        assert!(held0 < done0, "a held goal comes before a completed one");
         assert_eq!(full.rows().info(held0).tip_note.as_deref(), Some("Unite every member under one banner."));
         assert!(full.rows().info(held0).tips.iter().any(|l| &*l.label == "Term"));
         assert!(!full.rows().info(held0).tips.iter().any(|l| &*l.label == super::HELD_IN), "a held goal sits in its faction's slots, so it says no collection");
