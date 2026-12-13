@@ -223,6 +223,7 @@ pub struct LanesLayout {
     pub ticks: Vec<Tick>,
     pub grid: Vec<f32>,
     pub playhead_chip: Option<DateChip>,
+    pub now: Option<Tick>,
     pub hover: Option<(i32, f32)>,
     pub hover_chip: Option<DateChip>,
     pub gap_bridges: Vec<Rect>,
@@ -233,6 +234,7 @@ pub struct LanesLayout {
     pub playhead: Tween<f32>,
     pub chrome: Stamp,
     pub overlay: Stamp,
+    pub tip_lanes: usize,
 }
 
 impl LanesLayout {
@@ -357,13 +359,13 @@ fn said_at(m: &LanesModel, runs: &[&Run], census: &Census, cx: &Ctx<'_>) -> Said
                 return Said2 { text: widget_core::legend_toggle::HIDDEN.to_owned(), spoken: widget_core::legend_toggle::HIDDEN.to_owned(), shown: Shown::Exact, quiet: true };
             }
             if matches!(&t.said, Said::Figure(f) if facts::idle(f.value())) {
-                return Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true };
+                return Said2 { text: facts::IDLE.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true };
             }
             let (text, shown) = t.printed(&m.spec.0.hidden);
             Said2 { text, spoken: t.spoken(), shown, quiet: shown == Shown::Missing }
         }
         None if let Some(g) = facts::gap_at(m, m.hour) => Said2 { text: g.kind.label().to_owned(), spoken: facts::gap_said(g, g.kind.label().to_owned()), shown: Shown::Missing, quiet: true },
-        None => Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
+        None => Said2 { text: facts::IDLE.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
     }
 }
 
@@ -429,7 +431,8 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let stacked = size.stacked();
     let tiny = size == Size::Tiny;
     let value_font = cx.ty(TypeRole::Data);
-    let value_w = if tiny { 0.0 } else { readouts.iter().map(|r| cx.text.width(&r.text, &value_font)).fold(0.0f32, f32::max).ceil() };
+    let now_w = if stacked { 0.0 } else { cx.text.width(facts::NOW, &cx.ty(TypeRole::Label)) };
+    let value_w = if tiny { 0.0 } else { readouts.iter().map(|r| cx.text.width(&r.text, &value_font)).fold(now_w, f32::max).ceil() };
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     let name_w = if stacked {
         0.0
@@ -508,6 +511,10 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         short_years: stacked,
         natural,
     }
+}
+
+fn day_of(hour: i32) -> i32 {
+    widget_core::date::game_date(hour).map_or(hour, |d| hour - i32::from(d.hour) + 1)
 }
 
 fn axis_start(model: &LanesModel, census: &Census) -> i32 {
@@ -749,7 +756,7 @@ fn hover_hour(model: &LanesModel, geo: &Geo, state: &LanesState) -> Option<(i32,
         return None;
     }
     let hour = geo.hour_at(at.x);
-    if hour > model.hour {
+    if hour > model.hour || hour < model.spec.0.start {
         return None;
     }
     Some((hour, geo.x(hour).clamp(geo.plot.x0, geo.plot.x1)))
@@ -788,8 +795,8 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let legend = Legend { open: state.legend_open, ..legend_of(model, &census, &series, cx) };
     let drilled = model.spec.0.drilled();
     let mut geo = geometry(model, body, &legend, &saids, drilled, cx);
-    geo.start = axis_start(model, &census);
-    geo.end = geo.end.max(geo.start.saturating_add(widget_core::date::HOURS_PER_DAY - 1));
+    geo.start = day_of(axis_start(model, &census));
+    geo.end = day_of(geo.end.max(geo.start)).saturating_add(widget_core::date::HOURS_PER_DAY - 1);
     let detail_area = drilled.then(|| Rect::new(geo.body.x0, geo.rows_top + geo.lanes_extent + widget_core::list::whole(st.row_gap), geo.body.x1, geo.axis.y0));
     if drilled {
         geo.viewport = geo.viewport.min(geo.lanes_extent);
@@ -815,6 +822,10 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let playhead_chip = playhead_chip.filter(|chip| chip.clear_of(hover_chip.as_ref(), cx));
     let chips: Vec<&DateChip> = playhead_chip.iter().chain(hover_chip.iter()).collect();
     let (ticks, grid) = ticks(&geo, &chips, cx);
+    let now = geo.value.filter(|_| !geo.stacked).map(|(_, x1)| {
+        let text = cx.shape(facts::NOW, TypeRole::Label, None);
+        Tick { x: (x1 - text.width).round(), text }
+    });
     let legend_marks = match geo.legend {
         Some((r, LegendAt::Side)) => legend::place_column(&legend, r, cx.styles.legend.row_height, st.legend_step_width, st.legend_ramp_radius, cx),
         Some((r, _)) => {
@@ -835,7 +846,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         let mut pl = p.layout;
         was = Some((p.model.spec.0.drilled(), pl.detail.take(), pl.drill, lane_keys(p.model) == lane_keys(model)));
         let same_ctx = pl.geo == geo && pl.census == census && p.model.spec == model.spec;
-        if same_ctx && pl.legend_marks == legend_marks && pl.ticks == ticks && pl.playhead_chip == playhead_chip {
+        if same_ctx && pl.legend_marks == legend_marks && pl.ticks == ticks && pl.now == now && pl.playhead_chip == playhead_chip {
             chrome = pl.chrome;
         }
         if p.state.draws_as(state) && same_ctx && p.model == model && p.next == next && pl.tops == tops {
@@ -915,6 +926,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         ticks,
         grid,
         playhead_chip,
+        now,
         hover,
         hover_chip,
         gap_bridges,
@@ -925,6 +937,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         playhead,
         chrome,
         overlay,
+        tip_lanes: st.tip_lane_count as usize,
     }
 }
 

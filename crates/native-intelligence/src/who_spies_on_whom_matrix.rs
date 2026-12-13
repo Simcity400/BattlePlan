@@ -7,7 +7,6 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::matrix::{ORDER, arranged};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Population, Program, Read, Side, View};
-use widget_data::icons::Icon;
 use widget_data::model::{Cell, Valid};
 use widget_data::{Bound, Format, Text, TextValue, Value};
 use widget_models::heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
@@ -195,20 +194,16 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     ends.extend(tags.iter().map(|tag| unheld(tag)));
     let ends = arranged(ends, |e| e.key.as_str(), options.rows(ORDER.name));
     let manual = !options.rows(ORDER.name).is_empty();
-    let tied = views::matrix::ties(&ends, |e| match e.axis {
-        Axis::Held(slot) if !manual => activity.get(&slot).unwrap_or(&Value::Zero).measured().map(widget_data::Fixed::approx_f64),
-        _ => None,
-    });
     let most = pairs.values().filter_map(Value::measured).map(|v| v.trunc()).max().unwrap_or(0).max(SPIES_FLOOR);
 
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
-    let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)));
+    let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)).unit(CAPACITY));
     match nothing {
         Some(nothing) => b.empty_state(nothing),
         None => b.empty("No Active Espionage Networks"),
     };
-    b.margin_icon(CAPACITY, Format::Integer, Icon::Spy).figure(CAPACITY).legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    b.margin(CAPACITY, Format::Integer).axes("Agency", "Target").legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = views::matrix::followed(ends.iter().filter(|e| match &e.axis {
@@ -227,10 +222,10 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         b.column(UNKNOWN_COL, Head::new(TextValue::Partial { text: Text::new(UNKNOWN_LABEL).expect("fixed unknown label"), reason: reason(TARGET_MISSING), bound: Bound::Partial }).short("?"));
     }
 
-    for (from, tie) in ends.iter().zip(&tied) {
+    for from in &ends {
         let mut row = b.row(&from.key, from.head.clone());
-        if let Some(t) = tie {
-            row = row.tie(*t);
+        if let (Axis::Held(slot), false) = (&from.axis, manual) {
+            row = row.tie(activity.get(slot).cloned().unwrap_or(Value::Zero));
         }
         let absent = match &from.axis {
             Axis::Held(slot) => match unknown.get(slot) {

@@ -42,27 +42,12 @@ pub fn drill_to(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownSt
             if !level::drills(model, &tree, i) {
                 return None;
             }
-            let mut chain = vec![i];
-            let mut x = i;
-            loop {
-                let up = tree.parent[x];
-                if up == current {
-                    break;
-                }
-                let u = up?;
-                chain.push(u);
-                x = u;
-            }
-            path.extend(chain.into_iter().rev().map(|r| Step::Row(t.rows()[r].key.clone())));
+            path.extend(level::chain(model, &tree, i, current)?);
         }
         Piece::Other { parent, from } => {
             let at = parent.as_ref().and_then(|k| t.position(k));
             if at != current {
-                let dominant = at?;
-                if tree.parent[dominant] != current {
-                    return None;
-                }
-                path.push(Step::Row(t.rows()[dominant].key.clone()));
+                path.extend(level::chain(model, &tree, at?, current)?);
             }
             path.push(Step::Other { parent: parent.clone(), from: *from });
         }

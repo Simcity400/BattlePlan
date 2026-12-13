@@ -35,7 +35,7 @@ const TOP: OptionSpec = OptionSpec { kind: OptionKind::Count { min: 1, max: 1_50
 const MATRIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 
 fn progress_scale() -> Scale {
-    Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100))
+    Scale::sequential(Format::WholePercent).fixed(Fixed::ZERO, Fixed::integer(100)).unit(PROGRESS)
 }
 
 const BROKEN_KEY: &str = "broken";
@@ -68,6 +68,7 @@ pub const MATRIX_LOOK: MatrixLook = MatrixLook {
     drill: None,
     status: Some(Status { categories, of: status_of, value: PROGRESS }),
     round: None,
+    axes: ("Decryptor", "Target"),
 };
 
 const PROGRESS: &str = "Progress";

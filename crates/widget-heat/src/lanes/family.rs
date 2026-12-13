@@ -232,17 +232,23 @@ fn scored(value: TipValue, score: Option<&Score>) -> TipValue {
 }
 
 fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>, hour: i32, x: f32) -> Tooltip {
-    let rows: Vec<TipRow> = layout
-        .visible
-        .iter()
-        .filter(|p| p.section.is_none())
-        .map(|p| {
-            let (i, key) = (p.index, &p.key);
-            let score = layout.scores.score_at(model, key, hour);
-            let row = reading_at(model, layout, key, hour, &facts::lane_name(model, i).drawn, score).art(facts::lane_art(model, i).cloned());
-            if pointed == Some(key) { row.strong() } else { row }
-        })
-        .collect();
+    let lanes: Vec<&crate::lanes::layout::PlacedLane> = layout.visible.iter().filter(|p| p.section.is_none()).collect();
+    let row = |p: &crate::lanes::layout::PlacedLane| {
+        let score = layout.scores.score_at(model, &p.key, hour);
+        reading_at(model, layout, &p.key, hour, &facts::lane_name(model, p.index).drawn, score).art(facts::lane_art(model, p.index).cloned())
+    };
+    let lead = pointed.and_then(|k| lanes.iter().find(|p| &p.key == k)).or(lanes.first()).copied();
+    let mut rest: Vec<TipRow> = lanes.iter().filter(|p| lead.is_none_or(|l| l.key != p.key)).map(|p| row(p)).collect();
+    rest.sort_by_key(|r| r.value == TipValue::Text(facts::IDLE.to_owned()));
+    let more = rest.len().saturating_sub(layout.tip_lanes);
+    rest.truncate(layout.tip_lanes);
+    if let Some(first) = rest.first_mut() {
+        first.divider = true;
+    }
+    let mut rows: Vec<TipRow> = lead.map(|p| row(p).strong()).into_iter().chain(rest).collect();
+    if more > 0 {
+        rows.push(TipRow::new(format!("{more} {}", widget_core::legend_toggle::MORE), TipValue::Text(String::new())).tone(widget_core::tooltip::Tone::Muted));
+    }
     let g = &layout.geo;
     Tooltip::new(format_day(hour), Some(hour), rows, Rect::new(x, g.rows_top, x + 1.0, g.axis.y0))
 }

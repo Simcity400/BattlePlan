@@ -1089,6 +1089,7 @@
   "marginMaxWidth": 48,
   "figureDigits": 3,
   "ownDot": 4,
+  "noneBox": 9,
   "hoverStroke": 1.5,
   "cellTextPad": 4,
   "cellTextMinWidth": 12,
@@ -1133,6 +1134,7 @@
     "hoverBand"
    ]
   },
+  "blankGround": "grid",
   "ownMark": "text-tertiary",
   "partialMark": "warning"
  },
@@ -1164,6 +1166,7 @@
   "scoreColumn": 3,
   "scoreColumnGap": 1,
   "scoreMin": 48,
+  "tipLaneCount": 4,
   "crosshair": "crosshair",
   "playheadRule": "playhead",
   "hoverBand": "row-hover",

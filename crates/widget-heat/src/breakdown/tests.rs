@@ -227,7 +227,22 @@ fn categories_keep_the_recordings_order_and_rest_of_the_world_is_always_last() {
     assert_eq!(l.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta", "Rest Of The World"]);
     assert_eq!(l.parts[2].colour, Colour::Other);
     let short = level_in(&m, &[], &[], 2);
-    assert_eq!(short.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Beta", "Alpha", "Rest Of The World"], "when the list cannot hold every part the largest come first");
+    assert_eq!(short.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta", "Rest Of The World"], "a list too short for every part keeps the recording's order");
+
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Controlled", Format::Integer);
+    b.whole(known(100));
+    for (k, name, v) in [("a", "Alpha", 10), ("b", "Beta", 30), ("g", "Gamma", 40), ("d", "Delta", 20)] {
+        b.part(k, plain(name), known(v));
+    }
+    let m = b.build().unwrap();
+    let tokens = light();
+    let tree = Tree::of(&m.rows);
+    let named = |named: usize| -> Vec<String> {
+        let room = Room { sub_rows: 12, small: true, rules: Rules { named, ..rules(&tokens) }, tokens: &tokens };
+        level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &room).parts.iter().map(|p| p.name.clone()).collect()
+    };
+    assert_eq!(named(usize::MAX), ["Alpha", "Beta", "Gamma", "Delta"]);
+    assert_eq!(named(2), ["Beta", "Gamma", "Other (2)"], "a form that can name fewer parts names the largest, still in the recording's order");
 }
 
 #[test]
@@ -293,6 +308,61 @@ fn a_click_drills_in_escape_and_the_back_button_step_out_and_the_header_names_th
     let _ = p.activate(&cx, back.key);
     p.rebuild(&cx, Fades::NONE);
     assert!(p.state().path.is_empty() && p.drill().is_none());
+}
+
+#[test]
+fn a_group_whose_only_part_holds_all_of_it_is_one_row_naming_both_that_opens_that_parts_detail() {
+    let kit = Kit::new();
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+    b.title("Dockyard Spending").whole(known(100));
+    b.part("cap", plain("Capital Ships"), known(50));
+    b.child("cap", "cru", plain("Cruiser"), known(50));
+    let cruiser = child_key("cap", "cru");
+    b.child(&cruiser, "new", plain("New Ships"), known(50)).title("Cruiser New Ships");
+    b.part("scr", plain("Screen Ships"), known(30));
+    b.child("scr", "lh", plain("Light Hull"), known(20));
+    b.part("oth", plain("Other Ships"), known(15));
+    b.child("oth", "con", plain("Convoy"), known(15));
+    b.child(&child_key("oth", "con"), "new", plain("New Ships"), known(10));
+    b.child(&child_key("oth", "con"), "rep", plain("Repairs"), known(5));
+    b.part("sub", plain("Submarines"), known(5));
+    b.child("sub", "sub", plain("Submarine"), known(5));
+    b.detail(Some(&child_key(&cruiser, "new")), Detail::Pair(Pair { left: "New".into(), right: "Repairs".into(), taken: known(40), dealt: known(10) }));
+    let m = b.build().unwrap();
+    let l = level_of(&m, &[], &[]);
+    let rows: Vec<(&str, Vec<&str>)> = l.parts.iter().map(|p| (p.name.as_str(), p.own.iter().map(|o| o.name.as_str()).collect())).collect();
+    assert_eq!(rows, [
+        ("Capital Ships \u{b7} Cruiser \u{b7} New Ships", vec![]),
+        ("Screen Ships", vec!["Light Hull"]),
+        ("Other Ships \u{b7} Convoy", vec!["New Ships", "Repairs"]),
+        ("Submarines \u{b7} Submarine", vec![]),
+    ], "a lone part holding the whole of its group folds into the group's row, down a chain of them; one holding less stays listed");
+    let tree = Tree::of(&m.rows);
+    let drills = |k: &str| level::drills(&m, &tree, m.rows.position(&RowKey::from(k)).unwrap());
+    assert!(drills("cap") && drills("oth"), "a folded row opens what the end of its chain opens");
+    assert!(!drills("sub"), "a row whose lone part opens nothing opens nothing");
+    let mut p = panel(&kit, m, (640.0, 320.0));
+    click(&mut p, &kit, &row("cap"));
+    assert_eq!(p.drill().unwrap().title("x"), "Cruiser New Ships", "one click opens the detail at the end of the chain");
+    let cx = kit.cx();
+    let _ = p.key(&cx, Nav::Escape, Mods::default(), 0);
+    p.rebuild(&cx, Fades::NONE);
+    assert!(p.state().path.is_empty() && p.drill().is_none(), "Escape returns to the top in one step");
+
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+    b.title("Dockyard Spending").whole(known(100));
+    b.part("cap", plain("Capital Ships"), known(85));
+    b.child("cap", "bb", plain("Battleship"), known(50));
+    b.child("cap", "bc", plain("Battlecruiser"), known(35));
+    b.part("oth", plain("Other Ships"), known(15));
+    b.child("oth", "con", plain("Convoy"), known(15));
+    let (convoy, new) = (child_key("oth", "con"), child_key(&child_key("oth", "con"), "new"));
+    b.child(&convoy, "new", plain("New Ships"), known(10)).title("Convoy New Ships");
+    b.child(&convoy, "rep", plain("Repairs"), known(5));
+    b.detail(Some(&new), Detail::Pair(Pair { left: "New".into(), right: "Repairs".into(), taken: known(10), dealt: known(5) }));
+    let mut p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
+    click(&mut p, &kit, &Piece::Row(RowKey::from(new.as_str())));
+    assert_eq!((p.state().path.clone(), p.drill().map(|d| d.title("x"))), (vec![Step::Row(RowKey::from("oth")), Step::Row(RowKey::from(new.as_str()))], Some("Convoy New Ships".to_owned())), "a part listed under a folded row drills past the folded part into its own detail");
 }
 
 #[test]
@@ -785,7 +855,8 @@ fn an_export_draws_the_drill_it_was_opened_with_and_holds_it_through_every_readi
     let mut b = BreakdownBuilder::new(12, Form::Parts, "Used", Format::Integer);
     b.title("Military Factory Spending").unit("IC").whole(known(900)).basis("all");
     b.part("land", plain("Land"), known(500)).title("Land Spending");
-    b.child("land", "medium", plain("Medium Tank"), known(500));
+    b.child("land", "medium", plain("Medium Tank"), known(300));
+    b.child("land", "light", plain("Light Tank"), known(200));
     b.part("air", plain("Air"), known(400));
     let (title, _, _, depth) = shown(&[], b.build().unwrap());
     assert_eq!((title.as_deref(), depth), (Some("Land Spending"), 2), "a reading without the drilled part shows the deepest level that has it, and the drill is held for the readings that do");
@@ -838,8 +909,8 @@ fn a_level_never_shows_more_colours_than_the_ramp_holds_apart_nor_repeats_one() 
     let a = l.parts.iter().find(|p| p.name == "A").unwrap();
     let own = &a.own;
     let n = level::shades(a.colour, rules(&tokens), &tokens).len();
-    let steps: Vec<u8> = own.iter().filter_map(|o| o.shade.map(|s| s.step)).collect();
-    assert_eq!(steps, (0..u8::try_from(n).unwrap()).collect::<Vec<_>>(), "a part's own parts take as many distinct shades as its colour has steps apart");
+    let steps: Vec<usize> = own.iter().filter_map(|o| o.shade.map(|s| usize::from(s.step))).collect();
+    assert_eq!(steps, (0..own.len()).map(|k| k % n).collect::<Vec<_>>(), "a part's own parts take its colour's steps in turn, as many distinct as it has apart");
     assert!(n < 7, "fewer steps than kids, so some fold: {n}");
     assert!(matches!(own.last().map(|o| &o.piece), Some(Piece::Other { .. })), "the rest go into Other");
 }
@@ -983,7 +1054,7 @@ fn a_lone_part_whose_last_child_runs_past_the_room_keeps_its_name_and_other_neve
     let tokens = light();
     let tree = Tree::of(&m.rows);
     let two = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: Rules { named: 2, ..rules(&tokens) }, tokens: &tokens });
-    assert_eq!(two.parts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Arvenian War", "Belmar Crisis", "Cordia Liberation"], "Other never stands for a single part");
+    assert_eq!(two.parts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Arvenian War", "Belmar Crisis \u{b7} Galdor", "Cordia Liberation"], "Other never stands for a single part");
 }
 
 #[test]
@@ -1179,7 +1250,8 @@ fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clea
         let tree = Tree::of(&m.rows);
         let l = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: rules(&kit.tokens), tokens: &kit.tokens });
         let own = &l.parts.iter().find(|p| p.name == "Guns").unwrap().own;
-        let shaded: Vec<scene_style::Srgb8> = own.iter().filter(|o| o.shade.is_some()).map(|o| {
+        let steps = level::shades(Colour::Slot(0), rules(&kit.tokens), &kit.tokens).len();
+        let shaded: Vec<scene_style::Srgb8> = own.iter().take(steps).filter(|o| o.shade.is_some()).map(|o| {
             let c = crate::breakdown::layout::colour_of(o, &cx);
             scene_style::Srgb8::new(c.r(), c.g(), c.b())
         }).collect();
@@ -1190,7 +1262,7 @@ fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clea
                 assert!(scene_style::delta_e(*a, *b, scene_style::Vision::Normal) >= 6.0 - 0.01, "{mode:?}: shades {} and {} look alike", a.to_hex(), b.to_hex());
             }
         }
-        assert!(own.iter().skip(shaded.len()).all(|o| o.shade.is_none() && o.colour == Colour::Other || matches!(o.piece, Piece::Other { .. })), "{mode:?}: the parts past the steps are named in Other's ink");
+        assert!(own.iter().enumerate().all(|(n, o)| o.shade.is_some_and(|s| usize::from(s.step) == n % steps)), "{mode:?}: the parts past the steps take its steps again, never Other's grey, so every one reads as its own");
         for (whole, guns) in [(1_000, 400), (1_000, 900)] {
             let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
             b.whole(known(whole));
@@ -1260,7 +1332,7 @@ fn a_label_on_a_dimmed_mark_is_drawn_whole_in_an_ink_that_reads_on_the_fill_actu
 }
 
 #[test]
-fn a_rows_figures_sit_beside_its_name_however_wide_the_list() {
+fn a_rows_figures_end_at_the_bars_end_and_the_bar_keeps_a_reading_width_however_wide_the_widget() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Held", Format::Integer);
@@ -1268,18 +1340,17 @@ fn a_rows_figures_sit_beside_its_name_however_wide_the_list() {
     b.part("a", plain("Arvenia"), known(60));
     b.part("b", plain("Belmar"), known(40));
     let m = b.build().unwrap();
-    let st = &kit.styles.breakdown;
     for w in [700.0, 1180.0] {
         let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, 400.0), &cx);
+        let bar = crate::breakdown::bar_rect(&l).unwrap();
+        assert!(bar.width() <= crate::breakdown::layout::wide_floor(&cx) + 0.5, "at {w}: the bar keeps its reading width, {}", bar.width());
         let list = l.list.as_ref().unwrap();
         for r in &list.rows {
             let end = |kind: &'static str| r.marks.iter().find_map(|m| match m {
-                crate::breakdown::Mark::Text { key, origin, text, .. } if *key == crate::breakdown::layout::key(kind, &r.piece) => Some((origin.x, origin.x + text.width)),
+                crate::breakdown::Mark::Text { key, origin, text, .. } if *key == crate::breakdown::layout::key(kind, &r.piece) => Some(origin.x + text.width),
                 _ => None,
             });
-            let (name, amount) = (end("name").unwrap(), end("amount").unwrap());
-            let between = amount.0 - name.1;
-            assert!(between <= st.value_gap + cx.text.width("Arvenia", &cx.ty(st.name_font)) + 1.0, "at {w}: a figure sits {between} from its name, at the far side of the list");
+            assert!((end("share").unwrap() - bar.x1).abs() <= 1.0, "at {w}: the share ends at the bar's end");
         }
     }
 }
