@@ -970,20 +970,6 @@ impl BarsBuilder {
         Valid::new(self.finish()?).map_err(BuildError::Refused)
     }
 
-    fn keep_followed_beyond_top(&mut self) {
-        let Some(top) = self.spec.top.filter(|&n| n > 0) else { return };
-        let Some(followed) = self.spec.followed.as_ref().and_then(|key| self.table.position(key)) else { return };
-        let section = self.table.column(col::SECTION).expect("section column");
-        let heading = |i| !matches!(self.table.cell(i, section), Cell::Empty);
-        let Some(last) = (0..followed).filter(|&i| !heading(i)).nth(top as usize - 1) else { return };
-        let followed_heading = (last + 1..followed).rfind(|&i| heading(i));
-        let removed: Vec<_> = (last + 1..self.table.len()).filter(|&i| i != followed && Some(i) != followed_heading).collect();
-        let of = (0..self.table.len()).filter(|&i| !heading(i)).count();
-        self.table.apply_sorted(&removed, Vec::new(), Vec::new());
-        self.spec.counted = Some((top, u32::try_from(of).unwrap_or(u32::MAX)));
-        self.spec.top = None;
-    }
-
     pub fn finish(mut self) -> Result<BarsModel, BuildError> {
         self.place_facts();
         if let Some(e) = self.error {
@@ -1085,7 +1071,6 @@ impl BarsBuilder {
                 }
             }
         }
-        self.keep_followed_beyond_top();
         Ok(BarsModel { hour: self.hour, spec: Spec(self.spec), rows: self.table })
     }
 }

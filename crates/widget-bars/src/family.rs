@@ -61,29 +61,12 @@ impl Family for Bars {
                     }
                 }
                 ListEvent::Activate(target) => {
-                    let Some(row) = target.row() else { continue };
-                    let Some(i) = model.rows.position(row) else { continue };
-                    if let Some(into) = drill_of(model, row.as_str()) {
-                        intents.push(Intent::Drill(into.clone()));
-                    } else if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
-                        let subject = match &target {
-                            BarTarget::Opponent(_, Some(facing)) => facing.0.clone(),
-                            _ => row.0.clone(),
-                        };
-                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), subject)));
-                    } else if let Some((view, option)) = cx.country_history
-                        && let Some(tag) = cell(&model.rows, i, layout.cols.country).text().and_then(TextValue::text)
-                    {
-                        let tag = tag.as_str();
-                        let name: Arc<str> = cell(&model.rows, i, layout.cols.name).text().and_then(TextValue::text).map_or(tag, |name| name.as_str()).into();
-                        let sibling = widget_core::drill::Sibling::new(view, &[(option, tag)]);
-                        intents.push(Intent::Drill(widget_core::drill::Into {
-                            ids: vec![Arc::from(format!("{}{tag}", widget_core::drill::COUNTRY))],
-                            name: Arc::clone(&name),
-                            title: name,
-                            view: Some(sibling),
-                        }));
-                    }
+                    let Some(i) = target.row().and_then(|row| model.rows.position(row)) else { continue };
+                    let facing = match &target {
+                        BarTarget::Opponent(_, Some(facing)) => Some(facing),
+                        _ => None,
+                    };
+                    intents.extend(act(model, &layout.cols, i, cx).map(|act| act.intent(model, &layout.cols, i, facing)));
                 }
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
@@ -97,6 +80,14 @@ impl Family for Bars {
 
     fn foot(model: &BarsModel, _: &BarsState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot(model)
+    }
+
+    fn in_view(model: &BarsModel, _: &BarsState, layout: &BarsLayout) -> Option<widget_core::frame::Foot> {
+        (layout.grown.is_some() || layout.axis_unit.is_some()).then(|| layout::foot_drawing(model, layout.grown, layout.axis_unit.is_some()))
+    }
+
+    fn drawn_view(_: &BarsModel, layout: &BarsLayout) -> Option<widget_core::frame::ViewDrawn> {
+        layout.grown.map(|n| widget_core::frame::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
     }
 
     fn part_not_recorded(model: &BarsModel) -> Option<std::sync::Arc<str>> {
@@ -181,6 +172,44 @@ impl Family for Bars {
 fn drill_of<'m>(model: &'m BarsModel, part: &str) -> Option<&'m widget_core::drill::Into> {
     let drill = model.spec.0.drill.as_ref()?;
     drill.part(part).or_else(|| part.strip_prefix(crate::model::col::PART).and_then(|key| drill.part(key)))
+}
+
+pub(crate) enum Act<'m> {
+    Drill(&'m widget_core::drill::Into),
+    Detail(&'m str),
+    History { view: &'m str, option: &'m str, tag: &'m str },
+}
+
+pub(crate) fn act<'m>(model: &'m BarsModel, cols: &layout::Cols, i: usize, cx: &Ctx<'m>) -> Option<Act<'m>> {
+    let t = &model.rows;
+    if let Some(into) = drill_of(model, t.rows()[i].key.as_str()) {
+        return Some(Act::Drill(into));
+    }
+    if let Some(detail) = cell(t, i, cols.action).text().and_then(TextValue::text).filter(|detail| cx.offers(detail.as_str())) {
+        return Some(Act::Detail(detail.as_str()));
+    }
+    let (view, option) = cx.country_history?;
+    let tag = cell(t, i, cols.country).text().and_then(TextValue::text)?.as_str();
+    Some(Act::History { view, option, tag })
+}
+
+impl Act<'_> {
+    fn intent(&self, model: &BarsModel, cols: &layout::Cols, i: usize, facing: Option<&widget_core::model::RowKey>) -> Intent {
+        let row = &model.rows.rows()[i].key;
+        match *self {
+            Act::Drill(into) => Intent::Drill(into.clone()),
+            Act::Detail(detail) => Intent::OpenDetail(widget_core::family::Open::new(detail, facing.unwrap_or(row).0.clone())),
+            Act::History { view, option, tag } => {
+                let name: Arc<str> = cell(&model.rows, i, cols.name).text().and_then(TextValue::text).map_or(tag, |name| name.as_str()).into();
+                Intent::Drill(widget_core::drill::Into {
+                    ids: vec![Arc::from(format!("{}{tag}", widget_core::drill::COUNTRY))],
+                    name: Arc::clone(&name),
+                    title: name,
+                    view: Some(widget_core::drill::Sibling::new(view, &[(option, tag)])),
+                })
+            }
+        }
+    }
 }
 
 pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<Tooltip> {

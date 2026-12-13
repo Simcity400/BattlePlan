@@ -43,6 +43,11 @@ fn keys(model: &crate::model::BarsModel) -> Vec<&str> {
     model.rows.rows().iter().map(|r| r.key.as_str()).collect()
 }
 
+fn drawn(model: &crate::model::BarsModel) -> Vec<&str> {
+    let t = &model.rows;
+    crate::layout::drawn_rows(t, &crate::layout::Cols::of(t), model.spec.0.top, model.spec.0.followed.as_ref()).into_iter().map(|i| t.rows()[i].key.as_str()).collect()
+}
+
 fn kind(model: &crate::model::BarsModel, key: &str, column: &str) -> ValueKind {
     let row = model.rows.position(&RowKey::from(key)).unwrap();
     model.rows.cell(row, model.rows.column(column).unwrap()).value().unwrap().kind()
@@ -91,21 +96,23 @@ fn a_race_orders_by_value_then_name_and_keeps_missing_rows_last_as_missing() {
 fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     let mut bind = Bind::race("battalions");
     bind.top = Some(2);
-    assert_eq!(keys(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA"]);
+    assert_eq!(drawn(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA"]);
     bind.followed = Some(RowKey::from("ITA"));
     let model = project(&bind, &army(), 0).unwrap();
-    assert_eq!(keys(&model), ["GER", "FRA", "ITA"]);
-    assert_eq!(model.spec.0.top, None, "the binding applies the top cut itself, so the layout must not cut again");
+    assert_eq!(drawn(&model), ["GER", "FRA", "ITA"]);
+    assert_eq!(keys(&model).len(), army().len(), "the model holds every ranked row, so a page with room can draw more of them");
+    assert_eq!(model.spec.0.top, Some(2), "and the Top a tile draws");
     assert_eq!(model.spec.0.counted, Some((2, u32::try_from(army().len()).unwrap())), "but it keeps the Top and how many rows it was cut from, for the foot");
     assert_eq!(model.spec.0.followed, Some(RowKey::from("ITA")));
     bind.followed = Some(RowKey::from("SOV"));
     bind.ranks = true;
     let model = project(&bind, &army(), 0).unwrap();
-    assert_eq!(keys(&model), ["GER", "FRA", "SOV"]);
+    assert_eq!(drawn(&model), ["GER", "FRA", "SOV"]);
     let rank = model.rows.column(col::RANK).unwrap();
-    assert_eq!(model.rows.cell(2, rank).int(), None, "Italy is unread, so even the followed row's rank is withheld");
+    let sov = |model: &crate::model::BarsModel| model.rows.position(&RowKey::from("SOV")).unwrap();
+    assert_eq!(model.rows.cell(sov(&model), rank).int(), None, "Italy is unread, so even the followed row's rank is withheld");
     let model = project(&bind, &army_read(), 0).unwrap();
-    assert_eq!(model.rows.cell(2, rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
+    assert_eq!(model.rows.cell(sov(&model), rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
 
     bind.followed = Some(RowKey::from("SPR"));
     bind.followed_who = Some(crate::model::Who::new(TextValue::from_option(Some("Nationalist Spain"), Reason::new("no name").unwrap()), Paint::Series(4)).art(widget_core::Art::new("flag:SPR", "Nationalist Spain")));
@@ -207,9 +214,9 @@ fn an_always_shown_country_beyond_the_top_is_laid_out_whatever_room_the_panel_ha
     for (form, bind) in forms {
         let bind = Bind { top: Some(10), followed: Some(RowKey::from("C38")), ..bind };
         let model = project(&bind, &t, 0).unwrap();
-        assert_eq!(keys(&model).len(), 11, "{form}: the top ten and the followed country");
+        assert_eq!(drawn(&model).len(), 11, "{form}: the top ten and the followed country");
         if form == "Race" {
-            let rank = model.rows.cell(10, model.rows.column(col::RANK).unwrap()).int();
+            let rank = model.rows.cell(model.rows.position(&RowKey::from("C38")).unwrap(), model.rows.column(col::RANK).unwrap()).int();
             assert_eq!(rank, Some(39), "the followed row keeps its true rank");
         }
         for height in (140..=420).step_by(5) {
@@ -367,7 +374,7 @@ fn item_r3_14_the_followed_country_is_part_of_the_requested_set() {
     let all = project(&bind, &army(), 0).unwrap();
     assert_eq!(kind(&all, "JAP", col::VALUE), ValueKind::NotRecorded, "an always-shown country with no row is shown as not recorded");
     bind.top = Some(2);
-    assert_eq!(keys(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA", "JAP"]);
+    assert_eq!(drawn(&project(&bind, &army(), 0).unwrap()), ["GER", "FRA", "JAP"]);
     let chosen = Bind { only: Some(vec![RowKey::from("GER")]), followed: Some(RowKey::from("SOV")), ..Bind::race("battalions") };
     let model = project(&chosen, &army(), 0).unwrap();
     assert_eq!(keys(&model), ["GER", "SOV"], "a followed country outside the chosen ones stays");
@@ -414,7 +421,7 @@ fn contenders() -> Table {
 fn an_unread_contender_withholds_the_rank_it_could_change() {
     let bind = Bind { ranks: true, top: Some(1), ..Bind::race("battalions") };
     let model = project(&bind, &contenders(), 0).unwrap();
-    assert_eq!(keys(&model), ["AAA"], "the known contender is shown");
+    assert_eq!(drawn(&model), ["AAA"], "the known contender is shown");
     let rank = model.rows.column(col::RANK).unwrap();
     assert_eq!(model.rows.cell(0, rank).int(), None, "no exact rank while BBB could outrank it");
     let why = model.spec.0.unranked.as_deref().expect("the ranking is withheld by name");

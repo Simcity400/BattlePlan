@@ -142,7 +142,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     out.b.set_clip(ClipId::WIDGET);
     widget_core::frame::row_rail(Key::of(("bars", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, &l.rows(model), cx, out);
 
-    let note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && l.geo.show_readout);
+    let note = spec.readout_header.as_deref().filter(|_| matches!(spec.form, Form::Race | Form::Shares) && l.geo.show_readout);
     if let Some(band) = l.legend_note {
         out.group(Key::of(("bars", "legend-note-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend-note")), band, &[], note, cx));
     }
@@ -203,16 +203,24 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
             out.b.text(key(d).child("label").child("text"), Point::new(0.0, baseline(ty, ticks.height, label)), label, muted);
         }
         out.still();
+        if let Some((x, unit)) = &l.axis_unit {
+            out.b.text(Key::of(("bars", "axis-unit")), Point::new(*x, baseline(ty, ticks.height, unit)), unit, muted);
+        }
     }
 }
 
 fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let st = &cx.styles.bars;
-    let mid = f32::midpoint(h.y0, h.y1);
+    let band = Rect::new(h.x0, (h.y1 - st.head_height).max(h.y0), h.x1, h.y1);
+    let mid = f32::midpoint(band.y0, band.y1);
     for (k, head) in l.heads.iter().enumerate() {
         let key = Key::of(("bars", "head", k));
         if let Some(t) = &head.text {
-            out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), t)), t, head.ink);
+            out.b.text(key, Point::new(head.x, baseline(band.y0, band.height(), t)), t, head.ink);
+        }
+        if let Some((x, t)) = &head.over {
+            let y = baseline(band.y0, band.height(), t) - cx.ty(st.head_font).line_height;
+            out.b.text(key.child("over"), Point::new(*x, y), t, head.ink);
         }
         if let Some((rect, colour)) = head.swatch {
             out.b.rect(key.child("swatch"), rect, &RectStyle::fill(colour).radius(cx.radius(st.bar_radius).min(f32::midpoint(rect.height(), 0.0))));
