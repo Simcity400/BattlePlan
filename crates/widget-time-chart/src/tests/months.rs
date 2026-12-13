@@ -515,7 +515,7 @@ fn a_month_chart_keys_only_the_parts_it_draws() {
         b.line("R", who("Repairs", 2)).readings([(at(1940, 1, 10, 1), known(0)), (at(1940, 4, 1, 1), known(0))]);
     });
     let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
-    let (_, entries, _) = d.layout.legend.clone().expect("a month chart keys its parts");
+    let (_, entries, _) = d.layout.legend.expect("a month chart keys its parts");
     let names: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
     assert!(names.contains(&"Ground") && names.contains(&"Air") && !names.contains(&"Repairs"), "a part that stays at zero draws nothing, so the key does not list it: {names:?}");
 }
