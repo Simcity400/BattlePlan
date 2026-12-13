@@ -333,15 +333,21 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
     let Replayed { runs, gaps, first, hour, dark } = replay(slice, hour).map_err(views::not_recorded)?;
     let countries = Labels::of(beside);
     let book = Book::of(beside);
-    let wars = entries(&runs, &countries, hour);
     let chosen = chosen_keys(options, &countries);
+    let every = entries(&runs, &countries, hour);
+    let fought = every.is_empty() || options.country(views::common::COUNTRY.name).is_none();
+    let wars: Vec<WarEntry> = every.into_iter().filter(|war| fought || war.sides.iter().flatten().any(|member| chosen.contains(&member.key))).collect();
     let by_side = options.choice(COLOUR.name) == BY_SIDE;
     let mut b = TimelineBuilder::new(hour, first);
     b.placed(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(hours) = views::chart::trailing(options) {
         b.trailing(hours);
     }
-    if wars.is_empty() {
+    if wars.is_empty() && !fought {
+        let name = options.country(views::common::COUNTRY.name).and_then(|tag| countries.tag_name(tag));
+        let why = name.map_or_else(|| crate::war_choice::NOT_IN_A_LISTED_WAR.to_owned(), |name| format!("{name} has fought in no war up to this hour."));
+        b.empty_because(Text::new(NO_WARS).expect("a fixed label"), &why);
+    } else if wars.is_empty() {
         empty(&mut b, dark, gaps.is_empty());
     }
     if by_side && !wars.is_empty() {

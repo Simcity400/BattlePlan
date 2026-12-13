@@ -25,6 +25,7 @@ const FIGHTER: u64 = 2002;
 const UNDEFINED: u64 = 2003;
 const RAFT: u64 = 2004;
 const BARGE: u64 = 2005;
+const TANK: u64 = 2006;
 const FEB: i32 = 744;
 const MAR: i32 = 1416;
 const DARK_HOUR: i32 = 739;
@@ -257,10 +258,10 @@ fn totals_campaign_counting_from(since: i32) -> Campaign {
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
-        snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air)]);
+        snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air), variant(TANK, EquipmentDomain::Land)]);
         if h != TOTALS_DARK {
             let spent = i64::from(h + 1) * 1_000;
-            snapshot(s, TableId::ProductionTotals, &[line(KRR, SKIFF, OutputPurpose::New, spent), line(KRR, FIGHTER, OutputPurpose::New, 2 * spent)]);
+            snapshot(s, TableId::ProductionTotals, &[line(KRR, SKIFF, OutputPurpose::New, spent), line(KRR, FIGHTER, OutputPurpose::New, 2 * spent), line(KRR, TANK, OutputPurpose::New, 3 * spent)]);
         }
         snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
         snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
@@ -400,9 +401,10 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let options = |view: &'static View, pairs: Vec<(&str, OptionValue)>| view.options(pairs.into_iter().map(|(k, v)| (k.to_owned(), v))).unwrap();
     let names = |sources: Vec<dataset::Instance>| sources.iter().map(ToString::to_string).collect::<Vec<_>>();
     assert_eq!(names(DOCKYARD_MONTHS.sources(&options(&DOCKYARD_MONTHS, Vec::new())).unwrap()), ["production.spending-months?scope=dockyards", "world.holders", "production.spending-month-totals?scope=dockyards"]);
-    let land = vec![("equipment", OptionValue::Choice(Arc::from("land")))];
+    let land = vec![("scope", OptionValue::Choice(Arc::from("land")))];
     assert_eq!(names(FACTORY_MONTHS.sources(&options(&FACTORY_MONTHS, land)).unwrap())[2], "production.spending-month-totals?scope=land");
-    assert_eq!(FACTORY_MONTHS.measure().map(|m| m.name), Some("equipment"), "Air and Land are the factory widget's measure");
+    assert_eq!(FACTORY_MONTHS.measure().map(|m| m.name), Some("scope"), "All, Land and Air are the factory widget's measure, shared with its Parts view");
+    assert_eq!(FACTORY_MONTHS.options.iter().find(|o| o.name == "scope").map(|o| o.kind.clone()), native_production::spending_views::FACTORY_PARTS.options.iter().find(|o| o.name == "scope").map(|o| o.kind.clone()), "Over Time and Parts read one scope, so the companion shows the same spending");
 
     let campaign = totals_campaign();
     let hour = 1420;
@@ -439,10 +441,15 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let sides = [holders.clone(), table("air")];
     let beside = Beside::new(FACTORY_MONTHS.beside(), &sides);
     let Program::TimeChart(factory) = FACTORY_MONTHS.program else { panic!("a time chart") };
-    let air = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("equipment", OptionValue::Choice(Arc::from("air")))];
+    let air = vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("scope", OptionValue::Choice(Arc::from("air")))];
     let model = (factory.project)(&options(&FACTORY_MONTHS, air.clone()), &slice, &beside, hour).unwrap();
     assert_eq!(model.keys().map(RowKey::as_str).collect::<Vec<_>>(), ["new"]);
     assert_eq!(bar(&model, "new", FEB_LAST), Some(1_344_000));
+
+    assert_eq!(names(FACTORY_MONTHS.sources(&options(&FACTORY_MONTHS, Vec::new())).unwrap())[2..], ["production.spending-month-totals?scope=land", "production.spending-month-totals?scope=air"], "All reads land and air");
+    let both = [holders.clone(), table("land"), table("air")];
+    let model = (factory.project)(&options(&FACTORY_MONTHS, krr()), &slice, &Beside::new(FACTORY_MONTHS.beside(), &both), hour).unwrap();
+    assert_eq!(bar(&model, "new", FEB_LAST), Some(1_344_000 + 2_016_000), "All, the default, adds land and air spending as the Parts view does");
 
     let why = "The recording did not read this month's spending";
     let mut unread = Table::new(month_totals::MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
@@ -455,7 +462,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     }).collect();
     unread.push(RowKey::from("unread"), cells).unwrap();
     let unread_sides = [holders.clone(), Side::Read(Arc::new(State::new(unread)))];
-    let model = (factory.project)(&options(&FACTORY_MONTHS, vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("equipment", OptionValue::Choice(Arc::from("air")))]), &slice, &Beside::new(FACTORY_MONTHS.beside(), &unread_sides), hour).unwrap();
+    let model = (factory.project)(&options(&FACTORY_MONTHS, vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("scope", OptionValue::Choice(Arc::from("air")))]), &slice, &Beside::new(FACTORY_MONTHS.beside(), &unread_sides), hour).unwrap();
     assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why())), Some((widget_data::body::STATE_NOT_RECORDED, Some(why))), "a country whose only months were not read says Not Recorded with the month's own reason");
 
     let mut quiet = Table::new(month_totals::MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());

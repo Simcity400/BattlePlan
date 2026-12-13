@@ -157,6 +157,14 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
     }
 }
 
+fn option_label(names: &dataset::Names, key: &str, reward_name: &str) -> String {
+    match names.get(key) {
+        Ok(Some(name)) if !name.trim().is_empty() => name,
+        Ok(_) => reward_name.to_owned(),
+        Err(why) => plain(&dash(&why)),
+    }
+}
+
 fn plain(value: &TipValue) -> String {
     match value {
         TipValue::Text(text) | TipValue::Figure(text) => text.clone(),
@@ -506,13 +514,15 @@ fn pending(
     match found {
         Ok(reward) => {
             let key = reward.name.clone().unwrap_or_else(|| reward.token.clone());
-            shown.push(indented(TipRow::new(PENDING, named(names, &key))));
+            let reward_name = named(names, &key);
+            let reward_label = plain(&reward_name);
+            shown.push(indented(TipRow::new(PENDING, reward_name)));
             if let Some(description) = &reward.description {
                 shown.push(indented(TipRow::new(plain(&named(names, description)), text(""))));
             }
             for option in &reward.options {
                 let key = option.name.clone().unwrap_or_else(|| option.token.clone());
-                shown.push(TipRow::new(OPTION, named(names, &key)).strong());
+                shown.push(TipRow::new(OPTION, text(option_label(names, &key, &reward_label))).strong());
                 match content {
                     Ok(content) => effects_rows(shown, &content.project_output(frame, subject.slot, at.clone(), &option.output), subject.slot, hour),
                     Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
@@ -561,7 +571,7 @@ fn iterations(
                         |why| plain(&dash(why)),
                         |option| {
                             let name = found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).and_then(|candidate| candidate.name.clone()).unwrap_or_else(|| option.clone());
-                            plain(&named(names, &name))
+                            option_label(names, &name, &reward_name)
                         },
                     );
                     (reward_name, option_name)
@@ -883,4 +893,15 @@ fn runs_text(runs: &[GameRun]) -> String {
         .trim_end_matches(':')
         .trim()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reward_option_the_game_gives_no_name_is_named_by_its_reward_never_its_token() {
+        let mut names = dataset::Names::default();
+        names.insert("sp_reward_option_named", "Push Through");
+        assert_eq!(super::option_label(&names, "sp_reward_option_named", "Test Failure"), "Push Through");
+        assert_eq!(super::option_label(&names, "sp_land_generic_reward_option_test_failure", "Test Failure"), "Test Failure", "most options carry only a description in the game's text, so the label is the reward's");
+    }
 }

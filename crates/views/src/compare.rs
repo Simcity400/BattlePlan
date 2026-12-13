@@ -144,9 +144,10 @@ fn text(value: &TextValue) -> String {
     value.text().map_or_else(String::new, |t| t.as_str().to_owned())
 }
 
-enum Line<'s> {
-    Stat { stat: &'s Stat, figures: Vec<Figure>, equal: bool },
-    Band(Vec<(&'s Stat, Vec<Value>)>),
+struct Line<'s> {
+    stat: &'s Stat,
+    figures: Vec<Figure>,
+    equal: bool,
 }
 
 fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Band>]) -> (Vec<Figure>, bool) {
@@ -230,14 +231,15 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
             _ => panels.push((stat.panel.clone(), vec![(stat, values)])),
         }
     }
-    let none = |values: &[Value]| present.len() > 1 && present.iter().all(|&i| values[i].measured().is_none());
+    let none = |values: &[Value]| !present.is_empty() && present.iter().all(|&i| values[i].measured().is_none());
     let mut lines: Vec<(usize, Line<'_>)> = Vec::new();
+    let mut folded: Vec<(&Stat, Vec<Value>)> = Vec::new();
     for (p, (_, rows)) in panels.iter().enumerate() {
         let mut at = 0;
         while at < rows.len() {
             if none(&rows[at].1) {
                 let end = (at..rows.len()).find(|&k| !none(&rows[k].1)).unwrap_or(rows.len());
-                lines.push((p, Line::Band(rows[at..end].to_vec())));
+                folded.extend(rows[at..end].iter().cloned());
                 at = end;
                 continue;
             }
@@ -246,24 +248,20 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
             let banded = runs(block, &present, sheet.items.len());
             for (k, (stat, values)) in block.iter().enumerate() {
                 let (figures, equal) = figures(stat, values, &present, &banded[k]);
-                lines.push((p, Line::Stat { stat, figures, equal }));
+                lines.push((p, Line { stat, figures, equal }));
             }
             at = end;
         }
     }
+    folded.extend(unshown.iter().map(|stat| (*stat, Vec::new())));
+    let named: std::collections::BTreeSet<String> = lines.iter().map(|(_, line)| text(&line.stat.name)).collect();
+    folded.retain(|(stat, _)| !named.contains(&text(&stat.name)));
     let who = b.who("stat", STAT).pinned().unsortable().fixed().id();
     let baseline = present.first().copied();
     let mut columns = Vec::with_capacity(sheet.items.len());
     for (i, item) in sheet.items.iter().enumerate() {
         let label = if item.present { text(&item.name) } else { NOT_AT_THIS_DATE.to_owned() };
-        let widest = lines
-            .iter()
-            .filter_map(|(_, line)| match line {
-                Line::Stat { stat, figures, .. } => Some(printed(&figures[i], &stat.shown())),
-                Line::Band(_) => None,
-            })
-            .max_by_key(|text| text.chars().count())
-            .unwrap_or_default();
+        let widest = lines.iter().map(|(_, line)| printed(&line.figures[i], &line.stat.shown())).max_by_key(|text| text.chars().count()).unwrap_or_default();
         let subject = Subject { art: item.art.clone().filter(|_| item.present), flag: item.flag.clone(), sub: item.country.clone(), short: item.tag.clone(), mark: (Some(i) == baseline && present.len() > 1).then(|| Arc::from(BASELINE)) };
         columns.push(b.figure(&item.key, &label, Format::Amount).subject(subject).unsortable().bars().grow().widest(&[&widest, &label]).id());
     }
@@ -271,26 +269,21 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
         b.empty(sheet.choose, None);
         return b.build().map_err(crate::not_built);
     }
-    let groups: Vec<_> = panels.iter().enumerate().map(|(p, (panel, _))| b.group(&format!("panel:{p}"), panel.clone(), p as i64)).collect();
-    let mut counted = 0usize;
-    for (p, line) in lines {
-        match line {
-            Line::Band(rows) => band_row(&mut b, (who, &columns), groups[p], &rows),
-            Line::Stat { stat, figures, equal } => {
-                counted += 1;
-                let mut r = b.row(&format!("stat:{}", stat.key)).who(who, Who::new(stat.name.clone())).group(groups[p]);
-                for (&column, figure) in columns.iter().zip(figures) {
-                    r = r.figure(column, figure);
-                }
-                if equal {
-                    r.muted();
-                }
-            }
+    let mut groups = std::collections::BTreeMap::new();
+    let counted = lines.len();
+    for (p, Line { stat, figures, equal }) in lines {
+        let group = *groups.entry(p).or_insert_with(|| b.group(&format!("panel:{p}"), panels[p].0.clone(), p as i64));
+        let mut r = b.row(&format!("stat:{}", stat.key)).who(who, Who::new(stat.name.clone())).group(group);
+        for (&column, figure) in columns.iter().zip(figures) {
+            r = r.figure(column, figure);
+        }
+        if equal {
+            r.muted();
         }
     }
-    if !unshown.is_empty() {
+    if !folded.is_empty() {
         let group = b.group(&format!("panel:{}", panels.len()), TextValue::Known(widget_data::Text::new(OTHER_STATS).expect("fixed label")), panels.len() as i64);
-        band_row(&mut b, (who, &columns), group, &unshown.iter().map(|stat| (*stat, Vec::new())).collect::<Vec<_>>());
+        band_row(&mut b, (who, &columns), group, &folded);
     }
     let countries = sheet.items.iter().filter_map(|item| item.tag.as_deref()).collect::<std::collections::BTreeSet<_>>().len();
     let absent = sheet.items.len() - present.len();
@@ -298,7 +291,7 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     if absent > 0 {
         foot.push_str(&format!(" \u{b7} {absent} {NOT_AT_THIS_DATE}"));
     }
-    if counted == 0 && unshown.is_empty() {
+    if counted == 0 && folded.is_empty() {
         b.empty(NO_STATS, None);
     }
     b.end_note(&foot);
@@ -374,6 +367,28 @@ mod tests {
         assert_eq!(signed(difference(&v(72_775), &v(54_037)).unwrap(), &pct.shown()).as_deref(), Some("+18.7%"));
         assert_eq!(difference(&v(5), &v(5)), None, "an equal value has no difference");
         assert_eq!(difference(&nr(), &v(5)), None, "nothing is subtracted from a missing value");
+    }
+
+    fn stat(key: &str) -> Stat {
+        let name = TextValue::Known(widget_data::Text::new(key).unwrap());
+        Stat { key: key.into(), name, panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: Some(true), percent: false, format: None }
+    }
+
+    #[test]
+    fn a_lone_items_unrecorded_stats_fold_into_one_trailing_block_after_the_stats_it_compares() {
+        let stats = [stat("speed"), stat("hp"), stat("width"), stat("manpower")];
+        let value = |_: usize, stat: &Stat| if ["width", "manpower"].contains(&stat.key.as_str()) { v(200_000) } else { nr() };
+        let items = vec![Item { key: "t1".into(), name: TextValue::Known(widget_data::Text::new("Line").unwrap()), art: None, flag: None, tag: None, country: None, present: true }];
+        let sheet = Sheet { hour: 0, option: "templates", noun: ("Template", "Templates"), choose: "Choose", items, stats: stats.to_vec(), shows: Shows::Every, value: &value };
+        let model = build(&sheet).unwrap();
+        let keys: Vec<&str> = (0..model.rows().len()).map(|row| model.rows().key(row).as_str()).collect();
+        assert_eq!(keys, ["stat:width", "stat:manpower", "band:speed"], "the recorded values lead and the two the recording lacks read as one block, never a hatched column beside each stat");
+        let twin = Stat { key: "naval_width".into(), ..stat("width") };
+        let sheet = Sheet { stats: vec![stat("width"), twin, stat("speed")], ..sheet };
+        let value = |_: usize, stat: &Stat| if stat.key == "width" { v(200_000) } else { nr() };
+        let model = build(&Sheet { value: &value, ..sheet }).unwrap();
+        let band = (0..model.rows().len()).find(|&row| model.rows().key(row).as_str().starts_with("band:")).expect("speed is still folded");
+        assert_eq!(model.rows().key(band).as_str(), "band:speed", "a stat sharing the name of one compared above is not listed as not recorded beside it");
     }
 
     #[test]

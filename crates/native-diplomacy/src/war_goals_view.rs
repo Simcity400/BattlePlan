@@ -147,7 +147,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         match shown {
             GoalState::AtWar => item.state(StateMark::Running, known("At War")),
             GoalState::Ready => item.state(StateMark::Waiting, known("Ready")),
-            GoalState::InUse => item.state(StateMark::Running, known("In Use")),
+            GoalState::InUse => item.state(StateMark::Ended, known("Used")),
             GoalState::Expired => item.state(StateMark::Ended, known("Expired")),
             GoalState::Unknown => item,
         };
@@ -175,7 +175,10 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         };
     }
     if rows.is_empty() {
-        builder.list("none", None, Vec::new(), known(NONE));
+        match views::series::Labels::of(beside).tag_name(tag) {
+            Some(name) => builder.empty_because(NONE, &format!("{name} holds none")),
+            None => builder.empty(NONE),
+        };
     }
     builder.build().map_err(views::not_built)
 }
@@ -324,8 +327,9 @@ mod tests {
         assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is")), "war not read is said, not guessed");
         assert_eq!(at(&unread, "KQA#0/goal/1", col::STATE_MARK), &Cell::Empty);
 
+        assert_eq!(words(&owner, "KQA#0/goal/2", col::STATE).as_deref(), Some("Used"), "a goal spent and not at war with its target reads Used, never In Use beside a war long over");
         let none = baked.card(Some("KQD"), 0).unwrap();
-        assert_eq!(words(&none, "none", col::NONE).as_deref(), Some(NONE));
+        assert_eq!(none.spec.0.empty.as_ref().map(|e| e.label().to_owned()).as_deref(), Some(NONE), "a country holding no war goals says so as the body's state");
         assert_eq!(baked.card(Some("KZZ"), 0).err(), Some(views::common::country_absent()));
         assert!(baked.card(Some("KQA"), 2).err().is_some_and(|why| why.to_string().starts_with("War goals are")));
     }

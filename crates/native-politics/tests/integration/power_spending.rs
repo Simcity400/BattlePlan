@@ -68,7 +68,7 @@ fn names() -> Names {
         ("synth_dec_border", "Border Pact"),
         ("synth_trait_vanguard", "Vanguard Tactician"),
         ("KRR_synth_trait_vanguard", "Korr Vanguard Tactician"),
-        ("synth_ability_force", "Force Push"),
+        ("SYNTH_ABILITY_FORCE_PUSH", "Force Push"),
         ("synth_cat_works", "Public Works"),
         ("synth_council", "Civic Council"),
         ("synth_cat_economy", "Economy Spirits"),
@@ -154,6 +154,10 @@ impl DefinitionSource for Content {
             "synth_dec_border" | "synth_dec_rally" | "synth_dec_toll" | "synth_dec_sweep" => Some(token.to_owned()),
             _ => None,
         })
+    }
+
+    fn ability_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        Ok((token == "synth_ability_force").then(|| "SYNTH_ABILITY_FORCE_PUSH".to_owned()))
     }
 
     fn digest(&self, _: &mut definitions::Hasher) {}
@@ -986,16 +990,9 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
 
     let dec_row = model.rows().position(&RowKey::from("decisions")).unwrap();
     assert_eq!(model.rows().cell(dec_row, share_col).value().and_then(Value::measured), Some(Fixed::new(250, 1).unwrap()));
-    let art_col = model.columns().iter().position(|c| &*c.key == "art").unwrap();
+    assert!(model.columns().iter().all(|c| &*c.key != "art"), "no Artwork column: art is not a reading of its own");
     let item_col = model.columns().iter().position(|c| &*c.key == "item").unwrap();
-    assert!(art_col < item_col, "the artwork has its own column before Spent on, as in the old table");
-    match model.rows().cell(dec_row, art_col) {
-        TableCell::Icons(widget_models::table::Icons::Listed(icons, None)) => {
-            assert_eq!(icons.iter().map(|icon| (icon.art.clone(), icon.name.as_str().to_owned())).collect::<Vec<_>>(), [(dataset::art::text_icon("decision_icon_small", "Decisions"), "Decisions".to_owned())]);
-        }
-        other => panic!("the category's art is in the Artwork column: {other:?}"),
-    }
-    assert!(matches!(model.rows().cell(dec_row, item_col), TableCell::Who(who) if who.art.is_none()), "and no longer inside Spent on");
+    assert!(matches!(model.rows().cell(dec_row, item_col), TableCell::Who(who) if who.art == Some(dataset::art::text_icon("decision_icon_small", "Decisions"))), "the category's art sits beside its name in Spent On");
 
     let child_rows: Vec<usize> = (0..model.rows().len())
         .filter(|&i| matches!(model.rows().cell(i, 0), TableCell::Info(info) if info.parent.is_some()))
@@ -1007,7 +1004,7 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     );
     assert!(item.is_some(), "an item sits under its kind, which sits under its category");
     for child in child_rows {
-        assert!(matches!(model.rows().cell(child, share_col).value(), Some(Value::NotApplicable(_))));
+        assert!(model.rows().cell(child, share_col).value().and_then(Value::measured).is_some(), "a split has its share of the whole, as its category has");
     }
 
     let h3_model = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
@@ -1045,7 +1042,7 @@ fn politics_power_spending_command_accumulates_command_items_and_lost_at_cap() {
     assert_eq!(cell(h2, "KRR#0/traits", VALUE), &Cell::Value(Value::known(Fixed::from_i64(1_500_000, 5).unwrap())));
     let krr_rows = rows_of_owner(h2, "KRR#0");
     let ability_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/abilities/")).expect("ability child row");
-    assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"));
+    assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"), "an ability reads by its definition's name key, never its token: {:?}", cell(h2, ability_child, NAME.key));
     let trait_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/traits/")).expect("trait child row");
     assert!(matches!(cell(h2, trait_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Korr Vanguard Tactician"));
 

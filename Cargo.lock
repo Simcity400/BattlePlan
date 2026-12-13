@@ -11964,6 +11964,7 @@ name = "recording-facts"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "content-reader-abilities",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",

@@ -15,9 +15,9 @@ const LOOK: TableLook = TableLook {
     shown: &[
         Shown::Who { name: "buyer", art: "buyer-art" },
         Shown::Who { name: "equipment", art: "equipment-art" },
-        Shown::Figure("price"),
+        Shown::Measured { key: "price", unit: "CIC" },
         Shown::OutOf { value: "convoys", of: "convoys-needed", label: None, tips: &[] },
-        Shown::Figure("collected"),
+        Shown::Measured { key: "collected", unit: "CIC" },
         Shown::Figure("deliveries"),
     ],
     sort: Some(("collected", Direction::Descending)),

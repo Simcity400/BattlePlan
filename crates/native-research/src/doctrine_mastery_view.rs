@@ -21,6 +21,8 @@ pub const UNITS_DAILY: &str = "Units\u{2019} daily gain";
 pub const BANKED: &str = "Banked mastery";
 pub const UNLOCKED: &str = "Unlocked rewards";
 pub const COMPLETED: &str = "Completed subdoctrines";
+const PER_DAY: &str = "/Day";
+const COMPLETE: &str = "Complete";
 
 pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     dataset: &DOCTRINE_FOLDERS,
@@ -135,7 +137,7 @@ fn daily_note(effective: &Value) -> Option<TextValue> {
     effective.measured()?;
     let fmt = Format::Number(NumberFormat::new(2).signed());
     let drawn = format_value(effective, &fmt, &FormatOptions::default()).ok()?.drawn;
-    Some(known(&format!("{drawn} A Day")))
+    Some(known(&format!("{drawn}{PER_DAY}")))
 }
 
 fn figure_fact(value: Option<&Value>, format: &Format, suffix: &str) -> TextValue {
@@ -306,8 +308,12 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                         known(&format!("{unlocked} {step_word} unlocked"))
                     }
                 };
+                let complete = total_steps.is_some_and(|total| total > 0 && unlocked >= total);
                 let mut meter = b.meter(key, who, mastery, max).sub(sub);
-                if let Some(eff) = cells[c.effective].value()
+                let gaining = cells[c.effective].value().and_then(Value::measured).is_some_and(|gain| !gain.is_zero());
+                if complete && !gaining {
+                    meter = meter.note(known(COMPLETE));
+                } else if let Some(eff) = cells[c.effective].value()
                     && let Some(note) = daily_note(eff)
                 {
                     meter = meter.note(note);
@@ -325,7 +331,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                     }
                 }
                 meter = meter
-                    .fact(UNITS_DAILY, figure_fact(cells[c.daily].value(), &Format::Number(NumberFormat::new(2).signed()), " A Day"))
+                    .fact(UNITS_DAILY, figure_fact(cells[c.daily].value(), &Format::Number(NumberFormat::new(2).signed()), PER_DAY))
                     .fact(BANKED, figure_fact(cells[c.bank].value(), &Format::Number(NumberFormat::new(2)), ""));
                 if let Some(names) = named_list(&unlocked_names) {
                     meter = meter.fact(UNLOCKED, names);
@@ -437,12 +443,12 @@ mod tests {
         assert_eq!(m.rows.cell(t0, tick0_col).value().and_then(Value::measured), Fixed::from_i64(10_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick2_col).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
         assert_eq!(m.rows.cell(t0, tick2_label).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
-        assert_eq!(m.rows.cell(t0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("+0.55 A Day"));
+        assert_eq!(m.rows.cell(t0, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("+0.55/Day"));
         let fact = |row: usize, label: &str| {
             let at = m.rows.columns().iter().position(|c| c.key.starts_with(col::FACT) && &*c.label == label)?;
             m.rows.cell(row, at).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
         };
-        assert_eq!(fact(t0, UNITS_DAILY).as_deref(), Some("+0.45 A Day"), "the units' own gain beside the effective gain");
+        assert_eq!(fact(t0, UNITS_DAILY).as_deref(), Some("+0.45/Day"), "the units' own gain beside the effective gain");
         assert_eq!(fact(t0, BANKED).as_deref(), Some("0"), "banked mastery on an active track");
         assert_eq!(fact(t0, UNLOCKED).as_deref(), Some("Rapid Advance, Encirclement"), "the two unlocked steps, by name");
         assert_eq!(fact(t0, COMPLETED).as_deref(), Some("Flank Drill, zz_mod_sub"));

@@ -69,7 +69,7 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     let gained_id = b.figure(GAINED.key, GAINED.label, Format::Integer).priority(2).bars().absent(absent.clone()).id();
     let lost_id = b.figure(LOST.key, LOST.label, Format::Integer).priority(3).bars().absent(absent.clone()).id();
     let net_id = b.figure_as(NET.key, NET.label, signed.clone(), Kind::TwoWay).priority(1).widest(&["+9,999"]).absent(absent.clone()).id();
-    let vp_id = b.figure(VICTORY_POINTS.key, VICTORY_POINTS.label, signed).priority(4).unit("VP").widest(&["+9,999"]).absent(absent.clone()).id();
+    let vp_id = b.figure(VICTORY_POINTS.key, "VP", signed).hint(VICTORY_POINTS.label).priority(4).widest(&["+9,999"]).absent(absent.clone()).id();
     b.bars(BarsMode::All);
 
     if partial {

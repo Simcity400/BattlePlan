@@ -19,7 +19,7 @@ const NON_POSITIVE_SPAN: &str = "The next election is not after the last electio
 const TABLE_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
-    shown: &[Shown::Figure("term"), Shown::Figure("days"), Shown::Date("next")],
+    shown: &[Shown::Figure("term"), Shown::Figure("days"), Shown::Identity(&Shown::Date("next"))],
     sort: Some(("days", Direction::Ascending)),
     ranked: false,
     absent: ABSENT,

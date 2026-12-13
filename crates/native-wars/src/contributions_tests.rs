@@ -428,7 +428,7 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
     }).collect::<Vec<Cell>>()).unwrap();
     let with_names = [Side::Read(Arc::new(labels[&40].clone())), Side::Read(Arc::new(dataset::testing::holders_of(&State::new(countries), 0)))];
     let named = project(&bystander, &hours[&40], &dataset::rows::population(&hours[&40]), &views::Beside::new(view.beside(), &with_names), 40).unwrap_err();
-    assert!(named == views::choices::not_here(&crate::war_choice::WAR_OPTION, "Fifth Republic has fought in no war the player's war overview lists through this hour."), "and names it by its recorded name where the recording holds one, never its tag: {named:?}");
+    assert!(named == views::choices::not_here(&crate::war_choice::WAR_OPTION, "Fifth Republic has fought in no war up to this hour."), "and names it by its recorded name where the recording holds one, never its tag: {named:?}");
 
     let s20 = side_at(20);
     let b20 = views::Beside::new(view.beside(), &s20);

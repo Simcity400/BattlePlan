@@ -265,6 +265,24 @@ fn a_faction_goal_s_name_description_and_term_are_read_from_the_recording_s_own_
 }
 
 #[test]
+fn an_ability_is_named_by_the_key_its_definition_declares_in_the_recording_s_own_content() {
+    let root = std::env::temp_dir().join(format!("recording-facts-abilities-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let path = root.join("common/abilities/zz.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "ability = { zz_last_stand = { name = ABILITY_ZZ_LAST_STAND desc = ABILITY_ZZ_LAST_STAND_DESC } }").unwrap();
+    let terrain = root.join("common/terrain/00_terrain.txt");
+    std::fs::create_dir_all(terrain.parent().unwrap()).unwrap();
+    std::fs::write(terrain, "categories = { plains = { } }").unwrap();
+    let held = Held { layers: Arc::new(content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])]).unwrap()), tables: Some(content_reader_script::test_game::tables()), localisation: None };
+    let decoded = crate::definitions::Decoded::default();
+    let (named, absent) = (decoded.ability_name_key(&held, "zz_last_stand"), decoded.ability_name_key(&held, "zz_absent"));
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(named, Ok(Some("ABILITY_ZZ_LAST_STAND".to_owned())), "the game names an ability by its declared key, not its token");
+    assert_eq!(absent, Ok(None), "an ability the content does not define is absent, not refused");
+}
+
+#[test]
 fn a_decision_s_category_keeps_the_spelling_its_localisation_is_keyed_by() {
     let root = std::env::temp_dir().join(format!("recording-facts-decision-categories-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

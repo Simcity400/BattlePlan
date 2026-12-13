@@ -115,7 +115,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert_eq!(of("2", bars_col::READOUT_NOTE), known("Need 0"), "a branch that requested nothing shows its zero request, as the game's fuel tooltip prints it");
     assert!(model.spec.0.tracks && model.spec.0.axis == widget_models::bars::AxisChoice::Off, "use is drawn on its need track, not against a value axis");
     let opened = model.spec.0.drill.as_ref().and_then(|drill| drill.part(&format!("{slot}/0"))).expect("a branch's bar drills");
-    assert_eq!((&*opened.name, opened.view.clone()), ("Zeqq land arm", Some(widget_data::drill::Sibling::new("time", &[("country", "KRR")]))), "a branch's bar opens the country's branches over time");
+    assert_eq!((&*opened.name, opened.view.clone()), ("Over Time", Some(widget_data::drill::Sibling::new("time", &[("country", "KRR")]))), "a branch's bar opens the country's branches over time, named as all of them, since every branch is drawn there");
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
     assert_eq!(model.spec.0.axis_format, widget_data::Format::Integer, "whole fuel by default, as the old app showed");
     let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(2)))]).unwrap();

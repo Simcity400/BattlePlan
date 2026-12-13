@@ -261,6 +261,7 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     let mp_col = model.column("manpower").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(mp_col).unwrap(), Direction::Descending)), "manpower first, as the old table sorted");
     assert_eq!((model.look(leg_col).kind, model.look(mp_col).kind, model.look(mp_col).bars), (widget_models::table::Kind::Track, widget_models::table::Kind::OutOf, true));
+    assert_eq!(&*model.columns()[mp_col].label, "Manpower / Max", "the head names both figures of 34,719/40,644");
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
     let figure = |row: usize, col: usize| match model.rows().cell(row, col) {
         widget_models::table::TableCell::Figure(f) => (**f).clone(),

@@ -1007,9 +1007,9 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let opts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let table_model: Valid<TableModel> = f(&opts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
     let rows = widget_models::table::default_sorted_keys(&table_model);
-    assert_eq!(&rows[..2], [RowKey::new("KQA#0/t#42"), RowKey::new("KQA#0/t#41")], "types read in name order, as the old table did");
+    assert_eq!(&rows[..2], [RowKey::new("KQA#0/t#41"), RowKey::new("KQA#0/t#42")], "shortfalls lead: the carbines' -120K balance before the cannons' surplus");
     let keys: Vec<&str> = table_model.columns().iter().map(|c| &*c.key).filter(|key| !key.is_empty()).collect();
-    assert_eq!(keys, ["item", "produced", "need", "balance"], "three game figures in their own labelled columns; Stored is a hover fact");
+    assert_eq!(keys, ["item", "stored", "produced", "need", "balance"], "the stock on hand and three game figures in their own labelled columns, Stored as the Over Time chart draws it");
     let at = |model: &TableModel, key: &str| model.columns().iter().position(|c| &*c.key == key).unwrap();
     let labels: Vec<&str> = ["produced", "need", "balance"].iter().map(|key| &*table_model.columns()[at(&table_model, key)].label).collect();
     assert_eq!(labels, ["Output Per Day At Line Speed", "Need", "Balance"], "the game's own words for its logistics figures: its need and balance are amounts of equipment, not rates, so only the output is a day's");
@@ -1017,6 +1017,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(kinds, [widget_models::table::Kind::Figure, widget_models::table::Kind::Figure, widget_models::table::Kind::TwoWay], "the balance is the game's own signed figure, drawn either side of zero");
     let (produced, balance) = (table_model.look(at(&table_model, "produced")), table_model.look(at(&table_model, "balance")));
     assert!(produced.hideable && !balance.hideable && produced.priority > balance.priority, "a narrow table gives up production and need first and keeps the names and the balance");
+    assert!(!table_model.look(at(&table_model, "stored")).hideable, "and the stock on hand");
     let figure = |row: &str, key: &str| {
         let row = table_model.rows().position(&RowKey::new(row)).unwrap();
         match table_model.rows().cell(row, at(&table_model, key)) {
@@ -1029,9 +1030,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
         (Value::known(Fixed::new(250_000, 5).unwrap()), Value::known(Fixed::new(370_000, 5).unwrap()), Value::known(Fixed::new(-120_000, 5).unwrap()))
     );
     assert_eq!(figure("KQA#0/t#42", "balance"), Value::known(Fixed::new(80_000, 5).unwrap()), "a recorded balance shows whatever the need");
-    let carbines = table_model.rows().position(&RowKey::new("KQA#0/t#41")).unwrap();
-    let stored = &table_model.rows().info(carbines).tips;
-    assert_eq!(stored.iter().map(|tip| (&*tip.label, &tip.figure)).collect::<Vec<_>>(), [("Stored", &widget_models::table::TipFigure::Value(Value::known(Fixed::new(75_000_000, 5).unwrap()), widget_data::Format::Integer))]);
+    assert_eq!(figure("KQA#0/t#41", "stored"), Value::known(Fixed::new(75_000_000, 5).unwrap()));
     assert!(bars.options.iter().all(|option| option.name != "layout"), "one honest layout, so no layout choice");
 
     let types = dataset_fixtures::states(&campaign, Registration::Chain(&type_names::DATASET), &type_names::TYPE_NAMES.instance(type_names::TYPE_NAMES.defaults()));

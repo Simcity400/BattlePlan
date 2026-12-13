@@ -11,6 +11,7 @@ use crate::{Beside, Options, Population};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Figure(&'static str),
+    Measured { key: &'static str, unit: &'static str },
     Percent { key: &'static str, decimals: u8 },
     Fixed { key: &'static str, decimals: u8 },
     OutOf { value: &'static str, of: &'static str, label: Option<&'static str>, tips: &'static [&'static str] },
@@ -279,6 +280,11 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
                 let c = column(key_column).map_err(crate::not_recorded)?;
                 let spec = &t.columns()[c];
                 columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &label_of(spec), spec.format.clone()).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
+            }
+            Shown::Measured { key: key_column, unit } => {
+                let c = column(key_column).map_err(crate::not_recorded)?;
+                let spec = &t.columns()[c];
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &label_of(spec), spec.format.clone()).unit(unit).bars().absent(absent.clone()), (key, identity), look, &spec.key)));
             }
             Shown::Percent { key: key_column, decimals } => {
                 let c = column(key_column).map_err(crate::not_recorded)?;

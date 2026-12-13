@@ -14,6 +14,7 @@ const READS: &[Read] = &[Read { dataset: &EXILES, params: &[] }, views::series::
 const ABSENT: &str = "The recording holds no exile reading for this country at this hour.";
 const MISSING: &str = "Governments in exile were not recorded";
 const EMPTY: &str = "No Governments In Exile";
+const MAX: &str = "Max";
 
 fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {
     match column.map(|c| t.cell(row, c)) {
@@ -56,7 +57,7 @@ fn exiles_table(options: &Options, state: &State, population: &Population, besid
     let country_col = b.who("country", "Country").pinned().id();
     let host_col = b.who("host", &label(host)).id();
     let legitimacy_col = b.figure_as("legitimacy", &label(legitimacy), t.columns()[legitimacy].format.clone(), Kind::Track).absent(absent.clone()).id();
-    let manpower_col = b.figure_as("manpower", &label(manpower), Format::Integer, Kind::OutOf).bars().absent(absent.clone()).id();
+    let manpower_col = b.figure_as("manpower", &format!("{} / {}", label(manpower), MAX), Format::Integer, Kind::OutOf).short(&label(manpower)).bars().absent(absent.clone()).id();
     let air_col = b.figure("air-crews", &label(air), Format::Integer).absent(absent.clone()).id();
     let leaders_col = b.figure("leaders", &label(leaders), Format::Integer).absent(absent.clone()).id();
     b.sort(manpower_col, Direction::Descending);

@@ -9,7 +9,7 @@ use widget_data::date::{format_date_time, format_day};
 use widget_data::format::format_shown;
 use widget_data::model::{Cell, Valid};
 use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
-use widget_models::table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_models::table::{Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
 use crate::feed_view::{COUNTRY_EVENT, EventShown, NEWS_EVENT, picture_of, shown_text};
@@ -151,11 +151,6 @@ fn since(from: i32, hour: i32) -> String {
 
 fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NOT_A_READING)), TextValue::Known)
-}
-
-fn icon_of(name: &TextValue, art: &Art) -> Option<Icon> {
-    let name = name.text().cloned().or_else(|| Text::new(art.short.as_ref()).ok())?;
-    Some(Icon { art: art.clone(), name, count: None })
 }
 
 fn token_tip(cell: &Cell) -> Option<TipLine> {
@@ -321,12 +316,11 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").keep().id();
-    let kind = t.icons("kind", "Kind").unsortable().id();
     let name = t.who("decision", "Decision").keep().id();
+    let state = t.status("status", "Status").keep().id();
     let category = t.text("category", "Category").id();
     let countries = t.flags("countries", "Countries").id();
     let place = t.text("place", "Place").id();
-    let state = t.status("status", "Status").id();
     let left = t.figure_as("left", "Days Left", Format::Integer, Kind::Track).id();
     let spent = t.text("cost", "Cost").id();
     t.title(DECISIONS.title);
@@ -340,15 +334,14 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
         parties.extend(who(&labels, &cells[decision::ACTOR]));
         parties.extend(who(&labels, &cells[decision::TARGET]));
         let title = text(&cells[decision::NAME]);
-        let icons: Vec<Icon> = art_of(&cells[decision::ART]).filter(|_| artwork).and_then(|art| icon_of(&title, &art)).into_iter().collect();
+        let pictured = art_of(&cells[decision::ART]).filter(|_| artwork);
         let left_value = days_left(cells, hour);
         let bar = left_value.measured().and_then(|_| timer_share(cells, hour));
         let r = t
             .row(&key)
             .hour(when)
             .at(date, when)
-            .icons(kind, icons)
-            .who(name, Who::new(title))
+            .who(name, who_item(title, pictured))
             .text(category, text(&cells[decision::CATEGORY]))
             .flags(countries, parties)
             .text(place, text(&cells[decision::PLACE]))
@@ -364,7 +357,6 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
                 .parent(&key)
                 .hour(child.hour)
                 .at(date, child.hour)
-                .icons(kind, Vec::new())
                 .who(name, Who::new(text(&child.cells[decision::NAME])))
                 .text(category, text(&child.cells[decision::CATEGORY]))
                 .flags(countries, Vec::new())
@@ -417,7 +409,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let name = t.who("event", "Event").keep().id();
     let kind = t.who("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
-    let option = t.text("choice", "Choice").id();
+    let option = t.text("choice", "Choice").keep().id();
     let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::NO_CHOICE)).id();
     let description = t.text("description", "Description").inapplicable(feed_logs::NOT_WRITTEN_WORD).id();
     let view = t.action("view", VIEW).id();
@@ -465,7 +457,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             None => r,
         };
         let r = match (&state, &cells[choice::RESOLVED]) {
-            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.at(resolved, *at),
+            (ChoiceState::Chosen { at } | ChoiceState::Expired { at }, _) => r.date(resolved, Value::known(widget_data::Fixed::integer(i128::from(*at)))),
             (_, Cell::Value(absent)) => r.date(resolved, absent.clone()),
             _ => r,
         };

@@ -79,6 +79,13 @@ fn scientist_text(cell: &Cell) -> TextValue {
     }
 }
 
+fn assigned(cell: &Cell) -> Option<TextValue> {
+    match cell.text() {
+        Some(TextValue::NotApplicable(_)) => None,
+        _ => Some(scientist_text(cell)),
+    }
+}
+
 pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     if let Some(why) = &state.missing {
@@ -181,7 +188,10 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         for (date, _, key, cells) in dated {
             total_items += 1;
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
-            let mut item = b.item(&format!("done:{key}"), title).detail(DETAIL).date(date).tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
+            let mut item = b.item(&format!("done:{key}"), title).detail(DETAIL).date(date);
+            if let Some(scientist) = assigned(&cells[c.scientist]) {
+                item = item.tip_row(known("Scientist"), scientist, widget_data::Tone::Default);
+            }
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
@@ -195,11 +205,10 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 total_items += 1;
                 let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
                 let why = cells[c.completed_at].value().and_then(Value::reason).cloned().unwrap_or_else(|| reason(COMPLETION_DATE_MISSING));
-                let mut item = b
-                    .item(&format!("done:{key}"), title)
-                    .detail(DETAIL)
-                    .date_not_recorded(why)
-                    .tip_row(known("Scientist"), scientist_text(&cells[c.scientist]), widget_data::Tone::Default);
+                let mut item = b.item(&format!("done:{key}"), title).detail(DETAIL).date_not_recorded(why);
+                if let Some(scientist) = assigned(&cells[c.scientist]) {
+                    item = item.tip_row(known("Scientist"), scientist, widget_data::Tone::Default);
+                }
                 if let Cell::Art(art) = &cells[c.art] {
                     item = item.art(art.clone());
                 }
@@ -291,5 +300,7 @@ mod tests {
         let done_row = m24.rows.position(&RowKey::from("done:KQA#0/p/100/1")).expect("completed prism beam");
         let date_col = m24.rows.column(col::DATE).unwrap();
         assert_eq!(m24.rows.cell(done_row, date_col), &Cell::Int(20));
+        let done_scientist = widget_models::card::tip_rows_of(&m24, "done:KQA#0/p/100/1").into_iter().find(|(label, _)| label == "Scientist");
+        assert_eq!(done_scientist, None, "a completed project with no scientist assigned gives no scientist row, never No Scientist beside a project someone finished");
     }
 }

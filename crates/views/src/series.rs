@@ -2290,7 +2290,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if let Some(empty) = &lines.empty {
         b.empty_state(empty.clone());
     } else if lines.top.is_some() {
-        b.empty("No Country Above Zero");
+        b.empty(&nothing_of(look.measure));
     } else {
         let nothing = nothing_of(look.measure);
         match none_held(&lines, spans.is_empty(), look.measure) {

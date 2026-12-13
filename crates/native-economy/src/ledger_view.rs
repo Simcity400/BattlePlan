@@ -17,6 +17,8 @@ const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 pub const EMPTY: &str = "No Matching Market Contracts";
 const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
+const UNNAMED_EQUIPMENT: &str = "Unnamed Equipment";
+
 fn filter(options: &Options) -> Option<Filter> {
     views::log::countries(&LEDGER, "country", options, CHOSEN.name)
 }
@@ -81,6 +83,17 @@ fn signed(paid: Value, buyer: bool) -> Value {
     }
 }
 
+pub(crate) fn equipment_who(cells: &[Cell]) -> Who {
+    let name = match text(&cells[ledger::EQUIPMENT]) {
+        TextValue::NotRecorded(why) => TextValue::Partial { text: widget_data::Text::new(UNNAMED_EQUIPMENT).expect("a fixed name"), reason: why, bound: Bound::Partial },
+        other => other,
+    };
+    match &cells[ledger::ART] {
+        Cell::Art(art) => Who::new(name).art(art.clone()),
+        _ => Who::new(name),
+    }
+}
+
 pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let chosen = filter(options);
@@ -91,7 +104,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let parties = t.flags("parties", "Countries").id();
     let delivered = t.figure("delivered", "Delivered", amount.clone()).id();
     let paid = t.figure("paid", "Paid", amount).unit("CIC").id();
-    let state = t.status("status", "Status").id();
+    let state = t.status("status", "Status").keep().id();
     t.title(LEDGER.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -108,10 +121,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
         let mut party = vec![];
         party.extend(who(&labels, &cells[ledger::SELLER]));
         party.extend(who(&labels, &cells[ledger::BUYER]));
-        let item = match &cells[ledger::ART] {
-            Cell::Art(art) => Who::new(text(&cells[ledger::EQUIPMENT])).art(art.clone()),
-            _ => Who::new(text(&cells[ledger::EQUIPMENT])),
-        };
+        let item = equipment_who(cells);
         let r = t
             .row(&key)
             .hour(when(&cells[ledger::DATE]))
@@ -126,10 +136,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
         }
         for (n, child) in o.children.iter().enumerate() {
             let cells = &child.cells;
-            let item = match &cells[ledger::ART] {
-                Cell::Art(art) => Who::new(text(&cells[ledger::EQUIPMENT])).art(art.clone()),
-                _ => Who::new(text(&cells[ledger::EQUIPMENT])),
-            };
+            let item = equipment_who(cells);
             t.row(&format!("{key}/{n}"))
                 .parent(&key)
                 .hour(child.hour)
