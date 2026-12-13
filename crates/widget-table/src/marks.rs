@@ -224,7 +224,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     out.b.set_clip(ClipId::WIDGET);
     out.still();
     widget_core::frame::row_rail(Key::of(("table", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, &l.rows(model), cx, out);
-    let columns = l.body.with_x(l.body.x0 + l.fit.pinned_w, l.body.x0 + l.fit.room);
+    let columns = Rect::new(l.body.x0 + l.fit.pinned_w, l.rows_top, l.body.x0 + l.fit.room, l.rows_top + l.viewport);
     widget_core::frame::column_rail(Key::of(("table", "rail", "across")), columns, l.scroll_x, l.max_scroll_x, cx, out);
     if let Some((rect, text, stamp)) = &l.fresh {
         let key = Key::of(("table", "fresh"));

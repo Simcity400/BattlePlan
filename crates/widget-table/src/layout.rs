@@ -1035,8 +1035,17 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             more -= 1;
         }
     }
-    let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
+    let fit = match (old.as_mut(), side_fit) {
+        _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
+        (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
+        (_, Some(beside)) => beside,
+        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
+    };
+    let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, &order, (&measured, sorted), cx) };
     let frame = &cx.styles.frame;
+    let rail = if fit.content > fit.room { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 };
+    let viewport = (viewport - rail).max(1.0);
+    let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let trim = if feed.is_some() { 0.0 } else { widget_core::Track::new(extent, viewport, |y| ruler_band(&panes, titled, extent, y)).tighten(0.0, frame.row_tighten) };
     if trim != 0.0 {
         for p in &mut panes {
@@ -1070,13 +1079,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             covered.filter(|&(at, _)| focused != Some(p.line(at))).map(|(at, top)| (at, f, top))
         })
         .collect();
-    let fit = match (old.as_mut(), side_fit) {
-        _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
-        (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
-        (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
-    };
-    let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, &order, (&measured, sorted), cx) };
     let fitted_foot = match old.as_mut() {
         Some(o) if fit_reused && o.top == top_n && o.chosen == chosen => o.fitted_foot.take(),
         _ => fitted_foot(model, state, top_n, &fit, &measured),
@@ -1084,7 +1086,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall),
+        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall + rail),
     };
     let max_scroll_x = (fit.content - fit.room).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
