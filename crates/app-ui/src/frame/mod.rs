@@ -517,7 +517,9 @@ mod tests {
             map_current: false,
             analytics_open: true,
             pages: vec![],
-            library: vec![],
+            archive: false,
+            library: Arc::from([]),
+            sole: None,
             settings_current: false,
         };
         assert!(make(Some(12.0)).same_layout(&make(Some(64.0))), "sliding tint_at keeps the sidebar layout cached");
