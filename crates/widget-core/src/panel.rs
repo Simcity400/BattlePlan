@@ -338,7 +338,7 @@ pub struct Panel<F: Family> {
     scroll_due: Option<f32>,
     scrolled: bool,
     rail_drag: Option<crate::list::RailDrag>,
-    reserve: Option<(crate::natural::Reserve, crate::natural::Pane)>,
+    plate: Option<crate::natural::Plate>,
     whole: Option<Rect>,
     band: Option<Rect>,
     click: Option<crate::tooltip::Click>,
@@ -409,7 +409,7 @@ impl<F: Family> Panel<F> {
             scroll_due: None,
             scrolled: false,
             rail_drag: None,
-            reserve: None,
+            plate: None,
             whole: None,
             band: None,
             click: None,
@@ -506,31 +506,33 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn companion_room(&self, gap: f32) -> Option<crate::natural::Reserve> {
-        let model = self.model.as_deref()?;
-        let layout = self.laid.as_ref().map(|laid| &laid.layout)?;
-        let natural = self.natural.filter(|_| !F::empty(model, layout))?;
-        crate::natural::Reserve::for_companion(self.whole?, natural, gap)
-    }
-
     pub fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
         let whole = self.whole.filter(|_| !self.loading())?;
         let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some());
         let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
-        let details = room.details.filter(|_| self.shown().is_some_and(|(model, layout)| F::details(model, layout, &self.state, None).is_some()));
+        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None)).map_or(0, |reading| reading.lines().len());
+        let details = room.details.filter(|details| details.holds(lines));
         Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
     }
 
-    pub fn set_reserve(&mut self, reserve: Option<(crate::natural::Reserve, crate::natural::Pane)>) {
-        if self.reserve != reserve {
-            self.reserve = reserve;
+    pub fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
+        if self.plate != plate {
+            self.plate = plate;
             self.detailed = None;
             self.dirty = true;
         }
     }
 
+    fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
+        self.plate.and_then(crate::natural::Plate::reserve)
+    }
+
+    fn column(&self, cx: &Ctx<'_>) -> Option<f32> {
+        self.plate.and_then(crate::natural::Plate::column).filter(|&column| column < self.size.0).or_else(|| crate::natural::column(&cx.styles.frame, self.size.0, self.natural))
+    }
+
     pub fn band(&self) -> Option<Rect> {
-        self.band.filter(|_| self.reserve.is_some_and(|(_, pane)| pane == crate::natural::Pane::Lent))
+        self.band.filter(|_| self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Lent))
     }
 
     pub fn rows_in(&self) -> Option<u32> {
@@ -538,17 +540,20 @@ impl<F: Family> Panel<F> {
         F::rows_in(model, layout, self.whole?)
     }
 
-    fn under_content(&self, full: Rect, body: Rect, foot: f32, cx: &Ctx<'_>) -> Rect {
-        let below = matches!(self.reserve, Some((crate::natural::Reserve::Below(_), _)));
-        let page = crate::natural::page(&cx.styles.frame, (full.width(), full.height() - foot));
-        match self.natural.filter(|natural| !natural.grows && !below && page).and_then(|natural| natural.height) {
-            Some(height) if body.y0 + height + foot < full.y1 => Rect::new(full.x0, full.y0, if self.reserve.is_some() { body.x1 } else { full.x1 }, (body.y0 + height + foot).ceil()),
+    fn under_content(&self, full: Rect, body: Rect, foot: f32) -> Rect {
+        let below = matches!(self.reserve(), Some((crate::natural::Reserve::Below(_), _)));
+        let height = match self.natural.filter(|natural| !natural.grows && !below) {
+            Some(natural) if natural.aspect.is_some() && self.plate.is_some() => Some(body.height()),
+            natural => natural.and_then(|natural| natural.height),
+        };
+        match height {
+            Some(height) if body.y0 + height + foot < full.y1 => Rect::new(full.x0, full.y0, if self.reserve().is_some() { body.x1 } else { full.x1 }, (body.y0 + height + foot).ceil()),
             _ => full,
         }
     }
 
     fn docks_details(&self) -> bool {
-        self.reserve.is_some_and(|(_, pane)| pane == crate::natural::Pane::Details)
+        self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Details)
     }
 
     fn hold_details(&mut self) {
@@ -794,7 +799,7 @@ impl<F: Family> Panel<F> {
             said.as_ref().unwrap_or(state_body).shows_picture()
         };
         let held = self.held(cx);
-        let column = crate::natural::column(&cx.styles.frame, self.size.0, self.natural);
+        let column = self.column(cx);
         let (full, measured) = {
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
@@ -814,12 +819,16 @@ impl<F: Family> Panel<F> {
         let foot_h = if self.frame.pane || !self.footers { 0.0 } else { measured.min(full.height()) };
         self.foot_height = foot_h;
         let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
-        let (body, band) = match self.reserve.map(|(reserve, _)| reserve) {
+        let (body, band) = match self.reserve().map(|(reserve, _)| reserve) {
             Some(reserve) => {
                 let (body, band) = reserve.split(whole);
                 (body, Some(band))
             }
             None => (whole, None),
+        };
+        let body = match self.natural.filter(|_| self.plate.is_some()) {
+            Some(natural) => natural.held(body),
+            None => body,
         };
         self.whole = Some(whole);
         self.band = band;
@@ -870,7 +879,7 @@ impl<F: Family> Panel<F> {
         let on_title = !self.footers && !self.frame.pane;
         if (on_title || foot_h > 0.0) && !empty {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
-            let under = self.under_content(full, body, foot_h, cx);
+            let under = self.under_content(full, body, foot_h);
             let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(under), hover, on_title.then_some(self.frame_stamp)));
             let mut drawn = None;
             self.out.group(Key::of("crumbs"), stamp, |out| {
@@ -956,7 +965,7 @@ impl<F: Family> Panel<F> {
             let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
             self.out.retain_targets(|k| live.contains(k));
         }
-        let column = crate::natural::column(&cx.styles.frame, self.size.0, self.natural);
+        let column = self.column(cx);
         if self.fault.is_none() && self.frame_inputs.as_ref().is_some_and(|f| f.column != column) {
             self.dirty = true;
             return self.rebuild(cx, fades);

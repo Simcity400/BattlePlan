@@ -609,7 +609,7 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
             if c == crate::model::INFO + 1 || !model.look(c).hideable {
                 return true;
             }
-            if model.idle(c) {
+            if model.idle(c) || model.constant(c).is_some() {
                 idle.push(c);
                 return false;
             }

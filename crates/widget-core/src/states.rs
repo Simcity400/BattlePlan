@@ -41,7 +41,11 @@ impl<'a> Nothing<'a> {
 pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<'_>, body: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     out.clock(hour);
     let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
-    let why = said.why.map(str::to_owned);
+    let dated = crate::natural::page(&cx.styles.frame, (body.width(), body.height())).then(|| crate::date::format_day(hour));
+    let why = match (said.why, dated) {
+        (Some(why), Some(day)) => Some(format!("{why} \u{b7} {day}")),
+        (why, day) => why.map(str::to_owned).or(day),
+    };
     let actions: Vec<Action> = said.pick.cloned().map(Action::Pick).into_iter().collect();
     let mut content = std::hash::DefaultHasher::new();
     let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);

@@ -882,7 +882,8 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));
     let viewport = body.height().max(0.0);
-    let natural = widget_core::natural::Natural::tall(end + st.pad_bottom);
+    let lanes = column.map_or(st.row_max_width, |w| w + st.column_gap + w);
+    let natural = widget_core::natural::Natural::size(st.pad_x + lanes + st.pad_x, end + st.pad_bottom);
     let extent = if column.is_some() {
         end + st.pad_bottom
     } else {

@@ -944,6 +944,25 @@ mod tests {
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
+        use crate::natural::{Plate, Room};
+        let room = Room { area: (1600.0, 860.0), column_least: styles.frame.tile_width, lends: false, details: None, gap: 12.0 };
+        let mut expanded: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        expanded.set_body(Body::Picture);
+        expanded.set_state(5);
+        expanded.set_model(crate::model::Valid::new(()).unwrap(), None);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let Some(plate @ Plate::Column(width)) = expanded.plate(room) else { panic!("an expanded body with a width of its own and nothing beside it lies in a column: {:?}", expanded.plate(room)) };
+        expanded.set_plate(Some(plate));
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let body = expanded.body_rect().expect("a laid body");
+        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "the column sits centred on the plate with its header and foot, never at its top left: {body:?}");
+        assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
+        expanded.set_state(0);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(expanded.plate(room), Some(Plate::Whole), "a body that says nothing fills the plate");
     }
 
     struct Keyed;

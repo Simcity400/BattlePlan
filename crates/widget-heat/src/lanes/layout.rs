@@ -479,7 +479,10 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let (row_h, section_h) = (full - trim, section - trim);
     let lanes_extent = extent(row_h, section_h);
     let whole = lanes_extent;
-    let natural = widget_core::natural::Natural::tall(rows_top - body.y0 + fits(lanes as f32 * (label_h + track_row + st.row_gap) + sections as f32 * st.section_height - st.row_gap) + st.axis_height + body.y1 - plot_area.y1);
+    let natural = match drilled {
+        true => widget_core::natural::Natural::FILLS,
+        false => widget_core::natural::Natural::tall(rows_top - body.y0 + fits(lanes as f32 * (label_h + track_row + st.row_gap) + sections as f32 * st.section_height - st.row_gap) + st.axis_height + body.y1 - plot_area.y1),
+    };
     let (axis_y0, viewport) = if whole < viewport && !drilled { ((rows_top + whole).ceil(), whole) } else { (axis_y0, viewport) };
     let axis_y1 = (axis_y0 + st.axis_height).min(plot_area.y1);
     let value_room = match (stacked, value) {

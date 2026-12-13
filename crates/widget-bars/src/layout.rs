@@ -546,6 +546,7 @@ pub struct Geo {
     pub gap: f32,
     pub names: FlagSet,
     pub head_lines: usize,
+    pub held: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1246,9 +1247,10 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         Form::Net => geo.readout_x + geo.readout_w,
         _ => geo.right,
     };
-    let natural = match drawn_right < geo.right - 0.5 {
-        true => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
-        false => widget_core::natural::Natural::tall(tall),
+    let natural = match form {
+        Form::Split if drawn_right >= geo.right - 0.5 => widget_core::natural::Natural::tall(tall),
+        Form::Split => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
+        _ => widget_core::natural::Natural::size(((geo.plot_left - body.x0) + st.track_max_width + (drawn_right - geo.plot_right) + (body.x1 - geo.right) - geo.held).ceil(), tall),
     }
     .growing(more);
 
@@ -2035,8 +2037,8 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
     }
-    if matches!(spec.form, Form::Paired | Form::Net) {
-        held_to_reading_width(&mut g, st.plot_max_width);
+    if spec.form != Form::Split {
+        held_to_reading_width(&mut g, st.track_max_width);
     }
     g.names = FlagSet::all(cx.names && flag_width <= g.name_w);
     g
@@ -2059,6 +2061,8 @@ fn held_to_reading_width(g: &mut Geo, most: f32) {
     g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
     g.pair_x -= excess;
     g.readout_x -= excess;
+    g.right -= excess;
+    g.held = excess;
 }
 
 fn whole_ticks(format: &Format) -> bool {

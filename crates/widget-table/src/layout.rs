@@ -459,9 +459,21 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
         Some(unit) => format!("{words} \u{b7} {unit}"),
         None => words,
     };
+    let text = constant_facts(model, state).into_iter().fold(text, |text, fact| format!("{text} \u{b7} {fact}"));
     let note = spec.end_why.as_deref().filter(|_| spec.end_note.is_some()).map(str::to_owned);
     let scope = Scope { text, note };
     Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None, dash: None }
+}
+
+fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
+    state.choices.visible(model).into_iter().filter_map(|column| {
+        let row = model.constant(column)?;
+        let facts = crate::facts::compose(model, row, column, None);
+        let item = *facts.items().first()?;
+        let said = crate::facts::said(item.text());
+        let nothing = item.value().is_some_and(widget_core::Value::is_zero) || said.is_empty() || said == crate::facts::NONE;
+        (!nothing).then(|| format!("{} {said}", model.columns()[column].label))
+    }).collect()
 }
 
 fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> bool {
@@ -966,7 +978,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let shut = BTreeMap::new();
     let page = widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
     let opened = |m: &TableModel, open: &BTreeMap<RowKey, bool>| -> Option<BTreeMap<RowKey, bool>> {
-        page.then(|| (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(true))).collect())
+        page.then(|| {
+            let adds = adding_children(m);
+            (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(adds[r]))).collect()
+        })
     };
     let opened_now = opened(model, &state.open);
     let opened_before = before.as_ref().and_then(|b| opened(b.model, &b.state.open));
@@ -2023,6 +2038,27 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     }
 }
 
+fn telling(model: &TableModel, column: usize) -> bool {
+    !matches!(model.look(column).kind, Kind::Mark | Kind::Action)
+}
+
+fn repeats_parent(model: &TableModel, row: usize, column: usize) -> bool {
+    let Some(parent) = model.rows.info(row).parent.as_ref().and_then(|key| model.rows.position(key)) else { return false };
+    let (cell, above) = (model.rows.cell(row, column), model.rows.cell(parent, column));
+    telling(model, column) && (cell == above || (!cell.applies() && above.applies()))
+}
+
+fn adding_children(model: &TableModel) -> Vec<bool> {
+    let mut adds = vec![false; model.len()];
+    for row in 0..model.len() {
+        let Some(parent) = model.rows.info(row).parent.as_ref().and_then(|key| model.rows.position(key)) else { continue };
+        if !adds[parent] && (crate::model::INFO + 2..model.columns().len()).any(|column| telling(model, column) && !repeats_parent(model, row, column)) {
+            adds[parent] = true;
+        }
+    }
+    adds
+}
+
 fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
     let st = &g.cx.styles.table;
     let Some(n) = g.fit.cols.get(ci + 1) else { return x0 + g.fit.room };
@@ -2111,7 +2147,10 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         cc.x1 = (cc.x1 - actions_width(model, row, cx)).max(cc.x0);
     }
     let placed = cells::place(&mut cc);
-    let CellCx { marks, mut areas, partial, .. } = cc;
+    let CellCx { mut marks, mut areas, partial, .. } = cc;
+    if !tree_cell && repeats_parent(model, row, c.column) {
+        marks.retain(Mark::is_shown);
+    }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
     let spoken = placed.spoken.map(|s| Spoken { rect: cell_rect, ..s });
     CellOut { column: c.column, pinned: c.pinned, marks, areas, spoken, art: placed.art, partial }

@@ -47,7 +47,7 @@ impl Family for TimeChart {
     }
 
     fn natural(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> Option<widget_core::natural::Natural> {
-        (missing_year(model, state).is_none() && !marks::says_nothing(layout)).then_some(widget_core::natural::Natural::FILLS)
+        (missing_year(model, state).is_none() && !marks::says_nothing(layout)).then_some(widget_core::natural::Natural::chart(layout.max_aspect))
     }
 
     fn marks(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {

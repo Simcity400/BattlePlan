@@ -4455,32 +4455,28 @@ impl Shell {
         crate::catalogue::lent(self.app.pages().catalogue(), expanded, &shown, drilling.country(), crate::dashboard::COMPANION)
     }
 
-    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, tile: scene_marks::Rect, area: scene_marks::Rect, gap: f32) -> (scene_marks::Rect, Option<(app_state::layout::Placement, scene_marks::Rect)>) {
+    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, area: scene_marks::Rect, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
         use widget_core::natural::{Details, Pane, Plate, Room};
         let Some(expansion) = expansion else {
             self.plate = None;
             if let Some(old) = self.reserved.take() {
-                self.dashboard.set_reserve(old, None);
+                self.dashboard.set_plate(old, None);
             }
-            return (area, None);
+            return None;
         };
         let lent = self.lent(expansion.placement);
-        let room = Room { area: (area.width(), area.height()), tile: (tile.width(), tile.height()), lends: lent.is_some(), details: Some(Details::of(&self.styles.details)), gap };
+        let room = Room { area: (area.width(), area.height()), column_least: self.styles.frame.tile_width, lends: lent.is_some(), details: Some(Details::of(&self.styles.details)), gap };
         let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
         let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
         self.plate = Some((expansion.placement, plate));
-        let reserve = plate.and_then(Plate::reserve).filter(|_| expansion.grow >= 1.0 && expansion.others <= 0.0);
+        let settled = expansion.grow >= 1.0 && expansion.others <= 0.0;
+        let given = plate.map(|plate| if settled { plate } else { plate.unpaned() });
         if let Some(old) = self.reserved.filter(|&old| old != expansion.placement) {
-            self.dashboard.set_reserve(old, None);
+            self.dashboard.set_plate(old, None);
         }
-        self.dashboard.set_reserve(expansion.placement, reserve);
+        self.dashboard.set_plate(expansion.placement, given);
         self.reserved = Some(expansion.placement);
-        let settled = match plate {
-            Some(Plate::Tile(width, height)) => scene_marks::Rect::from_size(area.x0, area.y0, width, height),
-            _ => area,
-        };
-        let pane = reserve.filter(|(_, pane)| *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)));
-        (settled, pane)
+        given.and_then(Plate::reserve).filter(|(_, pane)| *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)))
     }
 
     fn dashboard_source(&mut self, role: Role, hour: i32, grouped: bool) -> Option<crate::export::Source> {
@@ -4540,14 +4536,14 @@ impl Shell {
         let tile = expansion.and_then(|expansion| owned_rects.as_ref()?.get(&expansion.placement).copied());
         let (edge, offset) = (inset * ppp, self.dashboard.offset());
         let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + offset, area.x1 - edge, area.y1 + offset).round();
-        let (settled, companion) = self.expanded_plate(expansion.filter(|_| tile.is_some()), tile.unwrap_or(full), full, inset * ppp);
+        let companion = self.expanded_plate(expansion.filter(|_| tile.is_some()), full, inset * ppp);
         let solo = if let Some(expansion) = expansion
             && let Some(rects) = owned_rects.as_mut()
             && let Some(tile) = tile
         {
             let at = |from: f32, to: f32| (from + (to - from) * expansion.grow).round();
-            let viewport = scene_marks::Rect::new(at(tile.x0, settled.x0), at(tile.y0, settled.y0), at(tile.x1, settled.x1), at(tile.y1, settled.y1));
-            let layout = scene_marks::Rect::from_size(viewport.x0, viewport.y0, settled.width(), settled.height());
+            let viewport = scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1));
+            let layout = scene_marks::Rect::from_size(viewport.x0, viewport.y0, full.width(), full.height());
             rects.insert(expansion.placement, layout);
             if let Some((_, band)) = &companion {
                 rects.insert(crate::dashboard::COMPANION, *band);

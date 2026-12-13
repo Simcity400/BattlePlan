@@ -377,6 +377,7 @@ pub struct ChartLayout {
     pub under: Option<Box<ChartLayout>>,
     pub readout: Option<Readout>,
     pub stamps: Stamps,
+    pub max_aspect: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -1830,6 +1831,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             None => r,
         }),
         stamps,
+        max_aspect: cx.styles.time_chart.max_aspect,
     };
     if layout.months.is_some() {
         layout.stamps.chunks.clear();

@@ -14,6 +14,9 @@ const ONE_READING: &[&str] = &["national-focus", "general-career"];
 
 const SHORT: &[(&str, u16)] = &[
     ("campaign-clock", 7),
+    ("clock-changes", 7),
+    ("command-power-spending", 7),
+    ("construction-spending", 7),
     ("fuel-branches", 7),
     ("faction-strength", 7),
     ("war-goals", 7),
@@ -24,6 +27,22 @@ const SHORT: &[(&str, u16)] = &[
     ("bombing-damage", 8),
     ("raid-tally", 7),
     ("volunteers", 7),
+    ("nuclear-arsenal", 7),
+    ("minefields", 7),
+    ("refits", 7),
+    ("resource-balance", 8),
+    ("international-market", 8),
+    ("dockyard-spending", 8),
+    ("war-contribution", 8),
+    ("wars", 8),
+    ("air-missions", 8),
+    ("operatives-roster", 8),
+    ("espionage-log", 8),
+    ("raid-log", 8),
+    ("general-career", 8),
+    ("equipment-losses", 8),
+    ("division-equipment", 8),
+    ("division-service-record", 8),
     ("national-spirits", 11),
 ];
 
@@ -657,6 +676,9 @@ const SIBLINGS: &[((&str, &str), (&str, &str))] = &[
     (("trade-flows", "flow"), ("trade-flows", "table")),
     (("bombing-damage", "default"), ("bombing-damage-breakdown", "parts")),
     (("campaign-clock", "default"), ("clock-changes", "default")),
+    (("command-power", "default"), ("command-power-spending", "default")),
+    (("lend-lease-balance", "default"), ("lend-lease-agreements", "default")),
+    (("political-power-spending-breakdown", "parts"), ("political-power-spending", "default")),
 ];
 
 pub fn companion(view: &ViewRef) -> Option<ViewRef> {
@@ -881,7 +903,9 @@ mod tests {
         assert_eq!(of("faction-strength", "race"), pair("faction-strength", "lines"));
         assert_eq!(of("dockyard-spending", "parts"), pair("dockyard-spending", "months"), "a breakdown with months has them");
         assert_eq!(of("war-contribution", "sides"), pair("war-contribution", "measure"), "a kind whose views are all at the hour lends the named sibling that shows other figures");
-        assert_eq!(of("political-power-spending-breakdown", "parts"), None, "a mosaic is the same hour laid otherwise, not more of the reading");
+        assert_eq!(of("political-power-spending-breakdown", "parts"), pair("political-power-spending", "default"), "a mosaic of one hour lends the spending table that names each country's costs");
+        assert_eq!(of("command-power", "default"), pair("command-power-spending", "default"), "a chart with no reading at the hour lends what its points were spent on");
+        assert_eq!(of("lend-lease-balance", "default"), pair("lend-lease-agreements", "default"), "a balance lends the agreements it sums");
         assert_eq!(of("campaign-clock", "default"), pair("clock-changes", "default"), "a kind of one view lends its named partner");
         assert_eq!(of("bombing-damage", "default"), pair("bombing-damage-breakdown", "parts"));
         assert_eq!(of("who-spies-on-whom", "pairs"), None, "a sibling is named one way where only one way shows more");

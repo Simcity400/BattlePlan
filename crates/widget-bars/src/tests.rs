@@ -242,12 +242,32 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     let capped = b.build().unwrap();
     let page = layout_of(&kit, &capped, None, 1600.0, 180.0);
     let g = &page.geo;
-    assert!(g.plot_right - g.plot_left <= kit.styles.bars.plot_max_width + 0.5, "a page-wide butterfly keeps a reading width: {} px", g.plot_right - g.plot_left);
+    assert!(g.plot_right - g.plot_left <= kit.styles.bars.track_max_width + 0.5, "a page-wide butterfly keeps a reading width: {} px", g.plot_right - g.plot_left);
     assert!(g.pair_x - g.plot_right <= g.gap + 0.5 && g.readout_x - (g.pair_x + g.gutter_right) <= g.gap + 0.5, "its right figures and ratio stay beside the bars: {g:?}");
     let body = canvas(&kit, 1600.0, 180.0);
     let wide = page.natural.width.expect("a butterfly held to its reading width says how wide it is");
     assert!(wide >= g.readout_x + g.readout_w - body.x0 && wide < body.width() / 2.0, "its natural width is the capped content, not the page: {wide} of {}", body.width());
-    assert_eq!(layout_of(&kit, &capped, None, 600.0, 180.0).natural.width, None, "one narrower than its reading width fills the width it is given");
+    assert_eq!(layout_of(&kit, &capped, None, 600.0, 180.0).natural.width, Some(wide), "one narrower than its reading width still wants it, so a column laid at its natural width keeps it");
+}
+
+#[test]
+fn a_page_wide_race_keeps_its_bars_at_a_reading_length_with_each_figure_beside_its_bar() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    for (slot, (tag, value)) in [("GER", 564), ("USA", 520), ("ITA", 286)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let m = b.build().unwrap();
+    let page = layout_of(&kit, &m, None, 1600.0, 200.0);
+    let g = &page.geo;
+    assert!(g.plot_right - g.plot_left <= kit.styles.bars.track_max_width + 0.5, "a race across a page keeps a reading length: {} px", g.plot_right - g.plot_left);
+    assert!((g.right - g.plot_right - g.gutter_right).abs() < 0.5 && g.right < 800.0, "its figures keep their gutter beside the held bars, not at the page's edge: {g:?}");
+    let body = canvas(&kit, 1600.0, 200.0);
+    let wide = page.natural.width.expect("a race held to its reading length says how wide it is");
+    assert!(wide < body.width() / 2.0 && wide >= g.right - body.x0, "so the room past its figures goes to a companion or a centred column: {wide}");
+    let at = |w: f32| layout_of(&kit, &m, None, w, 200.0).natural.width;
+    assert_eq!(at(wide + 2.0 * kit.styles.bars.pad_x), Some(wide), "laid at its natural width it wants the same width, so the plate never flips between a column and the whole");
+    assert_eq!(at(400.0), Some(wide), "a tile narrower than its reading length still wants it");
 }
 
 #[test]
@@ -773,7 +793,7 @@ fn net_bars_show_the_in_out_pair_when_wide() {
     assert_eq!(shown_as(&m, &narrow.layout, "oil", "in"), None);
     let page = layout_of(&kit, &m, None, 1600.0, 240.0);
     let g = &page.geo;
-    assert!(g.plot_right - g.plot_left <= kit.styles.bars.plot_max_width + 0.5, "a page-wide net bar keeps a reading width: {} px", g.plot_right - g.plot_left);
+    assert!(g.plot_right - g.plot_left <= kit.styles.bars.track_max_width + 0.5, "a page-wide net bar keeps a reading width: {} px", g.plot_right - g.plot_left);
     assert!(g.readout_x - g.plot_right <= kit.styles.bars.net_gap + 0.5 && g.pair_x - (g.readout_x + g.readout_w) <= kit.styles.bars.net_gap + 0.5, "its net, in and out columns stay beside the bars, not at the far edge: {g:?}");
 }
 
@@ -3176,6 +3196,9 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty top race states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
+    let page = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 1600.0, 800.0)).scene.semantics();
+    let dated = format!("No Country Above Zero {}", widget_core::date::format_day(m.hour));
+    assert!(page.iter().any(|n| n.role == Role::Status && n.name == dated), "an expanded empty body says the date it is empty at: {page:?}");
 
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
     custom.empty("No threat contributions yet at this date.");
