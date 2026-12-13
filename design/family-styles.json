@@ -1455,6 +1455,7 @@
   "ribbonOpacity": 0.62,
   "ribbonHoverOpacity": 0.9,
   "othersOpacity": 0.45,
+  "unfollowedOpacity": 0.35,
   "ribbonCurvature": 0.5,
   "nameFont": "type-key",
   "nameStrongFont": "type-label-strong",

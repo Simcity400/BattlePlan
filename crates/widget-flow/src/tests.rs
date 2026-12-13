@@ -1974,3 +1974,40 @@ fn a_top_cut_by_the_room_says_how_many_are_drawn() {
     let (named, said) = shown(846.0, 600.0);
     assert_eq!((named, said), (10, None), "a frame that holds the whole Top leaves the chip as chosen");
 }
+
+#[test]
+fn at_rest_the_followed_country_s_links_stand_out_and_a_hover_lifts_the_rest() {
+    let kit = Kit::new();
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    for (k, name) in [("A", "Alpha"), ("B", "Beta")] {
+        let node = b.node(k, Side::Left, Who::named(name));
+        if k == "A" {
+            node.held();
+        }
+    }
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.node("S", Side::Right, Who::named("Sender"));
+    b.edge("A", "R", known(10));
+    b.edge("B", "S", known(10));
+    let m = b.build().unwrap().into_model();
+    let alpha = |state: &FlowState, t: &FlowTarget| {
+        let d = draw_with(&kit, &m, None, state, Rect::new(0.0, 0.0, 640.0, 300.0));
+        placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None }).expect("a drawn link")
+    };
+    let rest = FlowState::default();
+    assert!(alpha(&rest, &ribbon("B", "S")) < alpha(&rest, &ribbon("A", "R")), "a link the followed country neither sends nor receives fades at rest");
+    let mut hovered = FlowState::default();
+    hovered.list.hover = Some(ribbon("B", "S"));
+    assert!(alpha(&hovered, &ribbon("B", "S")) >= alpha(&rest, &ribbon("A", "R")), "a hovered link is lit whoever it belongs to");
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("B", Side::Left, Who::named("Beta"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.node("S", Side::Right, Who::named("Sender"));
+    b.edge("A", "R", known(10));
+    b.edge("B", "S", known(10));
+    let unfollowed = b.build().unwrap().into_model();
+    let d = draw(&kit, &unfollowed, 640.0, 300.0);
+    let ink = |t: &FlowTarget| placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None });
+    assert_eq!(ink(&ribbon("B", "S")), ink(&ribbon("A", "R")), "with no followed country drawn, every link rests alike");
+}

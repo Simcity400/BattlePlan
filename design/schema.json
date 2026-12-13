@@ -1172,6 +1172,7 @@
    "ribbonOpacity",
    "ribbonHoverOpacity",
    "othersOpacity",
+   "unfollowedOpacity",
    "ribbonCurvature",
    "nameFont",
    "nameStrongFont",

@@ -489,6 +489,7 @@ struct Ctxs<'a, 'b> {
     state: &'a FlowState,
     senders: &'a Dealt<RowKey>,
     alike: &'a [RowKey],
+    followed: &'a [&'a End],
 }
 
 fn bar_rect(x: f32, w: f32, g: &NodeGeo, h: f32) -> Rect {
@@ -724,7 +725,8 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let target = FlowTarget::Ribbon(link.from.clone(), link.to.clone());
     let lit = lens(c.state).is_some_and(|t| t == &target || matches!(t, FlowTarget::Node(e) if target.touches(e)));
     let others = matches!(link.from, End::Others(_)) || matches!(link.to, End::Others(_));
-    let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 };
+    let unfollowed = lens(c.state).is_none() && !c.followed.is_empty() && !c.followed.iter().any(|f| *f == &link.from || *f == &link.to);
+    let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 } * if unfollowed { st.unfollowed_opacity } else { 1.0 };
     let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
     let now = Ends { a: g.a, b: g.b, width: g.band };
     let then = c.then.filter(|(_, r)| glides(value, &r.links[l])).map(|(t, _)| t.links[l]).map(|t| Ends { a: t.a, b: t.b, width: t.band });
@@ -1079,7 +1081,8 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         });
         let senders = senders(model, &cols, &plan, cx);
         let alike = alike(model, &cols, &plan, &senders, cx);
-        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders, alike: &alike };
+        let followed: Vec<&End> = plan.entries.iter().filter(|e| matches!(&e.end, End::Node(k) if model.nodes.position(k).is_some_and(|i| model.nodes.cell(i, cols.held).int().is_some_and(|h| h != 0)))).map(|e| &e.end).collect();
+        let c = Ctxs { model, cols: &cols, ix: &ix, plan: &plan, now: &now, geo: &geo, then: next_geo.as_ref().map(|g| (&g.0, &g.2)), columns: &columns, cx, state, senders: &senders, alike: &alike, followed: &followed };
         let next_pair = next.zip(next_geo.as_ref().map(|g| &g.1));
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();

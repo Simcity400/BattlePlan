@@ -6384,6 +6384,7 @@ pub struct FlowStyle {
     pub ribbon_opacity: f32,
     pub ribbon_hover_opacity: f32,
     pub others_opacity: f32,
+    pub unfollowed_opacity: f32,
     pub ribbon_curvature: f32,
     pub name_font: TypeRole,
     pub name_strong_font: TypeRole,
@@ -6430,6 +6431,7 @@ impl FlowStyle {
         ribbon_opacity: 0.62,
         ribbon_hover_opacity: 0.9,
         others_opacity: 0.45,
+        unfollowed_opacity: 0.35,
         ribbon_curvature: 0.5,
         name_font: TypeRole::Key,
         name_strong_font: TypeRole::LabelStrong,
@@ -6476,6 +6478,7 @@ impl FlowStyle {
             ribbon_opacity: d.ribbon_opacity,
             ribbon_hover_opacity: d.ribbon_hover_opacity,
             others_opacity: d.others_opacity,
+            unfollowed_opacity: d.unfollowed_opacity,
             ribbon_curvature: d.ribbon_curvature,
             name_font: d.name_font,
             name_strong_font: d.name_strong_font,
@@ -6497,7 +6500,7 @@ impl FlowStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("flow", &["labelWidthMin", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark", "litEdgeMark"])?;
+        let t = r.family("flow", &["labelWidthMin", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "unfollowedOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark", "litEdgeMark"])?;
         Ok(Self {
             label_width_min: t.real("labelWidthMin")?,
             name_min_width: t.real("nameMinWidth")?,
@@ -6524,6 +6527,7 @@ impl FlowStyle {
             ribbon_opacity: t.real("ribbonOpacity")?,
             ribbon_hover_opacity: t.real("ribbonHoverOpacity")?,
             others_opacity: t.real("othersOpacity")?,
+            unfollowed_opacity: t.real("unfollowedOpacity")?,
             ribbon_curvature: t.real("ribbonCurvature")?,
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             name_strong_font: t.role("nameStrongFont", &TypeRole::ALL, TypeRole::name)?,
