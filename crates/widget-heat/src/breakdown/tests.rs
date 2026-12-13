@@ -547,7 +547,7 @@ fn the_foot_holds_the_total_and_a_lower_bound_is_marked() {
     b.part("laws", plain("Laws"), spent(300));
     let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
     let warn = crate::breakdown::layout::Ink::of(&cx).warn;
-    let dots = p.layout().unwrap().list.as_ref().map_or(0, |list| list.rows.iter().flat_map(|r| &r.marks).filter(|m| matches!(m, crate::breakdown::layout::Mark::Fill { colour, .. } if *colour == warn)).count());
+    let dots = p.layout().unwrap().list.as_ref().map_or(0, |list| list.rows.iter().flat_map(|r| &r.marks).filter(|m| matches!(m, crate::breakdown::layout::Mark::Partial { colour, .. } if *colour == warn)).count());
     assert_eq!(dots, 0, "a lower bound's row draws its figure bare: the foot says Part Not Recorded once (ADR 1422)");
 
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Taken", Format::Integer);

@@ -34,6 +34,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
             }
         }
         Mark::Ring { rect, colour, width, radius } => out.b.rect(key, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(*radius).stroke(*width, *colour)),
+        Mark::Partial { rect, colour } => widget_core::paint::partial_cue(out, key, *rect, *colour, cx),
         Mark::Focus { rect } => focus_ring(out, key, *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
@@ -80,6 +81,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Band { .. } => "band",
         Mark::Fill { .. } => "fill",
         Mark::Ring { .. } => "ring",
+        Mark::Partial { .. } => "partial",
         Mark::Focus { .. } => "focus",
         Mark::Rule { .. } => "rule",
         Mark::Hatch { .. } => "hatch",

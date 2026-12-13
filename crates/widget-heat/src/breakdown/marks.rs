@@ -39,6 +39,7 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
             out.b.node_in(Node::new(*key, Role::ListItem, *rect).name(name.clone()).value(value.clone(), value.clone()), list_key());
         }
         Mark::Outline { key, rect, colour, radius } => out.b.rect(*key, *rect, &widget_core::paint::outline_in(cx, *colour, *radius)),
+        Mark::Partial { key, rect, colour } => widget_core::paint::partial_cue(out, *key, *rect, *colour, cx),
         Mark::Toggle { key, rect, name, id, hidden } => {
             out.node(widget_core::legend_toggle::node(*key, *rect, name, id, *hidden));
         }

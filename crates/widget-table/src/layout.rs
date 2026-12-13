@@ -200,6 +200,7 @@ pub enum Mark {
     Band { rect: Rect, role: ColourRole },
     Fill { rect: Tween<Rect>, colour: Color, radius: f32, is_bar: bool },
     Ring { rect: Rect, colour: Color, width: f32, radius: f32 },
+    Partial { rect: Rect, colour: Color },
     Focus { rect: Rect },
     Rule { rect: Rect, role: ColourRole },
     Hatch { rect: Rect },

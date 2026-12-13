@@ -37,6 +37,7 @@ pub fn emit(out: &mut Out<CardTarget>, key: Key, marks: &[Mark], within: Key, cx
         match m {
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Fill { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
+            Mark::Partial { rect, ink } => widget_core::paint::partial_cue(out, k, *rect, *ink, cx),
             Mark::Ring { rect, width, ink } => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(f32::midpoint(rect.width(), 0.0)).stroke(*width, *ink)),
             Mark::Line { from, to, width, ink } => out.b.line(k, (*from, *to), *width, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),

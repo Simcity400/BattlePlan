@@ -63,6 +63,7 @@ pub enum Mark {
     Text { origin: Point, text: ShapedText, ink: Color },
     Fill { rect: Rect, radius: f32, ink: Color },
     Ring { rect: Rect, width: f32, ink: Color },
+    Partial { rect: Rect, ink: Color },
     Line { from: Point, to: Point, width: f32, ink: Color },
     Art { rect: Rect, art: Art, radius: f32 },
     Emblem { rect: Rect, art: Art },
@@ -158,7 +159,7 @@ impl Pen<'_, '_> {
         let st = &self.cx.styles.card;
         let d = st.partial_dot;
         let rect = Rect::from_size((end + st.partial_dot_gap).round(), (cy - f32::midpoint(d, 0.0)).round(), d, d);
-        self.marks.push(Mark::Fill { rect, radius: f32::midpoint(d, 0.0), ink: self.ink(st.partial_mark) });
+        self.marks.push(Mark::Partial { rect, ink: self.ink(st.partial_mark) });
     }
 
     fn figure(&mut self, slot: Rect, f: &Formatted, style: (TypeRole, Color), field: Field, right: bool) -> (f32, f32) {

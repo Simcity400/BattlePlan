@@ -262,7 +262,7 @@ impl Pen<'_, '_> {
         let card = &self.cx.styles.card;
         let d = card.partial_dot;
         let rect = Rect::from_size((x + card.partial_dot_gap).round(), (top + f32::midpoint(height, -d)).round(), d, d);
-        self.marks.push((ROW, Mark::Fill { rect: rect.into(), colour: self.cx.ink(card.partial_mark), radius: f32::midpoint(d, 0.0), is_bar: false }));
+        self.marks.push((ROW, Mark::Partial { rect, colour: self.cx.ink(card.partial_mark) }));
     }
 }
 

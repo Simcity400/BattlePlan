@@ -1,6 +1,6 @@
 use std::hash::Hash;
 
-use scene_marks::{Key, Node, Point, Rect, RectStyle, Role, ShapedText};
+use scene_marks::{Key, Node, Point, Rect, Role, ShapedText};
 
 use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
@@ -10,6 +10,7 @@ pub use widget_data::frame::{BACK_TO, Drill, Foot, NOT_RECORDED_KEY, Scope, TOTA
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
+const SAID: &str = " \u{b7} ";
 pub const COUNTRIES: (&str, &str) = ("Country", "Countries");
 
 pub fn counted(rows: usize, top: Option<u32>, (one, many): (&str, &str)) -> String {
@@ -20,12 +21,75 @@ pub fn counted(rows: usize, top: Option<u32>, (one, many): (&str, &str)) -> Stri
     }
 }
 
+const TOP: &str = "Top";
+const OF: &str = "Of";
+const IN_ALL: &str = "In All";
+
 pub fn total_of_all(total: &Total, rows: usize, top: Option<u32>) -> Total {
     let unit = match top.map(|t| t as usize).filter(|&t| t < rows) {
-        Some(_) => Some(std::sync::Arc::from(total.unit.as_deref().map_or_else(|| format!("In All {}", count_words(rows)), |unit| format!("{unit} In All {}", count_words(rows))))),
+        Some(_) => Some(std::sync::Arc::from(total.unit.as_deref().map_or_else(|| format!("{IN_ALL} {}", count_words(rows)), |unit| format!("{unit} {IN_ALL} {}", count_words(rows))))),
         None => total.unit.clone(),
     };
     Total { unit, ..total.clone() }
+}
+
+fn is_count(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit() || c == ',')
+}
+
+fn untailed(total: &Total) -> Total {
+    let Some(unit) = total.unit.as_deref() else { return total.clone() };
+    let kept = match unit.strip_prefix(IN_ALL).and_then(|rest| rest.strip_prefix(' ')) {
+        Some(n) if is_count(n) => None,
+        _ => match unit.rsplit_once(&format!(" {IN_ALL} ")) {
+            Some((base, n)) if is_count(n) => Some(std::sync::Arc::from(base)),
+            _ => return total.clone(),
+        },
+    };
+    Total { unit: kept, ..total.clone() }
+}
+
+fn count_folds(phrase: &str) -> Vec<String> {
+    let parsed = phrase.strip_prefix(TOP).and_then(|rest| rest.strip_prefix(' ')).and_then(|rest| rest.split_once(&format!(" {OF} "))).and_then(|(top, rest)| {
+        let (n, _) = rest.split_once(' ')?;
+        (is_count(top) && is_count(n)).then_some((top, n))
+    });
+    match parsed {
+        Some((top, n)) => vec![phrase.to_owned(), format!("{TOP} {top} {OF} {n}"), format!("{TOP} {top}")],
+        None => vec![phrase.to_owned()],
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Fold {
+    scope: Option<String>,
+    total: Option<Total>,
+    short: bool,
+}
+
+fn folds(scope: Option<&str>, total: Option<&Total>) -> Vec<Fold> {
+    let keyed = scope.map(widget_data::frame::keyed);
+    let rekeyed = |own: &str| {
+        let k = keyed.expect("a fold of a scope");
+        let keys = [(k.dash, NOT_RECORDED_KEY), (k.part, widget_data::frame::PART_NOT_RECORDED)].into_iter().filter_map(|(on, key)| on.then_some(key));
+        std::iter::once(own).filter(|o| !o.is_empty()).chain(keys).collect::<Vec<_>>().join(SAID)
+    };
+    let phrases: Vec<&str> = keyed.map(|k| k.own.split(SAID).filter(|p| !p.is_empty()).collect()).unwrap_or_default();
+    let (first, rest) = phrases.split_first().map_or(("", &[][..]), |(first, rest)| (*first, rest));
+    let counts: Vec<Option<String>> = match keyed {
+        None => vec![None],
+        Some(_) => count_folds(first).into_iter().map(|c| Some(rekeyed(&std::iter::once(c.as_str()).chain(rest.iter().copied()).collect::<Vec<_>>().join(SAID)))).collect(),
+    };
+    let last = counts.last().cloned().flatten();
+    let shortest = count_folds(first).pop().unwrap_or_default();
+    let trailing = (0..rest.len()).rev().map(|kept| Some(rekeyed(&std::iter::once(shortest.as_str()).chain(rest[..kept].iter().copied()).collect::<Vec<_>>().join(SAID))));
+    let (whole, cut) = (total.cloned(), total.map(untailed));
+    let mut out = vec![Fold { scope: counts[0].clone(), total: whole, short: false }];
+    out.extend(counts.iter().map(|scope| Fold { scope: scope.clone(), total: cut.clone(), short: false }));
+    out.push(Fold { scope: last, total: cut.clone(), short: true });
+    out.extend(trailing.map(|scope| Fold { scope, total: cut.clone(), short: true }));
+    out.dedup();
+    out
 }
 
 #[derive(Clone, Copy, Debug, Hash)]
@@ -94,7 +158,7 @@ pub(crate) fn foot_on_title<T: Hash + Clone>(out: &mut Out<T>, content: &FootCon
     let area = Rect::new(*x, 0.0, x + title.width, f.header_height);
     if content.part.is_some() || content.dash.is_some() || content.total.is_some_and(|t| t.reason().is_some()) {
         let left = layout.grip.or(layout.back).or(layout.icon).map_or(*x, |r| r.x0);
-        let dot = warning_dot(out, Key::of(("frame", "scope", "dot")), f32::midpoint(left, -f.foot_dot_size).max(0.0), area, f, cx);
+        let dot = partial_mark(out, Key::of(("frame", "scope", "dot")), f32::midpoint(left, -f.foot_dot_size).max(0.0), area, f, cx);
         out.hit_frame(FrameControl::Scope, dot);
     }
     if !title.truncated && layout.back.is_none() {
@@ -130,64 +194,73 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
     let row_h = f.foot_row_height.min(band.height());
     let last = Rect::new(band.x0, band.y1 - row_h, band.x1, band.y1);
     let mut placed = FootPlaced { band: Some(band), ..FootPlaced::default() };
-    let left = match content.total {
+    let scope = content.left();
+    let beside = scope.as_ref().filter(|_| content.path.is_none()).map(|s| s.text.as_str());
+    let crumb = content.path.and_then(|d| d.path.last()).map_or(0.0, |name| cx.text.width(name, &cx.ty(f.foot_font)) + f.foot_slot_gap);
+    let steps = folds(beside, content.total);
+    let fits = |fold: &Fold| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, cx)) <= last.width();
+    let chosen = steps.iter().find(|fold| fits(fold)).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
+    let left = match &chosen.total {
         Some(t) => {
-            let area = total(out, t, last, cx);
+            let area = total(out, t, chosen.short, last, cx);
             placed.total = Some(area);
             area.x0 - f.foot_slot_gap
         }
         None => last.x1,
     };
     let left_slot = Rect::new(last.x0, last.y0, left.max(last.x0), last.y1);
-    match (content.path, content.left()) {
+    match (content.path, scope) {
         (Some(drill), scope) => {
             placed.collapsed = crumbs(out, drill, content.title, content.share, left_slot, hover, cx);
             if let Some(scope) = scope {
                 let above = Rect::new(band.x0, (last.y0 - row_h).max(band.y0), band.x1, last.y0);
-                placed.scope = scoped(out, &scope, above, cx);
+                let alone = folds(Some(&scope.text), None);
+                let shown = alone.iter().filter_map(|fold| fold.scope.as_deref()).find(|s| scope_width(s, cx) <= above.width()).or_else(|| alone.last().and_then(|fold| fold.scope.as_deref())).unwrap_or(&scope.text);
+                placed.scope = scoped(out, shown, &scope, above, cx);
             }
         }
-        (None, Some(scope)) => placed.scope = scoped(out, &scope, left_slot, cx),
+        (None, Some(scope)) => placed.scope = scoped(out, chosen.scope.as_deref().unwrap_or(&scope.text), &scope, left_slot, cx),
         (None, None) => {}
     }
     (rest, placed)
 }
 
-fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx<'_>) -> Option<Rect> {
+fn scope_width(shown: &str, cx: &Ctx<'_>) -> f32 {
+    let f = &cx.styles.frame;
+    let keyed = widget_data::frame::keyed(shown);
+    let width = |text: &str| cx.text.width(text, &cx.ty(f.foot_font));
+    let parts = [(!keyed.own.is_empty()).then(|| width(keyed.own)), keyed.dash.then(|| width(NOT_RECORDED_KEY)), keyed.part.then_some(f.foot_dot_size)];
+    let drawn: Vec<f32> = parts.into_iter().flatten().collect();
+    drawn.iter().sum::<f32>() + f.foot_word_gap * drawn.len().saturating_sub(1) as f32
+}
+
+fn scoped<T: Hash + Clone>(out: &mut Out<T>, shown: &str, scope: &Scope, rect: Rect, cx: &Ctx<'_>) -> Option<Rect> {
     let f = &cx.styles.frame;
     let room = rect.width().max(0.0);
-    let full = cx.fit_label(&scope.text, f.foot_font, room);
-    let keyed = widget_data::frame::keyed(&scope.text);
-    let truncated = full.truncated;
-    let marked = (keyed.part && !keyed.own.is_empty()) || (truncated && (keyed.dash || keyed.part));
-    let dot = marked && keyed.part && room >= f.foot_dot_size;
-    let dot_w = if dot { f.foot_dot_size + f.foot_word_gap } else { 0.0 };
-    let key = (marked && keyed.dash).then(|| cx.fit_label(NOT_RECORDED_KEY, f.foot_font, (room - dot_w).max(0.0))).filter(|k| !k.truncated && k.width > 0.0);
-    let key_w = key.as_ref().map_or(0.0, |k| k.width);
-    let t = if marked {
-        let gap = if key.is_some() { f.foot_word_gap } else { 0.0 };
-        cx.fit_label(keyed.own, f.foot_font, (room - dot_w - key_w - gap).max(0.0))
-    } else {
-        full
-    };
-    if t.width <= 0.0 && !dot && key.is_none() {
+    let keyed = widget_data::frame::keyed(shown);
+    let cue = keyed.part && room >= f.foot_dot_size;
+    let key = keyed.dash.then(|| cx.shape(NOT_RECORDED_KEY, f.foot_font, None)).filter(|k| k.width <= room);
+    let reserved = if cue { f.foot_dot_size + f.foot_word_gap } else { 0.0 } + key.as_ref().map_or(0.0, |k| k.width + f.foot_word_gap);
+    let t = cx.fit_whole(keyed.own, f.foot_font, (room - reserved).max(0.0));
+    if t.width <= 0.0 && !cue && key.is_none() {
         return None;
     }
+    let after = |end: f32| if end > rect.x0 { end + f.foot_word_gap } else { rect.x0 };
+    out.b.text(Key::of(("frame", "scope")), Point::new(rect.x0.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(f.foot_ink));
     let mut end = rect.x0 + t.width;
     if let Some(k) = key {
-        let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
+        let x = after(end);
         foot_word(Key::of(("frame", "scope", "key")), Point::new(x.round(), baseline(rect.y0, rect.height(), &k)), &k, cx, out);
         end = x + k.width;
     }
-    if dot {
-        let x = if end > rect.x0 { end + f.foot_word_gap } else { rect.x0 };
-        warning_dot(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
+    if cue {
+        let x = after(end);
+        partial_mark(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
         end = x + f.foot_dot_size;
     }
     let area = Rect::new(rect.x0, rect.y0, end, rect.y1);
-    out.b.text(Key::of(("frame", "scope")), Point::new(rect.x0.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(f.foot_ink));
     let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(scope.text.clone());
-    if truncated || scope.note.is_some() {
+    if t.truncated || shown != scope.text || scope.note.is_some() {
         out.hit_frame(FrameControl::Scope, area);
     }
     out.node(match &scope.note {
@@ -289,9 +362,16 @@ fn crumbs<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title: &str, s
     collapsed
 }
 
-fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<'_>) -> Rect {
+fn total_width(total: &Total, short: bool, cx: &Ctx<'_>) -> f32 {
     let f = &cx.styles.frame;
-    let words = total.words(rect.width() < f.foot_compact_width);
+    let words = total.words(short);
+    let cue = total.lower().map_or(0.0, |_| f.foot_dot_size + f.foot_word_gap);
+    words.iter().map(|(t, strong)| cx.text.width(t, &cx.ty(if *strong { f.foot_figure_font } else { f.foot_font }))).sum::<f32>() + f.foot_word_gap * words.len().saturating_sub(1) as f32 + cue
+}
+
+fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Rect, cx: &Ctx<'_>) -> Rect {
+    let f = &cx.styles.frame;
+    let words = total.words(short);
     let gap = f.foot_word_gap;
     let dot = total.lower().map_or(0.0, |_| f.foot_dot_size + gap);
     let kept = std::mem::take(&mut out.foot_words);
@@ -314,7 +394,7 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<
     }
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
     if total.lower().is_some() {
-        warning_dot(out, Key::of(("frame", "total", "dot")), rect.x1 - f.foot_dot_size, rect, f, cx);
+        partial_mark(out, Key::of(("frame", "total", "dot")), rect.x1 - f.foot_dot_size, rect, f, cx);
     }
     out.hit_frame(FrameControl::Total, area);
     let said = total.said();
@@ -322,10 +402,10 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<
     area
 }
 
-fn warning_dot<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: Rect, f: &scene_style::FrameStyle, cx: &Ctx<'_>) -> Rect {
+fn partial_mark<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: Rect, f: &scene_style::FrameStyle, cx: &Ctx<'_>) -> Rect {
     let d = f.foot_dot_size;
     let r = Rect::from_size(x.round(), (row.y0 + f32::midpoint(row.height(), -d)).round(), d, d);
-    out.b.rect(key, r, &RectStyle::fill(cx.ink(f.foot_dot_mark)).radius(d));
+    crate::paint::partial_cue(out, key, r, cx.ink(f.foot_dot_mark), cx);
     r
 }
 
@@ -502,6 +582,52 @@ mod tests {
         assert_eq!(dropped(&elsewhere, &laid(true, true)), Some(Scope { text: "Second Campaign".into(), note: None }), "a widget reading a campaign the top bar does not name says which, at every width");
         let pinned = FrameContent { time: Some(TimeChip::Pinned { hour: Some(hour) }), ..elsewhere };
         assert_eq!(dropped(&pinned, &laid(true, false)), Some(Scope { text: "Second Campaign \u{b7} Pinned 1 Jan 1941".into(), note: None }), "the campaign leads what the foot says the header does not");
+    }
+
+    #[test]
+    fn a_foot_folds_by_whole_phrases_in_one_order_and_says_a_part_not_recorded_by_its_cue_alone() {
+        use super::{Fold, Total, folds};
+        let total = |unit: Option<&str>| Total { value: crate::Value::known(crate::Fixed::integer(1_081)), format: crate::Format::Integer, unit: unit.map(std::sync::Arc::from), out: None };
+        let said = |steps: Vec<Fold>| steps.into_iter().map(|f| (f.scope.unwrap_or_default(), f.total.and_then(|t| t.unit.map(|u| u.to_string())), f.short)).collect::<Vec<_>>();
+        let step = |scope: &str, unit: Option<&str>, short: bool| (scope.to_owned(), unit.map(str::to_owned), short);
+        assert_eq!(
+            said(folds(Some("Top 10 Of 369 Countries \u{b7} By Factories"), Some(&total(Some("Factories In All 369"))))),
+            [
+                step("Top 10 Of 369 Countries \u{b7} By Factories", Some("Factories In All 369"), false),
+                step("Top 10 Of 369 Countries \u{b7} By Factories", Some("Factories"), false),
+                step("Top 10 Of 369 \u{b7} By Factories", Some("Factories"), false),
+                step("Top 10 \u{b7} By Factories", Some("Factories"), false),
+                step("Top 10 \u{b7} By Factories", Some("Factories"), true),
+                step("Top 10", Some("Factories"), true),
+            ],
+            "the Total drops its In All tail, the scope its noun and then its Of, the Total's figure shortens, and the scope's later phrases go last"
+        );
+        let keyed = said(folds(Some("Top 10 Of 74 Countries \u{b7} Part Not Recorded"), Some(&total(Some("In All 74")))));
+        assert!(keyed.iter().all(|(scope, ..)| scope.ends_with("Part Not Recorded")), "a key is never folded away: {keyed:?}");
+        assert_eq!(keyed[1].1, None, "a Total with only its tail for a unit keeps no unit");
+        assert_eq!(said(folds(Some("Every Country"), None)), [step("Every Country", None, false), step("Every Country", None, true)], "a scope that is not a count has nothing to fold");
+    }
+
+    #[test]
+    fn a_total_keeps_its_full_figure_while_it_fits_and_the_words_part_not_recorded_are_never_drawn() {
+        use super::{FootContent, Scope, Total, foot};
+        use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), crate::testing::MonoMeasure { em: 0.55 });
+        let cx = crate::Ctx::new(&tokens, &styles, &text, 0);
+        let partial = crate::Value::partial(crate::Fixed::integer(1_081), crate::Reason::from("Gaps"), crate::Bound::AtLeast);
+        let total = Total { value: partial, format: crate::Format::Integer, unit: Some("States".into()), out: None };
+        let scope = Scope { text: "Top 10 Of 369 Countries".into(), note: None };
+        let drawn = |width: f32| {
+            let mut out: crate::Out<()> = crate::Out::new();
+            let content = FootContent { title: "Territory", path: None, share: None, scope: Some(&scope), total: Some(&total), part: None, dash: None };
+            foot(&mut out, &content, scene_marks::Rect::new(0.0, 0.0, width, 100.0), None, &cx);
+            out.foot_words.iter().map(|(t, ..)| t.clone()).collect::<Vec<_>>()
+        };
+        let compact = drawn(280.0);
+        assert!(compact.iter().any(|w| w.contains("1,081")), "a compact foot keeps the full figure while it fits: {compact:?}");
+        assert!(!compact.iter().any(|w| w.contains("Not Recorded")), "the lower bound is said by its cue, never in words: {compact:?}");
+        let narrow = drawn(120.0);
+        assert!(narrow.iter().any(|w| w.contains("1.08K")), "only a foot too narrow for the figure shortens it: {narrow:?}");
     }
 
     #[test]

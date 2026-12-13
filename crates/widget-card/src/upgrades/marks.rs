@@ -90,7 +90,7 @@ fn partial_dot<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, r
     let cy = row.0 + f32::midpoint(row.1, 0.0);
     let r = f32::midpoint(st.partial_dot, 0.0);
     let left = x + st.partial_dot_gap;
-    out.b.rect(key, Rect::new(left, cy - r, left + st.partial_dot, cy + r), &RectStyle::fill(cx.ink(st.partial_mark)).radius(r));
+    widget_core::paint::partial_cue(out, key, Rect::new(left, cy - r, left + st.partial_dot, cy + r), cx.ink(st.partial_mark), cx);
     left + st.partial_dot
 }
 

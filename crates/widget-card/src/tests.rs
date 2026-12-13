@@ -1810,7 +1810,7 @@ fn a_rows_hover_card_carries_its_own_rows_in_the_games_colours() {
 }
 
 #[test]
-fn a_partial_name_is_drawn_whole_with_the_amber_dot_after_it_and_its_reason_on_hover() {
+fn a_partial_name_is_drawn_whole_with_the_partial_cue_after_it_and_its_reason_on_hover() {
     let kit = Kit::new();
     let cx = kit.cx();
     let named = || TextValue::Partial { text: Text::new("Fall Gelb").unwrap(), reason: reason("Scripted name"), bound: Bound::Partial };
@@ -1826,13 +1826,13 @@ fn a_partial_name_is_drawn_whole_with_the_amber_dot_after_it_and_its_reason_on_h
         let name = marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, .. } = mk { Some((origin.x, text.width)) } else { None }).min_by(|a, b| a.0.total_cmp(&b.0));
         let end = name.map_or(f32::NAN, |(x, w)| x + w);
         marks.iter().filter_map(|mk| match mk {
-            crate::Mark::Fill { rect, ink, .. } if *ink == cx.ink(st.partial_mark) => Some((*rect, end)),
+            crate::Mark::Partial { rect, ink } if *ink == cx.ink(st.partial_mark) => Some((*rect, end)),
             _ => None,
         }).collect()
     };
     for key in ["lead", "row"] {
         let found = dots(key);
-        assert_eq!(found.len(), 1, "{key}: one amber dot");
+        assert_eq!(found.len(), 1, "{key}: one partial cue");
         let (dot, end) = found[0];
         assert!((dot.x0 - end - st.partial_dot_gap).abs() <= 1.0 && dot.width() == st.partial_dot, "{key}: the dot follows the name by its gap: {dot:?} after {end}");
         let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from(key))).unwrap();

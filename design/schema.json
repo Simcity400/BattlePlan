@@ -349,7 +349,7 @@
    "footSlotGap",
    "footWordGap",
    "footDotSize",
-   "footCompactWidth",
+   "partialCueStroke",
    "footFont",
    "footFigureFont",
    "footInk",
