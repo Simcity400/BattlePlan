@@ -69,7 +69,7 @@ pub static DEFAULT: View = View {
 const GAINED: &str = "Gained";
 const BURNED: &str = "Burned";
 const PER_DAY: &str = "Fuel Per Day";
-const NOTHING: &str = "Nothing";
+const NOTHING: &str = "Total";
 const NO_DAY: &str = "No fuel day recorded";
 const NOT_A_VALUE: &str = "economy.fuel-day holds no figure here";
 

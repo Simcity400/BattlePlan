@@ -540,6 +540,8 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert_eq!(parent(&carbine_key).as_deref(), Some(group), "a current design sits under its category");
     assert_eq!(parent(&cannon_key).as_deref(), Some(folded.as_str()), "an obsolete design is folded under its category's obsolete row");
     assert_eq!(parent(&folded).as_deref(), Some(group));
+    let at = |key: &str| keys.iter().position(|k| *k == key).unwrap();
+    assert!(at(&carbine_key) < at(&folded), "the obsolete row closes its category, after every current design, so no current design reads as obsolete");
     assert!(model.columns().iter().all(|c| &*c.key != designs::EQUIPMENT.key && &*c.key != designs::STATE.key), "the type and state are hover facts, not columns");
     for (key, variant) in [(&carbine_key, CARBINE), (&cannon_key, CANNON)] {
         assert_eq!(linked(&model, key), Some((designs_view::DETAIL.to_owned(), format!("design:{variant}"))), "a design row opens the equipment designer for its variant");
@@ -652,6 +654,11 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
     let keys = widget_models::table::default_sorted_keys(&model);
     assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");
+    let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    let at = |key: &str| columns.iter().position(|c| *c == key);
+    assert!(at(organisations::POINTS.key) < at(organisations::TRAITS.key), "unspent points come before traits, so they show while room is short: {columns:?}");
+    let every_unset = (0..h0.table.len()).filter(|&row| h0.table.rows()[row].key.as_str().starts_with("KQA#")).all(|row| matches!(h0.table.cell(row, h0.table.column(organisations::POLICY.key).unwrap()), Cell::Text(TextValue::Known(t)) if t.as_str() == "None"));
+    assert_eq!(at(organisations::POLICY.key).is_none(), every_unset, "a policy column that would read None on every row is left out");
     for (key, organisation) in [(&foundry_key, FOUNDRY), (&guild_key, DOCKYARD_GUILD)] {
         assert_eq!(linked(&model, key), Some((organisations_view::DETAIL.to_owned(), format!("mio:{organisation}"))), "an organisation row opens its organisation's window");
     }
@@ -751,7 +758,7 @@ fn a_design_comparison_reads_designs_from_any_country_and_marks_those_absent() {
     let cache = model.rows().position(&RowKey::new("stat:zq_stat_3")).unwrap();
     let col = model.columns().iter().position(|c| *c.key == picked[1]).unwrap();
     assert!(matches!(model.rows().cell(cache, col), TableCell::Figure(f) if matches!(f.value, Value::NotRecorded(_))), "a design with no stat cache reads not recorded outside its lanes, never zero");
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.contains("2 Countries") && n.contains("1 Not At This Date")), "{:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("3 Designs") && n.contains("1 Not At This Date")), "{:?}", model.spec().end_note);
 }
 
 #[test]

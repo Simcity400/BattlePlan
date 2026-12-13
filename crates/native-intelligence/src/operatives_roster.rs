@@ -4,24 +4,25 @@ use views::table::{Shown, TableLook, tipped};
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::Direction;
 use widget_data::model::{Table, Valid};
-use widget_models::table::TableModel;
+use widget_models::table::{TableBuilder, TableModel};
 
+use crate::agencies::AGENCIES;
 use crate::operatives::OPERATIVES;
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &OPERATIVES, params: &[] }, views::series::HOLDERS];
+const READS: &[Read] = &[Read { dataset: &OPERATIVES, params: &[] }, views::series::HOLDERS, Read { dataset: &AGENCIES, params: &[] }];
 const TIPS: &[&str] = &["experience", "target", "days-left", "captor", "captured-on"];
 
 const TABLE_LOOK: TableLook = TableLook {
     who: "Operative",
     countries: false,
     shown: &[
-        Shown::Figure("skill"),
-        Shown::Track("progress"),
-        Shown::Text("traits"),
+        Shown::Plain("skill"),
         Shown::Text("mission"),
         Shown::Who { name: "target", art: "target-art" },
+        Shown::Track("progress"),
         Shown::Text("state"),
+        Shown::Text("traits"),
     ],
     sort: Some(("skill", Direction::Descending)),
     ranked: false,
@@ -31,8 +32,10 @@ const TABLE_LOOK: TableLook = TableLook {
     hints: &[],
     noun: Some(("Operative", "Operatives")),
     words: &[("progress", "Max")],
-    why: Some("{country} has no operatives at this hour"),
+    why: None,
 };
+
+const NO_AGENCY: &str = "No Agency";
 
 pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {
     let t = &state.table;
@@ -46,7 +49,28 @@ pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {
 
 fn roster(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
-    tipped(&TABLE_LOOK, TIPS, options, &roster_of(state, tag).map_err(views::not_recorded)?, &Population::default(), beside, hour)
+    let roster = roster_of(state, tag).map_err(views::not_recorded)?;
+    if roster.table.len() == 0 && roster.missing.is_none() {
+        return empty(tag, beside, hour);
+    }
+    tipped(&TABLE_LOOK, TIPS, options, &roster, &Population::default(), beside, hour)
+}
+
+fn empty(tag: &str, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let name = views::series::Labels::of(beside).tag_name(tag).unwrap_or_else(|| tag.to_owned());
+    let said = if agency_created(tag, beside) == Some(false) { format!("{name} \u{b7} {NO_AGENCY}") } else { name };
+    let mut b = TableBuilder::new(hour);
+    b.who("item", TABLE_LOOK.who).pinned();
+    b.noun("Operative", "Operatives").empty(TABLE_LOOK.empty, Some(&said));
+    b.build().map_err(views::not_built)
+}
+
+fn agency_created(tag: &str, beside: &Beside<'_>) -> Option<bool> {
+    let Some(views::Side::Read(state)) = beside.of(&AGENCIES) else { return None };
+    let t = &state.table;
+    let status = t.column("status")?;
+    let row = dataset::rows::holders(t, tag).next().and_then(|key| t.position(key))?;
+    Some(matches!(t.cell(row, status), widget_data::model::Cell::Empty))
 }
 
 pub static DEFAULT: View = View {

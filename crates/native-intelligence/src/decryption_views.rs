@@ -158,6 +158,17 @@ enum Bucket {
     Broken,
 }
 
+impl Bucket {
+    fn word(self) -> &'static str {
+        match self {
+            Bucket::Decrypting => "Decrypting",
+            Bucket::Paused => "Paused",
+            Bucket::BreakUnknown => "Not Known If Broken",
+            Bucket::Broken => BROKEN,
+        }
+    }
+}
+
 struct Row {
     key: String,
     bucket: Bucket,
@@ -255,11 +266,14 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         (Bucket::Broken, "broken", "Cipher broken"),
     ];
     let max = Value::known(Fixed::integer(100));
+    let counted = |kind: Bucket| rows.iter().filter(|r| r.bucket == kind).count();
+    let mut led = false;
     for (kind, key, title) in sections {
         let mut group: Vec<&Row> = rows.iter().filter(|r| r.bucket == kind).collect();
         if group.is_empty() {
             continue;
         }
+        let first = !std::mem::replace(&mut led, true);
         group.sort_by(|a, b| {
             let broke = |r: &Row| r.broke.as_ref().and_then(|(hour, _)| *hour);
             broke(b)
@@ -271,8 +285,11 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
                 .then_with(|| a.key.cmp(&b.key))
         });
         let count_text = format!("{}", group.len());
-        b.section(key, TextValue::Known(Text::new(title).expect("fixed section title")))
-            .count(TextValue::Known(Text::new(count_text.as_str()).expect("non-empty count")));
+        let others: Vec<String> = sections.iter().filter(|(other, ..)| *other != kind && first).filter_map(|&(other, _, _)| Some((counted(other), other)).filter(|(n, _)| *n > 0)).map(|(n, other)| format!("{n} {}", other.word())).collect();
+        let heading = b.section(key, TextValue::Known(Text::new(title).expect("fixed section title"))).count(TextValue::Known(Text::new(count_text.as_str()).expect("non-empty count")));
+        if !others.is_empty() {
+            heading.caption(TextValue::Known(Text::new(others.join(" \u{b7} ")).expect("counts are text")));
+        }
         if kind == Bucket::Broken {
             let mut owners: Vec<u32> = Vec::new();
             for row in &group {

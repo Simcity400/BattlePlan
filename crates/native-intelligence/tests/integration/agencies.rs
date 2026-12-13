@@ -339,13 +339,14 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let options = view.options(Vec::new()).unwrap();
     let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["country", "agency", "upgrades", "sort:defense-level", "defense", "active"], "active and maximum operatives share one column");
+    assert_eq!(keys[1..], ["country", "sort:defense-level", "defense", "active", "agency", "upgrades"], "the ranked measure leads, active and maximum operatives share one column, and the agency's name and upgrades give way first");
     let def_col = model.column("defense").unwrap();
     let ops_col = model.column("active").unwrap();
     assert_eq!(&*model.columns()[ops_col].label, "Operatives");
     assert!(model.rows().position(&RowKey::from("MNN#1")).is_none(), "agencies not created are left out by default");
     assert!(!view.options(Vec::new()).unwrap().toggle("uncreated"));
-    assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
+    assert_eq!(&*model.columns()[def_col].label, "CI", "the head is short, so it is never cut");
+    assert_eq!(model.look(def_col).hint.as_deref(), Some("Counter-Intelligence"), "and its hover spells it out");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
     assert_eq!(model.spec().top, None, "the comparison opens on every agency, as the old one did");
     let by_active = view.options([("rank".to_owned(), OptionValue::Choice(Arc::from("active"))), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
@@ -355,7 +356,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert_eq!(view.options(Vec::new()).unwrap().choice("rank"), "defense", "counter-intelligence by default");
 
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
-    assert!(matches!(model.rows().cell(row_k, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
+    assert!(matches!(model.rows().cell(row_k, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.30"), "every level at the same two places, so the column reads down");
     let order: Vec<String> = widget_models::table::default_sorted_keys(&model).iter().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(order, ["KRR#0", "ZYY#4", "VXX#3"], "counter-intelligence sorts by the recorded level, not its text, and an unrecorded level sorts last");
     assert!(
@@ -374,7 +375,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(matches!(all.rows().cell(row_m, agency_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Not Created"), "an agency not created says so where its name would be, as Agency Upgrades does");
     assert!(matches!(all.rows().cell(row_m, def_col), widget_models::table::TableCell::Text(TextValue::NotApplicable(_), _)), "no agency, no counter-intelligence: {:?}", all.rows().cell(row_m, def_col));
     for key in ["upgrades", "active"] {
-        assert!(matches!(all.rows().cell(row_m, all.column(key).unwrap()), widget_models::table::TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_))), "no agency, no {key}");
+        assert!(matches!(all.rows().cell(row_m, all.column(key).unwrap()), widget_models::table::TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_)) && f.of.is_none()), "no agency, no {key}, said once rather than as None/None");
     }
     assert_eq!(cell(&state, "KRR#0", "defense"), &text("0.30"), "recorded localization retains the original text");
     assert!(all.rows().info(row_m).tips.is_empty(), "the row itself says it is not created, so the hover does not repeat it");

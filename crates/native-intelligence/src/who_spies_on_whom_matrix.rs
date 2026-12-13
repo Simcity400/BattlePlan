@@ -23,6 +23,7 @@ const NAMES: &str = "Names";
 const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS, Read { dataset: &AGENCIES, params: &[] }];
 const CAPACITY: &str = "Operatives";
 const NO_AGENCY: &str = "No Agency";
+const ACTIVE: &str = "Active";
 const OPTIONS: &[views::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, ORDER, views::chart::LEGEND, views::chart::HIDDEN];
 const SPIES_FLOOR: i128 = 3;
 const NO_AGENCIES: &str = "The intelligence agencies are not known at this hour";
@@ -204,7 +205,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         Some(nothing) => b.empty_state(nothing),
         None => b.empty("No Active Espionage Networks"),
     };
-    b.margin(CAPACITY, Format::Integer).axes("Agency", "Target").legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
+    b.margin(ACTIVE, Format::Integer).axes("Agency", "Target").legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if let Some(tag) = options.country(FOLLOW.name) {
         let slots = labels.slots(tag);
         if let Some(key) = views::matrix::followed(ends.iter().filter(|e| match &e.axis {

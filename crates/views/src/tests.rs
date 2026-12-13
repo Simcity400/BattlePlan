@@ -135,6 +135,7 @@ fn the_factories_race_ranks_its_dataset_by_the_chosen_options_and_a_bar_breaks_d
     assert_eq!((part("Used/civilian", "available"), part("Used/civilian", "consumer-goods"), part("Used/civilian", "to-others"), part("Used/military", "consumer-goods")), (Some(Fixed::integer(32)), Some(Fixed::integer(3)), Some(Fixed::integer(2)), Some(Fixed::ZERO)), "a use row holds where the built factories go, civilian uses on the civilian row only");
     let below = broken.spec.0.drill.as_ref().expect("the breakdown drills on");
     assert_eq!(below.trail.last().map(|into| &*into.title), Some("AAA"), "the breakdown names its country for the way back");
+    assert!(broken.spec.0.caption_right.as_deref().is_some_and(|said| said.starts_with("Built ")), "and carries the measure the race ranked, so its figure can be found in the parts: {:?}", broken.spec.0.caption_right);
     assert_eq!(below.part("Used/civilian").and_then(|into| into.view.clone()), Some(widget_data::drill::Sibling::new("sources", &[("country", "AAA"), ("group", "civilian"), ("side", "Used")])), "a breakdown bar opens its parts over time for that country, type and side");
     assert!(!part_labels(&broken).iter().any(|label| label == "to-overlord"), "a part no row holds is left out: {:?}", part_labels(&broken));
     let model = project(&options);

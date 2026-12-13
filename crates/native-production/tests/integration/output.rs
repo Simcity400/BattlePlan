@@ -609,6 +609,9 @@ fn equipment_produced_series_lines_and_race_match_recorded_totals_and_follow_hol
     let reg = Registration::Stream(&produced::DATASET);
     let whole = |slot: u32| produced::key_of(slot, produced::WHOLE);
     let read = dataset_fixtures::series(&campaign, reg, &produced_instance("ic", "without", "total"));
+    for mix in [&produced_view::MIX, &produced_view::SHIPS_MIX] {
+        assert_eq!(mix.options(Vec::new()).unwrap().choice(views::chart::SHOW_AS), views::chart::COUNT, "{}: a mix draws its stacks at their length, so the largest producer reads first, as the race does", mix.id());
+    }
 
     assert_eq!(read.at(BASE_HOUR, whole(0)), Held::Value(1_000_000));
     assert_eq!(read.at(BASE_HOUR, produced::key_of(0, 41)), Held::Value(999_999), "each equipment type is its own line");

@@ -17,7 +17,6 @@ const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 pub const EMPTY: &str = "No Matching Market Contracts";
 const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
-const UNNAMED_EQUIPMENT: &str = "Unnamed Equipment";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::countries(&LEDGER, "country", options, CHOSEN.name)
@@ -86,7 +85,7 @@ fn signed(paid: Value, buyer: bool) -> Value {
 
 pub(crate) fn equipment_who(cells: &[Cell]) -> Who {
     let name = match text(&cells[ledger::EQUIPMENT]) {
-        TextValue::NotRecorded(why) => TextValue::Partial { text: widget_data::Text::new(UNNAMED_EQUIPMENT).expect("a fixed name"), reason: why, bound: Bound::Partial },
+        TextValue::NotRecorded(why) => TextValue::Partial { text: widget_data::Text::new(widget_data::missing::NAME_NOT_RECORDED).expect("a fixed name"), reason: why, bound: Bound::Partial },
         other => other,
     };
     match &cells[ledger::ART] {
@@ -102,7 +101,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").keep().id();
     let equipment = t.who("equipment", "Equipment").keep().id();
-    let parties = t.flags("parties", "Countries").id();
+    let parties = t.flags("parties", "Seller And Buyer").led().id();
     let delivered = t.figure("delivered", "Delivered", amount.clone()).id();
     let paid = t.figure("paid", "Paid", amount).unit("CIC").id();
     let state = t.status("status", "Status").keep().id();
@@ -152,7 +151,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.counted(page.total, "Contract", "Contracts");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none_among(options, CHOSEN.name, beside, page, |names| format!("No market contract involves {names}"), "No market contract has been made");
+        let why = views::log::none_among(options, CHOSEN.name, beside, page, |names| format!("No market contracts involve {names}"), "No market contracts have been made");
         t.empty(EMPTY, why.as_deref());
     }
     t.build().map_err(views::not_built)

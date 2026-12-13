@@ -99,11 +99,14 @@ fn no_longer_seen(cells: &[Cell], when: i32) -> Vec<TipLine> {
     day.map(|day| TipLine::text(Arc::from("No longer seen"), TextValue::Known(day))).into_iter().collect()
 }
 
+const SINCE: &str = "Since";
+const SINCE_HINT: &str = "The day the raid reached its status: first seen, ended or no longer seen";
+
 pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let parties = t.flags("parties", "Raider And Target").led().id();
+    let date = t.date("date", SINCE).hint(SINCE_HINT).id();
+    let parties = t.flags("parties", "Raider And Target").led().keep().id();
     let raid = t.text("raid", "Raid").id();
     let state = t.status("status", "Status").keep().id();
     let place = t.text("place", "Place").id();

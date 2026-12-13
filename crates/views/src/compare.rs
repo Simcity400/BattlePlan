@@ -116,9 +116,13 @@ pub fn difference(value: &Value, baseline: &Value) -> Option<Fixed> {
 }
 
 pub fn signed(difference: Fixed, format: &Format) -> Option<String> {
-    let magnitude = format_shown(difference.abs().ok()?, format).ok()?;
+    let shown = format_shown(difference.abs().ok()?, format).ok()?;
+    let magnitude = shown.strip_suffix('%').map_or_else(|| shown.clone(), |points| format!("{points} {POINTS}"));
     Some(if difference.is_negative() { format!("{MINUS}{magnitude}") } else { format!("+{magnitude}") })
 }
+
+const POINTS: &str = "pp";
+const NOTHING_TO_COMPARE: &str = "There is no other value to compare";
 
 pub fn tone(difference: Fixed, higher: Option<bool>) -> Tone {
     match higher {
@@ -152,8 +156,9 @@ struct Line<'s> {
 
 fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Band>]) -> (Vec<Figure>, bool) {
     let facts = row_facts(&present.iter().map(|&i| values[i].clone()).collect::<Vec<_>>(), stat.higher);
+    let equal = facts.equal && present.len() > 1;
     let baseline = present.first().copied();
-    let scale = largest(values);
+    let scale = largest(values).filter(|_| present.len() > 1 && !equal);
     let format = stat.shown();
     let figures = values
         .iter()
@@ -164,6 +169,9 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
                 return figure.banded(band);
             }
             let Some(m) = value.measured() else { return figure };
+            if scale.is_none() {
+                return figure.bar(Value::NotApplicable(widget_data::Reason::new(NOTHING_TO_COMPARE).expect("fixed reason")));
+            }
             let best = present.iter().position(|&p| p == i).is_some_and(|at| facts.best[at]);
             if let Some(max) = scale {
                 figure = figure.bar(Value::known(Fixed::from_f64(m.approx_f64().abs() / max).unwrap_or(Fixed::ZERO)));
@@ -181,7 +189,7 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
             figure
         })
         .collect();
-    (figures, facts.equal)
+    (figures, equal)
 }
 
 fn runs(block: &[(&Stat, Vec<Value>)], present: &[usize], items: usize) -> Vec<Vec<Option<Band>>> {
@@ -262,60 +270,58 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     for (i, item) in sheet.items.iter().enumerate() {
         let label = if item.present { text(&item.name) } else { NOT_AT_THIS_DATE.to_owned() };
         let widest = lines.iter().map(|(_, line)| printed(&line.figures[i], &line.stat.shown())).max_by_key(|text| text.chars().count()).unwrap_or_default();
-        let subject = Subject { art: item.art.clone().filter(|_| item.present), flag: item.flag.clone(), sub: item.country.clone(), short: item.tag.clone(), mark: (Some(i) == baseline && present.len() > 1).then(|| Arc::from(BASELINE)) };
+        let subject = Subject { art: item.art.clone().filter(|_| item.present), flag: item.flag.clone(), sub: item.country.clone(), short: None, mark: (Some(i) == baseline && present.len() > 1).then(|| Arc::from(BASELINE)) };
         columns.push(b.figure(&item.key, &label, Format::Amount).subject(subject).unsortable().bars().grow().widest(&[&widest, &label]).id());
     }
     if sheet.items.is_empty() {
         b.empty(sheet.choose, None);
         return b.build().map_err(crate::not_built);
     }
-    let mut groups = std::collections::BTreeMap::new();
     let counted = lines.len();
-    for (p, Line { stat, figures, equal }) in lines {
+    let (same, differing): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(_, line)| line.equal);
+    let mut groups = std::collections::BTreeMap::new();
+    for (p, Line { stat, figures, .. }) in differing {
         let group = *groups.entry(p).or_insert_with(|| b.group(&format!("panel:{p}"), panels[p].0.clone(), p as i64));
-        let mut r = b.row(&format!("stat:{}", stat.key)).who(who, Who::new(stat.name.clone())).group(group);
-        for (&column, figure) in columns.iter().zip(figures) {
-            r = r.figure(column, figure);
-        }
-        if equal {
-            r.muted();
+        stat_row(&mut b, (who, &columns), group, stat, figures);
+    }
+    if !same.is_empty() {
+        let label = if present.len() == 2 { SAME_IN_BOTH } else { SAME_IN_ALL };
+        let group = b.group(SAME, TextValue::Known(widget_data::Text::new(label).expect("fixed label")), panels.len() as i64);
+        for (_, Line { stat, figures, .. }) in same {
+            stat_row(&mut b, (who, &columns), group, stat, figures).muted();
         }
     }
-    if !folded.is_empty() {
-        let group = b.group(&format!("panel:{}", panels.len()), TextValue::Known(widget_data::Text::new(OTHER_STATS).expect("fixed label")), panels.len() as i64);
-        band_row(&mut b, (who, &columns), group, &folded);
-    }
-    let countries = sheet.items.iter().filter_map(|item| item.tag.as_deref()).collect::<std::collections::BTreeSet<_>>().len();
     let absent = sheet.items.len() - present.len();
-    let mut foot = format!("{} {} \u{b7} {countries} {}", sheet.items.len(), if sheet.items.len() == 1 { sheet.noun.0 } else { sheet.noun.1 }, if countries == 1 { COUNTRY } else { COUNTRIES });
+    let mut foot = format!("{} {}", sheet.items.len(), if sheet.items.len() == 1 { sheet.noun.0 } else { sheet.noun.1 });
     if absent > 0 {
         foot.push_str(&format!(" \u{b7} {absent} {NOT_AT_THIS_DATE}"));
     }
-    if counted == 0 && folded.is_empty() {
+    match folded.len() {
+        0 => {}
+        1 => foot.push_str(&format!(" \u{b7} {} {}", text(&folded[0].0.name), widget_data::body::STATE_NOT_RECORDED)),
+        n => foot.push_str(&format!(" \u{b7} {n} {STATS} {}", widget_data::body::STATE_NOT_RECORDED)),
+    }
+    if counted == 0 {
         b.empty(NO_STATS, None);
     }
     b.end_note(&foot);
     b.build().map_err(crate::not_built)
 }
 
-const OTHER_STATS: &str = "Other Stats";
-const COUNTRY: &str = "Country";
-const COUNTRIES: &str = "Countries";
+pub const SAME: &str = "same";
+const SAME_IN_BOTH: &str = "Same In Both";
+const SAME_IN_ALL: &str = "Same In All";
 const NO_STATS: &str = "No Stats Recorded";
 const STATS: &str = "Stats";
 
 type Columns<'c> = (widget_models::table::Col<widget_models::table::kind::Who>, &'c [widget_models::table::Col<widget_models::table::kind::Figure>]);
 
-fn band_row(b: &mut TableBuilder, (who, columns): Columns<'_>, group: widget_models::table::GroupId, rows: &[(&Stat, Vec<Value>)]) {
-    let names: Vec<String> = rows.iter().map(|(stat, _)| text(&stat.name)).collect();
-    let label = if rows.len() == 1 { rows[0].0.name.clone() } else { TextValue::Known(widget_data::Text::new(format!("{} {STATS}", rows.len()).as_str()).expect("a count is text")) };
-    let key = format!("band:{}", rows.first().map_or("", |(stat, _)| stat.key.as_str()));
-    let why = rows.iter().flat_map(|(_, values)| values.iter()).find_map(|v| v.reason().cloned()).unwrap_or_else(|| widget_data::Reason::new(widget_data::missing::NOT_RECORDED).expect("fixed reason"));
-    let listed = if rows.len() == 1 { String::new() } else { names.join(" \u{b7} ") };
-    let mut row = b.row(&key).who(who, Who::new(label)).band(&listed).group(group);
-    for &column in columns {
-        row = row.value(column, Value::NotRecorded(why.clone()));
+fn stat_row<'b>(b: &'b mut TableBuilder, (who, columns): Columns<'_>, group: widget_models::table::GroupId, stat: &Stat, figures: Vec<Figure>) -> widget_models::table::RowMut<'b> {
+    let mut row = b.row(&format!("stat:{}", stat.key)).who(who, Who::new(stat.name.clone())).group(group);
+    for (&column, figure) in columns.iter().zip(figures) {
+        row = row.figure(column, figure);
     }
+    row
 }
 
 #[cfg(test)]
@@ -364,7 +370,7 @@ mod tests {
         assert_eq!(tone(d, Some(false)), Tone::Positive);
         assert_eq!(tone(d, None), Tone::Secondary, "a difference the game gives no direction stays neutral");
         let pct = Stat { key: "reliability".into(), name: TextValue::Known(widget_data::Text::new("Reliability").unwrap()), panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: Some(true), percent: true, format: None };
-        assert_eq!(signed(difference(&v(72_775), &v(54_037)).unwrap(), &pct.shown()).as_deref(), Some("+18.7%"));
+        assert_eq!(signed(difference(&v(72_775), &v(54_037)).unwrap(), &pct.shown()).as_deref(), Some("+18.7 pp"), "a percentage's difference is in points, never a relative change");
         assert_eq!(difference(&v(5), &v(5)), None, "an equal value has no difference");
         assert_eq!(difference(&nr(), &v(5)), None, "nothing is subtracted from a missing value");
     }
@@ -374,21 +380,58 @@ mod tests {
         Stat { key: key.into(), name, panel: TextValue::Known(widget_data::Text::new("Base Stats").unwrap()), order: 0, higher: Some(true), percent: false, format: None }
     }
 
+    fn item(key: &str) -> Item {
+        Item { key: key.into(), name: TextValue::Known(widget_data::Text::new(key).unwrap()), art: None, flag: None, tag: None, country: None, present: true }
+    }
+
+    fn keys(model: &TableModel) -> Vec<&str> {
+        (0..model.rows().len()).map(|row| model.rows().key(row).as_str()).collect()
+    }
+
+    fn cell(model: &TableModel, row: &str, item: &str) -> Figure {
+        let r = model.rows().position(&widget_data::model::RowKey::new(row)).unwrap();
+        let c = model.columns().iter().position(|c| &*c.key == item).unwrap();
+        match model.rows().cell(r, c) {
+            widget_models::table::TableCell::Figure(f) => (**f).clone(),
+            other => panic!("expected a figure, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn a_lone_items_unrecorded_stats_fold_into_one_trailing_block_after_the_stats_it_compares() {
+    fn a_lone_items_recorded_stats_read_plainly_and_the_ones_the_recording_lacks_are_counted_once_in_the_foot() {
         let stats = [stat("speed"), stat("hp"), stat("width"), stat("manpower")];
         let value = |_: usize, stat: &Stat| if ["width", "manpower"].contains(&stat.key.as_str()) { v(200_000) } else { nr() };
-        let items = vec![Item { key: "t1".into(), name: TextValue::Known(widget_data::Text::new("Line").unwrap()), art: None, flag: None, tag: None, country: None, present: true }];
-        let sheet = Sheet { hour: 0, option: "templates", noun: ("Template", "Templates"), choose: "Choose", items, stats: stats.to_vec(), shows: Shows::Every, value: &value };
+        let sheet = Sheet { hour: 0, option: "templates", noun: ("Template", "Templates"), choose: "Choose", items: vec![item("t1")], stats: stats.to_vec(), shows: Shows::Every, value: &value };
         let model = build(&sheet).unwrap();
-        let keys: Vec<&str> = (0..model.rows().len()).map(|row| model.rows().key(row).as_str()).collect();
-        assert_eq!(keys, ["stat:width", "stat:manpower", "band:speed"], "the recorded values lead and the two the recording lacks read as one block, never a hatched column beside each stat");
+        assert_eq!(keys(&model), ["stat:width", "stat:manpower"], "the recorded values are the rows; the stats the recording lacks are no hatched row");
+        assert_eq!(model.spec().end_note.as_deref(), Some("1 Template \u{b7} 2 Stats Not Recorded"), "said once, in the foot");
+        let width = cell(&model, "stat:width", "t1");
+        assert!(width.bar.as_ref().is_some_and(|bar| bar.measured().is_none()) && width.mark.is_none() && !width.strong, "one item compares with nothing: no bar, not even the column's, and no best");
+        assert!(!model.rows().info(model.rows().position(&widget_data::model::RowKey::new("stat:width")).unwrap()).muted, "nor does it agree with anything");
         let twin = Stat { key: "naval_width".into(), ..stat("width") };
         let sheet = Sheet { stats: vec![stat("width"), twin, stat("speed")], ..sheet };
         let value = |_: usize, stat: &Stat| if stat.key == "width" { v(200_000) } else { nr() };
         let model = build(&Sheet { value: &value, ..sheet }).unwrap();
-        let band = (0..model.rows().len()).find(|&row| model.rows().key(row).as_str().starts_with("band:")).expect("speed is still folded");
-        assert_eq!(model.rows().key(band).as_str(), "band:speed", "a stat sharing the name of one compared above is not listed as not recorded beside it");
+        assert_eq!(model.spec().end_note.as_deref(), Some("1 Template \u{b7} speed Not Recorded"), "a stat sharing the name of one compared above is not counted as not recorded beside it");
+    }
+
+    #[test]
+    fn stats_that_differ_lead_in_their_panels_and_the_ones_both_items_share_close_the_sheet_as_one_group() {
+        let stats = [stat("speed"), stat("hp"), stat("width")];
+        let value = |i: usize, stat: &Stat| match (stat.key.as_str(), i) {
+            ("hp", 1) => v(300_000),
+            _ => v(200_000),
+        };
+        let sheet = Sheet { hour: 0, option: "designs", noun: ("Design", "Designs"), choose: "Choose", items: vec![item("a"), item("b")], stats: stats.to_vec(), shows: Shows::Every, value: &value };
+        let model = build(&sheet).unwrap();
+        assert_eq!(keys(&model), ["stat:hp", "stat:speed", "stat:width"], "the one difference leads");
+        let group = |row: &str| model.rows().info(model.rows().position(&widget_data::model::RowKey::new(row)).unwrap()).group.map(|g| model.spec().groups[usize::from(g)].clone());
+        assert_eq!(group("stat:speed").map(|g| g.label.text().map(|t| t.as_str().to_owned())), Some(Some(SAME_IN_BOTH.to_owned())));
+        assert_eq!(group("stat:speed"), group("stat:width"), "every shared stat sits in the one closing group");
+        let (hp, speed) = (cell(&model, "stat:hp", "b"), cell(&model, "stat:speed", "b"));
+        assert!(hp.bar.is_some() && hp.note.as_ref().map(|n| n.as_str()) == Some("+1"), "a difference keeps its bar and signed change");
+        assert!(speed.bar.as_ref().is_some_and(|bar| bar.measured().is_none()) && speed.note.is_none(), "a shared value draws no bar to compare");
+        assert_eq!(model.spec().end_note.as_deref(), Some("2 Designs"));
     }
 
     #[test]
