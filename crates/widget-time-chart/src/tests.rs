@@ -161,6 +161,16 @@ fn picks_four_or_five_value_ticks_at_default_size_and_labels_dates_from_the_firs
             assert!((pair[1] - pair[0]).abs() >= line, "at {h} px tall two tick labels print over each other: {:?} in a plot {} tall", y_ticks(&l), l.plot.height());
         }
     }
+    let cx = kit.cx();
+    for w in (300..=960).step_by(4).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &ChartState::default(), w, 220.0).layout;
+        let (a, b) = l.playhead.as_ref().expect("a playhead chip at the head").clearance(&cx);
+        for (t, text) in l.time_ticks.iter().filter(|(t, _)| l.tick_shown(t.hour)) {
+            let Some(text) = text else { continue };
+            let x = l.to_px((t.hour - l.origin) as f32);
+            assert!(x >= b || x + text.width <= a, "at {w} px the {:?} label, which starts at its tick, runs under the playhead's date chip: [{x}, {}] against [{a}, {b}]", t.label, x + text.width);
+        }
+    }
 }
 
 #[test]

@@ -537,8 +537,7 @@ fn hidden_ticks(l: &ChartLayout, cx: &Ctx<'_>) -> Vec<i32> {
         .filter_map(|(t, text)| {
             let text = text.as_ref()?;
             let x = l.to_px((i64::from(t.hour) - i64::from(l.origin)) as f32);
-            let half = f32::midpoint(text.width, 0.0);
-            chips.iter().any(|&(a, b)| x + half > a && x - half < b).then_some(t.hour)
+            chips.iter().any(|&(a, b)| x < b && x + text.width > a).then_some(t.hour)
         })
         .collect()
 }
