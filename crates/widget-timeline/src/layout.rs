@@ -564,6 +564,14 @@ struct Labels {
     flagged: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Widths {
+    named: f32,
+    titled: f32,
+    stacked: f32,
+    bare: f32,
+}
+
 fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, compact: bool, cx: &Ctx<'_>) -> Labels {
     let st = &cx.styles.timeline;
     let t = &model.lanes;
@@ -575,9 +583,9 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         let row = &t.rows()[line.index];
         !(line.heading || (kind_of(row) == Some(Kind::Group) && index.runs(&row.key).is_empty()))
     };
-    let widths = |line: &Line| -> [f32; 4] {
+    let widths = |line: &Line| -> Widths {
         if !listed(line) {
-            return [0.0; 4];
+            return Widths::default();
         }
         let lane = facts::lane(t, line.index);
         let mut chrome = st.indent * line.depth as f32;
@@ -614,7 +622,7 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
             Kind::Group => named(sub_w, false),
             _ => chrome + pair_flag.max(titled_sub),
         };
-        [named(sub_w, true), named(titled_sub, true), named(titled_sub, false), bare]
+        Widths { named: named(sub_w, true), titled: named(titled_sub, true), stacked: named(titled_sub, false), bare }
     };
     let label_len = |line: &Line, named: bool| {
         if !listed(line) {
@@ -629,8 +637,8 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         let pair = lane.pair.and_then(TextValue::text).map_or(0, |s| s.as_str().len());
         (name + pair).max(sub) + 1
     };
-    let widest = |k: usize, named: bool| sample_widest_with(lines, sample, |line| label_len(line, named), |line| widths(line)[k]);
-    let (named, titled, stacked, bare) = (widest(0, true), widest(1, true), widest(2, true), widest(3, false));
+    let widest = |of: fn(&Widths) -> f32, named: bool| sample_widest_with(lines, sample, |line| label_len(line, named), |line| of(&widths(line)));
+    let (named, titled, stacked, bare) = (widest(|w| w.named, true), widest(|w| w.titled, true), widest(|w| w.stacked, true), widest(|w| w.bare, false));
     let mut named_lanes = lines.iter().filter(|line| listed(line) && kind_of(&t.rows()[line.index]) != Some(Kind::Group) && facts::lane(t, line.index).name.text().is_some()).peekable();
     let flagged = named_lanes.peek().is_some() && named_lanes.all(|line| facts::lane(t, line.index).flag.is_some_and(widget_core::Art::is_flag));
     let some = |w: f32| (w > 0.0).then_some(w);
