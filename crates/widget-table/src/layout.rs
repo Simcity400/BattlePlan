@@ -1216,9 +1216,21 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 }
             }
             match kept {
-                Some((at, f, kept_top)) if at == i => placed.push(Placed { held: true, ..place_line(&g, was.as_mut(), p, p.line(f), kept_top, p.geo.height(f), false) }),
+                Some((at, f, kept_top)) if at == i => {
+                    let mut row = Placed { held: true, ..place_line(&g, was.as_mut(), p, p.line(f), kept_top, p.geo.height(f), false) };
+                    row.marks.retain(|(tag, _)| *tag != GAP);
+                    if f != at {
+                        let (rect, role) = widget_core::paint::rank_gap((p.x, p.x + p.width), p.geo.height(f), f < at, cx);
+                        row.marks.push((GAP, Mark::Rule { rect, role }));
+                    }
+                    placed.push(row);
+                }
                 Some((_, f, _)) if f == i => {}
-                _ => placed.push(place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false)),
+                _ => {
+                    let mut row = place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false);
+                    row.marks.retain(|(tag, _)| *tag != GAP);
+                    placed.push(row);
+                }
             }
             i += 1;
         }
@@ -1516,6 +1528,7 @@ pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, 
 
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
+const GAP: u16 = u16::MAX - 2;
 
 pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
     let kind = model.look(column).kind;

@@ -141,6 +141,11 @@ pub fn sort_arrow<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: 
     out.b.line(key.child("arrow-b"), (Point::new(at.x, tip), Point::new(at.x + s, back)), w, ink);
 }
 
+pub fn rank_gap((x0, x1): (f32, f32), height: f32, below: bool, cx: &Ctx<'_>) -> (Rect, ColourRole) {
+    let y = if below { height - cx.hairline() } else { 0.0 };
+    (Rect::new(x0, y, x1, y + cx.hairline()), cx.styles.frame.header_rule)
+}
+
 pub const DRILL_CUE: &str = "\u{203a}";
 
 pub fn drill_cue(cx: &Ctx<'_>) -> (ShapedText, Color) {

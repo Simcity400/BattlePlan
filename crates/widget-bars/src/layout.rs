@@ -1358,7 +1358,14 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             Taken::Head(p) => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
             Taken::Nothing => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, None),
         };
-        visible.push(Placed { held: kept.is_some_and(|(at, ..)| at == i), ..placed });
+        let mut placed = Placed { held: kept.is_some_and(|(at, ..)| at == i), ..placed };
+        let gap = widget_core::paint::rank_gap((geo.left, geo.right), span.1, false, cx).1;
+        placed.marks.retain(|m| !matches!(m, Mark::Rule { role, .. } if *role == gap));
+        if let Some((at, f, _)) = kept.filter(|&(at, f, _)| at == i && f != at) {
+            let (rect, role) = widget_core::paint::rank_gap((geo.left, geo.right), span.1, f < at, cx);
+            placed.marks.push(Mark::Rule { rect, role });
+        }
+        visible.push(placed);
     }
     let mut spare = reuse.map(|r| r.rows).unwrap_or_default();
     spare.clear();
