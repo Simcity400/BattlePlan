@@ -1444,7 +1444,7 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#1e1e2e" | "#202020" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { name: "frame.liveMark", .. }), "{canvas}: {err}"),
+            "#1e1e2e" | "#202020" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { ratio, min, .. } if ratio < min), "{canvas}: {err}"),
             "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),
