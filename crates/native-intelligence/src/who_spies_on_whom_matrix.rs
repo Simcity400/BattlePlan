@@ -170,7 +170,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let mut nothing = None;
     if chosen.is_empty() {
         let candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
-        let (kept, empty) = views::matrix::topped(candidates, &activity, options.count(TOP.name));
+        let (kept, empty) = views::matrix::topped(candidates, &activity, options.count(TOP.name), options.room());
         slots.extend(kept);
         nothing = empty;
     } else {
@@ -199,6 +199,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer).fixed(widget_data::Fixed::ZERO, widget_data::Fixed::integer(most)).unit(CAPACITY));
+    views::matrix::grown(&mut b, options);
     match nothing {
         Some(nothing) => b.empty_state(nothing),
         None => b.empty("No Active Espionage Networks"),

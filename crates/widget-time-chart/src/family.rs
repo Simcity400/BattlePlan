@@ -118,6 +118,10 @@ impl Family for TimeChart {
         })
     }
 
+    fn resting(model: &TimeChartModel, _: &ChartLayout, _: &ChartState) -> Option<ChartTarget> {
+        Some(ChartTarget::Hour(model.hour()))
+    }
+
     fn foot(model: &TimeChartModel, state: &ChartState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot(model, state)
     }

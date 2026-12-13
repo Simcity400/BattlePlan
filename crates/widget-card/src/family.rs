@@ -133,6 +133,10 @@ impl Family for Card {
     fn tooltip(model: &CardModel, layout: &CardLayout, target: &CardTarget, posed: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
+
+    fn resting(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<CardTarget> {
+        layout.visible.iter().map(|p| CardTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some())
+    }
 }
 
 pub(crate) fn dashes<'a>(cells: impl IntoIterator<Item = &'a widget_core::model::Cell>) -> Option<std::sync::Arc<str>> {

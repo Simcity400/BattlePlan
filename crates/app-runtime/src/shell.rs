@@ -1117,6 +1117,7 @@ pub struct Shell {
     raised: Option<app_state::layout::PlacementId>,
     reserved: Option<app_state::layout::PlacementId>,
     plate: Option<(app_state::layout::PlacementId, Option<widget_core::natural::Plate>)>,
+    room: Option<(app_state::layout::PlacementId, (u32, u32), u32)>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
@@ -1810,6 +1811,7 @@ impl Shell {
             raised: None,
             reserved: None,
             plate: None,
+            room: None,
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
@@ -4458,7 +4460,7 @@ impl Shell {
     }
 
     fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, tile: scene_marks::Rect, area: scene_marks::Rect, gap: f32) -> (scene_marks::Rect, Option<(app_state::layout::Placement, scene_marks::Rect)>) {
-        use widget_core::natural::{Plate, Room};
+        use widget_core::natural::{Details, Pane, Plate, Room};
         let Some(expansion) = expansion else {
             self.plate = None;
             if let Some(old) = self.reserved.take() {
@@ -4467,24 +4469,21 @@ impl Shell {
             return (area, None);
         };
         let lent = self.lent(expansion.placement);
-        let room = Room { area: (area.width(), area.height()), tile: (tile.width(), tile.height()), companion: lent.is_some(), gap };
+        let room = Room { area: (area.width(), area.height()), tile: (tile.width(), tile.height()), lends: lent.is_some(), details: Some(Details::of(&self.styles.details)), gap };
         let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
         let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
         self.plate = Some((expansion.placement, plate));
-        let reserve = match plate {
-            Some(Plate::Lends(reserve)) if expansion.grow >= 1.0 && expansion.others <= 0.0 => Some(reserve),
-            _ => None,
-        };
+        let reserve = plate.and_then(Plate::reserve).filter(|_| expansion.grow >= 1.0 && expansion.others <= 0.0);
         if let Some(old) = self.reserved.filter(|&old| old != expansion.placement) {
             self.dashboard.set_reserve(old, None);
         }
         self.dashboard.set_reserve(expansion.placement, reserve);
         self.reserved = Some(expansion.placement);
         let settled = match plate {
-            Some(Plate::Fitted(width, height)) => scene_marks::Rect::from_size((area.x0 + (area.width() - width) / 2.0).round(), area.y0, width, height),
+            Some(Plate::Tile(width, height)) => scene_marks::Rect::from_size(area.x0, area.y0, width, height),
             _ => area,
         };
-        let pane = reserve.and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)));
+        let pane = reserve.filter(|(_, pane)| *pane == Pane::Lent).and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)));
         (settled, pane)
     }
 
@@ -4629,6 +4628,13 @@ impl Shell {
             let drawn = |placement: &app_state::layout::Placement| drawn_by.iter().find(|(id, _)| *id == placement.id).and_then(|(_, step)| crate::catalogue::drawn(self.app.pages().catalogue(), placement, step.view.as_ref()?));
             std::borrow::Cow::Owned(placements.iter().map(|placement| drawn(placement).unwrap_or_else(|| placement.clone())).collect())
         };
+        let settled = expansion.filter(|expansion| expansion.grow >= 1.0 && expansion.others <= 0.0).map(|expansion| (expansion.placement, (full.width() as u32, full.height() as u32)));
+        self.room = match (settled, self.room) {
+            (Some((placement, area)), Some(held)) if (held.0, held.1) == (placement, area) => Some(held),
+            (Some((placement, area)), _) => self.dashboard.rows_in(placement).map(|rows| (placement, area, rows)),
+            (None, _) => None,
+        };
+        let room = self.room.map(|(placement, _, rows)| (placement, rows));
         let catalogue = self.app.pages().catalogue();
         let editing = crate::arrange::editing(&self.app).is_some();
         let expanded = self.app.expanded();
@@ -4650,6 +4656,7 @@ impl Shell {
             editing,
             expanded,
             cut,
+            room,
             compared: &compared,
         };
         let rects = owned_rects.as_ref().unwrap_or_else(|| &self.rects_cache.as_ref().expect("cached above").3);
@@ -4664,6 +4671,7 @@ impl Shell {
                 presentation.expand = Some(expand);
                 presentation.expand_key = app_state::keys::expand_key(self.app.keymap(), expand == widget_core::Expand::Restore).map(|chord| chord.to_string());
                 presentation.expand_note = (cut == Some(*id)).then(|| self.map.pane_cut_note()).flatten();
+                presentation.room = room.filter(|(placement, _)| placement == id).map(|(_, rows)| rows);
                 if cut == Some(*id) {
                     presentation.counted = self.map.pane_cut_foot().map(|text| widget_core::frame::Scope { text, note: None });
                 }

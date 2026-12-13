@@ -1065,8 +1065,12 @@ where
         self.panel.plate(room)
     }
 
-    fn set_reserve(&mut self, reserve: Option<widget_core::natural::Reserve>) {
+    fn set_reserve(&mut self, reserve: Option<(widget_core::natural::Reserve, widget_core::natural::Pane)>) {
         self.panel.set_reserve(reserve);
+    }
+
+    fn rows_in(&self) -> Option<u32> {
+        self.panel.rows_in()
     }
 
     fn band(&self) -> Option<Rect> {

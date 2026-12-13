@@ -338,10 +338,11 @@ pub struct Panel<F: Family> {
     scroll_due: Option<f32>,
     scrolled: bool,
     rail_drag: Option<crate::list::RailDrag>,
-    reserve: Option<crate::natural::Reserve>,
+    reserve: Option<(crate::natural::Reserve, crate::natural::Pane)>,
     whole: Option<Rect>,
     band: Option<Rect>,
     click: Option<crate::tooltip::Click>,
+    detailed: Option<F::Target>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -412,6 +413,7 @@ impl<F: Family> Panel<F> {
             whole: None,
             band: None,
             click: None,
+            detailed: None,
         }
     }
 
@@ -515,18 +517,49 @@ impl<F: Family> Panel<F> {
         let whole = self.whole.filter(|_| !self.loading())?;
         let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some());
         let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
-        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), room))
+        let details = room.details.filter(|_| self.shown().is_some_and(|(model, layout)| F::details(model, layout, &self.state, None).is_some()));
+        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
     }
 
-    pub fn set_reserve(&mut self, reserve: Option<crate::natural::Reserve>) {
+    pub fn set_reserve(&mut self, reserve: Option<(crate::natural::Reserve, crate::natural::Pane)>) {
         if self.reserve != reserve {
             self.reserve = reserve;
+            self.detailed = None;
             self.dirty = true;
         }
     }
 
     pub fn band(&self) -> Option<Rect> {
-        self.band
+        self.band.filter(|_| self.reserve.is_some_and(|(_, pane)| pane == crate::natural::Pane::Lent))
+    }
+
+    pub fn rows_in(&self) -> Option<u32> {
+        let (model, layout) = self.shown()?;
+        F::rows_in(model, layout, self.whole?)
+    }
+
+    fn under_content(&self, full: Rect, body: Rect, foot: f32, cx: &Ctx<'_>) -> Rect {
+        let below = matches!(self.reserve, Some((crate::natural::Reserve::Below(_), _)));
+        let page = crate::natural::page(&cx.styles.frame, (full.width(), full.height() - foot));
+        match self.natural.filter(|natural| !natural.grows && !below && page).and_then(|natural| natural.height) {
+            Some(height) if body.y0 + height + foot < full.y1 => Rect::new(full.x0, full.y0, if self.reserve.is_some() { body.x1 } else { full.x1 }, (body.y0 + height + foot).ceil()),
+            _ => full,
+        }
+    }
+
+    fn docks_details(&self) -> bool {
+        self.reserve.is_some_and(|(_, pane)| pane == crate::natural::Pane::Details)
+    }
+
+    fn hold_details(&mut self) {
+        if !self.docks_details() {
+            return;
+        }
+        let pointed = self.shown().and_then(|(model, layout)| F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some()));
+        if pointed.is_some() && pointed != self.detailed {
+            self.detailed = pointed;
+            self.dirty = true;
+        }
     }
 
     fn relaid(&mut self) {
@@ -778,7 +811,7 @@ impl<F: Family> Panel<F> {
         let foot_h = if self.frame.pane || !self.footers { 0.0 } else { measured.min(full.height()) };
         self.foot_height = foot_h;
         let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
-        let (body, band) = match self.reserve {
+        let (body, band) = match self.reserve.map(|(reserve, _)| reserve) {
             Some(reserve) => {
                 let (body, band) = reserve.split(whole);
                 (body, Some(band))
@@ -834,10 +867,11 @@ impl<F: Family> Panel<F> {
         let on_title = !self.footers && !self.frame.pane;
         if (on_title || foot_h > 0.0) && !empty {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
-            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(full), hover, on_title.then_some(self.frame_stamp)));
+            let under = self.under_content(full, body, foot_h, cx);
+            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(under), hover, on_title.then_some(self.frame_stamp)));
             let mut drawn = None;
             self.out.group(Key::of("crumbs"), stamp, |out| {
-                drawn = Some(if on_title { frame::foot_on_title(out, &content, fl, cx) } else { frame::foot(out, &content, full, hover, cx).1 });
+                drawn = Some(if on_title { frame::foot_on_title(out, &content, fl, cx) } else { frame::foot(out, &content, under, hover, cx).1 });
             });
             if let Some(placed) = drawn {
                 self.placed = placed;
@@ -854,6 +888,18 @@ impl<F: Family> Panel<F> {
             (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
+                if let Some(band) = band.filter(|_| self.docks_details()) {
+                    let keyed_target = match keyed {
+                        Some(KeyStop::Body(at)) => F::stops(model, &layout).into_iter().nth(usize::from(at)).map(|(target, _)| target),
+                        _ => None,
+                    };
+                    let shown = keyed_target.as_ref().or(self.detailed.as_ref());
+                    let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
+                    if let Some(tip) = F::details(model, &layout, &self.state, shown) {
+                        let click = if pointed { self.click } else { None };
+                        crate::details::marks(&Tooltip { click, ..tip }, band, &body_cx, &mut self.out);
+                    }
+                }
                 if let (Some(stop @ KeyStop::Body(at)), Some(fl)) = (keyed, self.frame_layout.as_ref())
                     && let Some(&(_, rect)) = F::stops(model, &layout).get(usize::from(at))
                 {
@@ -1199,6 +1245,9 @@ impl<F: Family> Panel<F> {
         if let Some(Hit { target: Target::Note(note), rect, .. }) = self.pointer.and_then(|at| self.pick(at)) {
             return Some(Tooltip::new(note.to_string(), None, Vec::new(), rect));
         }
+        if self.docks_details() {
+            return None;
+        }
         let (model, layout) = self.shown()?;
         if let Some(KeyStop::Body(at)) = self.keyed
             && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
@@ -1379,10 +1428,13 @@ impl<F: Family> Panel<F> {
         let refresh = self.point_at(over.as_ref());
         let over = over.and_then(body);
         if !refresh {
-            return self.body_input(cx, Input::Move { at, over });
+            let intents = self.body_input(cx, Input::Move { at, over });
+            self.hold_details();
+            return intents;
         }
         let intents = self.body_input(cx, Input::Move { at, over: over.clone() });
         self.click = self.click_does(cx, at, over);
+        self.hold_details();
         intents
     }
 
@@ -1403,6 +1455,9 @@ impl<F: Family> Panel<F> {
         self.pointer = None;
         self.under = None;
         self.click = None;
+        if self.detailed.take().is_some() {
+            self.dirty = true;
+        }
         self.relight();
         self.body_input(cx, Input::Leave)
     }
