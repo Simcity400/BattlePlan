@@ -76,10 +76,10 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     let building = t.who("building", "Building").keep().id();
     let country = t.flags("country", "Country");
     let country = if options.country(CHOSEN.name).is_some() { country.optional() } else { country }.id();
+    let state = t.status("status", "Status").keep().id();
     let place = t.text("place", "Place").id();
     let levels = t.text("levels", "Levels").id();
     let factories = t.figure("factories", "Factories", Format::Integer).id();
-    let state = t.status("status", "Status").keep().id();
     t.title(LOG.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {

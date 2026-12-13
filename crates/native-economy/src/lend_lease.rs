@@ -9,7 +9,7 @@ use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
 
 pub static LEND_LEASE: Descriptor = Descriptor {
     name: "economy.lend-lease",
-    version: 1,
+    version: 2,
     title: "Lend-lease agreements",
     shape: Shape::Table,
     key: "The agreement's recorded key (giver id and handle packed as one number) and what it sends: key:variant for a design, key:fuel for fuel, key:terms for an agreement that lists neither; one row for every design and fuel of every lend-lease agreement at the hour",
@@ -48,6 +48,10 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const SHARE_SCALE: u8 = 3;
+
+fn grouped(value: Option<Fixed>, raw: i64, scale: u8) -> String {
+    value.and_then(|v| widget_data::format::format_shown(v, &widget_data::Format::Number(widget_data::NumberFormat::new(3))).ok()).unwrap_or_else(|| market::decimal(raw, scale))
+}
 pub const LAST_UNKNOWN: &str = "The last delivery date was not recorded, though deliveries were";
 pub const NO_DELIVERY: &str = "No delivery yet";
 pub const NO_TERMS: &str = "Its terms list no equipment or fuel";
@@ -163,9 +167,9 @@ impl Rows for LendLease {
             let month = match amount(monthly, variant) {
                 Some(raw) => market::fixed(raw, FIXED5),
                 None => Value::NotApplicable(reason(&match (amount(percentage, variant), amount(once, variant)) {
-                    (Some(share), _) => format!("Production share {}%", market::decimal(share, SHARE_SCALE)),
-                    (None, Some(single)) => format!("Once {}", market::decimal(single, FIXED5)),
-                    (None, None) => "No monthly schedule".to_owned(),
+                    (Some(share), _) => format!("{}% Of Production", grouped(Fixed::from_i64(share, SHARE_SCALE).ok(), share, SHARE_SCALE)),
+                    (None, Some(single)) => format!("One Delivery Of {}", grouped(Fixed::from_i64(single, FIXED5).ok(), single, FIXED5)),
+                    (None, None) => "No Schedule".to_owned(),
                 })),
             };
             let delivered = market::fixed(amount(delivered, variant).unwrap_or(0), FIXED5);
@@ -176,12 +180,12 @@ impl Rows for LendLease {
         if fuelled {
             let mut schedule: Vec<String> = Vec::new();
             if daily != 0 {
-                schedule.push(format!("Daily {}", market::fuel_text(daily)));
+                schedule.push(format!("{}/Day", grouped(market::fuel_fixed(daily), daily, market::FUEL_SCALE)));
             }
             if fuel_share != 0 {
-                schedule.push(format!("Production share {}%", market::decimal(fuel_share, SHARE_SCALE)));
+                schedule.push(format!("{}% Of Production", grouped(Fixed::from_i64(fuel_share, SHARE_SCALE).ok(), fuel_share, SHARE_SCALE)));
             }
-            let schedule = if schedule.is_empty() { "No fuel schedule".to_owned() } else { schedule.join(" · ") };
+            let schedule = if schedule.is_empty() { "No Schedule".to_owned() } else { schedule.join(" \u{b7} ") };
             let cells = [Cell::Text(market::text("Fuel")), Cell::Empty, Cell::Value(Value::NotApplicable(reason(&schedule))), Cell::Value(fuel_value(fuel.sent, FUEL_SENT_NOT_RECORDED)), Cell::Value(fuel_value(fuel.sunk, FUEL_LOST_NOT_RECORDED))];
             row((key, 1, 0), format!("{key}:fuel"), cells);
         }

@@ -14,7 +14,7 @@ pub const TOP: OptionSpec = OptionSpec { name: "top", label: "Countries Shown", 
 pub const RANK: OptionSpec = OptionSpec {
     name: "rank",
     label: "Top Countries By",
-    kind: OptionKind::Choice { choices: &[("defense", "Counter Intelligence"), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
+    kind: OptionKind::Choice { choices: &[("defense", "Counter-Intelligence"), ("active", "Active Operatives"), ("maximum", "Maximum Operatives")], default: "defense" },
 };
 pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include Agencies Not Created", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
@@ -25,10 +25,10 @@ const TABLE_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
     shown: &[
-        Shown::Text("agency"),
-        Shown::Figure("upgrades"),
         Shown::Sorted { shown: &Shown::Text("defense"), by: "defense-level" },
         OPERATIVES,
+        Shown::Text("agency"),
+        Shown::Figure("upgrades"),
     ],
     sort: Some(("defense", Direction::Descending)),
     ranked: false,
@@ -44,10 +44,10 @@ const TABLE_LOOK: TableLook = TableLook {
 const BY_ACTIVE: TableLook = TableLook { sort: Some(("active", Direction::Descending)), ..TABLE_LOOK  };
 const BY_MAXIMUM: TableLook = TableLook {
     shown: &[
-        Shown::Text("agency"),
-        Shown::Figure("upgrades"),
         Shown::Sorted { shown: &Shown::Text("defense"), by: "defense-level" },
         Shown::Sorted { shown: &OPERATIVES, by: "maximum" },
+        Shown::Text("agency"),
+        Shown::Figure("upgrades"),
     ],
     sort: Some(("active", Direction::Descending)),
     ..TABLE_LOOK

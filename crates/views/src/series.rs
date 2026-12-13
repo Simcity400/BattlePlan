@@ -57,6 +57,10 @@ pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY];
 pub const EACH_OPTIONS: &[crate::OptionSpec] = &[COUNTRIES, COUNTRY];
 
+fn paired_label(names: &Descriptor, part: u32) -> Option<String> {
+    names.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() })
+}
+
 pub const fn part_key(slot: u64, part: u32) -> u64 {
     (slot << 32) | part as u64
 }
@@ -945,8 +949,8 @@ impl Lines {
                 .map(|d| (d.1, Some(d.2.to_owned())))
                 .or_else(|| (*rank == part).then_some((Role::Primary, None)))
                 .or_else(|| self.family_part(part).then(|| (Role::Part, self.family.as_ref().and_then(|f| f.look(part).0.text().map(|t| t.as_str().to_owned()))))),
-            Keys::Paired { first, .. } if part == *first => Some((Role::Primary, None)),
-            Keys::Paired { second, names, .. } if part == *second => Some((Role::Comparison, names.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() }))),
+            Keys::Paired { first, names, .. } if part == *first => Some((Role::Primary, paired_label(names, part))),
+            Keys::Paired { second, names, .. } if part == *second => Some((Role::Comparison, paired_label(names, part))),
             _ => None,
         }
     }

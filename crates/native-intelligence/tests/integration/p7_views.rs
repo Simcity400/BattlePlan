@@ -180,8 +180,8 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     }
     let said = |row: &str| widget_models::heat::matrix_facts::row(&model, model.rows.position(&RowKey::from(row)).unwrap());
     assert_eq!((said("MNN#1").speech(), said("MNN#1").tip_rows().len()), ("No Agency".to_owned(), 1), "a country with no agency has no operatives to count: its row says so, never that its operatives were not recorded");
-    assert_eq!(said("KRR#0").speech(), "Operatives 3 of 5", "a spy still counts its operatives");
-    assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Operatives"));
+    assert_eq!(said("KRR#0").speech(), "Active 3 of 5", "a spy still counts its active operatives");
+    assert_eq!(model.spec.0.margin.as_ref().map(|m| &*m.header), Some("Active"), "the margin counts every active operative, home and abroad, so it is never read as the cells' sum");
     assert_eq!(model.spec.0.axes.as_ref().map(|a| (&*a.rows, &*a.columns)), Some(("Agency", "Target")), "the matrix says which way it reads");
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let held: Vec<&str> = model.columns.rows().iter().map(|r| r.key.as_str()).filter(|k| *k != "unknown").collect();
@@ -269,7 +269,7 @@ fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
     let readout = both.rows.column(widget_models::bars::col::READOUT).unwrap();
     assert_eq!(both.rows.cell(1, value).value(), Some(&Value::known(Fixed::from(1))));
     let said = |row: usize| both.rows.cell(row, readout).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
-    assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("0 of 2"), Some("1 of 1")), "the readout gives successes of launches, as the legend parts them");
+    assert_eq!((said(0).as_deref(), said(1).as_deref()), (Some("0 / 2"), Some("1 / 1")), "the readout gives successes over launches, as the legend parts them");
     assert_eq!(both.spec.0.readout_header.as_deref(), Some(native_intelligence::raid_tally_race::READOUT_KEY), "and its key says which figure is which");
     let part = |row: usize, label: &str| {
         let at = both.rows.columns().iter().position(|c| c.key.starts_with(widget_models::bars::col::PART) && &*c.label == label).unwrap_or_else(|| panic!("a {label} part"));

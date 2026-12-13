@@ -13,10 +13,10 @@ const LOOK: TableLook = TableLook {
     who: "Seller",
     countries: false,
     shown: &[
-        Shown::Who { name: "buyer", art: "buyer-art" },
-        Shown::Who { name: "equipment", art: "equipment-art" },
+        Shown::Identity(&Shown::Who { name: "buyer", art: "buyer-art" }),
+        Shown::Identity(&Shown::Who { name: "equipment", art: "equipment-art" }),
         Shown::Measured { key: "price", unit: "CIC" },
-        Shown::OutOf { value: "convoys", of: "convoys-needed", label: None, tips: &[] },
+        Shown::OutOf { value: "convoys", of: "convoys-needed", label: Some("Convoys Used / Needed"), tips: &[] },
         Shown::Measured { key: "collected", unit: "CIC" },
         Shown::Figure("deliveries"),
     ],

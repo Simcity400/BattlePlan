@@ -123,8 +123,8 @@ pub fn decimal(raw: i64, scale: u8) -> String {
     Fixed::from_i64(raw, scale).map_or_else(|_| raw.to_string(), |value| value.to_string())
 }
 
-pub fn fuel_text(raw: i64) -> String {
-    Fixed::new(i128::from(raw) * 5_i128.pow(u32::from(FUEL_SCALE)), FUEL_SCALE).map_or_else(|_| raw.to_string(), |value| value.to_string())
+pub fn fuel_fixed(raw: i64) -> Option<Fixed> {
+    Fixed::new(i128::from(raw) * 5_i128.pow(u32::from(FUEL_SCALE)), FUEL_SCALE).ok()
 }
 
 pub const UNLISTED_LEVEL: i32 = 1;

@@ -339,7 +339,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let options = view.options(Vec::new()).unwrap();
     let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["country", "agency", "upgrades", "sort:defense-level", "defense", "active"], "active and maximum operatives share one column");
+    assert_eq!(keys[1..], ["country", "sort:defense-level", "defense", "active", "agency", "upgrades"], "the ranked measure leads, active and maximum operatives share one column, and the agency's name and upgrades give way first");
     let def_col = model.column("defense").unwrap();
     let ops_col = model.column("active").unwrap();
     assert_eq!(&*model.columns()[ops_col].label, "Operatives");
@@ -374,7 +374,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(matches!(all.rows().cell(row_m, agency_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Not Created"), "an agency not created says so where its name would be, as Agency Upgrades does");
     assert!(matches!(all.rows().cell(row_m, def_col), widget_models::table::TableCell::Text(TextValue::NotApplicable(_), _)), "no agency, no counter-intelligence: {:?}", all.rows().cell(row_m, def_col));
     for key in ["upgrades", "active"] {
-        assert!(matches!(all.rows().cell(row_m, all.column(key).unwrap()), widget_models::table::TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_))), "no agency, no {key}");
+        assert!(matches!(all.rows().cell(row_m, all.column(key).unwrap()), widget_models::table::TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_)) && f.of.is_none()), "no agency, no {key}, said once rather than as None/None");
     }
     assert_eq!(cell(&state, "KRR#0", "defense"), &text("0.30"), "recorded localization retains the original text");
     assert!(all.rows().info(row_m).tips.is_empty(), "the row itself says it is not created, so the hover does not repeat it");
