@@ -956,7 +956,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if n == 0 {
             return (Vec::new(), Vec::new(), 0.0, None);
         }
-        let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map(|(_, v)| f64::from(v.abs()));
+        let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map(|(_, v)| f64::from(v.abs()).max(f64::MIN_POSITIVE));
         let entries: Vec<LegendEntry> = all
             .iter()
             .map(|k| {
@@ -993,7 +993,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let targets: Vec<ChartTarget> = entries.iter().take(shown).filter_map(|e| e.id.clone()).map(|id| ChartTarget::Legend(RowKey(id))).chain(folds.then_some(ChartTarget::LegendMore)).chain(unread_key.then_some(ChartTarget::Unread)).collect();
         let side_key = if placed == LegendAt::Side { keyed.len() } else { 0 };
         entries.extend(keyed);
-        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { most + side_key };
+        let cap = if state.legend_open { ((legend_space.1 / row_h).floor() as usize).max(1) } else { widget_core::paint::legend_room(most, placed) + side_key };
         let h = rows(&entries).min(cap) as f32 * row_h;
         (targets, entries, h, hidden)
     };

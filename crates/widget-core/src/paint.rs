@@ -282,18 +282,19 @@ pub fn legend_fit(entries: Vec<LegendEntry>, width: f32, fold: Fold, note: Optio
     legend_fold(entries, width, fold, None, note, at, cx)
 }
 
+pub fn legend_room(lines: usize, at: LegendAt) -> usize {
+    if at == LegendAt::Side { lines.max(1) } else { lines.max(2) }
+}
+
 pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
+    let entries: Vec<LegendEntry> = entries.into_iter().filter(|e| e.hidden || e.size != Some(0.0)).collect();
     let lines = lines.max(1);
     let n = entries.len();
-    let fits = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx).len() <= lines;
+    let rows = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx);
+    let fits = |e: &[LegendEntry], lines: usize| rows(e).len() <= lines;
     let capped = most.is_some_and(|most| n > most + 1);
-    if n == 0 || !capped && fits(&entries) {
+    if n == 0 {
         return entries;
-    }
-    if open {
-        let mut all = entries;
-        all.push(legend_fewer());
-        return all;
     }
     let mut rank: Vec<usize> = (0..n).collect();
     rank.sort_by(|&a, &b| entries[b].size.unwrap_or(f64::NEG_INFINITY).total_cmp(&entries[a].size.unwrap_or(f64::NEG_INFINITY)));
@@ -304,18 +305,33 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         e.push(more_entry(n - shown));
         e
     };
-    let (mut lo, mut hi) = match most {
-        Some(most) => (most.min(n - 1), most.min(n - 1)),
-        None => ((n - 1).min(1), n - 1),
+    let whole = rows(&entries).len();
+    let shown = if !capped && whole <= if open { lines } else { legend_room(lines, at) } {
+        let lone = at != LegendAt::Side && whole > 1 && rows(&entries).last().is_some_and(|last| last.len() == 1);
+        if !lone || !fits(&with_more(n - 1), whole - 1) {
+            return entries;
+        }
+        n - 1
+    } else {
+        let (mut lo, mut hi) = match most {
+            Some(most) => (most.min(n - 1), most.min(n - 1)),
+            None => ((n - 1).min(1), n - 1),
+        };
+        while lo < hi {
+            let mid = lo.midpoint(hi + 1);
+            if fits(&with_more(mid), lines) { lo = mid } else { hi = mid - 1 }
+        }
+        if !fits(&with_more(lo), lines) {
+            lo = 0;
+        }
+        lo
     };
-    while lo < hi {
-        let mid = lo.midpoint(hi + 1);
-        if fits(&with_more(mid)) { lo = mid } else { hi = mid - 1 }
+    if open {
+        let mut all = entries;
+        all.push(legend_fewer());
+        return all;
     }
-    let mut kept = with_more(lo);
-    if !fits(&kept) {
-        kept = with_more(0);
-    }
+    let mut kept = with_more(shown);
     kept.pop();
     let hidden = &rank[kept.len()..];
     let rows = hidden.iter().map(|&i| {
@@ -361,7 +377,8 @@ pub fn legend_rows_at(entries: &[LegendEntry], width: f32, note: Option<&str>, a
 
 pub fn legend_height(entries: &[LegendEntry], width: f32, height: f32, note: Option<&str>, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
-    let lines = if height >= l.wrap_min_height { legend_rows(entries, width, note, cx).len().max(1) } else { 1 };
+    let rows = legend_rows(entries, width, note, cx).len().max(1);
+    let lines = if height >= l.wrap_min_height || rows <= legend_room(1, LegendAt::Top) { rows } else { 1 };
     lines as f32 * l.row_height
 }
 
@@ -602,6 +619,30 @@ mod tests {
         let plain: Vec<LegendEntry> = entries.iter().map(|e| LegendEntry { size: None, ..e.clone() }).collect();
         let first = legend_fold(plain, width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);
         assert_eq!(first.iter().map(|e| e.label.as_str()).collect::<Vec<_>>()[..2], ["Armour", "Support"], "keys without a size keep the order they come in");
+    }
+
+    #[test]
+    fn a_legend_drops_keys_that_draw_nothing_shows_every_key_on_a_second_line_and_never_spends_a_line_on_one() {
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let keys = |named: &[(&str, f64)]| named.iter().map(|&(name, size)| LegendEntry::new(name, Color::hex(0xffffff)).sized(Some(size))).collect::<Vec<_>>();
+        let rows = |e: &[LegendEntry], w: f32| super::legend_rows_at(e, w, None, LegendAt::Top, &cx).len();
+        let names = |e: &[LegendEntry]| e.iter().map(|e| e.label.clone()).collect::<Vec<_>>();
+        let fold = |lines: usize| Fold { lines, open: false, named: 12 };
+        let four = keys(&[("Destroyer", 50.0), ("Submarine", 40.0), ("Cruiser", 9.0), ("Carrier", 3.0)]);
+        let width = (1..2000).map(|w| w as f32).find(|&w| rows(&four, w) == 1).expect("four keys fit one line somewhere") - 1.0;
+        assert_eq!(rows(&four[..3], width), 1);
+        let kept = legend_fold(four.clone(), width, fold(2), None, None, LegendAt::Top, &cx);
+        assert_eq!(names(&kept), ["Destroyer", "Submarine", "Cruiser", "+1 More"], "a key alone on a second line folds into +1 More when that fits the first, the smallest one going");
+        let five = keys(&[("Destroyer", 50.0), ("Submarine", 40.0), ("Cruiser", 9.0), ("Carrier", 3.0), ("Frigate", 2.0)]);
+        let two = (1..2000).map(|w| w as f32).find(|&w| rows(&five, w) == 2 && super::legend_rows_at(&five, w, None, LegendAt::Top, &cx).last().is_some_and(|r| r.len() > 1)).expect("five keys take two full lines somewhere");
+        let short = legend_fold(five.clone(), two, fold(1), None, None, LegendAt::Top, &cx);
+        assert_eq!(names(&short), names(&five), "a short body takes a second line to show every key rather than fold them");
+        assert_eq!(super::legend_height(&short, two, 100.0, None, &cx), 2.0 * styles.legend.row_height, "and its band is two lines tall");
+        let with_none = [four.clone(), keys(&[("Battleship", 0.0)])].concat();
+        assert_eq!(names(&legend_fold(with_none, 2000.0, fold(2), None, None, LegendAt::Top, &cx)), names(&four), "a key whose series draws nothing is not listed");
     }
 
     #[test]

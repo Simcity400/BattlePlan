@@ -900,17 +900,17 @@ fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
     let kit = Kit::new();
     let cx = kit.cx();
     let names: Vec<String> = (0..20).map(|e| format!("Land{e:02}")).collect();
+    let colours = widget_core::series::SeriesColours::room(&kit.tokens);
     let model = |form: Form, steep: bool| {
         let mut b = BreakdownBuilder::new(1, form, "Held", Format::Integer);
         b.title("Territory").unit("States");
-        let held = |e: usize| if steep { 1i64 << (19 - e) } else if e < 13 { 100 - 2 * i64::try_from(e).unwrap() } else { 10 };
+        let held = |e: usize| if steep { 1i64 << (19 - e) } else if e < colours { 100 - 2 * i64::try_from(e).unwrap() } else { 10 };
         b.whole(known((0..names.len()).map(held).sum()));
         for (e, name) in names.iter().enumerate() {
             b.part(&format!("p{e}"), Who::new(TextValue::Known(widget_core::Text::new(name.as_str()).unwrap()), Paint::Series(u8::try_from(e).unwrap())), known(held(e)));
         }
         b.build().unwrap()
     };
-    let colours = widget_core::series::SeriesColours::room(&kit.tokens);
     let texts = |l: &crate::breakdown::BreakdownLayout| -> Vec<String> {
         let marks = l.picture.iter().chain(l.list.iter().flat_map(|a| a.rows.iter().flat_map(|r| &r.marks)));
         marks.filter_map(|m| if let crate::breakdown::layout::Mark::Text { text, .. } = m { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()) } else { None }).collect()

@@ -436,7 +436,7 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let chosen = model.spec.0.form;
     let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
     let (mut l, c_drilled, given_up, listed) = fitting(model, state, body, cx, &tree, |f| {
-        let (named, given_up) = f.fit(state, chosen);
+        let (named, given_up) = f.fit(&BreakdownState { legend_open: false, ..state.clone() }, chosen);
         let listed = f.listed(state, chosen, Some(named));
         let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named));
         let c = match listed {
