@@ -4104,6 +4104,65 @@ fn a_frozen_prefix_stays_in_its_own_pane_and_leaves_a_scrolling_region() {
 }
 
 #[test]
+fn a_log_names_every_rows_day_quietly_after_the_first_in_the_label_type() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 10, None);
+    t.by_date(true);
+    let date = t.date("date", "Date").id();
+    let n = t.text("n", "Battle").id();
+    t.row("e1").at(date, base + 2).hour(base + 2).label(n, "16th Battle of Cataluña");
+    t.row("e2").at(date, base + 1).hour(base + 1).label(n, "15th Battle of Cataluña");
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
+    let day = |k: &str| marks_of(placed_row(&d, k), date.index()).into_iter().find_map(|m| if let Mark::Text { text, ink, .. } = m { Some((glyphs(text), text.width, *ink)) } else { None });
+    let mut rows: Vec<&Placed> = d.layout.placed.iter().filter(|p| p.row.is_some()).collect();
+    rows.sort_by(|a, b| a.top.total_cmp(&b.top));
+    let keys: Vec<&str> = rows.iter().map(|p| p.key.as_str()).collect();
+    let first = day(keys[0]).expect("the day's first row names it");
+    let second = day(keys[1]).expect("a later row of the same day still names it, so no date cell is blank");
+    assert_eq!(first.0, second.0);
+    assert_ne!(first.2, second.2, "the repeat is drawn in quieter ink");
+    assert_eq!(first.1, cx.text.width(&first.0, &cx.ty(scene_style::TypeRole::Label)), "a date is set in the regular label type, lighter than the row's name");
+}
+
+struct NarrowOnes;
+
+impl scene_marks::TextMeasure for NarrowOnes {
+    fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
+        let advance = |c: char| style.size * if c == '1' { 0.3 } else { 0.55 };
+        let mut glyphs = Vec::new();
+        let mut width = 0.0;
+        for c in text.chars() {
+            if max_width.is_some_and(|m| width + advance(c) > m) {
+                return scene_marks::ShapedText { glyphs, width, truncated: true, ..scene_marks::ShapedText::default() };
+            }
+            glyphs.push(scene_marks::PlacedGlyph { id: scene_marks::GlyphId(u32::from(c)), x: width.round() as i32, y: 0 });
+            width += advance(c);
+        }
+        scene_marks::ShapedText { glyphs, width, ascent: style.size * 0.55, descent: style.size * 0.3, ..scene_marks::ShapedText::default() }
+    }
+}
+
+#[test]
+fn a_date_column_is_as_wide_as_its_widest_date_in_digits_of_any_width() {
+    let kit = Kit::new();
+    let cx = Ctx::new(&kit.tokens, &kit.styles, &NarrowOnes, 0);
+    let hour = |day: u8| (60_759_360..=i32::MAX).step_by(24).find(|&h| widget_core::date::clock(h).is_some_and(|d| d.day == day && d.month == 12)).unwrap();
+    let mut t = TableBuilder::new(hour(31));
+    let n = t.text("n", "Technology").id();
+    let started = t.date("s", "Started").id();
+    t.row("a").label(n, "Improved Engine").at(started, hour(31));
+    t.row("b").label(n, "Advanced Armor Protection").at(started, hour(25));
+    let m = t.build().unwrap().into_model();
+    let l = TableFamily::layout(&m, None, &TableState::default(), body(1800.0, 300.0), &cx);
+    let drawn = |k: &str| l.placed(&RowKey::from(k)).unwrap().all_marks().filter(|(tag, _)| usize::from(*tag) == started.index()).find_map(|(_, m)| if let Mark::Text { text, .. } = m { Some((glyphs(text), text.truncated)) } else { None });
+    let (day, cut) = drawn("b").expect("the date is drawn");
+    assert!(!cut && day.ends_with(&widget_core::date::format_day(hour(25))[2..]), "a date whose digits are wider than the sampled one's is not cut: {day}");
+}
+
+#[test]
 fn dates_and_day_ends_are_judged_within_the_pane() {
     let kit = Kit::new();
     let base = 60_759_360;
@@ -4116,7 +4175,7 @@ fn dates_and_day_ends_are_judged_within_the_pane() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
     let row = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cx.clone().unwrap();
-    assert!(row("e1").show_date && row("e2").show_date, "pane two shows its first date");
+    assert!(row("e1").new_day && row("e2").new_day, "pane two starts its own day");
     assert!(row("e1").rule && row("e2").rule, "each pane ends its own day");
 }
 

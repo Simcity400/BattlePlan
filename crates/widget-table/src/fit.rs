@@ -122,17 +122,26 @@ fn sampled_text_width(model: &TableModel, column: usize, rows: impl ExactSizeIte
 }
 
 fn dates_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
-    let mut forms: Vec<(Option<(Option<u32>, u8, i32)>, &widget_core::Value)> = Vec::new();
+    let label = cx.ty(TypeRole::Label);
+    let (mut days, mut months, mut other) = (Vec::new(), Vec::new(), 0.0f32);
     for i in 0..model.rows.len() {
         let TableCell::Hour(v) = model.rows.cell(i, column) else { continue };
         let Some(hour) = v.measured().and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
-        let form = widget_core::date::clock(hour).map(|d| (d.day.checked_ilog10(), d.month, d.year));
-        if !forms.iter().any(|(f, _)| *f == form) {
-            forms.push((form, v));
+        match widget_core::date::clock(hour) {
+            Some(d) => {
+                if !days.contains(&d.day) {
+                    days.push(d.day);
+                }
+                if !months.contains(&(d.month, d.year)) {
+                    months.push((d.month, d.year));
+                }
+            }
+            None => other = other.max(day_of(v).map_or(0.0, |d| cx.text.width(&d, &label))),
         }
     }
-    let figure = cx.ty(cx.styles.table.figure_font);
-    forms.iter().filter_map(|(_, v)| day_of(v)).map(|d| cx.text.width(&d, &figure)).fold(0.0, f32::max)
+    let Some(day) = days.into_iter().max_by(|a, b| cx.text.width(&a.to_string(), &label).total_cmp(&cx.text.width(&b.to_string(), &label))) else { return other };
+    let widest = |(month, year): (u8, i32)| cx.text.width(&widget_core::date::format_date(widget_core::date::GameDate { year, month, day, hour: 0 }), &label);
+    months.into_iter().map(widest).fold(other, f32::max)
 }
 
 fn first_word(name: &str) -> (&str, bool) {

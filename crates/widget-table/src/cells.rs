@@ -43,7 +43,7 @@ pub struct CellCx<'a, 'b> {
     pub indent: f32,
     pub muted: bool,
     pub strong: bool,
-    pub show_date: bool,
+    pub new_day: bool,
     pub hover: bool,
     pub sorted: bool,
     pub density: scene_style::Density,
@@ -683,12 +683,9 @@ fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
         return f.drawn.clone();
     }
     let day = day_of(hour).unwrap_or_else(|| f.drawn.clone());
-    cc.partial |= !cc.show_date;
-    if cc.show_date {
-        let ink = cc.secondary();
-        cc.left_text(left, &day, st.figure_font, ink, right - left);
-        cc.shown(Field::Value, facts::shown(f));
-    }
+    let ink = if cc.new_day { cc.secondary() } else { cc.ink(st.tertiary_ink) };
+    cc.left_text(left, &day, TypeRole::Label, ink, right - left);
+    cc.shown(Field::Value, facts::shown(f));
     day
 }
 

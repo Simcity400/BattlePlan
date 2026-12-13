@@ -291,7 +291,7 @@ pub struct RowCx {
     pub hovered: bool,
     pub focused: bool,
     pub cell_focus: Option<usize>,
-    pub show_date: bool,
+    pub new_day: bool,
     pub rule: bool,
     pub series: Option<Option<u8>>,
 }
@@ -1816,7 +1816,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     };
     let me_day = day(line);
     let span = g.order.panes.get(pane.index).map_or(0..g.order.lines.len(), |r| r.start as usize..r.end as usize);
-    let show_date = !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
+    let new_day = !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
     let after = g.order.lines[line + 1..span.end.max(line + 1)].iter().position(|x| x.level <= 1).map(|k| line + 1 + k);
     let day_end = me_day.is_some() && after.is_none_or(|n| day(n) != me_day);
     let rule = if by_date { day_end || info.live } else { true };
@@ -1841,7 +1841,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         hovered,
         focused,
         cell_focus,
-        show_date,
+        new_day,
         rule,
         series: g.series.get(key),
     }
@@ -1960,7 +1960,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         indent: 0.0,
         muted: info.muted,
         strong: info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong),
-        show_date: r.show_date,
+        new_day: r.new_day,
         hover: r.hovered,
         sorted: g.sorted == Some(c.column),
         density: g.state.choices.density(model),
