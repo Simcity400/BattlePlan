@@ -986,7 +986,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
         _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
-            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &fitted, &state.choices, cx);
+            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &fitted, (&state.choices, old.as_ref().map(|o| &o.fit)), cx);
             let whole = heads_whole(model, &beside, sorted, cx);
             side_fit = whole.then_some(beside);
             !whole
@@ -1064,11 +1064,12 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             more -= 1;
         }
     }
+    let was = old.as_ref().filter(|_| !fit_reused).map(|o| o.fit.clone());
     let fit = match (old.as_mut(), side_fit) {
         _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, &state.choices, cx),
+        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, was.as_ref()), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
     let frame = &cx.styles.frame;

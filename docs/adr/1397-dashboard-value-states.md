@@ -58,7 +58,7 @@ The dashboard shows at most two decimal places for a number in a widget, axis la
 
 ## A figure is shown whole or left to the hover
 
-A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it is kept short: the autonomy meter's note is the score, with the tier's bounds in its hover, and the decryption meter's notes fall back to their amounts' compact form, every shown row together, when one row's full amounts do not fit, which the hover still gives.
+A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A table column takes one form for all its figures and keeps it from frame to frame until a fuller form fits with a digit to spare, so playback does not flip it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it is kept short: the autonomy meter's note is the score, with the tier's bounds in its hover, and the decryption meter's notes fall back to their amounts' compact form, every shown row together, when one row's full amounts do not fit, which the hover still gives.
 
 ## Figures shown together read one way
 

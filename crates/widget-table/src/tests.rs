@@ -7,7 +7,7 @@ use widget_core::model::{Codec, Model, Paint, RowKey};
 use widget_core::testing::MonoMeasure;
 use widget_core::tooltip::TipValue;
 use widget_core::value::{Bound, Direction, Reason};
-use widget_core::{Art, Button, Clock, Ctx, Family, Fixed, Format, Input, Intent, Mods, Nav, NumberFormat, Out, Picture, Pose, Target, Text, TextValue, Value};
+use widget_core::{Art, Button, Clock, Ctx, Family, Fixed, Format, Input, Intent, Mods, Nav, NumberFormat, Out, Picture, Pose, Previous, Target, Text, TextValue, Value};
 
 use crate::*;
 
@@ -755,7 +755,7 @@ fn a_tree_column_keeps_room_for_each_level_of_the_rows_it_is_fitted_with() {
     t.row("a/b").label(name, "Mountaineers").value(n, known(2)).parent("a");
     t.row("a/b/c").label(name, "Mountaineers").value(n, known(1)).parent("a/b");
     let m = t.build().unwrap().into_model();
-    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, &crate::choices::Choices::default(), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
+    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, (&crate::choices::Choices::default(), None), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
     let lane = cx.styles.table.tree_indent;
     assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "each level among the rows fitted holds a lane, and levels outside them hold none");
 }
@@ -2430,6 +2430,30 @@ fn two_rows(hour: i32, a: Value, b: Value) -> TableModel {
 
 fn behind_bar(p: &Placed, column: usize) -> Tween<Rect> {
     marks_of(p, column).into_iter().find_map(|m| if let Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).expect("a behind bar")
+}
+
+#[test]
+fn a_figure_column_keeps_its_compact_form_until_its_full_form_fits_with_a_digit_to_spare() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let at = |hour: i32, v: i64| {
+        let mut t = TableBuilder::new(hour);
+        let who = t.who("w", "W").id();
+        let n = t.figure("n", "N", Format::Integer).widest(&["9,999"]).fixed().id();
+        t.row("a").who(who, Who::named("A")).value(n, known(v));
+        t.build().unwrap().into_model()
+    };
+    let (small, large, back) = (at(1, 9_990), at(2, 10_400), at(3, 9_980));
+    let state = TableState::default();
+    let area = body(160.0, 200.0);
+    let drawn = |l: &TableLayout| texts(l.placed(&RowKey::from("a")).unwrap()).into_iter().find(|t| t.chars().any(|c| c.is_ascii_digit())).unwrap();
+    let first = TableFamily::layout(&small, None, &state, area, &cx);
+    assert_eq!(drawn(&first), "9,990", "the case starts with the full form fitting");
+    let grown = TableFamily::relayout(&large, None, &state, area, &cx, Previous { model: &small, next: None, state: &state, body: area, layout: first });
+    assert!(drawn(&grown).ends_with('K'), "a reading too wide for the full form takes the compact one: {}", drawn(&grown));
+    assert_eq!(drawn(&TableFamily::layout(&back, None, &state, area, &cx)), "9,980", "a fresh layout of the smaller reading fits it whole");
+    let shrunk = TableFamily::relayout(&back, None, &state, area, &cx, Previous { model: &large, next: None, state: &state, body: area, layout: grown });
+    assert!(drawn(&shrunk).ends_with('K'), "but the next frame keeps the compact form while the full one fits with no digit to spare: {}", drawn(&shrunk));
 }
 
 #[test]
