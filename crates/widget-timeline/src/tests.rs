@@ -2022,6 +2022,38 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
 }
 
 #[test]
+fn a_group_says_its_count_on_its_title_line_and_a_heading_never_ends_the_view_alone() {
+    let kit = Kit::new();
+    let st = &kit.styles.timeline;
+    let mut b = TimelineBuilder::new(FIRST + YEAR, FIRST);
+    b.group("uk", text("United Kingdom")).opens(true).sub(text("4 subjects"));
+    b.lane("aus", text("Australia")).within("uk").sub(text("Since 1936"));
+    b.run("aus", "r", FIRST, None);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 240.0);
+    let uk = d.layout.placed(&RowKey::from("uk")).unwrap();
+    assert_eq!(uk.height, st.lane_height_compact, "a group head is one line");
+    let lines: Vec<(String, f32)> = uk.head.iter().filter_map(|mk| match mk {
+        Mark::Text { text, origin, .. } => Some((text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect(), origin.from.x)),
+        _ => None,
+    }).collect();
+    assert!(matches!(lines.as_slice(), [(name, a), (count, b)] if name == "United Kingdom" && count == "4 subjects" && b > a), "the count follows the name on its line: {lines:?}");
+
+    let mut b = TimelineBuilder::new(FIRST + YEAR, FIRST);
+    b.group("pacts", text("Military Access")).opens(true);
+    for i in 0..12 {
+        b.heading(&format!("h{i}"), text("Outgoing")).within("pacts");
+        b.lane(&format!("l{i}"), text("Greater Italy")).within("pacts");
+        b.run(&format!("l{i}"), "r", FIRST, None);
+    }
+    let m = b.build().unwrap().into_model();
+    for h in (120..=420).step_by(3).map(|h| h as f32) {
+        let d = draw(&kit, &m, 640.0, h);
+        assert!(d.layout.placed.last().is_none_or(|p| p.kind != crate::model::Kind::Heading), "at {h} px tall a heading is never the last row drawn, apart from its first row");
+    }
+}
+
+#[test]
 fn a_run_label_that_repeats_its_title_is_left_out_and_one_inside_a_bar_is_whole_or_cut_after_a_word() {
     let kit = Kit::new();
     let said = |p: &crate::layout::Placed| -> Vec<String> {

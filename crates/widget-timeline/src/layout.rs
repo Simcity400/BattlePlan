@@ -594,7 +594,10 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         };
         let pair_flag = lane.pair.map_or(0.0, |_| st.pair_gap + sep_w + st.pair_gap + if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 });
         let pair_w = lane.pair.map_or(0.0, |p| pair_flag + p.text().map_or(0.0, |s| cx.text.width(s.as_str(), &name_style)));
-        let named = chrome + (name_w + pair_w).max(sub_w);
+        let named = match lane.kind {
+            Kind::Group if sub_w > 0.0 => chrome + name_w + pair_w + st.media_gap + sub_w,
+            _ => chrome + (name_w + pair_w).max(sub_w),
+        };
         let bare = match lane.kind {
             Kind::Group if compact => named.min(st.label_min),
             Kind::Group => named,
@@ -613,7 +616,7 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         }
         let name = lane.name.text().map_or(0, |s| s.as_str().len());
         let pair = lane.pair.and_then(TextValue::text).map_or(0, |s| s.as_str().len());
-        (name + pair).max(sub) + 1
+        if lane.kind == Kind::Group { name + pair + sub + 1 } else { (name + pair).max(sub) + 1 }
     };
     let named = sample_widest_with(lines, sample, |line| label_len(line, true), |line| widths(line).0);
     let bare = sample_widest_with(lines, sample, |line| label_len(line, false), |line| widths(line).1);
@@ -721,6 +724,7 @@ fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'
         let kind = kind_of(row).unwrap_or(Kind::Lane);
         let height = match kind {
             Kind::Heading => st.heading_height,
+            Kind::Group => st.lane_height_compact,
             _ if compact || cell(L::Sub).text().is_none() => st.lane_height_compact,
             _ => st.lane_height,
         };
@@ -788,6 +792,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     };
     let first = lines.partition_point(|l| l.top + l.height <= scroll);
     let last = first + lines[first..].partition_point(|l| l.top < scroll + whole);
+    let last = if last > first && last < lines.len() && lines[last - 1].heading { last - 1 } else { last };
     let mut kept: HashMap<RowKey, Placed> = prior.as_mut().map(|p| std::mem::take(&mut p.layout.placed).into_iter().map(|x| (x.key.clone(), x)).collect()).unwrap_or_default();
     let mut placed = Vec::with_capacity(last - first);
     let ctx = Context { model, next, state, geo: &geo, window, next_window, scale, origin, index: &index, places, series: &series, alike: &alike, cx };
@@ -1033,7 +1038,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         x += st.swatch_size + st.media_gap;
     }
     let heading = lane.kind == Kind::Heading;
-    let two = !heading && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
+    let two = lane.kind == Kind::Lane && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
     let sub_said = lane.sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
     let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
@@ -1073,6 +1078,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     if end <= x {
         alone(&mut m, flag_at);
     }
+    let mut line_end = end;
     if let Some(p) = lane.pair {
         let sep = cx.shape("\u{2013}", st.sub_font, None);
         let sx = end + st.pair_gap;
@@ -1096,7 +1102,24 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             if pair_end <= px {
                 alone(&mut m, pair_at);
             }
+            line_end = pair_end;
         }
+    }
+    if titled && !geo.compact && let Some(s) = lane.sub {
+        let mut sx = line_end + st.media_gap;
+        if let Some(a) = lane.sub_icon {
+            let size = st.sub_icon_size;
+            if sx + size <= right {
+                m.push(Mark::Art { rect: Rect::from_size(sx, (name_mid - f32::midpoint(size, 0.0)).round(), size, size), art: a.clone(), radius: 0.0, alone: false });
+                if let Some(name) = unshown(a, cx) {
+                    names.push(name);
+                    m.push(Mark::Shown { subject: subject.clone(), fact: "sub art".to_owned(), shown: Shown::Missing });
+                }
+                sx += size + st.pair_gap;
+            }
+        }
+        let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), name_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), (false, FlagSet::Named), c);
+        shows(&mut m, "sub", shown);
     }
     if two && let Some(s) = lane.sub {
         let mut sx = x;
