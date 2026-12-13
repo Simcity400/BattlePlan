@@ -464,7 +464,7 @@ mod tests {
         assert_eq!(partial.clone().unit(Some("%")), partial);
         let tip = Tooltip::new("t", None, vec![short, gap, share, percent], Rect::new(0.0, 0.0, 1.0, 1.0));
         let values: Vec<_> = tip.lines().into_iter().map(|row| row.value).collect();
-        assert_eq!(values, ["632,068 IC", "17.2", "12%", "22.33%"].map(|s| TipValue::Figure(s.into())));
+        assert_eq!(values, ["632,068 IC", "17.2", "13%", "22.3%"].map(|s| TipValue::Figure(s.into())));
     }
 
     #[test]

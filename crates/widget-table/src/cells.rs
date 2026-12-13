@@ -458,7 +458,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
         let later = cc.later(n, f.bar.is_some());
         let colour = match f.mark {
-            None | Some(Tone::Accent) => cc.ink(st.behind_bar_band),
+            None | Some(Tone::Accent) => cc.ink(st.behind_bar_mark),
             Some(tone) => cc.fill_tone(tone),
         }
         .with_alpha(st.behind_bar_opacity);

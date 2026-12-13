@@ -642,71 +642,30 @@ fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool 
     held.has_value() && (held.drawn_min() != 0.0 || held.drawn_max() != 0.0)
 }
 
-fn whole_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_core::Format, cx: &Ctx<'_>) {
+fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_core::Format, cx: &Ctx<'_>) {
     let st = &cx.styles.time_chart;
     let font = |l: &EndLabel| if l.strong { st.end_label_focus_font } else { TypeRole::Data };
-    let kept = |l: &EndLabel, f: &str| before.iter().find(|b| b.key == l.key && b.drawn == f && b.strong == l.strong).map(|b| b.value.clone());
-    let full: Vec<Option<String>> = labels
-        .iter()
-        .map(|l| match &l.reading {
-            Some(Answer::At { value, .. }) => widget_core::format::format_value(value, format, &widget_core::format::FormatOptions::default()).ok().map(|f| f.drawn).filter(|f| *f != l.drawn),
-            _ => None,
-        })
-        .collect();
-    if full.iter().all(Option::is_none) {
-        return;
-    }
-    let reach = labels.iter().filter_map(|l| valued(l.reading.clone(), Scale::Linear)).fold((0.0f64, 0.0f64), |(lo, hi), (_, v)| (lo.min(f64::from(v)), hi.max(f64::from(v))));
-    let compact = widest_value(&value_texts(Form::Lines, format, reach), cx);
-    let shaped: Vec<Option<ShapedText>> = full.iter().zip(labels.iter()).map(|(f, l)| f.as_ref().map(|f| kept(l, f).unwrap_or_else(|| cx.shape(f, font(l), None)))).collect();
-    if shaped.iter().flatten().any(|v| v.width > compact) {
-        return;
-    }
-    for ((l, f), v) in labels.iter_mut().zip(full).zip(shaped) {
-        if let (Some(f), Some(v)) = (f, v) {
-            l.width += v.width - l.value.width;
-            l.value = v;
-            l.drawn = f;
-        }
-    }
-}
-
-fn figure_parts(text: &str) -> Option<(&str, &str, &str)> {
-    let start = text.find(|c: char| c.is_ascii_digit())?;
-    if !text[..start].chars().all(|c| matches!(c, '+' | '-' | '\u{2212}')) {
-        return None;
-    }
-    let int_end = text[start..].find(|c: char| !(c.is_ascii_digit() || c == ',')).map_or(text.len(), |i| start + i);
-    let (frac, rest) = match text[int_end..].strip_prefix('.') {
-        Some(after) => {
-            let n = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
-            (&after[..n], &after[n..])
-        }
-        None => ("", &text[int_end..]),
+    let figure = |l: &EndLabel| match &l.reading {
+        Some(Answer::At { value, .. }) => value.measured().or_else(|| value.is_zero().then_some(widget_core::Fixed::ZERO)),
+        _ => None,
     };
-    (!rest.chars().any(|c| c.is_ascii_digit())).then_some((&text[..int_end], frac, rest))
-}
-
-fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], cx: &Ctx<'_>) {
-    let st = &cx.styles.time_chart;
-    let mut most: Vec<(String, usize)> = Vec::new();
-    for l in labels.iter() {
-        if let Some((_, frac, suffix)) = figure_parts(&l.drawn) {
-            match most.iter_mut().find(|(s, _)| s == suffix) {
-                Some((_, n)) => *n = (*n).max(frac.len()),
-                None => most.push((suffix.to_owned(), frac.len())),
-            }
-        }
+    let values: Vec<widget_core::Fixed> = labels.iter().filter_map(figure).collect();
+    if values.is_empty() {
+        return;
     }
-    for l in labels.iter_mut() {
-        let Some((head, frac, suffix)) = figure_parts(&l.drawn) else { continue };
-        let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > frac.len()) else { continue };
-        let padded = format!("{head}.{frac:0<n$}{suffix}");
-        let font = if l.strong { st.end_label_focus_font } else { TypeRole::Data };
-        let value = before.iter().find(|b| b.key == l.key && b.drawn == padded && b.strong == l.strong).map_or_else(|| cx.shape(&padded, font, None), |b| b.value.clone());
+    let forms = widget_core::format::set_forms(&values, format);
+    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
+    let widest = |texts: &[Option<String>]| texts.iter().zip(labels.iter()).filter_map(|(t, l)| t.as_ref().map(|t| cx.text.width(t, &cx.ty(font(l))))).fold(0.0f32, f32::max);
+    let reach = labels.iter().filter_map(|l| valued(l.reading.clone(), Scale::Linear)).fold((0.0f64, 0.0f64), |(lo, hi), (_, v)| (lo.min(f64::from(v)), hi.max(f64::from(v))));
+    let room = widest_value(&value_texts(Form::Lines, format, reach), cx);
+    let first_compact = forms.iter().position(widget_core::format::Shared::compacted).unwrap_or(forms.len().saturating_sub(1));
+    let chosen = forms.iter().map(|form| texts(form)).enumerate().find(|(at, t)| *at >= first_compact || widest(t) <= room).map_or_else(|| texts(&forms[forms.len() - 1]), |(_, t)| t);
+    for (l, text) in labels.iter_mut().zip(chosen) {
+        let Some(text) = text.filter(|t| *t != l.drawn) else { continue };
+        let value = before.iter().find(|b| b.key == l.key && b.drawn == text && b.strong == l.strong).map_or_else(|| cx.shape(&text, font(l), None), |b| b.value.clone());
         l.width += value.width - l.value.width;
         l.value = value;
-        l.drawn = padded;
+        l.drawn = text;
     }
 }
 
@@ -1077,9 +1036,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         let before = prior.as_ref().filter(|p| p.extends).map(|p| p.layout.labels.as_slice()).unwrap_or_default();
         if form != Form::Share {
-            whole_figures(&mut labels, before, &spec.format, cx);
+            set_figures(&mut labels, before, &spec.format, cx);
         }
-        shared_decimals(&mut labels, before, cx);
     }
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
         keys.iter()

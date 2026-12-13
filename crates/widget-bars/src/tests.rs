@@ -329,15 +329,12 @@ fn a_butterfly_ratio_divides_right_by_left_and_prints_in_the_row_ink_whichever_s
         let kit = Kit::at(Scale::new(scale).unwrap());
         let l = layout_of(&kit, &lend, None, 900.0 * scale, 260.0 * scale);
         let ratio = l.heads.iter().find(|h| h.head == Some(Head::Ratio)).expect("a wide butterfly heads its ratio column");
-        let said = (ratio.over.as_ref().map(|(_, t)| glyph_string(t)), ratio.text.as_ref().map(glyph_string));
-        assert_eq!(said, (None, Some("Sent \u{f7} Received".to_owned())), "at {scale}x a wide butterfly heads its ratio column with what it divides, on one line");
+        assert_eq!(ratio.text.as_ref().map(glyph_string), Some("Sent \u{f7} Received".to_owned()), "at {scale}x a wide butterfly heads its ratio column with what it divides, on one line");
         for w in [640.0, 560.0, 480.0, 360.0] {
             let l = layout_of(&kit, &lend, None, w * scale, 260.0 * scale);
             let ratio = l.heads.iter().find(|h| h.head == Some(Head::Ratio)).expect("a ratio column");
-            let lines: Vec<String> = ratio.over.iter().map(|(_, t)| glyph_string(t)).chain(ratio.text.as_ref().map(glyph_string)).collect();
-            let said = lines.join(" ");
-            assert!(said == "Sent \u{f7} Received" || said == crate::ratio::RATIO && !ratio.whole, "at {w} px and {scale}x the head says what it divides, on one line or two, or reads Ratio and names it on hover where the words would cost the names or figures: {lines:?}");
-            assert_eq!(l.geo.head_lines, lines.len(), "and the head row holds as many lines");
+            let said = ratio.text.as_ref().map(glyph_string).unwrap_or_default();
+            assert!(said == "Sent \u{f7} Received" || said == crate::ratio::RATIO && !ratio.whole, "at {w} px and {scale}x the head says what it divides on one line, or reads Ratio and names it on hover where the words would cost the names or figures: {said:?}");
         }
         for key in ["DEI", "WIDE", "ZERO", "UNDIVIDED"] {
             let spans: Vec<(String, f32, f32)> = l.placed(&RowKey::from(key)).unwrap().marks.iter().filter_map(|m| match m {
@@ -722,6 +719,9 @@ fn a_shared_rank_reads_as_a_tie_in_the_hover() {
     let rank_of = |key: &str| tip_of(&m, key, BarTarget::Row(RowKey::from(key))).rows.iter().find(|r| r.label == "Rank").map(|r| r.value.clone());
     let figure = |s: &str| Some(TipValue::Figure(s.to_owned()));
     assert_eq!([rank_of("A"), rank_of("B"), rank_of("C"), rank_of("D")], [figure("1"), figure("=2"), figure("=2"), figure("4")], "two rows sharing a place say so, as a league table does");
+    let l = layout_of(&Kit::new(), &m, None, 600.0, 300.0);
+    let drawn = |key: &str| texts(&l, key).into_iter().find(|t| t.len() == 1 || (t.starts_with('=') && t[1..].chars().all(|c| c.is_ascii_digit())));
+    assert_eq!([drawn("A"), drawn("B"), drawn("D")], [Some("1".to_owned()), Some("=2".to_owned()), Some("4".to_owned())], "and the row reads its rank as the card does");
 }
 
 #[test]

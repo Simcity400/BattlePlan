@@ -1,7 +1,7 @@
 use scene_style::{TableStyle, TypeRole};
 use widget_core::Ctx;
 use widget_core::fit::longest_indices;
-use widget_core::format::{Shared, format_shared, shared_form, widest_sample};
+use widget_core::format::{Shared, format_shared, set_forms, shared_form, widest_sample};
 use widget_core::value::Text;
 use widget_core::TextValue;
 
@@ -201,9 +201,8 @@ fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     }
     let (look, label) = (model.look(column), &model.columns()[column].label);
     let label_w = cx.text.width(label, &cx.ty(st.head_font));
-    let unit_w = crate::layout::head_unit(label, look.unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
     let arrow = if look.sortable && look.kind.sortable() { st.sort_arrow_width } else { 0.0 };
-    label_w.max(unit_w) + arrow + st.cell_pad_x + st.cell_pad_x
+    label_w + arrow + st.cell_pad_x + st.cell_pad_x
 }
 
 fn whole_names_width(model: &TableModel, column: usize, placed: &[usize], named: bool, lanes: f32, cx: &Ctx<'_>) -> f32 {
@@ -289,7 +288,8 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| (item.text().clone(), item.value().cloned())))
         .collect();
     let widest = |form: &Shared| items.iter().map(|(text, value)| cx.text.width(&printed(text, value.as_ref(), format, form), &figure)).fold(0.0, f32::max);
-    let forms: Vec<Shared> = [false, true].into_iter().flat_map(|compact| std::iter::successors(Some(column_form(model, column, compact)), Shared::fewer)).collect();
+    let values: Vec<widget_core::Fixed> = column_values(model, column).collect();
+    let forms = set_forms(&values, format);
     let first = if compact { forms.iter().position(Shared::compacted).unwrap_or(0) } else { 0 };
     let fitting = |margin: f32, upto: usize| (first..upto).find(|&k| widest(&forms[k]) + margin <= room);
     let fits = fitting(0.0, forms.len()).unwrap_or(forms.len() - 1);
@@ -360,8 +360,7 @@ fn least_head(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx
     let font = cx.ty(st.head_font);
     let named = cx.text.width(label, &font).min(least(look.short.as_deref().unwrap_or(label), &font));
     let arrow = if sorted == Some(column) { st.sort_arrow_width } else { 0.0 };
-    let unit = crate::layout::head_unit(label, look.unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
-    (named.max(unit) + arrow + st.cell_pad_x + st.cell_pad_x).ceil()
+    (named + arrow + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
 fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, placed: &[usize], measure: Measure, cx: &Ctx<'_>) -> f32 {

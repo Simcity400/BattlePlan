@@ -340,7 +340,7 @@
   },
   "behindBarMaxWidth": 120,
   "behindBarMinWidth": 3,
-  "behindBarOpacity": 0.28,
+  "behindBarOpacity": 0.74,
   "behindBarRadius": "radius-mark",
   "partialTabW": 4,
   "partialTabH": 10,
@@ -389,6 +389,7 @@
   "trackWidth": 56,
   "trackMinWidth": 24,
   "trackHeight": 4,
+  "trackOpacity": 0.74,
   "barGap": 8,
   "shadedHeight": 18,
   "shadedMinOpacity": 0.18,
@@ -429,10 +430,7 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand",
-    "behindBarBand",
-    "hoverBand+behindBarBand",
-    "selectedBand+behindBarBand"
+    "selectedBand"
    ]
   },
   "secondaryInk": {
@@ -440,10 +438,7 @@
    "on": [
     "panel",
     "hoverBand",
-    "selectedBand",
-    "behindBarBand",
-    "hoverBand+behindBarBand",
-    "selectedBand+behindBarBand"
+    "selectedBand"
    ]
   },
   "tertiaryInk": {
@@ -511,9 +506,12 @@
     "selectedBand"
    ]
   },
-  "behindBarBand": {
-   "role": "soft-tint",
-   "opacity": "behindBarOpacity"
+  "behindBarMark": {
+   "role": "text-tertiary",
+   "opacity": "behindBarOpacity",
+   "on": [
+    "panel"
+   ]
   },
   "tertiaryMark": {
    "role": "text-tertiary",
@@ -541,7 +539,13 @@
    ]
   },
   "figureSampleCount": 8,
-  "trackGround": "bar-track",
+  "trackGround": {
+   "role": "text-tertiary",
+   "opacity": "trackOpacity",
+   "on": [
+    "panel"
+   ]
+  },
   "axisRule": "axis",
   "skeletonGround": "fill-control-hover",
   "showBehindBars": true,
@@ -633,7 +637,7 @@
   "wheelZoomRatio": 1.25,
   "minZoomCount": 24,
   "dimOpacity": 0.3,
-  "followRestOpacity": 0.3,
+  "followRestOpacity": 0.88,
   "readoutPlotMin": 36,
   "readoutFigureFont": "type-figure-large",
   "readoutNameFont": "type-label",
@@ -783,6 +787,7 @@
   "targetTick": 2,
   "targetOverhang": 3,
   "needFillOpacity": 0.2,
+  "trackOpacity": 0.74,
   "shareNarrowBelow": 380,
   "shareBarHeight": 14,
   "shareReadout": 96,
@@ -928,7 +933,13 @@
     "selectedBand"
    ]
   },
-  "trackGround": "bar-track",
+  "trackGround": {
+   "role": "text-tertiary",
+   "opacity": "trackOpacity",
+   "on": [
+    "panel"
+   ]
+  },
   "rowRule": "hairline",
   "grid": "grid",
   "netBaseline": "axis",
@@ -953,6 +964,7 @@
   "segmentLabelPad": 4,
   "segmentLabelFont": "type-label-strong",
   "dimOpacity": 0.45,
+  "trackOpacity": 0.74,
   "bracketHeight": 3,
   "bracketGap": 2,
   "rowHeight": 24,
@@ -1058,7 +1070,13 @@
    ]
   },
   "otherMark": "text-tertiary",
-  "trackGround": "bar-track",
+  "trackGround": {
+   "role": "text-tertiary",
+   "opacity": "trackOpacity",
+   "on": [
+    "panel"
+   ]
+  },
   "rule": "hairline",
   "warnMark": "warning",
   "leftMark": "negative",
@@ -1231,6 +1249,7 @@
   "pairGap": 5,
   "trackHeight": 6,
   "trackRadius": 2,
+  "trackOpacity": 0.74,
   "figureWidth": 52,
   "figureGap": 10,
   "noteWidth": 88,
@@ -1258,7 +1277,13 @@
   "captionFont": "type-label",
   "hoverBand": "row-hover",
   "rowDivider": "hairline",
-  "track": "bar-track",
+  "track": {
+   "role": "text-tertiary",
+   "opacity": "trackOpacity",
+   "on": [
+    "panel"
+   ]
+  },
   "thresholdTick": "text-tertiary",
   "endRule": "axis",
   "fill": {

@@ -13,15 +13,20 @@ const SEPARATOR: &str = " \u{203a} ";
 const SAID: &str = " \u{b7} ";
 pub const COUNTRIES: (&str, &str) = ("Country", "Countries");
 
-pub fn counted(rows: usize, top: Option<u32>, (one, many): (&str, &str)) -> String {
+pub fn counted(rows: usize, top: Option<u32>, nouns: (&str, &str)) -> String {
+    counted_by(rows, top, nouns, false)
+}
+
+pub fn counted_by(rows: usize, top: Option<u32>, (one, many): (&str, &str), lowest: bool) -> String {
     match top.map(|t| t as usize).filter(|&t| t < rows) {
-        Some(t) => format!("Top {} Of {} {many}", count_words(t), count_words(rows)),
+        Some(t) => format!("{} {} Of {} {many}", if lowest { LOWEST } else { TOP }, count_words(t), count_words(rows)),
         None if rows == 1 => format!("1 {one}"),
         None => format!("{} {many}", count_words(rows)),
     }
 }
 
 const TOP: &str = "Top";
+const LOWEST: &str = "Lowest";
 const OF: &str = "Of";
 const IN_ALL: &str = "In All";
 
@@ -50,12 +55,13 @@ fn untailed(total: &Total) -> Total {
 }
 
 fn count_folds(phrase: &str) -> Vec<String> {
-    let parsed = phrase.strip_prefix(TOP).and_then(|rest| rest.strip_prefix(' ')).and_then(|rest| rest.split_once(&format!(" {OF} "))).and_then(|(top, rest)| {
+    let parsed = [TOP, LOWEST].into_iter().find_map(|lead| phrase.strip_prefix(lead).and_then(|rest| rest.strip_prefix(' ')).map(|rest| (lead, rest))).and_then(|(lead, rest)| {
+        let (top, rest) = rest.split_once(&format!(" {OF} "))?;
         let (n, _) = rest.split_once(' ')?;
-        (is_count(top) && is_count(n)).then_some((top, n))
+        (is_count(top) && is_count(n)).then_some((lead, top, n))
     });
     match parsed {
-        Some((top, n)) => vec![phrase.to_owned(), format!("{TOP} {top} {OF} {n}"), format!("{TOP} {top}")],
+        Some((lead, top, n)) => vec![phrase.to_owned(), format!("{lead} {top} {OF} {n}"), format!("{lead} {top}")],
         None => vec![phrase.to_owned()],
     }
 }
@@ -202,6 +208,7 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
     let last = Rect::new(band.x0, band.y1 - row_h, band.x1, band.y1);
     let mut placed = FootPlaced { band: Some(band), ..FootPlaced::default() };
     let scope = content.left();
+    let total_part = content.total.is_some_and(|t| t.lower().is_some());
     let beside = scope.as_ref().filter(|_| content.path.is_none()).map(|s| s.text.as_str());
     let crumb = content.path.and_then(|d| d.path.last()).map_or(0.0, |name| cx.text.width(name, &cx.ty(f.foot_font)) + f.foot_slot_gap);
     let steps = folds(beside, content.total);
@@ -223,10 +230,10 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
                 let above = Rect::new(band.x0, (last.y0 - row_h).max(band.y0), band.x1, last.y0);
                 let alone = folds(Some(&scope.text), None);
                 let shown = alone.iter().filter_map(|fold| fold.scope.as_deref()).find(|s| scope_width(s, cx) <= above.width()).or_else(|| alone.last().and_then(|fold| fold.scope.as_deref())).unwrap_or(&scope.text);
-                placed.scope = scoped(out, shown, &scope, above, cx);
+                placed.scope = scoped(out, shown, &scope, above, total_part, cx);
             }
         }
-        (None, Some(scope)) => placed.scope = scoped(out, chosen.scope.as_deref().unwrap_or(&scope.text), &scope, left_slot, cx),
+        (None, Some(scope)) => placed.scope = scoped(out, chosen.scope.as_deref().unwrap_or(&scope.text), &scope, left_slot, total_part, cx),
         (None, None) => {}
     }
     (rest, placed)
@@ -241,7 +248,7 @@ fn scope_width(shown: &str, cx: &Ctx<'_>) -> f32 {
     drawn.iter().sum::<f32>() + f.foot_word_gap * drawn.len().saturating_sub(1) as f32
 }
 
-fn scoped<T: Hash + Clone>(out: &mut Out<T>, shown: &str, scope: &Scope, rect: Rect, cx: &Ctx<'_>) -> Option<Rect> {
+fn scoped<T: Hash + Clone>(out: &mut Out<T>, shown: &str, scope: &Scope, rect: Rect, total_part: bool, cx: &Ctx<'_>) -> Option<Rect> {
     let f = &cx.styles.frame;
     let room = rect.width().max(0.0);
     let keyed = widget_data::frame::keyed(shown);
@@ -249,7 +256,7 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, shown: &str, scope: &Scope, rect: R
     let key = keyed.dash.then(|| cx.shape(NOT_RECORDED_KEY, f.foot_font, None)).filter(|k| k.width <= room);
     let reserved = if cue { f.foot_dot_size + f.foot_word_gap } else { 0.0 } + key.as_ref().map_or(0.0, |k| k.width + f.foot_word_gap);
     let t = cx.fit_whole(keyed.own, f.foot_font, (room - reserved).max(0.0));
-    if t.width <= 0.0 && !cue && key.is_none() {
+    if t.width <= 0.0 && !cue && key.is_none() && !total_part {
         return None;
     }
     let after = |end: f32| if end > rect.x0 { end + f.foot_word_gap } else { rect.x0 };
@@ -264,6 +271,14 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, shown: &str, scope: &Scope, rect: R
         let x = after(end);
         partial_mark(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
         end = x + f.foot_dot_size;
+    }
+    if cue || total_part {
+        let words = cx.shape(widget_data::frame::PART_NOT_RECORDED, f.foot_font, None);
+        let x = after(end);
+        if x + words.width <= rect.x1 {
+            out.b.text(Key::of(("frame", "scope", "part")), Point::new(x.round(), baseline(rect.y0, rect.height(), &words)), &words, cx.ink(f.foot_ink));
+            end = x + words.width;
+        }
     }
     let area = Rect::new(rect.x0, rect.y0, end, rect.y1);
     let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(scope.text.clone());
@@ -592,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn a_foot_folds_by_whole_phrases_in_one_order_and_says_a_part_not_recorded_by_its_cue_alone() {
+    fn a_foot_folds_by_whole_phrases_in_one_order_and_never_folds_its_part_not_recorded_key_away() {
         use super::{Fold, Total, folds};
         let total = |unit: Option<&str>| Total { value: crate::Value::known(crate::Fixed::integer(1_081)), format: crate::Format::Integer, unit: unit.map(std::sync::Arc::from), out: None };
         let said = |steps: Vec<Fold>| steps.into_iter().map(|f| (f.scope.unwrap_or_default(), f.total.and_then(|t| t.unit.map(|u| u.to_string())), f.short)).collect::<Vec<_>>();
@@ -627,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn a_total_keeps_its_full_figure_while_it_fits_and_the_words_part_not_recorded_are_never_drawn() {
+    fn a_total_keeps_its_full_figure_while_it_fits_and_the_foot_says_part_not_recorded_once_where_there_is_room() {
         use super::{FootContent, Scope, Total, foot};
         use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
         let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), crate::testing::MonoMeasure { em: 0.55 });
@@ -635,17 +650,26 @@ mod tests {
         let partial = crate::Value::partial(crate::Fixed::integer(1_081), crate::Reason::from("Gaps"), crate::Bound::AtLeast);
         let total = Total { value: partial, format: crate::Format::Integer, unit: Some("States".into()), out: None };
         let scope = Scope { text: "Top 10 Of 369 Countries".into(), note: None };
-        let drawn = |width: f32| {
+        let laid = |width: f32, scope: &Scope, total: Option<&Total>| {
             let mut out: crate::Out<()> = crate::Out::new();
-            let content = FootContent { title: "Territory", path: None, share: None, scope: Some(&scope), total: Some(&total), part: None, dash: None };
-            foot(&mut out, &content, scene_marks::Rect::new(0.0, 0.0, width, 100.0), None, &cx);
-            out.foot_words.iter().map(|(t, ..)| t.clone()).collect::<Vec<_>>()
+            let content = FootContent { title: "Territory", path: None, share: None, scope: Some(scope), total, part: None, dash: None };
+            let (_, placed) = foot(&mut out, &content, scene_marks::Rect::new(0.0, 0.0, width, 100.0), None, &cx);
+            (out.foot_words.iter().map(|(t, ..)| t.clone()).collect::<Vec<_>>(), placed.scope.map_or(0.0, |r| r.width()))
         };
+        let drawn = |width: f32| laid(width, &scope, Some(&total)).0;
         let compact = drawn(280.0);
         assert!(compact.iter().any(|w| w.contains("1,081")), "a compact foot keeps the full figure while it fits: {compact:?}");
-        assert!(!compact.iter().any(|w| w.contains("Not Recorded")), "the lower bound is said by its cue, never in words: {compact:?}");
+        assert!(!compact.iter().any(|w| w.contains("Not Recorded")), "the Total marks its lower bound by its cue alone: {compact:?}");
         let narrow = drawn(120.0);
         assert!(narrow.iter().any(|w| w.contains("1.08K")), "only a foot too narrow for the figure shortens it: {narrow:?}");
+        let words = cx.text.width(widget_data::frame::PART_NOT_RECORDED, &cx.ty(cx.styles.frame.foot_font));
+        let (_, beside_total) = laid(900.0, &scope, Some(&total));
+        let (_, plain) = laid(900.0, &scope, None);
+        assert!(beside_total >= plain + words, "a roomy foot says Part Not Recorded once, in words, beside the scope: {beside_total} against {plain}");
+        let keyed = Scope { text: format!("Top 10 Of 369 Countries \u{b7} {}", widget_data::frame::PART_NOT_RECORDED), note: Some("Gaps".into()) };
+        let (_, roomy) = laid(900.0, &keyed, None);
+        let (_, tight) = laid(cx.text.width("Top 10 Of 369 Countries", &cx.ty(cx.styles.frame.foot_font)) + 30.0, &keyed, None);
+        assert!(roomy >= plain + words && tight < plain + words, "the cue carries its words where they fit, and stands alone where they do not: {roomy} {tight} {plain}");
     }
 
     #[test]

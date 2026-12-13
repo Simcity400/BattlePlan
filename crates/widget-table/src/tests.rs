@@ -190,6 +190,8 @@ fn sorting_puts_missing_last_breaks_ties_by_name_and_shares_ranks() {
     let d = draw(&kit, &read, None, &state, body(700.0, 400.0));
     let ranks: Vec<(String, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str().to_owned(), p.rank)).collect();
     assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)], "with every contender read, ties share a rank");
+    let said: Vec<String> = (0..4).map(|line| crate::layout::ranked(&d.layout.order, line)).collect();
+    assert_eq!(said, ["1", "=2", "=2", "4"], "a tied rank reads =2 in the row, as on the card");
     let up = TableState { sort: Some(("factories".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["LUX", "FRA", "GER", "USA", "TIB"], "ascending keeps missing last too");
 }
@@ -578,7 +580,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
-    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8K".to_owned()]], "a compacted column shows up to three significant digits");
+    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.0K".to_owned()]], "a compacted column shows one scale and one count of decimals for every row");
 
     let mut t = TableBuilder::new(1);
     let name = t.who("giver", "Giver").pinned().id();
@@ -594,7 +596,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
         let shown: Vec<String> = ["A", "B", "C"].iter().flat_map(|k| shown(&l, k)).collect();
         assert!(shown.iter().all(|t| decimals(t) <= 2), "at {width} px no figure exceeds two decimals: {shown:?}");
         if width == 600.0 {
-            assert_eq!(shown, ["8,343,333", "99.55", "20"], "each amount retains only meaningful places");
+            assert_eq!(shown, ["8,343,333", "99.55", "20.00"], "a figure from a thousand is whole and every smaller one shows the column's decimals");
         }
     }
 }
@@ -907,9 +909,9 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
     assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording Gap", None));
     let part = &d.layout.placed[2];
-    assert_eq!(part.name, format!("Read In Part · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
+    assert_eq!(part.name, format!("Part Not Recorded · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 2 }).unwrap();
-    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Read In Part", Some(blind)), "its hover gives the reason");
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Part Not Recorded", Some(blind)), "its hover gives the reason");
     assert!(part.height < d.layout.panes[0].geo.base && part.height < gap.height, "an hour read in part is a thin marker between rows, never a row of its own: {} against {}", part.height, d.layout.panes[0].geo.base);
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
@@ -922,7 +924,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let kinds: Vec<&LineId> = d.layout.placed.iter().map(|p| &p.id).collect();
     assert_eq!(kinds, [&row("e4"), &LineId::Gap { pane: 0, first: base + day * 3 + 10 }, &row("e3"), &row("e2"), &row("e1")], "save loads with no event between them are one marker, in date order");
     let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Save Loaded 4 Times \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
+    assert!(marker.name.starts_with("Save Loaded \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
     let tip = tooltip(&loads, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 3 + 10 }).unwrap();
     assert_eq!((tip.title.as_str(), tip.rows.len(), tip.note.as_deref()), ("Save Loaded", 4, Some(blind)), "its hover lists each load and says the reason once");
     assert!(marker.height < d.layout.panes[0].geo.base, "a save load is a thin marker between rows");
@@ -935,7 +937,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     mixed.spec.0 = spec;
     let d = draw(&kit, &mixed, None, &TableState::default(), body(700.0, 600.0));
     let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Read In Part 4 Times \u{b7} "), "a marker that is not every time a save load says read in part: {}", marker.name);
+    assert!(marker.name.starts_with("Part Not Recorded \u{b7} "), "a marker that is not every time a save load says part not recorded, once, with its span: {}", marker.name);
 }
 
 #[test]
@@ -5154,6 +5156,26 @@ fn a_flag_column_never_prints_a_countrys_tag_in_place_of_its_name() {
     let said = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), country.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>();
     assert!(said("a").is_empty(), "a flag whose only words are its tag stands alone: {:?}", said("a"));
     assert_eq!(said("b"), ["Korrland"], "a flag whose country's name is held is named");
+}
+
+#[test]
+fn a_ranked_foot_names_the_sort_it_shows() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").pinned().id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(3);
+    for i in 0..40usize {
+        let k = format!("r{i:02}");
+        t.row(&k).who(who, Who::named(&format!("Country {i}"))).value(s, known((40 - i) as i64)).country(&k);
+    }
+    let m = t.build().unwrap().into_model();
+    let said = |state: &TableState| TableFamily::foot(&m, state, &kit.cx()).scope.map(|s| s.text);
+    assert_eq!(said(&TableState::default()).as_deref(), Some("Top 3 Of 40 Rows"));
+    let lowest = TableState { sort: Some(("s".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(said(&lowest).as_deref(), Some("Lowest 3 Of 40 Rows"), "the smallest lead, so the foot never says Top (DC39)");
+    let named = TableState { sort: Some(("c".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(said(&named).as_deref(), Some("Top 3 Of 40 Rows"), "a sort by name keeps the measure's Top");
 }
 
 #[test]

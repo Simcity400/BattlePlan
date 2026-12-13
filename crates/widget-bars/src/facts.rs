@@ -177,6 +177,16 @@ fn exceeds(parts: &[Part<'_>], whole: &Value) -> bool {
     sum > whole
 }
 
+pub fn tied(t: &Table, cols: &Cols, i: usize) -> bool {
+    let rank_at = |j: Option<usize>| j.filter(|&j| j < t.len()).and_then(|j| cell(t, j, cols.rank).int());
+    rank_at(Some(i)).is_some_and(|n| rank_at(i.checked_sub(1)) == Some(n) || rank_at(Some(i + 1)) == Some(n))
+}
+
+pub fn ranked(t: &Table, cols: &Cols, i: usize) -> Option<String> {
+    let n = cell(t, i, cols.rank).int()?;
+    Some(if tied(t, cols, i) { format!("={n}") } else { n.to_string() })
+}
+
 pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Facts<'a> {
     let form = spec.form;
     let required = |c: Option<usize>, fallback: &'a Format| c.map_or_else(|| Fact::new("", Cow::Owned(unrecorded()), fallback), |c| fact_at(t, i, c));
@@ -225,9 +235,8 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
         Form::Net => Shape::Net { value: required(cols.value, &INTEGER), inflow: held(t, i, cols.inflow), outflow: held(t, i, cols.outflow), caption: text_at(t, i, cols.caption) },
     };
     let readout = Said { primary: text_at(t, i, cols.readout), note: text_at(t, i, cols.note), shortfall: text_at(t, i, cols.shortfall) };
-    let rank_at = |j: Option<usize>| j.and_then(|j| cell(t, j, cols.rank).int());
     let rank = match (cell(t, i, cols.rank).int(), &spec.unranked) {
-        (Some(n), _) if rank_at(i.checked_sub(1)) == Some(n) || rank_at(Some(i + 1).filter(|&j| j < t.len())) == Some(n) => Some(Rank::Tied(n)),
+        (Some(n), _) if tied(t, cols, i) => Some(Rank::Tied(n)),
         (Some(n), _) => Some(Rank::At(n)),
         (None, Some(why)) if spec.ranks => Some(Rank::Withheld(why.clone())),
         _ => None,

@@ -311,7 +311,6 @@ pub struct Head {
     pub rect: Rect,
     pub text: ShapedText,
     pub x: f32,
-    pub unit: Option<(f32, ShapedText)>,
     pub arrow_x: f32,
     pub ink: Color,
     pub sorted: Option<Direction>,
@@ -449,10 +448,12 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
         return Foot::total(spec.total.clone());
     }
     let rows = (0..model.rows.len()).filter(|&row| counted(model, row)).count();
-    let sorted = order::effective_sort(spec, order::wanted(model, &state.sort)).map(|(c, _)| usize::from(c));
-    let (words, unit) = foot_words(model, rows, sorted, top);
+    let effective = order::effective_sort(spec, order::wanted(model, &state.sort));
+    let sorted = effective.map(|(c, _)| usize::from(c));
+    let lowest = effective.is_some_and(|(c, direction)| direction == Direction::Ascending && !model.look(usize::from(c)).kind.text_like());
+    let (words, unit) = foot_words(model, rows, sorted, top, lowest);
     let words = match &spec.end_note {
-        Some(_) if top != state.top.or(spec.top) => format!("{} \u{b7} {words}", counted_words(model, rows, top)),
+        Some(_) if top != state.top.or(spec.top) => format!("{} \u{b7} {words}", counted_words(model, rows, top, lowest)),
         _ => words,
     };
     let text = match unit.filter(|_| spec.total.is_none()) {
@@ -532,16 +533,16 @@ fn counted(model: &TableModel, row: usize) -> bool {
     true
 }
 
-pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>) -> (String, Option<String>) {
+pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>, lowest: bool) -> (String, Option<String>) {
     let spec = model.spec();
     let unit = spec.foot_unit.clone().or_else(|| sorted.and_then(|c| model.look(c).unit.clone())).map(|u| u.to_string());
     if let Some(note) = &spec.end_note {
         return (note.to_string(), unit);
     }
-    (counted_words(model, rows, top), unit)
+    (counted_words(model, rows, top, lowest), unit)
 }
 
-fn counted_words(model: &TableModel, rows: usize, top: Option<u32>) -> String {
+fn counted_words(model: &TableModel, rows: usize, top: Option<u32>, lowest: bool) -> String {
     let spec = model.spec();
     let country = crate::choices::country_column(model).is_some();
     let (one, many) = match &spec.noun {
@@ -549,7 +550,7 @@ fn counted_words(model: &TableModel, rows: usize, top: Option<u32>) -> String {
         None if country => (widget_core::frame::COUNTRIES.0.to_owned(), widget_core::frame::COUNTRIES.1.to_owned()),
         None => ("Row".to_owned(), "Rows".to_owned()),
     };
-    widget_core::frame::counted(rows, top, (&one, &many))
+    widget_core::frame::counted_by(rows, top, (&one, &many), lowest)
 }
 
 #[derive(Clone, Debug)]
@@ -759,8 +760,7 @@ fn heads_whole(model: &TableModel, fit: &Fit, sorted: Option<usize>, cx: &Ctx<'_
             let arrow = if sorted == Some(c.column) { st.sort_arrow_width } else { 0.0 };
             let room = (x1 - x0 - arrow).max(0.0);
             let label = fit::head_label(model, c.column, room, cx);
-            let unit = head_unit(&model.columns()[c.column].label, model.look(c.column).unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
-            cx.text.width(label, &font).max(unit) <= room
+            cx.text.width(label, &font) <= room
         })
 }
 
@@ -853,10 +853,7 @@ pub(crate) fn gap_said(model: &TableModel, from: u16, through: u16) -> Option<(D
     let (first, last) = (run.first()?, run.last()?);
     let span = format_date_range(first.first, last.last.min(model.hour));
     let kind = if run.iter().all(|g| g.kind == Darkness::Load) { Darkness::Load } else { first.kind.min_marker() };
-    let words = match run.len() {
-        1 => format!("{} \u{b7} {span}", kind.label()),
-        n => format!("{} {n} Times \u{b7} {span}", kind.label()),
-    };
+    let words = format!("{} \u{b7} {span}", kind.label());
     let mut reasons: Vec<&str> = Vec::new();
     for g in run.iter().filter(|g| g.kind.gives_reason()) {
         if !reasons.contains(&g.reason.as_str()) {
@@ -1031,7 +1028,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         y += st.pane_title_height;
         r
     });
-    let two_lines = model.columns().iter().enumerate().any(|(at, col)| head_unit(&col.label, model.look(at).unit.as_deref()).is_some() || model.look(at).head.is_some());
+    let two_lines = model.spec().looks.iter().any(|look| look.head.is_some());
     let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
         st.subject_head_height
     } else if two_lines {
@@ -1198,7 +1195,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                         let mut cell = head_cell(model, c, p.x, h, sort, scroll_x, cx);
                         let left = if c.pinned { p.x } else { p.x + fit.pinned_w };
                         let visible = |x: f32, width: f32| x >= left && x + width <= p.x + fit.room;
-                        cell.whole &= visible(cell.x, cell.text.width) && cell.unit.as_ref().is_none_or(|(x, t)| visible(*x, t.width));
+                        cell.whole &= visible(cell.x, cell.text.width);
                         heads.push(cell);
                     }
                 }
@@ -1424,12 +1421,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let text = cx.fit_whole(drawn, st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
     let x = if c.end { x1 - text.width } else { x0 + lead };
-    let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, room)).map(|t| {
-        let ux = if c.end { x1 - t.width } else { x0 + lead };
-        (ux.round(), t)
-    });
-    let block = unit.as_ref().map_or(text.width, |(_, t)| t.width.max(text.width));
-    let arrow_x = (if c.end { x1 - block } else { x0 + lead } - f32::midpoint(arrow, 0.0)).round();
+    let arrow_x = (if c.end { x1 - text.width } else { x0 + lead } - f32::midpoint(arrow, 0.0)).round();
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
         let labels: Vec<String> = match group {
@@ -1449,8 +1441,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && (unit.is_some() || head_unit(&col.label, look.unit.as_deref()).is_none());
-    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, rest, parts, scrolled: !c.pinned, whole }
+    let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && head_unit(&col.label, look.unit.as_deref()).is_none();
+    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, rest, parts, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";
@@ -1956,6 +1948,12 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     }
 }
 
+pub(crate) fn ranked(order: &Ordered, line: usize) -> String {
+    let rank = order.lines[line].rank;
+    let tied = |at: Option<usize>| at.and_then(|k| order.lines.get(k)).is_some_and(|n| n.is_row() && n.level == 1 && n.rank == rank);
+    if tied(line.checked_sub(1)) || tied(Some(line + 1)) { format!("={rank}") } else { rank.to_string() }
+}
+
 fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     let cx = g.cx;
     let st = &cx.styles.table;
@@ -2009,7 +2007,7 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     if g.fit.rank_w > 0.0 && l.rank > 0 {
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Exact }));
         let digits = r.digits;
-        let text = cx.shape(&format!("{:\u{2007}>digits$}", l.rank), st.rank_font, None);
+        let text = cx.shape(&format!("{:\u{2007}>digits$}", ranked(&g.order, line)), st.rank_font, None);
         let x = x0 + crate::fit::rank_right(cx) - text.width;
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
     }

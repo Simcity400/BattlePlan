@@ -708,17 +708,24 @@ fn name_need(c: &Cx<'_, '_>, s: &RowSpec<'_>) -> f32 {
 fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<String> {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
-    let widest = |compact: bool| -> (Vec<String>, f32) {
-        let texts: Vec<String> = specs.iter().map(|s| c.amount_in(s.shown, compact).drawn).collect();
+    let format = &c.model.spec.0.format;
+    let values: Vec<widget_core::Fixed> = specs.iter().filter_map(|s| s.shown.value.measured()).collect();
+    let forms = widget_core::format::set_forms(&values, format);
+    let widest = |form: Option<&widget_core::format::Shared>| -> (Vec<String>, f32) {
+        let compact = form.is_some_and(widget_core::format::Shared::compacted);
+        let texts: Vec<String> = specs.iter().map(|s| match (s.shown.value.measured(), form) {
+            (Some(v), Some(form)) => widget_core::format::format_shared(v, format, form).unwrap_or_else(|_| c.amount_in(s.shown, compact).drawn),
+            _ => c.amount_in(s.shown, compact).drawn,
+        }).collect();
         let w = texts.iter().zip(specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(t, s)| cx.text.width(t, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
         (texts, w)
     };
-    let (full, full_w) = widest(false);
+    let (full, full_w) = widest(forms.first());
     let names = specs.iter().map(|s| name_need(c, s)).fold(0.0f32, f32::max);
     if !c.compact() || names + st.value_gap + full_w <= room {
         return full;
     }
-    let (short, short_w) = widest(true);
+    let (short, short_w) = widest(forms.iter().find(|f| f.compacted()));
     if full_w <= short_w + 0.5 { full } else { short }
 }
 
