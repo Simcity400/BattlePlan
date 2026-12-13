@@ -168,6 +168,11 @@ fn settled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableStat
         s.cell = None;
     }
     s.scroll_x = s.scroll_x.clamp(0.0, l.max_scroll_x);
+    let figures = || l.fit.cols.iter().filter(|c| model.look(c.column).kind == Kind::Figure);
+    let held = figures().count() == s.forms.len() && figures().all(|c| s.forms.get(&model.columns()[c.column].key) == Some(&c.form));
+    if !held {
+        s.forms = Arc::new(figures().map(|c| (model.columns()[c.column].key.clone(), c.form)).collect());
+    }
     if model.spec().log.is_some() {
         let at = s.list.scroll.at();
         let in_place = |p: &crate::layout::Placed| l.nav_of(p.line).is_some_and(|i| l.span(i).0 == p.top);
@@ -473,7 +478,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let mut listed = Vec::new();
     for column in 1..model.columns().len() {
         let look = model.look(column);
-        if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) || model.unheld(column).is_some() {
+        let folds = column != crate::model::INFO + 1 && look.hideable && model.unheld(column).is_some();
+        if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) || folds {
             continue;
         }
         if model.columns()[column].label.is_empty() && look.kind != Kind::Date {

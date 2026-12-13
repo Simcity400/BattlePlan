@@ -265,10 +265,8 @@ pub type Unshown<'u> = Option<&'u dyn Fn(&Art) -> Option<Arc<str>>>;
 pub const DIFFERENCE: &str = "Difference";
 
 fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
-    let joined = |a: &str, b: &str| format!("{a} of {b}");
     match (TipValue::of(value.text()), TipValue::of(of.text())) {
-        (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(joined(&a, &b))),
-        (TipValue::Partial { figure: a, reason }, TipValue::Figure(b) | TipValue::Partial { figure: b, .. }) | (TipValue::Figure(a), TipValue::Partial { figure: b, reason }) => Some(TipValue::Partial { figure: joined(&a, &b), reason }),
+        (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(format!("{a} of {b}"))),
         _ => None,
     }
 }

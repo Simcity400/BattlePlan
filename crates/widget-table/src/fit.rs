@@ -523,8 +523,10 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
     }
 }
 
-pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, placed: &[usize], (choices, was): (&Choices, Option<&Fit>), cx: &Ctx<'_>) -> Fit {
-    let fit_in = |width: f32| fit_in(model, width, sorted, placed, (choices, was), cx);
+pub type Held = std::collections::BTreeMap<std::sync::Arc<str>, Shared>;
+
+pub fn fit(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, placed: &[usize], (choices, held): (&Choices, &Held), cx: &Ctx<'_>) -> Fit {
+    let fit_in = |width: f32| fit_in(model, width, sorted, placed, (choices, held), cx);
     let base = fit_in(width);
     if base.hidden.is_empty() || !model.spec().head || full <= 0.0 {
         return base;
@@ -570,7 +572,7 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
     (kept, idle, folded)
 }
 
-fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], (choices, was): (&Choices, Option<&Fit>), cx: &Ctx<'_>) -> Fit {
+fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], (choices, held): (&Choices, &Held), cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (ranked, markers) = rank_width(model, choices, cx);
     let rank = std::cell::Cell::new(ranked);
@@ -829,8 +831,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             pinned_w = x + width;
         }
         let country_who = shown_who == Some(c);
-        let held = was.and_then(|w| w.cols.iter().find(|wc| wc.column == c)).map(|wc| wc.form);
-        let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), held, cx) } else { column_form(model, c, compacted.contains(&c)) };
+        let was = held.get(&model.columns()[c].key).copied();
+        let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), was, cx) } else { column_form(model, c, compacted.contains(&c)) };
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
         x += width;
     }

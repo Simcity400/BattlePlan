@@ -154,6 +154,7 @@ pub struct TableState {
     pub choices: Arc<Choices>,
     pub resizing: Option<Resize>,
     pub anchor: Option<Anchor>,
+    pub forms: Arc<fit::Held>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -455,6 +456,31 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
         None => Scope { text, note },
     };
     Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None, dash: None }
+}
+
+fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> bool {
+    let st = &cx.styles.table;
+    let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
+    let treed = fit::treed(model, rows);
+    let acting = acts_in(model, fit.cols.iter().map(|c| c.column));
+    let width = |s: &str, role: TypeRole| cx.text.width(s, &cx.ty(role));
+    fit.cols.iter().enumerate().filter(|(_, c)| matches!(model.look(c.column).kind, Kind::Who | Kind::Text)).any(|(ci, c)| {
+        let named = |row: usize| match model.rows.cell(row, c.column) {
+            TableCell::Who(w) if w.sub.is_none() && !w.art.as_ref().is_some_and(|a| a.is_flag() || (c.country_who && fit::country_tag(model, row, w).is_some())) => w.name.text().map(|t| (t.as_str(), w.note.as_ref().map(|n| format!(" \u{b7} {}", n.as_str())), w.art.is_some())),
+            TableCell::Text(t, note) => t.text().map(|t| (t.as_str(), note.as_ref().map(|n| format!(" {}", n.as_str())), false)),
+            _ => None,
+        };
+        let mut lengths: Vec<(usize, usize)> = rows.iter().filter_map(|&row| named(row).map(|(name, note, _)| (row, name.len() + note.map_or(0, |n| n.len())))).collect();
+        let (a, b) = c.inner(st.cell_pad_x);
+        widget_core::fit::longest_indices(&mut lengths, cx.styles.frame.label_sample_count as usize).iter().any(|&(row, _)| {
+            let Some((name, note, pictured)) = named(row) else { return false };
+            let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
+            let art = if pictured && c.pictures { st.flag_w + st.flag_gap } else { 0.0 };
+            let acts = if acting == Some(c.column) { actions_width(model, row, cx) } else { 0.0 };
+            let role = if model.rows.info(row).total { TypeRole::BodyStrong } else { st.name_font };
+            width(name, role) + note.map_or(0.0, |n| width(&n, st.note_font)) > b - a - indent - art - acts
+        })
+    })
 }
 
 fn with_descendants(model: &TableModel, rows: &[usize]) -> Vec<usize> {
@@ -986,7 +1012,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
         _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
-            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &fitted, (&state.choices, old.as_ref().map(|o| &o.fit)), cx);
+            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &fitted, (&state.choices, &state.forms), cx);
             let whole = heads_whole(model, &beside, sorted, cx);
             side_fit = whole.then_some(beside);
             !whole
@@ -1038,7 +1064,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let titled = if stacked { st.pane_title_height } else { 0.0 };
     stack(&mut panes, titled);
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
-    let tall = rows_top - body.y0 + extent;
     if let (Some(n), [pane]) = (top_n, panes.as_slice())
         && feed.is_none()
         && spec.paged.is_none()
@@ -1064,14 +1089,24 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             more -= 1;
         }
     }
-    let was = old.as_ref().filter(|_| !fit_reused).map(|o| o.fit.clone());
     let fit = match (old.as_mut(), side_fit) {
         _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, was.as_ref()), cx),
+        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
+    let base = if feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx) {
+        let two = widget_core::list::whole(st.media_row_height.get(state.choices.density(model)));
+        for p in &mut panes {
+            p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
+        }
+        stack(&mut panes, titled);
+        two
+    } else {
+        base
+    };
+    let tall = rows_top - body.y0 + panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let frame = &cx.styles.frame;
     let rail = if fit.content > fit.room { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 };
     let viewport = (viewport - rail).max(1.0);

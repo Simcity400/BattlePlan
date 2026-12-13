@@ -7,7 +7,7 @@ use widget_core::model::{Codec, Model, Paint, RowKey};
 use widget_core::testing::MonoMeasure;
 use widget_core::tooltip::TipValue;
 use widget_core::value::{Bound, Direction, Reason};
-use widget_core::{Art, Button, Clock, Ctx, Family, Fixed, Format, Input, Intent, Mods, Nav, NumberFormat, Out, Picture, Pose, Previous, Target, Text, TextValue, Value};
+use widget_core::{Art, Button, Clock, Ctx, Family, Fixed, Format, Input, Intent, Mods, Nav, NumberFormat, Out, Picture, Pose, Target, Text, TextValue, Value};
 
 use crate::*;
 
@@ -755,7 +755,7 @@ fn a_tree_column_keeps_room_for_each_level_of_the_rows_it_is_fitted_with() {
     t.row("a/b").label(name, "Mountaineers").value(n, known(2)).parent("a");
     t.row("a/b/c").label(name, "Mountaineers").value(n, known(1)).parent("a/b");
     let m = t.build().unwrap().into_model();
-    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, (&crate::choices::Choices::default(), None), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
+    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
     let lane = cx.styles.table.tree_indent;
     assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "each level among the rows fitted holds a lane, and levels outside them hold none");
 }
@@ -891,7 +891,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
     let reading = TableFamily::drawn(&m, &d.layout);
     let drew_date = |k: &str| reading.iter().any(|x| &*x.subject == k && x.fact == "date");
-    assert!(drew_date("e2") && !drew_date("e1"), "a repeated day prints once");
+    assert!(drew_date("e2") && drew_date("e1"), "a repeated day is printed again, in quieter ink, so no date cell is blank");
     assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
     let gap = &d.layout.placed[3];
@@ -2354,8 +2354,8 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
     assert_eq!((foot.text.as_str(), foot.note.as_deref()), ("1 Row \u{b7} Army Not Recorded", Some("Army not read")), "the foot says it once, with its typed reason");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a partial figure has a card");
+    assert!(!tip.rows.iter().any(|r| r.label == "Army"), "the row's card leaves to the foot what the foot already says");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
@@ -2394,8 +2394,8 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     assert_eq!((foot.text.as_str(), foot.note.as_deref()), ("1 Row \u{b7} Allies Not Recorded", Some("Alliances unread")), "a list the recording holds for no row is said once in the foot with its reason");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).expect("a row with a missing list has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r")));
+    assert!(tip.is_none_or(|tip| !tip.rows.iter().any(|r| r.label == "Allies")), "and the row's card leaves it to the foot");
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let v = t.figure("v", "Value", Format::Integer).id();
@@ -2433,6 +2433,33 @@ fn behind_bar(p: &Placed, column: usize) -> Tween<Rect> {
 }
 
 #[test]
+fn a_name_too_long_for_its_column_takes_a_second_line_rather_than_being_cut() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let long = "Cuarta División de Guarnición de Madrid";
+    let mut t = TableBuilder::new(1);
+    let who = t.who("d", "Division").id();
+    let n = t.figure("n", "N", Format::Integer).widest(&["9"]).fixed().id();
+    t.row("a").who(who, Who::named(long)).value(n, known(1));
+    t.row("b").who(who, Who::named("46a División").note("Brigada de Infantería")).value(n, known(2));
+    t.row("c").who(who, Who::named("Short")).value(n, known(3));
+    let m = t.build().unwrap().into_model();
+    let lines = |d: &Drawn, k: &str| {
+        let mut l: Vec<(f32, String)> = marks_of(placed_row(d, k), who.index()).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some((origin.y, glyphs(text))) } else { None }).collect();
+        l.sort_by(|a, b| a.0.total_cmp(&b.0));
+        l.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 400.0));
+    assert_eq!(lines(&d, "a").join(" "), long, "the long name reads whole over two lines, never cut on one");
+    assert_eq!(lines(&d, "b"), ["46a División", "Brigada de Infantería"], "a name that fits keeps its line and its note takes the second");
+    assert_eq!(lines(&d, "c"), ["Short"], "a short name stays one line, centred in the taller row");
+    let name_h = cx.ty(cx.styles.table.name_font).line_height;
+    assert!(d.layout.placed.iter().all(|p| p.height >= name_h + name_h), "the table takes rows tall enough for two lines");
+    let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
+    assert!(wide.layout.placed.iter().all(|p| p.height < name_h + name_h) && lines(&wide, "a") == [long], "with room for every name on one line the rows stay one line tall");
+}
+
+#[test]
 fn a_figure_column_keeps_its_compact_form_until_its_full_form_fits_with_a_digit_to_spare() {
     let kit = Kit::new();
     let cx = kit.cx();
@@ -2444,16 +2471,20 @@ fn a_figure_column_keeps_its_compact_form_until_its_full_form_fits_with_a_digit_
         t.build().unwrap().into_model()
     };
     let (small, large, back) = (at(1, 9_990), at(2, 10_400), at(3, 9_980));
-    let state = TableState::default();
     let area = body(160.0, 200.0);
     let drawn = |l: &TableLayout| texts(l.placed(&RowKey::from("a")).unwrap()).into_iter().find(|t| t.chars().any(|c| c.is_ascii_digit())).unwrap();
-    let first = TableFamily::layout(&small, None, &state, area, &cx);
-    assert_eq!(drawn(&first), "9,990", "the case starts with the full form fitting");
-    let grown = TableFamily::relayout(&large, None, &state, area, &cx, Previous { model: &small, next: None, state: &state, body: area, layout: first });
-    assert!(drawn(&grown).ends_with('K'), "a reading too wide for the full form takes the compact one: {}", drawn(&grown));
-    assert_eq!(drawn(&TableFamily::layout(&back, None, &state, area, &cx)), "9,980", "a fresh layout of the smaller reading fits it whole");
-    let shrunk = TableFamily::relayout(&back, None, &state, area, &cx, Previous { model: &large, next: None, state: &state, body: area, layout: grown });
-    assert!(drawn(&shrunk).ends_with('K'), "but the next frame keeps the compact form while the full one fits with no digit to spare: {}", drawn(&shrunk));
+    let frame = |m: &TableModel, state: &TableState| {
+        let l = TableFamily::layout(m, None, state, area, &cx);
+        let settled = TableFamily::settle(m, &l, state);
+        (drawn(&l), settled)
+    };
+    let (first, state) = frame(&small, &TableState::default());
+    assert_eq!(first, "9,990", "the case starts with the full form fitting");
+    let (grown, state) = frame(&large, &state);
+    assert!(grown.ends_with('K'), "a reading too wide for the full form takes the compact one: {grown}");
+    assert_eq!(frame(&back, &TableState::default()).0, "9,980", "a table meeting the smaller reading afresh fits it whole");
+    let (shrunk, _) = frame(&back, &state);
+    assert!(shrunk.ends_with('K'), "but the next frame keeps the compact form while the full one fits with no digit to spare: {shrunk}");
 }
 
 #[test]
@@ -4465,15 +4496,17 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
     let tight = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
     let row = tight.layout.placed(&RowKey::from("r1")).unwrap();
     let cell_out = row.outs.iter().find(|o| o.column == design.index()).unwrap();
-    let drawn: String = cell_out
+    let lines: Vec<String> = cell_out
         .marks
         .iter()
-        .find_map(|mk| match mk {
+        .filter_map(|mk| match mk {
             crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
             _ => None,
         })
-        .expect("design cell text drawn");
-    assert!(drawn.ends_with('\u{2026}'), "narrow design cell should end with ellipsis: {drawn:?}");
+        .collect();
+    let drawn = lines.join(" ");
+    assert_eq!(lines.len(), 2, "a narrow design cell gives its name a second line: {lines:?}");
+    assert!(drawn.ends_with('\u{2026}'), "and ends the second with an ellipsis: {drawn:?}");
     assert_eq!(drawn.matches('\u{2026}').count(), 1);
     assert!(long_name.starts_with(drawn.trim_end_matches('\u{2026}')), "drawn prefix matches start: {drawn:?}");
     let cell_node = tight
