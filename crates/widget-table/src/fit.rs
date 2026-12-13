@@ -43,6 +43,7 @@ pub struct Fit {
     pub content: f32,
     pub pinned_w: f32,
     pub hidden: Vec<usize>,
+    pub idle: Vec<usize>,
     pub folded: Vec<usize>,
     pub squeezed: bool,
     pub terse: bool,
@@ -722,7 +723,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
             hidden.push(shown.remove(i).0);
         }
     }
-    hidden.splice(0..0, idle.into_iter().chain(hide));
+    hidden.splice(0..0, hide);
     let mut sized: Vec<(usize, f32)> = shown;
     let mut flags_only = Vec::new();
     let mut bare = Vec::new();
@@ -889,5 +890,5 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form, slot });
         x += width;
     }
-    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural: wish, room: width, stacked: Vec::new(), anchor: None }
+    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, natural: wish, room: width, stacked: Vec::new(), anchor: None }
 }

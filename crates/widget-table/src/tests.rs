@@ -1906,6 +1906,23 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
 }
 
 #[test]
+fn a_column_that_applies_to_no_row_leaves_quietly_and_is_not_counted_as_hidden_for_room() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let port = t.text("port", "Port").id();
+    let waiting = t.figure("waiting", "Ships Waiting", Format::Integer).id();
+    let strength = t.figure("strength", "Strength", Format::Progress).id();
+    t.sort(waiting, Direction::Descending);
+    for (i, name) in ["Alicante", "Almería", "Barcelona"].iter().enumerate() {
+        t.row(&format!("p{i}")).label(port, name).value(waiting, Value::Zero).value(strength, Value::NotApplicable(reason("No ship is under repair")));
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(1200.0, 400.0));
+    assert!(d.layout.fit.cols.iter().all(|c| c.column != strength.index()), "the empty column draws no cells");
+    assert!(d.layout.fit.hidden.is_empty() && d.layout.more.is_none(), "and with room to spare no +N says a column waits for room: {:?}", d.layout.fit.hidden);
+}
+
+#[test]
 fn each_lifecycle_state_draws_its_own_shape_whatever_its_tone() {
     let kit = Kit::new();
     let marks = [StatusMark::Outline, StatusMark::Half, StatusMark::Fill, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
