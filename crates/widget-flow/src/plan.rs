@@ -157,6 +157,11 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: 
     entries.extend(right);
     unsure.extend(why.map(|r| (Side::Right, r)));
     let cut = left_cut.max(right_cut).and_then(|n| u32::try_from(n).ok());
+    let links = linked(m, cols, &entries);
+    Plan { entries, links, unsure, cut }
+}
+
+fn linked(m: &FlowModel, cols: &Cols, entries: &[Entry]) -> Vec<Link> {
     let mut of: HashMap<&RowKey, usize> = HashMap::new();
     for (p, e) in entries.iter().enumerate() {
         for k in &e.members {
@@ -176,7 +181,46 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: 
         Some(c) => (x.at.1 != c).cmp(&(y.at.1 != c)).then_with(|| if x.at.1 == c { x.at.0.cmp(&y.at.0) } else { x.at.1.cmp(&y.at.1) }),
         None => x.at.1.cmp(&y.at.1).then_with(|| x.at.0.cmp(&y.at.0)),
     });
-    Plan { entries, links, unsure, cut }
+    links
+}
+
+pub fn ends_of(plan: &Plan) -> Vec<End> {
+    plan.entries.iter().map(|e| e.end.clone()).collect()
+}
+
+fn same_set(a: &[End], b: &[End]) -> bool {
+    let sorted = |ends: &[End]| {
+        let mut ends = ends.to_vec();
+        ends.sort_unstable();
+        ends
+    };
+    a.len() == b.len() && sorted(a) == sorted(b)
+}
+
+pub fn in_order(plan: Plan, order: &[End], m: &FlowModel, cols: &Cols) -> Plan {
+    if plan.entries.iter().map(|e| &e.end).eq(order.iter()) || !same_set(&ends_of(&plan), order) {
+        return plan;
+    }
+    let rank: HashMap<&End, usize> = order.iter().enumerate().map(|(i, e)| (e, i)).collect();
+    let mut entries = plan.entries;
+    entries.sort_by_key(|e| rank.get(&e.end).copied().unwrap_or(usize::MAX));
+    Plan { links: linked(m, cols, &entries), entries, ..plan }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    pub ends: Vec<End>,
+    pub held: Option<(i32, u32)>,
+}
+
+pub fn settled_order(was: Option<&Order>, natural: &[End], ahead: Option<&[End]>, hour: i32, readings: u32) -> Order {
+    let fresh = || Order { ends: natural.to_vec(), held: None };
+    let Some(was) = was.filter(|o| o.ends.as_slice() != natural && same_set(&o.ends, natural)) else { return fresh() };
+    let age = was.held.map_or(1, |(at, age)| age + u32::from(at != hour));
+    if ahead.is_none_or(|a| a == natural) || age >= readings {
+        return fresh();
+    }
+    Order { ends: was.ends.clone(), held: Some((hour, age)) }
 }
 
 #[derive(Clone, Debug, PartialEq)]

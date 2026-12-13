@@ -17,7 +17,7 @@ use widget_core::{Art, Ctx, Drawn, Formatted, ListState, Look, Previous, Rows, S
 use crate::facts::{Cols, Index, Unaccounted, compose_edge, compose_node, ends_named, glides, name_of, others_label, shown_of, title};
 use crate::family::Flow;
 use crate::model::{FlowModel, Form, Side, Tint};
-use crate::plan::{End, Entry, EntryRead, Geo, LinkGeo, NodeGeo, Plan, Reading, Sizes, fold, geometry, node_reads, read, slots};
+use crate::plan::{End, Entry, EntryRead, Geo, LinkGeo, NodeGeo, Order, Plan, Reading, Sizes, ends_of, fold, geometry, in_order, node_reads, read, slots};
 use crate::ribbon::{Curve, Ends};
 
 
@@ -79,6 +79,7 @@ pub struct FlowState {
     pub list: ListState<FlowTarget>,
     pub legend_open: bool,
     pub others: Option<(Side, u16)>,
+    pub order: Option<Order>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +147,9 @@ pub struct FlowLayout {
     pub cols: Cols,
     pub striped_parts: Vec<RowKey>,
     pub plan: Plan,
+    pub natural: Vec<End>,
+    pub ahead: Option<Vec<End>>,
+    pub readings: u32,
     pub stops: Vec<Stop>,
     pub content_top: f32,
     pub viewport: f32,
@@ -1083,16 +1087,25 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let split = legend_at::split(body, at, wide, strip.0, strip.1, if strip.0 > 0.0 || strip.1 > 0.0 { gap } else { 0.0 });
         let plot = if strip.0 > 0.0 || strip.1 > 0.0 { split.plot } else { body };
         let viewport = (plot.y1 - (plot.y0 + header_h + st.body_gap) - sizes.top).max(0.0);
-        let plan = fold(model, &cols, &ix, &reads, slots(viewport, cx), top, state.others);
-        let now = read(&plan, model, &cols, &reads);
-        let geo = geometry(&plan, &now, viewport, &sizes);
-        let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
-        let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
-        let next_geo = next.filter(|n| compatible(model, n)).map(|n| {
+        let natural = fold(model, &cols, &ix, &reads, slots(viewport, cx), top, state.others);
+        let folded_next = next.filter(|n| compatible(model, n)).map(|n| {
             let nc = Cols::of(n).dealt(n, cx.tokens);
             let nix = Index::of(n, &nc);
             let nreads = node_reads(n, &nc, &nix);
             let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top, state.others);
+            (n, nc, nreads, nplan)
+        });
+        let order = (ends_of(&natural), folded_next.as_ref().map(|f| ends_of(&f.3)));
+        let plan = match &state.order {
+            Some(held) => in_order(natural, &held.ends, model, &cols),
+            None => natural,
+        };
+        let now = read(&plan, model, &cols, &reads);
+        let geo = geometry(&plan, &now, viewport, &sizes);
+        let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
+        let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
+        let next_geo = folded_next.map(|(n, nc, nreads, nplan)| {
+            let nplan = in_order(nplan, &ends_of(&plan), n, &nc);
             let nread = read(&nplan, n, &nc, &nreads);
             let ngeo = geometry(&nplan, &nread, viewport, &sizes);
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);
@@ -1111,11 +1124,11 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };
         let striped_parts = if model.spec.0.tint == Tint::Own { alike } else { Vec::new() };
-        (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend, striped_parts)
+        (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend, striped_parts, order)
     };
     let guess = if parts || model.spec.0.tint == Tint::Sender || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
     let first = pass(guess);
-    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts) = if first.6 == guess { first } else { pass(first.6) };
+    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts, (natural, ahead)) = if first.6 == guess { first } else { pass(first.6) };
     let legend_rect = match at {
         LegendAt::Side => Rect::new(legend_rect.x0, legend_rect.y0, legend_rect.x1, (legend_rect.y0 + entries.len() as f32 * cx.styles.legend.row_height).min(body.y1)),
         _ => legend_rect,
@@ -1139,7 +1152,14 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     all_nodes.retain(|p| visible(&p.sem.rect));
     if let Some(prev) = &previous {
         let mut placed: Vec<&mut Placed> = all_links.iter_mut().chain(all_nodes.iter_mut()).collect();
-        entering(prev, model, &cols, &present, &mut placed, cx);
+        if prev.model == model {
+            let entered: HashMap<Key, Option<Enter>> = prev.layout.links.iter().chain(&prev.layout.nodes).map(|p| (p.group, p.enter)).collect();
+            for p in &mut placed {
+                p.enter = entered.get(&p.group).copied().flatten();
+            }
+        } else {
+            entering(prev, model, &cols, &present, &mut placed, cx);
+        }
     }
     let prev_model = previous.as_ref().map(|p| p.model);
     let prev_layout = previous.as_ref().map(|p| &p.layout);
@@ -1174,7 +1194,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, striped_parts, plan, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, striped_parts, plan, natural, ahead, readings: cx.tokens.followers.rank_follower.interval_count, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

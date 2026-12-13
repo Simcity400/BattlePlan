@@ -2016,3 +2016,39 @@ fn at_rest_the_followed_country_s_links_stand_out_and_a_hover_lifts_the_rest() {
     let ink = |t: &FlowTarget| placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None });
     assert_eq!(ink(&ribbon("B", "S")), ink(&ribbon("A", "R")), "with no followed country drawn, every link rests alike");
 }
+
+#[test]
+fn during_playback_a_new_node_order_waits_for_a_second_reading() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let reading = |hour: i32, x: i64, y: i64| {
+        let mut b = FlowBuilder::centred(hour, "Amount", Format::Integer);
+        b.headers("Imports from", "Exports to").unit("per day").others("other partner", "other partners");
+        b.node("USA", Side::Centre, Who::named("United States"));
+        for (k, v) in [("X", x), ("Y", y)] {
+            b.node(k, Side::Left, Who::named(k));
+            b.edge(k, "USA", known(v));
+        }
+        b.build().unwrap()
+    };
+    let order = |p: &Panel<Flow>| p.layout().unwrap().plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| e.end.id()).collect::<Vec<_>>();
+    let play = |steps: &[(Valid<FlowModel>, Option<Valid<FlowModel>>)]| {
+        let mut p = panel((846.0, 360.0));
+        let mut seen = Vec::new();
+        for (m, n) in steps {
+            p.set_model(m.clone(), n.clone());
+            p.rebuild(&cx, Fades::NONE);
+            seen.push(order(&p));
+        }
+        seen
+    };
+    let (xy, yx) = (vec!["X", "Y"], vec!["Y", "X"]);
+    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 100, 90), None)]);
+    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone()], "a swap the next reading undoes is not drawn");
+    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 80, 95)))]);
+    assert_eq!(seen, [xy.clone(), yx.clone()], "a swap the next reading keeps is drawn at once");
+    let seen = play(&[(reading(10, 100, 90), None), (reading(11, 90, 95), None)]);
+    assert_eq!(seen, [xy.clone(), yx.clone()], "with no reading ahead, as when paused, the order is the hour's own");
+    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 90, 95), Some(reading(13, 100, 90)))]);
+    assert_eq!(seen, [xy.clone(), xy, yx], "an order held for the rank follower's readings gives way, however the next reading falls");
+}
