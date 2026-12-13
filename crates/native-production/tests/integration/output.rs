@@ -8,7 +8,7 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, Names, Registration, State};
 use native_production::{losses, produced, produced_types, produced_view, stockpile, stockpile_view, type_names};
 use replay_data::rows::{
-    CountryAppearanceRow, CountryLinkRow, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, LexicalTokenRow, LogisticsEquipmentRow, ProducedValueRow,
+    CountryAppearanceRow, CountryLinkRow, CountryRow, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, LexicalTokenRow, LogisticsEquipmentRow, ProducedValueRow,
     ProductionCoverageRow, ProductionLineRow, ProductionTotalRow, Recorded, ShipLossRow, StockByVariantRow, TableId, TagHolderRow, TagNameRow, VariantDefinitionRow, VariantStatsRow,
 };
 use game_model::production_detail::{PURPOSE_NEW, PURPOSE_REFIT};
@@ -251,6 +251,12 @@ fn output_campaign() -> Campaign {
             }
         }
         snapshot(synthetic, TableId::LogisticsEquipment, &logistics_rows);
+        let pool = match h {
+            1 => None,
+            2 => Some(91_400_000),
+            _ => Some(0),
+        };
+        snapshot(synthetic, TableId::Countries, &[CountryRow { id: KQA, canonical_slot: slot_a, convoys_raw: pool, ..CountryRow::default() }, CountryRow { id: KQB, canonical_slot: slot_b, convoys_raw: Some(0), ..CountryRow::default() }]);
 
         if h != 5 {
             let mut loss_totals = vec![
@@ -989,6 +995,17 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
         assert_eq!(cell(h1, &key, stockpile::BALANCE.key), &Cell::Value(Value::known(Fixed::new(80_000, 5).unwrap())));
         assert_eq!(cell(h2, &key, stockpile::NEED.key), &Cell::Value(Value::known(Fixed::new(170_000, 5).unwrap())));
     }
+    assert_eq!(
+        cell(h2, "KQA#0/t#47", stockpile::STORED.key),
+        &Cell::Value(Value::known(Fixed::new(91_400_000, 5).unwrap())),
+        "the game keeps a country's convoys in their own pool, not the equipment stockpile, so the convoy type holds the pool's 914 beside no stockpile rows, never 0"
+    );
+    assert!(
+        matches!(cell(h1, "KQA#0/t#47", stockpile::STORED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("convoy")),
+        "an hour the pool's total was not read leaves the convoys not recorded, never 0"
+    );
+    assert_eq!(cell(h2, "KQA#0/t#45", stockpile::STORED.key), &Cell::Value(Value::Zero), "only a convoy type takes the convoy pool");
+    assert_eq!(read.at(BASE_HOUR + 2, part_key(0, 47)), Held::Value(91_400_000), "the stock chart draws the convoys the table holds");
     assert_eq!(read.at(BASE_HOUR + 1, part_key(1, 42)), Held::Value(0), "the recorded zero stays on the stock chart");
     assert_eq!(read.at(BASE_HOUR + 2, part_key(1, 42)), Held::Absent);
 
