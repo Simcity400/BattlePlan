@@ -60,10 +60,10 @@ fn owner(labels: &Labels, cell: &Cell) -> Vec<Who> {
 fn status(cell: &Cell) -> (Status, bool) {
     let word = text(cell);
     let (mark, tone, muted) = match word.text().map(|t| t.as_str()) {
-        Some(log::BUILDING_NOW | log::REPAIRING) => (StatusMark::Dot, Tone::Positive, false),
+        Some(log::BUILDING_NOW | log::REPAIRING) => (StatusMark::Half, Tone::Positive, false),
         Some(log::WAITING | log::OBSERVED) => (StatusMark::Outline, Tone::Accent, false),
         Some(log::BUILT | log::REPAIRED | log::REPAIRED_AND_BUILT | log::COMPLETED) => (StatusMark::Fill, Tone::Plain, false),
-        Some(log::REMOVED | log::LEFT) => (StatusMark::Outline, Tone::Grey, true),
+        Some(log::REMOVED | log::LEFT) => (StatusMark::Dash, Tone::Grey, true),
         _ => (StatusMark::Outline, Tone::Grey, true),
     };
     (Status { word, mark, tone }, muted)

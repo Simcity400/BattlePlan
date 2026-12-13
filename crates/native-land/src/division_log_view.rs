@@ -88,9 +88,9 @@ fn who_at(labels: &Labels, cell: &Cell, hour: i32) -> Option<Who> {
 fn status(cell: &Cell) -> Status {
     let word = text(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(division_log::CREATED_LABEL) => (StatusMark::Dot, Tone::Positive),
-        Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Fill, Tone::Negative),
-        Some("Returned" | "Merged" | "HQ Transferred" | "Volunteer Transferred" | "Exile Transferred") => (StatusMark::Outline, Tone::Plain),
+        Some(division_log::CREATED_LABEL) => (StatusMark::Fill, Tone::Positive),
+        Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Cross, Tone::Negative),
+        Some("Returned" | "Merged" | "HQ Transferred" | "Volunteer Transferred" | "Exile Transferred") => (StatusMark::Dash, Tone::Plain),
         Some(_) => (StatusMark::Outline, Tone::Grey),
         None => (StatusMark::Outline, Tone::Grey),
     };

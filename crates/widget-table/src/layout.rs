@@ -211,6 +211,7 @@ pub enum Mark {
     Patch { rect: Rect },
     Art { rect: Rect, art: Art, radius: f32, alone: bool },
     Line { from: Point, to: Point, width: f32, colour: Color },
+    Sector { centre: Point, radius: f32, angles: (f32, f32), colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
     Icon { rect: Rect, icon: widget_core::icons::Icon, ink: Color },
     Shown { field: Field, shown: Shown },
@@ -313,6 +314,7 @@ pub struct Head {
     pub ink: Color,
     pub sorted: Option<Direction>,
     pub sortable: bool,
+    pub rest: Option<Direction>,
     pub parts: Vec<(f32, ShapedText)>,
     pub scrolled: bool,
     pub whole: bool,
@@ -1415,7 +1417,12 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
             widget_core::missing::met_as(&part.label, reason.as_str(), reason.cause(), Some(model.hour));
         }
     }
-    let lead = if sorted.is_some() { arrow } else { 0.0 };
+    let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };
+    let rest = (sortable && sorted.is_none()).then_some(first).filter(|_| {
+        let label = crate::fit::head_label(model, c.column, (x1 - x0 - arrow).max(0.0), cx);
+        cx.text.width(label, &cx.ty(st.head_font)) + arrow <= x1 - x0
+    });
+    let lead = if sorted.is_some() || rest.is_some() { arrow } else { 0.0 };
     let room = (x1 - x0 - lead).max(0.0);
     let drawn = crate::fit::head_label(model, c.column, room, cx);
     let text = cx.fit_whole(drawn, st.head_font, room);
@@ -1447,7 +1454,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
     let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && (unit.is_some() || head_unit(&col.label, look.unit.as_deref()).is_none());
-    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, parts, scrolled: !c.pinned, whole }
+    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, rest, parts, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";

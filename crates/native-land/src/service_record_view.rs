@@ -87,9 +87,9 @@ fn who_at(labels: &Labels, cell: &Cell, hour: i32) -> Option<Who> {
 fn entry_status(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(Text::as_str) {
-        Some("Awarded" | "Cited") => (StatusMark::Dot, Tone::Positive),
+        Some("Awarded" | "Cited") => (StatusMark::Fill, Tone::Positive),
         Some(game_model::division_career::STATUS_TOOK_PART) => (StatusMark::Outline, Tone::Plain),
-        Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Fill, Tone::Negative),
+        Some("Destroyed" | "Overrun" | "Lost") => (StatusMark::Cross, Tone::Negative),
         Some(_) => (StatusMark::Outline, Tone::Grey),
         None => (StatusMark::Outline, Tone::Grey),
     };
@@ -174,7 +174,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     summary_flags.push(country_who);
 
     let summary_status = if serving {
-        Status { word: template::known("Active"), mark: StatusMark::Dot, tone: Tone::Positive }
+        Status { word: template::known("Active"), mark: StatusMark::Half, tone: Tone::Positive }
     } else {
         entry_status(st.cell(r, removed_c))
     };

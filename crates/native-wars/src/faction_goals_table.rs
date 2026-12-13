@@ -65,6 +65,15 @@ fn known_text(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NO_NAME)), TextValue::Known)
 }
 
+fn state_mark(state: Option<&str>) -> StatusMark {
+    match state {
+        Some("In progress" | "Completing" | "Cancelling") => StatusMark::Half,
+        Some("Completed") => StatusMark::Fill,
+        Some("Cancelled") => StatusMark::Cross,
+        _ => StatusMark::Outline,
+    }
+}
+
 fn state_tone(state: Option<&str>) -> Tone {
     match state {
         Some("In progress" | "Completing") => Tone::Accent,
@@ -161,6 +170,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
             _ => Value::NotRecorded(reason(ABSENT)),
         };
         let tone = state_tone(state_str);
+        let mark = state_mark(state_str);
         let muted = matches!(state_str, Some("Completed" | "Cancelled"));
         let mut tips = Vec::new();
         if let Some(col) = term_col
@@ -175,7 +185,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
             .row(row.key.as_str())
             .who(who_col, who)
             .value(prog_col, progress)
-            .status(status_col, Status { word: state_tv, mark: StatusMark::Dot, tone });
+            .status(status_col, Status { word: state_tv, mark, tone });
         if muted {
             out = out.muted();
         }

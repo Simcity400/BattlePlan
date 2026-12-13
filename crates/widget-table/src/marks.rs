@@ -48,6 +48,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
             }
         }
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
+        Mark::Sector { centre, radius, angles, colour } => out.b.sector(key, *centre, (0.0, *radius), *angles, 0.0, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
         Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, key, *rect, *icon, *ink),
         Mark::Shown { .. } => {}
@@ -86,6 +87,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Patch { .. } => "patch",
         Mark::Art { .. } => "art",
         Mark::Line { .. } => "line",
+        Mark::Sector { .. } => "sector",
         Mark::Text { .. } => "text",
         Mark::Icon { .. } => "icon",
         Mark::Shown { .. } => "shown",
@@ -282,6 +284,9 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             }
             if let Some(d) = head.sorted {
                 widget_core::paint::sort_arrow(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
+            } else if let Some(d) = head.rest {
+                let ink = cx.ink(st.tertiary_mark);
+                widget_core::paint::sort_arrow_inked(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, ink, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 let y = parts_y.map_or(h.y1 - t.descent - cx.hairline(), |top| baseline(top, parts_h, t));

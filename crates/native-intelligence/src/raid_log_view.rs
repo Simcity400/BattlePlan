@@ -57,11 +57,11 @@ fn who_of(labels: &Labels, cell: &Cell) -> Option<Who> {
 fn status_of(cell: &Cell) -> Status {
     let word = text_of(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
-        Some(STATUS_ASSEMBLING | STATUS_PREPARING) => (StatusMark::Dot, Tone::Accent),
-        Some(STATUS_PREPARED | STATUS_IN_PROGRESS) => (StatusMark::Dot, Tone::Positive),
+        Some(STATUS_ASSEMBLING | STATUS_PREPARING) => (StatusMark::Outline, Tone::Accent),
+        Some(STATUS_PREPARED | STATUS_IN_PROGRESS) => (StatusMark::Half, Tone::Positive),
         Some(STATUS_SUCCEEDED | STATUS_CRITICAL_SUCCESS) => (StatusMark::Fill, Tone::Positive),
         Some(STATUS_LIMITED_SUCCESS) => (StatusMark::Fill, Tone::Plain),
-        Some(STATUS_FAILED | STATUS_CANCELLED) => (StatusMark::Outline, Tone::Grey),
+        Some(STATUS_FAILED | STATUS_CANCELLED) => (StatusMark::Cross, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }

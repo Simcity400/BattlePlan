@@ -718,9 +718,14 @@ pub enum StatusMark {
     Dot,
     Outline,
     Fill,
+    Half,
+    Cross,
+    Dash,
+    Won,
+    Lost,
 }
 
-const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill];
+const STATUS_MARKS: &[StatusMark] = &[StatusMark::Dot, StatusMark::Outline, StatusMark::Fill, StatusMark::Half, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Status {

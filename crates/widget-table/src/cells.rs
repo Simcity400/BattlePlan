@@ -516,10 +516,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         let colour = cc.fill_tone(s.tone);
         let d = st.status_dot;
         let r = Rect::from_size(x, (cc.mid() - f32::midpoint(d, 0.0)).round(), d, d);
-        match s.mark {
-            StatusMark::Dot | StatusMark::Fill => cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: f32::midpoint(d, 0.0), is_bar: false }),
-            StatusMark::Outline => cc.marks.push(Mark::Ring { rect: r, colour, width: cc.cx.hairline() + cc.cx.hairline(), radius: f32::midpoint(d, 0.0) }),
-        }
+        status_mark(&mut cc.marks, s.mark, r, colour, cc.cx.hairline() + cc.cx.hairline());
         x += d + st.status_gap;
     }
     let ink = match (who, status) {
@@ -573,6 +570,40 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         printed.push_str(&s);
     }
     printed
+}
+
+pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colour: Color, stroke: f32) {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
+    let radius = f32::midpoint(r.width(), 0.0);
+    let centre = r.centre();
+    let ring = Mark::Ring { rect: r, colour, width: stroke, radius };
+    match mark {
+        StatusMark::Dot | StatusMark::Fill => marks.push(Mark::Fill { rect: Tween::from(r), colour, radius, is_bar: false }),
+        StatusMark::Outline => marks.push(ring),
+        StatusMark::Half => {
+            marks.push(ring);
+            marks.push(Mark::Sector { centre, radius, angles: (FRAC_PI_2, FRAC_PI_2 + PI), colour });
+        }
+        StatusMark::Cross => {
+            let k = radius * std::f32::consts::FRAC_1_SQRT_2;
+            let (a, b) = (Point::new(centre.x - k, centre.y - k), Point::new(centre.x + k, centre.y + k));
+            let (c, e) = (Point::new(centre.x - k, centre.y + k), Point::new(centre.x + k, centre.y - k));
+            marks.push(Mark::Line { from: a, to: b, width: stroke, colour });
+            marks.push(Mark::Line { from: c, to: e, width: stroke, colour });
+        }
+        StatusMark::Dash => {
+            let h = stroke.max(f32::midpoint(radius, 0.0)).round();
+            let y = (centre.y - f32::midpoint(h, 0.0)).round();
+            marks.push(Mark::Fill { rect: Tween::from(Rect::new(r.x0, y, r.x1, y + h)), colour, radius: f32::midpoint(h, 0.0), is_bar: false });
+        }
+        StatusMark::Won | StatusMark::Lost => {
+            let up = mark == StatusMark::Won;
+            let reach = r.height() * 0.9;
+            let apex = Point::new(centre.x, if up { centre.y - f32::midpoint(reach, 0.0) } else { centre.y + f32::midpoint(reach, 0.0) });
+            let towards = if up { FRAC_PI_2 } else { -FRAC_PI_2 };
+            marks.push(Mark::Sector { centre: apex, radius: reach, angles: (towards - FRAC_PI_6, towards + FRAC_PI_6), colour });
+        }
+    }
 }
 
 fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, who: bool, (x, right): (f32, f32), role: TypeRole, ink: Color) -> Option<String> {

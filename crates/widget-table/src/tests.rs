@@ -1807,6 +1807,37 @@ fn every_cell_kind_draws_and_speaks() {
     assert!(narrow.layout.fit.hidden.is_empty());
 }
 
+#[test]
+fn each_lifecycle_state_draws_its_own_shape_whatever_its_tone() {
+    let kit = Kit::new();
+    let marks = [StatusMark::Outline, StatusMark::Half, StatusMark::Fill, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
+    let mut t = TableBuilder::new(1);
+    let status = t.status("status", "Status").id();
+    for (i, &mark) in marks.iter().enumerate() {
+        t.row(&format!("r{i}")).status(status, Status { word: TextValue::Known(Text::new(format!("State {i}")).unwrap()), mark, tone: Tone::Positive });
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(400.0, 400.0));
+    let shape = |key: &str| {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        let out = p.outs.iter().find(|o| o.column == status.index()).unwrap();
+        out.marks.iter().filter(|m| !m.is_text() && !m.is_shown()).map(|m| match m {
+            Mark::Fill { rect, radius, .. } => format!("fill {}x{} r{}", rect.to.width(), rect.to.height(), radius),
+            Mark::Ring { .. } => "ring".to_owned(),
+            Mark::Sector { angles, .. } => format!("sector {:.2}..{:.2}", angles.0, angles.1),
+            Mark::Line { from, to, .. } => format!("line {:.1},{:.1} {:.1},{:.1}", to.x - from.x, to.y - from.y, 0.0, 0.0),
+            other => format!("{other:?}"),
+        }).collect::<Vec<_>>()
+    };
+    let shapes: Vec<Vec<String>> = (0..marks.len()).map(|i| shape(&format!("r{i}"))).collect();
+    for i in 0..marks.len() {
+        assert!(!shapes[i].is_empty(), "{:?} draws a mark", marks[i]);
+        for j in 0..i {
+            assert_ne!(shapes[i], shapes[j], "{:?} and {:?} must not look alike", marks[i], marks[j]);
+        }
+    }
+}
+
 fn arb_value() -> impl Strategy<Value = Value> {
     prop_oneof![
         4 => (-5_000_000i64..5_000_000).prop_map(known),
