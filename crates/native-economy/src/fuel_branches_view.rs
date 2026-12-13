@@ -53,10 +53,10 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
         let Some(index) = row.key.as_str().strip_prefix("branch#").and_then(|index| index.parse::<u32>().ok()) else { continue };
         let Some(consumer) = t.position(&consumer_key(slot, index)) else { continue };
         let named = t.cell(at, name).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
-        if let (Some(branch), Some(tag)) = (named.text(), options.country(COUNTRY.name)) {
-            let branch: Arc<str> = Arc::from(branch.as_str());
+        if let Some(tag) = options.country(COUNTRY.name) {
             let key = consumer_key(slot, index).0;
-            over_time.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&branch), title: branch, view: Some(Sibling::new(TIME_VIEW.view, &[(COUNTRY.name, tag)])) }));
+            let every: Arc<str> = Arc::from(TIME_VIEW.label);
+            over_time.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&every), title: every, view: Some(Sibling::new(TIME_VIEW.view, &[(COUNTRY.name, tag)])) }));
         }
         let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
         let (need, used) = (figure(state, consumer, requested), figure(state, consumer, received));
