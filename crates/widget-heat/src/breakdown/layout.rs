@@ -604,17 +604,29 @@ pub fn split_outside(c: &Cx<'_, '_>, body: Rect, marks: &mut Vec<Mark>) -> Rect 
 pub struct Columns {
     pub amount: bool,
     pub share: bool,
+    pub unlabelled: Vec<Piece>,
+}
+
+impl Columns {
+    fn shares(&self, piece: &Piece) -> bool {
+        self.share || self.unlabelled.contains(piece)
+    }
+
+    fn share_column(&self) -> bool {
+        self.share || !self.unlabelled.is_empty()
+    }
 }
 
 pub fn columns(size: Size, form: Form) -> Columns {
-    match (form, size) {
-        (_, Size::Wide) => Columns { amount: true, share: true },
-        (Form::Ring, Size::Medium) => Columns { amount: true, share: false },
-        (_, Size::Medium) => Columns { amount: true, share: true },
-        (Form::Ring, Size::Compressed) => Columns { amount: false, share: true },
-        (_, Size::Compressed) => Columns { amount: true, share: false },
-        (_, Size::Tiny) => Columns { amount: false, share: true },
-    }
+    let (amount, share) = match (form, size) {
+        (_, Size::Wide) => (true, true),
+        (Form::Ring, Size::Medium) => (true, false),
+        (_, Size::Medium) => (true, true),
+        (Form::Ring, Size::Compressed) => (false, true),
+        (_, Size::Compressed) => (true, false),
+        (_, Size::Tiny) => (false, true),
+    };
+    Columns { amount, share, unlabelled: Vec::new() }
 }
 
 pub struct RowSpec<'a> {
@@ -626,8 +638,9 @@ pub struct RowSpec<'a> {
 pub fn list_rows<'a>(c: &'a Cx<'_, '_>) -> Vec<RowSpec<'a>> {
     let mut out = Vec::new();
     for p in &c.level.parts {
-        out.push(RowSpec { shown: p, sub: false, bold: p.open });
-        if p.open || p.listed {
+        let heads = (p.open || p.listed) && !p.own.is_empty();
+        out.push(RowSpec { shown: p, sub: false, bold: heads });
+        if heads {
             for o in &p.own {
                 out.push(RowSpec { shown: o, sub: true, bold: false });
             }
@@ -665,7 +678,7 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
             cx.text.width(&c.amount_text(s.shown).drawn, &cx.ty(font))
         })
         .fold(0.0f32, f32::max);
-    let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
+    let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share_column() { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
     let name_w = specs
         .iter()
         .map(|s| {
@@ -701,9 +714,9 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     };
     let amounts: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).drawn).collect();
     let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
-    let share_x1 = (rect.x0 + list_natural(c, cols).0).min(rect.x1);
-    let share_w = if cols.share { st.share_width } else { 0.0 };
-    let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
+    let share_x1 = rect.x1;
+    let share_w = if cols.share_column() { st.share_width } else { 0.0 };
+    let amount_x1 = if cols.share_column() { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
     let count_label = c.model.spec.0.count_label.as_deref();
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
@@ -735,15 +748,14 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let amount = &amounts[n];
         let missing = s.shown.missing();
         let value_font = if s.sub { st.sub_value_font } else { st.value_font };
-        let mut right_edge = share_x1;
+        let mut right_edge = if cols.share_column() { share_x1 - share_w } else { share_x1 };
         let mut figures: Vec<Mark> = Vec::new();
-        if cols.share
+        if cols.shares(p)
             && let Some(sh) = share_drawn(s.shown).filter(|_| !missing)
         {
             let t = cx.shape(&sh, st.share_font, None);
             let tx = share_x1 - t.width;
             figures.push(text_mark(key("share", p), tx, 0.0, h, t, ink.tertiary));
-            right_edge = share_x1 - share_w;
         }
         if cols.amount || missing {
             let (font, colour) = if missing { (st.share_font, ink.tertiary) } else { (value_font, if s.sub { ink.secondary } else { ink.primary }) };
