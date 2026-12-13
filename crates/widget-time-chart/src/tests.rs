@@ -333,6 +333,17 @@ fn tied_end_labels_merge_where_the_names_allow_and_otherwise_keep_their_order() 
     let tip = TimeChart::tooltip(&capped(["BRA", "KAS", "WIN"]), &narrow.layout, &ChartTarget::Label(merged.key.clone()), None).expect("a merged label's card");
     assert_eq!(tip.rows.len(), 3, "its card names every country it holds");
 
+    let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
+    for (tag, name, v) in [("MON", "Mongolian People's Republic", 1_176), ("URG", "Oriental Republic of Uruguay", 822), ("SPR", "Nationalist Spain", 594)] {
+        b.line(tag, who(name, 0).art(flag(tag))).readings([(H1936, known(0)), (play, known(v))]);
+    }
+    let long = b.build().unwrap().into_model();
+    let l = draw(&kit, &long, None, &ChartState::default(), 560.0, 300.0).layout;
+    assert!(l.labels.iter().all(|e| e.name.is_none()), "names that would take more than a third of the chart leave their flags alone, so the plot keeps two thirds");
+    assert!(l.body.x1 - l.plot.x1 <= l.body.width() * kit.styles.time_chart.end_label_max_ratio, "{:?} {:?}", l.plot, l.body);
+    let l = draw(&kit, &long, None, &ChartState::default(), 1400.0, 600.0).layout;
+    assert!(l.labels.iter().all(|e| e.name.is_some()), "a wide chart names them");
+
     let mut b = TimeChartBuilder::lines(H1936, play, "Stability", Format::WholePercent);
     b.line("stab", who("Stability", 0)).readings([(H1936, known(50)), (play, known(1))]);
     b.line("war", who("War Support", 1)).readings([(H1936, known(20)), (play, known(1))]);
@@ -3888,6 +3899,9 @@ fn range_bands_and_thresholds_round_trip_and_draw() {
     assert!(d.first.records.iter().any(|r| r.kind == kind::BAND));
     let names: Vec<&str> = d.layout.labels.iter().map(|e| e.full_name.as_str()).collect();
     assert_eq!(names, ["Right dominance"], "a lone line among named ranges is labelled by the range it ends in, beside its value");
+    let compact = draw(&kit, &decoded, None, &ChartState::default(), 300.0, 200.0);
+    assert!(compact.layout.bands.iter().all(|b| b.label.is_none()), "a compact plot drops its range captions: its end label names the range it is in");
+    assert!(compact.layout.labels.iter().any(|e| e.full_name == "Right dominance"));
 
     let mut b = TimeChartBuilder::lines(H1936, end, "Balance", Format::Integer);
     b.min(Fixed::integer(-100)).max(Fixed::integer(100));
@@ -4158,6 +4172,22 @@ fn a_share_names_every_state_it_drew_in_view_and_says_since_when_one_state_has_h
     let mixed = b.build().unwrap().into_model();
     let scope = crate::layout::foot(&mixed, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
     assert!(!scope.contains("Since"), "a share that is not whole says no since: {scope}");
+
+    let mut b = TimeChartBuilder::stacked(H1936, end, "Party Popularity", Format::Integer);
+    b.ruled();
+    b.line("dem", who("Democratic", 0)).readings([(H1936, known(60)), (end, known(10))]);
+    b.line("fas", who("Fascist", 1)).readings([(H1936, known(40)), (end, known(90))]);
+    b.marker("p1", H1936 + 10 * 24, "Democratic");
+    b.marker("p2", H1936 + 900 * 24, "Fascist");
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 560.0, 300.0);
+    let periods: Vec<&crate::layout::MarkerPlace> = d.layout.markers.iter().filter(|m| m.label.is_some()).collect();
+    assert_eq!(periods.len(), 2, "each period is named");
+    for m in periods {
+        let k = scene_marks::Key::of(("tc", "marker-rule", m.key.as_str())).child("label");
+        let (r, _) = d.scene.painted_bounds(k).expect("its name is painted");
+        assert!(r.y1 <= d.layout.plot.y0 + 0.5, "a period's name sits in its strip above the plot, clear of the stack and the rules: {r:?} above {:?}", d.layout.plot);
+        assert_eq!(m.ink, kit.cx().ink(kit.styles.time_chart.marker_label_ink), "in the label ink, never chosen against a fill it no longer sits on");
+    }
 }
 
 #[test]

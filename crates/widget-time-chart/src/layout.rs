@@ -1152,7 +1152,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let axis_top = axis_top - lifted;
     let bottom = bottom - lifted;
     let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
-    let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead;
+    let strip = if spec.ruled && !markers_all.is_empty() { cx.ty(st.band_label_font).line_height + st.rule_label_gap } else { 0.0 };
+    let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead + strip;
     let room = fit(top);
     let keyed = stacked.shared_legend || (series_legend && shown_legend && legend_hidden.is_none());
     let swatch_w = cx.styles.legend.swatch + cx.styles.legend.swatch_gap;
@@ -1178,7 +1179,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     }
     let flagged_name = |l: &EndLabel| l.name.is_some() && l.art.as_ref().is_some_and(widget_core::Art::is_flag);
     let widest = labels.iter().map(|l| l.width).fold(0.0f32, f32::max);
-    let names_fit = cx.names && (st.end_label_offset + widest + st.end_label_pad).ceil() <= body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least;
+    let names_fit = cx.names && (st.end_label_offset + widest + st.end_label_pad).ceil() <= (body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least).min(body.width() * st.end_label_max_ratio);
     if !names_fit {
         for l in labels.iter_mut().filter(|l| flagged_name(l)) {
             if let Some(n) = l.name.take() {
@@ -1424,7 +1425,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let (top, bottom) = (y_of(band.max), y_of(band.min));
             let half = f32::midpoint(label.ascent + label.descent, 0.0);
             let (a, z) = (f32::midpoint(top, bottom) - half, f32::midpoint(top, bottom) + half);
-            if (bottom - top).abs() >= st.band_label_min_height && !captions.iter().any(|&(ca, cz)| a < cz && z > ca) {
+            if !small && (bottom - top).abs() >= st.band_label_min_height && !captions.iter().any(|&(ca, cz)| a < cz && z > ca) {
                 captions.push((a, z));
             } else {
                 band.label = None;
@@ -1576,7 +1577,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 let fills = if form == Form::Lines { Vec::new() } else { fills_at(model, form == Form::Share, &lines, m.hour, y_px, cx) };
                 let bare = if shown == Shown::Missing { colour } else { cx.ink(st.marker_mark) };
                 let rule = rule_inks(&fills, (plot.y0, plot.y1), bare, on_fill);
-                let ink = label.as_ref().map_or(colour, |t| fill_at(&fills, plot.y0 + st.rule_label_gap + f32::midpoint(t.ascent, 0.0)).map_or_else(|| cx.ink(st.marker_label_ink), on_fill));
+                let ink = if label.is_some() && shown != Shown::Missing { cx.ink(st.marker_label_ink) } else { colour };
                 markers.push(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon: None, unshown: None, colour, shown, hit: Rect::new(px - half, plot.y0, px + half, plot.y1), ruled: true, label, ink, rule, folded: Vec::new(), count: None });
                 continue;
             }

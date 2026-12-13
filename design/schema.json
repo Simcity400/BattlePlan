@@ -598,6 +598,7 @@
    "markerIconGap",
    "plotRightPad",
    "endLabelMinColumn",
+   "endLabelMaxRatio",
    "endLabelOffset",
    "endLabelOverhang",
    "endLabelArt",

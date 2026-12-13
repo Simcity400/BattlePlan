@@ -555,10 +555,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if l.lines.iter().any(|line| line.head.is_some() && line.tail.is_none()) {
         out.group(Key::of((l.stacked.ns, "g", "head")), stamps.head, |out| heads(l, &slots, out));
     }
+    out.b.set_clip(ClipId::WIDGET);
     if !slots.rules.is_empty() {
         out.group(Key::of((l.stacked.ns, "g", "rules")), stamps.markers, |out| rules(l, &slots.rules, cx, out));
     }
-    out.b.set_clip(ClipId::WIDGET);
     if !slots.dots.is_empty() {
         out.group(Key::of((l.stacked.ns, "g", "dots")), stamps.dots, |out| dots(l, &slots, cx, out));
     }
@@ -756,7 +756,7 @@ fn rules(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
                 out.b.line(k.child(("rule", at)), (Point::new(0.0, y0), Point::new(0.0, y1)), st.rule_stroke, ink);
             }
             if let Some(label) = &m.label {
-                out.b.text(k.child("label"), Point::new(st.rule_label_gap, (plot.y0 + st.rule_label_gap + label.ascent).round()), label, m.ink);
+                out.b.text(k.child("label"), Point::new(st.rule_label_gap, (plot.y0 - st.rule_label_gap - label.descent).round()), label, m.ink);
             }
         });
     }
