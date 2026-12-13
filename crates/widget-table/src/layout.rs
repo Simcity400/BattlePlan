@@ -1438,7 +1438,8 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: 
             let named = widget_core::format::name_or_tag(value.text().clone(), tag);
             let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
             let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-            cx.names_fit(&named.drawn, role, b - a - indent - art_w)
+            let room = b - a - indent - art_w;
+            cx.names_fit(&named.drawn, role, room) || art.is_flag() && !art.short.is_empty() && cx.names_fit(&art.short, role, room)
         });
         c.names = some || (flagged == 0 && cx.names);
     }

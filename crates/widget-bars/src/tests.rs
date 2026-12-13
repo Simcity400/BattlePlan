@@ -3737,7 +3737,9 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         }
     }
     let crowded = layout_of(&kit, &with_long, None, 760.0, 260.0);
-    assert!(said(&crowded, "VES").is_empty() && said(&crowded, "GDW").is_empty(), "a name too long to fit whole sends the whole column to flags rather than being cut");
+    assert_eq!((said(&crowded, "VES"), said(&crowded, "GDW")), ("VES".to_owned(), "GDW".to_owned()), "a name too long to fit whole sends the whole column to its short names or tags rather than being cut");
+    let tight = layout_of(&kit, &with_long, None, 260.0, 260.0);
+    assert!(said(&tight, "VES").is_empty() && said(&tight, "GDW").is_empty() && tight.geo.name_w <= 0.5, "and to flags alone where even those leave the bars too little room");
     assert!(crowded.geo.plot_right - crowded.geo.plot_left > wide.geo.plot_right - wide.geo.plot_left, "and the bars take the room the names gave up");
     let unnamed = Bars::layout(&middling, None, &BarsState::default(), canvas(&kit, 700.0, 260.0), &kit.cx().naming(false));
     assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "KOR").is_empty(), "with country names off the flags stand alone however wide the widget");
@@ -3764,6 +3766,8 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
     stacked.share_row("VES", who(long, 1).art(flag("VES")), known(10), [(Arc::from("air"), known(10))]);
     let stacked = stacked.build().unwrap();
     let l = layout_of(&kit, &stacked, None, 300.0, 220.0);
+    assert_eq!(said(&l, "VES"), "VES", "a stacked bar too short for the name shows its tag");
+    let l = layout_of(&kit, &stacked, None, 160.0, 220.0);
     assert!(said(&l, "VES").is_empty());
     assert_eq!(l.geo.plot_left, l.geo.media_x + kit.styles.bars.flag_w + kit.styles.bars.flag_gap, "the stacked bar follows its flag when the country name is hidden");
 }

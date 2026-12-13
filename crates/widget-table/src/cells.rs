@@ -555,7 +555,12 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return status_note(cc, f, n, x, right, role, ink);
     }
     let whole = !flag_only && cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) <= right - x;
-    let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
+    let short = who.and_then(|w| w.art.as_ref()).filter(|a| a.is_flag() && cc.col.names).map(|a| &*a.short).filter(|s| !s.is_empty() && cc.cx.names_fit(s, role, right - x));
+    let end = match short {
+        Some(short) if flag_only => cc.left_text(x, short, role, ink, right - x),
+        _ if flag_only => x,
+        _ => cc.left_text(x, &f.drawn, role, ink, right - x),
+    };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
         let ink = cc.secondary();

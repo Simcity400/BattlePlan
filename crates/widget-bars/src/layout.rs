@@ -1739,6 +1739,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let mut flag_names = true;
     let mut has_name = false;
     let mut flag_width = 0.0f32;
+    let mut short_width = (!paired).then_some(0.0f32);
     for (name, art) in sides {
         for i in 0..shown {
             let Some(text) = cell(t, i, name).text() else { continue };
@@ -1752,10 +1753,12 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
                 let alt = if name == cols.name { alt_of(t, cols, i) } else { None };
                 let label = widget_core::format::name_or_tag(name_of(text), alt);
                 flag_width = flag_width.max(cx.shape(&label.drawn, st.name_font, None).width);
+                short_width = short_width.zip(short_of(t, cols, i, (name, art))).map(|(w, short)| w.max(cx.shape(short, st.name_font, None).width));
             }
         }
     }
     let flag_names = flag_names && has_name;
+    let short_w = short_width.filter(|&w| flag_names && cx.names && w > 0.0).map(|w| w + st.ordered_name_pad);
     let named_keep = cx.styles.frame.named_plot_least;
     let widest = if flag_names {
         flag_width
@@ -1768,7 +1771,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let names_w = if widest > 0.0 { widest + st.ordered_name_pad } else { 0.0 };
     let wanted = |room: f32| {
         if flag_names && (!cx.names || names_w <= 0.0 || names_w.ceil() > room - named_keep) {
-            0.0
+            short_w.filter(|w| w.ceil() <= room - named_keep).unwrap_or(0.0)
         } else {
             names_w.max(header.ceil())
         }
@@ -1924,8 +1927,17 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
     }
-    g.names = FlagSet::all(cx.names && flag_width <= g.name_w);
+    g.names = match short_width {
+        _ if cx.names && flag_width <= g.name_w => FlagSet::Named,
+        Some(w) if short_w.is_some() && w <= g.name_w => FlagSet::Short,
+        _ => FlagSet::all(false),
+    };
     g
+}
+
+fn short_of<'t>(t: &'t Table, cols: &Cols, i: usize, (name, art): (Option<usize>, Option<usize>)) -> Option<&'t str> {
+    let alt = if name == cols.name { alt_of(t, cols, i) } else { None };
+    alt.or_else(|| cell(t, i, art).art().map(|a| &*a.short)).filter(|s| !s.is_empty())
 }
 
 fn alt_of<'t>(t: &'t Table, cols: &Cols, i: usize) -> Option<&'t str> {
@@ -2119,11 +2131,12 @@ fn place(
                     let flag = cell(t, i, cols.art).art().is_some_and(Art::is_flag);
                     let line = cx.ty(st.name_font).line_height;
                     let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize, flag, g.names) } else { Vec::new() };
+                    let drawn = short_of(t, cols, i, (cols.name, cols.art)).filter(|_| flag && g.names == FlagSet::Short).unwrap_or(&f.drawn);
                     if !lines.is_empty() {
                         r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     } else if g.name_w > 0.0 {
-                        let shaped = if flag { cx.fit_beside(&f.drawn, st.name_font, g.name_w, true, g.names) } else { Some(cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w))) };
+                        let shaped = if flag { cx.fit_beside(drawn, st.name_font, g.name_w, true, g.names) } else { Some(cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w))) };
                         if let Some(shaped) = shaped {
                             r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                             r.shows(Field::Name, f.look);
@@ -2550,7 +2563,7 @@ fn place(
                     r.stacked(|t| end - t.width, lines, line, if n.look.is_missing() { muted } else { ink });
                     named = true;
                 } else if let Some(n) = &oname
-                    && let Some(shaped) = cx.fit_beside(&n.drawn, st.name_font, g.right_name_w, flag, g.names)
+                    && let Some(shaped) = cx.fit_beside(short_of(t, cols, i, (cols.opp_name, cols.opp_art)).filter(|_| flag && g.names == FlagSet::Short).unwrap_or(&n.drawn), st.name_font, g.right_name_w, flag, g.names)
                 {
                     r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
                     named = true;
