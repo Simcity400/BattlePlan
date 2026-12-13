@@ -659,9 +659,10 @@ fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_wi
     let state = states_hours(&campaign(ORDINARY)).remove(&7).unwrap();
     let model = program(&view.options(Vec::new()).unwrap(), &state, &dataset::rows::population(&state), &views::Beside::NONE, 7).unwrap();
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(columns[1..], ["item", "owner", "resistance", "compliance", "law", "occupier", "garrison"], "the state, its owner, resistance, compliance, occupation law, its occupier and garrison");
+    assert_eq!(columns[1..], ["item", "owner", "occupier", "resistance", "compliance", "law", "garrison"], "the state, its owner and occupier together, resistance, compliance, occupation law and garrison");
     let resistance = model.column("resistance").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(resistance).unwrap(), widget_data::Direction::Descending)), "the most resisted state first");
+    assert!(!model.look(model.column("occupier").unwrap()).hideable, "who holds the state stays in sight when the table narrows");
     assert_eq!(model.len(), 12);
     assert!(model.spec().warnings.iter().any(|w| w.contains("1 occupied state is not shown")), "the table says a state is missing: {:?}", model.spec().warnings);
     let row = model.rows().position(&RowKey::from("state#6")).unwrap();

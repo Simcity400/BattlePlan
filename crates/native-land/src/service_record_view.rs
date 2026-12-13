@@ -201,7 +201,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     let entry = t.who("entry", "Entry").id();
     let country = t.flags("country", "Country").id();
     let place = t.text("place", "Place").id();
-    let status = t.status("status", "Status").id();
+    let status = t.status("status", "Status").keep().id();
     t.title(SERVICE_RECORD.title);
 
     t.row("__summary")
