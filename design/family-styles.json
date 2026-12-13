@@ -1088,8 +1088,8 @@
   "marginGap": 12,
   "marginMaxWidth": 48,
   "figureDigits": 3,
+  "squareLeastCount": 3,
   "ownDot": 4,
-  "noneBox": 9,
   "hoverStroke": 1.5,
   "cellTextPad": 4,
   "cellTextMinWidth": 12,
@@ -1102,11 +1102,17 @@
   "cellCompactFont": "type-micro",
   "marginFont": "type-data",
   "hoverBand": "row-hover",
+  "selectedBand": "row-selected",
+  "selectedEdge": 2,
+  "marginRule": "hairline",
+  "selectedEdgeMark": "accent",
   "nameInk": {
    "role": "text-primary",
    "on": [
     "panel",
     "hoverBand"
+   ,
+    "selectedBand"
    ]
   },
   "mutedInk": {
@@ -1114,6 +1120,8 @@
    "on": [
     "panel",
     "hoverBand"
+   ,
+    "selectedBand"
    ]
   },
   "fillInkDark": "fill-ink-dark",

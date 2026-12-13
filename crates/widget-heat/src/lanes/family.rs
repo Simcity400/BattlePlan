@@ -238,10 +238,23 @@ fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>,
         reading_at(model, layout, &p.key, hour, &facts::lane_name(model, p.index).drawn, score).art(facts::lane_art(model, p.index).cloned())
     };
     let lead = pointed.and_then(|k| lanes.iter().find(|p| &p.key == k)).or(lanes.first()).copied();
-    let mut rest: Vec<TipRow> = lanes.iter().filter(|p| lead.is_none_or(|l| l.key != p.key)).map(|p| row(p)).collect();
-    rest.sort_by_key(|r| r.value == TipValue::Text(facts::IDLE.to_owned()));
+    let others: Vec<TipRow> = lanes.iter().filter(|p| lead.is_none_or(|l| l.key != p.key)).map(|p| row(p)).collect();
+    let idle = |v: &TipValue| *v == TipValue::Text(facts::IDLE.to_owned());
+    let mut shared: Vec<(TipValue, usize)> = Vec::new();
+    for r in &others {
+        match shared.iter_mut().find(|(v, _)| *v == r.value) {
+            Some((_, n)) => *n += 1,
+            None => shared.push((r.value.clone(), 1)),
+        }
+    }
+    let alone = |v: &TipValue| shared.iter().any(|(s, n)| s == v && *n == 1);
+    let mut rest: Vec<TipRow> = others.iter().filter(|r| alone(&r.value)).cloned().collect();
+    rest.sort_by_key(|r| idle(&r.value));
     let more = rest.len().saturating_sub(layout.tip_lanes);
     rest.truncate(layout.tip_lanes);
+    shared.retain(|(_, n)| *n > 1);
+    shared.sort_by_key(|(v, n)| (idle(v), std::cmp::Reverse(*n)));
+    rest.extend(shared.into_iter().map(|(v, n)| TipRow::new(format!("{n} {}", facts::OTHERS), v)));
     if let Some(first) = rest.first_mut() {
         first.divider = true;
     }

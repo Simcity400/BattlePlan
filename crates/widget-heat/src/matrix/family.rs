@@ -57,7 +57,7 @@ fn step_column(model: &MatrixModel, layout: &MatrixLayout, state: &MatrixState, 
 
 fn pressed(input: &Input<MatrixTarget>, model: &MatrixModel, layout: &MatrixLayout) -> Option<Dragging> {
     let Input::Press { at, over: Some(hit), button: Button::Primary } = input else { return None };
-    if model.rows.rows().get(1).is_none() {
+    if model.rows.rows().get(1).is_none() || layout.squared.is_some() {
         return None;
     }
     let (key, across, rect) = match &hit.target {
@@ -240,6 +240,10 @@ impl Family for HeatMatrix {
         MatrixState { list: s.list.settled(&layout.rows(model)), scroll_x: s.scroll_x.clamp(0.0, (g.extent_x - g.grid.width()).max(0.0)), ..s }
     }
 
+    fn drawn_view(_: &MatrixModel, layout: &MatrixLayout) -> Option<widget_core::ViewDrawn> {
+        layout.squared.map(|n| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(n) })
+    }
+
     fn natural(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<widget_core::natural::Natural> {
         (!marks::says_nothing(model, layout)).then_some(layout.geo.natural)
     }
@@ -337,10 +341,6 @@ fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {
     }
 }
 
-fn said(text: &str) -> TipRow {
-    TipRow::new(text, TipValue::Text(String::new())).tone(widget_core::tooltip::Tone::Muted)
-}
-
 pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget) -> Option<Tooltip> {
     let model = layout.model(model);
     if let MatrixTarget::Legend(id) = target {
@@ -364,10 +364,12 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             let ci = model.columns.position(&RowKey(c.clone()))?;
             let cell = facts::cell(model, i, c);
             let to = facts::column_head(model, ci);
+            let label = model.spec.0.figure.as_deref().map(|f| f.replace("{row}", &rf.head.name.drawn).replace("{column}", &to.name.drawn));
+            let label = label.unwrap_or_else(|| model.spec.0.scale.unit.as_deref().unwrap_or(VALUE).to_owned());
             let rows = if cell.own {
-                vec![said(facts::OWN)]
+                return None;
             } else if cell.empty {
-                vec![said(facts::NONE_BETWEEN)]
+                vec![TipRow::new(&label, TipValue::Text(facts::NONE.to_owned()))]
             } else if let facts::Said::Category(category) = &cell.said {
                 let mut tips = facts::cell_tips(model, i, c);
                 let index = tips.iter().position(|t| matches!(&t.value, TipValue::Text(label) if label == &*category.label)).unwrap_or_else(|| {
@@ -377,8 +379,6 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
                 tips[index].swatch = layout.legend.category_swatch(&category.key);
                 tips
             } else {
-                let label = model.spec.0.figure.as_deref().map(|f| f.replace("{row}", &rf.head.name.drawn).replace("{column}", &to.name.drawn));
-                let label = label.unwrap_or_else(|| model.spec.0.scale.unit.as_deref().unwrap_or(VALUE).to_owned());
                 std::iter::once(cell.tip(&label)).chain(facts::cell_tips(model, i, c)).collect()
             };
             let title = format!("{} \u{2192} {}", rf.head.name.drawn, to.name.drawn);

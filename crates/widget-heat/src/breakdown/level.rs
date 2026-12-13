@@ -227,28 +227,16 @@ pub fn chain(m: &BreakdownModel, tree: &Tree, i: usize, current: Option<usize>) 
     Some(rows.into_iter().rev().filter(|&r| !absorbed(r)).map(|r| Step::Row(m.rows.rows()[r].key.clone())).collect())
 }
 
-fn crowded(t: &Table, rows: &[usize], rules: Rules) -> bool {
-    rows.iter().filter(|&&i| kind_of(t, i) == Kind::Part && !matches!(paint_of(t, i), Some(Paint::Recorded(_)))).count() > rules.colours
-}
-
-fn by_size(t: &Table, rows: &[usize], rules: Rules) -> bool {
-    rows.len() > rules.colours.saturating_add(1) || crowded(t, rows, rules) || rows.iter().any(|&i| is_country(t, i))
-}
-
-pub fn ranked(t: &Table, rows: &[usize], by_size: bool) -> Vec<usize> {
+pub fn ranked(t: &Table, rows: &[usize]) -> Vec<usize> {
     let mut out = rows.to_vec();
     let rest = |i: usize| kind_of(t, i) == Kind::Rest;
-    if by_size {
-        let size = |i: usize| amount(&value_of(t, i));
-        out.sort_by(|&a, &b| rest(a).cmp(&rest(b)).then_with(|| match (size(a), size(b)) {
-            (Some(x), Some(y)) => y.total_cmp(&x),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }));
-    } else {
-        out.sort_by_key(|&i| rest(i));
-    }
+    let size = |i: usize| amount(&value_of(t, i));
+    out.sort_by(|&a, &b| rest(a).cmp(&rest(b)).then_with(|| match (size(a), size(b)) {
+        (Some(x), Some(y)) => y.total_cmp(&x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }));
     out
 }
 
@@ -259,23 +247,28 @@ pub struct Split {
 }
 
 pub fn members(t: &Table, rows: &[usize], from: usize) -> Vec<usize> {
-    let plain: Vec<usize> = ranked(t, rows, true).into_iter().filter(|&i| kind_of(t, i) == Kind::Part).collect();
+    let plain: Vec<usize> = ranked(t, rows).into_iter().filter(|&i| kind_of(t, i) == Kind::Part).collect();
     plain.get(from..).map(<[usize]>::to_vec).unwrap_or_default()
 }
 
-pub fn split(t: &Table, rows: &[usize], keep: usize, by_size: bool) -> Split {
-    let (plain, rest): (Vec<usize>, Vec<usize>) = ranked(t, rows, by_size).into_iter().partition(|&i| kind_of(t, i) == Kind::Part);
-    if plain.len() <= keep.saturating_add(1) {
-        return Split { shown: plain, other: Vec::new(), rest };
-    }
-    let mut largest = ranked(t, &plain, true);
-    let other = largest.split_off(keep);
-    let shown = plain.into_iter().filter(|i| largest.contains(i)).collect();
+pub fn split(t: &Table, rows: &[usize], keep: usize) -> Split {
+    let (mut shown, rest): (Vec<usize>, Vec<usize>) = ranked(t, rows).into_iter().partition(|&i| kind_of(t, i) == Kind::Part);
+    let other = if shown.len() <= keep.saturating_add(1) { Vec::new() } else { shown.split_off(keep) };
     Split { shown, other, rest }
 }
 
+pub fn spread(named: usize, steps: usize) -> Vec<u8> {
+    let pick = |i: usize| match named {
+        _ if steps == 0 => None,
+        0 | 1 => Some(i),
+        _ if named >= steps => Some(i % steps),
+        _ => Some((i * (steps - 1) * 2 + (named - 1)) / ((named - 1) * 2)),
+    };
+    (0..named).map_while(|i| pick(i).and_then(|s| u8::try_from(s).ok())).collect()
+}
+
 pub fn named_past_other(t: &Table, rows: &[usize], keep: usize) -> usize {
-    let sizes: Vec<Option<f64>> = ranked(t, rows, true).into_iter().filter(|&i| kind_of(t, i) == Kind::Part).map(|i| positive(&value_of(t, i))).collect();
+    let sizes: Vec<Option<f64>> = ranked(t, rows).into_iter().filter(|&i| kind_of(t, i) == Kind::Part).map(|i| positive(&value_of(t, i))).collect();
     let mut tail: f64 = sizes.iter().skip(keep).flatten().sum();
     let mut smallest = sizes.iter().take(keep).rev().find_map(|s| *s);
     let mut named = keep;
@@ -422,10 +415,6 @@ fn fresh(t: &Table, rows: &[usize], book: &mut SeriesColours<'_>, held: &mut Hel
     }
 }
 
-fn unheld(t: &Table, rows: &[usize], held: &Held) -> usize {
-    rows.iter().filter(|&&i| dealt(t, i) && !held.dealt.iter().any(|(k, _)| *k == t.rows()[i].key)).count()
-}
-
 fn row_shown(m: &BreakdownModel, tree: &Tree, i: usize, base: Option<f64>, colour: Colour) -> Shown {
     let value = value_of(&m.rows, i);
     let a = amount(&value);
@@ -505,7 +494,7 @@ fn unaccounted(whole: &Value, parts: &[Value], base: Option<f64>, parent: Option
     })
 }
 
-fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, cut: &Split, held: Option<&Held>, steps: usize) -> Vec<Shown> {
+fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64>, cut: &Split, steps: usize) -> Vec<Shown> {
     let t = &m.rows;
     let Some(i) = of.row else { return Vec::new() };
     if tree.kids[i].is_empty() {
@@ -514,25 +503,21 @@ fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64
     let parent = amount(&of.value).filter(|v| *v > 0.0);
     let base = level_base.or(parent);
     let mut out = Vec::with_capacity(cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len());
-    let shade = |s: &mut Shown, n: usize| match u8::try_from(n.checked_rem(steps).unwrap_or(0)).ok().filter(|_| steps > 0) {
-        Some(step) => s.shade = Some(Shade { base: of.colour, step }),
+    let picks = spread(cut.shown.len() + usize::from(!cut.other.is_empty()), steps);
+    let shade = |s: &mut Shown, n: usize| match picks.get(n) {
+        Some(&step) => s.shade = Some(Shade { base: of.colour, step }),
         None => s.colour = Colour::Other,
     };
     for (n, &k) in cut.shown.iter().enumerate() {
-        let colour = held.map_or(of.colour, |held| colour_of(t, k, held));
-        let mut s = row_shown(m, tree, k, base, colour);
+        let mut s = row_shown(m, tree, k, base, of.colour);
         s.within = share(amount(&s.value), parent);
-        if held.is_none() {
-            shade(&mut s, n);
-        }
+        shade(&mut s, n);
         out.push(s);
     }
     if !cut.other.is_empty() {
         let mut o = other_shown(t, &cut.other, base, Some(t.rows()[i].key.clone()), cut.shown.len());
         o.within = share(amount(&o.value), parent);
-        if held.is_none() {
-            shade(&mut o, cut.shown.len());
-        }
+        shade(&mut o, cut.shown.len());
         out.push(o);
     }
     for &k in &cut.rest {
@@ -562,7 +547,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let whole = if resolved.other.is_some() { sum(&values) } else { whole };
     let base = base_of(&whole, &values);
     let rules = room.rules;
-    let cut = split(t, &rows, rules.top(), by_size(t, &rows, rules));
+    let cut = split(t, &rows, rules.top());
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
     let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
@@ -571,25 +556,18 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let mut held = Held { series: Dealt::default(), dealt: Vec::new() };
     reserve(t, &cut.shown, &mut book, &mut held);
     remembered(t, &cut.shown, memory, &mut book, &mut held);
-    let spare = book.left().saturating_sub(unheld(t, &cut.shown, &held));
+    fresh(t, &cut.shown, &mut book, &mut held);
+    let steps_of = |colour: Colour| shades(colour, rules, room.tokens).len();
+    let colour_at = |i: usize| if kind_of(t, i) == Kind::Rest { Colour::Other } else { colour_of(t, i, &held) };
     let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
         let s = share(amount(&value_of(t, i)), base);
         let was = memory.opened.contains(&t.rows()[i].key);
-        tree.kids[i].len() >= rules.open_parts && s.is_some_and(|s| s as f32 >= rules.opens || (was && s as f32 >= rules.closes))
+        tree.kids[i].len() >= rules.open_parts && s.is_some_and(|s| s as f32 >= rules.opens || (was && s as f32 >= rules.closes)) && steps_of(colour_at(i)) >= rules.open_parts
     });
-    let dominant = dominant.filter(|_| spare >= rules.open_parts);
     let open_cut = dominant.map(|d| {
         let kids = &tree.kids[d];
-        split(t, kids, named_past_other(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts).min(spare)), by_size(t, kids, rules))
+        split(t, kids, named_past_other(t, kids, room.sub_rows.saturating_sub(level_parts).max(rules.open_parts)))
     });
-    if let Some(c) = &open_cut {
-        reserve(t, &c.shown, &mut book, &mut held);
-        remembered(t, &c.shown, memory, &mut book, &mut held);
-    }
-    fresh(t, &cut.shown, &mut book, &mut held);
-    if let Some(c) = &open_cut {
-        fresh(t, &c.shown, &mut book, &mut held);
-    }
 
     let mut parts: Vec<Shown> = Vec::with_capacity(level_parts);
     for &i in &cut.shown {
@@ -608,7 +586,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         let snapshot = p.clone();
         match &open_cut {
             Some(c) if dominant == Some(i) => {
-                p.own = own_parts(m, tree, &snapshot, base, c, Some(&held), 0);
+                p.own = own_parts(m, tree, &snapshot, base, c, steps_of(snapshot.colour));
                 p.open = true;
                 p.listed = true;
                 opened.push(t.rows()[i].key.clone());
@@ -616,9 +594,8 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             _ => {
                 let end = chain_end(m, tree, i);
                 let kids = &tree.kids[end];
-                let steps = if kids.is_empty() { 0 } else { shades(snapshot.colour, rules, room.tokens).len() };
-                let folds = kids.len() > steps.saturating_add(1);
-                p.own = own_parts(m, tree, &Shown { row: Some(end), ..snapshot }, base, &split(t, kids, named_past_other(t, kids, steps), folds || by_size(t, kids, rules)), None, steps);
+                let steps = if kids.is_empty() { 0 } else { steps_of(snapshot.colour) };
+                p.own = own_parts(m, tree, &Shown { row: Some(end), ..snapshot }, base, &split(t, kids, named_past_other(t, kids, steps)), steps);
                 p.listed = room.small && level_parts <= rules.small && !p.own.is_empty();
             }
         }

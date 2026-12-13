@@ -19,6 +19,7 @@ use crate::span::{Seen, Span};
 pub const UNCOVERED: &str = "Not recorded at this hour";
 pub use crate::legend::IDLE;
 pub const NOW: &str = "Now";
+pub const OTHERS: &str = "Others";
 const WHEN: &str = "When";
 
 pub fn unread() -> Value {

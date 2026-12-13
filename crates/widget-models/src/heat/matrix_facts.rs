@@ -83,7 +83,7 @@ impl CellFacts<'_> {
             Said::Word(w) => (*w).to_owned(),
             Said::Category(c) => c.label.to_string(),
         };
-        if self.own { OWN.to_owned() } else if self.empty { NONE_BETWEEN.to_owned() } else { said }
+        if self.own { OWN.to_owned() } else if self.empty { NONE.to_owned() } else { said }
     }
 
     pub fn tip(&self, label: &str) -> TipRow {

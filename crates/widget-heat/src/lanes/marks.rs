@@ -148,7 +148,8 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
         out.b.text(Key::of(("heat-lanes", "tick", i)), Point::new(t.x, baseline(g.axis.y0, g.axis.height(), &t.text)), &t.text, muted);
     }
     if let Some(t) = &l.now {
-        out.b.text(Key::of(("heat-lanes", "now")), Point::new(t.x, baseline(g.axis.y0, g.axis.height(), &t.text)), &t.text, muted);
+        let (y0, h) = g.now_band.map_or((g.axis.y0, g.axis.height()), |b| (b.y0, b.height()));
+        out.b.text(Key::of(("heat-lanes", "now")), Point::new(t.x, baseline(y0, h, &t.text)), &t.text, muted);
     }
     if let Some(chip) = &l.playhead_chip {
         date_chip::marks(Key::of(("heat-lanes", "playhead-chip")), chip, Look::Playhead, cx, out);

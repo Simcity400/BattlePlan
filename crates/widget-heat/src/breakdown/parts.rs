@@ -6,7 +6,7 @@ use crate::breakdown::facts;
 use crate::breakdown::layout::{self, BreakdownLayout, Cx, Ink, Mark, colour_of, dimmed, key, segments, text_mark};
 use crate::breakdown::level::{Colour, Piece, Shown};
 
-pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) -> Vec<Piece> {
+pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let segs = segments(c);
@@ -16,9 +16,8 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
         None => drawn.iter().map(|(_, a)| a).sum(),
     };
     marks.push(Mark::Fill { key: Key::of(("breakdown", "track")), rect, colour: cx.ink(st.track_ground), radius: st.bar_radius, corners: Corners::ROUND });
-    let mut unlabelled = Vec::new();
     if total <= 0.0 {
-        return unlabelled;
+        return;
     }
     let width = f64::from(rect.width());
     let gap = st.segment_gap;
@@ -38,7 +37,6 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
         };
         let p = &s.piece;
         marks.push(Mark::Own(Some(p.clone())));
-        let mut labelled = false;
         if s.colour == Colour::Hatch {
             marks.push(Mark::Hatch { key: key("segment", p), rect: seg, radius: 0.0 });
         } else {
@@ -51,12 +49,8 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
                 if t.width <= seg.width() - st.segment_label_pad - st.segment_label_pad {
                     let tx = seg.centre().x - f32::midpoint(t.width, 0.0);
                     marks.push(text_mark(key("segment label", p), tx, seg.y0, seg.height(), t, layout::ink_on(fill, c.dim(p), cx)));
-                    labelled = true;
                 }
             }
-        }
-        if !labelled {
-            unlabelled.push(p.clone());
         }
         marks.push(Mark::Own(None));
         marks.push(Mark::Area { piece: p.clone(), rect: seg });
@@ -77,7 +71,6 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
         let x = if r.x0 + t.width <= rect.x1 { r.x0 } else { r.x1 - t.width };
         marks.push(text_mark(key("bracket label", &p.piece), x, line.y0, line.height(), t, Ink::of(cx).secondary));
     }
-    unlabelled
 }
 
 pub fn bracket_room(c: &Cx<'_, '_>) -> f32 {
@@ -104,17 +97,12 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let details = layout::details_of(c);
     let mut top = content.y0;
     let has_bar = !c.level.parts.is_empty();
-    let mut cols = layout::columns(c.size, c.form);
+    let cols = layout::columns(c.size, c.form);
     let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
-    let group_w = if has_bar { content.width().min(list_nat_w.max(layout::wide_floor(cx))) } else { content.width() };
-    let group_x0 = (content.x0 + f32::midpoint(content.width() - group_w, 0.0)).round();
-    let group = Rect::new(group_x0, content.y0, group_x0 + group_w, content.y1);
+    let group = Rect::new(content.x0, content.y0, content.x0 + content.width().min(cx.styles.frame.column_max_width), content.y1);
     if has_bar {
         let bar_rect = Rect::new(group.x0, top, group.x1, top + st.bar_height);
-        let unlabelled = bar(c, bar_rect, &mut marks, &mut anchors);
-        if !cols.share {
-            cols.unlabelled = unlabelled;
-        }
+        bar(c, bar_rect, &mut marks, &mut anchors);
         top = bar_rect.y1 + st.bar_gap + bracket_room(c);
     }
     let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);

@@ -62,6 +62,7 @@ pub struct BreakdownState {
     pub opened: Vec<RowKey>,
     pub seen: Option<Seen2>,
     pub legend_open: bool,
+    pub every: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -303,7 +304,11 @@ impl Cx<'_, '_> {
     }
 
     pub fn amount_text(&self, s: &Shown) -> facts::NameFigure {
-        let f = facts::figure(&s.value, &self.model.spec.0.format, self.compact());
+        self.amount_in(s, self.compact())
+    }
+
+    pub fn amount_in(&self, s: &Shown, compact: bool) -> facts::NameFigure {
+        let f = facts::figure(&s.value, &self.model.spec.0.format, compact);
         facts::NameFigure { drawn: if f.look.is_missing() { facts::NOT_RECORDED.to_owned() } else { f.drawn } }
     }
 
@@ -372,7 +377,7 @@ impl Fitting<'_, '_> {
         let mut given_up = None;
         loop {
             let level = level::level(sizing, self.tree, &state.path, &self.memory, &self.room(named));
-            let c = Cx { model: sizing, state, cx: self.cx, size, level: fit_small(level, self.rows, size), form };
+            let c = Cx { model: sizing, state, cx: self.cx, size, level: fit_small(level, self.rows, state.every), form };
             let laid = form_layout(&c, self.body);
             let folds = |s: &&Shown| match s.piece {
                 Piece::Other { .. } => true,
@@ -440,10 +445,10 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         let listed = f.listed(state, chosen, Some(named));
         let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named));
         let c = match listed {
-            false => Cx { model, state, cx, size: f.size, level: fit_small(level, f.rows, f.size), form: chosen },
+            false => Cx { model, state, cx, size: f.size, level: fit_small(level, f.rows, state.every), form: chosen },
             true => {
                 let every = Room { rules: Rules { every: true, ..f.rules }, ..f.room(named) };
-                Cx { model, state, cx, size: f.size, level: fit_small(level::level(model, &tree, &state.path, &f.memory, &every), f.rows, f.size), form: Form::Parts }
+                Cx { model, state, cx, size: f.size, level: fit_small(level::level(model, &tree, &state.path, &f.memory, &every), f.rows, state.every), form: Form::Parts }
             }
         };
         (form_layout(&c, body), drilled(&c), given_up, listed)
@@ -481,11 +486,14 @@ fn form_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
 }
 
-fn fit_small(mut level: Level, rows: usize, size: Size) -> Level {
-    if size != Size::Compressed {
+fn fit_small(mut level: Level, rows: usize, every: bool) -> Level {
+    if every {
+        for p in level.parts.iter_mut().filter(|p| !p.own.is_empty()) {
+            p.listed = true;
+        }
         return level;
     }
-    let need: usize = level.parts.iter().map(|p| 1 + if p.listed && !p.open { p.own.len() } else { 0 }).sum();
+    let need: usize = level.parts.iter().map(|p| 1 + if p.listed { p.own.len() } else { 0 }).sum();
     if need > rows {
         for p in &mut level.parts {
             if !p.open {
@@ -604,17 +612,6 @@ pub fn split_outside(c: &Cx<'_, '_>, body: Rect, marks: &mut Vec<Mark>) -> Rect 
 pub struct Columns {
     pub amount: bool,
     pub share: bool,
-    pub unlabelled: Vec<Piece>,
-}
-
-impl Columns {
-    fn shares(&self, piece: &Piece) -> bool {
-        self.share || self.unlabelled.contains(piece)
-    }
-
-    fn share_column(&self) -> bool {
-        self.share || !self.unlabelled.is_empty()
-    }
 }
 
 pub fn columns(size: Size, form: Form) -> Columns {
@@ -623,10 +620,10 @@ pub fn columns(size: Size, form: Form) -> Columns {
         (Form::Ring, Size::Medium) => (true, false),
         (_, Size::Medium) => (true, true),
         (Form::Ring, Size::Compressed) => (false, true),
-        (_, Size::Compressed) => (true, false),
+        (_, Size::Compressed) => (true, true),
         (_, Size::Tiny) => (false, true),
     };
-    Columns { amount, share, unlabelled: Vec::new() }
+    Columns { amount, share }
 }
 
 pub struct RowSpec<'a> {
@@ -678,7 +675,7 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
             cx.text.width(&c.amount_text(s.shown).drawn, &cx.ty(font))
         })
         .fold(0.0f32, f32::max);
-    let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share_column() { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
+    let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
     let name_w = specs
         .iter()
         .map(|s| {
@@ -691,7 +688,40 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
         })
         .fold(0.0f32, f32::max);
     let height = specs.iter().map(|s| if s.sub { st.sub_row_height } else { st.row_height }).sum();
-    ((name_w + figures).ceil(), height)
+    ((name_w + figures + cue_room(c, &specs)).ceil(), height)
+}
+
+fn share_w_of(cols: &Columns, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.breakdown;
+    if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 }
+}
+
+fn name_need(c: &Cx<'_, '_>, s: &RowSpec<'_>) -> f32 {
+    let st = &c.cx.styles.breakdown;
+    let indent = if s.sub { st.sub_indent } else { 0.0 };
+    let art = flag_of(c, s.shown).map_or(0.0, |_| st.flag_w + st.art_gap);
+    let font = if s.bold { st.open_name_font } else { st.name_font };
+    indent + st.swatch + st.swatch_gap + art + c.cx.text.width(&s.shown.name, &c.cx.ty(font))
+}
+
+fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<String> {
+    let cx = c.cx;
+    let st = &cx.styles.breakdown;
+    let widest = |compact: bool| -> (Vec<String>, f32) {
+        let texts: Vec<String> = specs.iter().map(|s| c.amount_in(s.shown, compact).drawn).collect();
+        let w = texts.iter().zip(specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(t, s)| cx.text.width(t, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
+        (texts, w)
+    };
+    let (full, full_w) = widest(false);
+    let names = specs.iter().map(|s| name_need(c, s)).fold(0.0f32, f32::max);
+    if !c.compact() || names + st.value_gap + full_w <= room {
+        return full;
+    }
+    widest(true).0
+}
+
+fn cue_room(c: &Cx<'_, '_>, specs: &[RowSpec<'_>]) -> f32 {
+    if specs.iter().any(|s| s.shown.drills) { widget_core::paint::drill_cue_width(c.cx) } else { 0.0 }
 }
 
 pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>) {
@@ -712,11 +742,12 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let scroll = track.clamp(c.state.list.scroll.at());
         (scroll, track.window(scroll))
     };
-    let amounts: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).drawn).collect();
+    let cue_w = cue_room(c, &specs);
+    let amounts = column_figures(c, &specs, rect.width() - share_w_of(cols, cx) - cue_w);
     let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
-    let share_x1 = rect.x1;
-    let share_w = if cols.share_column() { st.share_width } else { 0.0 };
-    let amount_x1 = if cols.share_column() { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
+    let share_x1 = rect.x1 - cue_w;
+    let share_w = if cols.share { st.share_width } else { 0.0 };
+    let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
     let count_label = c.model.spec.0.count_label.as_deref();
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
@@ -734,11 +765,11 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let p = &s.shown.piece;
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
         if c.hover() == Some(p) {
-            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, share_x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
+            marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
         }
-        if s.shown.drills && rect.x1 - share_x1 >= widget_core::paint::drill_cue_width(cx) {
+        if s.shown.drills && cue_w > 0.0 {
             let (cue, ink) = widget_core::paint::drill_cue(cx);
-            marks.push(text_mark(key("drill", p), share_x1 + widget_core::paint::drill_cue_width(cx) - cue.width, 0.0, h, cue, ink));
+            marks.push(text_mark(key("drill", p), rect.x1 - cue.width, 0.0, h, cue, ink));
         }
         let mut x = rect.x0 + if s.sub { st.sub_indent } else { 0.0 };
         let sw = st.swatch;
@@ -752,9 +783,9 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         let amount = &amounts[n];
         let missing = s.shown.missing();
         let value_font = if s.sub { st.sub_value_font } else { st.value_font };
-        let mut right_edge = if cols.share_column() { share_x1 - share_w } else { share_x1 };
+        let mut right_edge = if cols.share { share_x1 - share_w } else { share_x1 };
         let mut figures: Vec<Mark> = Vec::new();
-        if cols.shares(p)
+        if cols.share
             && let Some(sh) = share_drawn(s.shown).filter(|_| !missing)
         {
             let t = cx.shape(&sh, st.share_font, None);
