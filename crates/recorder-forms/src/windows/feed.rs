@@ -55,8 +55,6 @@ impl Read<'_> {
     }
 }
 
-// Offsets refer to visible moments. The compact index survives scrolling and
-// forward playback, while only the requested page resolves scripted children.
 pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, request: (&Ask, &[&str]), prev: Option<&LogCursor>) -> Result<LogCursor, Refusal> {
     let (ask, enabled) = request;
     let read = Read { reader, line, generation, form, hour };

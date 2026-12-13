@@ -453,7 +453,6 @@ fn data_fill(colour: vec4f, pixel: vec2f, flags: u32) -> vec4f {
     if ((flags & 4u) == 0u) {
         return premul(colour);
     }
-    // One continuous texture across adjoining marks, independent of time and geometry.
     let grain = (noise(pixel, 3u) - 0.5) * (12.0 / 255.0);
     return premul(vec4f(saturate(colour.rgb + vec3f(grain)), colour.a));
 }
@@ -637,8 +636,6 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let local = i.px - i.g0.xy;
             var raw: f32;
             if ((flags & 2u) != 0u) {
-                // The atlas packs glyphs without gutters. Fade the two outer columns
-                // to transparent without filtering in the adjacent glyph.
                 let x = clamp(local.x, 0.5, i.g1.x - 0.5);
                 let uv = (i.g0.zw + vec2f(x, local.y)) / vec2f(textureDimensions(glyph_tex));
                 raw = textureSampleLevel(glyph_tex, lin, uv, i32(i.info.w), 0.0).r * (1.0 - abs(local.x - x));
@@ -804,7 +801,6 @@ fn fs(i: VOut) -> @location(0) vec4f {
             }
             var found = vec4f(0.0);
             if (blurs && !solid) {
-                // Bend the existing blurred sample inward at the curved lip.
                 let offset = normal * radius * rim * bevel * bevel;
                 found = behind(i.px - offset, live, -1.0);
             }

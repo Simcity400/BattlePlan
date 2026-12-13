@@ -673,8 +673,6 @@ impl Games {
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
             let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
-            // An event's subject contains the window and response at its firing.
-            // Advancing playback cannot change it or require fresh reader frames.
             if window.endpoint != EVENT && held.target_hour != window.hour {
                 held.target_hour = window.hour;
                 held.drawn = None;

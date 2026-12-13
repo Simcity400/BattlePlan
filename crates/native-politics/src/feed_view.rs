@@ -150,8 +150,6 @@ enum Class {
     War,
 }
 
-// A page counts what can be drawn, not raw log rows. The reader keeps only
-// these keys until it knows which groups need their full text and children.
 #[derive(Clone)]
 pub struct FeedEntry {
     source: usize,
