@@ -1283,6 +1283,23 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             BandPlace { min, max, fill, label, label_text: b.label.clone() }
         })
         .collect();
+    let mut bands = bands;
+    {
+        let (lo, hi) = domain.shown_at_rest();
+        let y_of = |v: f32| if hi > lo { plot.y1 - (v - lo) / (hi - lo) * plot.height() } else { plot.y1 };
+        let mut captions: Vec<(f32, f32)> = Vec::new();
+        for band in &mut bands {
+            let Some(label) = &band.label else { continue };
+            let (top, bottom) = (y_of(band.max), y_of(band.min));
+            let half = f32::midpoint(label.ascent + label.descent, 0.0);
+            let (a, z) = (f32::midpoint(top, bottom) - half, f32::midpoint(top, bottom) + half);
+            if (bottom - top).abs() >= st.band_label_min_height && !captions.iter().any(|&(ca, cz)| a < cz && z > ca) {
+                captions.push((a, z));
+            } else {
+                band.label = None;
+            }
+        }
+    }
     let thresholds: Vec<ThresholdPlace> = spec
         .thresholds
         .iter()

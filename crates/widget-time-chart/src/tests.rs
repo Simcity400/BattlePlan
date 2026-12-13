@@ -3800,6 +3800,18 @@ fn range_bands_and_thresholds_round_trip_and_draw() {
     assert_eq!(d.layout.bands.len(), 3);
     assert_eq!(d.layout.thresholds.len(), 3);
     assert!(d.first.records.iter().any(|r| r.kind == kind::BAND));
+
+    let mut b = TimeChartBuilder::lines(H1936, end, "Balance", Format::Integer);
+    b.min(Fixed::integer(-100)).max(Fixed::integer(100));
+    b.band(crate::RangeBand { min: Fixed::integer(-100), max: Fixed::integer(-30), label: Some("Left dominance".into()), paint: Some(Paint::Series(0)) });
+    b.band(crate::RangeBand { min: Fixed::integer(-100), max: Fixed::integer(-30), label: Some("Left resurgent".into()), paint: Some(Paint::Series(0)) });
+    b.band(crate::RangeBand { min: Fixed::integer(-30), max: Fixed::integer(-27), label: Some("Left edge".into()), paint: None });
+    b.band(crate::RangeBand { min: Fixed::integer(-27), max: Fixed::integer(100), label: Some("Rest".into()), paint: None });
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(-10)), (end, known(45))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 720.0, 320.0);
+    let captions: Vec<&str> = d.layout.bands.iter().filter(|band| band.label.is_some()).filter_map(|band| band.label_text.as_deref()).collect();
+    assert_eq!(captions, ["Left dominance", "Rest"], "each range shows one caption, and a caption that would overlap another or overflow its band is left out");
 }
 
 #[test]
