@@ -899,6 +899,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
             }
             laid.side = laid.side.map(|side| side.translate(dx, 0.0));
             laid.pages = laid.pages.map(|(rect, content)| (rect.translate(dx, 0.0), content));
+            laid.pages_clip = laid.pages_clip.map(|(rect, clip, radius)| (rect.translate(dx, 0.0), clip.translate(dx, 0.0), radius));
             laid.library = laid.library.map(|(rect, content)| (rect.translate(dx, 0.0), content));
             laid.tint = laid.tint.map(|(rect, clip)| (rect.translate(dx, 0.0), clip.translate(dx, 0.0)));
         }

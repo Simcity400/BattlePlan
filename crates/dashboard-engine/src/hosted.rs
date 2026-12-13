@@ -245,6 +245,8 @@ pub trait Hosted: Send {
 
     fn scene(&self) -> &Scene;
 
+    fn scene_mut(&mut self) -> &mut Scene;
+
     fn semantics(&self) -> Vec<Node>;
 
     fn drawn(&self) -> Vec<widget_core::Drawn>;

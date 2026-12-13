@@ -869,7 +869,7 @@ impl Dashboard {
                     let id = renderer.add_widget(self.laid(placement, rect)).map_err(|error| error.to_string())?;
                     self.widgets[at].id = id;
                     self.turn.enter(id);
-                    if let Some(scene) = self.scene(at) {
+                    if let Some(scene) = self.scene_mut(at) {
                         let patch = scene.full_patch();
                         if !patch.is_empty() && renderer.apply(id, &patch).is_err() {
                             match &mut self.widgets[at].drawn {
@@ -1447,6 +1447,13 @@ impl Dashboard {
         match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => Some(panel.scene()),
             _ => self.hosted(at).map(|hosted| hosted.scene()),
+        }
+    }
+
+    fn scene_mut(&mut self, at: usize) -> Option<&mut scene_marks::Scene> {
+        match &mut self.widgets.get_mut(at)?.drawn {
+            Drawn::Alone(panel) => Some(panel.scene_mut()),
+            drawn => page_in(&mut self.page, &mut self.parts, drawn).map(|(page, index)| page.hosted_mut(index).scene_mut()),
         }
     }
 

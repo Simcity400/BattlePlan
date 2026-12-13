@@ -1258,20 +1258,19 @@ impl Scene {
         p
     }
 
-    pub fn full_patch(&self) -> Patch {
-        let pool_len = self.pool.len() as u32;
-        let order_len = self.order.len() as u32;
-        let slot_len = self.slots.len() as u32;
-        let mut records = self.pool.clone();
+    pub fn full_patch(&mut self) -> Patch {
         for &i in &self.free {
-            if let Some(slot) = records.get_mut(i as usize) {
+            if let Some(slot) = self.pool.get_mut(i as usize) {
                 *slot = Record::default();
             }
         }
+        let pool_len = self.pool.len() as u32;
+        let order_len = self.order.len() as u32;
+        let slot_len = self.slots.len() as u32;
         Patch {
             pool_len: Some(pool_len),
             record_runs: if pool_len > 0 { vec![Run { first: 0, count: pool_len }] } else { Vec::new() },
-            records,
+            records: self.pool.clone(),
             order_len: Some(order_len),
             order_runs: if order_len > 0 { vec![Run { first: 0, count: order_len }] } else { Vec::new() },
             order: self.order.clone(),

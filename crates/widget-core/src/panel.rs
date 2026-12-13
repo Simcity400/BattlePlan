@@ -724,6 +724,10 @@ impl<F: Family> Panel<F> {
         &self.scene
     }
 
+    pub fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+
     fn env_of(cx: &Ctx<'_>) -> Env {
         Env { revision: cx.revision, art_reset: cx.art.invalidation_revision(), art_load: cx.art.revision() }
     }
