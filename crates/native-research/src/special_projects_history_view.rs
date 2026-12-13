@@ -310,6 +310,17 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             let _ = lane.sub(sub);
         }
 
+        if proj_runs.is_empty()
+            && let Some(info) = live.get(&local).filter(|info| info.state == STATE_COMPLETED)
+            && let Some(done) = info.completed_at.filter(|done| (first..=hour).contains(done))
+        {
+            let mut entry = b.event(&lane_key, &format!("completed:{local}@{done}"), done).label(info.name.clone());
+            if let Some(art) = info.art.clone() {
+                entry = entry.icon(art);
+            }
+            entry.paint(paint);
+        }
+
         for run in proj_runs {
             let (run_name, run_paint, run_art) = match live.get(&local) {
                 Some(info) => (info.name.clone(), Some(paint), info.art.clone()),
@@ -499,6 +510,25 @@ mod tests {
             )
             .unwrap();
 
+        proj_table
+            .push(
+                RowKey::from("KQA#3/p/100/3"),
+                vec![
+                    Cell::Value(Value::known(Fixed::integer(100))),
+                    Cell::Value(Value::known(Fixed::integer(3))),
+                    Cell::Value(Value::known(Fixed::integer(52))),
+                    known_cell(STATE_COMPLETED),
+                    known_cell("Qarn Rotor"),
+                    Cell::Empty,
+                    Cell::Empty,
+                    Cell::Text(TextValue::NotApplicable(dataset::rows::reason("No scientist is assigned"))),
+                    Cell::Empty,
+                    Cell::Value(Value::known(Fixed::integer(18))),
+                    known_cell("Propulsion Works"),
+                ],
+            )
+            .unwrap();
+
         let mut names_table = Table::new(names_columns());
         names_table
             .push(RowKey::from("#50"), vec![known_cell("Prism Beam"), Cell::Paint(Paint::Series(0)), Cell::Art(Art::new("GFX_prism_beam", "Prism Beam")), known_cell("Optics Lab")])
@@ -521,17 +551,19 @@ mod tests {
         let model = project(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap();
 
         let lane_keys: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(lane_keys, ["project:1", "project:2"]);
+        assert_eq!(lane_keys, ["project:1", "project:2", "project:3"]);
         let kqb = format!("{}@", project_stream_key(200, 2));
         assert!(model.runs.rows().all(|row| !row.key.as_str().contains(&kqb)), "KQB's earlier run on slot 3 must never be attributed to KQA");
-        assert_eq!(model.runs.len(), 3, "a run is split where its recorded progress changes");
+        assert_eq!(model.runs.len(), 4, "a run is split where its recorded progress changes, and a project completed with no run in the window marks its completion");
         let labels: Vec<String> = (0..model.runs.len())
             .map(|i| model.runs.get(i, R::Label.at()).unwrap().text().and_then(TextValue::text).unwrap().as_str().to_owned())
             .collect();
-        assert_eq!(labels, ["Prism Beam", "Prism Beam", "Qarn Flux Turbine (65%)"]);
+        assert_eq!(labels, ["Prism Beam", "Prism Beam", "Qarn Flux Turbine (65%)", "Qarn Rotor"]);
         let icons: Vec<&Cell> = (0..model.runs.len()).map(|i| model.runs.get(i, R::Icon.at()).unwrap()).collect();
         let prism_art = Cell::Art(Art::new("GFX_prism_beam", "Prism Beam"));
-        assert_eq!(icons, [&prism_art, &prism_art, &Cell::Empty], "each run carries its project's art on its bar; a project with no recorded art carries none");
+        assert_eq!(icons, [&prism_art, &prism_art, &Cell::Empty, &Cell::Empty], "each run carries its project's art on its bar; a project with no recorded art carries none");
+        let completed = model.runs.rows().position(|row| row.key.as_str().ends_with("completed:3@18")).expect("the completion is drawn");
+        assert_eq!((model.runs.get(completed, R::Start.at()).and_then(Cell::int), model.runs.get(completed, R::End.at()).and_then(Cell::int)), (Some(18), Some(18)), "at its recorded completion date");
         let fact = |i: usize, label: &str| {
             model.runs.columns().iter().position(|c| &*c.label == label).and_then(|c| model.runs.get(i, c)).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned())
         };
