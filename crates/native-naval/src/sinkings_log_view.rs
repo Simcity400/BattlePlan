@@ -18,9 +18,11 @@ pub const DETAIL: &str = "battle:sinking";
 
 const READS: &[Read] = &[Read { dataset: &SINKINGS_LOG, params: &[] }, HOLDERS];
 
-pub const EMPTY: &str = "No Matching Sinkings";
+pub const EMPTY: &str = "No Ships Sunk";
 const MISSING_CELL: &str = "The sinkings log holds no text here";
 pub const FIRST_RECORDED: &str = "First recorded";
+pub const SUNK_BY_OWNER: &str = "Sunk By \u{2192} Owner";
+pub const SUNK_BY_OWNER_SHORT: &str = "By \u{2192} Of";
 
 fn first_recorded(born: i32) -> TextValue {
     Text::new(format_date_time(born)).map_or_else(|_| TextValue::NotRecorded(reason(MISSING_CELL)), TextValue::Known)
@@ -60,7 +62,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
-    let countries = t.flags("countries", "Sunk By And Owner").led().id();
+    let countries = t.flags("countries", SUNK_BY_OWNER).short(SUNK_BY_OWNER_SHORT).led().id();
     let ship = t.who("ship", "Ship").id();
     let class = t.text("class", "Class").id();
     let sea_zone = t.text("sea_zone", "Sea Zone").id();
@@ -101,7 +103,7 @@ pub fn sinkings_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     t.counted(page.total, "Sunk", "Sunk");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, COUNTRY.name, beside, page, |name| format!("{name} has lost no ship and sunk none"), "No ship has been sunk");
+        let why = views::log::none(options, COUNTRY.name, beside, page, str::to_owned, crate::mines_view::EVERY_COUNTRY);
         t.empty(EMPTY, why.as_deref());
     }
     t.build().map_err(views::not_built)

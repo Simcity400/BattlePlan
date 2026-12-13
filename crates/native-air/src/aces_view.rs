@@ -28,6 +28,30 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
+pub const AIRCRAFT_LISTED: usize = 3;
+pub const EVERY_COUNTRY: &str = "Every Country";
+const AIRCRAFT_SPLIT: &str = " \u{b7} ";
+
+pub fn aircraft_list(planes: &TextValue) -> TextValue {
+    let Some(text) = planes.text() else { return planes.clone() };
+    let mut kinds: Vec<(&str, usize)> = Vec::new();
+    for name in text.as_str().split(AIRCRAFT_SPLIT) {
+        match kinds.iter_mut().find(|(seen, _)| *seen == name) {
+            Some((_, n)) => *n += 1,
+            None => kinds.push((name, 1)),
+        }
+    }
+    let mut said: Vec<String> = kinds.iter().take(AIRCRAFT_LISTED).map(|&(name, n)| if n > 1 { format!("{name} \u{d7}{n}") } else { name.to_owned() }).collect();
+    if kinds.len() > AIRCRAFT_LISTED {
+        said.push(format!("+{} More", kinds.len() - AIRCRAFT_LISTED));
+    }
+    let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return planes.clone() };
+    match planes {
+        TextValue::Partial { reason, bound, .. } => TextValue::Partial { text: listed, reason: reason.clone(), bound: *bound },
+        _ => TextValue::Known(listed),
+    }
+}
+
 fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(ABSENT)), TextValue::Known)
 }
@@ -68,13 +92,12 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
         (name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, callsign.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, country_tag.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, wing.map_err(views::not_recorded)?, aircraft.map_err(views::not_recorded)?, since.map_err(views::not_recorded)?, status.map_err(views::not_recorded)?, killed.map_err(views::not_recorded)?, killer.map_err(views::not_recorded)?);
 
     let mut b = TableBuilder::new(hour);
-    b.noun("Ace", "Aces");
+    b.noun("Ace", "Aces").media_rows();
     let ace_col = b.who("ace", "Ace").pinned().id();
     let country_col = b.flags("country", "Country").id();
     let wing_col = b.who("wing", "Air Wing").id();
     let since_col = b.date("since", "Ace Since").id();
     b.sort(since_col, Direction::Descending);
-    b.density(widget_models::table::Density::Comfortable);
 
     if let Some(why) = withheld(population) {
         b.warn(&why);
@@ -102,7 +125,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
         if let Cell::Art(art) = t.cell(row, flag) {
             flagged = flagged.art(art.clone());
         }
-        let planes = text_cell(t, row, aircraft);
+        let planes = aircraft_list(&text_cell(t, row, aircraft));
         let wing_who = Who::new(text_cell(t, row, wing));
         let since_val = t.cell(row, since).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
 
@@ -115,8 +138,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
             Some(hour) => known(&format_day(hour)),
             None => TextValue::NotRecorded(value.and_then(Value::reason).cloned().unwrap_or_else(|| reason(ABSENT))),
         };
-        tips.push(TipLine::text("Became an Ace", day(Some(&since_val))).divider());
-        tips.push(TipLine::text("Status", text_cell(t, row, status)));
+        tips.push(TipLine::text("Status", text_cell(t, row, status)).divider());
         if let Cell::Value(died) = t.cell(row, killed) {
             tips.push(TipLine::text("Killed", day(Some(died))));
         }
@@ -136,8 +158,8 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
         }
     }
     let why = match chosen {
-        [] => Some("No pilot has become an air ace".to_owned()),
-        tags => views::series::Labels::of(beside).names_of(tags).map(|names| format!("No pilot of {names} has become an air ace")),
+        [] => Some(EVERY_COUNTRY.to_owned()),
+        tags => views::series::Labels::of(beside).names_of(tags),
     }
     .filter(|_| withheld(population).is_none());
     b.empty("No Air Aces", why.as_deref());

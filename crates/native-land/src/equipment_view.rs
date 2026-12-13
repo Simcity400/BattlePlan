@@ -65,6 +65,10 @@ fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine>
     tips
 }
 
+const GIVES_WAY_FIRST: u16 = 3;
+const GIVES_WAY_SECOND: u16 = 2;
+const GIVES_WAY_THIRD: u16 = 1;
+
 pub fn by_equipment(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = chosen::tag(options)?;
     let t = &state.table;
@@ -73,11 +77,11 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
     let mut b = TableBuilder::new(hour);
     b.noun("Equipment Type", "Equipment Types");
     let who = b.who("type", "Equipment").pinned().id();
-    let held = b.figure("held", "In Divisions", Format::Integer).absent(chosen::absent()).id();
-    let needed = b.figure("needed", "Needed", Format::Integer).absent(chosen::absent()).id();
+    let held = b.figure("held", "In Divisions", Format::Integer).absent(chosen::absent()).priority(GIVES_WAY_SECOND).id();
+    let needed = b.figure("needed", "Needed", Format::Integer).absent(chosen::absent()).priority(GIVES_WAY_THIRD).id();
     let missing = b.figure("missing", "Short", Format::Integer).absent(chosen::absent()).id();
     let fill = b.figure("fill", "Fill", Format::Progress).absent(chosen::absent()).bars().id();
-    let short = b.figure("short", "Divisions Short", Format::Integer).absent(chosen::absent()).id();
+    let short = b.figure("short", "Divisions Short", Format::Integer).absent(chosen::absent()).priority(GIVES_WAY_FIRST).id();
     b.sort(missing, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "country") {
         b.warn(&why);

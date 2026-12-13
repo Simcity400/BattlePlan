@@ -535,7 +535,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
     assert_eq!(model.spec().sort, Some((u16::try_from(medals).unwrap(), widget_data::Direction::Descending)), "most decorated first");
     let one = model.rows().position(&RowKey::from("1")).unwrap();
     match model.rows().cell(one, model.column("division").unwrap()) {
-        TableCell::Who(who) => assert_eq!(who.note.as_ref().map(widget_data::Text::as_str), Some("Zed Rifles"), "template name is shown as the division's note"),
+        TableCell::Who(who) => assert_eq!(who.sub.as_ref().and_then(TextValue::text).map(widget_data::Text::as_str), Some("Zed Rifles"), "the template name always sits on the division's second line"),
         other => panic!("expected division who cell: {other:?}"),
     }
     match model.rows().cell(one, model.column("awards").unwrap()) {
@@ -545,9 +545,7 @@ fn decorated_divisions_rank_the_divisions_holding_medals_with_their_counter_and_
         }
         other => panic!("expected award icon strip: {other:?}"),
     }
-    let rundown: Vec<(String, String)> = model.rows().info(one).tips.iter().map(|t| (t.label.to_string(), format!("{:?}", t.figure))).collect();
-    assert_eq!(rundown.len(), 1, "the row's hover gives the award rundown: {rundown:?}");
-    assert!(rundown[0].0 == "Zorr Star" && rundown[0].1.contains("\u{d7}2"), "each award by name with how many times it was given: {rundown:?}");
+    assert!(model.rows().info(one).tips.is_empty(), "the awards are listed once, by the strip itself, each with how many times it was given");
     assert!(model.spec().warnings.iter().any(|w| w.contains("2 divisions")), "the table says how many divisions are not ranked: {:?}", model.spec().warnings);
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K02")]))]).unwrap();
     let model = program(view)(&only, at, &at.population, &beside, 30).unwrap();

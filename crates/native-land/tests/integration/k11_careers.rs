@@ -583,7 +583,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let Program::Timeline(tl_prog) = TIMELINE.program else { panic!("timeline is a timeline") };
     let window = history_window(&camp, Registration::Stream(&leader_commands::DATASET), &LEADER_COMMANDS.instance(LEADER_COMMANDS.defaults()));
     let run_tl = |h: i32, given: Vec<(String, OptionValue)>| {
-        let sides = [Side::Read(Arc::new(choice_states[&h].clone())), Side::Read(Arc::new(names_states[&h].clone())), Side::Read(Arc::new(career_states[&h].clone()))];
+        let sides = [Side::Read(Arc::new(choice_states[&h].clone())), Side::Read(Arc::new(names_states[&h].clone())), Side::Read(Arc::new(career_states[&h].clone())), Side::Read(Arc::new(country_states[&h].clone()))];
         let beside = Beside::new(TIMELINE.beside(), &sides);
         let opts = TIMELINE.options(given).unwrap();
         (tl_prog.project)(&opts, &Slice { window: Arc::clone(&window), through: h }, &beside, h)
@@ -598,7 +598,17 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let lane_text = |key: &str, at: L| t35.lanes.cell(t35.lanes.position(&RowKey::from(key)).unwrap(), at.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!(lane_text("leader", L::Outcome).as_deref(), Some("10 fought \u{b7} 7 won \u{b7} 2 lost \u{b7} 1 unresolved \u{b7} 78%"), "the heading reads the battles fought, won, lost, unresolved and the decided win rate");
     let standing = lane_text("leader", L::Sub).unwrap();
-    assert!(standing.starts_with("K00 \u{b7} ") && standing.contains("\u{2605} "), "the heading names the country, rank and skill: {standing}");
+    let countries = &country_states[&35].table;
+    let k00 = dataset::rows::holder(countries, "K00").ok().flatten().and_then(|row| countries.cell(row, countries.column(dataset::NAME.key)?).text().and_then(TextValue::text).map(|n| n.as_str().to_owned())).expect("K00 is named");
+    assert!(standing.starts_with(&format!("{k00} \u{b7} ")) && standing.contains("\u{2605} "), "the heading names the country, rank and skill: {standing}");
+    let unnamed = {
+        let sides = [Side::Read(Arc::new(choice_states[&35].clone())), Side::Read(Arc::new(names_states[&35].clone())), Side::Read(Arc::new(career_states[&35].clone())), Side::Without(Arc::from("not read in this test"))];
+        let opts = TIMELINE.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
+        (tl_prog.project)(&opts, &Slice { window: Arc::clone(&window), through: 35 }, &Beside::new(TIMELINE.beside(), &sides), 35).unwrap()
+    };
+    let head = unnamed.lanes.position(&RowKey::from("leader")).unwrap();
+    let unnamed_standing = unnamed.lanes.cell(head, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned()).unwrap();
+    assert!(!unnamed_standing.contains("K00"), "a country the recording cannot name is left out, never written as its tag (ADR 0301): {unnamed_standing}");
     assert!(lane_keys[4..].iter().all(|key| lane_text(key, L::Note).is_some_and(|t| t.ends_with('%'))), "each trait in training gives its progress");
     assert!(lane_keys[4..].iter().all(|key| t35.lanes.cell(t35.lanes.position(&RowKey::from(*key)).unwrap(), L::Parent.at()) == &Cell::Key(RowKey::from("training"))), "and sits under the Training group");
     assert_eq!(t35.lanes.cell(head, L::Icon.at()), &Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")));
@@ -618,7 +628,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     let opts = TIMELINE.options(vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
     let mut stepped = run_tl(24, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
-    let sides35 = [Side::Read(Arc::new(choice_states[&35].clone())), Side::Read(Arc::new(names_states[&35].clone())), Side::Read(Arc::new(career_states[&35].clone()))];
+    let sides35 = [Side::Read(Arc::new(choice_states[&35].clone())), Side::Read(Arc::new(names_states[&35].clone())), Side::Read(Arc::new(career_states[&35].clone())), Side::Read(Arc::new(country_states[&35].clone()))];
     let beside35 = Beside::new(TIMELINE.beside(), &sides35);
     let mut gains = Vec::new();
     window.gains(Some(24), 35, |slice| gains.extend_from_slice(slice));

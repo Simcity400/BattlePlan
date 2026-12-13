@@ -405,7 +405,7 @@ impl Facts<'_> {
         }
         match &self.rank {
             Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(n.to_string())))),
-            Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotApplicable(Reason::from(why.to_string()))))),
+            Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotRecorded(Reason::from(why.to_string()))))),
             None => {}
         }
         rows

@@ -16,7 +16,7 @@ use crate::paired_bars::{self, PairedSpec};
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[(TAKEN_COL.key, "Most Losses"), (DEALT_COL.key, "Most Kills")], default: TAKEN_COL.key },
+    kind: OptionKind::Choice { choices: &[(TAKEN_COL.key, TAKEN_COL.label), (DEALT_COL.key, DEALT_COL.label)], default: TAKEN_COL.key },
 };
 
 pub const RANK_BY: OptionSpec = OptionSpec {

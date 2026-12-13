@@ -62,6 +62,7 @@ const TIMELINE_READS: &[Read] = &[
     Read { dataset: &LEADER_CHOICES, params: &[] },
     Read { dataset: &LEADER_COMMAND_NAMES, params: &[] },
     Read { dataset: &LEADER_CAREER, params: &[] },
+    views::series::LABELS,
 ];
 
 fn safe_reason(text: &str) -> Reason {
@@ -249,7 +250,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
 
     let rank = cell_text(t.cell(row, rank_c), "Commander rank was not recorded");
     let tag = t.column(CAREER_COUNTRY.key).and_then(|c| known_str(t.cell(row, c)));
-    let country = tag.map(|tag| country_name(labels, tag).unwrap_or_else(|| tag.to_owned()));
+    let country = tag.and_then(|tag| country_name(labels, tag));
     let sub = match (rank.text(), country) {
         (Some(rank), Some(country)) => known_text(&format!("{}{}{country}", rank.as_str(), widget_models::card::SUB_JOIN)),
         (Some(rank), None) => known_text(rank.as_str()),
@@ -503,16 +504,17 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
     Career { standing: (!standing.is_empty()).then_some(standing), battles, training }
 }
 
-fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career) -> (TextValue, Option<widget_data::Art>, Option<TextValue>) {
+fn timeline_heading(picked: &views::choices::Picked<'_>, career: &Career, labels: Option<&State>) -> (TextValue, Option<widget_data::Art>, Option<TextValue>) {
     let t = &picked.state.table;
     let name = picked.label(&crate::leader_choices::COMMANDER_CHOICES);
     let art = t.column(ART.key).and_then(|c| match t.cell(picked.row, c) {
         Cell::Art(art) => Some(art.clone()),
         _ => None,
     });
-    let country = t.column(CHOICE_COUNTRY.key).and_then(|c| t.cell(picked.row, c).text().and_then(TextValue::text).map(|s| s.as_str()));
+    let tag = t.column(CHOICE_COUNTRY.key).and_then(|c| t.cell(picked.row, c).text().and_then(TextValue::text).map(|s| s.as_str()));
+    let country = tag.and_then(|tag| country_name(labels, tag));
     let serving = t.column(SERVING.key).and_then(|c| whole_i64(t.cell(picked.row, c))).unwrap_or(0);
-    let parts: Vec<&str> = [country, career.standing.as_deref(), (serving == 0).then_some(NOT_SERVING)].into_iter().flatten().collect();
+    let parts: Vec<&str> = [country.as_deref(), career.standing.as_deref(), (serving == 0).then_some(NOT_SERVING)].into_iter().flatten().collect();
     let sub = (!parts.is_empty()).then(|| known_text(&parts.join(" \u{00b7} ")));
     (name, art, sub)
 }
@@ -579,7 +581,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     }
 
     let career = career_of(beside, &picked.key);
-    let (leader_name, portrait, sub) = timeline_heading(&picked, &career);
+    let (leader_name, portrait, sub) = timeline_heading(&picked, &career, read(beside, views::series::LABELS.dataset));
     {
         let mut heading = b.heading("leader", leader_name);
         if let Some(art) = portrait {
@@ -596,7 +598,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     let _ = b.lane("command", known_text("Command"));
     let _ = b.lane("traits", known_text("Traits"));
     if !career.training.is_empty() {
-        let _ = b.group(TRAINING_LANE, known_text("Training")).opens(true);
+        let _ = b.group(TRAINING_LANE, known_text("Training")).opens(false);
         for (at, (name, progress)) in career.training.iter().enumerate() {
             let _ = b.lane(&training_key(at), name.clone()).note(progress.clone()).within(TRAINING_LANE);
         }
@@ -655,7 +657,7 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
         }
     };
     let career = career_of(beside, &picked.key);
-    let (leader_name, portrait, sub) = timeline_heading(&picked, &career);
+    let (leader_name, portrait, sub) = timeline_heading(&picked, &career, read(beside, views::series::LABELS.dataset));
     let same_heading = model.lanes.position(&RowKey::from("leader")).is_some_and(|pos| {
         model.lanes.cell(pos, L::Name.at()) == &Cell::Text(leader_name)
             && model.lanes.cell(pos, L::Icon.at()) == &portrait.map_or(Cell::Empty, Cell::Art)
