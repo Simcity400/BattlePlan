@@ -316,7 +316,7 @@ pub struct Head {
     pub ink: Color,
     pub sorted: Option<Direction>,
     pub sortable: bool,
-    pub rest: Option<Direction>,
+    pub cue: Option<Direction>,
     pub parts: Vec<(f32, ShapedText)>,
     pub scrolled: bool,
     pub whole: bool,
@@ -1414,22 +1414,18 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };
-    let rest = (sortable && sorted.is_none()).then_some(first).filter(|_| {
-        let label = crate::fit::head_label(model, c.column, (x1 - x0 - arrow).max(0.0), cx);
-        cx.text.width(label, &cx.ty(st.head_font)) + arrow <= x1 - x0
-    });
-    let lead = if sorted.is_some() || rest.is_some() { arrow } else { 0.0 };
-    let room = (x1 - x0 - lead).max(0.0);
+    let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
     let drawn = crate::fit::head_label(model, c.column, room, cx);
     let text = cx.fit_whole(drawn, st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let x = if c.end { x1 - text.width } else { x0 + lead };
+    let x = if c.end { x1 - text.width } else { x0 };
     let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, room)).map(|t| {
-        let ux = if c.end { x1 - t.width } else { x0 + lead };
+        let ux = if c.end { x1 - t.width } else { x0 };
         (ux.round(), t)
     });
     let block = unit.as_ref().map_or(text.width, |(_, t)| t.width.max(text.width));
-    let arrow_x = (if c.end { x1 - block } else { x0 + lead } - f32::midpoint(arrow, 0.0)).round();
+    let cue = (sortable && sorted.is_none() && !text.glyphs.is_empty() && block + arrow <= x1 - x0).then_some(first);
+    let arrow_x = (if c.end { x1 - block - f32::midpoint(arrow, 0.0) } else { x0 + block + f32::midpoint(arrow, 0.0) }).round();
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
         let labels: Vec<String> = match group {
@@ -1450,7 +1446,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
     let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && (unit.is_some() || head_unit(&col.label, look.unit.as_deref()).is_none());
-    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, rest, parts, scrolled: !c.pinned, whole }
+    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, cue, parts, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";

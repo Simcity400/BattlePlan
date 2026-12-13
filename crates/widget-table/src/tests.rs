@@ -262,9 +262,23 @@ fn a_header_click_sorts_text_ascending_numbers_descending_and_flips_on_a_second_
         let (s, _) = TableFamily::reduce(&m, l, state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx);
         TableFamily::reduce(&m, l, &s, &Input::Release { at, over: Some(widget_core::Hit { target: target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &cx).0
     };
+    let shaft = |d: &Drawn, tag: &str, column: usize| d.scene.painted_bounds(scene_marks::Key::of(("table", tag, 0usize, column)).child("arrow-shaft")).is_some();
+    assert_eq!([1, 2, 3].map(|c| shaft(&d, "head", c) || shaft(&d, "head cue", c)), [false, true, false], "at rest only the sorted head shows an arrow");
+    let mut hovered = TableState::default();
+    hovered.list.hover = Some(TableTarget::Head("country".into()));
+    let over = draw(&kit, &m, None, &hovered, body(700.0, 400.0));
+    assert_eq!([1, 3].map(|c| shaft(&over, "head cue", c)), [true, false], "a sortable head shows its arrow on hover");
+    let words = |l: &TableLayout| l.heads.iter().map(|h| (h.x, h.x + h.text.width)).collect::<Vec<_>>();
+    assert_eq!(words(&over.layout), words(&d.layout), "hovering moves no head's words");
     let s = click(&TableState::default(), &d.layout, TableTarget::Head("country".into()));
     assert_eq!(s.sort, Some(("country".into(), Direction::Ascending)));
     assert_eq!(sorted_names(&m, &s), ["FRA", "GER", "LUX", "TIB", "USA"]);
+    let by_name = draw(&kit, &m, None, &s, body(700.0, 400.0));
+    let head = |l: &TableLayout, column: usize| l.heads.iter().find(|h| h.column == column).cloned().expect("head drawn");
+    let (rest, sorted) = (head(&d.layout, 1), head(&by_name.layout, 1));
+    assert_eq!((sorted.x, sorted.arrow_x > sorted.x + sorted.text.width), (rest.x, true), "a start-aligned head keeps its words where they were and its arrow trails them");
+    let by_divisions = draw(&kit, &m, None, &TableState { sort: Some(("divisions".into(), Direction::Descending)), ..TableState::default() }, body(700.0, 400.0));
+    assert!(head(&by_divisions.layout, 3).arrow_x < head(&by_divisions.layout, 3).x, "an end-aligned head's arrow leads its words, on the column's open side");
     let s = click(&s, &d.layout, TableTarget::Head("country".into()));
     assert_eq!(s.sort, Some(("country".into(), Direction::Descending)));
     let s = click(&s, &d.layout, TableTarget::Head("divisions".into()));
@@ -435,8 +449,8 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             let h = l.head.unwrap();
             for (i, head) in l.heads.iter().enumerate() {
                 let pane = &l.panes[i / l.fit.cols.len()];
-                let start = if head.sorted.is_some() { head.arrow_x - arrow / 2.0 } else { head.x };
-                let drawn = Rect::new(start.max(pane.x), h.y0, (head.x + head.text.width).min(pane.x + l.fit.room), h.y1);
+                let (start, end) = if head.sorted.is_some() { (head.x.min(head.arrow_x - arrow / 2.0), (head.x + head.text.width).max(head.arrow_x + arrow / 2.0)) } else { (head.x, head.x + head.text.width) };
+                let drawn = Rect::new(start.max(pane.x), h.y0, end.min(pane.x + l.fit.room), h.y1);
                 assert!(drawn.x1 <= drawn.x0 || !meets(drawn), "at {scale}x and {w} px head {i} drawn over {drawn:?} meets the chip at {:?}", more.rect);
             }
             let titled = l.panes.iter().filter_map(|p| p.title.as_ref().map(|t| (p, t))).collect::<Vec<_>>();

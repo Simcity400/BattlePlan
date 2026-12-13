@@ -148,6 +148,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, &head_clips, cx, out));
     if let Some(h) = l.head {
         column_grips(model, l, state, &head_clips, cx, out);
+        head_cue(model, l, state, h, &head_clips, cx, out);
         subject_tools(model, l, state, h, &head_clips, cx, out);
     }
     if let Some(more) = &l.more {
@@ -288,9 +289,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             }
             if let Some(d) = head.sorted {
                 widget_core::paint::sort_arrow(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
-            } else if let Some(d) = head.rest {
-                let ink = cx.ink(st.tertiary_mark);
-                widget_core::paint::sort_arrow_inked(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, ink, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 let y = parts_y.map_or(h.y1 - t.descent - cx.hairline(), |top| baseline(top, parts_h, t));
@@ -362,6 +360,19 @@ fn column_grips(model: &TableModel, l: &TableLayout, state: &TableState, clips: 
         let rect = Rect::from_size((x - width).round(), y, width, height);
         out.b.rect(Key::of(("table", "divider", pane, head.column)), rect, &RectStyle::fill(cx.ink(role)));
     }
+}
+
+fn head_cue(model: &TableModel, l: &TableLayout, state: &TableState, h: Rect, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let Some(TableTarget::Head(hovered)) = &state.list.hover else { return };
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.columns()[head.column].key == *hovered) {
+        let Some(d) = head.cue else { continue };
+        let pane = i / l.fit.cols.len().max(1);
+        let clip = clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
+        out.b.set_clip(clip);
+        let key = Key::of(("table", "head cue", pane, head.column));
+        widget_core::paint::sort_cue(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
+    }
+    out.b.set_clip(ClipId::WIDGET);
 }
 
 fn pane_title(model: &TableModel, p: &crate::layout::PaneGeo, row: (f32, f32), end: Option<f32>, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
