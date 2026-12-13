@@ -1956,3 +1956,27 @@ fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() 
     let wide = draw(&kit, &short, 1200.0, 400.0);
     assert!(wide.layout.geo.tile_names.named() && row_words(placed(&wide.layout, "tile:0")) == ["Vessin"], "tiles whose names fit whole are named");
 }
+
+#[test]
+fn a_section_says_its_count_beside_its_title_and_heads_a_shared_figure_word_once() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.art_shape(ArtShape::Icon);
+    b.section("held", text("National Spirits")).tally(text("2"));
+    b.item("a", text("National Recovery")).art(Art::new("idea:a", "NR")).figure("Since", text("Since 6 Jun 1939"));
+    b.item("b", text("Carlism")).art(Art::new("idea:b", "CA")).figure("Since", text("Since 7 May 1941"));
+    b.section("rules", text("Rules")).tally(text("1"));
+    b.item("c", text("Expand our Territory")).figure("Since", text("Held since 1 Jan 1936"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 560.0, 400.0);
+    let words = |key: &str| placed(&d.layout, key).marks.iter().filter_map(|mk| if let crate::Mark::Text { origin, text, .. } = mk { Some((origin.x, text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>())) } else { None }).collect::<Vec<_>>();
+    let head = words("held");
+    let at = |w: &str| head.iter().find(|(_, t)| t == w).map(|(x, _)| *x).unwrap_or_else(|| panic!("{w} in {head:?}"));
+    assert!(at("2") < 200.0, "the count sits beside the title, not at the far edge: {head:?}");
+    assert!(at("Since") > at("2"), "the figures' shared word heads their column once: {head:?}");
+    assert!(words("a").iter().any(|(_, t)| t == "6 Jun 1939") && !words("a").iter().any(|(_, t)| t.starts_with("Since")), "each row then shows its date alone: {:?}", words("a"));
+    assert!(placed(&d.layout, "a").spoken.spoken.contains("Since 6 Jun 1939"), "speech keeps the whole figure");
+    assert!(!words("rules").iter().any(|(_, t)| t == "Since") && words("c").iter().any(|(_, t)| t == "Held since 1 Jan 1936"), "a figure that does not lead with its label keeps its words and no head");
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Since" && r.value == TipValue::Text("6 Jun 1939".into())), "the hover says the label once: {:?}", tip.rows);
+}

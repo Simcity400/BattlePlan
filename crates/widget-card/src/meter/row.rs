@@ -469,27 +469,28 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Opt
     let top_gap = (height - st.section_height - st.section_after).max(0.0);
     let dy = f32::midpoint(top_gap, -st.section_after);
     let cy = f32::midpoint(height, 0.0) + dy;
+    let chevron_room = if folded.is_some() { st.fold_gap + st.chevron_size } else { 0.0 };
     let mut right = x1;
-    if let Some(folded) = folded {
-        let chevron = Rect::from_size(x1 - st.chevron_size, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
-        let icon = if folded { widget_core::icons::Icon::ChevronRight } else { widget_core::icons::Icon::ChevronDown };
-        pen.marks.push(Mark::Icon { rect: chevron, icon, ink: cx.ink(st.chevron_ink) });
-        right = chevron.x0 - st.fold_gap;
-    }
     if let Some(c) = h.caption {
         let f = text_of(c, "Caption");
-        let t = cx.fit_whole(&f.drawn, st.caption_font, (right - x0).max(0.0));
+        let t = cx.fit_whole(&f.drawn, st.caption_font, (right - x0 - chevron_room).max(0.0));
         right -= t.width;
         pen.text(right, dy, t, cx.ink(if f.look.is_missing() { st.missing_ink } else { st.caption_ink }));
         pen.shows(Field::Caption, Shown::of(f.look));
         right -= st.name_gap;
     }
+    let right = right - chevron_room;
     let mut x = x0;
     if let Some(title) = h.title {
-        x = pen.words((x, right - x, dy), title, "Title", (st.section_font, cx.ink(st.section_ink)), (Field::Title, false)) + st.name_gap;
+        x = pen.words((x, right - x, dy), title, "Title", (st.section_font, cx.ink(st.section_ink)), (Field::Title, false));
     }
     if let Some(c) = h.count {
-        let _ = pen.words((x, right - x, dy), c, "Count", (st.caption_font, cx.ink(st.caption_ink)), (Field::Count, false));
+        x = pen.words((x + st.name_gap, (right - x - st.name_gap).max(0.0), dy), c, "Count", (st.caption_font, cx.ink(st.caption_ink)), (Field::Count, false));
+    }
+    if let Some(folded) = folded {
+        let chevron = Rect::from_size(x + st.fold_gap, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
+        let icon = if folded { widget_core::icons::Icon::ChevronRight } else { widget_core::icons::Icon::ChevronDown };
+        pen.marks.push(Mark::Icon { rect: chevron, icon, ink: cx.ink(st.chevron_ink) });
     }
     let name = h.title.map(|t| name_of(t).spoken).unwrap_or_default();
     Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new() }
