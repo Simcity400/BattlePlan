@@ -1,5 +1,5 @@
 use chrome_controls::access::{self, Range};
-use chrome_controls::{Availability, Toggle, focus};
+use chrome_controls::{Availability, Toggle, focus, scene};
 use egui::{Id, Response, Sense};
 use scene_style::{ColourRole, TypeRole};
 use taffy::prelude::*;
@@ -111,7 +111,7 @@ impl Menu<'_> {
         let size = self.kit.switch();
         let (mut response, shown) = self.hit(id, Look::Bare, sense(availability, Sense::click()), fixed(size.width, size.height), |m, response| {
             let shown = if response.clicked() { Toggle::from(value.flipped()) } else { value };
-            let live = Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), focused: focus::ring(response), lit: false, dim: !availability.open() };
+            let live = Live::from_response(response, !availability.open());
             m.add(fixed(size.width, size.height), Kind::Switch { value: shown, live });
             shown
         });
@@ -139,7 +139,7 @@ impl Menu<'_> {
         let before = *value;
         let open = availability.open();
         let style = Style { size: Size { width: if wide { auto() } else { length(metrics.width) }, height: length(metrics.height) }, min_size: Size { width: length(metrics.thumb + metrics.thumb), height: auto() }, flex_grow: if wide { 1.0 } else { 0.0 }, flex_shrink: 1.0, ..Default::default() };
-        let (mut response, ()) = self.hit(id, Look::Slider, sense(availability, Sense::click_and_drag()), style, |m, response| {
+        let (mut response, ()) = self.hit(id, Look::Bare, sense(availability, Sense::click_and_drag()), style, |m, response| {
             let snap = |v: f64| (low + ((v - low) / step).round() * step).clamp(low, high);
             if open {
                 if (response.dragged() || response.clicked())
@@ -165,7 +165,8 @@ impl Menu<'_> {
                     *value = snap(*value + f64::from(stepped) * step);
                 }
             }
-            m.add(grow(Style { size: Size { width: auto(), height: length(metrics.height) }, ..Default::default() }), Kind::Thumb { at: ((*value - low) / span) as f32, held: !open });
+            let live = Live::from_response(response, !open);
+            m.add(grow(Style { size: Size { width: auto(), height: length(metrics.height) }, ..Default::default() }), Kind::Thumb { at: ((*value - low) / span) as f32, live });
         });
         if (*value - before).abs() > f64::EPSILON {
             response.mark_changed();
@@ -200,20 +201,25 @@ impl Menu<'_> {
         let mut chosen = None;
         let track = Style { padding: pad(face.track_pad, face.track_pad), align_self: Some(if full { AlignSelf::STRETCH } else { AlignSelf::FLEX_START }), flex_wrap: if wrap { FlexWrap::Wrap } else { FlexWrap::NoWrap }, gap: Size { width: length(face.gap), height: length(face.gap) }, ..row(face.gap) };
         let track_key = id.with("track");
-        let radius = self.kit.tokens.radius.get(c.chip_radius);
+        let radius = self.kit.tokens.radius.get(c.control_radius);
         let at = self.keyed(track_key, track, Kind::Fill { role: c.tab_track_band, radius, opacity: 1.0 });
         let slid = slide.then(|| selected.and_then(|to| {
             let ctx = self.ctx();
             let (changed, before) = super::since(&ctx, id.with("slide"), &to);
+            let was = before?;
+            let t = super::eased(&ctx, &self.kit, self.kit.tokens.motion.settle, changed);
+            if t >= 1.0 {
+                return None;
+            }
             let target = self.slider_place(track_key, id.with(to))?;
-            let from = before.and_then(|was| self.slider_place(track_key, id.with(was))).unwrap_or(target);
-            let t = if before.is_some() { super::eased(&ctx, &self.kit, self.kit.tokens.motion.settle, changed) } else { 1.0 };
+            let from = self.slider_place(track_key, id.with(was))?;
             let mix = |a: f32, b: f32| a + (b - a) * t;
             Some((mix(from.0, target.0), mix(from.1, target.1), mix(from.2, target.2), mix(from.3, target.3)))
         })).flatten();
         let mut ids = Vec::new();
         self.inside(at, |m| {
             if let Some((x, y, w, h)) = slid {
+                let radius = m.kit.tokens.radius.get(c.chip_radius);
                 m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(x), right: auto(), top: length(y), bottom: auto() }, size: Size { width: length(w), height: length(h) }, ..Default::default() }, Kind::Fill { role: c.tab_selected_band, radius, opacity: 1.0 });
             }
             for (index, label) in labels.iter().enumerate() {
@@ -224,8 +230,8 @@ impl Menu<'_> {
                 let width = if icon.is_some() { length(c.catalogue_switch_width) } else { auto() };
                 let base = centred(Style { size: Size { width, height: length(face.face) }, padding: pad(if icon.is_some() { 0.0 } else { face.pad_x }, 0.0), ..row(0.0) });
                 let style = if full { grow(base) } else { base };
-                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on && slid.is_none() }, sense(availability, Sense::click()), style, |m, _| {
-                    let ink = if on { c.tab_selected_ink } else { c.tab_ink };
+                let (response, ()) = m.hit(id.with(index), Look::Segment { selected: on && slid.is_none() }, sense(availability, Sense::click()), style, |m, response| {
+                    let ink = scene::segment_ink(&c, on, Live::from_response(response, !availability.open()).scene());
                     match icon {
                         Some(icon) => m.icon(icon, c.catalogue_switch_glyph_size, ink, !availability.open()),
                         None => {
@@ -329,7 +335,7 @@ impl Menu<'_> {
             if warn.is_some() {
                 m.icon(Icon::Alert, glyph, c.warning_ink, false);
             }
-            m.icon(Icon::ChevronDown, glyph, c.button_ink, false);
+            m.icon(Icon::ChevronDown, glyph, c.quiet_ink, false);
         });
         self.light(id, open);
         access::combo(&trigger, label, shown, open, Availability::Open);
@@ -338,29 +344,27 @@ impl Menu<'_> {
                 self.ctx().accesskit_node_builder(trigger.id, |node| node.set_description(why));
                 kit_ui::on_hover_tooltip(trigger, &self.kit, why, false)
             }
-            None => trigger,
+            None => self.reveal_label(trigger),
         }
     }
 
     pub fn menu_row<R>(&mut self, id: Id, state: &RowState<'_>, style: Style, f: impl FnOnce(&mut Self, &Response) -> R) -> (Response, R) {
-        let c = self.kit.c;
         let RowState { selected, danger, check, availability } = *state;
-        let (response, inner) = self.hit(id, Look::Row { checked: selected, danger }, sense(availability, Sense::click()), style, |m, response| {
+        let (response, inner) = self.hit(id, Look::Row { checked: selected && !check, danger }, sense(availability, Sense::click()), style, |m, response| {
             let inner = f(m, response);
             if check {
                 m.check(selected);
             }
             inner
         });
-        let _ = c;
-        let response = self.held_tip(response, availability);
+        let response = if availability.reason().is_some_and(|why| !why.is_empty()) { self.held_tip(response, availability) } else { self.reveal_label(response) };
         (response, inner)
     }
 
     pub fn check(&mut self, shown: bool) {
         let c = self.kit.c;
         if shown {
-            self.icon(Icon::Check, self.kit.menu.icon, c.switch_on_band, false);
+            self.icon(Icon::Check, self.kit.menu.icon, c.shell_tint_ink, false);
         } else {
             self.add(fixed(self.kit.menu.icon, self.kit.menu.icon), Kind::Box);
         }
@@ -550,7 +554,14 @@ impl Menu<'_> {
                     m.wrapped(sub, TypeRole::Label, c.overlay_quiet_ink);
                 }
             });
-            m.boxed(Style { flex_grow: 1.0, flex_shrink: 1.0, justify_content: JustifyContent::FLEX_END, ..row(c.button_gap) }, control)
+            let controls = Style {
+                flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_size: Size { width: length(0.0), height: auto() },
+                justify_content: JustifyContent::FLEX_END,
+                ..row(c.button_gap)
+            };
+            m.boxed(controls, control)
         })
     }
 
@@ -564,7 +575,7 @@ impl Menu<'_> {
         let (role, ink, gap) = (self.kit.row().label, self.kit.c.overlay_ink, self.kit.row().gap);
         self.boxed(style, |m| {
             m.row(gap, |m| {
-                m.label(label, role, ink, false);
+                m.text(label, role, ink);
                 m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, control)
             })
         })
@@ -665,20 +676,20 @@ impl Menu<'_> {
             ButtonSize::Regular => c.nav_action_glyph_size,
             ButtonSize::Small => self.kit.icon_button().glyph,
         };
-        let ink = chrome_controls::button::ink(&c, kind);
         let open = availability.open();
         let style = centred(Style { size: Size { width: auto(), height: length(metrics.height) }, min_size: Size { width: length(metrics.height), height: auto() }, padding: pad(metrics.pad_x, 0.0), ..row(c.edit_button_gap) });
-        let (response, ()) = self.hit(id, Look::Button(kind), sense(availability, Sense::click()), style, |m, _| {
+        let (response, ()) = self.hit(id, Look::Button(kind), sense(availability, Sense::click()), style, |m, response| {
+            let ink = scene::button_ink(&c, kind, Live::from_response(response, !open).scene());
             if let Some(icon) = icon {
-                m.icon(icon, glyph, ink, !open);
+                m.icon(icon, glyph, if kind == ButtonKind::Secondary { c.quiet_ink } else { ink }, !open);
             }
-            m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: label.to_owned(), role: c.button_font, ink, lines: Lines::One, dim: !open });
+            m.add(Style { min_size: Size { width: length(0.0), height: auto() }, ..Default::default() }, Kind::Text { text: label.to_owned(), role: c.button_font, ink, lines: Lines::One, dim: !open });
         });
         match kind {
             ButtonKind::Link => access::link(&response, label),
             _ => access::button(&response, label, availability),
         }
-        self.held_tip(response, availability)
+        if open { self.reveal_label(response) } else { self.held_tip(response, availability) }
     }
 
     pub fn pill(&mut self, id: Id, text: &str, label: &str, open: bool) -> Response {
@@ -694,6 +705,16 @@ impl Menu<'_> {
     pub fn icon_button(&mut self, id: Id, icon: Icon, label: &str, danger: bool, availability: Availability<'_>) -> Response {
         let size = self.kit.icon_button();
         self.icon_button_sized(id, icon, label, size, danger, availability)
+    }
+
+    pub fn status_icon(&mut self, id: Id, icon: Icon, label: &str) {
+        let size = self.kit.icon_button();
+        let sense = Sense::hover() | Sense::focusable_noninteractive();
+        let (response, ()) = self.hit(id, Look::Bare, sense, centred(fixed(size.hit, size.hit)), |m, _| {
+            m.icon(icon, size.glyph, m.kit.c.overlay_quiet_ink, false);
+        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+        kit_ui::reason_tip(response, &self.kit, label);
     }
 
     pub fn icon_button_cued(&mut self, id: Id, icon: Icon, label: &str, cue: Option<&str>) -> Response {
@@ -729,8 +750,8 @@ impl Menu<'_> {
         response
     }
 
-    pub fn swatch(&mut self, colour: scene_marks::Color, size: f32, radius: f32) {
-        self.add(fixed(size, size), Kind::Swatch { colour, radius });
+    pub fn swatch(&mut self, sample: widget_core::tooltip::Swatch, size: f32, radius: f32) {
+        self.add(fixed(size, size), Kind::Swatch { sample, radius });
     }
 
     pub fn samples(&mut self, colours: &[scene_marks::Color], height: f32) {
@@ -741,19 +762,10 @@ impl Menu<'_> {
         let c = self.kit.c;
         let mut out = PopoverHeadingOutcome::default();
         let base = self.auto_id();
-        let button = self.kit.button(ButtonSize::Small);
-        let glyph = self.kit.icon_button().glyph;
         self.boxed(Style { size: Size { width: auto(), height: length(self.kit.menu.heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, padding: taffy::Rect { left: length(self.kit.menu.pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
             m.label(title, c.heading_font, c.overlay_ink, false);
             if let Some(reset) = actions.reset {
-                let style = centred(Style { size: Size { width: auto(), height: length(button.height) }, padding: pad(c.popover_reset_pad_x, 0.0), ..row(c.popover_reset_gap) });
-                let (response, ()) = m.hit(base.with("reset"), Look::Ghost { danger: false }, Sense::click(), style, |m, response| {
-                    let ink = if response.hovered() || focus::ring(response) { c.overlay_ink } else { c.overlay_quiet_ink };
-                    m.icon(Icon::Refresh, glyph, ink, false);
-                    m.text(crate::arrange::RESET, TypeRole::Ui, ink);
-                });
-                access::button(&response, reset, Availability::Open);
-                out.reset = kit_ui::on_hover_tooltip(response, &m.kit, reset, false).clicked();
+                out.reset = m.icon_button(base.with("reset"), Icon::Undo, reset, false, Availability::Open).clicked();
             }
             if let Some(delete) = actions.delete {
                 let response = m.icon_button(base.with("delete"), Icon::Trash, delete, true, Availability::Open);
@@ -909,8 +921,8 @@ impl Menu<'_> {
         let button = self.kit.button(ButtonSize::Small);
         let glyph = self.kit.icon_button().glyph;
         let style = centred(Style { size: Size { width: auto(), height: length(button.height) }, padding: pad(button.pad_x, 0.0), ..row(c.edit_button_gap) });
-        let ink = chrome_controls::button::ink(&c, ButtonKind::Quiet);
-        let (response, ()) = self.hit(id, Look::Button(ButtonKind::Quiet), Sense::click(), style, |m, _| {
+        let (response, ()) = self.hit(id, Look::Button(ButtonKind::Quiet), Sense::click(), style, |m, response| {
+            let ink = scene::button_ink(&c, ButtonKind::Quiet, Live::from_response(response, false).scene());
             m.text(label, c.button_font, ink);
             m.icon(if open { Icon::ChevronUp } else { Icon::ChevronDown }, glyph, ink, false);
         });

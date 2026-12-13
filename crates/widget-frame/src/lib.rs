@@ -1,8 +1,8 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::Hash;
 
-use scene_marks::{Color, Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText};
-use scene_style::{FrameStyle, GlassSurface, GlassTier, RadiusRole, TypeRole};
+use scene_marks::{Color, GlassSource, Key, Node, Point, RadialStyle, Rect, RectStyle, Role, ShapedText};
+use scene_style::{FrameStyle, GlassSurface, PanelStyle, RadiusRole, TypeRole};
 use widget_core::art::{self, art};
 use widget_core::ctx::{Ctx, baseline, mix};
 use widget_core::frame::{
@@ -527,42 +527,22 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
     }
 }
 
-fn chip<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, radius: f32, lifted: bool, cx: &Ctx<'_>) {
-    let lift = if lifted { cx.tokens.lens.hover.lift } else { 1.0 };
-    let face = scene_controls::chip::Face { lifted, lift, through: scene_controls::chip::backdrop(cx.tokens, cx.styles), blur: cx.styles.frame.panel_blur, source: GlassSource::Backdrop };
-    scene_controls::chip::face(&mut out.b, cx.tokens, cx.styles, key, rect, radius, &face);
-}
-
 pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, _lit: bool, reduced: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let chip_slot = scene_controls::chip::widget(cx.tokens, f);
     let panel = Rect::new(0.0, 0.0, l.width, l.height);
-    let full = cx.tokens.glass(GlassTier::Full, GlassSurface::Panel);
-    let flat = cx.tokens.glass(GlassTier::Flat, GlassSurface::Panel);
-    let radius = cx.radius(f.panel_radius);
-    for (i, layer) in full.shadow.iter().enumerate().filter(|_| !content.pane) {
-        out.b.shadow(
-            Key::of(("frame", "shadow", i)),
-            panel,
-            radius,
-            &Shadow { dx: layer.x, dy: layer.y, blur: layer.blur, spread: layer.spread, color: layer.colour.into() },
-        );
-    }
+    let mut material = cx.tokens.material(GlassSurface::Panel);
     if !content.pane {
-        out.b.glass(
-            Key::of(("frame", "glass")),
-            panel,
-            radius,
-            &Glass {
-                tint: cx.tokens.colour(f.panel_tint).into(),
-                flat_tint: flat.tint.into(),
-                highlight: cx.ink(f.panel_highlight),
-                edge: cx.ink(f.panel_edge),
-                edge_width: full.edge_width,
-                blur: cx.styles.frame.panel_blur,
-                source: GlassSource::Backdrop,
-            },
-        );
+        material.radius = cx.radius(f.panel_radius);
+        material.blur = f.panel_blur;
+        material.tint = cx.tokens.colour(f.panel_tint);
+        material.highlight = cx.tokens.colour(f.panel_highlight);
+        material.edge = cx.tokens.colour(f.panel_edge);
+        if cx.tokens.appearance.panels != PanelStyle::Glass {
+            material.rim = 0.0;
+            material.grain = 0.0;
+        }
+        out.b.glass_surface_on(Key::of(("frame", "glass")), panel, &material, GlassSource::Backdrop);
     }
     let root = Key::of(("frame", "region"));
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
@@ -586,7 +566,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     }
     if let (Some(r), Some(a)) = (l.icon, &content.icon) {
         if let Some(icon) = Icon::from_handle(&a.handle) {
-            let panel_bg: Color = flat.tint.into();
+            let panel_bg: Color = material.flat_tint.into();
             let ink = mix(panel_bg, cx.ink(f.icon_mark), f.icon_opacity);
             icons::draw(out, Key::of(("frame", "icon")), r.centred(f.icon_glyph_size, f.icon_glyph_size), icon, ink);
         } else {
@@ -653,8 +633,10 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
                 let lifted = hovered || held;
                 if !is_static_time && !bare && scene_controls::chip::plated(&chip_slot, lifted) {
-                    let pill_radius = chip_slot.radius.min(f32::midpoint(p.rect.height(), 0.0));
-                    chip(out, key, p.rect, pill_radius, lifted, cx);
+                    let paint = scene_controls::paint::Paint { c: &cx.styles.chrome, tokens: cx.tokens, scale: 1.0, opacity: 1.0 };
+                    let kind = if chip_slot.resting_plate { scene_controls::Kind::Secondary } else { scene_controls::Kind::Quiet };
+                    let live = scene_controls::paint::Live { hovered: lifted, ..Default::default() };
+                    scene_controls::paint::button_face(&mut out.b, &paint, key, p.rect, chip_slot.radius.min(f32::midpoint(p.rect.height(), 0.0)), kind, live);
                 }
                 let (pad_left, part_gap, chevron_gap) = match p.control {
                     FrameControl::Country if bare => (0.0, f.country_gap, 0.0),
@@ -711,7 +693,9 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                                     phase: 0.0,
                                     only_playing: true,
                                 });
-                                out.b.rect(key.child("halo"), halo, &RectStyle::fill(dot_ink).radius(halo.width()));
+                                let half = f32::midpoint(0.0, 1.0);
+                                let glow = RadialStyle::new(dot_ink, dot_ink.with_alpha(0.0), [half, half], halo.width() * half);
+                                out.b.radial(key.child("halo"), halo, &glow);
                                 out.still();
                             }
                             out.b.rect(key.child("dot"), *r, &RectStyle::fill(dot_ink).radius(r.width()));
@@ -756,7 +740,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 let ink = if hovered { f.menu_hover_mark } else { f.menu_mark };
                 let glyph = match (p.control, expand_of(content)) {
                     (FrameControl::Expand, Some(expand)) => expand.icon(),
-                    _ => Icon::Settings,
+                    _ => Icon::Sliders,
                 };
                 icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), glyph, cx.ink(ink));
                 if p.control == FrameControl::Expand && content.expand_note.is_some() {

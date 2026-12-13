@@ -672,11 +672,13 @@ impl Games {
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
             let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
-            if held.target_hour != window.hour {
+            // An event's subject contains the window and response at its firing.
+            // Advancing playback cannot change it or require fresh reader frames.
+            if window.endpoint != EVENT && held.target_hour != window.hour {
                 held.target_hour = window.hour;
                 held.drawn = None;
             }
-            if held.frames.is_none()
+            if window.endpoint != EVENT && held.frames.is_none()
                 && let Some(made) = frames
             {
                 held.frames = Some(made());
@@ -777,6 +779,9 @@ impl Games {
         self.viewport = Some(viewport);
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
+            if window.endpoint == EVENT && held.answered.is_none() {
+                continue;
+            }
             let rect = super::host::pixels(window.rect, ppp);
             let mut placed = |slot: &mut Option<WidgetId>| -> Result<WidgetId, String> {
                 match *slot {

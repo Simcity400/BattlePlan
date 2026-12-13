@@ -94,7 +94,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     (b.finish(), f.finish(), Laid { hits, nodes, controls: Vec::new(), body })
 }
 
-fn tooltip(f: &mut SceneBuilder, label: &str, anchor: Rect, room: Rect, tokens: &Tokens, text: &dyn TextMeasure) -> access::Node {
+pub(crate) fn tooltip(f: &mut SceneBuilder, label: &str, anchor: Rect, room: Rect, tokens: &Tokens, text: &dyn TextMeasure) -> access::Node {
     let styles = tokens.styles();
     let c = &styles.chrome;
     let key = Key::of("game tooltip");

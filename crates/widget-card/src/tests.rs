@@ -607,10 +607,29 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
     assert!(current.spoken.spoken.contains("45.71%"), "the progress is spoken exactly: {}", current.spoken.spoken);
+
+    let focus = |active: bool| {
+        let mut b = CardBuilder::new(HOUR, "Progress", percent());
+        if active {
+            b.item("current", text("Armament Rationalization and Industrial Reorganisation")).look(crate::model::ItemLook::Lead)
+                .sub(text("Day 32 Of 70 · Due 23 Oct 1941")).meter(known(0), known(1));
+        } else {
+            b.item("current", text("No National Focus")).look(crate::model::ItemLook::Lead).sub(text("3 Days Banked"));
+        }
+        b.section("completed", text("Completed"));
+        b.item("first", text("Charter")).date(HOUR);
+        b.build().unwrap().into_model()
+    };
+    let active = focus(true);
+    let idle = focus(false);
+    let running = draw(&kit, &active, 340.0, 400.0);
+    let between = draw(&kit, &idle, 340.0, running.layout.extent - 1.0);
+    assert_eq!(placed(&running.layout, "completed").slot.top, placed(&between.layout, "completed").slot.top, "choosing a focus never moves the completion history");
+    assert_eq!(shown_as(&idle, &between.layout, "current", "sub"), Some(Shown::Exact));
 }
 
 #[test]
-fn a_dated_row_acts_at_its_own_date_and_a_row_with_a_detail_opens_it() {
+fn only_a_row_with_a_detail_acts_even_on_a_dated_card() {
     let kit = Kit::new();
     let cx = kit.cx();
     let m = focus_card();
@@ -621,13 +640,13 @@ fn a_dated_row_acts_at_its_own_date_and_a_row_with_a_detail_opens_it() {
     let _ = p.key(&cx, Nav::Down, Mods::default(), 2);
     assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:0"))));
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 3);
-    assert!(intents.contains(&Intent::Seek { hour: HOUR - 720 }), "{intents:?}");
+    assert!(intents.is_empty(), "a dated row without a popup has no action: {intents:?}");
     let _ = p.key(&cx, Nav::Down, Mods::default(), 4);
     assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("__undated"))), "the heading between is a stop, as it folds its section");
     let _ = p.key(&cx, Nav::Down, Mods::default(), 5);
     assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:1"))));
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 6);
-    assert!(intents.is_empty(), "an undated row has no date of its own to act at: {intents:?}");
+    assert!(intents.is_empty(), "an undated row without a popup has no action: {intents:?}");
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.item("p", text("Project")).detail("project:p");
     let mut p = panel((640.0, 400.0));

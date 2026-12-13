@@ -45,6 +45,10 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    pub fn number_transition(&self) -> Option<crate::Motion> {
+        self.appearance.smooth_numbers.then_some(self.motion.digit)
+    }
+
     pub fn resolve(theme: &Theme, scale: Scale) -> Self {
         let appearance = *theme.appearance();
         let stroke = Strokes::at(scale);

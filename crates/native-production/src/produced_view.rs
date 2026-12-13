@@ -181,7 +181,7 @@ fn percent(share: f64) -> String {
     if p >= 10.0 {
         format!("{p:.0}%")
     } else if p >= 1.0 {
-        format!("{p:.1}%")
+        format!("{}%", (p * 10.0).round() / 10.0)
     } else if p > 0.0 {
         "<1%".to_owned()
     } else {

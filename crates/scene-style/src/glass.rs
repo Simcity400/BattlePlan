@@ -383,7 +383,31 @@ fn bounds(tint: Colour, inks: &[Colour], target: f64) -> (f64, f64) {
 
 fn extreme(samples: &[Rgb], tint: Colour, window: [f64; 2], top: bool) -> f64 {
     let ls = samples.iter().map(|&c| luminance(tinted(held_in(c, window), tint)));
-    if top { ls.fold(f64::NEG_INFINITY, f64::max) } else { ls.fold(f64::INFINITY, f64::min) }
+    if top {
+        return ls.fold(f64::NEG_INFINITY, f64::max);
+    }
+    let mut darkest = ls.fold(f64::INFINITY, f64::min);
+    let floor = window[0];
+    if floor > 0.0 {
+        // The darkest tinted colour can lie between samples, where the luminance
+        // floor cuts an edge of the linear RGB cube. Check those intersections.
+        for channel in 0..3 {
+            let (a, b) = ((channel + 1) % 3, (channel + 2) % 3);
+            for x in [0.0, 1.0] {
+                for y in [0.0, 1.0] {
+                    let value = (floor - x * LUMA[a] - y * LUMA[b]) / LUMA[channel];
+                    if (0.0..=1.0).contains(&value) {
+                        let mut rgb = [0.0; 3];
+                        rgb[a] = x;
+                        rgb[b] = y;
+                        rgb[channel] = encode(value);
+                        darkest = darkest.min(luminance(tinted(rgb, tint)));
+                    }
+                }
+            }
+        }
+    }
+    darkest
 }
 
 fn solve(samples: &[Rgb], tint: Colour, (brightest, darkest): (f64, f64)) -> Option<[f64; 2]> {

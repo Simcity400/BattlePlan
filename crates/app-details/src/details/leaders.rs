@@ -311,6 +311,7 @@ pub fn read_dossier(live: &Live, subject: &str, hour: i32) -> Read<CommanderDoss
 pub struct Laid {
     pub build: Build,
     pub hits: Vec<(Rect, Hit)>,
+    pub hints: Vec<(Rect, String)>,
     pub nodes: Vec<crate::access::Node>,
     pub states: Vec<crate::access::Control>,
     pub body: Rect,
@@ -561,8 +562,14 @@ impl Leaders {
     pub fn hover(&mut self, id: DetailId, pointer: Option<[f32; 2]>) -> bool {
         let Some(held) = self.held.get_mut(&id) else { return false };
         let local = pointer.map(|[x, y]| [x - held.rect.x0, y - held.rect.y0]);
-        let before = held.laid.as_ref().and_then(|laid| held.pointer.and_then(|p| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, p)).map(|(_, hit)| *hit)));
-        let after = held.laid.as_ref().and_then(|laid| local.and_then(|p| laid.hits.iter().rev().find(|(rect, _)| contains(*rect, p)).map(|(_, hit)| *hit)));
+        let target = |point| {
+            let laid = held.laid.as_ref()?;
+            let hit = laid.hits.iter().rev().find(|(rect, _)| contains(*rect, point)).map(|(_, hit)| *hit);
+            let hint = laid.hints.iter().position(|(rect, _)| contains(*rect, point));
+            Some((hit, hint))
+        };
+        let before = held.pointer.and_then(target);
+        let after = local.and_then(target);
         held.pointer = local;
         if before != after {
             held.drawn = None;
@@ -665,15 +672,9 @@ impl Leaders {
         let open: Vec<&Window> = details.windows().iter().filter(|window| window.endpoint == DETAIL).collect();
         for window in open {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
-            let rect = pixels(window.rect, ppp);
+            let mut rect = pixels(window.rect, ppp);
             let widget = match held.widget {
-                Some(widget) => {
-                    if held.rect != rect {
-                        renderer.set_placement(widget, RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
-                        held.rect = rect;
-                    }
-                    widget
-                }
+                Some(widget) => widget,
                 None => {
                     let widget = renderer.add_widget(RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
@@ -701,17 +702,30 @@ impl Leaders {
 
             let stamp = stamp_of(size, held, read, pin_refused.as_deref(), country.as_deref(), self.columns, revision, art.revision());
             if held.drawn != Some(stamp) {
-                let mut laid = lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, size, tokens, styles, text, art);
-                let max_scroll = (laid.content_height - laid.body.height()).max(0.0);
+                let paint = |held: &Held, height| lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, (size.0, height), tokens, styles, text, art);
+                let previous = held.laid.as_ref().map(|laid| laid.body.y1.min(size.1));
+                let mut laid = paint(held, previous.unwrap_or(size.1));
+                let mut height = (laid.body.y0 + laid.content_height).min(size.1);
+                if matches!(read, None | Some(Read::Loading)) {
+                    height = previous.unwrap_or(height);
+                }
+                let max_scroll = (laid.content_height + laid.body.y0 - height).max(0.0);
                 let clamped = held.scroll.clamp(0.0, max_scroll);
-                if (clamped - held.scroll).abs() > 0.5 {
+                if (clamped - held.scroll).abs() > 0.5 || (height - laid.body.y1).abs() > 0.5 {
                     held.scroll = clamped;
-                    laid = lay(held, read, pin_refused.as_deref(), country.as_deref(), self.columns, size, tokens, styles, text, art);
+                    laid = paint(held, height);
                 }
                 held.scene.reconcile(laid.build.clone(), Fades::NONE);
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
                 held.laid = Some(laid);
                 held.drawn = Some(stamp);
+            }
+            if let Some(laid) = &held.laid {
+                rect.y1 = rect.y0 + laid.body.y1;
+            }
+            if held.rect != rect {
+                renderer.set_placement(widget, RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
+                held.rect = rect;
             }
         }
         Ok(())
@@ -763,6 +777,12 @@ impl Leaders {
             .into_iter()
             .chain([Hit::Body])
             .find(|hit| key(*hit) == k && held.has_hit(*hit))
+    }
+
+    pub fn scrollbar(&self, id: DetailId, styles: &scene_style::FamilyStyles) -> Option<widget_core::list::Rail> {
+        let held = self.held.get(&id).filter(|held| held.menu.is_none())?;
+        let laid = held.laid.as_ref()?;
+        widget_core::list::Rail::inset_down(laid.body.translate(held.rect.x0, held.rect.y0), held.scroll, laid.content_height, styles)
     }
 
     pub fn scroll_by(&mut self, id: DetailId, by: f32) -> bool {

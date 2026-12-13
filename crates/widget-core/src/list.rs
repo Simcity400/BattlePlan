@@ -283,7 +283,8 @@ fn thumb(room: f32, (scroll, window, extent): (f32, f32, f32), f: &scene_style::
     if extent <= window || window <= 0.0 {
         return None;
     }
-    let length = (window * window / extent).clamp(f.rail_min_length.min(window), window);
+    let min_travel = f.rail_width.min(f32::midpoint(window, 0.0));
+    let length = (window * window / extent).max(f.rail_min_length).min(window - min_travel);
     let travel = (scroll / (extent - window)).clamp(0.0, 1.0) * (window - length);
     Some((window, travel, length))
 }
@@ -300,6 +301,74 @@ pub fn rail_across(columns: Rect, view: (f32, f32, f32), f: &scene_style::FrameS
     let y0 = (columns.y1 + f.rail_gap).round();
     let track = Rect::new(columns.x0, y0, columns.x0 + window, y0 + f.rail_width);
     Some((track, Rect::new((track.x0 + travel).round(), track.y0, (track.x0 + travel + length).round(), track.y1)))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rail {
+    pub track: Rect,
+    pub thumb: Rect,
+    pub across: bool,
+    offset: f32,
+    end: f32,
+}
+
+impl Rail {
+    pub fn inset_down(body: Rect, offset: f32, height: f32, styles: &scene_style::FamilyStyles) -> Option<Self> {
+        let f = &styles.frame;
+        let inner = body.inset(f.rail_gap);
+        let rows = inner.with_x(inner.x0, inner.x1 - f.rail_width - f.rail_gap);
+        Self::down(rows, offset, height - body.height(), f)
+    }
+
+    pub fn down(rows: Rect, offset: f32, end: f32, f: &scene_style::FrameStyle) -> Option<Self> {
+        let (track, thumb) = rail(rows, (offset, rows.height(), rows.height() + end), f)?;
+        Some(Self { track, thumb, across: false, offset, end })
+    }
+
+    pub fn across(columns: Rect, offset: f32, end: f32, f: &scene_style::FrameStyle) -> Option<Self> {
+        let (track, thumb) = rail_across(columns, (offset, columns.width(), columns.width() + end), f)?;
+        Some(Self { track, thumb, across: true, offset, end })
+    }
+
+    pub fn hit(&self, pad: f32) -> Rect {
+        if self.across {
+            self.track.with_y(self.track.y0 - pad, self.track.y1 + pad)
+        } else {
+            self.track.with_x(self.track.x0 - pad, self.track.x1 + pad)
+        }
+    }
+
+    pub fn grab(&self, at: Point) -> RailDrag {
+        let (start, span, grip, length, pointer) = if self.across {
+            (self.track.x0, self.track.width(), self.thumb.x0, self.thumb.width(), at.x)
+        } else {
+            (self.track.y0, self.track.height(), self.thumb.y0, self.thumb.height(), at.y)
+        };
+        let travel = (span - length).max(1.0);
+        let scale = self.end / travel;
+        let offset = if pointer >= grip && pointer < grip + length {
+            self.offset
+        } else {
+            (pointer - start - f32::midpoint(length, 0.0)) * scale
+        };
+        RailDrag { across: self.across, from: pointer, offset, scale, end: self.end }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RailDrag {
+    pub across: bool,
+    from: f32,
+    offset: f32,
+    scale: f32,
+    end: f32,
+}
+
+impl RailDrag {
+    pub fn offset(&self, at: Point) -> f32 {
+        let pointer = if self.across { at.x } else { at.y };
+        (self.offset + (pointer - self.from) * self.scale).clamp(0.0, self.end)
+    }
 }
 
 pub fn kept_in_sight(row: usize, height: f32, seen: std::ops::Range<usize>, span: impl Fn(usize) -> (f32, f32), (scroll, window): (f32, f32)) -> Option<(usize, f32)> {
@@ -396,11 +465,16 @@ impl Scroll {
 
     pub fn free<B: Fn(f32) -> (f32, f32)>(&mut self, by: f32, track: &Track<B>) {
         let at = track.clamp(self.at + by);
+        self.follow(at, track.nearest(at));
+    }
+
+    pub(crate) fn follow(&mut self, at: f32, rest: f32) -> bool {
         if at == self.at && !matches!(self.drift, Drift::Glide { .. }) {
-            return;
+            return false;
         }
         self.at = at;
-        self.drift = Drift::Loose { to: track.nearest(self.at), idle: 0.0, started: false };
+        self.drift = Drift::Loose { to: rest, idle: 0.0, started: false };
+        true
     }
 
     pub fn shift(&mut self, by: f32) {
@@ -502,7 +576,7 @@ impl ListRules {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListEvent<T> {
     Activate(T),
-    Menu { target: Option<T>, at: Option<Point> },
+    Menu,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -606,9 +680,9 @@ impl<T: Clone + PartialEq> ListState<T> {
                     Button::Primary => s.press = Some((*at, over)),
                     Button::Secondary => {
                         if over.is_some() {
-                            s.focus.clone_from(&over);
+                            s.focus = over;
                         }
-                        events.push(ListEvent::Menu { target: over, at: Some(*at) });
+                        events.push(ListEvent::Menu);
                     }
                 }
             }
@@ -629,8 +703,14 @@ impl<T: Clone + PartialEq> ListState<T> {
                 match *step {
                     Step::Free if delta.y != 0.0 => s.scroll.free(delta.y, &track),
                     Step::Free => {}
-                    Step::Notches(n) => s.scroll.glide(track.step(s.scroll.target(), n)),
-                    Step::Pages(n) => s.scroll.glide(track.page(s.scroll.target(), n)),
+                    Step::Notches(n) => {
+                        let edge = track.step(s.scroll.at(), n);
+                        s.scroll.follow(edge, edge);
+                    }
+                    Step::Pages(n) => {
+                        let edge = track.page(s.scroll.at(), n);
+                        s.scroll.follow(edge, edge);
+                    }
                 }
             }
             Input::Focus { on } => {
@@ -686,7 +766,7 @@ impl<T: Clone + PartialEq> ListState<T> {
                 None
             }
             Nav::Menu => {
-                events.push(ListEvent::Menu { target: self.focus.clone(), at: None });
+                events.push(ListEvent::Menu);
                 None
             }
             Nav::Escape => {
@@ -1006,12 +1086,15 @@ mod tests {
     }
 
     #[test]
-    fn wheel_notches_queue_whole_rows_and_keys_glide_by_row_page_and_end() {
+    fn wheel_notches_move_whole_rows_immediately_and_keys_glide_by_row_page_and_end() {
         let rows = Even(even(30));
         let rules = ListRules { click_slop: 4.0, typeahead_ms: 700 };
         let (one, _) = ListState::default().reduce(&wheel(Step::Notches(1), 36.0), &rows, &rules);
         let (two, _) = one.reduce(&wheel(Step::Notches(1), 36.0), &rows, &rules);
-        assert_eq!((one.scroll.at(), one.scroll.target(), two.scroll.target()), (0.0, 20.0, 40.0));
+        assert_eq!((one.scroll.at(), two.scroll.at()), (20.0, 40.0), "a burst of turns advances the list even when each frame brings another turn");
+        assert_eq!(two.scroll.due(0.12), Some(0.12), "hover cards wait for the wheel to stop");
+        let (back, _) = two.reduce(&wheel(Step::Notches(-1), -36.0), &rows, &rules);
+        assert_eq!(back.scroll.at(), 20.0, "reversing the wheel never waits on earlier turns");
         let s = input(&ListState::default(), &rows, wheel(Step::Notches(-2), -72.0));
         assert_eq!(s.scroll.at(), 0.0);
         let s = input(&ListState::default(), &rows, wheel(Step::Pages(1), 210.0));

@@ -106,7 +106,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let st = &cx.styles.time_chart;
     let spec = model.spec();
     let totals: Vec<RowKey> = model.keys().filter(|k| model.role(k) != Role::Part && model.role(k) != Role::Tail).cloned().collect();
-    let paints = Paints::of(model, cx.tokens);
+    let paints = Paints::of(model, cx);
     let layers = layers_of(model, &paints, &totals, usize::try_from(st.part_count).unwrap_or(usize::MAX), cx);
     let entries: Vec<LegendEntry> = layers.iter().map(|(l, _)| LegendEntry::new(l.name.clone(), l.colour).toggles(Arc::from(l.name.as_str()), &spec.hidden)).collect();
     let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
@@ -233,7 +233,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let place = PanelsPlace { layers: layers.into_iter().map(|(l, _)| l).collect(), entries, legend: legend_rect, placed, panels, top, top_label, dates, window };
     let plot = Rect::new(area.x0, area.y0, area.x1, area.y1);
     let hover = hover(model, state, &place);
-    let playback = state.playback.and_then(|p| Some((p, model.offset(p)? as f32))).filter(|(_, at)| *at < head as f32 && *at >= w0);
+    let playback = crate::layout::playback_in(model, state, window);
     let fresh = Stamp::fresh;
     let kept = before.as_ref().filter(|b| !jump && b.panels.as_ref() == Some(&place) && b.playback == playback && b.body == body);
     let stamps = Stamps {
@@ -376,7 +376,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
                     let below = |s: &[f32]| j.checked_sub(1).map_or(0.0, |under| s[under]);
                     let (lo_a, lo_b, hi_a, hi_b) = (below(a), below(b), a[j], b[j]);
                     if hi_a > lo_a || hi_b > lo_b {
-                        out.b.band(lk.child(("band", w)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::solid(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
+                        out.b.band(lk.child(("band", w)), (q.xs[w], q.xs[w + 1]), BandEdges { a0: hi_a, a1: lo_a, b0: hi_b, b1: lo_b }, &BandStyle::grained(layer.colour.with_alpha(st.stack_fill_opacity)).tiled());
                     }
                 }
                 out.b.end_join();

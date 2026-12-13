@@ -82,6 +82,11 @@ pub trait Family {
         None
     }
 
+    fn scroll_x(state: &mut Self::State) -> Option<&mut f32> {
+        let _ = state;
+        None
+    }
+
     fn drawn(model: &Self::Model, layout: &Self::Layout) -> Vec<crate::fact::Drawn>;
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;

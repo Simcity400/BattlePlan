@@ -370,12 +370,6 @@ fn marked_from(origin: i32, hour: i32, markers: &[(&str, i32, bool)]) -> TimeCha
     b.build().unwrap().into_model()
 }
 
-fn press_release(cx: &Ctx<'_>, panel: &mut widget_core::Panel<TimeChart>, at: Point) -> Vec<Intent> {
-    let mut i = panel.press(cx, at, widget_core::Button::Primary);
-    i.extend(panel.release(cx, at, widget_core::Button::Primary));
-    i
-}
-
 #[test]
 fn an_icon_keeps_its_pixel_hit_width_when_the_campaign_window_grows() {
     let kit = Kit::new();
@@ -395,11 +389,11 @@ fn an_icon_keeps_its_pixel_hit_width_when_the_campaign_window_grows() {
     panel.pose(&cx, &Clock::still(1.0));
     let centre = l.plot.x0 + (icon.at - l.window_next.0) * l.plot.width() / (l.window_next.1 - l.window_next.0);
     let at = Point::new(centre + 7.0, l.marker_lane.centre().y);
-    assert_eq!(press_release(&cx, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the icon is still 18 px wide at the end of the glide, so 7 px right of its centre is the icon");
+    assert_eq!(panel.over(at), Some(widget_core::Target::Body(ChartTarget::Marker(RowKey::from("m")))), "the icon is still 18 px wide at the end of the glide");
 }
 
 #[test]
-fn a_marker_cannot_take_a_tick_click_before_its_own_slot_is_half_visible() {
+fn a_marker_cannot_take_a_tick_hover_before_its_own_slot_is_half_visible() {
     let kit = Kit::new();
     let cx = kit.cx().with_art(&super::reading::Placed);
     let mut panel = shown_panel(&kit, marked(H1936 + 100, &[("tick", H1936 + 50, false)]), (700.0, 300.0));
@@ -411,9 +405,9 @@ fn a_marker_cannot_take_a_tick_click_before_its_own_slot_is_half_visible() {
     let at = Point::new(icon.hit.centre().x, l.marker_lane.centre().y);
     assert!((l.to_px(tick.at) - at.x).abs() < f32::midpoint(kit.styles.time_chart.marker_icon, 0.0), "the tick reaches under the icon's centre");
     panel.pose(&cx, &Clock::still(0.0));
-    assert_eq!(press_release(&cx, &mut panel, at), vec![Intent::Seek { hour: H1936 + 50 }], "the entering icon is invisible, so the tick under it takes the click");
+    assert_eq!(panel.over(at), Some(widget_core::Target::Body(ChartTarget::Marker(RowKey::from("tick")))), "the entering icon is invisible, so the tick under it takes the hover");
     panel.pose(&cx, &Clock { dt: 0.25, ..Clock::still(0.0) });
-    assert_eq!(press_release(&cx, &mut panel, at), vec![Intent::Seek { hour: H1936 + 51 }], "the icon has entered and is painted over the tick");
+    assert_eq!(panel.over(at), Some(widget_core::Target::Body(ChartTarget::Marker(RowKey::from("icon")))), "the icon has entered and is painted over the tick");
 }
 
 fn trailing_glide() -> (TimeChartModel, TimeChartModel) {

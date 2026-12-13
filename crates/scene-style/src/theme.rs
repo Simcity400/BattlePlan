@@ -360,6 +360,11 @@ impl Theme {
         &self.appearance
     }
 
+    pub fn with_smooth_numbers(mut self, enabled: bool) -> Self {
+        self.appearance.smooth_numbers = enabled;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
         self.tints

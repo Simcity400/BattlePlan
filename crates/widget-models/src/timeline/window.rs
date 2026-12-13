@@ -38,11 +38,17 @@ pub fn clamp(all: Span, span: i32, end: Option<i32>) -> Span {
 
 pub fn shown(m: &TimelineModel, zoom: Option<&Zoom>) -> Span {
     let all = full(m);
-    match (zoom, m.spec.0.scope) {
-        (Some(z), _) => clamp(all, z.span, z.end),
-        (None, Scope::Campaign) => all,
-        (None, Scope::Trailing(h)) => clamp(all, i32::try_from(h).unwrap_or(i32::MAX), None),
+    if let Some(z) = zoom {
+        return clamp(all, z.span, z.end);
     }
+    let limit = match m.spec.0.scope {
+        Scope::Campaign => i32::MAX,
+        Scope::Trailing(h) => i32::try_from(h).unwrap_or(i32::MAX),
+    };
+    let mut window = clamp(all, limit, None);
+    let first_day = window.start.saturating_add(widget_data::date::HOURS_PER_DAY.min(limit));
+    window.end = window.end.max(first_day);
+    window
 }
 
 pub fn settled(m: &TimelineModel, zoom: Option<&Zoom>) -> Option<Zoom> {

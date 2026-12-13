@@ -21,6 +21,12 @@ fn settings(n: u32) -> Settings {
 #[test]
 fn settings_round_trip_and_refuse_an_unknown_version() {
     let mut value = Settings::default().with_theme(theme("dusk", "Dusk", "#ff8800"), None);
+    assert!(value.map.muted, "the map starts silent");
+    value.map.muted = false;
+    let saved = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
+    let older = saved.replacen("\"muted\":false,", "", 1);
+    let read: crate::document::Stored<Settings> = serde_json::from_str(&older).unwrap();
+    assert!(read.0.map.muted, "a settings file with no audio preference starts silent");
     value.folders.game = Some("game".into());
     super::document::unknown_version_is_refused_by_name(value);
 }
@@ -40,7 +46,7 @@ fn the_recordings_and_user_folders_live_in_the_shared_store_and_leave_the_settin
 fn a_settings_document_holding_dropped_appearance_fields_restores_without_them() {
     let value = Settings::default();
     let text = serde_json::to_string(&crate::document::Stored(value.clone())).unwrap();
-    let old = text.replacen("\"chart_motion\":", "\"header_flag\":\"Large\",\"country_colours\":\"Fixed\",\"chart_motion\":", 1);
+    let old = text.replacen("\"smooth_numbers\":true,", "\"header_flag\":\"Large\",\"country_colours\":\"Fixed\",", 1);
     assert_ne!(old, text);
     let restored: crate::document::Stored<Settings> = serde_json::from_str(&old).unwrap();
     assert_eq!(restored.0, value);

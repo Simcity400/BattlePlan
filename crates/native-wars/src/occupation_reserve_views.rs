@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(m10.rows.cell(0, whole_col).value(), Some(&Value::known(Fixed::from(2300))));
         assert_eq!(m10.rows.cell(1, whole_col).value(), Some(&Value::known(Fixed::from(500))));
         let action = m10.rows.column(col::ACTION).unwrap();
-        assert!((0..2).all(|row| m10.rows.cell(row, action).text().is_none()), "a holder bar opens no popup: its parts and hover already show the reserve, so a click shows the country");
+        assert!((0..2).all(|row| m10.rows.cell(row, action).text().is_none()), "the bar and hover already show the holder's reserve");
 
         let m22 = main_at_hour(22).unwrap();
         let r1 = m22.rows.position(&RowKey::from("R01#1")).unwrap();

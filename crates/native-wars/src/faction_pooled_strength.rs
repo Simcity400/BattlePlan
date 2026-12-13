@@ -87,33 +87,9 @@ fn value(state: &State, row: usize, column: Option<usize>) -> Value {
 fn share_note(part: &Value, whole: Option<Fixed>) -> Option<Readout> {
     let whole = whole.filter(|w| !w.is_zero() && !w.is_negative())?;
     let part_num = part.measured()?;
-    let pct = (part_num.approx_f64() / whole.approx_f64()) * 100.0;
+    let pct = (part_num.approx_f64() / whole.approx_f64() * 1_000.0).round() / 10.0;
     let primary = format_value(part, &Format::Integer, &FormatOptions::default()).ok()?.drawn;
-    Some(Readout { primary: known_text(&primary), note: Some(known_text(&format!("{pct:.1}%"))), shortfall: None })
-}
-
-pub(crate) fn exact_resource_readout(val: &Value) -> Option<Readout> {
-    let fixed = val.measured()?;
-    let exact = format_value(val, &Format::Number(NumberFormat::new(5)), &FormatOptions::default()).ok()?.drawn;
-    let short = format_value(val, &Format::Number(NumberFormat::new(2)), &FormatOptions::default()).ok()?.drawn;
-    if exact == short || fixed.fract_is_zero_beyond(2) {
-        return None;
-    }
-    Some(Readout { primary: known_text(&short), note: Some(known_text(&exact)), shortfall: None })
-}
-
-trait FixedPrecision {
-    fn fract_is_zero_beyond(self, decimals: u8) -> bool;
-}
-
-impl FixedPrecision for Fixed {
-    fn fract_is_zero_beyond(self, decimals: u8) -> bool {
-        if self.scale() <= decimals {
-            return true;
-        }
-        let step = 10i128.pow(u32::from(self.scale() - decimals));
-        self.units() % step == 0
-    }
+    Some(Readout { primary: known_text(&primary), note: Some(known_text(&format!("{pct}%"))), shortfall: None })
 }
 
 struct PoolSpec {
@@ -150,7 +126,8 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         rows.push((key, who(state, row), value(state, row, at)));
     }
     match (spec.wanted, &header) {
-        (MANPOWER_POOL, Some(Value::NotApplicable(why) | Value::NotRecorded(why))) => return Err(views::not_recorded(why.as_str().to_owned())),
+        (MANPOWER_POOL, Some(Value::NotApplicable(_))) => return no_pool(hour, spec.label, "Manpower Pool Locked", None),
+        (MANPOWER_POOL, Some(Value::NotRecorded(why))) => return Err(views::not_recorded(why.as_str().to_owned())),
         (MANPOWER_POOL, None) => {
             if let Some(why) = status_refusal(state, UNLOCKS_STATUS_KEY, at) {
                 return Err(views::not_recorded(why));
@@ -163,7 +140,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         let why = (spec.wanted == MANPOWER_POOL).then(|| faction.name.text().map(|name| format!("No member shares manpower with {}", name.as_str()))).flatten();
         return no_pool(hour, spec.label, spec.empty, why.as_deref());
     }
-    let whole = header.as_ref().and_then(Value::measured);
+    let whole = header.as_ref().filter(|_| spec.wanted == MANPOWER_POOL).and_then(Value::measured);
     let summary = match spec.wanted {
         MANPOWER_POOL => header
             .as_ref()
@@ -173,21 +150,11 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
         _ => None,
     };
     for (key, row_who, row_val) in rows {
-        let mut r = b.row(key, row_who, row_val.clone());
-        match spec.wanted {
-            MANPOWER_POOL => {
-                if let Some(ro) = share_note(&row_val, whole) {
-                    r = r.readout(ro);
-                }
-            }
-            RESOURCE_POOL => {
-                if let Some(ro) = exact_resource_readout(&row_val) {
-                    r = r.readout(ro);
-                }
-            }
-            _ => {}
+        let note = share_note(&row_val, whole);
+        let row = b.row(key, row_who, row_val);
+        if let Some(readout) = note {
+            row.readout(readout);
         }
-        let _ = r;
     }
     b.caption(faction.name.clone(), summary.as_deref());
     b.sorted(Direction::Descending);

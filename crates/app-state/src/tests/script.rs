@@ -158,7 +158,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         [
             EditsEvent::Do(EditJob::Rename { recording: RecordingId("r1".into()), path: "/recordings/one.battleplan".into(), name: "Plan Z".into() }),
             EditsEvent::Do(EditJob::Flag { recording: RecordingId("r1".into()), tag: Some("GER".into()) }),
-            EditsEvent::Done { token: token(6), result: Ok(Finished { warning: None, flags: Some(Flags::from([(RecordingId("r1".into()), "GER".to_owned())])) }) },
+            EditsEvent::Done { token: token(6), result: Ok(Finished { warning: None, flags: Some(Flags::from([(RecordingId("r1".into()), "GER".to_owned())])), renamed: None }) },
             EditsEvent::Done { token: token(6), result: Err("Access is denied.".into()) },
             EditsEvent::Retry,
             EditsEvent::Dismiss,
@@ -170,6 +170,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         [
             NoteEdit::Rename(recording_id.clone(), "Plan Z".into()),
             NoteEdit::Flag(recording_id.clone(), Some("GER".into())),
+            NoteEdit::Pin(recording_id.clone(), "/recordings/one.battleplan".into(), true),
             NoteEdit::Faction(recording_id.clone(), "axis".into(), Faction { colour: Some(Rgb(1, 2, 3)), name: Some("Axis".into()) }),
             NoteEdit::Join(recording_id.clone(), "s1".into(), None),
             NoteEdit::Aircraft(recording_id, None),

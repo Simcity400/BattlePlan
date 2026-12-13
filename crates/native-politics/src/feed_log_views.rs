@@ -12,7 +12,7 @@ use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
 use widget_models::table::{Figure, Icon, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
-use crate::feed_view::{COUNTRY_EVENT, EventShown, NEWS_EVENT, described_text, picture_of, shown_text};
+use crate::feed_view::{COUNTRY_EVENT, EventShown, NEWS_EVENT, picture_of, shown_text};
 
 pub const NO_DECISIONS: &str = "No Matching Decisions";
 pub const NO_CHOICES: &str = "No Matching Events";
@@ -402,7 +402,7 @@ fn event_shown(cells: &[Cell], state: &ChoiceState, labels: &Labels) -> Option<E
         news,
         offered: false,
         title: shown_text(&text(&cells[choice::NAME])),
-        description: described_text(&text(&cells[choice::DESCRIPTION])),
+        description: shown_text(&text(&cells[choice::DESCRIPTION])),
         picture: picture_of(art_of(&cells[choice::ART]).as_ref()),
         options,
         seen,

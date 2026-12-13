@@ -8,7 +8,7 @@ use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Po
 use widget_data::format::{FormatOptions, format_value};
 use widget_data::model::{Cell, Valid};
 use widget_data::value::Reason;
-use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::{Bound, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::meter::{Figure, MeterBuilder, MeterModel, Who};
 
 use crate::doctrine::{
@@ -154,16 +154,6 @@ fn named_list(names: &[TextValue]) -> Option<TextValue> {
     (!said.is_empty()).then(|| known(&said.join(", ")))
 }
 
-fn bank_note(bank: &Value) -> Option<TextValue> {
-    let fixed = bank.measured()?;
-    if fixed <= Fixed::ZERO {
-        return None;
-    }
-    let fmt = Format::Number(NumberFormat::new(2));
-    let drawn = format_value(bank, &fmt, &FormatOptions::default()).ok()?.drawn;
-    Some(known(&format!("{drawn} Banked")))
-}
-
 struct FolderGroup<'a> {
     key: String,
     id: Option<String>,
@@ -240,10 +230,10 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     }
 
     let mut b = MeterBuilder::new(hour, "Mastery", Format::Amount);
-    b.pictures().figure(Figure::OfMax).max_label("Full track").note_label("Daily gain");
+    b.pictures().figure(Figure::OfMax).max_label("Full track").note_label("Status");
 
     if folders.is_empty() {
-        b.section("doctrines", known("Doctrine Mastery")).count(known("0 Tracks Active")).caption(known("No doctrine chosen yet."));
+        b.section("doctrines", known("No Doctrine Chosen"));
         return b.build().map_err(views::not_built);
     }
 
@@ -277,13 +267,10 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             && let Some(gone) = gone_caption
         {
             section = section.caption(known(gone));
+        } else if folder.tracks.is_empty() && !folder.has_grand {
+            section = section.caption(known("Not Chosen"));
         }
         let _ = section;
-        if folder.tracks.is_empty() && !folder.has_grand {
-            let na = Value::NotApplicable(reason("No doctrine chosen"));
-            b.meter(&format!("{}:none", folder.key), Who::new(known("No Doctrine Chosen")), na.clone(), na);
-            continue;
-        }
         for (t_ord, key, cells) in folder.tracks {
             let track_label = c
                 .track_name
@@ -349,12 +336,13 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 let _ = meter;
             } else {
                 let na = Value::NotApplicable(reason("No subdoctrine chosen"));
-                let mut meter = b.meter(key, Who::new(known("No Subdoctrine Chosen")), na.clone(), na).sub(track_label);
-                if let Some(bank) = cells[c.bank].value()
-                    && let Some(note) = bank_note(bank)
-                {
-                    meter = meter.note(note);
-                }
+                let meter = b.meter(key, Who::new(track_label), na.clone(), na);
+                let bank = cells[c.bank].value();
+                let meter = if bank.is_some_and(Value::is_zero) {
+                    meter.note(known("Not Chosen"))
+                } else {
+                    meter.sub(known("Not Chosen")).note(figure_fact(bank, &Format::Amount, " Banked"))
+                };
                 if let Some(done) = c.completed.and_then(|col| cells[col].text()) {
                     meter.fact(COMPLETED, done.clone());
                 }
@@ -383,6 +371,7 @@ mod tests {
     use std::sync::Arc;
 
     use views::{OptionValue, Side};
+    use widget_data::Fixed;
     use widget_data::model::RowKey;
     use widget_models::meter::col;
 
@@ -459,8 +448,8 @@ mod tests {
         assert_eq!(fact(t0, COMPLETED).as_deref(), Some("Flank Drill, zz_mod_sub"));
 
         let t1 = m.rows.position(&RowKey::from("KQA#0/f/0/t/1")).unwrap();
-        assert_eq!(m.rows.cell(t1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("No Subdoctrine Chosen"));
-        assert_eq!(m.rows.cell(t1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
+        assert_eq!(m.rows.cell(t1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
+        assert_eq!(m.rows.cell(t1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Not Chosen"));
         assert_eq!(m.rows.cell(t1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("34 Banked"));
         assert_eq!(m.rows.cell(t1, action_col), &Cell::Empty);
         assert_eq!(fact(t1, COMPLETED).as_deref(), Some("Flank Drill, zz_mod_sub"), "an idle track names the folder's completed subdoctrines too");
@@ -470,12 +459,13 @@ mod tests {
         assert!(matches!(m.rows.cell(t2, max_col), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("game content")));
         assert_eq!(m.rows.cell(t2, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 step unlocked"));
 
-        let f1_none = m.rows.position(&RowKey::from("folder:1:zz_air_manual:none")).expect("empty folder row");
-        assert_eq!(m.rows.cell(f1_none, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("No Doctrine Chosen"));
+        let f1 = m.rows.position(&RowKey::from("folder:1:zz_air_manual")).expect("empty folder heading");
+        assert_eq!(m.rows.cell(f1, m.rows.column(col::CAPTION).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Not Chosen"));
 
         let only_air = project_with(Some("KQA"), vec!["zz_air_manual"], 0).unwrap();
         assert!(only_air.rows.position(&RowKey::from("KQA#0/f/0/t/0")).is_none());
-        assert!(only_air.rows.position(&RowKey::from("folder:1:zz_air_manual:none")).is_some());
+        assert_eq!(only_air.rows.len(), 1);
+        assert!(only_air.rows.position(&RowKey::from("folder:1:zz_air_manual")).is_some());
         assert!(project_with(Some("KQA"), vec!["zz_missing_folder"], 0).unwrap_err() == views::choices::chosen_gone(&FOLDERS_OPTION, true), "folders the recording lacks are gone, with the folder chooser");
     }
 }

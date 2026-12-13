@@ -17,6 +17,7 @@ pub struct PlacedGlyph {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ShapedText {
     pub glyphs: Vec<PlacedGlyph>,
+    pub number: bool,
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,

@@ -216,17 +216,15 @@ pub fn last_laid(ctx: &egui::Context, id: Id) -> Option<Arc<Laid>> {
     ctx.data(|data| data.get_temp::<Arc<Laid>>(laid_id(id)))
 }
 
-fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::LayerId) {
+fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::LayerId, row: f32) {
     let Some(at) = ctx.pointer_hover_pos() else { return };
-    let (shifted, wheel) = ctx.input(|input| (input.modifiers.shift, input.smooth_scroll_delta));
-    let sideways = if shifted && wheel.x.abs() <= f32::EPSILON { wheel.y } else { wheel.x };
-    let delta = if shifted { 0.0 } else { wheel.y };
+    let Vec2 { x: sideways, y: delta } = ctx.input(|input| kit_ui::wheel_delta(input, row, prev.size.1));
     if (delta.abs() <= f32::EPSILON && sideways.abs() <= f32::EPSILON) || ctx.layer_id_at(at) != Some(layer) {
         return;
     }
-    let (x, y) = (at.x - origin.x, at.y - origin.y);
-    let inside = |view: &scene_marks::Rect| x >= view.x0 && x <= view.x1 && y >= view.y0 && y <= view.y1;
-    let across = prev.scrolls.iter().filter(|s| inside(&s.view) && s.across > s.view.width() + 1.0).min_by(|a, b| (a.view.width() * a.view.height()).total_cmp(&(b.view.width() * b.view.height())));
+    let point = scene_marks::Point::new(at.x - origin.x, at.y - origin.y);
+    let inside = |id| prev.shown(id).is_some_and(|view| view.contains(point));
+    let across = prev.scrolls.iter().rev().find(|s| inside(s.id) && s.across > s.view.width());
     if let (Some(scrolled), true) = (across, sideways.abs() > f32::EPSILON) {
         let most = (scrolled.across - scrolled.view.width()).max(0.0);
         super::build::set_offset(ctx, super::layout::across_id(scrolled.id), (scrolled.offset_across - sideways).clamp(0.0, most));
@@ -237,12 +235,24 @@ fn wheel(ctx: &egui::Context, prev: &Laid, origin: egui::Pos2, layer: egui::Laye
     if delta.abs() <= f32::EPSILON {
         return;
     }
-    let target = prev.scrolls.iter().filter(|s| inside(&s.view) && s.content > s.view.height() + 1.0).min_by(|a, b| (a.view.width() * a.view.height()).total_cmp(&(b.view.width() * b.view.height())));
+    let target = prev.scrolls.iter().rev().find(|s| {
+        inside(s.id) && if delta > 0.0 { s.offset > 0.0 } else { s.offset < s.content - s.view.height() }
+    });
     if let Some(scrolled) = target {
         let most = (scrolled.content - scrolled.view.height()).max(0.0);
         super::build::set_offset(ctx, scrolled.id, (scrolled.offset - delta).clamp(0.0, most));
         ctx.input_mut(|input| input.smooth_scroll_delta.y = 0.0);
         ctx.request_repaint();
+    }
+}
+
+fn drag_rails(ctx: &egui::Context, prev: &Laid, kit: &Kit, origin: egui::Pos2) {
+    for (scroll, rail) in prev.rails(&kit.frame) {
+        if let Some(response) = ctx.read_response(scroll.with("scrollbar"))
+            && let Some(offset) = kit_ui::rail_offset(&response, &rail, origin)
+        {
+            super::build::set_offset(ctx, scroll, offset);
+        }
     }
 }
 
@@ -276,7 +286,10 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
     let viewport = ctx.content_rect();
     let origin = place(estimated);
     let layer = egui::LayerId::new(surface.order, surface.id);
-    wheel(ctx, &prev, origin, layer);
+    if surface.interactable {
+        wheel(ctx, &prev, origin, layer, kit.menu.row_height);
+        drag_rails(ctx, &prev, kit, origin);
+    }
     let slot = reserve(ctx);
     let pad = surface.padding;
     let root = Style {
@@ -302,6 +315,12 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
         let mut menu = Menu::new(ui, kit.clone(), scope, surface.id.with("menu root"), root, Arc::clone(&prev), origin);
         let inner = menu.scroll(surface.id.with("menu scroll"), (max_h - pad.y - pad.y).max(0.0), add);
         let (nodes, scope) = menu.finish();
+        if surface.interactable {
+            for (scroll, rail) in prev.rails(&kit.frame) {
+                let rect = super::egui_rect(rail.hit(kit.frame.click_slop)).translate(origin.to_vec2());
+                ui.interact(rect, scroll.with("scrollbar"), egui::Sense::CLICK | egui::Sense::DRAG);
+            }
+        }
         (inner, nodes, scope)
     });
     let (inner, nodes, scope) = area.inner;

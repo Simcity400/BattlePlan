@@ -88,6 +88,8 @@ pub mod flag {
     pub const TWO_STATE: u8 = 1;
     pub const GRADIENT: u8 = 2;
     pub const GRADIENT_HORIZONTAL: u8 = 4;
+    // Non-gradient fills use the direction bit for stationary grain.
+    pub const GRAIN: u8 = GRADIENT_HORIZONTAL;
     pub const RAMP: u8 = 8;
     pub const SQUARE_TOP_LEFT: u8 = 16;
     pub const SQUARE_TOP_RIGHT: u8 = 32;
@@ -95,6 +97,7 @@ pub mod flag {
     pub const SQUARE_BOTTOM_LEFT: u8 = 128;
     pub const TILED: u8 = SQUARE_TOP_LEFT;
     pub const HATCHED: u8 = GRADIENT;
+    pub const HORIZONTAL_SUBPIXEL: u8 = GRADIENT;
 }
 
 #[repr(C)]

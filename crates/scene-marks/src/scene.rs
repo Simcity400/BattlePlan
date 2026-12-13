@@ -1,9 +1,11 @@
 use crate::fault::{Fault, FaultKind, Faults};
-use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRanges, Owner, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
+use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRanges, MarkKind, Owner, SLOT_LIMIT, SceneBuilder, Stamp, ranges};
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
 use crate::{BandEdges, Key, Nudge, Point, Rect, Transform, Tween, Wave};
+
+mod numbers;
 
 fn fresh_epoch() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -102,7 +104,7 @@ struct MarkState {
     pool: Vec<u32>,
     group: Option<Key>,
     slot: u16,
-    text: bool,
+    kind: MarkKind,
     exiting: bool,
     seen: u64,
     at: u32,
@@ -125,7 +127,7 @@ impl MarkState {
 
     fn need(&self) -> u32 {
         let len = self.len().max(self.floor);
-        len + if self.text { len / 4 + 2 } else { 0 }
+        len + if self.kind == MarkKind::Shape { 0 } else { len / 4 + 2 }
     }
 
     fn preferred(&self) -> u32 {
@@ -220,6 +222,7 @@ pub struct Scene {
     need: usize,
     slots: Vec<Option<SlotState>>,
     moving: Vec<u16>,
+    numbers: numbers::Numbers,
     active_slots: usize,
     slot_index: KeyMap<u16>,
     slot_free: Vec<u16>,
@@ -318,6 +321,7 @@ impl Scene {
             need: 0,
             slots: vec![None],
             moving: Vec::new(),
+            numbers: numbers::Numbers::default(),
             active_slots: 0,
             slot_index: KeyMap::default(),
             slot_free: Vec::new(),
@@ -427,6 +431,7 @@ impl Scene {
         let mut in_place = true;
         let ends = build.ends();
         self.faults.clone_from(&build.faults);
+        let advancing = matches!((self.clock, build.clock), (Some(old), Some(new)) if new > old);
         self.clock = build.clock;
         self.resolved = std::cell::OnceCell::new();
         let Build { marks: built, records, items: built_items, fresh, .. } = &*build;
@@ -436,16 +441,17 @@ impl Scene {
             for m in &built[ranges(built_items, ends, ii).marks] {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
-            let text = m.text;
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, text, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false, owner: None, laid: None });
-            let kept_len = st.pool.len().min(recs.len()) as u32;
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, kind: m.kind, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false, owner: None, laid: None });
+            let outgoing = self.numbers.update(m, st, &self.pool, recs, advancing);
+            let len = recs.len() + outgoing.len();
+            let kept_len = st.pool.len().min(len) as u32;
             let placed = st.at != UNPLACED;
             let before = if placed { st.need() as usize } else { 0 };
-            while st.pool.len() > recs.len() {
+            while st.pool.len() > len {
                 let i = st.pool.pop().expect("pool index");
                 self.free.push(i);
             }
-            while st.pool.len() < recs.len() {
+            while st.pool.len() < len {
                 let i = match self.free.pop() {
                     Some(i) => i,
                     None => {
@@ -455,7 +461,7 @@ impl Scene {
                 };
                 st.pool.push(i);
             }
-            for (&i, r) in st.pool.iter().zip(recs) {
+            for (&i, r) in st.pool.iter().zip(recs.iter().chain(outgoing)) {
                 let mut r = *r;
                 r.slot = self.slot_map[usize::from(r.slot)];
                 let cur = &mut self.pool[i as usize];
@@ -466,7 +472,7 @@ impl Scene {
             }
             st.group = group;
             st.slot = slot;
-            st.text = m.text;
+            st.kind = m.kind;
             st.owner = m.owner;
             st.laid = m.laid;
             st.exiting = false;
@@ -714,7 +720,7 @@ impl Scene {
                 }
             } else {
                 let st = self.marks.remove(&key).expect("retained mark");
-                self.give_back(st);
+                self.give_back(key, st);
             }
         }
         if head.is_empty() && anchors.is_empty() {
@@ -1020,6 +1026,7 @@ impl Scene {
             let alive = st.slot == 0 || slots[usize::from(st.slot)].is_some();
             if !alive {
                 let st = marks.remove(key).expect("retained mark");
+                self.numbers.active.remove(key);
                 if st.at != UNPLACED {
                     *need -= st.need() as usize;
                 }
@@ -1034,7 +1041,8 @@ impl Scene {
         });
     }
 
-    fn give_back(&mut self, st: MarkState) {
+    fn give_back(&mut self, key: Key, st: MarkState) {
+        self.numbers.active.remove(&key);
         if st.at != UNPLACED {
             self.need -= st.need() as usize;
             let end = (st.at + st.shown).min(self.order.len() as u32);
@@ -1052,7 +1060,7 @@ impl Scene {
         for key in keys.keys() {
             if let Some(st) = self.marks.remove(key) {
                 slots.push(st.slot);
-                self.give_back(st);
+                self.give_back(*key, st);
             }
         }
         self.fading.retain(|f| !slots.contains(&f.hit.slot));
@@ -1206,7 +1214,7 @@ impl Scene {
     }
 
     pub fn is_settled(&self) -> bool {
-        self.moving.iter().all(|&i| {
+        self.numbers.active.is_empty() && self.moving.iter().all(|&i| {
             #[cfg(test)]
             crate::work::add(&crate::work::MOTION_VISITS, 1);
             self.slots[usize::from(i)].as_ref().is_none_or(|s| s.rate == 0.0)
@@ -1333,16 +1341,17 @@ impl Scene {
                 let st = &self.marks[key];
                 let Some(o) = st.owner else { continue };
                 let start = owned.pool.len() as u32;
-                for &i in &st.pool {
+                let current = self.numbers.current(*key, st);
+                for &i in current {
                     let slot = usize::from(self.pool[i as usize].slot);
                     if slot >= owned.slot_used.len() {
                         owned.slot_used.resize(slot + 1, false);
                     }
                     owned.slot_used[slot] = true;
                 }
-                owned.pool.extend_from_slice(&st.pool);
+                owned.pool.extend_from_slice(current);
                 let idx = owned.regions.len() as u32;
-                owned.regions.push(Region { target: o.key, reach: o.reach, laid: st.laid, start, len: st.pool.len() as u32 });
+                owned.regions.push(Region { target: o.key, reach: o.reach, laid: st.laid, start, len: current.len() as u32 });
                 let prev = owned.target_head.insert(o.key, idx).unwrap_or(u32::MAX);
                 owned.target_next.push(prev);
             }
@@ -1836,10 +1845,11 @@ impl Scene {
 }
 
 fn keep_glyph(r: &Record, last: &mut Option<(u16, u16, u8, [u32; 4])>) -> bool {
+    use crate::record::flag;
     if r.kind != crate::record::kind::GLYPH {
         return true;
     }
-    let key = (r.slot, r.clip, r.flags & crate::record::flag::TWO_STATE, [r.a[0].to_bits(), r.a[1].to_bits(), r.f[0].to_bits(), r.f[1].to_bits()]);
+    let key = (r.slot, r.clip, r.flags & (flag::TWO_STATE | flag::HORIZONTAL_SUBPIXEL), [r.a[0].to_bits(), r.a[1].to_bits(), r.f[0].to_bits(), r.f[1].to_bits()]);
     if *last == Some(key) {
         return false;
     }

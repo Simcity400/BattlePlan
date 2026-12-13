@@ -197,8 +197,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     let chosen = options.countries(COUNTRIES.name);
     let filter_slots: BTreeSet<u32> = chosen.iter().flat_map(|tag| labels.slots(tag)).filter_map(|slot| u32::try_from(slot).ok()).collect();
 
-    let figures: Vec<Fixed> = (0..state.table.rows().len()).flat_map(|at| [amount_col, threshold_col].map(|c| state.table.cell(at, c).value().and_then(Value::measured))).flatten().collect();
-    let (whole, compact) = (shared_form(figures.iter().copied(), &amounts_format(), false), shared_form(figures, &amounts_format(), true));
+    let whole = shared_form(&amounts_format(), false);
+    let compact = shared_form(&amounts_format(), true);
     let mut rows: Vec<Row> = Vec::new();
     for (at, row) in state.table.rows().iter().enumerate() {
         if matches!(state.table.cell(at, to_col), Cell::Empty) {

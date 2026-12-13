@@ -4,6 +4,8 @@ The desktop app keeps three user documents in its config folder: settings (`sett
 
 Campaign notes share presentation choices across recordings of one campaign. A chosen history parent belongs to one recording because run numbers start over in a new file. Its key pairs the child run with a digest of the first capture cursor’s session, source and capture number. The source includes the recorder’s nonce, so a fresh file in the same game process has its own key. Appending hours, renaming the file and refreshing analytics preserve that cursor. With no cursor, choices apply only to the same revision. The app restores only offered parents and reports choices it cannot match, including earlier keys with no recording identity.
 
+A sidebar pin belongs to a single recording. Several files in the archive can share a campaign ID, so each campaign's notes keep the paths of its pinned files. A successful rename in the app moves the pin to the path the filesystem returned.
+
 None of these documents shipped. The four public releases (`v0.1.1-nightly.20261123.4113` through `.20261128.5145`) predate `app-state` entirely, so every earlier settings, pages and campaign-notes version was written only by unreleased builds.
 
 What those four releases did write stays where it is, and the desktop reads only what it can read in its released form:

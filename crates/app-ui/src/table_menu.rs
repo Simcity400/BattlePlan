@@ -3,9 +3,10 @@ use scene_style::TypeRole;
 use widget_models::table::{BarsMode, Choices, Density, Menu};
 
 use app_base::ui_types::Act;
-use crate::components::{Availability, Kind, Size};
+use crate::components::{self as kit_ui, Availability, Kind, Size};
+use crate::icons::Icon;
 use crate::menu::build::Segments;
-use crate::menu::{self, Look, build};
+use crate::menu::{self, build};
 
 pub const BARS: &str = "Bars Behind Figures";
 pub const ROW_HEIGHT: &str = "Row Height";
@@ -16,9 +17,9 @@ pub const ROWS: &str = "Rows";
 pub const DRAG: &str = "Drag To Reorder";
 pub const RESET_ORDER: &str = "Reset Order";
 pub const RANK_CHANGES: &str = "Rank Changes";
-pub const ALWAYS: &str = "Always";
+pub const ALWAYS: &str = "Always Shown";
 pub const NAMES: &str = "Names";
-pub const NO_ROOM: &str = "No Room";
+pub const NO_ROOM: &str = "Widen the widget to show this column";
 
 pub const BARS_CHOICES: [(BarsMode, &str); 3] = [(BarsMode::All, "Every Column"), (BarsMode::Sorted, "Sorted Column"), (BarsMode::Off, "Off")];
 pub const ROW_HEIGHTS: [(Density, &str); 3] = [(Density::Compact, "Compact"), (Density::Normal, "Default"), (Density::Comfortable, "Comfortable")];
@@ -53,26 +54,24 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
     m.separator();
     m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(m.kit.menu.gap) }, |m| {
         m.label(COLUMNS, c.group_font, c.group_ink, false);
-        if menu.order_changed && m.button_as(id.with("reset order"), Kind::Quiet, Size::Small, None, RESET_ORDER, true).clicked() {
+        if menu.order_changed && m.icon_button(id.with("reset order"), Icon::Undo, RESET_ORDER, false, Availability::Open).clicked() {
             acts.push(put(menu, set, menu.choices().reset_order()));
         }
     });
-    padded(m, |m| m.note(DRAG));
     let list = id.with("list");
     let mut lifted = None;
     let mut rows = Vec::with_capacity(menu.columns.len());
     let top = m.prev_rect(list).map(|rect| rect.top());
-    m.hit(list, Look::Bare, egui::Sense::hover(), build::column(0.0), |m, _| {
+    let container = m.keyed(list, build::column(0.0), menu::Kind::Box);
+    m.inside(container, |m| {
         for (at, column) in menu.columns.iter().enumerate() {
             let label = &*column.label;
             let key = egui::Id::new(("table column", &*column.key));
-            let (rect, handle) = line(m, key, label, Some(!column.locked), |m| {
+            let (rect, handle) = line(m, key, label, column.locked, |m| {
                 if column.cramped {
-                    m.text(NO_ROOM, TypeRole::Label, m.kit.c.overlay_quiet_ink);
+                    m.status_icon(key.with("cramped"), Icon::Info, NO_ROOM);
                 }
-                if column.locked {
-                    m.text(ALWAYS, TypeRole::Label, m.kit.c.overlay_quiet_ink);
-                } else if let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
+                if !column.locked && let Some(shown) = m.switch(key.with("shown"), column.shown, &column_switch(label, column.shown), Availability::Open).to {
                     acts.push(put(menu, set, menu.shown(&column.key, shown)));
                 }
             });
@@ -176,20 +175,22 @@ pub fn table(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn
     }
 }
 
-fn line(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, grip: Option<bool>, controls: impl FnOnce(&mut menu::Menu<'_>)) -> (Option<egui::Rect>, Option<egui::Response>) {
+fn line(m: &mut menu::Menu<'_>, id: egui::Id, label: &str, locked: bool, controls: impl FnOnce(&mut menu::Menu<'_>)) -> (Option<egui::Rect>, Option<egui::Response>) {
     let rect = m.prev_rect(id);
     let (handle, ()) = m.setting_row_with(
         id,
         label,
         false,
         |m| {
-            grip.and_then(|movable| {
-                let handle = m.grip(id.with("grip"), &drag_handle(label), if movable { Availability::Open } else { Availability::Held("") });
-                if handle.hovered() || handle.dragged() {
-                    handle.ctx.set_cursor_icon(if handle.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
-                }
-                movable.then_some(handle)
-            })
+            if locked {
+                m.status_icon(id.with("locked"), Icon::Lock, ALWAYS);
+                return None;
+            }
+            let handle = m.grip(id.with("grip"), &drag_handle(label), Availability::Open);
+            if handle.hovered() || handle.dragged() {
+                handle.ctx.set_cursor_icon(if handle.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            }
+            Some(kit_ui::reason_tip(handle, &m.kit, DRAG))
         },
         controls,
     );

@@ -636,16 +636,17 @@ fn the_playback_strip_mutes_and_unmutes_the_map() {
     app_shell::install();
     let (mut app, _, _) = ready_map_app();
     let mut chrome = offscreen_chrome();
-    run_chrome(&mut chrome, &app, None, Vec::new());
-    let mute = click_node(&chrome, app_shell::chrome::MUTE);
-    let acts = run_chrome(&mut chrome, &app, None, vec![mute]);
-    apply_acts(&mut app, acts);
-    assert!(app.settings().value().map.muted, "the map is muted");
+    assert!(app.settings().value().map.muted, "the page map starts muted");
     run_chrome(&mut chrome, &app, None, Vec::new());
     let unmute = click_node(&chrome, app_shell::chrome::UNMUTE);
     let acts = run_chrome(&mut chrome, &app, None, vec![unmute]);
     apply_acts(&mut app, acts);
     assert!(!app.settings().value().map.muted);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let mute = click_node(&chrome, app_shell::chrome::MUTE);
+    let acts = run_chrome(&mut chrome, &app, None, vec![mute]);
+    apply_acts(&mut app, acts);
+    assert!(app.settings().value().map.muted);
 }
 
 fn labelled(chrome: &Chrome, text: &str) -> bool {
@@ -797,6 +798,31 @@ fn a_frame_where_only_the_playhead_moved_redraws_the_date_and_the_cursor_alone_w
     assert!(playhead[0].shaped <= 2 && playhead[0].tessellated * 10 < full[0].tessellated, "{playhead:?} against a full pass {full:?}");
 }
 
+fn a_playback_button_keeps_its_hint_when_the_playhead_moves_without_input() {
+    app_shell::install();
+    let mut chrome = offscreen_chrome();
+    let mut app = playing_page(5, 0);
+    settled(&mut chrome, &app);
+    let pause = chrome
+        .tree()
+        .into_iter()
+        .find(|node| node.role == "Button" && node.label.as_deref() == Some(app_shell::chrome::PAUSE))
+        .and_then(|node| node.bounds)
+        .expect("the pause button");
+    run_chrome(&mut chrome, &app, None, vec![egui::Event::PointerMoved(pause.center())]);
+    let hint = chrome.menus().iter().find(|sheet| sheet.layer.order == egui::Order::Tooltip).expect("a hint on hover").id;
+    let mut reused = false;
+    for _ in 0..30 {
+        app.step(AppEvent::Tick(1.0 / 60.0));
+        run_chrome(&mut chrome, &app, None, Vec::new());
+        reused |= chrome.work().passes == 0;
+        assert!(chrome.menus().iter().any(|sheet| sheet.id == hint), "the hint stays visible through playback");
+    }
+    assert!(reused, "a stationary hint allows the chrome to reuse its frame");
+    run_chrome(&mut chrome, &app, None, vec![egui::Event::PointerGone]);
+    assert!(!chrome.menus().iter().any(|sheet| sheet.id == hint), "the hint leaves with its pointer");
+}
+
 struct Arriving(u64);
 
 impl widget_core::art::ArtAtlas for Arriving {
@@ -850,7 +876,7 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
     run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
     let exit = button_id(&chrome, EXIT_FULL_SCREEN).expect("the top edge brings the overlay with Exit Full Screen");
-    for label in [app_shell::chrome::PLAY, app_shell::map_gear::MAP_SETTINGS, FLY, app_shell::chrome::MUTE] {
+    for label in [app_shell::chrome::PLAY, app_shell::map_gear::MAP_SETTINGS, FLY, app_shell::chrome::UNMUTE] {
         assert!(button_id(&chrome, label).is_some(), "the overlay holds {label}");
     }
     assert!(chrome.tree().iter().any(|node| node.role == "Slider" && node.label.as_deref() == Some(app_shell::overlay::CAMPAIGN_TIMELINE)), "and the compact scrubber, a slider named Campaign Timeline");
@@ -921,10 +947,11 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
     let map = app.map().state().clone();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
-    let shown = |loading: Option<String>| app_shell::chrome::PopOutShown {
+    let mut shown = app_shell::chrome::PopOutShown {
         app: &app,
+        time: 0.0,
         map: Some(&map),
-        loading,
+        loading: Some("Rivers, Trees".into()),
         pane_cut: None,
         access: None,
         ring: None,
@@ -935,10 +962,11 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
     };
     let mut chrome = offscreen_chrome();
     let in_bar = |chrome: &Chrome| chrome.menus().iter().flat_map(|sheet| sheet.laid.items.iter()).any(|placed| matches!(&placed.kind, Kind::Text { text, .. } if text == app_shell::map::LOADING_MAP));
-    let mut out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], (1.0, 1.0), true);
+    let mut out = chrome.run_popout(&shown, Vec::new(), [1280, 800], (1.0, 1.0), true);
     let mut plate = None;
     for _ in 0..40 {
-        out = chrome.run_popout(&shown(Some("Rivers, Trees".into())), Vec::new(), [1280, 800], (1.0, 1.0), true);
+        shown.time += 1.0 / 60.0;
+        out = chrome.run_popout(&shown, Vec::new(), [1280, 800], (1.0, 1.0), true);
         if let Some(update) = out.platform.accesskit_update.as_ref() {
             plate = update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::ProgressIndicator && node.label().as_deref() == Some(app_shell::map::LOADING_MAP)).and_then(|(_, node)| node.bounds()).or(plate);
         }
@@ -950,15 +978,17 @@ fn a_loading_pop_out_shows_its_loading_state_centred_in_its_map_area_and_nothing
     assert!(plate.y0 as f32 >= out.central.top(), "and never in its bar");
 }
 
-fn the_pop_out_s_full_screen_plate_brings_the_map_back() {
+fn the_pop_out_handles_header_input_full_screen_and_failure_actions() {
     app_shell::install();
+    use app_shell::chrome::WindowAsk;
     use app_state::map::PopOutEvent;
     let (app, _, _) = ready_map_app();
     let map = app.map().state().clone();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
-    let shown = app_shell::chrome::PopOutShown {
+    let mut shown = app_shell::chrome::PopOutShown {
         app: &app,
+        time: 0.0,
         map: Some(&map),
         loading: None,
         pane_cut: None,
@@ -966,22 +996,67 @@ fn the_pop_out_s_full_screen_plate_brings_the_map_back() {
         ring: None,
         map_inputs: app_shell::map_gear::Inputs { game: &game, countries: &[], mods: &mods },
         flag: None,
-        full_screen: true,
+        full_screen: false,
         maximised: false,
     };
     let mut chrome = offscreen_chrome();
-    let find = |out: &app_shell::chrome::Out| {
-        out.platform.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label().as_deref() == Some(app_shell::map::BRING_BACK)).map(|(id, _)| *id))
+    for (maximised, expected) in [(false, WindowAsk::Maximise), (true, WindowAsk::Restore)] {
+        shown.maximised = maximised;
+        shown.time += 1.0;
+        let mut frame = |events| {
+            shown.time += 1.0 / 144.0;
+            chrome.run_popout(&shown, events, [1280, 800], (1.0, 1.0), true)
+        };
+        frame(Vec::new());
+        frame(Vec::new());
+        let bar_height = frame(Vec::new()).central.top();
+        let pos = egui::pos2(640.0, if maximised { 1.0 } else { bar_height * 0.5 });
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(vec![egui::Event::PointerMoved(pos), press(true)]);
+        assert!(frame(vec![press(false)]).acts.is_empty());
+        for _ in 0..24 {
+            frame(Vec::new());
+        }
+        frame(vec![press(true)]);
+        assert_eq!(frame(vec![press(false)]).acts, [Act::Window(expected)], "a header double click at {pos:?}");
+        if !maximised {
+            let edge = egui::pos2(1278.0, 400.0);
+            let down = egui::Event::PointerButton { pos: edge, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+            let mut acts = frame(vec![egui::Event::PointerMoved(edge), down]).acts;
+            let moved = edge - egui::vec2(24.0, 0.0);
+            acts.extend(frame(vec![egui::Event::PointerMoved(moved)]).acts);
+            assert_eq!(acts, [Act::Window(WindowAsk::Resize(winit::window::ResizeDirection::East))]);
+            frame(vec![egui::Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        }
+    }
+    shown.full_screen = true;
+    let find = |out: &app_shell::chrome::Out, label: &str| {
+        out.platform.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label().as_deref() == Some(label)).map(|(id, _)| *id))
     };
+    let click = |target_node| egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None });
     chrome.run_popout(&shown, Vec::new(), [1280, 800], (1.0, 1.0), true);
     let mut back = None;
     for events in [vec![egui::Event::PointerMoved(egui::pos2(640.0, 1.0))], Vec::new(), Vec::new(), Vec::new()] {
-        back = find(&chrome.run_popout(&shown, events, [1280, 800], (1.0, 1.0), true)).or(back);
+        shown.time += 1.0 / 60.0;
+        back = find(&chrome.run_popout(&shown, events, [1280, 800], (1.0, 1.0), true), app_shell::map::BRING_BACK).or(back);
     }
     let back = back.expect("the pop-out's full-screen plate holds Bring Map Back");
-    let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: back, data: None });
-    let acts = chrome.run_popout(&shown, vec![click], [1280, 800], (1.0, 1.0), true).acts;
+    let acts = chrome.run_popout(&shown, vec![click(back)], [1280, 800], (1.0, 1.0), true).acts;
     assert!(acts.iter().any(|act| matches!(act, Act::App(event) if matches!(&**event, AppEvent::PopOut(PopOutEvent::Close)))), "Bring Map Back on the plate closes the pop-out and brings the map back: {acts:?}");
+
+    let why = "Map unavailable.\nNo content was found.";
+    let failed = app_state::map::MapView::Failed { camera: app.map().camera().clone(), showing: app.map().showing().unwrap().clone(), why: why.to_owned() };
+    shown.full_screen = false;
+    shown.map = Some(&failed);
+    let mut frame = |events| {
+        shown.time += 1.0 / 60.0;
+        chrome.run_popout(&shown, events, [1280, 800], (1.0, 1.0), true)
+    };
+    let details = (0..8).find_map(|_| find(&frame(Vec::new()), "Details")).expect("details of a map failure");
+    frame(vec![click(details)]);
+    let copy = (0..8).find_map(|_| find(&frame(Vec::new()), app_shell::chrome::COPY_DETAILS)).expect("the open details can be copied");
+    let copied = frame(vec![click(copy)]);
+    assert!(copied.platform.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == why)), "the pop-out sends its failure details to the clipboard");
 }
 
 #[test]
@@ -994,11 +1069,12 @@ fn camera_mode_focus_recapture_full_screen_and_pop_out_controls() {
     opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture();
     the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_map_and_the_page_reads_as_a_plate();
     full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_edge_with_exit();
-    the_pop_out_s_full_screen_plate_brings_the_map_back();
+    the_pop_out_handles_header_input_full_screen_and_failure_actions();
 }
 
 #[test]
 fn map_settings_popover_playback_strip_loading_and_chrome_cache() {
+    a_playback_button_keeps_its_hint_when_the_playhead_moves_without_input();
     the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_writes_the_one_global_setting();
     keys_move_and_toggle_in_the_map_settings_popover_and_esc_hands_focus_back_to_the_gear();
     a_map_setting_that_fails_to_save_names_itself_on_the_settings_page_and_try_again_writes_it_again();

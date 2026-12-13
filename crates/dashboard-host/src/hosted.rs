@@ -286,6 +286,7 @@ pub trait PanelControls: Sync {
     fn lanes_shown(&self, panel: &dyn Any) -> Option<usize>;
     fn table_menu(&self, panel: &dyn Any) -> Option<widget_models::table::Menu>;
     fn table_saved(&self, panel: &dyn Any) -> Option<widget_models::table::Saved>;
+    fn column_resize_cursor(&self, panel: &dyn Any) -> bool;
     fn hovered_table_detail(&self, panel: &dyn Any) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)>;
     fn chart_stats(&self, panel: &dyn Any) -> Option<(usize, u64)>;
 }
@@ -384,7 +385,7 @@ fn project_with<M>(
     hour: i32,
     project: impl FnOnce(&Options, &Content, &Beside<'_>, i32) -> Result<M, Blocked>,
 ) -> (Result<M, Blocked>, Work) {
-    let beside = Beside::with_windows(reads, sides, window_reads, windows);
+    let beside = Beside::with_windows(reads, sides, window_reads, windows).for_options(options);
     let series = view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
     let mut work = Work { projections: 1, ..Work::default() };
     if series && !steps && let Some(state) = content.table() {
@@ -612,6 +613,11 @@ where
         self.jobs.iter().any(Job::landed)
     }
 
+    fn input_context<'a>(&self, cx: &Ctx<'a>) -> Ctx<'a> {
+        let country_history = self.presentation.over_time.filter(|_| self.panel.drilling().steps.is_empty()).map(|view| (view, views::common::COUNTRIES.name));
+        Ctx { country_history, ..*cx }
+    }
+
     fn sync_drill(&mut self) {
         let drilling = self.panel.drilling();
         let drilled = views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() };
@@ -801,7 +807,7 @@ where
             return Stepped::Off;
         }
         let began = dashboard_engine::page::now();
-        let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside);
+        let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside).for_options(&self.options);
         let projection = &mut self.projection;
         let options = &self.options;
         let work = &mut self.work;
@@ -1071,6 +1077,7 @@ where
         if self.presentation != presentation {
             self.controls.present(&mut self.panel, &self.presentation, &presentation);
             self.panel.set_zoom(presentation.zoom_scale());
+            self.panel.set_footers(presentation.footers);
             if presentation.root != self.presentation.root {
                 self.panel.set_root(&presentation.root);
             }
@@ -1117,7 +1124,9 @@ where
     }
 
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
-        self.panel.activate(cx, key)
+        let intents = self.panel.activate(&self.input_context(cx), key);
+        self.sync_drill();
+        intents
     }
 
     fn beside(&mut self, at: usize, sided: Sided) {
@@ -1365,7 +1374,7 @@ where
         let settle = if cut { fades.enter.max(fades.exit) } else { 0.0 };
         let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut || clock.reset, ..clock };
         self.posed = pose.fraction;
-        self.work.posed += u64::from(self.panel.pose(cx, &pose));
+        self.work.posed += u64::from(self.panel.pose(&self.input_context(cx), &pose));
         self.panel.set_jump_hours(cx.tokens.followers.rank_cue.jump_hour_count);
         if self.panel.take_kept_moved() {
             self.sync_drill();
@@ -1382,6 +1391,7 @@ where
     }
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
+        let cx = &self.input_context(cx);
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
         let before = self.panel.state().clone();
@@ -1443,11 +1453,7 @@ where
 
     fn tooltip(&self) -> Option<Tooltip> {
         let rect = self.placement.rect;
-        let click = |click: Option<widget_core::tooltip::Click>| match click {
-            Some(widget_core::tooltip::Click::Country) if self.presentation.over_time => Some(widget_core::tooltip::Click::OverTime),
-            click => click,
-        };
-        self.panel.tooltip().map(|tip| Tooltip { anchor: Rect::new(tip.anchor.x0 + rect.x0, tip.anchor.y0 + rect.y0, tip.anchor.x1 + rect.x0, tip.anchor.y1 + rect.y0), click: click(tip.click), ..tip })
+        self.panel.tooltip().map(|tip| Tooltip { anchor: Rect::new(tip.anchor.x0 + rect.x0, tip.anchor.y0 + rect.y0, tip.anchor.x1 + rect.x0, tip.anchor.y1 + rect.y0), ..tip })
     }
 
     fn wants(&self) -> &[(std::sync::Arc<str>, scene_marks::ArtSize)] {
@@ -1527,6 +1533,10 @@ where
 
     fn table_saved(&self) -> Option<widget_models::table::Saved> {
         self.controls.table_saved(&self.panel)
+    }
+
+    fn column_resize_cursor(&self) -> bool {
+        self.controls.column_resize_cursor(&self.panel)
     }
 
     fn hovered_table_detail(&self) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)> {

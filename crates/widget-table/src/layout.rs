@@ -79,7 +79,7 @@ pub const REMOVE: &str = "Remove";
 pub const COMPARE: &str = "Compare";
 pub const COMPARING: &str = "Comparing";
 
-pub const CHOOSE_COLUMNS: &str = "Hidden For Room \u{b7} Choose Columns In Settings";
+pub const CHOOSE_COLUMNS: &str = "Choose columns in Widget Settings";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct More {
@@ -103,9 +103,14 @@ fn chip_label(count: usize, terse: bool) -> String {
     if terse { terse_label(count) } else { widget_core::paint::more_label(count) }
 }
 
+fn chip_width(text: f32, cx: &Ctx<'_>) -> f32 {
+    let pad = cx.space(scene_style::SpaceRole::Xs);
+    (text + pad + pad).ceil().max(cx.styles.table.action_height)
+}
+
 fn chip_room(count: usize, terse: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    (cx.text.width(&chip_label(count, terse), &cx.ty(st.head_font)) + st.action_pad_x + st.action_pad_x + st.cell_pad_x).ceil()
+    chip_width(cx.text.width(&chip_label(count, terse), &cx.ty(st.head_font)), cx) + st.row_margin_x
 }
 
 pub fn more_room(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, f32) {
@@ -117,7 +122,7 @@ fn more(fit: &Fit, row: Rect, terse: bool, pane: &PaneGeo, cx: &Ctx<'_>) -> More
     let st = &cx.styles.table;
     let count = fit.hidden.len();
     let text = cx.shape(&chip_label(count, terse), st.head_font, None);
-    let width = text.width + st.action_pad_x + st.action_pad_x;
+    let width = chip_width(text.width, cx);
     let height = st.action_height.min(row.height());
     let x1 = pane.x + pane.width - st.row_margin_x;
     let y0 = (row.y0 + f32::midpoint(row.height(), -height)).round();
@@ -131,33 +136,6 @@ fn pane_title(model: &TableModel, index: usize, room: f32, names: FlagSet, cx: &
         let ink = if f.look.is_missing() { cx.ink(st.secondary_ink) } else { cx.ink(st.primary_ink) };
         (cx.fit_name(&f.drawn, TypeRole::BodyStrong, room - st.flag_w - st.flag_gap, pane.art.as_ref().is_some_and(Art::is_flag), names), pane.art.clone(), ink)
     })
-}
-
-pub fn in_view(model: &TableModel, l: &TableLayout) -> Option<(usize, usize)> {
-    let ([pane], [kept]) = (l.panes.as_slice(), l.kept.as_slice()) else { return None };
-    if crate::feed::of(model).is_some() || l.extent <= l.viewport {
-        return None;
-    }
-    let counted = |i: usize| {
-        let x = &l.order.lines[pane.line(i)];
-        x.is_row() && x.level <= 1 && !model.rows.info(x.row as usize).total
-    };
-    let top = l.top.map_or(usize::MAX, |t| t as usize);
-    let geo = &pane.geo;
-    let first = geo.first_below(l.scroll);
-    let end = first + (first..geo.count).take_while(|&i| geo.top(i) < l.scroll + l.whole).count();
-    let covered = kept.map(|(at, ..)| at);
-    let (mut seen, mut position) = (None::<(usize, usize)>, 0usize);
-    for i in (0..end).filter(|&i| counted(i)) {
-        position += 1;
-        if i >= first && Some(i) != covered && position <= top {
-            seen = Some(seen.map_or((position, position), |(a, _)| (a, position)));
-        }
-    }
-    let held = position + (end..geo.count).filter(|&i| counted(i)).count();
-    let (newer, older) = model.spec().paged.map_or((0, 0), |p| (usize::try_from(p.newer).unwrap_or(usize::MAX), usize::try_from(p.older).unwrap_or(usize::MAX)));
-    let all = held.min(top).saturating_add(newer).saturating_add(older);
-    seen.filter(|&(a, b)| b + 1 - a < all).map(|(a, b)| (a.saturating_add(newer), b.saturating_add(newer)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -187,6 +165,14 @@ pub fn newest(model: &TableModel) -> Option<i32> {
 }
 
 impl TableState {
+    pub fn resize_column(&self) -> Option<&str> {
+        match (&self.resizing, &self.list.hover) {
+            (Some(drag), _) => Some(&drag.column),
+            (_, Some(TableTarget::Edge(key))) => Some(key),
+            _ => None,
+        }
+    }
+
     pub fn saved(&self) -> crate::choices::Saved {
         crate::choices::Saved { choices: self.choices.clone(), sort: self.sort.clone() }
     }
@@ -201,12 +187,13 @@ pub struct Resize {
     pub column: Arc<str>,
     pub from: f32,
     pub width: f32,
+    pub before: Arc<Choices>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     Band { rect: Rect, role: ColourRole },
-    Fill { rect: Tween<Rect>, colour: Color, radius: f32, eased: bool },
+    Fill { rect: Tween<Rect>, colour: Color, radius: f32, is_bar: bool },
     Ring { rect: Rect, colour: Color, width: f32, radius: f32 },
     Focus { rect: Rect },
     Rule { rect: Rect, role: ColourRole },
@@ -405,10 +392,6 @@ impl PaneGeo {
     }
 }
 
-fn topped(model: &TableModel, state: &TableState) -> bool {
-    state.top.or(model.spec().top).is_some()
-}
-
 fn partial_reasons(cell: &TableCell) -> Vec<&widget_core::Reason> {
     match cell {
         TableCell::Text(widget_core::TextValue::Partial { reason, .. }, _) => vec![reason],
@@ -426,51 +409,27 @@ fn partial_reasons(cell: &TableCell) -> Vec<&widget_core::Reason> {
     }
 }
 
-fn part_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option<Arc<str>> {
+fn fitted_foot(model: &TableModel, state: &TableState, top: Option<u32>, fit: &Fit, rows: &[usize]) -> Option<widget_core::frame::Foot> {
+    if crate::feed::of(model).is_some() {
+        return None;
+    }
     let store = &model.rows;
-    widget_core::frame::part_reasons(rows.flat_map(|r| store.cells(r).iter().flat_map(partial_reasons)))
-}
-
-fn dash_of_rows(model: &TableModel, rows: impl Iterator<Item = usize>) -> Option<Arc<str>> {
-    let store = &model.rows;
-    let said = |cell: &TableCell| cell.shown_values().any(|v| !matches!(v, widget_core::Value::NotRecorded(_)));
-    let width = (0..store.len()).map(|r| store.cells(r).len()).max().unwrap_or(0);
-    let keyed: Vec<bool> = (0..width).map(|c| (0..store.len()).any(|r| store.cells(r).get(c).is_some_and(said))).collect();
-    widget_core::frame::not_recorded(rows.flat_map(|r| store.cells(r).iter().enumerate().filter(|&(c, _)| keyed[c]).flat_map(|(_, cell)| cell.shown_values())))
-}
-
-pub fn part_not_recorded(model: &TableModel) -> Option<Arc<str>> {
-    if topped(model, &TableState::default()) {
-        return None;
-    }
-    part_of_rows(model, 0..model.rows.len())
-}
-
-pub fn not_recorded(model: &TableModel) -> Option<Arc<str>> {
-    if topped(model, &TableState::default()) {
-        return None;
-    }
-    dash_of_rows(model, 0..model.rows.len())
-}
-
-pub fn part_in_top(model: &TableModel, state: &TableState, l: &TableLayout) -> Option<(Option<Arc<str>>, Option<Arc<str>>)> {
-    if !topped(model, state) {
-        return None;
-    }
-    let lines = l.panes.iter().flat_map(|p| match &p.pick {
-        Some(pick) => pick.iter().map(|&at| at as usize).collect::<Vec<_>>(),
-        None => p.lines.clone().collect(),
-    });
-    let rows: Vec<usize> = lines.filter_map(|at| l.order.lines.get(at)).filter(|line| line.is_row()).map(|line| line.row as usize).collect();
-    Some((part_of_rows(model, rows.iter().copied()), dash_of_rows(model, rows.into_iter())))
+    let cells = rows.iter().flat_map(|&row| fit.cols.iter().map(move |col| store.cell(row, col.column)));
+    let part = widget_core::frame::part_reasons(cells.flat_map(partial_reasons));
+    let keyed: Vec<_> = fit.cols.iter().filter(|col| {
+        (0..store.len()).any(|row| store.cell(row, col.column).shown_values().any(|v| !matches!(v, widget_core::Value::NotRecorded(_))))
+    }).collect();
+    let figures = rows.iter().flat_map(|&row| keyed.iter().flat_map(move |col| store.cell(row, col.column).shown_values()));
+    let dash = widget_core::frame::not_recorded(figures);
+    (part.is_some() || dash.is_some() || top != state.top.or(model.spec().top)).then(|| widget_core::frame::Foot { part, dash, ..foot_with_top(model, state, top) })
 }
 
 pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot {
-    foot_in_view(model, state, state.top.or(model.spec().top), None)
+    foot_with_top(model, state, state.top.or(model.spec().top))
 }
 
-pub fn foot_in_view(model: &TableModel, state: &TableState, top: Option<u32>, view: Option<(usize, usize)>) -> widget_core::frame::Foot {
-    use widget_core::frame::{Foot, InView, Scope};
+fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> widget_core::frame::Foot {
+    use widget_core::frame::{Foot, Scope};
     let spec = model.spec();
     if model.is_empty() || crate::feed::of(model).is_some() {
         return Foot::total(spec.total.clone());
@@ -487,10 +446,6 @@ pub fn foot_in_view(model: &TableModel, state: &TableState, top: Option<u32>, vi
     let words = match &spec.end_note {
         Some(_) if top != state.top.or(spec.top) => format!("{} \u{b7} {words}", counted_words(model, rows, top)),
         _ => words,
-    };
-    let words = match view {
-        Some((first, last)) => format!("{words} \u{b7} {}", InView { first, last }.words()),
-        None => words,
     };
     let text = match unit.filter(|_| spec.total.is_none()) {
         Some(unit) => format!("{words} \u{b7} {unit}"),
@@ -559,6 +514,7 @@ pub struct TableLayout {
     pub next_scales: Vec<Option<Scale>>,
     pub next_shown: Option<Vec<bool>>,
     pub fit: Fit,
+    pub fitted_foot: Option<widget_core::frame::Foot>,
     pub measured: Vec<usize>,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
@@ -587,6 +543,11 @@ pub struct TableLayout {
 }
 
 impl Placed {
+    pub(crate) fn row_band(&self, pane: &PaneGeo) -> Rect {
+        self.areas.iter().find_map(|(target, rect)| matches!(target, TableTarget::Row(_)).then_some(*rect))
+            .unwrap_or_else(|| Rect::new(pane.x, 0.0, pane.x + pane.width, self.height))
+    }
+
     pub fn cells(&self) -> impl Iterator<Item = &Spoken> {
         self.outs.iter().filter_map(|o| o.spoken.as_ref())
     }
@@ -608,7 +569,10 @@ impl TableLayout {
 
     pub fn row_rect(&self, nav: usize) -> Rect {
         let line = self.nav.get(nav).map(|&(_, line)| line);
-        let (top, h) = self.placed.iter().find(|p| !p.ghost && Some(p.line) == line).map_or_else(|| self.span(nav), |p| (p.top, p.height));
+        if let Some(p) = self.placed.iter().find(|p| !p.ghost && Some(p.line) == line) {
+            return p.row_band(&self.panes[p.pane]).translate(0.0, self.rows_top + p.top - self.scroll);
+        }
+        let (top, h) = self.span(nav);
         let y = self.rows_top + top - self.scroll;
         Rect::new(self.body.x0, y, self.body.x1, y + h)
     }
@@ -1017,7 +981,10 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     });
     let rows_top = y;
     let viewport = (body.y1 - rows_top).max(1.0);
-    let base = widget_core::list::whole(row_height(model, &state.choices, st));
+    let base = widget_core::list::whole(match feed {
+        Some(look) => crate::feed::band_height(look, pane_w, state.choices.density(model), cx),
+        None => row_height(model, &state.choices, st),
+    });
     let heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
     let mut panes = Vec::with_capacity(pane_count);
     for (p, (range, order::Retained { pick, ghost, nothing })) in kept_panes.into_iter().enumerate() {
@@ -1089,11 +1056,16 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         })
         .collect();
     let fit = match (old.as_mut(), side_fit) {
+        _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &measured, &state.choices, cx),
     };
-    let fit = if fit_reused { fit } else { names_beside_flags(model, fit, &order, (&measured, sorted), cx) };
+    let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, &order, (&measured, sorted), cx) };
+    let fitted_foot = match old.as_mut() {
+        Some(o) if fit_reused && o.top == top_n && o.chosen == chosen => o.fitted_foot.take(),
+        _ => fitted_foot(model, state, top_n, &fit, &measured),
+    };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
@@ -1146,7 +1118,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             if let Some(h) = head {
                 for p in panes.iter().take(if stacked { 1 } else { panes.len() }) {
                     for c in &fit.cols {
-                        heads.push(head_cell(model, c, p.x, h, sort, scroll_x, cx));
+                        let mut cell = head_cell(model, c, p.x, h, sort, scroll_x, cx);
+                        let left = if c.pinned { p.x } else { p.x + fit.pinned_w };
+                        let visible = |x: f32, width: f32| x >= left && x + width <= p.x + fit.room;
+                        cell.whole &= visible(cell.x, cell.text.width) && cell.unit.as_ref().is_none_or(|(x, t)| visible(*x, t.width));
+                        heads.push(cell);
                     }
                 }
             }
@@ -1222,6 +1198,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         state,
         sorted,
         scroll_x,
+        scroll_y: scroll,
         scales: &scales,
         next_scales: &next_scales,
         next_shown: next_shown.as_deref(),
@@ -1268,6 +1245,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_scales,
         next_shown,
         fit,
+        fitted_foot,
         measured,
         panes,
         head,
@@ -1487,9 +1465,9 @@ fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Opt
         let k = k as f32;
         let from = x0 - fade + fade * k / steps;
         let strength = (k + 1.0) / (steps + 1.0);
-        marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(from, 0.0, from + fade / steps, height)), colour: plate.with_alpha(f32::from(plate.a()) / f32::from(u8::MAX) * strength), radius: 0.0, eased: false }));
+        marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(from, 0.0, from + fade / steps, height)), colour: plate.with_alpha(f32::from(plate.a()) / f32::from(u8::MAX) * strength), radius: 0.0, is_bar: false }));
     }
-    marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, end, height)), colour: plate, radius: 0.0, eased: false }));
+    marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, end, height)), colour: plate, radius: 0.0, is_bar: false }));
     marks.push((ROW, Mark::Band { rect: Rect::new(x0 - fade, 0.0, end, height), role: st.hover_band }));
     let mut x = x0;
     let mut button = |icon: widget_core::icons::Icon, ink: Color, target: TableTarget, marks: &mut Vec<(u16, Mark)>| {
@@ -1559,6 +1537,7 @@ struct Step<'a, 'b> {
     state: &'a TableState,
     sorted: Option<usize>,
     scroll_x: f32,
+    scroll_y: f32,
     scales: &'a [Option<Scale>],
     next_scales: &'a [Option<Scale>],
     next_shown: Option<&'a [bool]>,
@@ -1750,13 +1729,13 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.row = Some(row);
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
-            p.view = crate::feed::row_marks(model, g.order, line, start, hovered, pane.x, pane.width, g.state.choices.density(model), g.cx, &mut p.marks, &mut p.areas);
+            crate::feed::row_marks(model, g.order, line, start, hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, &mut p.marks, &mut p.areas);
         }
         LineKind::Group(_) => {}
     }
     let list = &g.state.list;
     if list.keyboard && list.focus.as_ref() == Some(&TableTarget::of_line(&l.id)) {
-        p.marks.push((ROW, Mark::Focus { rect: Rect::new(pane.x, 0.0, pane.x + pane.width, p.height) }));
+        p.marks.push((ROW, Mark::Focus { rect: p.row_band(pane) }));
     }
 }
 

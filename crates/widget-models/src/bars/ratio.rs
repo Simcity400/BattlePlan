@@ -43,7 +43,7 @@ impl Ratio {
     }
 
     pub fn text(&self, decimals: u8) -> String {
-        let options = RationalOptions { max_decimals: decimals, fixed: true, ..RationalOptions::default() };
+        let options = RationalOptions { max_decimals: decimals, ..RationalOptions::default() };
         match (self, self.figure()) {
             (_, Some(ratio)) => format_rational_nearest(ratio.numerator(), ratio.denominator(), options).unwrap_or_else(|_| widget_data::missing::DASH.to_owned()),
             (Ratio::Undivided, None) => widget_data::format::NOT_APPLICABLE_LABEL.to_owned(),

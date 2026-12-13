@@ -12,7 +12,7 @@ struct Mono;
 impl TextMeasure for Mono {
     fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
         let width = text.chars().count() as f32 * style.size * 0.5;
-        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, truncated: false, pills: Vec::new() }
+        scene_marks::ShapedText { width: max_width.map_or(width, |most| width.min(most)), ascent: style.size * 0.8, descent: style.size * 0.2, ..Default::default() }
     }
 }
 
@@ -62,6 +62,35 @@ fn show(ctx: &egui::Context, kit: &Kit, events: Vec<egui::Event>, time: f64, ope
     });
     out.textures_delta.clear();
     (sheets(ctx), clicked)
+}
+
+#[test]
+fn the_colour_picker_nudges_the_typed_colour_after_a_hex_edit() {
+    let (ctx, kit) = (ctx(), kit());
+    let picker = Id::new("colour picker");
+    let mut colour = scene_style::Colour::opaque(scene_style::Srgb8::new(200, 30, 10));
+    let mut step = |time, events| {
+        let mut output = ctx.run_ui(input(time, events), |ui| {
+            let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(32.0, 32.0), egui::vec2(80.0, 24.0)));
+            let config = PopoverConfig::new(picker, anchor, "Colour").width(kit.c.country_menu_width);
+            popover(ui.ctx(), &kit, config, |m| {
+                if let Some(edited) = crate::theme_editor::colour_picker(m, picker, Some(colour)) {
+                    colour = edited;
+                }
+            });
+        });
+        output.textures_delta.clear();
+        colour.srgb
+    };
+    step(0.0, Vec::new());
+    step(0.1, Vec::new());
+    ctx.memory_mut(|memory| memory.request_focus(picker.with("hex")));
+    step(0.2, vec![key(egui::Key::A, egui::Modifiers::COMMAND), egui::Event::Text("#00FF00".into())]);
+    assert_eq!(step(0.3, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]), scene_style::Srgb8::new(0, 255, 0));
+    ctx.memory_mut(|memory| memory.request_focus(picker.with("hue")));
+    step(0.4, Vec::new());
+    let nudged = step(0.5, vec![key(egui::Key::ArrowRight, egui::Modifiers::NONE)]);
+    assert!(nudged.g == 255 && nudged.b > 0 && nudged.r == 0, "the hue should advance from green, got {nudged:?}");
 }
 
 #[test]
@@ -165,6 +194,43 @@ fn a_long_list_lays_out_only_its_shown_rows_and_clips_half_shown_ones() {
 }
 
 #[test]
+fn a_menu_thumb_reaches_the_last_row_as_it_is_dragged() {
+    let (ctx, kit) = (ctx(), kit());
+    let list = Id::new("long menu");
+    let row = kit.menu.row_height;
+    let mut time = 0.0;
+    let mut show = |events| {
+        time += 0.1;
+        let mut out = ctx.run_ui(input(time, events), |ui| {
+            let anchor = egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(80.0, 24.0));
+            let config = PopoverConfig::new(Id::new("test menu"), AnchorRect::of(anchor), "Test Menu");
+            let _ = popover(ui.ctx(), &kit, config, |m| {
+                m.list(list, 1500, row, row * 8.0, |m, i| {
+                    let item = m.item_as(list.with(i), &MenuItem::new("Entry"));
+                    assert!(!item.clicked(), "dragging the rail never opens a row");
+                });
+            });
+        });
+        out.textures_delta.clear();
+        sheets(&ctx).remove(0)
+    };
+    show(vec![]);
+    let sheet = show(vec![]);
+    let view = sheet.laid.scroll(list).unwrap().view.translate(sheet.origin.0, sheet.origin.1);
+    let at = egui::pos2(view.x1 - kit.frame.rail_width * 0.5, view.y0 + kit.frame.rail_min_length * 0.5);
+    let end = egui::pos2(at.x, view.y1);
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    show(vec![egui::Event::PointerMoved(at)]);
+    let wheel = |dy| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE };
+    assert_eq!(show(vec![wheel(-120.0)]).laid.scroll(list).unwrap().offset, 120.0);
+    assert_eq!(show(vec![wheel(120.0)]).laid.scroll(list).unwrap().offset, 0.0);
+    show(vec![press(at, true)]);
+    let dragged = show(vec![egui::Event::PointerMoved(end)]);
+    assert!(dragged.laid.shown(list.with(1499usize)).is_some_and(|rect| rect.height() > 0.0), "the last row appears on the drag frame");
+    show(vec![press(end, false)]);
+}
+
+#[test]
 fn an_unwrapped_report_scrolls_sideways_inside_its_view_and_clips_what_lies_outside() {
     let kit = kit();
     let text = Text { tokens: &kit.tokens, measure: &Mono };
@@ -181,6 +247,10 @@ short"), ink: kit.c.overlay_ink, wrap: false } },
     let still = across(0.0);
     let scrolled = still.scroll(report).expect("the report scrolls");
     assert!(scrolled.across > scrolled.view.width() + 100.0, "the long line is wider than the view: {scrolled:?}");
+    let (id, rail) = still.rails(&kit.frame).next().expect("the report has a horizontal scrollbar");
+    assert_eq!(id, super::layout::across_id(report));
+    let drag = rail.grab(rail.thumb.centre());
+    assert_eq!(drag.offset(scene_marks::Point::new(rail.track.x1, rail.track.y1)), scrolled.across - scrolled.view.width());
     let moved = across(120.0);
     let text_at = |laid: &super::Laid| laid.get(Id::new("text")).map(|placed| placed.rect.x0).unwrap();
     assert!((text_at(&still) - text_at(&moved) - 120.0).abs() < 0.01, "a sideways offset moves the text left by that much");
@@ -499,6 +569,13 @@ fn pressing_a_control_or_opening_its_popover_takes_its_tooltip_away_until_the_po
     assert!(!frame(0.4, vec![egui::Event::PointerMoved(button.center() + egui::vec2(2.0, 0.0))]), "and it stays away while the pointer stays");
     frame(0.5, vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))]);
     assert!(frame(0.6, vec![egui::Event::PointerMoved(button.center())]), "coming back shows it again");
+    frame(0.61, vec![press(true)]);
+    frame(0.62, vec![press(false)]);
+    ctx.run_ui(input(0.63, Vec::new()), |ui| {
+        ui.interact(button, id, egui::Sense::click());
+    }).textures_delta.clear();
+    frame(0.64, Vec::new());
+    assert!(frame(0.65, vec![egui::Event::PointerMoved(button.center())]), "a control reopened under the pointer forgets the previous press");
     crate::components::popover_open(&ctx, Id::new("opened by the button"), Some(id));
     assert!(!frame(0.7, Vec::new()), "a popover the control opened, by key or by click, hides its tooltip");
 }
@@ -555,7 +632,7 @@ fn an_open_popover_walks_tab_inside_closes_on_a_tab_from_outside_and_escape_hand
     let app = crate::chrome::tests::listed_app(&["alpha"], &["alpha"]);
     let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());
     let inputs = crate::map_gear::Inputs { game: &game, countries: &[], mods: &mods };
-    let country = |tag: &str, slot: u32, name: &str| app_base::header::Country { selectable: true, tag: tag.to_owned(), slot, name: Some(name.to_owned()), name_missing: None, art: None };
+    let country = |tag: &str, slot: u32, name: &str| app_base::header::Country { selectable: true, tag: tag.to_owned(), slot, name: Some(name.to_owned()), name_missing: None, art: None, colour: None };
     let header = app_base::ui_types::HeaderShown {
         role: app_state::session::Role(0),
         chosen: None,

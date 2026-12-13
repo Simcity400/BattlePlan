@@ -372,9 +372,8 @@ fn picker_id(pick: Pick) -> egui::Id {
     egui::Id::new(("theme editor picker", pick))
 }
 
-fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
+pub(crate) fn colour_picker(m: &mut Menu<'_>, id: egui::Id, colour: Option<scene_style::Colour>) -> Option<scene_style::Colour> {
     let c = m.kit.c;
-    let id = picker_id(pick);
     let ctx = m.ctx();
     let base = colour.unwrap_or(scene_style::Colour::opaque(Srgb8::new(0, 0, 0)));
     let hsv_key = id.with("hsv");
@@ -390,7 +389,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
             m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(HEX, c.group_font, c.quiet_ink);
                 let hex_id = id.with("hex");
-                let shown = hex_of(base);
+                let shown = colour.map(hex_of).unwrap_or_default();
                 let mut draft = crate::popovers::drafted(&ctx, hex_id, shown.clone());
                 let response = m.field(hex_id, &mut draft, HEX, "", None);
                 crate::popovers::keep(&ctx, hex_id, &draft);
@@ -400,7 +399,7 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
             });
             m.boxed(build::grow(build::column(m.kit.menu.compact_pad)), |m| {
                 m.text(RGB, c.group_font, c.quiet_ink);
-                let shown = format!("{}, {}, {}", base.srgb.r, base.srgb.g, base.srgb.b);
+                let shown = colour.map(|colour| format!("{}, {}, {}", colour.srgb.r, colour.srgb.g, colour.srgb.b)).unwrap_or_default();
                 let rgb_id = id.with("rgb");
                 let mut draft = crate::popovers::drafted(&ctx, rgb_id, shown.clone());
                 let response = m.field(rgb_id, &mut draft, RGB, "", None);
@@ -415,6 +414,9 @@ fn picker(m: &mut Menu<'_>, pick: Pick, colour: Option<scene_style::Colour>) -> 
         });
     });
     let next = chosen.map_or(base.srgb, |colour| colour.srgb);
+    if chosen.is_some() && hsv.srgb() != next {
+        hsv = Hsv::of(next);
+    }
     ctx.data_mut(|data| data.insert_temp(hsv_key, (next, hsv)));
     chosen
 }
@@ -492,7 +494,7 @@ fn colour_row(m: &mut Menu<'_>, state: &mut State, field: &Field<'_>, (theme, ha
     let clip = picker_id(field.pick).with("clip");
     let full = m.prev_scroll(clip).map_or(c.builder_picker_plane_height + c.builder_hue_height + m.kit.field().height + m.kit.button(Size::Small).height, |(_, content, _)| content);
     let mut chosen = None;
-    m.scroll(clip, full * shown, |m| chosen = picker(m, field.pick, colour));
+    m.scroll(clip, full * shown, |m| chosen = colour_picker(m, picker_id(field.pick), colour));
     if let Some(chosen) = chosen {
         edit(acts, with_colour(theme, half, field.pick, Some(chosen)));
     }

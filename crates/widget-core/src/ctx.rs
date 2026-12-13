@@ -11,6 +11,7 @@ pub struct Ctx<'a> {
     pub art: &'a dyn ArtAtlas,
     pub revision: u64,
     pub withheld: &'a [&'a str],
+    pub country_history: Option<(&'a str, &'a str)>,
     pub collected: &'a [std::sync::Arc<str>],
     pub family: Option<TypeFamily>,
     pub names: bool,
@@ -40,7 +41,7 @@ fn ends(text: &str) -> Vec<usize> {
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], collected: &[], family: None, names: true }
+        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], country_history: None, collected: &[], family: None, names: true }
     }
 
     pub fn naming(self, names: bool) -> Self {
@@ -109,7 +110,10 @@ impl<'a> Ctx<'a> {
         }
         let ends = word_ends(text);
         let fits = ends.partition_point(|&end| self.text.width(&format!("{}\u{2026}", &text[..end]), &style) <= max_width);
-        let cut = |end: usize| whole(&format!("{}\u{2026}", &text[..end]));
+        let cut = |end: usize| {
+            let label = whole(&format!("{}\u{2026}", &text[..end]))?;
+            Some(ShapedText { truncated: true, number: false, ..label })
+        };
         fits.checked_sub(1).and_then(|n| cut(ends[n])).or_else(|| first_end(text).filter(|&end| ends.first().is_none_or(|&e| end < e)).and_then(cut))
     }
 
@@ -134,7 +138,10 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn fit_whole(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
-        self.fit_words(text, role, max_width).unwrap_or_else(|| self.text.shape("", &self.ty(role), Some(0.0)))
+        self.fit_words(text, role, max_width).unwrap_or_else(|| ShapedText {
+            truncated: !text.is_empty(),
+            ..self.text.shape("", &self.ty(role), Some(0.0))
+        })
     }
 
     pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
@@ -327,7 +334,9 @@ impl<'a> Measure<'a> {
 
     pub fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
         if !holds_unrecorded(text) {
-            return self.inner.shape(text, style, max_width);
+            let mut shaped = self.inner.shape(text, style, max_width);
+            shaped.number = style.tabular && !shaped.truncated && text.bytes().any(|c| c.is_ascii_digit());
+            return shaped;
         }
         let whole = self.lay(text, style);
         let Some(max) = max_width.filter(|&max| whole.width > max) else { return whole };

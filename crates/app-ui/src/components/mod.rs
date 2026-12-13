@@ -1,7 +1,6 @@
 pub mod calendar;
 pub mod picker;
 
-use widget_core::Resolve;
 use std::f32::consts::FRAC_PI_2;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
@@ -331,16 +330,7 @@ struct ManagedPopover {
 }
 
 pub use app_base::style::colour;
-
-pub fn shadow_of(layer: &scene_style::ShadowLayer) -> egui::Shadow {
-    let whole = |v: f32| v.round().clamp(0.0, f32::from(u8::MAX)) as u8;
-    egui::Shadow {
-        offset: [layer.x.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8, layer.y.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8],
-        blur: whole(layer.blur),
-        spread: whole(layer.spread),
-        color: Color32::from_rgba_unmultiplied(layer.colour.srgb.r, layer.colour.srgb.g, layer.colour.srgb.b, scene_style::pack_alpha(layer.colour.alpha)),
-    }
-}
+pub use chrome_controls::style::shadow_of;
 
 pub fn panel_plate(kit: &Kit) -> egui::Frame {
     let c = &kit.c;
@@ -811,28 +801,34 @@ fn text_tooltip_in(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, anc
     });
 }
 
+#[derive(Clone, Copy, Default)]
+struct HoverSession {
+    frame: u64,
+    armed: bool,
+    pressed: bool,
+}
+
 pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
-    let armed = response.id.with("hover tip armed");
-    let pressed = response.id.with("hover tip pressed");
-    if !response.hovered() {
-        response.ctx.data_mut(|data| {
-            data.remove::<bool>(armed);
-            data.remove::<bool>(pressed);
-        });
+    let key = response.id.with("hover session");
+    if !response.hovered() || response.ctx.pointer_hover_pos().is_none() {
+        response.ctx.data_mut(|data| data.remove::<HoverSession>(key));
         return response;
     }
+    let frame = response.ctx.cumulative_frame_nr();
     let moved = response.ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_))));
     let press = response.clicked() || response.is_pointer_button_down_on();
-    let (ready, pressed) = response.ctx.data_mut(|data| {
-        let mut latch = |key: egui::Id, now: bool| {
-            let held = data.get_temp_mut_or(key, now);
-            *held |= now;
-            *held
-        };
-        (latch(armed, moved), latch(pressed, press))
+    let ready = response.ctx.data_mut(|data| {
+        let hover = data.get_temp_mut_or_default::<HoverSession>(key);
+        if hover.frame.saturating_add(1) < frame {
+            *hover = HoverSession::default();
+        }
+        hover.frame = frame;
+        hover.armed |= moved;
+        hover.pressed |= press;
+        hover.armed && !hover.pressed
     });
     let opened = managed_map(&response.ctx).into_iter().any(|(_, state)| state.open && state.opener == Some(response.id));
-    if ready && !pressed && !opened && !text.is_empty() {
+    if ready && !opened && !text.is_empty() {
         let surface = popover_surface(&response.ctx, response.layer_id);
         text_tooltip_in(&response.ctx, kit, response.id.with("hover tip"), text, response.rect, surface, compact);
     }
@@ -893,6 +889,40 @@ pub fn field(ui: &mut Ui, kit: &Kit, text: &mut String, name: &str, id: egui::Id
         .inner;
     response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
     response
+}
+
+pub(crate) fn wheel_delta(input: &egui::InputState, line: f32, page: f32) -> egui::Vec2 {
+    let mut total = egui::Vec2::ZERO;
+    for event in &input.events {
+        let egui::Event::MouseWheel { unit, delta, modifiers, phase: egui::TouchPhase::Move } = event else { continue };
+        if modifiers.ctrl || modifiers.command {
+            continue;
+        }
+        let size = match unit {
+            egui::MouseWheelUnit::Point => 1.0,
+            egui::MouseWheelUnit::Line => line,
+            egui::MouseWheelUnit::Page => page,
+        };
+        let delta = if modifiers.shift { egui::vec2(delta.x + delta.y, 0.0) } else { *delta };
+        total += delta * size;
+    }
+    total
+}
+
+pub(crate) fn rail_offset(response: &Response, rail: &widget_core::list::Rail, origin: egui::Pos2) -> Option<f32> {
+    let at = response.interact_pointer_pos()?;
+    let local = |point: egui::Pos2| scene_marks::Point::new(point.x - origin.x, point.y - origin.y);
+    let (pressed, start) = response.ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.press_origin()));
+    response.ctx.data_mut(|data| {
+        if pressed {
+            data.insert_temp(response.id, rail.grab(local(start.unwrap_or(at))));
+        }
+        let drag = data.get_temp::<widget_core::list::RailDrag>(response.id)?;
+        if !response.is_pointer_button_down_on() {
+            data.remove::<widget_core::list::RailDrag>(response.id);
+        }
+        Some(drag.offset(local(at)))
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1163,53 +1193,96 @@ fn tone_ink(c: &ChromeStyle, tone: Tone) -> ColourRole {
     }
 }
 
-fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole, ColourRole) {
-    match crate::details::layout::value_text(value) {
+fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone, shared_partial: bool) -> (String, TypeRole, ColourRole) {
+    let printed = match value {
+        TipValue::Partial { figure, .. } if shared_partial => (figure.clone(), false),
+        TipValue::NotApplicable(reason) if reason.short().is_none() => (widget_core::tooltip::NOT_APPLICABLE_COMPACT.to_owned(), true),
+        _ => crate::details::layout::value_text(value),
+    };
+    match printed {
         (text, true) => (text, c.tooltip_font, c.overlay_quiet_ink),
         (text, false) => (text, if tone == Tone::Muted { c.tooltip_font } else { c.tooltip_value_font }, tone_ink(c, tone)),
     }
 }
 
+fn hovered_column(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect) -> Option<egui::Pos2> {
+    pointer.filter(|p| {
+        c.tooltip_align == scene_style::ChromeTooltipAlign::Cursor
+            && anchor.height() > anchor.width()
+            && within.contains(*p)
+            && anchor.y_range().contains(p.y)
+    })
+}
+
 pub fn tooltip_origin_above(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect, size: Vec2, viewport: egui::Rect) -> egui::Pos2 {
     use scene_style::ChromeTooltipAlign;
+    let edge = c.text_tooltip_edge;
+    if let Some(p) = hovered_column(c, pointer, anchor, within) {
+        let right = p.x + c.tooltip_offset;
+        let left = p.x - c.tooltip_offset - size.x;
+        let prefer_left = within.center().x > viewport.center().x;
+        let x = if left >= viewport.left() + edge && (prefer_left || right + size.x > viewport.right() - edge) { left } else { right };
+        let top = anchor.top().clamp(viewport.top() + edge, (viewport.bottom() - edge - size.y).max(viewport.top() + edge));
+        return egui::pos2(tip_left(c, x, size.x, viewport), top);
+    }
     let x = match c.tooltip_align {
         ChromeTooltipAlign::Cursor => pointer.filter(|p| anchor.contains(*p)).map_or(anchor.right(), |p| p.x) + c.tooltip_offset,
         ChromeTooltipAlign::Above | ChromeTooltipAlign::Below => anchor.center().x - f32::midpoint(size.x, 0.0),
     };
-    let edge = c.text_tooltip_edge;
-    if let Some(p) = pointer.filter(|p| c.tooltip_align == ChromeTooltipAlign::Cursor && anchor.height() > anchor.width() && anchor.contains(*p)) {
-        let right = p.x + c.tooltip_offset;
-        let x = if right + size.x <= viewport.right() - edge { right } else { p.x - c.tooltip_offset - size.x };
-        let top = anchor.top().clamp(viewport.top() + edge, (viewport.bottom() - edge - size.y).max(viewport.top() + edge));
-        return egui::pos2(tip_left(c, x, size.x, viewport), top);
-    }
     let floor = within.top().max(viewport.top() + edge);
     egui::pos2(tip_left(c, x, size.x, viewport), tip_top(c, anchor, size.y, viewport, floor, c.tooltip_align == ChromeTooltipAlign::Below))
 }
 
 pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anchor: egui::Rect, within: egui::Rect, pointer: Option<egui::Pos2>) {
+    if any_popover_open(ctx) {
+        return;
+    }
     let on = kit.floating();
     let c = &on.c;
     let viewport = ctx.content_rect();
     let frame_nr = ctx.cumulative_frame_nr();
-    let held_key = id.with("tip held width");
-    let held_over = [within.left(), within.top(), within.right(), within.bottom()].map(f32::to_bits);
-    let held_width = ctx.data(|data| data.get_temp::<(f32, u64, [u32; 4])>(held_key)).filter(|(_, last, over)| last.saturating_add(1) >= frame_nr && *over == held_over).map_or(0.0, |(width, ..)| width);
+    let held_key = id.with("tip held size");
+    let (title, sub, hour_line) = tip.heading();
+    let (lines, folded) = tip.summary(c.tooltip_rows_count as usize);
+    let shared_partial = lines.len() > 1 && lines.iter().all(|row| matches!(&row.value, TipValue::Partial { reason, .. } if reason.short().is_none()));
+    let state = shared_partial.then_some(widget_core::tooltip::State::Partial.words());
+    let note = tip.shown_note().filter(|_| lines.is_empty());
+    let pictures = tip.art.iter().chain(&tip.pair_art);
+    let count = pictures.clone().count();
+    let plain = lines.is_empty() && count == 0 && tip.keys.is_none() && tip.click.is_none() && sub.is_none() && hour_line.is_none() && note.is_none();
+    let title_role = if plain { TypeRole::Label } else { c.tooltip_title_font };
+    let padding = if plain { Vec2::new(c.text_tooltip_pad_x, c.text_tooltip_pad_y) } else { Vec2::new(c.tooltip_pad_x, c.tooltip_pad_y) };
+    let track = !lines.is_empty() && hovered_column(c, pointer, anchor, within).is_some();
+    let held = if track {
+        ctx.data(|data| data.get_temp::<(Vec2, u64, egui::Rect)>(held_key))
+            .filter(|(_, last, over)| last.saturating_add(1) >= frame_nr && *over == within)
+            .map_or(Vec2::ZERO, |(size, ..)| size)
+    } else {
+        Vec2::ZERO
+    };
     let shape = crate::menu::Surface {
         id,
         label: "",
         order: egui::Order::Tooltip,
-        padding: Vec2::new(c.tooltip_pad_x, c.tooltip_pad_y),
+        padding,
         width: None,
-        min_width: c.tooltip_min_width.max(held_width),
+        min_width: if lines.is_empty() { 0.0 } else { c.tooltip_min_width.max(held.x) },
         max_height: None,
         interactable: false,
         scrim: false,
         radius: Some(c.tooltip_radius),
         elevation: Some(c.tooltip_elevation),
     };
-    let place = |size: Vec2| tooltip_origin_above(c, pointer, anchor, within, size, viewport);
-    let inner = (c.tooltip_max_width - c.tooltip_pad_x - c.tooltip_pad_x).max(0.0);
+    let place = |size: Vec2| {
+        let mut origin = tooltip_origin_above(c, pointer, anchor, within, size, viewport);
+        if track && tip.hour.is_some() {
+            let above_axis = anchor.bottom() - size.y.max(held.y);
+            origin.y = origin.y.min(above_axis.max(viewport.top() + c.text_tooltip_edge));
+        }
+        origin
+    };
+    let outer = c.tooltip_max_width.min(viewport.width() - c.popover_edge - c.popover_edge);
+    let inner = (outer - padding.x - padding.x).max(0.0);
     let measure = crate::menu::measure(ctx);
     let natural = |text: &str, role: TypeRole| measure.width(text, &on.tokens.type_scale.get(role)).ceil();
     let keyed = tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()).map_or(0.0, |chord| {
@@ -1217,37 +1290,32 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         let parts = chord.parts();
         c.tooltip_head_gap + parts.iter().map(|part| (natural(part, caps.font) + caps.pad_x + caps.pad_x).max(caps.min_width)).sum::<f32>() + caps.gap * parts.len().saturating_sub(1) as f32
     });
-    let (title, sub, hour_line) = tip.heading();
-    let dated = hour_line.as_deref().map_or(0.0, |line| natural(line, TypeRole::Label));
-    let named = sub.as_deref().map_or(0.0, |sub| natural(sub, TypeRole::Label)).max(natural(&title, c.tooltip_title_font) + keyed).max(dated);
-    let beside = if tip.art.is_some() { c.tooltip_flag_width + c.tooltip_head_gap } else { 0.0 };
+    let subtitles = [sub.as_deref(), hour_line.as_deref(), state];
+    let named = subtitles.iter().flatten().map(|line| natural(line, TypeRole::Label)).fold(natural(&title, title_role) + keyed, f32::max);
+    let (art_width, art_height) = if count > 1 { (c.tooltip_row_flag_width, c.tooltip_row_flag_height) } else { (c.tooltip_flag_width, c.tooltip_flag_height) };
+    let beside = count as f32 * (art_width + c.tooltip_head_gap);
     let head = named.min((inner - beside).max(0.0));
-    let (lines, folded) = tip.summary(c.tooltip_rows_count as usize);
     if tip.click.is_some() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let note = tip.shown_note().filter(|_| lines.is_empty());
     let hosted = crate::menu::surface(ctx, &on, &shape, PopoverScope::opened(false, false), 1.0, place, |m| {
         m.boxed(taffy::Style { max_size: taffy::Size { width: taffy::prelude::length(inner), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
             m.row(c.tooltip_head_gap, |m| {
-                if let Some(art) = &tip.art {
-                    m.flag(art.clone(), c.tooltip_flag_width, c.tooltip_flag_height);
+                for art in pictures {
+                    m.flag(art.clone(), art_width, art_height);
                 }
                 m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(head), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
                     match tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()) {
                         Some(chord) => {
                             m.row(c.tooltip_head_gap, |m| {
-                                m.text(&title, c.tooltip_title_font, c.overlay_ink);
+                                m.text(&title, title_role, c.overlay_ink);
                                 m.keycaps(chord, chrome_controls::Density::Menu, &[]);
                             });
                         }
-                        None => m.wrapped(&title, c.tooltip_title_font, c.overlay_ink),
+                        None => m.wrapped(&title, title_role, c.overlay_ink),
                     }
-                    if let Some(sub) = &sub {
-                        m.wrapped(sub, TypeRole::Label, c.overlay_quiet_ink);
-                    }
-                    if let Some(line) = &hour_line {
-                        m.text(line, TypeRole::Label, c.overlay_quiet_ink);
+                    for line in subtitles.into_iter().flatten() {
+                        m.wrapped(line, TypeRole::Label, c.overlay_quiet_ink);
                     }
                 });
             });
@@ -1265,19 +1333,25 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     }
                     crate::missing::met_value(&row.label, &row.value, row.hour.or(tip.hour));
                     let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
-                    let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone);
+                    let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone, shared_partial);
                     let lead: f32 = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), row.art.as_ref().map(|_| c.tooltip_row_flag_width)].into_iter().flatten().map(|width| width + c.tooltip_mark_gap).sum();
-                    let fit = widget_core::tooltip::fit_row(natural(&row.label, role), &text, inner - lead, c.tooltip_value_gap, |line| natural(line, value_role));
                     m.row(c.tooltip_mark_gap, |m| {
                         if row.indent {
                             m.space_x(c.tooltip_swatch_size);
                         }
-                        if let Some(paint) = row.swatch {
-                            m.swatch(paint.resolve(&kit.tokens), c.tooltip_swatch_size, c.tooltip_swatch_radius);
+                        if let Some(sample) = row.swatch {
+                            m.swatch(sample, c.tooltip_swatch_size, c.tooltip_swatch_radius);
                         }
                         if let Some(art) = &row.art {
                             m.flag(art.clone(), c.tooltip_row_flag_width, c.tooltip_row_flag_height);
                         }
+                        let label = natural(&row.label, role);
+                        if text.is_empty() && tip.row_hour(row).is_none() {
+                            let width = label.min((inner - lead).max(0.0));
+                            m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| m.wrapped(&row.label, role, ink));
+                            return;
+                        }
+                        let fit = widget_core::tooltip::fit_row(label, &text, inner - lead, c.tooltip_value_gap, |line| natural(line, value_role));
                         let kept = taffy::Size { width: taffy::prelude::length(fit.label), height: taffy::prelude::auto() };
                         m.boxed(taffy::Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: kept, ..crate::menu::build::column(0.0) }, |m| m.label(&row.label, role, ink, false));
                         m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_END, ..crate::menu::build::column(0.0) }, |m| {
@@ -1310,7 +1384,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
             }
         });
     });
-    ctx.data_mut(|data| data.insert_temp(held_key, (hosted.rect.width().max(held_width), frame_nr, held_over)));
+    if track {
+        ctx.data_mut(|data| data.insert_temp(held_key, (hosted.rect.size().max(held), frame_nr, within)));
+    }
 }
 
 pub fn tooltip_scene(cx: &widget_core::Ctx<'_>, tip: &Tooltip, pointer: Option<(f32, f32)>, size: (u32, u32)) -> scene_marks::Build {
@@ -1329,8 +1405,7 @@ pub fn tooltip_scene(cx: &widget_core::Ctx<'_>, tip: &Tooltip, pointer: Option<(
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.0);
         let _ = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("look tooltip"), tip, anchor, screen, pointer.map(|(x, y)| egui::pos2(x, y))));
     }
-    let c = kit.c;
-    let painter = crate::menu::paint::Painter { cx, c: &c, s: 1.0 };
+    let painter = crate::menu::paint::Painter { cx, c: &kit.c, frame: &kit.frame, s: 1.0 };
     painter.build(&crate::menu::sheets(&ctx), &crate::spotlight::Overlay::default(), &[], scene_marks::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32)).0
 }
 
@@ -1474,6 +1549,14 @@ mod tests {
         }
         assert!(!crate::menu::sheets(&ctx).is_empty(), "the hover card is drawn");
         assert!(!any_popover_open(&ctx), "a hover card or tooltip takes no pointer, so it must not route the next move away from the widgets");
+
+        let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            record_active_popover(ui.ctx(), egui::Id::new("widget settings"), true);
+            tooltip(ui.ctx(), &kit, egui::Id::new("hover card"), &tip, anchor, screen, Some(egui::pos2(260.0, 315.0)));
+        });
+        out.textures_delta.clear();
+        assert!(crate::menu::sheets(&ctx).is_empty(), "opening a menu dismisses the widget card under the stationary pointer");
     }
 
     #[test]
@@ -1516,6 +1599,18 @@ mod tests {
         assert_eq!(sheet.elevation, Some(kit.c.tooltip_elevation), "a hover card lifts by the tooltip's own, tighter elevation");
         let reach = |role| tokens.elevation.get(role).iter().map(|layer| layer.y + layer.blur + layer.spread).fold(0.0, f32::max);
         assert!(reach(kit.c.tooltip_elevation) < reach(scene_style::ElevationRole::Overlay), "a tooltip's shadow reaches less far than a menu's");
+
+        let only_partial = Tooltip { rows: tip.rows[1..3].to_vec(), ..tip };
+        let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("shared state"), &only_partial, anchor, screen, Some(egui::pos2(300.0, 315.0))));
+        out.textures_delta.clear();
+        let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("shared state")).unwrap();
+        let words: Vec<_> = sheet.laid.items.iter().filter_map(|placed| match &placed.kind {
+            crate::menu::Kind::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        assert!(words.contains(&"171") && words.contains(&"0:08:26"));
+        assert_eq!(words.iter().filter(|text| **text == widget_core::tooltip::State::Partial.words()).count(), 1, "the state shared by every figure is stated once: {words:?}");
     }
 
     #[test]
@@ -1540,15 +1635,22 @@ mod tests {
         let sheet = crate::menu::sheets(&ctx).into_iter().next().expect("the hover card is drawn");
         assert_eq!(sheet.origin.0, pointer.x + styles.chrome.tooltip_offset, "beside the pointer, not at the row's far edge");
         assert!(sheet.origin.1 < anchor.top(), "above the hovered row");
-        let height = |tip: &Tooltip| {
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("measured card"), tip, anchor, within, Some(pointer)));
+        let column = egui::Rect::from_min_max(egui::pos2(320.0, 160.0), egui::pos2(321.0, 540.0));
+        let size = egui::vec2(240.0, 210.0);
+        for x in [319.5, 320.0, 321.0, 322.0] {
+            let at = egui::pos2(x, pointer.y);
+            let placed = tooltip_origin_above(&styles.chrome, Some(at), column, within, size, screen);
+            assert_eq!(placed, egui::pos2(x + styles.chrome.tooltip_offset, column.top()), "the nearest recorded hour can be a pixel either side of the pointer");
+        }
+        let size_of = |tip: &Tooltip| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("hover card"), tip, anchor, within, Some(pointer)));
             out.textures_delta.clear();
-            crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("measured card")).map(|sheet| sheet.laid.size)
+            crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("hover card")).map(|sheet| sheet.laid.size)
         };
-        let short = height(&Tooltip::new("Conquer (Focus)", None, Vec::new(), tip.anchor)).expect("a short card");
+        let short = size_of(&Tooltip::new("Own Losses", None, Vec::new(), tip.anchor)).expect("a short card");
         assert_eq!(sheet.laid.size.0, styles.chrome.tooltip_max_width, "a long title fills the card's widest");
         assert!(sheet.laid.size.1 > short.1, "and wraps onto a second line inside it rather than running past its edge: {:?} against {:?}", sheet.laid.size, short);
-        assert!(short.0 < styles.chrome.tooltip_max_width, "a short title keeps the card narrow: {short:?}");
+        assert!(short.0 < styles.chrome.tooltip_min_width, "a label following a wide card sizes to its own text: {short:?}");
 
         let note = "Effective actions per minute: this player's orders per minute they played since the stretch began. Orders are the gameplay commands players give the game, such as moving units, starting production or picking a focus; clicks, selection and camera moves are not orders.";
         let card = Tooltip::new("eAPM", None, Vec::new(), tip.anchor).note(Some(note.to_owned()));

@@ -37,7 +37,6 @@ pub enum Look {
     Field,
     Refused,
     Cell { selected: bool, ring: bool, band: bool, gap: bool },
-    Slider,
     Card { selected: bool },
     Tile { selected: bool, filled: bool },
     Search { holding: bool },
@@ -59,6 +58,10 @@ pub struct Live {
 }
 
 impl Live {
+    fn from_response(response: &egui::Response, dim: bool) -> Self {
+        Self { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), focused: chrome_controls::focus::ring(response), lit: false, dim }
+    }
+
     pub fn scene(self) -> chrome_controls::scene::Live {
         chrome_controls::scene::Live { hovered: self.hovered || self.lit, pressed: self.pressed, ring: self.focused && !self.dim, held: self.dim }
     }
@@ -96,7 +99,7 @@ pub enum Kind {
     Switch { value: chrome_controls::Toggle, live: Live },
     Field { placeholder: String, empty: bool },
     Scroll { id: Id },
-    Swatch { colour: scene_marks::Color, radius: f32 },
+    Swatch { sample: widget_core::tooltip::Swatch, radius: f32 },
     Samples { colours: Vec<scene_marks::Color> },
     Wire(Wire),
     Orb(Orb),
@@ -104,7 +107,7 @@ pub enum Kind {
     Fade { role: ColourRole, radius: f32 },
     Spectrum { hue: Option<f32> },
     Plate { fill: Option<(ColourRole, f32)>, line: Option<(ColourRole, f32)>, width: f32, radius: f32 },
-    Thumb { at: f32, held: bool },
+    Thumb { at: f32, live: Live },
     Keycap { lit: bool, opacity: f32 },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
     Ring { left: f32, role: ColourRole },
@@ -161,7 +164,7 @@ impl TextMeasure for EguiMeasure {
     fn shape(&self, text: &str, style: &scene_style::TypeStyle, max_width: Option<f32>) -> scene_marks::ShapedText {
         let font = egui::FontId::proportional(style.size);
         let width = self.0.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x);
-        scene_marks::ShapedText { glyphs: Vec::new(), width: max_width.map_or(width, |most| width.min(most)), ascent: style.size, descent: 0.0, truncated: max_width.is_some_and(|most| width > most), pills: Vec::new() }
+        scene_marks::ShapedText { width: max_width.map_or(width, |most| width.min(most)), ascent: style.size, truncated: max_width.is_some_and(|most| width > most), ..Default::default() }
     }
 }
 

@@ -490,10 +490,14 @@ fn the_butterfly_ranks_by_casualties_dealt_and_the_race_by_casualties_taken_supp
     }
 
     let state_75 = &totals[&75];
-    let all_75 = crate::casualties::BUTTERFLY.options([("top".to_owned(), OptionValue::Count(Some(20)))]).unwrap();
+    let colours = Arc::new([("W03#3".to_owned(), [30, 90, 160])].into());
+    let all_75 = crate::casualties::BUTTERFLY.options([("top".to_owned(), OptionValue::Count(Some(20)))]).unwrap().with_country_colours(Some(colours));
     let model_75 = butterfly(&all_75, state_75, &dataset::rows::population(state_75), &empty_beside, 75).unwrap();
-    assert!(model_75.rows.position(&RowKey::from("W03#3")).is_some(), "live W03 is shown");
-    assert!(model_75.rows.position(&RowKey::from("W03#3@59")).is_some(), "departed W03 is shown");
+    let paint = model_75.rows.column(widget_models::bars::col::PAINT).unwrap();
+    for key in ["W03#3", "W03#3@59"] {
+        let row = model_75.rows.position(&RowKey::from(key)).unwrap();
+        assert_eq!(model_75.rows.cell(row, paint).paint(), Some(widget_data::Paint::rgb([30, 90, 160])), "{key} uses the campaign colour");
+    }
     assert_ne!(bar_name(&model_75, "W03#3"), bar_name(&model_75, "W03#3@59"), "live and departed W03 are disambiguated");
     assert!(bar_name(&model_75, "W03#3@59").contains("(to "), "departed W03 carries its departure date: {}", bar_name(&model_75, "W03#3@59"));
 

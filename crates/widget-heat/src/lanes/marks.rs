@@ -70,7 +70,6 @@ pub fn says_nothing(model: &LanesModel, l: &LanesLayout) -> bool {
 
 pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let g = &l.geo;
-    let st = &cx.styles.heat_lanes;
     if says_nothing(model, l) {
         let said = Nothing::of(model.spec.0.empty.as_ref(), false);
         nothing("heat-lanes", model.hour, &said, g.body, cx, out);
@@ -84,7 +83,8 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     let window = Window { px: (g.plot.x0, g.plot.x1), data: Tween::from((0.0, span)), origin: 0.0 };
     out.project(Projection { key: playhead_slot(), x: Some(window), y: None, point: Some(Tween::new(Point::new(at(l.playhead.from), 0.0), Point::new(at(l.playhead.to), 0.0))), fade: None, opacity: 1.0 });
     out.still();
-    out.node(Node::new(list_key(), Role::List, rows_clip(l)).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(list_key(), Role::List, rows_clip(l)).clocked());
     out.members([level_member(model.spec.0.drilled())]);
     out.group(Key::of(("heat-lanes", "chrome")), l.chrome, |out| chrome(l, cx, out));
     out.group(Key::of(("heat-lanes", "under")), l.overlay, |out| under(model, l, state, cx, out));
@@ -113,16 +113,6 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
         out.group(Key::of(("heat-lanes", "done", rk)), p.done_stamp, |out| done(l, p, cx, out));
         out.group(Key::of(("heat-lanes", "live", rk)), p.live_stamp, |out| live(l, p, cx, out));
     }
-    if let Some(r) = l.add {
-        let hovered = state.list.hover == Some(LaneTarget::Add);
-        let ink = if hovered { cx.ink(st.name_ink) } else { cx.ink(st.muted_ink) };
-        out.group(Key::of(("heat-lanes", "add-group")), widget_core::paint::drawn_stamp((widget_core::paint::rect_bits(r), ink.0)), |out| {
-            out.b.set_clip(ClipId::WIDGET);
-            icons::draw(out, Key::of(("heat-lanes", "add")), r, Icon::Plus, ink);
-            out.area(LaneTarget::Add, r);
-            out.b.node_in(Node::new(Key::of(("heat-lanes", "add-node")), Role::Button, r).name(crate::lanes::layout::ADD.to_owned()), list_key());
-        });
-    }
     out.still();
     if let Some(d) = &l.detail {
         let (to, lane) = (d.area, l.drill.grow.unwrap_or(d.area));
@@ -134,6 +124,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
     }
     out.group(Key::of(("heat-lanes", "playhead-rule")), l.chrome, |out| playhead(l, cx, out));
     out.group(Key::of(("heat-lanes", "over")), l.overlay, |out| over(model, l, state, cx, out));
+    widget_core::frame::row_rail(Key::of(("heat-lanes", "rail")), g.body.with_y(g.rows_top, g.rows_top + g.viewport), l.scroll, &l.rows(model), cx, out);
 }
 
 fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
@@ -145,7 +136,7 @@ fn chrome(l: &LanesLayout, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
         let key = Key::of(("heat-lanes", "legend-entry", &**id));
         out.area(LaneTarget::Legend(id.clone()), *rect);
         let label = l.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map_or(if *hidden { widget_core::paint::MORE } else { widget_core::paint::FEWER }, |e| e.label.as_str());
-        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), *hidden));
+        out.node(widget_core::legend_toggle::node(key, *rect, &l.legend_marks.spoken(label, id), id, *hidden));
     }
     let grid = cx.ink(st.grid_rule);
     for (i, x) in l.grid.iter().enumerate() {
@@ -193,14 +184,14 @@ fn draw_tile(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, l
             out.b.rect(key, rect, &legend::shade(crate::scale::Ramp::Status, *at, cx).radius(radius).corners(corners));
         }
         TileLook::Ramp { t: at } => {
-            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
+            out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).grained().radius(radius).corners(corners));
         }
         TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
         TileLook::Missing => {
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners));
             legend::missing_hatch(out, key.child("hatch"), rect, radius, cx);
         }
-        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
+        TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).grained().radius(radius).corners(corners)),
         TileLook::Track | TileLook::Nothing => {}
     }
 }
@@ -228,7 +219,6 @@ fn tile_key(t: &PlacedTile) -> Key {
         LaneTarget::Run(k, s) => Key::of(("heat-lanes", "run", k.as_str(), *s, t.part)),
         LaneTarget::Hole(k, s) => Key::of(("heat-lanes", "hole", k.as_str(), *s)),
         LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Remove(k) => Key::of(("heat-lanes", "tile", k.as_str())),
-        LaneTarget::Add => Key::of(("heat-lanes", "tile", "add")),
         LaneTarget::Legend(id) => Key::of(("heat-lanes", "legend-hit", &**id)),
     }
 }
@@ -305,7 +295,7 @@ fn under(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, 
     let rows = l.rows(model);
     select(out, body_slot(), Some(rows_clip(l)));
     if let Some(r) = state.list.hover.as_ref().filter(|t| widget_core::Rows::position(&rows, *t).is_some()).and_then(LaneTarget::lane).and_then(|lane| row_band(model, l, lane)) {
-        out.b.rect(Key::of(("heat-lanes", "band")), r, &RectStyle::fill(cx.ink(st.hover_band)).radius(st.row_band_radius));
+        widget_core::paint::band(out, Key::of(("heat-lanes", "band")), r, st.hover_band, cx);
     }
     select(out, body_slot(), None);
 }

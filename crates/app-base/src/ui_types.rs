@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use app_state::app::AppEvent;
-use app_state::layout::{Cell, PlacementId, Rect, ViewRef};
+use app_state::layout::{Cell, PlacementId, ViewRef};
 use app_state::map::AircraftStatus;
 use app_state::session::Role;
 use content_reader_layers::content::visual::InstalledMod;
@@ -144,21 +144,12 @@ impl Grid {
     pub fn content_origin(&self) -> egui::Pos2 {
         self.origin - egui::vec2(self.page.metrics.gap, 0.0)
     }
-
-    pub fn relative(&self, rect: egui::Rect) -> Rect {
-        Rect { x: rect.min.x - self.origin.x, y: rect.min.y - self.origin.y, w: rect.width(), h: rect.height() }
-    }
-
-    pub fn absolute(&self, rect: Rect) -> egui::Rect {
-        egui::Rect::from_min_size(self.origin + egui::Vec2::new(rect.x, rect.y), egui::Vec2::new(rect.w, rect.h))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lift {
     pub placement: PlacementId,
     pub cell: Cell,
-    pub rect: Rect,
 }
 
 pub type Listed = Result<Arc<[views::choices::Listed]>, String>;
@@ -368,6 +359,8 @@ pub enum Act {
     RetryCountries,
     PickFolder(Folder),
     PickRecording,
+    #[cfg(windows)]
+    OpenRecorder,
     DetectFolders,
     PickTheme,
     PickImage,
@@ -415,6 +408,7 @@ pub struct HeaderShown {
 
 pub struct PopOutShown<'a> {
     pub app: &'a app_state::app::App,
+    pub time: f64,
     pub map: Option<&'a app_state::map::MapView>,
     pub loading: Option<String>,
     pub pane_cut: Option<String>,

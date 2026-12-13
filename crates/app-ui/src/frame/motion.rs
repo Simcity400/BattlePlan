@@ -106,9 +106,8 @@ impl Motion {
     pub fn aim(&mut self, goals: &Goals, m: &Motions, reduced: bool) {
         let snap = reduced || !self.started;
         self.started = true;
-        self.side.aim(goals.side, m.layout, snap);
-        let over = if goals.over > self.over.goal() { m.enter } else { m.exit };
-        self.over.aim(goals.over, over, snap);
+        self.side.aim(goals.side, m.sidebar, snap);
+        self.over.aim(goals.over, m.sidebar, snap);
         let turned = matches!((goals.page, self.tint.as_ref()), (Some(page), Some(tint)) if (tint.goal() - page as f32).abs() > f32::EPSILON);
         match (goals.page, self.tint.as_mut()) {
             (Some(page), Some(tint)) => tint.aim(page as f32, m.page, snap),

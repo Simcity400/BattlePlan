@@ -156,7 +156,7 @@ const MATCHING: &str = "No Matching ";
 
 fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Vec<Arc<str>>)> {
     let filtered = (program.filter)(options)?;
-    options.named().find_map(|(name, value)| {
+    options.filter_options().find_map(|(name, value)| {
         let tags: Vec<Arc<str>> = match value {
             OptionValue::Country(Some(tag)) => vec![Arc::clone(tag)],
             OptionValue::Countries(tags) if !tags.is_empty() => tags.clone(),
@@ -334,5 +334,10 @@ mod tests {
         assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Kaqa has fought no land battle").offering(clear)), "a view's own reason line wins");
         let unfiltered = super::matched(&ONE, &Options::defaults(&[COUNTRY]), &beside, empty(None)).unwrap();
         assert_eq!(unfiltered.spec().empty.as_ref().map(|e| &*e.message), Some("No Battles"), "with no filter the log says what it lacks, never Matching");
+        let following = filtered.following_header();
+        assert_eq!((ONE.filter)(&following), Some(Filter::one(1, 7)), "following the selected country still reads only its battles");
+        let own = super::matched(&ONE, &following, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap();
+        let state = own.spec().empty.as_ref().unwrap();
+        assert_eq!((&*state.message, state.why.as_deref()), ("No Battles", Some("Kaqa has fought no land battle")), "the page's country is the default scope, with no local filter to clear");
     }
 }

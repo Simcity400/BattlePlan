@@ -2,6 +2,14 @@ use scene_style::{Palette, Srgb8, Tokens};
 
 use crate::model::Paint;
 
+pub type CountryColours = std::sync::Arc<std::collections::BTreeMap<String, [u8; 3]>>;
+
+pub fn country_paint(colours: Option<&CountryColours>, key: &str) -> Option<Paint> {
+    let colours = colours?;
+    let holder = key.rsplit_once(['@', '.']).filter(|(holder, _)| holder.contains('#')).map_or(key, |(holder, _)| holder);
+    colours.get(holder).copied().map(Paint::rgb)
+}
+
 pub fn slot_of(key: u64) -> Paint {
     Paint::Series(u8::try_from(key % scene_style::SERIES_SLOTS as u64).unwrap_or(0))
 }

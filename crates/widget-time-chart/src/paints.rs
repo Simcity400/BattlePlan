@@ -1,7 +1,8 @@
-use widget_core::Resolve;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use widget_core::Ctx;
 use widget_core::model::{Paint, RowKey};
+use widget_core::paint::{Pattern, Swatch, softened};
 use widget_core::series::{Dealt, SeriesColours};
 
 use crate::facts::name_of;
@@ -9,54 +10,55 @@ use crate::model::{Form, Role, TimeChartModel};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paints {
-    lines: BTreeMap<RowKey, (Paint, u8)>,
+    lines: BTreeMap<RowKey, Swatch>,
     layers: Dealt<String>,
-}
-
-fn srgb(c: scene_marks::Color) -> scene_style::Srgb8 {
-    scene_style::Srgb8::new(c.r(), c.g(), c.b())
+    pub paired: bool,
 }
 
 impl Paints {
-    pub fn of(model: &TimeChartModel, tokens: &scene_style::Tokens) -> Self {
-        let paired = |k: &RowKey| model.spec().form == Form::Lines && matches!(model.role(k), Role::Comparison | Role::Ceiling);
+    pub fn of(model: &TimeChartModel, cx: &Ctx<'_>) -> Self {
+        let paired = model.spec().form == Form::Lines
+            && model.listed().any(|k| matches!(model.role(k), Role::Comparison | Role::Ceiling))
+            && model.listed().any(|k| model.role(k) == Role::Primary);
+        let pattern = if paired { Pattern::Stroke } else { Pattern::Solid };
+        let base = model.listed().filter(|k| match model.role(k) {
+            Role::Primary => true,
+            Role::Comparison | Role::Ceiling => !paired,
+            Role::Tail | Role::Part => false,
+        });
+        let dealt = SeriesColours::new(cx.tokens).deal(base.clone().map(|k| (k, model.paint(k))));
         let mut lines = BTreeMap::new();
-        let mut waiting: Vec<(RowKey, Paint, u8)> = model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part) && !paired(k)).map(|k| (k.clone(), model.paint(k), model.stroke(k))).collect();
-        while let Some(stroke) = waiting.iter().map(|(.., s)| *s).min() {
-            let (here, later): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|(.., s)| *s == stroke);
-            let dealt = SeriesColours::new(tokens).deal(here.iter().map(|(k, p, _)| (k.clone(), *p)));
-            let none_held = here.iter().all(|(k, p, _)| dealt.paint(k, *p).is_none());
-            waiting = later;
-            let mut kept: Vec<scene_style::Srgb8> = Vec::new();
-            for (k, p, _) in here {
-                match dealt.paint(&k, p) {
-                    Some(drawn @ Paint::Recorded(_)) if kept.iter().any(|&c| !scene_style::series_apart(c, srgb(drawn.resolve(tokens)))) => waiting.push((k, p, stroke.saturating_add(1))),
-                    Some(drawn) => {
-                        kept.push(srgb(drawn.resolve(tokens)));
-                        lines.insert(k, (drawn, stroke));
-                    }
-                    None if none_held => {
-                        lines.insert(k, (p, stroke));
-                    }
-                    None => waiting.push((k, p, stroke.saturating_add(1))),
-                }
-            }
-        }
-        for k in model.keys().filter(|k| paired(k)) {
+        let mut partners = HashMap::new();
+        for k in base {
             let own = model.paint(k);
-            let partner = model.keys().find(|p| !paired(p) && model.role(p) != Role::Tail && model.paint(p) == own).and_then(|p| lines.get(p)).map_or(own, |(drawn, _)| *drawn);
-            lines.insert(k.clone(), (partner, model.stroke(k)));
+            let colour = softened(dealt.paint(&k, own).unwrap_or(own), model.spec().soft, cx);
+            if paired {
+                partners.entry((own, model.art(k))).or_insert(colour);
+            }
+            lines.insert(k.clone(), Swatch::Legend(colour, pattern));
         }
-        let layers = SeriesColours::new(tokens).deal(model.keys().filter(|k| model.role(k) == Role::Part).map(|k| (name_of(model.name(k)).drawn, model.paint(k))));
-        Paints { lines, layers }
+        for k in model.listed() {
+            let swatch = match model.role(k) {
+                Role::Comparison | Role::Ceiling if paired => {
+                    let own = model.paint(k);
+                    let colour = partners.get(&(own, model.art(k))).copied().unwrap_or_else(|| softened(own, model.spec().soft, cx));
+                    Swatch::Legend(colour, Pattern::Dashed)
+                }
+                Role::Tail => Swatch::Legend(cx.ink(cx.styles.time_chart.tail_mark), Pattern::Solid),
+                _ => continue,
+            };
+            lines.insert(k.clone(), swatch);
+        }
+        let layers = SeriesColours::new(cx.tokens).deal(model.keys().filter(|k| model.role(k) == Role::Part).map(|k| (name_of(model.name(k)).drawn, model.paint(k))));
+        Paints { lines, layers, paired }
     }
 
-    pub fn line(&self, model: &TimeChartModel, key: &RowKey) -> Paint {
-        self.lines.get(key).map_or_else(|| model.paint(key), |(p, _)| *p)
+    pub fn line(&self, model: &TimeChartModel, key: &RowKey) -> Swatch {
+        self.lines.get(key).copied().unwrap_or_else(|| model.paint(key).into())
     }
 
-    pub fn stroke(&self, model: &TimeChartModel, key: &RowKey) -> u8 {
-        self.lines.get(key).map_or_else(|| model.stroke(key), |(_, s)| *s)
+    pub fn dash(&self, key: &RowKey, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
+        matches!(self.lines.get(key), Some(Swatch::Legend(_, Pattern::Dashed))).then_some((style.paired_dash, style.paired_gap))
     }
 
     pub fn layers<T>(&self, named: Vec<(String, Paint, T)>, count: usize, other: Paint) -> Vec<(String, Paint, Vec<T>)> {

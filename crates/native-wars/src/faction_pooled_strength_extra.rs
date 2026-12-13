@@ -7,7 +7,7 @@ use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{Format, NumberFormat, Text, TextValue, Value};
 
 use crate::faction_goals_table::FACTION_OPTION;
-use crate::faction_pooled_strength::{NO_COUNTRY, exact_resource_readout, no_pool, pick_faction, status_refusal};
+use crate::faction_pooled_strength::{NO_COUNTRY, no_pool, pick_faction, status_refusal};
 use crate::faction_pools::{AMOUNT, DOCTRINE_POOL, DOCTRINE_STATUS_KEY, FACTION_POOLS, NO_RESEARCH_ROW, POOL, RESEARCH_POOL, RESEARCH_STATUS_KEY, UNLOCKS_STATUS_KEY, research_key};
 use crate::factions::{FACTION, FACTIONS};
 
@@ -85,7 +85,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
             }
             return Err(views::not_recorded(NO_RESEARCH_POOL));
         }
-        Some(Value::NotApplicable(why)) => return Err(views::not_recorded(why.as_str().to_owned())),
+        Some(Value::NotApplicable(_)) => return no_pool(hour, "Scientist Base", "Research Pool Locked", None),
         Some(Value::NotRecorded(why)) if members.is_empty() && why.as_str() == NO_RESEARCH_ROW => return Err(views::not_recorded(why.as_str().to_owned())),
         Some(v) => v,
     };
@@ -94,12 +94,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let summary = format!("{} sharing", members.len());
     b.caption(faction.name, Some(&summary));
     b.section("sec:base", "Research Pool");
-    let exact_base = exact_resource_readout(&base_val);
-    let mut base_row = b.row(&header_key, Who::unpainted(known_text("Scientist Base")), base_val);
-    if let Some(readout) = exact_base {
-        base_row = base_row.readout(readout);
-    }
-    let _ = base_row;
+    b.row(&header_key, Who::unpainted(known_text("Scientist Base")), base_val);
     if !members.is_empty() {
         b.section("sec:members", "Sharing Members");
         for (key, member_who) in members {
@@ -187,7 +182,6 @@ mod tests {
     use widget_data::{Fixed, TextValue, Value};
 
     use super::*;
-    use crate::faction_pools::RESEARCH_LOCKED;
 
     const SOLAR: u64 = 7_500_000_001;
     const LUNAR: u64 = 88;
@@ -269,7 +263,8 @@ mod tests {
         assert_eq!(r10.rows.cell(m0, r_name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("W00"));
         assert_eq!(r10.rows.cell(m1, r_name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("W01"));
         assert_eq!(r10.rows.cell(m0, ro_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Sharing"));
-        assert_eq!(run(&RESEARCH_VIEW, 10, "W02").unwrap_err(), views::not_recorded(RESEARCH_LOCKED), "locked research pool says so");
+        let locked = run(&RESEARCH_VIEW, 10, "W02").unwrap();
+        assert_eq!(locked.spec.0.empty.as_ref().map(|empty| empty.label()), Some("Research Pool Locked"));
         assert!(run(&RESEARCH_VIEW, 21, "W00").unwrap_err().to_string().contains("research"), "unread FactionResearch refuses research view");
 
         let d10 = run(&DOCTRINE_VIEW, 10, "W00").unwrap();

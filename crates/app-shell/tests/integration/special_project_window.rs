@@ -140,6 +140,8 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(skill.len(), 2, "the scientist's skill and the country's specialization progress");
     assert_eq!(shown_text(&skill[0].value), format!("{} 2 · 12.5 {}", projects::LEVEL, projects::EXPERIENCE));
     assert_eq!(shown_text(&skill[1].value), "2.5", "breakthrough points over 10000");
+    assert_eq!(projects::breakthrough(25_679), "2.56");
+    assert_eq!(projects::research_number(100_012_000), "1,000");
     assert_eq!(one(&facts, projects::TRAITS), "zz_trait_keen", "a trait with no localisation shows its raw id");
     assert_eq!(one(&facts, projects::FACILITY_IN), "42");
     assert_eq!(one(&facts, projects::LEAD), "Ada Quill");

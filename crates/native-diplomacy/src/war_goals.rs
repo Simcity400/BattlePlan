@@ -653,7 +653,7 @@ pub(crate) mod tests {
                 daily_cost_raw: 100_000,
                 progress_raw: 1_000_000,
                 start: 0,
-                end: WargoalJustificationRow::END_OF_TIME,
+                end: if h < 3 { WargoalJustificationRow::END_OF_TIME } else { 40 * 24 },
                 pay_upfront: 0,
                 threat_raw: 0,
             };

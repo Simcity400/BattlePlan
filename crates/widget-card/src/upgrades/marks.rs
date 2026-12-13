@@ -102,12 +102,6 @@ fn centre(rect: Rect) -> Point {
     Point::new(f32::midpoint(rect.x0, rect.x1), f32::midpoint(rect.y0, rect.y1))
 }
 
-fn grown(rect: Rect, ratio: f32) -> Rect {
-    let c = centre(rect);
-    let (hw, hh) = (f32::midpoint(rect.width() * ratio, 0.0), f32::midpoint(rect.height() * ratio, 0.0));
-    Rect::new(c.x - hw, c.y - hh, c.x + hw, c.y + hh)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
     Held,
@@ -264,6 +258,7 @@ pub fn marks(model: &UpgradesModel, l: &UpgradesLayout, state: &UpgradesState, c
         }
     }
     out.b.set_clip(ClipId::WIDGET);
+    widget_core::frame::row_rail(Key::of(("upgrades", "rail")), l.body, l.scroll, l, cx, out);
 }
 
 fn totals(branches: &[Branch]) -> (Value, Value) {
@@ -341,25 +336,20 @@ fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super:
         let target = UpgradesTarget::Upgrade(branch.key.clone(), upgrade.key.clone());
         let uk = k.child(("upgrade", &*upgrade.key));
         let hit = slot.hit.translate(0.0, off);
-        let mut art = slot.art.translate(0.0, off);
-        let lit = hover == Some(&target);
+        let art = slot.art.translate(0.0, off);
+        if hover == Some(&target) {
+            band(out, uk.child("hover"), hit, st.hover_band, cx);
+        }
         if focus == Some(&target) {
             focus_ring(out, uk.child("focus"), hit, cx);
         }
-        if lit {
-            art = grown(art, st.hover_scale_ratio);
-        }
         let shown_state = state(upgrade, created);
         medallion(out, uk.child("art"), art, upgrade, shown_state, cx);
-        if lit {
-            let r = circle(art);
-            out.b.rect(uk.child("hover"), art, &RectStyle::fill(Color::TRANSPARENT).radius(r).stroke(st.hover_stroke, cx.ink(st.hover_line)));
-        }
         let fraction = upgrade.work.as_ref().filter(|_| created).and_then(|w| w.fraction()).map(|now| Tween::new(now, l.next.unwrap_or(now).max(now)));
         if let Some(f) = fraction {
-            ring(out, uk.child("ring"), slot.art.translate(0.0, off), f, l, cx);
+            ring(out, uk.child("ring"), art, f, l, cx);
         }
-        pips(out, uk.child("pips"), slot.art.translate(0.0, off), upgrade, fraction, cx);
+        pips(out, uk.child("pips"), art, upgrade, fraction, cx);
         if l.size == Size::Wide {
             let (x0, x1) = slot.name;
             let name = text_of(&upgrade.name).drawn;

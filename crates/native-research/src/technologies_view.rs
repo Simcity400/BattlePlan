@@ -109,7 +109,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let order = b.figure("sort:completed", "Completed", Format::Integer).hidden().keep().unsortable().id();
     let completed = b.text("completed", "Completed").sort_by(order).id();
     let days = b.figure("days", "Days", Format::Integer).priority(3).id();
-    b.sort(completed, Direction::Descending);
+    b.sort(completed, Direction::Descending).media_rows();
     b.noun("Technology", "Technologies");
     let done = researched.iter().filter(|r| r.completed.is_some()).count();
     b.end_note(&format!("{done} Researched \u{b7} {} In Progress", researched.len() - done));
@@ -141,8 +141,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             Some(progress) => row.text_note(completed, shown, progress),
             None => row.text(completed, shown),
         };
-        row.value(days, r.days)
-            .seek(r.started);
+        row.value(days, r.days);
     }
     b.build().map_err(views::not_built)
 }

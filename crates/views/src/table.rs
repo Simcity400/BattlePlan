@@ -170,11 +170,9 @@ fn text(t: &Table, row: usize, column: Option<usize>) -> Option<TextValue> {
     }
 }
 
-fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>) -> Who {
+pub fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>, colours: Option<&crate::CountryColours>) -> Who {
     let mut who = Who::new(text(t, row, name).unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME))));
-    if let Some(Cell::Paint(p)) = paint.map(|c| t.cell(row, c)) {
-        who = who.paint(*p);
-    }
+    who.paint = widget_data::series::country_paint(colours, t.rows()[row].key.as_str()).or_else(|| paint.and_then(|c| t.cell(row, c).paint()));
     if let Some(Cell::Art(a)) = art.map(|c| t.cell(row, c)) {
         who = who.art(a.clone());
     }
@@ -376,9 +374,10 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
     let subject_of = |key: &str| match link?.subject {
         Subject::Key(of) => of(key),
     };
+    let colours = if look.countries { options.country_colours() } else { None };
     for &i in &rows {
         let key = t.rows()[i].key.as_str();
-        let mut r = b.row(key).who(first, who(t, i, name, paint, art));
+        let mut r = b.row(key).who(first, row_who(t, i, name, paint, art, colours));
         for c in &columns {
             r = match c {
                 Column::Figure(at, id) | Column::Key(at, id) => r.value(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
@@ -395,7 +394,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
                 }
                 Column::Date(at, id) => r.date(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::Track(at, id) => r.figure(*id, filled(t.cell(i, *at).value().unwrap_or(&Value::NotRecorded(absent.clone())))),
-                Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
+                Column::Who(at, art, id) => r.who(*id, row_who(t, i, Some(*at), None, *art, None)),
             };
         }
         if let Some((link, subject)) = link.zip(subject_of(key)) {

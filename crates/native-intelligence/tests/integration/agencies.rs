@@ -273,7 +273,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 text("KRR"),
                 text("Silver Bureau"),
                 Cell::Value(Value::known(Fixed::from(5i64))),
-                text("0.3"),
+                text("0.30"),
                 Cell::Value(Value::known(Fixed::from(3i64))),
                 Cell::Value(Value::known(Fixed::from(5i64))),
                 Cell::Value(Value::known(Fixed::new(30_000, 5).unwrap())),
@@ -327,7 +327,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 text("MNN"),
                 text("Agency"),
                 Cell::Value(Value::Zero),
-                text("0.1"),
+                text("0.10000"),
                 Cell::Value(Value::Zero),
                 Cell::Value(Value::known(Fixed::from(1i64))),
                 Cell::Value(Value::known(Fixed::new(10_000, 5).unwrap())),
@@ -370,6 +370,8 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let with_uncreated = view.options([("uncreated".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let all = program(&with_uncreated, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let row_m = all.rows().position(&RowKey::from("MNN#1")).expect("an agency not created is shown when asked");
+    assert!(matches!(all.rows().cell(row_m, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.1"));
+    assert_eq!(cell(&state, "KRR#0", "defense"), &text("0.30"), "recorded localization retains the original text");
     let tips: Vec<String> = all.rows().info(row_m).tips.iter().map(|tip| format!("{}: {:?}", tip.label, tip.figure)).collect();
     assert!(tips.len() == 1 && tips[0].starts_with("Agency: ") && tips[0].contains("Not created"), "its hover says it is not created: {tips:?}");
     assert!(all.rows().info(all.rows().position(&RowKey::from("KRR#0")).unwrap()).tips.is_empty(), "a created agency's hover adds nothing");

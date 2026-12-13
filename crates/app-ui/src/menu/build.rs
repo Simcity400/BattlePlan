@@ -257,13 +257,7 @@ impl<'u> Menu<'u> {
         let sense = if self.quiet > 0 { Sense::hover() } else { sense };
         let at = self.put(id, style, Kind::Hit { id, look, live: Live::default() });
         let response = self.interact(id, sense);
-        let live = Live {
-            hovered: response.hovered(),
-            pressed: response.is_pointer_button_down_on(),
-            focused: chrome_controls::focus::ring(&response),
-            lit: false,
-            dim: !sense.senses_click() && !sense.senses_drag(),
-        };
+        let live = Live::from_response(&response, !sense.senses_click() && !sense.senses_drag());
         if let Kind::Hit { live: held, .. } = &mut self.nodes[at].kind {
             *held = live;
         }
@@ -281,6 +275,25 @@ impl<'u> Menu<'u> {
         let rect = self.shown_rect(key);
         let response = self.surface().interact(rect, key, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+        if response.layer_id.order != egui::Order::Tooltip && response.hovered() && self.clipped_label(&self.nodes[at]).is_some() {
+            kit_ui::on_hover_tooltip(response, &self.kit, text, true);
+        }
+    }
+
+    fn clipped_label<'a>(&self, node: &'a Node) -> Option<&'a str> {
+        let Kind::Text { text, role, lines: Lines::One, .. } = &node.kind else { return None };
+        let placed = self.prev.get(node.key)?;
+        (self.width(text, *role) > placed.rect.width().ceil()).then_some(text.as_str())
+    }
+
+    pub(super) fn reveal_label(&self, response: Response) -> Response {
+        if response.layer_id.order != egui::Order::Tooltip
+            && (response.hovered() || response.has_focus())
+            && let Some(text) = self.nodes.iter().rev().take_while(|node| node.key != response.id).find_map(|node| self.clipped_label(node))
+        {
+            return kit_ui::reason_tip(response, &self.kit, text);
+        }
+        response
     }
 
     pub fn light(&mut self, id: Id, lit: bool) {
@@ -367,10 +380,6 @@ impl<'u> Menu<'u> {
 
     pub fn span(&mut self, from: f32, to: f32, height: f32, role: ColourRole, round: bool) {
         self.add(Style { position: Position::Absolute, ..Default::default() }, Kind::Span { from, to, height, role, round });
-    }
-
-    pub fn text_at(&mut self, text: &str, role: TypeRole, ink: ColourRole, left: f32) {
-        self.add(Style { position: Position::Absolute, inset: taffy::Rect { left: length(left), right: auto(), top: length(0.0), bottom: length(0.0) }, ..Default::default() }, Kind::Text { text: text.to_owned(), role, ink, lines: Lines::One, dim: false });
     }
 
     pub fn rule(&mut self) {

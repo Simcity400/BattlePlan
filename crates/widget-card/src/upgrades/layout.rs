@@ -58,17 +58,6 @@ pub enum UpgradesTarget {
     Upgrade(Arc<str>, Arc<str>),
 }
 
-impl UpgradesTarget {
-    pub fn id(&self) -> String {
-        match self {
-            UpgradesTarget::Lead => "lead".to_owned(),
-            UpgradesTarget::Latest => "latest".to_owned(),
-            UpgradesTarget::Branch(b) => format!("branch:{b}"),
-            UpgradesTarget::Upgrade(b, u) => format!("upgrade:{b}/{u}"),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UpgradesState {
     pub list: ListState<UpgradesTarget>,
@@ -197,7 +186,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
     let d = Dims::of(size, st);
     let x = (body.x0 + st.pad_x, (body.x1 - st.pad_x).max(body.x0 + st.pad_x));
     let lead = Rect::new(x.0, 0.0, x.1, d.lead);
-    let section = Rect::new(x.0, d.lead + st.section_top, x.1, d.lead + st.section_top + st.section_height);
+    let section = Rect::new(x.0, d.lead, x.1, d.lead + st.section_height);
     let top = section.y1;
     let mut order = vec![(UpgradesTarget::Lead, (lead.y0, lead.height()), text(&tree.lead.name))];
     let latest = latest(tree);
@@ -208,39 +197,48 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
     let (refusal, extent) = match &tree.branches {
         Err(_) => (Some(Rect::new(x.0, top, x.1, top + d.row)), top + d.row),
         Ok(branches) => {
-            let height = d.row;
             let widest = branches.iter().map(|b| b.upgrades.len()).max().unwrap_or(0).max(1);
             let tally = (size == Size::Standard).then_some(st.tally_width);
-            let x0 = x.0 + d.label + st.label_gap;
             let x1 = tally.map_or(x.1, |w| x.1 - w - st.tally_gap);
-            let pitch = match size {
-                Size::Wide => ((x1 - x0) / widest as f32).max(d.medallion + st.name_gap + st.name_min),
-                Size::Standard | Size::Compact => (d.medallion + st.slot_gap).min((x1 - x0) / widest as f32).max(d.medallion + st.pip_gap),
+            let x0 = (x.0 + d.label + st.label_gap).min(x1 - d.medallion).max(x.0);
+            let room = (x1 - x0).max(0.0);
+            let minimum = match size {
+                Size::Wide => d.medallion + st.name_gap + st.name_min,
+                Size::Standard | Size::Compact => d.medallion + st.pip_gap,
             };
+            let columns = widest.min((room / minimum) as usize).max(1);
+            let pitch = match size {
+                Size::Wide => room / columns as f32,
+                Size::Standard | Size::Compact => (d.medallion + st.slot_gap).min(room / columns as f32),
+            };
+            let mut row_top = top;
             for (b, branch) in branches.iter().enumerate() {
-                let row_top = top + b as f32 * height;
+                let height = branch.upgrades.len().div_ceil(columns).max(1) as f32 * d.row;
                 let below = st.pip_drop + st.pip;
-                let centre = row_top + f32::midpoint(height - below, 0.0);
                 let slots = (0..branch.upgrades.len())
                     .map(|u| {
-                        let left = x0 + u as f32 * pitch;
+                        let line = row_top + (u / columns) as f32 * d.row;
+                        let centre = line + f32::midpoint(d.row - below, 0.0);
+                        let col = u % columns;
+                        let start = x0 + col as f32 * pitch;
+                        let end = (x0 + (col + 1) as f32 * pitch).min(x1);
+                        let hit = Rect::new(start, line, end, line + d.row);
+                        let left = if size == Size::Wide { start } else { start + f32::midpoint(pitch, -d.medallion) };
                         let art = Rect::new(left, centre - f32::midpoint(d.medallion, 0.0), left + d.medallion, centre + f32::midpoint(d.medallion, 0.0));
-                        let name = if size == Size::Wide { (art.x1 + st.name_gap, (left + pitch - st.slot_gap).max(art.x1 + st.name_gap)) } else { (art.x1, art.x1) };
-                        let hit = match size {
-                            Size::Wide => Rect::new(left, row_top, left + pitch - f32::midpoint(st.slot_gap, 0.0), row_top + height),
-                            Size::Standard | Size::Compact => Rect::new(left - f32::midpoint(pitch - d.medallion, 0.0), row_top, left + d.medallion + f32::midpoint(pitch - d.medallion, 0.0), row_top + height),
-                        };
+                        let name = if size == Size::Wide { (art.x1 + st.name_gap, end - st.slot_gap) } else { (art.x1, art.x1) };
                         Slot { upgrade: u, art, name, hit }
                     })
                     .collect::<Vec<_>>();
-                let row = Row { branch: b, top: row_top, height, label: Rect::new(x.0, row_top, x.0 + d.label, row_top + height), tally: tally.map(|w| Rect::new(x.1 - w, row_top, x.1, row_top + height)), slots };
+                let label = Rect::new(x.0, row_top, (x0 - st.label_gap).max(x.0), row_top + height);
+                let row = Row { branch: b, top: row_top, height, label, tally: tally.map(|w| Rect::new(x.1 - w, row_top, x.1, row_top + height)), slots };
                 order.push((UpgradesTarget::Branch(branch.key.clone()), (row_top, height), text(&branch.name)));
-                for upgrade in &branch.upgrades {
-                    order.push((UpgradesTarget::Upgrade(branch.key.clone(), upgrade.key.clone()), (row_top, height), text(&upgrade.name)));
+                for (upgrade, slot) in branch.upgrades.iter().zip(&row.slots) {
+                    order.push((UpgradesTarget::Upgrade(branch.key.clone(), upgrade.key.clone()), (slot.hit.y0, d.row), text(&upgrade.name)));
                 }
                 rows.push(row);
+                row_top += height;
             }
-            (None, top + branches.len() as f32 * height)
+            (None, row_top)
         }
     };
     let next = working(tree).and_then(|(b, u)| {

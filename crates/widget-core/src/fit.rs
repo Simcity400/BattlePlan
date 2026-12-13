@@ -186,6 +186,10 @@ mod tests {
         assert!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Bare).is_empty(), "a set of flags alone wraps no name");
         assert_eq!(cx.wrap_beside("Vessin Marrowfen", TypeRole::Body, width("Marrowfen"), 2, true, FlagSet::Named).len(), 2, "a named set wraps a name onto the lines its row has");
         let short = |name: &str, room: &str| cx.fit_words(name, TypeRole::Body, cx.text.width(room, &cx.ty(TypeRole::Body))).map(|t| glyph_text(&t));
+        let header = cx.fit_whole("Counter-Intelligence", TypeRole::Body, width("Counter\u{2026}"));
+        assert!(header.truncated, "a header shortened at a word boundary needs its full label on hover");
+        let hidden = cx.fit_whole("Counter-Intelligence", TypeRole::Body, width("Count"));
+        assert!(hidden.truncated && hidden.glyphs.is_empty(), "a label too narrow for its first word still needs its full name on hover");
         assert_eq!(short("Vessin-Marrowfen Harbour", "Vessin-Marrow"), Some("Vessin\u{2026}".to_owned()), "a hyphen ends a word, so a joined name shortens after its first part");
         assert_eq!(short("6 Brigada de Vessin", "6 Brigada de"), Some("6 Brigada\u{2026}".to_owned()), "a name keeps a word that begins with a letter, never its number alone");
         assert_eq!(short("6 Brigada de Vessin", "6 Briga"), Some("6\u{2026}".to_owned()), "a name too narrow for its first lettered word keeps its first word rather than nothing");

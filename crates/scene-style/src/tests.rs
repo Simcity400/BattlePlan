@@ -1318,6 +1318,10 @@ fn a_passing_joint_glass_request_is_preserved() {
     let base = Theme::dark();
     let mut colour = *base.colour();
     colour.surface_canvas = Colour::opaque(hex("#b0b0b0"));
+    colour.glass_chrome = Colour::new(hex("#0f1114"), 0.824);
+    colour.glass_chrome_flat = Colour::new(hex("#0f1114"), 0.97);
+    colour.fill_control_hover = Colour::new(hex("#f1f3f7"), 0.08);
+    colour.text_tertiary = Colour::opaque(hex("#a3b0bd"));
     let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
@@ -1429,7 +1433,8 @@ fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unre
         let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
         assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
         match canvas {
-            "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
+            "#1e1e2e" | "#202020" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { name: "frame.liveMark", .. }), "{canvas}: {err}"),
+            "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
             "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
             _ => unreachable!(),
         }

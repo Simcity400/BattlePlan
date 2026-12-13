@@ -129,13 +129,23 @@ pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<S
     match (scope, counted) {
         (scope, None) => scope.cloned(),
         (None, Some(counted)) => Some(counted.clone()),
-        (Some(scope), Some(counted)) => Some(Scope {
-            text: format!("{} \u{b7} {}", scope.text, counted.text),
-            note: match (&scope.note, &counted.note) {
+        (Some(scope), Some(counted)) => {
+            let mut text = scope.text.clone();
+            for piece in counted.text.split(" \u{b7} ") {
+                let named = scope.text.split(" \u{b7} ").any(|own| {
+                    own == piece || own.strip_suffix(piece).is_some_and(|prefix| prefix.ends_with(" By ") || prefix == "Share Of ")
+                });
+                if !named {
+                    text.push_str(" \u{b7} ");
+                    text.push_str(piece);
+                }
+            }
+            let note = match (&scope.note, &counted.note) {
                 (Some(own), Some(said)) => Some(format!("{own}\n{said}")),
                 (own, said) => own.clone().or_else(|| said.clone()),
-            },
-        }),
+            };
+            Some(Scope { text, note })
+        }
     }
 }
 
@@ -174,21 +184,6 @@ impl Foot {
 
     pub fn rows(&self) -> usize {
         usize::from(self.scope.is_some() || self.total.is_some() || self.part.is_some() || self.dash.is_some())
-    }
-}
-
-pub const SHOWN: &str = "Shown";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct InView {
-    pub first: usize,
-    pub last: usize,
-}
-
-impl InView {
-    pub fn words(self) -> String {
-        let range = if self.first == self.last { count_words(self.first) } else { format!("{}\u{2013}{}", count_words(self.first), count_words(self.last)) };
-        format!("{range} {SHOWN}")
     }
 }
 
@@ -560,9 +555,9 @@ mod tests {
         let note = part_not_recorded([&whole[0], &bound, &part, &bound]);
         assert_eq!(note.as_deref(), Some(format!("{gaps}\nTwo days unread").as_str()), "each reason once, in the order met");
 
-        let scope = Scope { text: "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown".into(), note: None };
+        let scope = Scope { text: "Top 10 By Damage Inflicted".into(), note: None };
         let said = said_scope(Some(&scope), None, note.as_deref(), None).unwrap();
-        assert_eq!(said.text, "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} Part Not Recorded", "said once, after the scope, in the Total's words");
+        assert_eq!(said.text, "Top 10 By Damage Inflicted \u{b7} Part Not Recorded", "said once, after the scope, in the Total's words");
         assert_eq!(said.note.as_deref(), note.as_deref(), "with the reason on the foot's note");
         assert_eq!(said_scope(None, None, Some(gaps), None), Some(Scope { text: "Part Not Recorded".into(), note: Some(gaps.into()) }), "a foot with nothing else to say still says it");
         assert_eq!(said_scope(Some(&scope), None, None, None), Some(scope.clone()), "and says nothing when every shown figure is whole");
@@ -579,10 +574,10 @@ mod tests {
         assert_eq!(dashes.as_deref(), Some("Not read"), "a reading drawn as a dash is keyed, and only such a reading");
         assert_eq!(super::not_recorded([&whole[0], &bound, &whole[3]]), None, "a figure, a bound and a reading that does not apply draw no dash");
         let keyed = said_scope(Some(&scope), Some(unread), note.as_deref(), None).unwrap();
-        assert_eq!(keyed.text, "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} \u{2014} Not Recorded \u{b7} Part Not Recorded", "a dash in the tile is keyed in its foot, beside the part key");
+        assert_eq!(keyed.text, "Top 10 By Damage Inflicted \u{b7} \u{2014} Not Recorded \u{b7} Part Not Recorded", "a dash in the tile is keyed in its foot, beside the part key");
         assert_eq!(keyed.note.as_deref(), Some(format!("{unread}\n{gaps}\nTwo days unread").as_str()), "with every reason once on the foot's note");
-        assert_eq!(said_scope(Some(&scope), Some(unread), Some(gaps), Some(&total(bound))).map(|s| s.text), Some("Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown \u{b7} \u{2014} Not Recorded".to_owned()), "a bounded Total says the part, never the dash");
-        assert_eq!(super::keyed(&keyed.text), super::Keyed { own: "Top 10 By Damage Inflicted \u{b7} 1\u{2013}6 Shown", dash: true, part: true }, "a cut foot keeps its keys apart from its own words");
+        assert_eq!(said_scope(Some(&scope), Some(unread), Some(gaps), Some(&total(bound))).map(|s| s.text), Some("Top 10 By Damage Inflicted \u{b7} \u{2014} Not Recorded".to_owned()), "a bounded Total says the part, never the dash");
+        assert_eq!(super::keyed(&keyed.text), super::Keyed { own: "Top 10 By Damage Inflicted", dash: true, part: true }, "a cut foot keeps its keys apart from its own words");
         assert_eq!(super::keyed(super::NOT_RECORDED_KEY), super::Keyed { own: "", dash: true, part: false });
     }
 
@@ -597,13 +592,12 @@ mod tests {
         assert_eq!(counted_scope(Some(&scope), Some(&counted)), Some(Scope { text: "Top 10 \u{b7} Counted Since 14 Apr 1939".into(), note: counted.note.clone() }));
         let noted = Scope { text: "Top 10".into(), note: Some("Two days unread".into()) };
         assert_eq!(counted_scope(Some(&noted), Some(&counted)).and_then(|s| s.note).as_deref(), Some("Two days unread\nThe recording began on 14 Apr 1939"));
-    }
-
-    #[test]
-    fn rows_in_view_name_their_range_and_group_their_thousands() {
-        use super::InView;
-        assert_eq!(InView { first: 1, last: 2 }.words(), "1\u{2013}2 Shown");
-        assert_eq!(InView { first: 3, last: 3 }.words(), "3 Shown");
-        assert_eq!(InView { first: 1_494, last: 1_500 }.words(), "1,494\u{2013}1,500 Shown");
+        let combined = |scope: &str, extra: &str| {
+            let words = |text: &str| Scope { text: text.into(), note: None };
+            counted_scope(Some(&words(scope)), Some(&words(extra))).unwrap().text
+        };
+        assert_eq!(combined("Top 10 By Losses", "Losses"), "Top 10 By Losses");
+        assert_eq!(combined("Share Of Aircraft", "Aircraft \u{b7} Pinned 1 Jan 1941"), "Share Of Aircraft \u{b7} Pinned 1 Jan 1941");
+        assert_eq!(combined("Top 10 By Combat Losses", "Losses"), "Top 10 By Combat Losses \u{b7} Losses");
     }
 }

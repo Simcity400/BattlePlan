@@ -103,6 +103,21 @@ pub fn paint(colour: scene_style::Colour) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(colour.srgb.r, colour.srgb.g, colour.srgb.b, scene_style::pack_alpha(colour.alpha))
 }
 
+pub fn shadow_of(layer: &scene_style::ShadowLayer) -> egui::Shadow {
+    let whole = |v: f32| v.round().clamp(0.0, f32::from(u8::MAX)) as u8;
+    egui::Shadow {
+        offset: [layer.x.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8, layer.y.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8],
+        blur: whole(layer.blur),
+        spread: whole(layer.spread),
+        color: paint(layer.colour),
+    }
+}
+
+pub(crate) fn control_shadow(painter: &egui::Painter, tokens: &Tokens, rect: egui::Rect, corner: egui::CornerRadius) {
+    let shadow = shadow_of(&crate::scene::control_shadow(tokens));
+    painter.add(shadow.as_shape(rect, corner));
+}
+
 pub fn chrome_fill(tokens: &Tokens) -> egui::Color32 {
     let surface = scene_style::GlassSurface::Chrome;
     let tier = if tokens.material(surface).solid { scene_style::GlassTier::Solid } else { scene_style::GlassTier::Flat };

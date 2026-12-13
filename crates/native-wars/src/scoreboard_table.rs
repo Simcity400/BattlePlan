@@ -5,8 +5,8 @@ use dataset::{ART, Descriptor, NAME, PAINT, State, TAG};
 use views::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_data::model::{Cell, Column, RowKey, Table, Valid};
-use widget_data::{Direction, Format, TextValue, Value};
-use widget_models::table::{Col, TableBuilder, TableModel, Who, kind};
+use widget_data::{Direction, Format, Value};
+use widget_models::table::{Col, TableBuilder, TableModel, kind};
 
 use crate::casualty_totals::{self, CASUALTY_TOTALS};
 use crate::scoreboard::{self, COMMAND_POWER, MANPOWER, MEASURES, NUKES, PLANES, POLITICAL_POWER, PRODUCED, SCOREBOARD, SHIPS, STABILITY, STATES, WAR_SUPPORT};
@@ -18,7 +18,6 @@ const AVAILABLE: &str = "all.available";
 const BUILT: &str = "all.built";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
 const MISSING: &str = "This column is not on the scoreboard";
-const NO_NAME: &str = "The recording holds no name for this country.";
 pub const NO_COLUMNS: &str = "No Columns Chosen";
 pub const SHOW_FIRST: &str = "Show Factories";
 
@@ -263,21 +262,6 @@ fn withheld(population: &Population) -> Option<String> {
     }
 }
 
-fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>) -> Who {
-    let text = match name.map(|c| t.cell(row, c)) {
-        Some(Cell::Text(text)) => text.clone(),
-        _ => TextValue::NotRecorded(reason(NO_NAME)),
-    };
-    let mut who = Who::new(text);
-    if let Some(Cell::Paint(p)) = paint.map(|c| t.cell(row, c)) {
-        who = who.paint(*p);
-    }
-    if let Some(Cell::Art(a)) = art.map(|c| t.cell(row, c)) {
-        who = who.art(a.clone());
-    }
-    who
-}
-
 pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let joined = join(state, beside).map_err(views::not_recorded)?;
     let t = &joined.table;
@@ -332,7 +316,7 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     let (name, paint, art) = (t.column(NAME.key), t.column(PAINT.key), t.column(ART.key));
     for &i in &found.rows {
         let key = t.rows()[i].key.as_str();
-        let mut r = b.row(key).who(first, row_who(t, i, name, paint, art));
+        let mut r = b.row(key).who(first, views::table::row_who(t, i, name, paint, art, options.country_colours()));
         for &(at, _, id) in &built {
             r = r.value(id, t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())));
         }
@@ -431,8 +415,12 @@ mod tests {
                 ("showFactoriesBuilt".to_owned(), OptionValue::Toggle(true)),
                 ("rankBy".to_owned(), OptionValue::Choice(Arc::from(FACTORIES_BUILT))),
             ])
-            .unwrap();
+            .unwrap()
+            .with_country_colours(Some(Arc::new([("KBB#1".into(), [30, 90, 160])].into())));
         let model = program(&custom, &board, &Population::default(), &beside, 10).unwrap();
+        let at = model.rows().position(&RowKey::from("KBB#1")).unwrap();
+        let TableCell::Who(country) = model.rows().cell(at, model.column("country").unwrap()) else { panic!("a country row") };
+        assert_eq!(country.paint, Some(Paint::rgb([30, 90, 160])));
         let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
         assert_eq!(&keys[1..], ["country", "factories", "states", "dealt", "taken", "planes", FACTORIES_BUILT]);
         let built_col = model.column(FACTORIES_BUILT).unwrap();

@@ -139,9 +139,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
-    if let Some(rail) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.window, l.extent), &cx.styles.frame) {
-        widget_core::frame::rail(Key::of(("bars", "rail")), (rail, l.chrome), cx, out);
-    }
+    widget_core::frame::row_rail(Key::of(("bars", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, &l.rows(model), cx, out);
 
     let note = spec.readout_header.as_deref().filter(|_| spec.form == Form::Race && l.geo.show_readout);
     if let Some(band) = l.legend_note {
@@ -164,32 +162,18 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
     if let Some(h) = l.head_rect {
         heads(l, h, cx, out);
     }
-    if let Some(c) = l.caption {
-        let row = (c.y0, c.height());
-        match spec.form {
-            Form::StackedPair => {
-                let entries: Vec<widget_core::paint::LegendEntry> = [&spec.right_header, &spec.left_header]
-                    .into_iter()
-                    .flatten()
-                    .map(|label| widget_core::paint::LegendEntry::new(label.to_string(), ink))
-                    .collect();
-                legend(out, Key::of(("bars", "pair-legend")), Rect::new(l.geo.name_x, c.y0, c.x1, c.y1), &entries, None, cx);
-            }
-            _ if let Some(laid) = &l.caption_text => {
-                let line = if laid.stacked { st.caption_height } else { row.1 };
-                if let (Some(text), Some(t)) = (&spec.caption, &laid.left) {
-                    let missing = crate::layout::name_of(text).look.is_missing();
-                    out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, line, t)), t, if missing { muted } else { ink });
-                }
-                if let Some(t) = &laid.right {
-                    let at = if laid.stacked { Point::new(c.x0, baseline(row.0 + line, line, t)) } else { Point::new((c.x1 - t.width).round(), baseline(row.0, line, t)) };
-                    out.b.text(Key::of(("bars", "caption-right")), at, t, muted);
-                }
-                if laid.cut {
-                    out.area(BarTarget::Caption, c);
-                }
-            }
-            _ => {}
+    if let (Some(c), Some(laid)) = (l.caption, &l.caption_text) {
+        let line = if laid.stacked { st.caption_height } else { c.height() };
+        if let (Some(text), Some(t)) = (&spec.caption, &laid.left) {
+            let missing = crate::layout::name_of(text).look.is_missing();
+            out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(c.y0, line, t)), t, if missing { muted } else { ink });
+        }
+        if let Some(t) = &laid.right {
+            let at = if laid.stacked { Point::new(c.x0, baseline(c.y0 + line, line, t)) } else { Point::new((c.x1 - t.width).round(), baseline(c.y0, line, t)) };
+            out.b.text(Key::of(("bars", "caption-right")), at, t, muted);
+        }
+        if laid.cut {
+            out.area(BarTarget::Caption, c);
         }
     }
 
@@ -348,7 +332,7 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, (within, from): (Opt
             if let Some(bar) = within {
                 out.eased(Eased::rect(key.child("eased"), bar, *rect).entering(from.map(|f| f.0)).phased(from.map(|f| f.1)));
             }
-            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+            out.b.rect(key, *rect, &RectStyle::fill(*colour).grained().radius(*radius).corners(*corners));
             if let Some(bar) = within {
                 out.b.select_slot(bar);
             }

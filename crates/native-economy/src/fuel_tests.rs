@@ -118,10 +118,10 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     assert_eq!((&*opened.name, opened.view.clone()), ("Zeqq land arm", Some(widget_data::drill::Sibling::new("time", &[("country", "KRR")]))), "a branch's bar opens the country's branches over time");
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
     assert_eq!(model.spec.0.axis_format, widget_data::Format::Integer, "whole fuel by default, as the old app showed");
-    let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(3)))]).unwrap();
-    let three = program(&chosen, h0, &h0.population, &beside, 0).unwrap();
-    assert_eq!(three.spec.0.axis_format, widget_data::Format::Number(widget_data::NumberFormat::new(3)), "Fuel decimals sets the places fuel is printed to");
-    assert_eq!(three.rows.cell(three.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), three.rows.column(bars_col::VALUE).unwrap()), &value(19_200_000, 5), "never the amount");
+    let chosen = BARS_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KRR")))), ("fuelDecimals".to_owned(), views::OptionValue::Count(Some(2)))]).unwrap();
+    let two = program(&chosen, h0, &h0.population, &beside, 0).unwrap();
+    assert_eq!(two.spec.0.axis_format, widget_data::Format::Number(widget_data::NumberFormat::new(2)), "Fuel decimals sets the places fuel is printed to");
+    assert_eq!(two.rows.cell(two.rows.position(&RowKey::from(format!("{slot}/0").as_str())).unwrap(), two.rows.column(bars_col::VALUE).unwrap()), &value(19_200_000, 5), "never the amount");
 
     let none = program(&country(&BARS_VIEW, Some("PQQ")), h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(none.rows.len(), 0);
@@ -355,7 +355,7 @@ fn fuel_default_view_draws_exact_stock_with_capacity_ceiling_area_fill_options_a
             ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
             (CAPACITY.name.to_owned(), OptionValue::Toggle(false)),
             (AREA.name.to_owned(), OptionValue::Toggle(false)),
-            (DECIMALS.name.to_owned(), OptionValue::Count(Some(3))),
+            (DECIMALS.name.to_owned(), OptionValue::Count(Some(2))),
         ])
         .unwrap();
     let no_cap = (stepping.project)(&no_cap_opts, &slice(&mut source, 35), &beside, 35).unwrap();
@@ -363,7 +363,7 @@ fn fuel_default_view_draws_exact_stock_with_capacity_ceiling_area_fill_options_a
     assert_eq!(no_cap_keys, ["part0"]);
     assert!(!no_cap.spec().area);
     let fmt_dec = widget_data::format_value(&line_value(&no_cap, "part0", 0), &no_cap.spec().format, &widget_data::FormatOptions::default()).unwrap();
-    assert_eq!(fmt_dec.drawn, "50,000.000");
+    assert_eq!(fmt_dec.drawn, "50,000");
     assert_eq!(fmt_dec.exact, "50,000.000030517578125");
 
     let compare_opts = DEFAULT

@@ -120,6 +120,11 @@ fn of_two_senders_the_recording_paints_alike_the_later_s_links_are_striped_and_a
     assert_eq!(placed(&d.layout, &ribbon("DRA", "ARV")).marks.iter().filter(|mk| matches!(mk, Mark::Stripes { .. })).count(), 1, "of two parts the recording paints alike, the later's band in a link is striped");
     let keyed: Vec<(String, widget_core::paint::Pattern)> = d.layout.fixed.legend.as_ref().expect("a parts legend").1.iter().map(|e| (e.label.clone(), e.pattern)).collect();
     assert_eq!(keyed, [("Belmont Ore".to_owned(), widget_core::paint::Pattern::Solid), ("Cordia Ore".to_owned(), widget_core::paint::Pattern::Striped)], "and its key shows the stripes");
+    let tip = crate::tooltip(&m, &d.layout, &ribbon("DRA", "ARV")).unwrap();
+    for (index, (label, pattern)) in keyed.iter().enumerate() {
+        let row = tip.rows.iter().find(|row| row.label == *label).unwrap();
+        assert_eq!(row.swatch, Some(widget_core::paint::Swatch::Paint(Paint::Recorded(alike[index]), *pattern)));
+    }
 }
 
 fn ribbon(a: &str, b: &str) -> FlowTarget {
@@ -593,6 +598,8 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     let tip = Flow::tooltip(&m, &d.layout, &others, None).unwrap();
     assert_eq!(tip.rows.len(), folded + 1, "the total, then every folded member");
     assert!(tip.rows.iter().any(|r| r.label == "Country 39"));
+    let (summary, more) = tip.summary(3);
+    assert_eq!((summary.len(), more), (3, folded - 2), "the hover counts partners beyond the visible rows");
     let centre = inside(p)[0];
     let at = Point::new(centre.x, centre.y + d.layout.offset());
     match d.scene.hit(at).and_then(|k| d.picture.target(k)) {
@@ -796,7 +803,7 @@ fn ribbon_ends_glide_between_readings_and_a_vanishing_ribbon_narrows_to_nothing(
 }
 
 #[test]
-fn keyboard_walks_nodes_then_drawn_ribbons_and_activation_shows_the_country() {
+fn keyboard_walks_nodes_then_drawn_ribbons_and_leaves_the_country_alone() {
     let kit = Kit::new();
     let mut b = trade();
     b.node("USA", Side::Centre, Who::named("United States"));
@@ -810,7 +817,7 @@ fn keyboard_walks_nodes_then_drawn_ribbons_and_activation_shows_the_country() {
     let state = FlowState::default();
     let (s1, _) = Flow::reduce(&m, &d.layout, &state, &widget_core::Input::Key { nav: widget_core::Nav::Down, mods: widget_core::Mods::default(), time_ms: 0 }, &cx);
     let (_, intents) = Flow::reduce(&m, &d.layout, &s1, &widget_core::Input::Key { nav: widget_core::Nav::Activate, mods: widget_core::Mods::default(), time_ms: 0 }, &cx);
-    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::ShowCountry { tag } if &**tag == "HOL")), "{intents:?}");
+    assert!(intents.is_empty(), "{intents:?}");
 }
 
 #[test]
@@ -1437,7 +1444,7 @@ fn bar_of(l: &FlowLayout, t: &FlowTarget) -> scene_marks::Tween<Rect> {
 }
 
 #[test]
-fn clicking_a_gliding_flow_node_opens_the_country_drawn_there() {
+fn a_gliding_flow_node_targets_the_country_drawn_there() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut p = posed_panel(&kit, two_links(known(60), known(40), None), two_links(known(20), known(80), None), 0.75);
@@ -1454,7 +1461,7 @@ fn clicking_a_gliding_flow_node_opens_the_country_drawn_there() {
     assert_eq!(p.over(at), Some(Target::Body(node("B"))), "the bar drawn under the pointer is B's");
     let _ = p.press(&cx, at, widget_core::Button::Primary);
     let intents = p.release(&cx, at, widget_core::Button::Primary);
-    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::ShowCountry { tag } if &**tag == "B")), "a click on B's bar opens B: {intents:?}");
+    assert!(intents.is_empty(), "B's bar has no drill: {intents:?}");
     assert_eq!(p.over(Point::new(label.x0 + 2.0, label.centre().y)), Some(Target::Body(node("A"))), "A's label is painted where it started, and is A's");
 }
 
@@ -1714,7 +1721,7 @@ fn clicking_the_full_centre_node_name_targets_its_country() {
     assert_eq!(p.over(at), Some(Target::Body(node("USA"))), "the name's first glyph is the centre node's");
     let _ = p.press(&cx, at, widget_core::Button::Primary);
     let intents = p.release(&cx, at, widget_core::Button::Primary);
-    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::ShowCountry { tag } if &**tag == "USA")), "a click on the name opens the country: {intents:?}");
+    assert!(intents.is_empty(), "the country name has no drill: {intents:?}");
 }
 
 fn sole_split(p: i64, q: i64) -> Valid<FlowModel> {
@@ -1756,7 +1763,7 @@ fn a_figure_without_room_takes_a_shorter_form_and_is_never_cut() {
     let cx = kit.cx();
     let format = Format::Number(widget_core::NumberFormat::new(5));
     let amount = |raw: i128| Fixed::new(raw, 5).unwrap();
-    assert_eq!(widget_core::format::shorter_forms(amount(83_321_047), &format), ["833.2104", "833.21", "833.2", "833"], "each shorter form drops decimals, never rounds up");
+    assert_eq!(widget_core::format::shorter_forms(amount(83_321_047), &format), ["833.2", "833"], "each shorter form drops decimals, never rounds up");
     let mut b = FlowBuilder::bipartite(1, "Trade", format);
     for (key, name, tag) in [("l:usa", "United States", "USA"), ("l:sov", "Soviet Union", "SOV"), ("l:chi", "China", "CHI")] {
         b.node(key, Side::Left, Who::named(name)).country(text(tag));

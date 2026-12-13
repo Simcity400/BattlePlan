@@ -98,6 +98,29 @@ fn two_layouts() -> Pages {
     pages
 }
 
+#[test]
+fn saved_decimal_options_keep_widgets_available_at_the_new_maximum() {
+    let mut catalogue = catalogue();
+    catalogue.views[0].options.push(OptionEntry {
+        name: "decimals".into(),
+        label: "Decimals".into(),
+        kind: OptionKind::Count { min: 0, max: 2, default: Some(0) },
+        single_country: false,
+        when: None,
+    });
+    let mut doc = catalogue.document();
+    let saved = &mut doc.pages[0].layouts[0].placements[0];
+    saved.options.insert("top".into(), OptionValue::Count(Some(5)));
+    saved.options.insert("decimals".into(), OptionValue::Count(Some(3)));
+    saved.aside.insert("fuelDecimals".into(), OptionValue::Count(Some(5)));
+    let pages = Pages::new(catalogue.clone(), Some(doc));
+    let placed = &pages.placements()[0];
+    assert_eq!(catalogue.unavailable(placed), None);
+    assert_eq!(placed.options["top"], OptionValue::Count(Some(5)));
+    assert_eq!(placed.options["decimals"], OptionValue::Count(Some(2)));
+    assert_eq!(placed.aside["fuelDecimals"], OptionValue::Count(Some(2)));
+}
+
 fn top_list(pages: &Pages, pick: u32) -> PlacementId {
     let lists: Vec<PlacementId> = pages.placements().iter().filter(|p| p.view == view("bars")).map(|p| p.id).collect();
     lists.get(pick as usize % lists.len().max(1)).copied().unwrap_or_else(|| placement_id(pages, pick))
@@ -313,6 +336,20 @@ fn the_arrangement_previewed_during_a_drag_is_the_one_the_drop_commits() {
 fn page_structure_keeps_one_page_and_one_layout() {
     let mut pages = pages();
     assert!(pages.at_defaults(), "a fresh profile has the built-in pages");
+    let overview = pages.shown().clone();
+    pages.step(PagesEvent::Show(PageId("land".into())));
+    assert!(pages.at_defaults(), "visiting another page changes no layout");
+    pages.step(PagesEvent::Edit);
+    assert!(pages.at_defaults(), "an untouched draft has nothing to reset");
+    pages.step(PagesEvent::Remove(PlacementId(1)));
+    pages.step(PagesEvent::Show(overview));
+    assert!(!pages.at_defaults(), "a changed draft on another page counts");
+    pages.step(PagesEvent::Show(PageId("land".into())));
+    pages.step(PagesEvent::Reset);
+    assert_eq!(pages.kind(), "confirming-reset");
+    pages.step(PagesEvent::Confirm);
+    assert!(pages.at_defaults(), "a reset draft is back at its defaults");
+    pages.step(PagesEvent::Done);
     pages.step(PagesEvent::DeletePage(PageId("land".into())));
     assert_eq!(pages.kind(), "confirming-delete");
     assert_eq!(pages.step(PagesEvent::Edit), Outcome::Ignored(Ignored::NotNow), "a half-done delete takes only its own answer");

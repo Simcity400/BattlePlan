@@ -575,7 +575,7 @@ fn a_row_that_left_the_model_is_no_longer_focused_or_hovered() {
     let (focused, _) = ListState::<u8>::default().reduce(&key(Nav::End), &Five, &rules);
     let (hovered, _) = focused.reduce(&Input::Move { at, over: hit(4, at) }, &Five, &rules);
     let (_, e) = focused.reduce(&key(Nav::Menu), &NoRows, &rules);
-    assert_eq!(e, vec![ListEvent::Menu { target: None, at: None }], "no menu for a removed row");
+    assert_eq!(e, vec![ListEvent::Menu], "the menu always belongs to the widget");
     let (_, e) = focused.reduce(&key(Nav::Activate), &NoRows, &rules);
     assert!(e.is_empty(), "no activation of a removed row");
     let (s, _) = hovered.reduce(&Input::Wheel { at, delta: Point::new(0.0, 0.0), step: widget_core::Step::Free }, &NoRows, &rules);
@@ -752,7 +752,7 @@ fn header_widget_icon_right_click_time_marks_and_pills_match_spec() {
     panel.press(&cx, icon_pt, Button::Secondary);
     let intents = panel.release(&cx, icon_pt, Button::Secondary);
     assert!(
-        matches!(intents.as_slice(), [Intent::Menu { at: Some(_), subject: Some(s), .. }] if s.as_ref() == "icon"),
+        matches!(intents.as_slice(), [Intent::IconMenu { .. }]),
         "right-clicking the widget icon emits the icon menu intent: {intents:?}"
     );
 }
@@ -898,12 +898,12 @@ impl<const D: u8> Family for Mutant<D> {
             Input::Move { over, .. } => (on(over.is_some()), Vec::new()),
             Input::Leave => (on(false), Vec::new()),
             Input::Press { over, .. } => (MutantState { pressed: over.as_ref().map(|h| h.target), ..s.clone() }, Vec::new()),
-            Input::Release { .. } if Self::broken(l, Defect::Intent) => (s.clone(), vec![Intent::Seek { hour: 1 }]),
-            Input::Release { over: None, .. } if Self::defect() == Defect::Upward && s.pressed == Some(3) => (MutantState { pressed: None, ..s.clone() }, vec![Intent::Seek { hour: 2 }]),
+            Input::Release { .. } if Self::broken(l, Defect::Intent) => (s.clone(), vec![Intent::Announce("one".into())]),
+            Input::Release { over: None, .. } if Self::defect() == Defect::Upward && s.pressed == Some(3) => (MutantState { pressed: None, ..s.clone() }, vec![Intent::Announce("two".into())]),
             Input::Release { over, .. } => {
                 let trusted = Self::defect() == Defect::TrustsOver || over.as_ref().map(|h| h.target) == s.pressed;
                 let acts = (over.is_some() && trusted) || Self::defect() == Defect::AnyRelease;
-                let intents = if acts { vec![Intent::Seek { hour: 2 }] } else { Vec::new() };
+                let intents = if acts { vec![Intent::Announce("two".into())] } else { Vec::new() };
                 (MutantState { pressed: None, ..s.clone() }, intents)
             }
             _ => (s.clone(), Vec::new()),
@@ -1401,6 +1401,57 @@ fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shr
     assert!((least - 50.0).abs() < 1.0, "it settles on its new share: {least}");
     pose.apply(&p, &Clock::still(0.0), &k.tokens, &mut scene);
     assert!((drawn(&scene, other, 50.0) - 50.0).abs() < 0.01, "a seek draws the recorded scale at once");
+}
+
+#[test]
+fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
+    crate::install();
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let mut shown = scene_marks::Presented::default();
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0 / 24.0, playing: true, reduced: false, reset: false };
+    let mut step = |hour, value: &str, clock: Clock| {
+        let mut out: Out<()> = Out::new();
+        out.clock(hour);
+        let text = cx.shape(value, scene_style::TypeRole::Figure, None);
+        out.b.text(scene_marks::Key::of("value"), Point::new(0.0, 0.0), &text, scene_marks::Color::hex(0xffffff));
+        let (build, picture) = out.finish();
+        scene.reconcile(build, Fades::NONE);
+        pose.apply(&picture, &clock, &k.tokens, &mut scene);
+        shown.apply(&scene.patch());
+        assert_eq!(shown.draw_list(), scene.draw_list());
+        shown.draw_iter()
+            .filter(|(r, _)| r.kind == scene_marks::record::kind::GLYPH)
+            .map(|(r, _)| (char::from_u32(r.color2).unwrap(), scene_marks::Color(r.color).a()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(step(1, "12", tick), [('1', 255), ('2', 255)]);
+    let changed = step(2, "13", tick);
+    assert!(matches!(changed[..], [('1', 255), ('3', 1..=254), ('2', 1..=254)]), "{changed:?}");
+    assert!(step(3, "13", tick)[1].1 > changed[1].1, "a fresh hour with the same number continues the fade");
+    assert_eq!(step(3, "13", Clock { playing: false, ..tick }), [('1', 255), ('3', 255)]);
+    step(4, "14", tick);
+    assert_eq!(step(5, "15", Clock { reduced: true, ..tick }), [('1', 255), ('5', 255)]);
+    step(6, "16", tick);
+    assert_eq!(step(7, "17", Clock { reset: true, ..tick }), [('1', 255), ('7', 255)]);
+    step(8, "99", tick);
+    assert_eq!(step(9, "100", tick).len(), 5);
+    assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 1..=254), ('0', 1..=254)]));
+    assert_eq!(step(10, "101", Clock { dt: 1.0, ..tick }), [('1', 255), ('0', 255), ('1', 255)]);
+    step(11, "102", tick);
+    let missing = step(12, scene_marks::Unrecorded::Value.token(), tick);
+    assert!(!missing.is_empty() && !missing.iter().any(|(ch, _)| ch.is_ascii_digit()));
+    assert_eq!(step(13, "4", tick), [('4', 255)]);
+    assert_eq!(step(14, "5", tick).len(), 2);
+    let mut disabled = k.tokens;
+    disabled.appearance.smooth_numbers = false;
+    let (_, picture) = Out::<()>::new().finish();
+    pose.apply(&picture, &tick, &disabled, &mut scene);
+    shown.apply(&scene.patch());
+    assert!(scene.is_settled());
+    assert_eq!(shown.draw_iter().map(|(r, _)| scene_marks::Color(r.color).a()).collect::<Vec<_>>(), [255]);
 }
 
 #[test]
@@ -1925,7 +1976,7 @@ fn a_release_names_only_the_target_it_was_pressed_on() {
     p.press(&cx, top, Button::Primary);
     assert!(p.release(&cx, bottom, Button::Primary).is_empty(), "a press on one body target released on another reaches the family over nothing");
     p.press(&cx, bottom, Button::Primary);
-    assert_eq!(p.release(&cx, bottom, Button::Primary), vec![Intent::Seek { hour: 2 }], "a press and release on one target still acts");
+    assert_eq!(p.release(&cx, bottom, Button::Primary), vec![Intent::Announce("two".into())], "a press and release on one target still acts");
 }
 
 const ABOVE: &str = "a count above 200";
@@ -2403,6 +2454,7 @@ impl Family for Stacked {
     fn reduce(_: &(), _: &Rect, s: &StackedState, input: &Input<u8>, _: &Ctx<'_>) -> (StackedState, Vec<Intent>) {
         match input {
             Input::Move { over, .. } => (StackedState { over: over.clone(), moves: s.moves + 1, ..s.clone() }, Vec::new()),
+            Input::Release { over: Some(Hit { target: 1, .. }), button: Button::Primary, .. } => (s.clone(), vec![Intent::OpenDetail(widget_core::family::Open::new("test", "detail"))]),
             Input::Leave => (StackedState { over: None, ..s.clone() }, Vec::new()),
             _ => (s.clone(), Vec::new()),
         }
@@ -2514,10 +2566,12 @@ fn a_resting_pointer_follows_the_part_that_moves_under_it() {
     p.pose(&cx, &Clock::still(0.0));
     p.pointer_move(&cx, at);
     assert_eq!((p.state().over.as_ref().map(|h| h.target), p.state().moves, p.state().rests), (Some(1), 1, 0), "at the start the pointer moved onto B");
+    assert_eq!(p.tooltip().unwrap().click, Some(widget_core::tooltip::Click::Detail));
     p.pose(&cx, &Clock::still(0.5));
     assert_eq!(p.state().over, Some(Hit { target: 0, rect: posed(0, 0.5), local: at }), "halfway, A has grown under the resting pointer and the family is told so");
     assert_eq!((p.state().moves, p.state().rests), (1, 1), "what the scene did under a still pointer reaches the family as a rest, never as a move");
     assert_eq!(p.tooltip().map(|t| (t.title, t.anchor)), Some(("part 0".to_owned(), posed(0, 0.5))), "the tooltip names and anchors on A");
+    assert_eq!(p.tooltip().unwrap().click, None, "A has no popup even though the pointer last moved over B");
     let (rests, epoch) = (p.state().rests, p.scene().pick_epoch());
     p.pose(&cx, &Clock::still(0.5));
     assert_eq!((p.state().rests, p.scene().pick_epoch()), (rests, epoch), "a frame in which nothing moved leaves the scene's pick epoch alone, so the panel neither picks nor tells the family anything");
@@ -3144,19 +3198,21 @@ fn chart_labels_fit_whole_words_keep_the_name_cut_after_a_word_or_are_dropped_ne
     assert_eq!(fit(name, width("Second\u{2026}")), Some(width("Second\u{2026}")), "a name keeps its first whole word before it would ever become its tag");
     assert_eq!(fit(name, width("Second\u{2026}") - 1.0), None, "with no whole word room it is dropped, never shown as Sec\u{2026} or its tag");
     assert_eq!(fit("Communism", width("Communism") - 1.0), None, "a single word that does not fit is dropped, never shown as Comm\u{2026}");
-    assert!(cx.fit_words(name, role, width("Second Brazilian\u{2026}") + 1.0).is_some_and(|t| !t.truncated), "the cut is the drawn text, not the shaper's ellipsis");
+    assert!(cx.fit_words(name, role, width("Second Brazilian\u{2026}") + 1.0).is_some_and(|t| t.truncated), "a word-boundary cut must still expose the full name on hover");
 }
 
 #[test]
-fn axis_ticks_drop_decimals_only_when_every_tick_is_whole() {
+fn axis_ticks_keep_only_useful_decimals_and_collapse_repeated_labels() {
     crate::install();
     use scene_marks::motion::Decimal;
     let two = widget_core::Format::Number(widget_core::NumberFormat::new(2));
     let at = |units: &[i128], scale: u8| units.iter().map(|&u| Decimal { units: u, scale }).collect::<Vec<_>>();
     assert_eq!(widget_core::paint::tick_labels(&at(&[0, 5, 10, 15, 20], 0), &two), ["0", "5", "10", "15", "20"], "5, not 5.00");
     let mixed = widget_core::paint::tick_labels(&at(&[0, 25, 50], 1), &two);
-    assert!(mixed.iter().any(|l| l.contains('.')), "a fractional tick keeps every tick's decimals so they line up: {mixed:?}");
+    assert_eq!(mixed, ["0", "2.5", "5"]);
     assert_eq!(widget_core::paint::tick_labels(&at(&[0, 5, 10], 1), &widget_core::Format::Integer), ["0", "0.5", "1"], "a label that rounding would repeat takes the precision that tells it apart");
+    let tiny = widget_core::paint::tick_labels(&at(&[0, 1, 2, 10, 12], 3), &two);
+    assert_eq!(tiny, ["0", "<0.01", "", "0.01", ""], "collapse indistinguishable ticks at two decimals");
     let days = widget_core::paint::tick_labels(&at(&[0, 12, 24], 0), &widget_core::Format::Date);
     let named: Vec<&String> = days.iter().filter(|l| !l.is_empty()).collect();
     assert!(named.iter().enumerate().all(|(i, l)| !named[..i].contains(l)), "a label no precision tells apart is left off its tick, never repeated: {days:?}");

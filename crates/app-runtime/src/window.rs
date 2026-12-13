@@ -11,7 +11,7 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{CursorGrabMode, Window as Winit, WindowId};
 
-use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
+use crate::shell::{FrameInput, FullScreen, Gpu, Shell, Turn, Window};
 
 pub use app_base::pool::FRAME_STACK;
 
@@ -27,6 +27,10 @@ impl Drawable {
         use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
         let handle = window.window_handle().map_err(|error| error.to_string())?.as_raw();
         let display = window.display_handle().map_err(|error| error.to_string())?.as_raw();
+        #[cfg(windows)]
+        if let winit::raw_window_handle::RawWindowHandle::Win32(native) = handle {
+            set_app_icon(native.hwnd.get());
+        }
         Ok(Self { window: Arc::clone(window), handle, display })
     }
 }
@@ -305,8 +309,7 @@ enum Back {
     PopOutNext(app_state::Token),
     PopOutDrop,
     PopOutPlatform(Box<egui::PlatformOutput>),
-    PopOutAsk(crate::chrome::WindowAsk),
-    Window(crate::chrome::WindowAsk),
+    Window(FullScreen, crate::chrome::WindowAsk),
     Show,
     OverlayPixels(crate::overlay_window::Pixels),
 }
@@ -469,7 +472,6 @@ impl ApplicationHandler<Back> for Main {
             state.init_accesskit(event_loop, &window, self.proxy.clone());
             state
         });
-        remember_native(&window);
         crate::update_host::follow_window(&window, Arc::clone(&self.close));
         self.state = Some(state);
         let drawn = match Drawable::of(&window) {
@@ -479,6 +481,10 @@ impl ApplicationHandler<Back> for Main {
                 return event_loop.exit();
             }
         };
+        #[cfg(windows)]
+        if let winit::raw_window_handle::RawWindowHandle::Win32(native) = drawn.handle {
+            let _ = NATIVE.set(native.hwnd.get());
+        }
         let (proxy, failed, close) = (self.proxy.clone(), Arc::clone(&self.failed), Arc::clone(&self.close));
         let spawned = std::thread::Builder::new().name("battleplan frames".into()).stack_size(FRAME_STACK).spawn(move || {
             viewer_runtime::worker_priority::frame_priority();
@@ -507,6 +513,9 @@ impl ApplicationHandler<Back> for Main {
                 if self.grab_popout && self.grab != Grab::Free {
                     self.grab(false, true);
                 }
+                if self.popout.as_ref().is_some_and(|(window, _)| window.fullscreen().is_some()) {
+                    self.overlay = None;
+                }
                 self.popout = None;
             }
             Back::PopOutPlatform(mut output) => {
@@ -517,8 +526,12 @@ impl ApplicationHandler<Back> for Main {
                     state.handle_platform_output(window, *output);
                 }
             }
-            Back::Window(ask) => {
-                if let Some(window) = self.window.clone() {
+            Back::Window(target, ask) => {
+                let window = match target {
+                    FullScreen::Main => self.window.as_ref(),
+                    FullScreen::PopOut => self.popout.as_ref().map(|(window, _)| window),
+                };
+                if let Some(window) = window.cloned() {
                     use crate::chrome::WindowAsk;
                     match ask {
                         WindowAsk::Minimise => window.set_minimized(true),
@@ -528,31 +541,15 @@ impl ApplicationHandler<Back> for Main {
                         WindowAsk::Resize(direction) => drop(window.drag_resize_window(direction)),
                         WindowAsk::FullScreen(on) => {
                             window.set_fullscreen(on.then(|| winit::window::Fullscreen::Borderless(window.current_monitor())));
-                            self.full_screen(event_loop, &window, on.then_some(crate::shell::FullScreen::Main));
+                            self.full_screen(event_loop, &window, on.then_some(target));
                         }
                     }
                     if let Some(sender) = &self.sender {
-                        drop(sender.send(Message::Maximised(window.is_maximized())));
-                    }
-                }
-            }
-            Back::PopOutAsk(ask) => {
-                if let Some((window, _)) = &self.popout {
-                    use crate::chrome::WindowAsk;
-                    let window = Arc::clone(window);
-                    match ask {
-                        WindowAsk::Minimise => window.set_minimized(true),
-                        WindowAsk::Maximise => window.set_maximized(true),
-                        WindowAsk::Restore => window.set_maximized(false),
-                        WindowAsk::Drag => drop(window.drag_window()),
-                        WindowAsk::Resize(direction) => drop(window.drag_resize_window(direction)),
-                        WindowAsk::FullScreen(on) => {
-                            window.set_fullscreen(on.then(|| winit::window::Fullscreen::Borderless(window.current_monitor())));
-                            self.full_screen(event_loop, &window, on.then_some(crate::shell::FullScreen::PopOut));
-                        }
-                    }
-                    if let Some(sender) = &self.sender {
-                        drop(sender.send(Message::PopOutWindow(window_state(&window, false))));
+                        let state = match target {
+                            FullScreen::Main => Message::Maximised(window.is_maximized()),
+                            FullScreen::PopOut => Message::PopOutWindow(window_state(&window, false)),
+                        };
+                        drop(sender.send(state));
                     }
                 }
             }
@@ -806,7 +803,14 @@ impl Main {
         match &event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => return send(Message::PopOutClose),
             WindowEvent::RedrawRequested => send(Message::Redraw),
-            WindowEvent::Resized(_) => send(Message::PopOutWindow(window_state(&window, false))),
+            WindowEvent::Resized(_) => {
+                if let Some((overlay, _)) = &mut self.overlay
+                    && window.fullscreen().is_some()
+                {
+                    overlay.follow(&window);
+                }
+                send(Message::PopOutWindow(window_state(&window, false)));
+            }
             WindowEvent::Occluded(occluded) => send(Message::PopOutWindow(window_state(&window, *occluded))),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::PopOutScale(*scale_factor as f32)),
             WindowEvent::Focused(on) => {
@@ -952,7 +956,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 }
             }
         };
-        let carried = !pending.events.is_empty();
+        let carried = !pending.events.is_empty() || popped.as_ref().is_some_and(|held| !held.events.is_empty());
         if !carried {
             let waiting = (!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle;
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
@@ -1184,11 +1188,14 @@ fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped
     if let Some(platform) = platform {
         let _ = proxy.send_event(Back::Platform(Box::new(platform)));
     }
+    if let Some(held) = popped.as_mut() {
+        popout_turn(shell, held, instance, proxy, app)?;
+    }
     for ask in shell.take_window_asks() {
-        let _ = proxy.send_event(Back::Window(ask));
+        let _ = proxy.send_event(Back::Window(FullScreen::Main, ask));
     }
     for ask in shell.take_popout_window_asks() {
-        let _ = proxy.send_event(Back::PopOutAsk(ask));
+        let _ = proxy.send_event(Back::Window(FullScreen::PopOut, ask));
     }
     if let Some(pixels) = shell.take_overlay() {
         let _ = proxy.send_event(Back::OverlayPixels(pixels));
@@ -1204,9 +1211,6 @@ fn after_frame(shell: &mut Shell, platform: Option<egui::PlatformOutput>, popped
                 let _ = proxy.send_event(Back::PopOutDrop);
             }
         }
-    }
-    if let Some(held) = popped.as_mut() {
-        popout_turn(shell, held, instance, proxy, app)?;
     }
     if let Some(on) = shell.take_grab() {
         let _ = proxy.send_event(Back::Grab(on, shell.grab_in_popout()));
@@ -1243,7 +1247,8 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     } else {
         None
     };
-    let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, maximised: held.window.is_maximized(), events: std::mem::take(&mut held.events) };
+    let end = crate::input::turn_end(&held.events);
+    let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, maximised: held.window.is_maximized(), events: held.events.drain(..end).collect() };
     let out = shell.popout_turn(frame, texture.as_ref().map(|texture| &texture.texture));
     if let Some(texture) = texture
         && out.drawn
@@ -1301,17 +1306,21 @@ pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::Prep
 static NATIVE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
 
 #[cfg(windows)]
-fn remember_native(window: &Winit) {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    if let Ok(handle) = window.window_handle()
-        && let RawWindowHandle::Win32(handle) = handle.as_raw()
-    {
-        let _ = NATIVE.set(handle.hwnd.get());
+fn set_app_icon(hwnd: isize) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, LoadIconW, SendMessageW, WM_SETICON};
+    // SAFETY: a null module name selects our executable even in the dev DLL. Its shared
+    // icon resource 1 outlives both windows. The live winit handle belongs to this thread.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let icon = LoadIconW(module, std::ptr::without_provenance(1));
+        if !icon.is_null() {
+            for size in [ICON_BIG, ICON_SMALL] {
+                SendMessageW(hwnd as _, WM_SETICON, size as usize, icon as isize);
+            }
+        }
     }
 }
-
-#[cfg(not(windows))]
-fn remember_native(_: &Winit) {}
 
 #[cfg(windows)]
 fn native_click(_: &Winit, at: egui::Pos2) -> Result<(), String> {

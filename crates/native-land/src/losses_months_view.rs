@@ -53,7 +53,7 @@ pub const LEDGER: OptionSpec = OptionSpec {
     name: EQUIPMENT_LEDGER.name,
     label: "Ledger",
     kind: OptionKind::Choice {
-        choices: &[("combat", "Lost In Combat"), ("attrition", "Lost To Attrition"), ("recovered", "Recovered"), ("enemy", "Enemy Losses Dealt")],
+        choices: &[("combat", "Lost In Combat"), ("attrition", "Lost To Attrition"), ("recovered", "Recovered"), ("enemy", "Destroyed")],
         default: "combat",
     },
 };
@@ -72,7 +72,7 @@ static LEDGERS: [(&str, MonthTable<'static>); 4] = [
     ("combat", equipment("Lost In Combat", "Nothing Lost In Combat", "{country} lost no equipment in combat in these months")),
     ("attrition", equipment("Lost To Attrition", "Nothing Lost To Attrition", "{country} lost no equipment to attrition in these months")),
     ("recovered", equipment("Recovered", "Nothing Recovered", "{country} recovered no equipment in these months")),
-    ("enemy", equipment("Enemy Losses Dealt", "No enemy losses dealt at this date.", "{country} destroyed no enemy equipment in these months")),
+    ("enemy", equipment("Destroyed", "Nothing Destroyed", "{country} destroyed no enemy equipment in these months")),
 ];
 
 fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {

@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
-use scene_marks::{ArtSize, Build, ClipId, Color, GlassSource, Hatch, Key, LensGlass, LensId, Point, Rect, RectStyle, Shadow, ShapedText, SlotId, Through, Transform};
-use scene_style::{ChromeStyle, ColourRole, GlassSurface, GlassTier, LensFaceRole, RadiusRole, ShadowLayer, TypeRole};
+use scene_controls::Kind as Button;
+use scene_controls::paint::{Live, button_face};
+use scene_marks::{ArtSize, Build, ClipId, Color, Hatch, Key, Point, Rect, RectStyle, Shadow, ShapedText, SlotId, Transform};
+use scene_style::{ChromeStyle, ColourRole, GlassSurface, GlassTier, ShadowLayer, TypeRole};
 use widget_core::Ctx;
 use widget_core::date::Part;
 use widget_core::out::Out;
 
-use super::layout::{Face, Hover, Ink, Kind, Laid, Placed, Zone};
+use super::layout::{Hover, Ink, Kind, Laid, Placed, Zone};
 use super::line::{self, Scale, View};
 use super::{Ctl, Look, Model, Timeline, half, mid};
 
@@ -47,11 +49,10 @@ pub struct Painter<'a> {
 struct Pose {
     centre: Point,
     scale: f32,
-    lift: f32,
 }
 
 impl Pose {
-    const REST: Pose = Pose { centre: Point { x: 0.0, y: 0.0 }, scale: 1.0, lift: 1.0 };
+    const REST: Pose = Pose { centre: Point { x: 0.0, y: 0.0 }, scale: 1.0 };
 
     fn point(&self, p: Point) -> Point {
         Point::new(self.centre.x + (p.x - self.centre.x) * self.scale, self.centre.y + (p.y - self.centre.y) * self.scale)
@@ -65,14 +66,6 @@ impl Pose {
 
 fn shadows<const N: usize>(layers: [ShadowLayer; N]) -> [Shadow; N] {
     layers.map(|l| Shadow { dx: l.x, dy: l.y, blur: l.blur, spread: l.spread, color: l.colour.into() })
-}
-
-fn face_role(face: Face) -> LensFaceRole {
-    match face {
-        Face::Plain => LensFaceRole::Plain,
-        Face::Strong => LensFaceRole::Strong,
-        Face::Tint => LensFaceRole::Tint,
-    }
 }
 
 fn faded(color: Color, opacity: f32) -> Color {
@@ -110,7 +103,7 @@ impl Painter<'_> {
             Ink::Text => self.colour(self.c.shell_ink),
             Ink::Quiet => self.colour(self.c.shell_quiet_ink),
             Ink::Faint => self.colour(self.c.shell_faint_ink),
-            Ink::Tint => self.cx.tokens.lens.face(LensFaceRole::Tint).ink.into(),
+            Ink::Tint => self.colour(self.c.primary_ink),
             Ink::Accent => self.colour(self.c.shell_tint_ink),
             Ink::Danger => self.colour(self.c.negative_ink),
             Ink::Notice(crate::components::Severity::Warning) => self.colour(self.c.warning_mark),
@@ -132,7 +125,6 @@ impl Painter<'_> {
             Ctl::Play => transport.is_some_and(|t| t.can_play),
             Ctl::Speed => transport.is_some_and(|t| t.open),
             Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Timeline => self.model.timeline.as_ref().is_some_and(|t| t.enabled),
-            Ctl::ResetLayout => matches!(self.model.bar.page_actions, super::PageActions::Arranging { reset: true, .. }),
             _ => true,
         }
     }
@@ -141,43 +133,10 @@ impl Painter<'_> {
         let Some((ctl, skin, rect)) = self.owner(placed) else { return Pose::REST };
         let c = self.r(rect).centre();
         let centre = Point::new(c.x, c.y);
-        let h = &self.cx.tokens.lens.hover;
         if skin.press && self.look.pressed == Some(ctl) && self.enabled(ctl) {
-            return Pose { centre, scale: h.press_scale, lift: h.press_lift };
+            return Pose { centre, scale: self.cx.tokens.lens.hover.press_scale };
         }
-        match skin.hover {
-            Hover::Lift { .. } if self.look.hovered == Some(ctl) && self.enabled(ctl) => Pose { centre, scale: 1.0, lift: h.lift },
-            _ => Pose { centre, ..Pose::REST },
-        }
-    }
-
-    fn frosted(&self) -> Through {
-        let g = &self.cx.tokens.lens;
-        Through::frosted(g.frost.saturation, g.frost.brightness)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "a lens takes its rectangle, face, motion, shadows and what shows through, each decided by its caller")]
-    fn lens(&self, b: &mut scene_marks::SceneBuilder, key: Key, rect: Rect, radius: f32, face: Face, lift: f32, shadow: Vec<Shadow>, through: Through) {
-        let g = &self.cx.tokens.lens;
-        for (at, layer) in shadow.iter().enumerate() {
-            b.shadow(key.child(("shadow", at)), rect, radius, layer);
-        }
-        let glass = LensGlass { lens: LensId::face(face_role(face)), flat_tint: g.flat.into(), frost: g.frost.blur, through, refracts: true, lift, fade: 0.0, source: GlassSource::Live };
-        b.lens(key, rect, radius, &glass);
-    }
-
-    fn face_shadow(&self, face: Face, hover_shadow: bool) -> Vec<Shadow> {
-        let g = &self.cx.tokens.lens;
-        shadows(if hover_shadow { g.hover.shadow } else { g.face(face_role(face)).shadow }).to_vec()
-    }
-
-    fn through(&self, at: usize) -> Through {
-        let own = self.frosted();
-        let nested = matches!(self.laid.items[at].kind, Kind::Control(Ctl::Play, _));
-        let Some(joined) = self.laid.items.iter().find(|p| p.kind == Kind::Joined && p.zone == Zone::Bar).filter(|_| nested) else { return own };
-        let (j, c) = (joined.rect, self.laid.items[at].rect.centre());
-        let uv = [(c.x - j.x0) / j.width().max(1.0), (c.y - j.y0) / j.height().max(1.0)];
-        own.then(1.0, 1.0, self.cx.tokens.lens.fill_at(LensFaceRole::Plain, uv).into())
+        Pose::REST
     }
 
     fn shape(&self, text: &str, role: TypeRole, width: Option<f32>) -> ShapedText {
@@ -194,23 +153,20 @@ impl Painter<'_> {
     fn plane_of(&self, at: usize) -> Plane {
         let placed = &self.laid.items[at];
         let mut up = Some(at);
-        let mut glass = false;
-        let mut top = false;
+        let mut raised = false;
         while let Some(k) = up {
             match &self.laid.items[k].kind {
-                Kind::Control(Ctl::Play, _) => top = true,
-                Kind::Control(_, skin) if skin.glass.is_some() => glass = true,
-                Kind::Joined | Kind::Split | Kind::Brand(_) => glass = true,
+                Kind::Control(Ctl::Play, _) => return Plane::Top,
+                Kind::Control(_, skin) if skin.button.is_some() => raised = true,
+                Kind::Joined | Kind::Split | Kind::Brand(_) => raised = true,
                 _ => {}
             }
             up = self.laid.items[k].parent;
         }
-        let current_tint = matches!(placed.kind, Kind::Control(_, skin) if skin.glass.is_some());
         match placed.zone {
-            Zone::Side if glass || current_tint => Plane::SideGlass,
+            Zone::Side if raised => Plane::SideGlass,
             Zone::Side => Plane::Side,
-            Zone::Bar if top => Plane::Top,
-            Zone::Bar | Zone::Caption if glass => Plane::BarGlass,
+            Zone::Bar | Zone::Caption if raised => Plane::BarGlass,
             Zone::Bar | Zone::Caption => Plane::Bar,
         }
     }
@@ -249,7 +205,7 @@ impl Painter<'_> {
         let Some(at) = placed.owner else { return false };
         let Kind::Hidden(ctl) = self.laid.items[at].kind else { return false };
         let row = match ctl {
-            Ctl::Close(row) => Some(Ctl::Line(row)),
+            Ctl::Close(row) | Ctl::Pin(row) => Some(Ctl::Line(row)),
             _ => None,
         };
         let shown = [Some(ctl), row].into_iter().flatten().any(|lit| self.look.hovered == Some(lit) || self.look.focused == Some(lit));
@@ -290,15 +246,19 @@ impl Painter<'_> {
             Kind::Control(Ctl::Scrim, _) => {}
             Kind::Joined | Kind::Split => {
                 let r = self.r(placed.rect);
-                let (face, radius) = if placed.kind == Kind::Split { (Face::Tint, self.c.bar_chip_radius) } else { (Face::Plain, self.cx.tokens.radius.get(RadiusRole::Round) + self.c.bar_joined_pad) };
-                self.lens(&mut out.b, key, r, (radius * self.s).min(half(r.height())), face, 1.0, self.face_shadow(face, false), self.frosted());
+                let (kind, radius) = if placed.kind == Kind::Split {
+                    (Button::Primary, self.c.bar_chip_radius)
+                } else {
+                    (Button::Secondary, self.c.bar_chip_radius + self.c.bar_joined_pad)
+                };
+                button_face(&mut out.b, &self.kit(), key, r, (radius * self.s).min(half(r.height())), kind, Live::default());
             }
             Kind::Dot(dot) => {
                 let r = self.r(placed.rect);
                 let fill = match dot {
                     super::Dot::Busy => self.ink(Ink::Quiet),
                     super::Dot::Refused => self.colour(self.c.negative_ink),
-                    super::Dot::Unsaved => self.ink(Ink::Tint),
+                    super::Dot::Unsaved => self.ink(Ink::Accent),
                 };
                 out.b.rect(key, r, &RectStyle::fill(fill).radius(half(r.height())));
             }
@@ -318,7 +278,7 @@ impl Painter<'_> {
                     let r = self.r(placed.rect);
                     match art {
                         Some(art) => out.b.art(key, r, *art, self.c.side_brand_tile_radius * self.s, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX)),
-                        None => self.lens(&mut out.b, key, r, self.c.side_brand_tile_radius * self.s, Face::Tint, 1.0, self.face_shadow(Face::Tint, false), self.frosted()),
+                        None => button_face(&mut out.b, &self.kit(), key, r, self.c.side_brand_tile_radius * self.s, Button::Primary, Live::default()),
                     }
                 }
             }
@@ -397,14 +357,9 @@ impl Painter<'_> {
             widget_core::icons::draw(out, key.child("glyph"), rect.centred(glyph, glyph), icon, if live.held { faded(ink, self.c.disabled_opacity) } else { ink });
             return;
         }
-        if skin.chip {
-            let lifted = self.look.hovered == Some(ctl) && enabled;
-            let face = scene_controls::chip::Face { lifted, lift: pose.lift, through: self.through(at), blur: self.cx.tokens.blur.get(scene_style::BlurRole::Overlay), source: scene_marks::GlassSource::Live };
-            scene_controls::chip::face(&mut out.b, self.cx.tokens, self.cx.styles, key, pose.rect(rect), radius * pose.scale, &face);
-        } else if let Some(face) = skin.glass {
-            let hover_shadow = matches!(skin.hover, Hover::Lift { shadow: true, .. }) && self.look.hovered == Some(ctl);
-            let face = if ctl == Ctl::Play && !enabled { Face::Plain } else { face };
-            self.lens(&mut out.b, key, pose.rect(rect), radius * pose.scale, face, pose.lift, self.face_shadow(face, hover_shadow), self.through(at));
+        if let Some(kind) = skin.button {
+            let live = Live { hovered: self.look.hovered == Some(ctl), pressed: self.look.pressed == Some(ctl), held: !enabled, ring: false };
+            button_face(&mut out.b, &self.kit(), key, pose.rect(rect), radius * pose.scale, kind, live);
         } else if skin.tint {
             out.b.rect(key, rect, &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(radius));
         } else if enabled {
@@ -485,7 +440,11 @@ impl Painter<'_> {
         let (Some(timeline), Some(placed)) = (&self.model.timeline, self.laid.items.iter().find(|p| p.kind == Kind::Span)) else { return };
         let view = self.view.unwrap_or_else(|| View::whole(timeline.extent));
         let ink = faded(self.ink(Ink::Quiet), self.line_dim());
-        self.text_in(&mut out.b, Key::of("zoom-label"), &line::span_label(view.span()), self.c.side_tally_font, placed.rect, Pose::REST, ink);
+        let r = self.r(placed.rect);
+        let label = self.shape(&line::span_label(view.span()), self.c.side_tally_font, Some(r.width()));
+        let x = r.centre().x - half(label.width);
+        let baseline = r.centre().y + half(label.ascent - label.descent);
+        out.b.text(Key::of("zoom-label"), Point::new(x.round(), baseline.round()), &label, ink);
     }
 
     pub fn build(&self, plane: Plane) -> (Build, Vec<(Arc<str>, ArtSize)>) {
@@ -495,15 +454,17 @@ impl Painter<'_> {
         {
             out.b.rect(Key::of("scrim"), self.r(scrim), &RectStyle::fill(faded(self.colour(self.c.scrim_light_band), shown)));
         }
-        if plane == Plane::Side
-            && self.laid.floating()
-            && let Some(side) = self.laid.side
-        {
-            for (k, layer) in shadows(self.cx.tokens.lens.hover.shadow).iter().enumerate() {
-                out.b.shadow(Key::of(("side-lift", k)), self.r(side), 0.0, layer);
+        if plane == Plane::Side && let Some(side) = self.laid.side {
+            if self.laid.floating() {
+                for (k, layer) in shadows(self.cx.tokens.lens.hover.shadow).iter().enumerate() {
+                    out.b.shadow(Key::of(("side-lift", k)), self.r(side), 0.0, layer);
+                }
+                let material = self.cx.tokens.material(GlassSurface::Chrome);
+                out.b.glass_surface(Key::of("peek"), self.r(side), &material);
+            } else {
+                let chrome = self.cx.tokens.glass(GlassTier::Solid, GlassSurface::Chrome);
+                out.b.rect(Key::of("sidebar"), self.r(side), &RectStyle::fill(chrome.tint.into()));
             }
-            let material = self.cx.tokens.material(GlassSurface::Chrome);
-            out.b.glass_surface(Key::of("peek"), self.r(side), &material);
         }
         if plane == Plane::Side
             && let Some((tint, clip)) = self.laid.tint
@@ -719,7 +680,7 @@ impl Painter<'_> {
             let (a, z) = (whole.x(view.from), whole.x(view.to).max(whole.x(view.from) + c.line_strip_min_width));
             let reach = half(c.line_head_reach);
             out.b.rect(Key::of("strip-view"), lr(a, y - reach, z, y + c.line_strip_height + reach), &RectStyle::fill(faded(faint, zoomed)).radius((half(c.line_strip_height) + reach) * self.s));
-            let x = snap(whole.x(timeline.position));
+            let x = whole.x(timeline.drawn);
             out.b.rect(Key::of("strip-head"), lr(x - half(c.line_head_width), y - c.line_head_reach, x + half(c.line_head_width), y + c.line_strip_height + c.line_head_reach), &RectStyle::fill(faded(self.colour(c.shell_accent_tint), zoomed)));
         }
     }
@@ -728,16 +689,15 @@ impl Painter<'_> {
         let c = self.c;
         let view = self.view.unwrap_or_else(|| View::whole(timeline.extent));
         let geometry = Geometry::of(c, tl, view, timeline.drawn);
-        let rect = geometry.knob_rect(c, tl, self.s);
+        let rect = geometry.knob_rect(c, tl);
         let dim = self.line_dim();
-        let pressed = self.look.pressed == Some(Ctl::Date);
-        let pose = if pressed { self.cx.tokens.lens.hover.press_lift } else { 1.0 };
+        let live = Live { hovered: self.look.hovered == Some(Ctl::Date), pressed: self.look.pressed == Some(Ctl::Date), ..Live::default() };
         if geometry.on {
-            let x = ((tl.x0 + geometry.playhead) * self.s).round() / self.s;
+            let x = tl.x0 + geometry.playhead;
             let stem = Rect::new(x - half(c.line_head_width), rect.y1, x + half(c.line_head_width), tl.y0 + c.line_base_y + half(c.line_track_height) + c.line_head_reach);
             out.b.rect(Key::of("knob-stem"), self.r(stem), &RectStyle::fill(faded(self.colour(c.shell_accent_tint), dim)));
         }
-        self.lens(&mut out.b, Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, Face::Tint, pose, self.face_shadow(Face::Tint, false), self.frosted());
+        button_face(&mut out.b, &self.kit(), Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, Button::Primary, live);
         if self.look.focused == Some(Ctl::Timeline) || self.look.focused == Some(Ctl::Date) {
             chrome_controls::scene::ring(&mut out.b, &self.kit(), Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, false);
         }
@@ -753,12 +713,19 @@ impl Painter<'_> {
         let r = self.r(rect);
         let gap = c.line_date_gap * self.s - space;
         let total = slots.width + gap;
-        let x = half(r.x0 + r.x1 - total).round();
+        let sliding = geometry.knob == geometry.playhead && (timeline.playing || timeline.drawn != timeline.position);
+        let centre = if sliding { r.centre().x } else { r.centre().x.round() };
         for placed in &slots.parts {
             let t = self.shape(&placed.text, font(placed.part), None);
             let (at, ink) = if placed.part == Part::Year { (placed.x + gap, faded(ink, c.line_year_opacity)) } else { (placed.x, ink) };
             let baseline = (mid(r.y0, r.y1) + half(t.ascent - t.descent)).round();
-            out.b.text(Key::of(("knob-date", placed.part as u8)), Point::new((x + at).round(), baseline), &t, ink);
+            let key = Key::of(("knob-date", placed.part as u8));
+            let origin = Point::new(centre + (at - half(total)).round(), baseline);
+            if sliding {
+                out.b.sliding_text(key, origin, &t, ink);
+            } else {
+                out.b.text(key, origin, &t, ink);
+            }
         }
         if let Some(hx) = self.look.line_hover.filter(|_| !self.look.scrubbing) {
             let tip_x = hx.clamp(geometry.left, geometry.right);
@@ -782,7 +749,7 @@ impl Painter<'_> {
                 x0
             };
             let tip = Rect::new(x0, rect.y0, x0 + w, rect.y1);
-            self.lens(&mut out.b, Key::of("tip"), self.r(tip), c.line_knob_radius * self.s, Face::Plain, 1.0, self.face_shadow(Face::Plain, false), self.frosted());
+            button_face(&mut out.b, &self.kit(), Key::of("tip"), self.r(tip), c.line_knob_radius * self.s, Button::Secondary, Live::default());
             let t = self.r(tip);
             let baseline = (mid(t.y0, t.y1) + half(shaped.ascent - shaped.descent)).round();
             out.b.text(Key::of("tip-text"), Point::new((t.x0 + c.line_tip_pad_x * self.s).round(), baseline), &shaped, self.ink(Ink::Text));
@@ -812,8 +779,8 @@ impl Geometry {
         Geometry { left, right, playhead, knob, on, scale }
     }
 
-    pub fn knob_rect(&self, c: &ChromeStyle, tl: Rect, s: f32) -> Rect {
-        let kx = ((tl.x0 + self.knob) * s).round() / s;
+    pub fn knob_rect(&self, c: &ChromeStyle, tl: Rect) -> Rect {
+        let kx = tl.x0 + self.knob;
         Rect::new(kx - half(c.line_knob_width), tl.y0 + c.line_knob_top, kx + half(c.line_knob_width), tl.y0 + c.line_knob_top + c.line_knob_height)
     }
 

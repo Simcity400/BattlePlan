@@ -2735,7 +2735,6 @@ fn step_scaled_with(
                 }
             }
             let paint_column = u32::try_from(widget_models::time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
-            let stroke_column = u32::try_from(widget_models::time_chart::LOOK_COLS.stroke).unwrap_or(u32::MAX);
             for (rank, id, new) in &all {
                 let colour = slot_of(rank.0);
                 let row = RowKey::new(&**id);
@@ -2744,14 +2743,9 @@ fn step_scaled_with(
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
-                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0), Cell::Int(0)]));
-                } else if lines.look(id).1.is_none() {
-                    if model.paint(&row) != colour {
-                        looks.cells.push((row.clone(), paint_column, Cell::Paint(colour)));
-                    }
-                    if model.stroke(&row) != 0 {
-                        looks.cells.push((row, stroke_column, Cell::Int(0)));
-                    }
+                    looks.inserted.push(Row::new(row, vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0)]));
+                } else if lines.look(id).1.is_none() && model.paint(&row) != colour {
+                    looks.cells.push((row, paint_column, Cell::Paint(colour)));
                 }
             }
             s.order(all.iter().map(|(_, id, _)| RowKey::new(&**id)).collect());

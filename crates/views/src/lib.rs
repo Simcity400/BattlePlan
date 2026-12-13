@@ -28,7 +28,7 @@ use widget_models::bars::{BarsModel, Bind};
 use widget_data::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Lead, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
+pub use options::{Choices, CountryColours, CountryScope, Drilled, Follow, FollowIn, Followed, Is, Lead, Look, OptionError, OptionKind, OptionSpec, OptionValue, Options, Plain, Scoped, Unset, When};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 pub const MEASURE: &str = "Measure";
@@ -138,6 +138,7 @@ impl WindowSide {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Beside<'a> {
+    country_colours: Option<&'a CountryColours>,
     reads: &'a [Read],
     sides: &'a [Side],
     window_reads: &'a [Read],
@@ -145,14 +146,19 @@ pub struct Beside<'a> {
 }
 
 impl<'a> Beside<'a> {
-    pub const NONE: Beside<'static> = Beside { reads: &[], sides: &[], window_reads: &[], windows: &[] };
+    pub const NONE: Beside<'static> = Beside { country_colours: None, reads: &[], sides: &[], window_reads: &[], windows: &[] };
 
     pub fn new(reads: &'a [Read], sides: &'a [Side]) -> Self {
-        Beside { reads, sides, window_reads: &[], windows: &[] }
+        Beside { reads, sides, ..Self::NONE }
     }
 
     pub fn with_windows(reads: &'a [Read], sides: &'a [Side], window_reads: &'a [Read], windows: &'a [WindowSide]) -> Self {
-        Beside { reads, sides, window_reads, windows }
+        Beside { reads, sides, window_reads, windows, country_colours: None }
+    }
+
+    pub fn for_options(mut self, options: &'a Options) -> Self {
+        self.country_colours = options.country_colours();
+        self
     }
 
     pub fn of(&self, dataset: &Descriptor) -> Option<&'a Side> {

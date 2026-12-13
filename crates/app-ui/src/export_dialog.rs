@@ -177,10 +177,8 @@ fn link(m: &mut Menu<'_>, id: Id, label: &str) -> bool {
 fn group<R>(m: &mut Menu<'_>, title: &str, f: impl FnOnce(&mut Menu<'_>) -> R) -> R {
     let c = m.kit.c;
     m.boxed(build::column(c.menu_item_gap), |m| {
-        m.boxed(Style { padding: build::pad(c.menu_item_gap, 0.0), ..build::row(0.0) }, |m| m.text(title, TypeRole::Label, c.group_ink));
-        let radius = m.kit.tokens.radius.get(c.control_radius);
-        let at = m.add(build::column(0.0), Kind::Fill { role: c.menu_control_band, radius, opacity: 1.0 });
-        m.inside(at, f)
+        m.boxed(Style { padding: build::pad(m.kit.menu.pad_x, 0.0), ..build::row(0.0) }, |m| m.text(title, TypeRole::BodyStrong, c.overlay_ink));
+        crate::settings_page::group(m, f)
     })
 }
 

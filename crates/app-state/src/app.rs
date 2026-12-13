@@ -1197,10 +1197,17 @@ impl App {
                 outcome
             }
             AppEvent::Edits(event) => {
-                let renamed = matches!((&event, self.edits.task()), (EditsEvent::Done { result: Ok(_), .. }, Task::Running { job: EditJob::Rename { .. }, .. }));
+                let rename = match (&event, self.edits.task()) {
+                    (EditsEvent::Done { result: Ok(done), .. }, Task::Running { job: EditJob::Rename { recording, path, .. }, .. }) => Some((recording.clone(), path.clone(), done.renamed.clone())),
+                    _ => None,
+                };
                 let outcome = self.edits.step(event).map(AppEffect::Edits);
-                if renamed && outcome.applied() {
+                if let Some((recording, path, renamed)) = rename && outcome.applied() {
                     let mut effects = outcome.effects();
+                    if let Some(renamed) = renamed && self.notes.value().pinned(&recording, &path) {
+                        let next = self.notes.value().edited(NoteEdit::Pin(recording.clone(), path, false)).edited(NoteEdit::Pin(recording, renamed, true));
+                        effects.extend(self.change_notes(next).effects());
+                    }
                     if let Outcome::Applied(listed) = self.library.step(LibraryEvent::Refresh).map(AppEffect::Library) {
                         effects.extend(listed);
                     }
@@ -1264,10 +1271,9 @@ impl App {
             AppEvent::Frames(event) => self.framed(event),
             AppEvent::ResetWidget(id) => {
                 let Some(current) = self.pages.placement(id).cloned() else { return Outcome::refuse(crate::pages::NO_WIDGET) };
-                let Some(default) = self.pages.catalogue().placement(&current.view, id, Some(current.cell)) else {
+                let Some(default) = self.pages.catalogue().reset_target(&current) else {
                     return Outcome::Refused(Refusal(crate::layout::not_installed(&current.view.kind)));
                 };
-                let default = crate::layout::Placement { reads: current.reads, ..default };
                 self.framed(FramesEvent::Reset { current, default })
             }
             AppEvent::ExportOf(target) => {
@@ -1965,7 +1971,11 @@ impl App {
             self.chosen.remove(page);
         }
         let left = self.map_key();
-        self.place = self.placed();
+        let next = self.placed();
+        if self.place.is_some() && next.is_some() && self.place != next && matches!(self.map.state(), crate::map::MapView::Ready { .. }) {
+            effects.push(AppEffect::Map(left, MapEffect::PointerGone));
+        }
+        self.place = next;
         let wanted = showing.is_some() && (self.place.is_some() || self.popout.opening());
         if !wanted {
             effects.extend(self.map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(left, effect)));

@@ -226,6 +226,7 @@ pub trait ChromeHost: PreparedPass {
     fn scroll_by(&mut self, points: f32);
     fn expansion(&self) -> Option<crate::ui_types::Expansion>;
     fn focus_search(&mut self);
+    fn dismiss_archive(&mut self);
     fn find(&self, label: &str) -> Option<egui::Pos2>;
     fn timeline_span(&self) -> Option<playback_clock::Extent>;
     fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str>;

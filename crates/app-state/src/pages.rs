@@ -144,7 +144,15 @@ pub struct Pages {
 
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
-        let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
+        let mut document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
+        let placements = document.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
+        for placement in placements {
+            for (name, value) in placement.options.iter_mut().chain(&mut placement.aside) {
+                if matches!(name.as_str(), "decimals" | "icDecimals" | "fuelDecimals" | "digits") && matches!(value, OptionValue::Count(Some(3..=5))) {
+                    *value = OptionValue::Count(Some(2));
+                }
+            }
+        }
         let static_presets = catalogue.presets.len();
         Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue, static_presets }
     }
@@ -154,7 +162,7 @@ impl Pages {
     }
 
     pub fn at_defaults(&self) -> bool {
-        self.edits.is_empty() && self.doc == self.catalogue.document()
+        self.edits.keys().all(|page| !self.dirty(page)) && self.doc.pages == self.catalogue.document().pages
     }
 
     pub fn catalogue(&self) -> &Catalogue {

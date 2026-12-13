@@ -4,6 +4,7 @@ use egui::Id;
 use scene_marks::{Rect, TextMeasure};
 use scene_style::{Tokens, TypeRole};
 use taffy::prelude::*;
+use widget_core::list::Rail;
 
 use super::{Kind, Lines, Node};
 
@@ -51,6 +52,21 @@ impl Laid {
 
     pub fn scroll(&self, id: Id) -> Option<Scrolled> {
         self.scrolls.iter().find(|s| s.id == id).copied()
+    }
+
+    pub fn rails(&self, f: &scene_style::FrameStyle) -> impl Iterator<Item = (Id, Rail)> {
+        let inset = f.rail_gap + f.rail_width;
+        self.scrolls.iter().flat_map(move |s| {
+            let view = self.shown(s.id).unwrap_or(s.view);
+            let down = s.content - s.view.height();
+            let across = s.across - s.view.width();
+            let rows = Rect::new(view.x0, view.y0, view.x1 - inset, if across > 0.0 { view.y1 - inset } else { view.y1 });
+            let columns = Rect::new(view.x0, view.y0, if down > 0.0 { view.x1 - inset } else { view.x1 }, view.y1 - inset);
+            [
+                Rail::down(rows, s.offset, down, f).map(|rail| (s.id, rail)),
+                Rail::across(columns, s.offset_across, across, f).map(|rail| (across_id(s.id), rail)),
+            ].into_iter().flatten()
+        })
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<Id> {

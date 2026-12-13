@@ -127,13 +127,7 @@ impl Family for Breakdown {
                         next.list = widget_core::ListState::default();
                     }
                 }
-                ListEvent::Menu { target, at } => {
-                    let subject = match target {
-                        Some(Piece::Row(k)) => Some(k.0),
-                        _ => None,
-                    };
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject, hour: None });
-                }
+                ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
         (next, intents)
@@ -358,9 +352,9 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             {
                 rows.push(TipRow::of(label, &facts::figure(units, &Format::Integer, false)));
                 if let Some(per) = spec.per_unit.as_deref() {
-                    let avg = match (level::amount(&s.value), level::amount(units)) {
-                        (Some(v), Some(u)) if u > 0.0 => TipValue::Figure(format!("{:.2} {}", v / u, spec.unit.as_deref().unwrap_or(""))),
-                        _ => TipValue::Text(facts::NOT_RECORDED.to_owned()),
+                    let avg = match facts::ratio(&s.value, units, spec.unit.as_deref()) {
+                        Some(text) => TipValue::Figure(text),
+                        None => TipValue::Text(facts::NOT_RECORDED.to_owned()),
                     };
                     rows.push(TipRow::new(per, avg));
                 }

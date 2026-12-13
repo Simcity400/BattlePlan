@@ -22,12 +22,14 @@ fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_>) {
     match m {
         Mark::Band { rect, role } => band(out, key, *rect, *role, cx),
-        Mark::Fill { rect, colour, radius, eased } => {
-            if *eased {
+        Mark::Fill { rect, colour, radius, is_bar } => {
+            let mut style = RectStyle::fill(*colour).radius(*radius);
+            if *is_bar {
                 out.eased(Eased::rect(key.child("eased"), within, *rect));
+                style = style.grained();
             }
-            out.b.rect(key, *rect, &RectStyle::fill(*colour).radius(*radius));
-            if *eased {
+            out.b.rect(key, *rect, &style);
+            if *is_bar {
                 out.b.select_slot(within);
             }
         }
@@ -141,6 +143,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, &head_clips, cx, out));
     if let Some(h) = l.head {
+        column_grips(model, l, state, &head_clips, cx, out);
         subject_tools(model, l, state, h, &head_clips, cx, out);
     }
     if let Some(more) = &l.more {
@@ -220,9 +223,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
-    if let Some(rail) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), &cx.styles.frame) {
-        widget_core::frame::rail(Key::of(("table", "rail")), (rail, l.chrome), cx, out);
-    }
+    widget_core::frame::row_rail(Key::of(("table", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, &l.rows(model), cx, out);
+    let columns = l.body.with_x(l.body.x0 + l.fit.pinned_w, l.body.x0 + l.fit.room);
+    widget_core::frame::column_rail(Key::of(("table", "rail", "across")), columns, l.scroll_x, l.max_scroll_x, cx, out);
     if let Some((rect, text, stamp)) = &l.fresh {
         let key = Key::of(("table", "fresh"));
         out.group(key.child("group"), *stamp, |out| {
@@ -328,6 +331,30 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
 
 }
 
+fn column_grips(model: &TableModel, l: &TableLayout, state: &TableState, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let active = state.resize_column();
+    if active.is_none() && !matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))) {
+        return;
+    }
+    out.b.set_clip(ClipId::WIDGET);
+    let st = &cx.styles.table;
+    for (i, head) in l.heads.iter().enumerate() {
+        let pane = i / l.fit.cols.len().max(1);
+        let (fixed, moving) = clips[pane];
+        let clip = if head.scrolled { moving } else { fixed };
+        let x = head.rect.x1;
+        if x <= clip.x0 || x > clip.x1 {
+            continue;
+        }
+        let hot = active == Some(&*model.columns()[head.column].key);
+        let (width, role) = if hot { (st.selected_edge, st.accent_mark) } else { (cx.hairline(), st.head_rule) };
+        let height = cx.ty(st.head_font).line_height;
+        let y = (head.rect.centre().y - f32::midpoint(height, 0.0)).round();
+        let rect = Rect::from_size((x - width).round(), y, width, height);
+        out.b.rect(Key::of(("table", "divider", pane, head.column)), rect, &RectStyle::fill(cx.ink(role)));
+    }
+}
+
 fn pane_title(model: &TableModel, p: &crate::layout::PaneGeo, row: (f32, f32), end: Option<f32>, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let Some((text, flag, ink)) = &p.title else { return };
@@ -360,7 +387,7 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
         if hovered {
             band(out, key.child("band"), more.rect, st.head_tool_band, cx);
         }
-        let at = Point::new((more.rect.x0 + st.action_pad_x).round(), baseline(more.rect.y0, more.rect.height(), &more.text));
+        let at = Point::new((more.rect.centre().x - f32::midpoint(more.text.width, 0.0)).round(), baseline(more.rect.y0, more.rect.height(), &more.text));
         out.b.text(key, at, &more.text, cx.ink(st.secondary_ink));
         out.area(TableTarget::Columns, more.rect);
         out.b.node_in(Node::new(key, Role::Button, more.rect).name(said.clone()), table_key());
@@ -506,7 +533,7 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
 }
 
 fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut Out<TableTarget>) {
-    let rect = Rect::new(l.panes[p.pane].x, 0.0, l.panes[p.pane].x + l.panes[p.pane].width, p.height);
+    let rect = p.row_band(&l.panes[p.pane]);
     let node_key = base.child("node");
     let mut node = Node::new(node_key, Role::Row, rect).name(p.name.clone());
     if let Some(h) = p.hour {

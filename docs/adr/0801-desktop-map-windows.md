@@ -10,6 +10,10 @@ The pop-out is a state machine in `app-state`: closed, opening, open or failed. 
 
 The runtime makes the pop-out as an undecorated winit window, places it on the monitor after the main window's where the desktop allows, maximises it, and then shows and focuses it. Closing or destroying the window reports a close.
 
+The pop-out and main window share pointer timing, resize edges and native window commands. Double-clicking free space in either title bar toggles maximisation, including the top edge when maximised. Window controls act on that frame even when playback is paused. Both windows follow changes to the theme, fonts and motion settings.
+
+The map starts muted. Unmuting it saves one desktop preference shared by the page, tile, battle view, pop-out and full screen. A saved choice takes precedence over the default.
+
 [Pop-out state](../../crates/app-state/src/map.rs) · [Window runtime](../../crates/app-runtime/src/window.rs) · [Map tiles](../../crates/app-base/src/popout.rs)
 
 ## Controllers reach a map only through its host

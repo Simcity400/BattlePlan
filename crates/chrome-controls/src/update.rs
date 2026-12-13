@@ -40,9 +40,8 @@ pub fn sidebar_button(ui: &mut egui::Ui, c: &ChromeStyle, tokens: &Tokens, glyph
     } else {
         colour(tokens, c.button_band)
     };
-    let outline = Stroke::new(c.control_stroke, colour(tokens, c.control_line));
-    let radius = size.hit * 0.5;
-    ui.painter().circle(rect.center(), radius - outline.width * 0.5, fill, outline);
+    let radius = c.bar_ghost_radius;
+    ui.painter().rect_filled(rect, radius, fill);
     let ink = if glyph == Glyph::Check && !active { c.overlay_quiet_ink } else { c.overlay_ink };
     let ink = colour(tokens, ink);
     let ink = if !open && glyph == Glyph::Check { ink.gamma_multiply(c.disabled_opacity) } else { ink };

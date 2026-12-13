@@ -305,7 +305,7 @@ pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log"
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
     let instance = descriptor.instance(descriptor.defaults());
     let limit = ask.limit;
-    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter, shallow: false };
+    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter, shallow: false, feed_kinds: None };
     let request = dashboard_live::Request { source: 0, hour, generation: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
     let wanted = dashboard_live::Wanted::of([request.serial]);
     let delivery = logs.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?;
@@ -1552,6 +1552,12 @@ impl Battles {
         }
         self.closing = kept;
         Ok(())
+    }
+
+    pub fn scrollbar(&self, id: DetailId, styles: &scene_style::FamilyStyles) -> Option<widget_core::list::Rail> {
+        let held = self.held.get(&id).filter(|held| held.overflow.is_none())?;
+        let laid = held.laid.as_ref()?;
+        widget_core::list::Rail::inset_down(laid.pane?.translate(held.rect.x0, held.rect.y0), held.scroll, laid.content_height, styles)
     }
 
     pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Hit)> {

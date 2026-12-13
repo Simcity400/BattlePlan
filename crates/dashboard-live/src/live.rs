@@ -329,11 +329,15 @@ impl Live {
                         charted
                     }
                     Windowed::Log(decl, registration) => guarded_window(&ask.instance, ask.at.hour, || {
-                        let cacheable = ask.scope.log.as_ref().is_some_and(|log| log.offset == 0);
+                        let mut scope = ask.scope.clone();
+                        if let Some(log) = scope.log.as_mut().filter(|log| log.feed_kinds.is_some()) {
+                            log.offset = 0;
+                        }
+                        let cacheable = scope.log.as_ref().is_some_and(|log| log.offset == 0);
                         let prev = if cacheable {
                             let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
                             logs.retain(|((rev, ..), _)| *rev == ask.at.revision);
-                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == ask.scope).map(|at| logs.remove(at).1)
+                            logs.iter().position(|((_, inst, sc), _)| *inst == ask.instance && *sc == scope).map(|at| logs.remove(at).1)
                         } else {
                             None
                         };
@@ -342,8 +346,8 @@ impl Live {
                             Ok((charted, cursor)) => {
                                 if cacheable {
                                     let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == ask.scope));
-                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), cursor));
+                                    logs.retain(|((rev, inst, sc), _)| *rev == ask.at.revision && !(*inst == ask.instance && *sc == scope));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), scope), cursor));
                                     if logs.len() > LOGS_KEPT {
                                         logs.remove(0);
                                     }
@@ -353,7 +357,7 @@ impl Live {
                             Err(err) => {
                                 if let Some(prev) = prev {
                                     let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-                                    logs.push(((ask.at.revision, ask.instance.clone(), ask.scope.clone()), prev));
+                                    logs.push(((ask.at.revision, ask.instance.clone(), scope), prev));
                                 }
                                 Err(err)
                             }

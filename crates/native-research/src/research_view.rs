@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dataset::rows::{holders, reason};
 use dataset::stream::{Dark, Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
-use views::common::COUNTRY;
+use views::common::{COUNTRY, banked_days};
 use views::series::{HOLDERS, Labels};
 use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_data::date::format_day;
@@ -260,15 +260,6 @@ pub const CATEGORY: &str = "Category";
 pub const NO_RESEARCH: &str = "No Research Recorded";
 pub const SAVED: &str = "Saved progress";
 const PROGRESS_UNREAD: &str = "Research progress was not recorded";
-
-fn saved_days(raw: i64) -> String {
-    let rounded = (i128::from(raw).abs() * 10 + 50_000) / 100_000;
-    let sign = if raw < 0 && rounded != 0 { "-" } else { "" };
-    match rounded % 10 {
-        0 => format!("{sign}{} days saved", rounded / 10),
-        tenth => format!("{sign}{}.{tenth} days saved", rounded / 10),
-    }
-}
 
 fn progress_text(thousandths: i64) -> TextValue {
     match Fixed::from_i64(thousandths, 3).ok().and_then(|pct| format_value(&Value::known(pct), &Format::RecordedPercent(crate::slots::PROGRESS_GAME_DECIMALS), &FormatOptions::default()).ok()) {
@@ -552,7 +543,6 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     for (slot_index, slot) in slots {
         let Slot { runs: mut slot_runs, mut every, open, reads, now } = slot;
         let progress: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| !matches!(r, SlotReading::Saved(_))).collect();
-        let saved: Vec<(i32, i32, (SlotReading, Option<i32>))> = reads.iter().copied().filter(|(_, _, (r, _))| matches!(r, SlotReading::Saved(_))).collect();
         every.sort_unstable();
         let lane_key = format!("slot:{slot_index}");
         slot_runs.sort_by_key(|r| (r.start, r.id, r.key));
@@ -567,14 +557,18 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                     None => sub,
                 }
             }
-            None if every.is_empty() => lane.sub(known(NO_RESEARCH)),
             None if open_now => {
-                let banked = saved.iter().rfind(|(a, z, _)| *a <= hour && hour <= *z).and_then(|(_, _, (reading, _))| match reading {
-                    SlotReading::Saved(raw) => Some(saved_days(*raw)),
-                    SlotReading::Progress(_) | SlotReading::ProgressNotRecorded => None,
+                let banked = reads.iter().rev().find_map(|&(a, z, (reading, _))| match reading {
+                    SlotReading::Saved(raw) if (a..=z).contains(&hour) => Fixed::from_i64(raw, 5).ok().map(Value::known),
+                    _ => None,
                 });
-                lane.sub(known(&banked.map_or_else(|| IDLE.to_owned(), |days| format!("{IDLE} \u{b7} {days}"))))
+                let saved = banked_days(banked.as_ref());
+                lane.sub(match saved.text() {
+                    Some(days) => known(&format!("{IDLE} · {}", days.as_str())),
+                    None => known(IDLE),
+                })
             }
+            None if every.is_empty() => lane.sub(known(NO_RESEARCH)),
             None => lane.sub(known(CLOSED)),
         };
         if let Some(words) = blank_of(first, hour, &open, &every, &holder, &gap_spans) {
@@ -981,6 +975,7 @@ mod tests {
         }
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
+        assert_eq!(sub(&stepped, "slot:1").as_deref(), Some("Idle · 2.5 Days Banked"), "an open slot can bank days before its first technology");
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();
         assert_eq!(*stepped, *model);
     }

@@ -144,6 +144,7 @@ pub struct Fixed {
 pub struct FlowLayout {
     pub body: Rect,
     pub cols: Cols,
+    pub striped_parts: Vec<RowKey>,
     pub plan: Plan,
     pub stops: Vec<Stop>,
     pub content_top: f32,
@@ -844,8 +845,9 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], al
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = cols.part_paint(r).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            let pattern = if alike.contains(&r.key) { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
-            entries.push(LegendEntry { pattern, ..LegendEntry::new(label, colour) }.toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
+            let pattern = crate::facts::part_pattern(&r.key, alike);
+            let art = cols.part_art.and_then(|k| r.cells.get(k)?.art()).filter(|a| a.is_flag()).cloned();
+            entries.push(LegendEntry { pattern, art, ..LegendEntry::new(label, colour) }.toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
@@ -1082,11 +1084,12 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };
-        (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend)
+        let striped_parts = if model.spec.0.tint == Tint::Own { alike } else { Vec::new() };
+        (plan, geo, columns, links, nodes, entries, (band, side), plot, split.legend, striped_parts)
     };
     let guess = if parts || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
     let first = pass(guess);
-    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect) = if first.6 == guess { first } else { pass(first.6) };
+    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts) = if first.6 == guess { first } else { pass(first.6) };
     let legend_rect = match at {
         LegendAt::Side => Rect::new(legend_rect.x0, legend_rect.y0, legend_rect.x1, (legend_rect.y0 + entries.len() as f32 * cx.styles.legend.row_height).min(body.y1)),
         _ => legend_rect,
@@ -1145,7 +1148,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, plan, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, striped_parts, plan, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

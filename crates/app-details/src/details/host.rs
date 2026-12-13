@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use app_state::details::{Details, DetailId, Window};
-use scene_marks::{Fades, Rect, Scene, TextMeasure};
+use scene_marks::{ArtSize, Fades, Rect, Scene};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::{FamilyStyles, Tokens};
+use widget_core::ctx::Ctx;
 use widget_data::tooltip::Tooltip;
 
 use crate::details::layout::{self, Laid, Part};
@@ -15,7 +15,17 @@ struct Shown {
     scene: Scene,
     rect: Rect,
     laid: Option<Laid>,
-    drawn: Option<(Rect, f32, Option<Part>, u64)>,
+    drawn: Option<Drawn>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Drawn {
+    size: (f32, f32),
+    scroll: f32,
+    focus: Option<Part>,
+    hovered: Option<Part>,
+    revision: u64,
+    art: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,6 +42,7 @@ pub struct Host {
     shown: BTreeMap<DetailId, Shown>,
     scroll: BTreeMap<DetailId, f32>,
     focused: BTreeMap<DetailId, Part>,
+    hovered: Option<(DetailId, Part)>,
     viewport: Option<Rect>,
     titles: BTreeMap<DetailId, String>,
 }
@@ -67,7 +78,7 @@ impl Host {
         }
     }
 
-    pub fn sync(&mut self, details: &Details, viewport: Rect, renderer: &mut Renderer, tokens: &Tokens, styles: &FamilyStyles, detail_row: f32, text: &dyn TextMeasure, ppp: f32, revision: u64) -> Result<(), String> {
+    pub fn sync(&mut self, details: &Details, viewport: Rect, renderer: &mut Renderer, cx: &Ctx<'_>, ppp: f32, readers: &super::reader::Readers) -> Result<(), String> {
         self.viewport = Some(viewport);
         let open: Vec<&Window> = details.windows().iter().collect();
         let gone: Vec<DetailId> = self.shown.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
@@ -82,7 +93,7 @@ impl Host {
         self.titles.retain(|id, _| open.iter().any(|window| window.id == *id));
         for window in open {
             let Some(facts) = self.facts.get(&window.id).cloned() else { continue };
-            let rect = pixels(window.rect, ppp);
+            let mut rect = pixels(window.rect, ppp);
             let shown = match self.shown.entry(window.id) {
                 std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
                 std::collections::btree_map::Entry::Vacant(free) => {
@@ -90,26 +101,44 @@ impl Host {
                     free.insert(Shown { widget, scene: Scene::new(), rect, laid: None, drawn: None })
                 }
             };
+            let size = (rect.width(), rect.height());
+            let scroll = self.scroll.get(&window.id).copied().unwrap_or(0.0);
+            let focus = self.focused.get(&window.id).copied();
+            let hovered = self.hovered.filter(|(id, _)| *id == window.id).map(|(_, part)| part);
+            let key = Drawn { size, scroll, focus, hovered, revision: cx.revision, art: cx.art.revision() };
+            if shown.drawn != Some(key) {
+                let title = self.titles.get(&window.id).unwrap_or(&window.title);
+                let linked = |row| readers.link(window.id, row).is_some();
+                let laid = layout::lay(&layout::Paint { title, facts: &facts, size, scroll, focus, hovered, linked: &linked }, cx);
+                shown.scene.reconcile(laid.build.clone(), Fades::NONE);
+                renderer.apply(shown.widget, &shown.scene.patch()).map_err(|why| why.to_string())?;
+                self.scroll.insert(window.id, laid.scroll);
+                shown.drawn = Some(Drawn { scroll: laid.scroll, ..key });
+                shown.laid = Some(laid);
+            }
+            if let Some(laid) = &shown.laid {
+                rect.y1 = rect.y0 + laid.body.y1;
+            }
             if shown.rect != rect {
                 renderer.set_placement(shown.widget, Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                 shown.rect = rect;
             }
-            let size = (rect.width(), rect.height());
-            let body = size.1 - layout::HEADER * ppp - if facts.hour.is_some() { detail_row } else { 0.0 };
-            let most = (layout::content_height(&facts, size.0, tokens, styles, text) - body.max(0.0)).max(0.0);
-            let scroll = self.scroll.get(&window.id).copied().unwrap_or(0.0).clamp(0.0, most);
-            self.scroll.insert(window.id, scroll);
-            let focus = self.focused.get(&window.id).copied();
-            let key = (Rect::new(0.0, 0.0, size.0, size.1), scroll, focus, revision);
-            if shown.drawn != Some(key) {
-                let laid = layout::lay(self.titles.get(&window.id).map_or(window.title.as_str(), String::as_str), &facts, size, scroll, focus, ppp, tokens, styles, text);
-                shown.scene.reconcile(laid.build.clone(), Fades::NONE);
-                renderer.apply(shown.widget, &shown.scene.patch()).map_err(|why| why.to_string())?;
-                shown.laid = Some(laid);
-                shown.drawn = Some(key);
-            }
         }
         Ok(())
+    }
+
+    pub fn wanted_art(&self) -> impl Iterator<Item = (Arc<str>, ArtSize)> + '_ {
+        self.shown.values().filter_map(|shown| shown.laid.as_ref()).flat_map(|laid| laid.wants.iter().cloned())
+    }
+
+    pub fn scrollbar(&self, id: DetailId, styles: &scene_style::FamilyStyles) -> Option<widget_core::list::Rail> {
+        let shown = self.shown.get(&id)?;
+        let laid = shown.laid.as_ref()?;
+        widget_core::list::Rail::inset_down(laid.body.translate(shown.rect.x0, shown.rect.y0), laid.scroll, laid.content_height, styles)
+    }
+
+    pub fn hover(&mut self, over: Option<(DetailId, Part)>) -> bool {
+        std::mem::replace(&mut self.hovered, over) != over
     }
 
     pub fn order(&self, details: &Details, size: [u32; 2]) -> Vec<(DetailId, WidgetId, PixelClip)> {
@@ -147,6 +176,13 @@ impl Host {
     }
 
     pub fn focus(&mut self, id: DetailId, part: Option<Part>) {
+        if let Some(Part::Row(row)) = part
+            && let Some(laid) = self.shown.get(&id).and_then(|shown| shown.laid.as_ref())
+            && let Some(&[top, bottom]) = laid.row_edges.get(row..=row + 1)
+        {
+            let scroll = laid.scroll.max(bottom - laid.body.height()).min(top);
+            self.scroll.insert(id, scroll);
+        }
         match part {
             Some(part) => self.focused.insert(id, part),
             None => self.focused.remove(&id),
@@ -162,7 +198,7 @@ impl Host {
         laid.nodes.iter().find_map(|(part, node)| (node.key == key).then_some(*part))
     }
 
-    pub fn access(&self, details: &Details, ppp: f32, readers: &super::reader::Readers, menu_enabled: impl Fn(DetailId, usize) -> bool) -> Vec<crate::access::Window> {
+    pub fn access(&self, details: &Details, ppp: f32, readers: &super::reader::Readers) -> Vec<crate::access::Window> {
         use egui::accesskit::Role;
         details
             .windows()
@@ -177,16 +213,11 @@ impl Host {
                     .iter()
                     .map(|(part, source)| {
                         let mut node = source.clone();
-                        if let Part::Row(row) = *part {
-                            let role = if menu_enabled(window.id, row) {
-                                Some(Role::MenuItem)
-                            } else {
-                                readers.link(window.id, row).map(|_| Role::Link)
-                            };
-                            if let Some(role) = role {
-                                node.role = role;
-                                node.actionable = true;
-                            }
+                        if let Part::Row(row) = *part
+                            && readers.link(window.id, row).is_some()
+                        {
+                            node.role = Role::Link;
+                            node.actionable = true;
                         }
                         node
                     })

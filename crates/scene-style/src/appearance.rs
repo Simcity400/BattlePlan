@@ -27,6 +27,7 @@ pub struct Appearance {
     pub backdrop: BackdropStyle,
     pub pattern: Pattern,
     pub chart_motion: ChartMotion,
+    pub smooth_numbers: bool,
 }
 
 impl Appearance {
@@ -47,6 +48,7 @@ impl Appearance {
             backdrop: style.backdrop,
             pattern: style.pattern,
             chart_motion,
+            smooth_numbers: true,
         }
     }
 

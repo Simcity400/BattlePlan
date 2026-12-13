@@ -1,14 +1,14 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use dataset::log::{Child, Filter};
+use dataset::log::{Filter, Occurrence};
 use dataset::log_read::Page;
 use dataset::rows::reason;
 use views::common::COUNTRIES;
 use views::log::LogProgram;
-use views::series::{LABELS, Labels};
+use views::series::{Holding, LABELS, Labels};
 use views::table::kinds;
-use views::{Base, Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View, WindowSide};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Art, Bound, Text, TextValue, Value};
 use widget_models::table::{Feed, TableBuilder, TableModel, Who, feed as key};
@@ -52,6 +52,7 @@ pub const KINDS: [(OptionSpec, &str); 19] = [
 
 const OPTIONS: &[OptionSpec] = &[
     COUNTRIES,
+    OptionSpec { label: "World News As", ..views::common::FOLLOW },
     KINDS[0].0,
     KINDS[1].0,
     KINDS[2].0,
@@ -148,32 +149,170 @@ enum Class {
     War,
 }
 
-struct Window<'p> {
+// A page counts what can be drawn, not raw log rows. The reader keeps only
+// these keys until it knows which groups need their full text and children.
+#[derive(Clone)]
+pub struct FeedEntry {
+    source: usize,
+    kind: &'static str,
     hour: i32,
     actor: Option<u64>,
-    title: TextValue,
-    art: Option<Art>,
-    children: &'p [Child],
+    target: Option<u64>,
+    dispatch: Option<Arc<str>>,
 }
 
-impl Window<'_> {
-    fn said(&self, what: &str) -> Vec<TextValue> {
-        self.children.iter().filter(|c| words(&c.cells[column::KIND]) == Some(what)).map(|c| text(&c.cells[column::EVENT])).collect()
+impl FeedEntry {
+    pub fn of(source: usize, o: &Occurrence) -> Option<Self> {
+        let kind = words(&o.cells[column::KIND])?;
+        let kind = if kind == EVENT_WINDOW { EVENT_WINDOW } else { KINDS.iter().find(|(_, k)| *k == kind)?.1 };
+        Some(Self {
+            source,
+            kind,
+            hour: hour_of(&o.cells[column::DATE], o.born),
+            actor: slot(&o.cells[column::ACTOR]),
+            target: slot(&o.cells[column::TARGET]),
+            dispatch: if kind == NEWS_EVENT {
+                o.children.iter().find_map(crate::feed::description_token).or_else(|| words(&o.cells[column::EVENT])).map(Arc::from)
+            } else {
+                None
+            },
+        })
     }
 }
 
-struct Moment<'p> {
+struct FeedGroup {
+    kind: &'static str,
+    rows: Vec<usize>,
+    windows: Vec<usize>,
+    hour: i32,
+    actor: Option<u64>,
+    targets: Vec<u64>,
+    viewers: Vec<u64>,
+}
+
+impl FeedGroup {
+    fn new(entry: &FeedEntry) -> Self {
+        Self { kind: entry.kind, rows: Vec::new(), windows: Vec::new(), hour: entry.hour, actor: entry.actor, targets: Vec::new(), viewers: Vec::new() }
+    }
+}
+
+fn groups(entries: &[FeedEntry]) -> Vec<FeedGroup> {
+    let mut out = Vec::new();
+    let mut news = HashMap::new();
+    let mut wars = HashMap::new();
+    let mut windows = HashMap::<_, Vec<usize>>::new();
+    let mut seen = HashSet::new();
+    let mut targets = HashSet::new();
+    for e in entries {
+        let mut new = || {
+            out.push(FeedGroup::new(e));
+            out.len() - 1
+        };
+        let at = match e.kind {
+            EVENT_WINDOW => {
+                windows.entry((e.hour, e.actor)).or_default().push(e.source);
+                continue;
+            }
+            NEWS_EVENT => match e.dispatch.as_deref() {
+                Some(name) => *news.entry((e.hour, name)).or_insert_with(new),
+                None => new(),
+            },
+            COUNTRY_EVENT | AIR_ACE_EVENT => new(),
+            _ => *wars.entry((e.hour, e.kind, e.actor)).or_insert_with(new),
+        };
+        let group = &mut out[at];
+        group.rows.push(e.source);
+        match class_of(e.kind) {
+            Class::News => {
+                if let Some(actor) = e.actor
+                    && seen.insert((at, actor))
+                {
+                    group.viewers.push(actor);
+                }
+            }
+            Class::War => {
+                if let Some(target) = e.target
+                    && targets.insert((at, target))
+                {
+                    group.targets.push(target);
+                }
+            }
+            Class::Country => {}
+        }
+    }
+    let mut starts = HashMap::<i32, Vec<HashSet<u64>>>::new();
+    for group in &out {
+        if matches!(group.kind, WAR_DECLARED | WAR_STARTED) {
+            starts.entry(group.hour).or_default().push(group.actor.into_iter().chain(group.targets.iter().copied()).collect());
+        }
+    }
+    out.retain(|group| match group.kind {
+        WAR_STARTED => !wars.contains_key(&(group.hour, WAR_DECLARED, group.actor)),
+        JOINED => !starts.get(&group.hour).is_some_and(|sets| sets.iter().any(|set| {
+            group.actor.is_some_and(|side| set.contains(&side)) && group.targets.iter().all(|target| set.contains(target))
+        })),
+        _ => true,
+    });
+    if !windows.is_empty() {
+        for group in &mut out {
+            let mut attach = |actor| {
+                if let Some(rows) = windows.get(&(group.hour, actor)) {
+                    group.windows.extend(rows);
+                }
+            };
+            match class_of(group.kind) {
+                Class::Country => attach(group.actor),
+                Class::News => group.viewers.iter().copied().for_each(|actor| attach(Some(actor))),
+                Class::War => {}
+            }
+        }
+    }
+    out.sort_by_key(|group| group.hour);
+    out
+}
+
+pub struct FeedIndex {
+    pub entries: Vec<FeedEntry>,
+    visible: Vec<FeedGroup>,
+}
+
+impl FeedIndex {
+    pub fn new(entries: Vec<FeedEntry>, enabled: &[&str]) -> Self {
+        let mut visible = groups(&entries);
+        visible.retain(|group| switch_of(group.kind).is_some_and(|spec| enabled.contains(&spec.name)));
+        Self { entries, visible }
+    }
+
+    pub fn total(&self) -> u64 {
+        self.visible.len() as u64
+    }
+
+    pub fn page(&self, offset: u64, limit: u32) -> Vec<(u64, usize)> {
+        let end = self.total().saturating_sub(offset) as usize;
+        let start = end.saturating_sub(limit as usize);
+        let mut rows = Vec::new();
+        let mut windows = HashSet::new();
+        for (position, group) in self.visible[start..end].iter().enumerate() {
+            let at = (start + position) as u64;
+            rows.extend(group.rows.iter().map(|&row| (at, row)));
+            rows.extend(group.windows.iter().filter(|&&row| windows.insert(row)).map(|&row| (at, row)));
+        }
+        rows
+    }
+}
+
+struct Moment {
     key: String,
     hour: i32,
     class: Class,
-    kind: &'p str,
+    kind: &'static str,
     item: TextValue,
     art: Option<Art>,
     side: Option<u64>,
     others: Vec<u64>,
     seen: Vec<u64>,
     description: Option<TextValue>,
-    chosen: Vec<TextValue>,
+    chosen: Option<TextValue>,
     offered: Vec<TextValue>,
 }
 
@@ -185,122 +324,106 @@ fn class_of(kind: &str) -> Class {
     }
 }
 
-fn push(list: &mut Vec<u64>, slot: Option<u64>) {
-    if let Some(slot) = slot.filter(|s| !list.contains(s)) {
-        list.push(slot);
-    }
+fn said<'a>(o: &'a Occurrence, what: &'a str) -> impl Iterator<Item = TextValue> + 'a {
+    o.children.iter().filter(move |c| words(&c.cells[column::KIND]) == Some(what)).map(|c| text(&c.cells[column::EVENT]))
 }
 
-fn moments(page: &Page) -> Vec<Moment<'_>> {
-    let mut out: Vec<Moment<'_>> = Vec::new();
-    let mut grouped: HashMap<(i32, &str, Option<u64>), usize> = HashMap::new();
-    let mut news: HashMap<(i32, String), usize> = HashMap::new();
-    let mut windows: Vec<Window<'_>> = Vec::new();
-    for o in page.rows.iter().map(|row| &row.occurrence) {
-        let hour = hour_of(&o.cells[column::DATE], o.born);
-        let Some(kind) = words(&o.cells[column::KIND]) else { continue };
-        if kind == EVENT_WINDOW {
-            windows.push(Window { hour, actor: slot(&o.cells[column::ACTOR]), title: text(&o.cells[column::EVENT]), art: picture(&o.cells[column::ART]), children: &o.children });
-            continue;
+fn perspective<'a>(labels: &'a Labels, tag: Option<&'a str>) -> impl Fn(&FeedGroup) -> Option<u64> + 'a {
+    let slots = tag.map(|tag| labels.slots(tag));
+    move |group| {
+        if group.kind != NEWS_EVENT {
+            return group.actor;
         }
-        let Some(kind) = KINDS.iter().map(|(_, k)| *k).find(|k| *k == kind) else { continue };
-        let class = class_of(kind);
-        let (actor, target) = (slot(&o.cells[column::ACTOR]), slot(&o.cells[column::TARGET]));
-        let choices = || o.children.iter().filter(|c| words(&c.cells[column::KIND]) == Some(CHOSEN_OPTION)).map(|c| text(&c.cells[column::EVENT]));
-        let fresh = |side: Option<u64>| {
-            let description = o.children.iter().find(|c| words(&c.cells[column::KIND]) == Some(DESCRIPTION)).map(|c| text(&c.cells[column::EVENT]));
-            Moment { key: format!("{}-{}", o.born, o.id), hour, class, kind, item: text(&o.cells[column::EVENT]), art: picture(&o.cells[column::ART]), side, others: Vec::new(), seen: Vec::new(), description, chosen: choices().collect(), offered: Vec::new() }
-        };
-        match class {
-            Class::Country => out.push(fresh(actor)),
-            Class::News => {
-                let named = words(&o.cells[column::EVENT]).unwrap_or_default().to_owned();
-                match news.get(&(hour, named.clone())) {
-                    Some(&at) => {
-                        push(&mut out[at].seen, actor);
-                        out[at].chosen.extend(choices());
-                    }
-                    None => {
-                        let mut m = fresh(None);
-                        push(&mut m.seen, actor);
-                        news.insert((hour, named), out.len());
-                        out.push(m);
-                    }
-                }
-            }
-            Class::War => match grouped.get(&(hour, kind, actor)) {
-                Some(&at) => push(&mut out[at].others, target),
-                None => {
-                    let mut m = fresh(actor);
-                    push(&mut m.others, target);
-                    grouped.insert((hour, kind, actor), out.len());
-                    out.push(m);
-                }
-            },
-        }
-    }
-    for m in out.iter_mut().filter(|m| m.class != Class::War) {
-        let mut seen = windows.iter().filter(|w| w.hour == m.hour && sees(m, w.actor) && matches!(w.title, TextValue::Known(_)));
-        let window = match &m.item {
-            TextValue::Known(item) => seen.find(|w| words_of(&w.title) == Some(item.as_str())),
-            _ => match (seen.next(), seen.next()) {
-                (Some(w), None) => {
-                    if m.class == Class::Country {
-                        m.item = w.title.clone();
-                    }
-                    Some(w)
-                }
+        let Some(tag) = tag else {
+            return match group.viewers.as_slice() {
+                [only] => Some(*only),
                 _ => None,
-            },
+            };
         };
-        if let Some(w) = window {
-            m.offered = w.said(OPTION_OFFERED);
-            m.art = m.art.take().or_else(|| w.art.clone());
-            if m.description.as_ref().is_none_or(|d| d.text().is_none()) {
-                m.description = w.said(DESCRIPTION).into_iter().next().or(m.description.take());
-            }
+        if let Some(tenancy) = labels.tenancy() {
+            let [country] = tenancy.countries(tag) else { return None };
+            group.viewers.iter().copied().find(|&s| tenancy.at(s, group.hour) == Holding::One(*country))
+        } else {
+            let [slot] = slots.as_deref()? else { return None };
+            group.viewers.contains(slot).then_some(*slot)
         }
     }
-    let starts: Vec<(i32, Option<u64>, Vec<u64>)> = out.iter().filter(|m| m.kind == WAR_DECLARED || m.kind == WAR_STARTED).map(|m| (m.hour, m.side, m.others.clone())).collect();
-    let declared: Vec<(i32, Option<u64>)> = out.iter().filter(|m| m.kind == WAR_DECLARED).map(|m| (m.hour, m.side)).collect();
-    out.retain(|m| match m.kind {
-        WAR_STARTED => !declared.contains(&(m.hour, m.side)),
-        JOINED => !starts.iter().any(|(hour, side, others)| {
-            let at_war = |s: &u64| Some(*s) == *side || others.contains(s);
-            *hour == m.hour && m.side.as_ref().is_some_and(at_war) && m.others.iter().all(at_war)
-        }),
-        _ => true,
-    });
-    out.sort_by_key(|m| m.hour);
-    out
 }
 
-fn sees(m: &Moment<'_>, actor: Option<u64>) -> bool {
-    match m.class {
-        Class::Country => m.side == actor,
-        Class::News => actor.is_some_and(|a| m.seen.contains(&a)),
-        Class::War => false,
+fn moments(page: &Page, select: impl Fn(&FeedGroup) -> Option<u64>) -> Vec<Moment> {
+    let at = |i: usize| &page.rows[i].occurrence;
+    let entries: Vec<_> = (0..page.rows.len()).filter_map(|i| FeedEntry::of(i, at(i))).collect();
+    let grouped = groups(&entries);
+    let mut fired = HashMap::new();
+    for entry in &entries {
+        if matches!(entry.kind, NEWS_EVENT | COUNTRY_EVENT | AIR_ACE_EVENT) {
+            *fired.entry((entry.hour, entry.actor)).or_insert(0) += 1;
+        }
     }
+    grouped.into_iter().map(|group| {
+        let first = at(group.rows[0]);
+        let class = class_of(group.kind);
+        let side = select(&group);
+        let received = |o: &&Occurrence| slot(&o.cells[column::ACTOR]) == side;
+        let source = match class {
+            Class::News => group.rows.iter().copied().map(at).find(received),
+            _ => Some(first),
+        };
+        let mut item = text(&source.unwrap_or(first).cells[column::EVENT]);
+        let mut art = picture(&source.unwrap_or(first).cells[column::ART]);
+        let mut description = source.and_then(|o| said(o, DESCRIPTION).next());
+        let chosen = source.and_then(|o| said(o, CHOSEN_OPTION).next());
+        let mut offered = Vec::new();
+        let windows = group.windows.iter().copied().map(at).filter(received);
+        let mut matching = windows.filter(|w| match &item {
+            TextValue::Known(title) => words(&w.cells[column::EVENT]) == Some(title.as_str()),
+            _ => fired.get(&(group.hour, side)) == Some(&1),
+        });
+        if let (Some(w), None) = (matching.next(), matching.next()) {
+            if matches!(w.cells[column::EVENT], Cell::Text(TextValue::Known(_))) {
+                item = text(&w.cells[column::EVENT]);
+            }
+            art = picture(&w.cells[column::ART]).or(art);
+            if let Some(value @ TextValue::Known(_)) = said(w, DESCRIPTION).next() {
+                description = Some(value);
+            }
+            offered = said(w, OPTION_OFFERED).collect();
+        }
+        Moment {
+            key: format!("{}-{}", first.born, first.id),
+            hour: group.hour,
+            class,
+            kind: group.kind,
+            item,
+            art,
+            side,
+            others: group.targets,
+            seen: group.viewers,
+            description,
+            chosen,
+            offered,
+        }
+    }).collect()
 }
 
 fn words_of(text: &TextValue) -> Option<&str> {
     text.text().map(Text::as_str)
 }
 
-fn name(labels: &Labels, slot: u64) -> (String, Option<widget_data::Reason>) {
-    let (named, _, _) = labels.who(slot);
+fn name(labels: &Labels, slot: u64, hour: i32) -> (String, Option<widget_data::Reason>) {
+    let (named, _, _) = if labels.tenancy().is_some() { labels.who_at(slot, hour) } else { labels.who(slot) };
     let shown = widget_models::table::name_of(&named);
     (shown.drawn, shown.reason)
 }
 
-fn title(m: &Moment<'_>, labels: &Labels) -> TextValue {
+fn title(m: &Moment, labels: &Labels) -> TextValue {
     if m.class != Class::War {
         return m.item.clone();
     }
     let mut missing = None;
     let mut named = |slot: Option<u64>| match slot {
         Some(slot) => {
-            let (words, why) = name(labels, slot);
+            let (words, why) = name(labels, slot, m.hour);
             missing = missing.take().or(why);
             words
         }
@@ -338,8 +461,8 @@ fn title(m: &Moment<'_>, labels: &Labels) -> TextValue {
     }
 }
 
-fn flag(labels: &Labels, slot: u64) -> Who {
-    let (name, paint, art) = labels.who(slot);
+fn flag(labels: &Labels, slot: u64, hour: i32) -> Who {
+    let (name, paint, art) = if labels.tenancy().is_some() { labels.who_at(slot, hour) } else { labels.who(slot) };
     let who = Who::new(name);
     let who = match paint {
         Some(paint) => who.paint(paint),
@@ -351,7 +474,14 @@ fn flag(labels: &Labels, slot: u64) -> Who {
     }
 }
 
-fn offered_options(m: &Moment<'_>) -> Vec<(TextValue, bool)> {
+fn offered_options(m: &Moment) -> Vec<(TextValue, bool)> {
+    if m.class == Class::News {
+        return match (&m.chosen, m.offered.as_slice()) {
+            (Some(answer), _) => vec![(answer.clone(), true)],
+            (None, [only]) => vec![(only.clone(), false)],
+            _ => Vec::new(),
+        };
+    }
     let chosen = |o: &TextValue| m.chosen.iter().any(|c| words_of(c).is_some() && words_of(c) == words_of(o));
     let listed = &m.offered;
     let mut out: Vec<(TextValue, bool)> = listed.iter().map(|o| (o.clone(), chosen(o))).collect();
@@ -383,17 +513,6 @@ pub(crate) fn shown_text(text: &TextValue) -> Result<String, String> {
         Some(_) => Ok(printed.drawn),
         None => Err(printed.reason.map_or(printed.drawn, |why| why.as_str().to_owned())),
     }
-}
-
-pub(crate) fn described_text(text: &TextValue) -> Result<String, String> {
-    match text {
-        TextValue::NotApplicable(why) => Ok(why.as_str().to_owned()),
-        other => shown_text(other),
-    }
-}
-
-fn named_title(m: &Moment<'_>) -> TextValue {
-    m.item.clone()
 }
 
 pub(crate) fn picture_of(art: Option<&Art>) -> Result<String, String> {
@@ -469,82 +588,23 @@ impl EventShown {
     }
 }
 
-type Counts = Arc<[(Arc<str>, u64)]>;
-
-static COUNTED: Mutex<Option<((usize, i32, u64), Counts)>> = Mutex::new(None);
-
 pub fn is_shown_kind(cell: &Cell) -> bool {
-    words(cell).is_some_and(|kind| KINDS.iter().any(|(_, k)| *k == kind))
+    words(cell).is_some_and(|kind| switch_of(kind).is_some())
 }
 
-pub fn count_occurrences<'a>(rows: impl IntoIterator<Item = &'a dataset::log::Occurrence>) -> Arc<[(Arc<str>, u64)]> {
-    let mut tally: HashMap<&str, u64> = HashMap::new();
-    let mut news: std::collections::HashSet<(i32, &str)> = std::collections::HashSet::new();
-    let mut wars: Vec<(i32, &str, Option<u64>, Vec<u64>)> = Vec::new();
-    let mut war_idx: HashMap<(i32, &str, Option<u64>), usize> = HashMap::new();
-    for o in rows {
-        let Some(kind) = words(&o.cells[column::KIND]) else { continue };
-        let Some(kind) = KINDS.iter().map(|(_, k)| *k).find(|k| *k == kind) else { continue };
-        let hour = hour_of(&o.cells[column::DATE], o.born);
-        match class_of(kind) {
-            Class::Country => *tally.entry(kind).or_default() += 1,
-            Class::News => {
-                if news.insert((hour, words(&o.cells[column::EVENT]).unwrap_or_default())) {
-                    *tally.entry(kind).or_default() += 1;
-                }
-            }
-            Class::War => {
-                let (actor, target) = (slot(&o.cells[column::ACTOR]), slot(&o.cells[column::TARGET]));
-                match war_idx.get(&(hour, kind, actor)) {
-                    Some(&at) => push(&mut wars[at].3, target),
-                    None => {
-                        let mut others = Vec::new();
-                        push(&mut others, target);
-                        war_idx.insert((hour, kind, actor), wars.len());
-                        wars.push((hour, kind, actor, others));
-                    }
-                }
-            }
-        }
-    }
-    let starts: Vec<(i32, Option<u64>, &[u64])> = wars.iter().filter(|(_, kind, ..)| *kind == WAR_DECLARED || *kind == WAR_STARTED).map(|(hour, _, side, others)| (*hour, *side, others.as_slice())).collect();
-    let declared: std::collections::HashSet<(i32, Option<u64>)> = wars.iter().filter(|(_, kind, ..)| *kind == WAR_DECLARED).map(|(hour, _, side, _)| (*hour, *side)).collect();
-    for (hour, kind, side, others) in &wars {
-        let keep = match *kind {
-            WAR_STARTED => !declared.contains(&(*hour, *side)),
-            JOINED => !starts.iter().any(|(start_hour, start_side, start_others)| {
-                let at_war = |s: &u64| Some(*s) == *start_side || start_others.contains(s);
-                *start_hour == *hour && side.as_ref().is_some_and(at_war) && others.iter().all(at_war)
-            }),
-            _ => true,
-        };
-        if keep {
-            *tally.entry(kind).or_default() += 1;
-        }
+pub fn count_occurrences<'a>(rows: impl IntoIterator<Item = &'a Occurrence>) -> Arc<[(Arc<str>, u64)]> {
+    let entries: Vec<_> = rows.into_iter().enumerate().filter_map(|(i, o)| FeedEntry::of(i, o)).collect();
+    let mut tally = HashMap::new();
+    for group in groups(&entries) {
+        *tally.entry(group.kind).or_default() += 1;
     }
     KINDS.iter().map(|(spec, kind)| (Arc::from(spec.name), tally.get(kind).copied().unwrap_or(0))).collect()
 }
 
-fn counts(beside: &Beside<'_>) -> Option<Counts> {
-    let Some(WindowSide::Read(slice)) = beside.window(&FEED_LOG) else { return None };
-    let Base::Log(base) = &slice.window.base else { return None };
-    let id = (Arc::as_ptr(&slice.window) as usize, slice.through, base.total);
-    if let Some((at, counted)) = COUNTED.lock().ok()?.as_ref()
-        && *at == id
-    {
-        return Some(Arc::clone(counted));
-    }
-    let page = views::log::page(slice, slice.through).ok()?;
-    let counted = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
-    if let Ok(mut held) = COUNTED.lock() {
-        *held = Some((id, Arc::clone(&counted)));
-    }
-    Some(counted)
-}
-
 fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
-    let mut moments = moments(page);
+    let country = views::series::single_country_tag(options).or_else(|| options.country(views::common::FOLLOW.name));
+    let mut moments = moments(page, perspective(&labels, country));
     moments.retain(|m| switch_of(m.kind).is_some_and(|spec| options.toggle(spec.name)));
     let mut t = TableBuilder::log(hour, None);
     t.feed(look);
@@ -557,9 +617,6 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let seen = t.flags(key::SEEN, "Seen By").absent_as(none(NO_VIEWERS)).id();
     let kind_col = t.text(key::KIND, "Kind").absent_as(none(NO_KIND)).id();
     t.title(FEED_LOG.title).no_header().noun("Event", "Events");
-    if let Some(counted) = counts(beside) {
-        t.counts(counted.iter().cloned());
-    }
     views::log::gaps(&mut t, page);
     for m in &moments {
         let named = title(m, &labels);
@@ -569,30 +626,30 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         };
         let mut r = t.row(&m.key).hour(m.hour).at(date, m.hour).name(named).who(title_col, shown);
         if let Some(side) = m.side {
-            r = r.who(actor, flag(&labels, side));
+            r = r.who(actor, flag(&labels, side, m.hour));
         }
-        if let Some(first) = m.chosen.first() {
+        if let Some(first) = &m.chosen {
             r = r.text(chosen, first.clone());
         }
         match m.class {
-            Class::News => r = r.flags(seen, m.seen.iter().map(|&s| flag(&labels, s)).collect()),
-            Class::War => r = r.flags(targets, m.others.iter().map(|&s| flag(&labels, s)).collect()).text(kind_col, known(&titled(m.kind))),
+            Class::News => r = r.flags(seen, m.seen.iter().map(|&s| flag(&labels, s, m.hour)).collect()),
+            Class::War => r = r.flags(targets, m.others.iter().map(|&s| flag(&labels, s, m.hour)).collect()).text(kind_col, known(&titled(m.kind))),
             Class::Country => {}
         }
         if m.class != Class::War {
             let shown = EventShown {
                 news: m.class == Class::News,
                 offered: !m.offered.is_empty(),
-                title: shown_text(&named_title(m)),
-                description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), described_text),
+                title: shown_text(&m.item),
+                description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), shown_text),
                 picture: picture_of(m.art.as_ref()),
                 options: offered_options(m).iter().map(|(option, picked)| (shown_text(option), *picked)).collect(),
-                seen: m.seen.iter().map(|&s| name(&labels, s).0).collect(),
+                seen: m.seen.iter().map(|&s| name(&labels, s, m.hour).0).collect(),
             };
             let _ = r.detail(DETAIL, &shown.subject());
         }
     }
-    let older = page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64));
+    let older = page.rows.iter().map(|row| row.position).min().unwrap_or(0);
     t.paged(page.ask.offset, older);
     if moments.is_empty() {
         let why = views::log::none_among(options, COUNTRIES.name, beside, page, |names| format!("No event has fired for {names}"), "No event has fired");
@@ -675,7 +732,12 @@ mod tests {
         ];
         let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
         let tallied = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
-        let grouped = moments(&page);
+        let grouped = moments(&page, |group| group.actor);
+        let index: Vec<_> = page.rows.iter().enumerate().filter_map(|(i, row)| FeedEntry::of(i, &row.occurrence)).collect();
+        let projected = FeedIndex::new(index, &[kinds::WORLD_NEWS, kinds::WAR_STARTED, kinds::JOINED_WAR]);
+        assert_eq!(projected.total(), 3, "two headlines and a later joining, after suppressing redundant war starts");
+        assert_eq!(projected.page(0, 2), [(1, 4), (2, 11)]);
+        assert_eq!(projected.page(2, 2), [(0, 2), (0, 3)], "a page boundary never splits the recipients of a dispatch");
         let mut by_kind: HashMap<&str, u64> = HashMap::new();
         for moment in &grouped {
             *by_kind.entry(moment.kind).or_default() += 1;
@@ -691,6 +753,9 @@ mod tests {
         let country_cells = &page.rows[0].occurrence.cells;
         assert_eq!(crate::feed::named_shallow(&facts, country_cells, Some(&key)), Some(vec![Cell::Int(12), Cell::Empty, Cell::Empty]));
         let news_cells = &page.rows[2].occurrence.cells;
-        assert!(crate::feed::named_shallow(&facts, news_cells, Some(&key)).is_none(), "news events fall through to full naming for title deduplication");
+        let token = NameKey::Recorded(Arc::from("world_report"));
+        let keyed = NameKey::List(vec![NameKey::List(vec![NameKey::Hour(12)]), NameKey::List(vec![NameKey::Code(2), token, NameKey::Code(0)])]);
+        let shallow = crate::feed::named_shallow(&facts, news_cells, Some(&keyed)).unwrap();
+        assert_eq!(words(&shallow[1]), Some("world_report"), "one dispatch groups independently of each recipient's localised title");
     }
 }

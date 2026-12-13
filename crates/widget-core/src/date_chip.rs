@@ -23,6 +23,13 @@ impl DateChip {
         let clear = cx.styles.date_chip.clear;
         (self.rect.x0 - clear, self.rect.x1 + clear)
     }
+
+    pub fn clear_of(&self, hover: Option<&DateChip>, cx: &Ctx<'_>) -> bool {
+        hover.is_none_or(|h| {
+            let (left, right) = h.clearance(cx);
+            self.rect.x1 <= left || self.rect.x0 >= right
+        })
+    }
 }
 
 pub fn place(hour: i32, year: bool, x: f32, room: Rect, prior: Option<&DateChip>, cx: &Ctx<'_>) -> DateChip {

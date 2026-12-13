@@ -26,6 +26,7 @@ pub fn unknown_version_is_refused_by_name<T: crate::document::Document>(value: T
 fn campaign_notes_round_trip_and_refuse_an_unknown_version() {
     let id = RecordingId("a".into());
     let value = notes(1)
+        .edited(NoteEdit::Pin(id.clone(), "games/Spain.battleplan".into(), true))
         .edited(NoteEdit::Flag(id.clone(), Some("ENG".into())))
         .edited(NoteEdit::Faction(id, "allies".into(), Faction { colour: Some(Rgb(1, 2, 3)), name: Some("Free".into()) }));
     unknown_version_is_refused_by_name(value);

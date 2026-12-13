@@ -340,6 +340,7 @@ impl RowMut<'_> {
     }
 
     pub fn who(self, col: Col<kind::Who>, who: Who) -> Self {
+        self.b.spec.media |= self.row.is_some() && who.sub.is_some();
         self.put(col.index(), TableCell::Who(Box::new(who)))
     }
 
@@ -453,10 +454,6 @@ impl RowMut<'_> {
         self.info(|i| i.detail = Some(Detail { detail: detail.into(), subject: subject.into() }))
     }
 
-    pub fn seek(self, hour: i32) -> Self {
-        self.info(|i| i.seek = Some(hour))
-    }
-
     pub fn country(self, tag: &str) -> Self {
         self.info(|i| i.country = Some(tag.into()))
     }
@@ -467,10 +464,6 @@ impl RowMut<'_> {
 
     pub fn tip_note(self, note: &str) -> Self {
         self.info(|i| i.tip_note = Some(note.into()))
-    }
-
-    pub fn tip_action(self, action: &str) -> Self {
-        self.info(|i| i.tip_action = Some(action.into()))
     }
 
     pub fn tips(self, lines: Vec<TipLine>) -> Self {

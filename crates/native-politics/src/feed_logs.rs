@@ -628,7 +628,7 @@ pub(crate) fn window_shown(shown: &EventPresentation, token: Option<&str>) -> Op
 
 pub(crate) fn described(definitions: &Definitions, token: Option<&str>, description: TextValue, window: &NameKey) -> TextValue {
     match window {
-        NameKey::Recorded(text) if !matches!(description, TextValue::Known(_)) => Text::new(text.trim()).map_or(description, TextValue::Known),
+        NameKey::Recorded(text) => Text::new(text.trim()).map_or(description, TextValue::Known),
         NameKey::Code(WINDOW_NOT_SHOWN) if token.is_some_and(|token| matches!(definitions.event(token), Ok(Some(event)) if event.description_key.is_err())) => TextValue::NotApplicable(reason(NOT_WRITTEN)),
         _ => description,
     }

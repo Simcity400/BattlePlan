@@ -209,6 +209,8 @@ impl Pose {
             (self.quick - clock.dt).max(0.0)
         };
         let quick = self.quick > 0.0;
+        let digits = if clock.playing && !snap && !quick { tokens.number_transition() } else { None };
+        moved |= scene.advance_numbers(clock.dt, digits);
 
         let rank = tokens.followers.rank_follower;
         let settle = (f64::from(rank.interval_count) * f64::from(clock.interval)).clamp(f64::from(seconds(rank.min_ms)), f64::from(seconds(rank.max_ms))) as f32;

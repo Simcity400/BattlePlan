@@ -21,6 +21,7 @@ pub struct LogAsk {
     pub limit: u32,
     pub filter: Option<dataset::log::Filter>,
     pub shallow: bool,
+    pub feed_kinds: Option<Arc<[&'static str]>>,
 }
 
 impl LogAsk {

@@ -7,7 +7,6 @@ use widget_core::art::unshown;
 use widget_core::date::quarter_of;
 use widget_core::date_chip::DateChip;
 use widget_core::legend_at::{self, LegendAt};
-use widget_core::missing::NOT_RECORDED;
 use widget_core::model::{Cell, RowKey};
 use widget_core::series::Dealt;
 use widget_core::stamp::row_stamp;
@@ -25,7 +24,6 @@ pub enum LaneTarget {
     Run(RowKey, i32),
     Hole(RowKey, i32),
     Remove(RowKey),
-    Add,
     Legend(Arc<str>),
 }
 
@@ -33,7 +31,7 @@ impl LaneTarget {
     pub fn lane(&self) -> Option<&RowKey> {
         match self {
             LaneTarget::Lane(k) | LaneTarget::Readout(k) | LaneTarget::Run(k, _) | LaneTarget::Hole(k, _) | LaneTarget::Remove(k) => Some(k),
-            LaneTarget::Add | LaneTarget::Legend(_) => None,
+            LaneTarget::Legend(_) => None,
         }
     }
 }
@@ -220,7 +218,6 @@ pub struct LanesLayout {
     pub window: (usize, usize),
     pub index: Index,
     pub census: Census,
-    pub series: Dealt<Arc<str>>,
     pub legend: Legend,
     pub legend_marks: legend::Placed,
     pub ticks: Vec<Tick>,
@@ -230,7 +227,6 @@ pub struct LanesLayout {
     pub hover_chip: Option<DateChip>,
     pub gap_bridges: Vec<Rect>,
     pub visible: Vec<PlacedLane>,
-    pub add: Option<Rect>,
     pub scores: Index,
     pub detail: Option<crate::lanes::scores::Detail>,
     pub drill: DrillMotion,
@@ -275,7 +271,7 @@ impl Rows<LaneTarget> for LaneRows<'_> {
     }
 
     fn position(&self, target: &LaneTarget) -> Option<usize> {
-        if matches!(target, LaneTarget::Add | LaneTarget::Legend(_)) {
+        if matches!(target, LaneTarget::Legend(_)) {
             return Some(self.layout.order.last().copied().unwrap_or_default());
         }
         let i = self.model.lanes.position(target.lane()?)?;
@@ -288,7 +284,7 @@ impl Rows<LaneTarget> for LaneRows<'_> {
             LaneTarget::Readout(_) => self.layout.geo.value.is_some(),
             LaneTarget::Run(lane, s) => ix.starting(self.model, lane, *s).is_some(),
             LaneTarget::Hole(lane, s) => facts::hole_starts(self.model, ix, lane, *s),
-            LaneTarget::Add | LaneTarget::Legend(_) => true,
+            LaneTarget::Legend(_) => true,
         };
         valid.then_some(i)
     }
@@ -324,25 +320,12 @@ fn lane_band(order: &[usize], tops: &[(f32, f32)], extent: f32, y: f32) -> (f32,
     widget_core::list::band_of(order.len(), |k| tops[order[k]].0, extent, y)
 }
 
-fn corner(geo: &Geo, cx: &Ctx<'_>) -> Option<Rect> {
-    let s = cx.styles.heat_lanes.remove_size;
-    let y = (f32::midpoint(geo.axis.y0, geo.axis.y1) - f32::midpoint(s, 0.0)).round();
-    let fits_in = |x0: f32, x1: f32| x1 - x0 >= s && geo.axis.height() >= s;
-    if fits_in(geo.body.x0, geo.axis.x0) {
-        Some(Rect::from_size(geo.body.x0.round(), y, s, s))
-    } else {
-        geo.value.filter(|&(x0, x1)| fits_in(x0, x1)).map(|(_, x1)| Rect::from_size((x1 - s).round(), y, s, s))
-    }
-}
-
 fn fits(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
-pub const ADD: &str = "Add Region";
-
 fn category_sample(c: &crate::scale::Category, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Sample {
-    crate::legend::category_colour(c, series, cx).map_or(Sample::Outline(Color::TRANSPARENT), Sample::Fill)
+    crate::legend::category_colour(c, series, cx).map_or_else(|| Sample::Outline(cx.ink(cx.styles.heat_lanes.track_ground)), Sample::Fill)
 }
 
 fn legend_of(model: &LanesModel, census: &Census, series: &Dealt<Arc<str>>, cx: &Ctx<'_>) -> Legend {
@@ -373,11 +356,11 @@ fn said_at(m: &LanesModel, runs: &[&Run], census: &Census, cx: &Ctx<'_>) -> Said
             if t.hidden(&m.spec.0.hidden) {
                 return Said2 { text: widget_core::legend_toggle::HIDDEN.to_owned(), spoken: widget_core::legend_toggle::HIDDEN.to_owned(), shown: Shown::Exact, quiet: true };
             }
-            match &t.said {
-                Said::Figure(f) if facts::idle(f.value()) => Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
-                Said::Figure(f) if Shown::of(f.text().look) == Shown::Missing => Said2 { text: NOT_RECORDED.to_owned(), spoken: f.text().spoken.clone(), shown: Shown::Missing, quiet: true },
-                _ => Said2 { text: t.printed(), spoken: t.spoken(), shown: t.shown(), quiet: false },
+            if matches!(&t.said, Said::Figure(f) if facts::idle(f.value())) {
+                return Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true };
             }
+            let (text, shown) = t.printed(&m.spec.0.hidden);
+            Said2 { text, spoken: t.spoken(), shown, quiet: shown == Shown::Missing }
         }
         None if let Some(g) = facts::gap_at(m, m.hour) => Said2 { text: g.kind.label().to_owned(), spoken: facts::gap_said(g, g.kind.label().to_owned()), shown: Shown::Missing, quiet: true },
         None => Said2 { text: facts::IDLE_MARK.to_owned(), spoken: facts::IDLE.to_owned(), shown: Shown::Exact, quiet: true },
@@ -452,7 +435,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         0.0
     } else {
         let room = plot_area.width() - value_w - st.pad - st.pad;
-        let lane_flag = |i: usize| model.lanes.column(col::ART).and_then(|c| model.lanes.get(i, c)).and_then(Cell::art).is_some_and(widget_core::Art::is_flag);
+        let lane_flag = |i: usize| facts::lane_art(model, i).is_some_and(widget_core::Art::is_flag);
         let mut named = (0..model.lanes.len()).filter(|&i| !facts::is_section(model, i)).peekable();
         let all_flagged = flags && named.peek().is_some() && named.all(lane_flag);
         let wanted = wanted_name(model, flags, cx);
@@ -497,7 +480,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         _ => name_x1 - st.pad,
     };
     let flagged: Vec<String> = (0..model.lanes.len())
-        .filter(|&i| !facts::is_section(model, i) && model.lanes.column(col::ART).and_then(|c| model.lanes.get(i, c)).and_then(Cell::art).is_some_and(widget_core::Art::is_flag))
+        .filter(|&i| !facts::is_section(model, i) && facts::lane_art(model, i).is_some_and(widget_core::Art::is_flag))
         .map(|i| facts::lane_name(model, i).drawn)
         .collect();
     let name_room = fits(value_room - body.x0 - st.flag_w - st.flag_gap - st.remove_size);
@@ -594,10 +577,10 @@ fn look_of(t: &TileFacts<'_>, hidden: &[Arc<str>], census: &Census, series: &Dea
             (look, Shown::Exact)
         }
         Said::Parts(..) => match t.lead(hidden) {
-            Some((Some(c), lead)) if t.whole() => {
+            Some((facts::Part { category: Some(c), .. }, lead)) if t.whole() => {
                 let colour = crate::legend::category_colour(c, series, cx).unwrap_or_else(|| cx.ink(cx.styles.heat_lanes.track_ground));
                 let st = &cx.styles.heat_lanes;
-                (TileLook::Fill(colour.with_alpha(st.lead_floor_opacity + (1.0 - st.lead_floor_opacity) * lead)), t.shown())
+                (TileLook::Fill(colour.with_alpha(st.lead_floor_opacity + (1.0 - st.lead_floor_opacity) * lead)), Shown::Exact)
             }
             _ => (TileLook::Missing, Shown::Missing),
         },
@@ -658,7 +641,7 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     let band_h = if g.stacked { g.label_h } else { height };
     let name_band = Rect::new(g.body.x0, 0.0, if g.stacked { g.body.x1 } else { g.name_x1 }, band_h);
     let mut x = g.body.x0;
-    let art = m.lanes.column(col::ART).and_then(|c| m.lanes.get(i, c)).and_then(Cell::art).filter(|_| g.flags).map(|a| {
+    let art = facts::lane_art(m, i).filter(|_| g.flags).map(|a| {
         let r = Rect::from_size(x, f32::midpoint(band_h, -st.flag_h).round(), st.flag_w, st.flag_h);
         x += st.flag_w + st.flag_gap;
         (r, a.clone())
@@ -765,7 +748,10 @@ fn hover_hour(model: &LanesModel, geo: &Geo, state: &LanesState) -> Option<(i32,
     if state.drag.as_ref().is_some_and(|d| d.moved) || at.x < geo.plot.x0 || at.x > geo.plot.x1 || at.y < geo.rows_top || at.y > geo.axis.y0 {
         return None;
     }
-    let hour = geo.hour_at(at.x).min(model.hour);
+    let hour = geo.hour_at(at.x);
+    if hour > model.hour {
+        return None;
+    }
     Some((hour, geo.x(hour).clamp(geo.plot.x0, geo.plot.x1)))
 }
 
@@ -803,6 +789,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let drilled = model.spec.0.drilled();
     let mut geo = geometry(model, body, &legend, &saids, drilled, cx);
     geo.start = axis_start(model, &census);
+    geo.end = geo.end.max(geo.start.saturating_add(widget_core::date::HOURS_PER_DAY - 1));
     let detail_area = drilled.then(|| Rect::new(geo.body.x0, geo.rows_top + geo.lanes_extent + widget_core::list::whole(st.row_gap), geo.body.x1, geo.axis.y0));
     if drilled {
         geo.viewport = geo.viewport.min(geo.lanes_extent);
@@ -825,6 +812,7 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
     let playhead_chip = (model.hour >= geo.start && model.hour <= geo.end).then(|| date_chip(model.hour, hour_x(model), &geo, prior_playhead_chip, cx)).flatten();
     let hover = hover_hour(model, &geo, state);
     let hover_chip = hover.and_then(|(h, hx)| date_chip(h, hx, &geo, prior_hover_chip, cx));
+    let playhead_chip = playhead_chip.filter(|chip| chip.clear_of(hover_chip.as_ref(), cx));
     let chips: Vec<&DateChip> = playhead_chip.iter().chain(hover_chip.iter()).collect();
     let (ticks, grid) = ticks(&geo, &chips, cx);
     let legend_marks = match geo.legend {
@@ -889,7 +877,6 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         visible.push(placed);
     }
     let gap_bridges = gap_bridges(model, &geo, cx);
-    let add = if drilled { None } else { corner(&geo, cx) };
     let next_scores = next.map(|n| Index::of_scores(n, None));
     let detail = detail_area.zip(model.lanes.rows().first()).and_then(|(area, lane)| crate::lanes::scores::place(model, next, &scores, next_scores.as_ref(), &lane.key, &geo, area, cx));
     let clip = Rect::new(geo.body.x0, geo.rows_top, geo.body.x1, geo.axis.y0);
@@ -923,7 +910,6 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         window: (first, end),
         index,
         census,
-        series,
         legend,
         legend_marks,
         ticks,
@@ -933,7 +919,6 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         hover_chip,
         gap_bridges,
         visible,
-        add,
         scores,
         detail,
         drill,

@@ -16,7 +16,7 @@ use crate::paired_bars::{self, PairedSpec};
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: "Measure",
-    kind: OptionKind::Choice { choices: &[("taken", "Own Losses"), ("dealt", "Enemy Losses")], default: "taken" },
+    kind: OptionKind::Choice { choices: &[(TAKEN_COL.key, TAKEN_COL.label), (DEALT_COL.key, DEALT_COL.label)], default: TAKEN_COL.key },
 };
 
 pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank By", kind: MEASURE.kind };
@@ -70,7 +70,11 @@ fn butterfly(options: &Options, state: &State, population: &Population, beside: 
 }
 
 fn breakdown_bind(options: &Options) -> Bind {
-    Bind { unit: Some(Arc::from("Aircraft")), ..countries(Bind::stacked(TAKEN_COL.key, CAUSE_PREFIX), options) }
+    Bind {
+        label: Some(Arc::from(TAKEN_COL.label)),
+        unit: TAKEN_COL.unit.map(Arc::from),
+        ..countries(Bind::stacked(TAKEN_COL.key, CAUSE_PREFIX), options)
+    }
 }
 
 fn breakdown(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {

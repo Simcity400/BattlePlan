@@ -188,6 +188,10 @@ pub struct Row {
 }
 
 impl Row {
+    pub fn shortened(&self) -> bool {
+        self.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.truncated || text.glyphs.is_empty()))
+    }
+
     pub fn drawn(&self, subject: &Arc<str>) -> impl Iterator<Item = Drawn> + '_ {
         let subject = subject.clone();
         self.marks.iter().filter_map(move |m| match m {
@@ -310,7 +314,8 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
 
     let printed = facts.printed();
     let value_look = facts.value.text().look;
-    if value_look.is_missing() {
+    let note_only = facts.standalone_note().is_some();
+    if !note_only && value_look.is_missing() {
         let slot = Rect::new(figure_x0, 0.0, figure_x1, height);
         let stub = missing_stub(slot, facts.value.text(), true, cx);
         if let Some((sx, text, ink)) = stub.words {
@@ -321,7 +326,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(ground) });
             pen.shows(Field::Fill, Shown::Missing);
         }
-    } else {
+    } else if !note_only {
         let text = cx.shape(&printed.drawn, st.figure_font, None);
         let left = text_x1 - text.width;
         pen.text(left, 0.0, text, cx.ink(st.figure_ink));
@@ -362,9 +367,9 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             }
         }
     }
-    pen.shows(Field::Value, printed.shown);
-    if columns.note > 0.0 && let Some((label, n)) = facts.note {
-        let room = columns.note.max(0.0);
+    pen.shows(Field::Value, Shown::of(value_look));
+    let room = if note_only { x1 - track_x0 } else { columns.note };
+    if room > 0.0 && let Some((label, n)) = facts.note {
         let f = text_of(n, label);
         let shorter = facts.short_note.map(|s| text_of(s, label));
         let short = || shorter.as_ref().and_then(|s| cx.fit_entire(&s.drawn, st.note_font, room));
@@ -457,20 +462,23 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
     Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names }
 }
 
-pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: bool, cx: &Ctx<'_>) -> Row {
+pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Option<bool>, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
     let mut pen = Pen { cx, height, marks: Vec::new(), names: FlagSet::Named };
     let (x0, x1) = span;
     let top_gap = (height - st.section_height - st.section_after).max(0.0);
     let dy = f32::midpoint(top_gap, -st.section_after);
     let cy = f32::midpoint(height, 0.0) + dy;
-    let chevron = Rect::from_size(x1 - st.chevron_size, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
-    let icon = if folded { widget_core::icons::Icon::ChevronRight } else { widget_core::icons::Icon::ChevronDown };
-    pen.marks.push(Mark::Icon { rect: chevron, icon, ink: cx.ink(st.chevron_ink) });
-    let mut right = chevron.x0 - st.fold_gap;
+    let mut right = x1;
+    if let Some(folded) = folded {
+        let chevron = Rect::from_size(x1 - st.chevron_size, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
+        let icon = if folded { widget_core::icons::Icon::ChevronRight } else { widget_core::icons::Icon::ChevronDown };
+        pen.marks.push(Mark::Icon { rect: chevron, icon, ink: cx.ink(st.chevron_ink) });
+        right = chevron.x0 - st.fold_gap;
+    }
     if let Some(c) = h.caption {
         let f = text_of(c, "Caption");
-        let t = cx.fit_whole(&f.drawn, st.caption_font, (x1 - x0).max(0.0));
+        let t = cx.fit_whole(&f.drawn, st.caption_font, (right - x0).max(0.0));
         right -= t.width;
         pen.text(right, dy, t, cx.ink(if f.look.is_missing() { st.missing_ink } else { st.caption_ink }));
         pen.shows(Field::Caption, Shown::of(f.look));
@@ -496,7 +504,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Opti
                 if let Some(slot) = within {
                     out.eased(Eased::rect(k.child("eased"), slot, *rect));
                 }
-                out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius).corners(Corners::ROUND_RIGHT));
+                out.b.rect(k, *rect, &RectStyle::fill(*ink).grained().radius(*radius).corners(Corners::ROUND_RIGHT));
                 if let Some(slot) = within {
                     out.b.select_slot(slot);
                 }

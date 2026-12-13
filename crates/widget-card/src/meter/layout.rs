@@ -79,7 +79,7 @@ pub struct Placed {
     pub heading: bool,
     pub focused: bool,
     pub hovered: bool,
-    pub folded: bool,
+    pub folded: Option<bool>,
     pub row: Row,
     pub chip: Option<ChipSpot>,
     pub ids: Ids,
@@ -139,6 +139,10 @@ pub struct RowsOf<'a> {
     layout: &'a MeterLayout,
 }
 
+pub(super) fn has_children(t: &Table, cols: &Cols, index: usize) -> bool {
+    index + 1 < t.len() && !is_heading(t, cols, index + 1)
+}
+
 impl Rows<MeterTarget> for RowsOf<'_> {
     fn len(&self) -> usize {
         self.model.rows.len()
@@ -154,7 +158,8 @@ impl Rows<MeterTarget> for RowsOf<'_> {
     }
 
     fn is_heading(&self, index: usize) -> bool {
-        self.layout.tops.get(index).is_none_or(|(_, h)| *h <= 0.0)
+        let (table, cols) = (&self.model.rows, &self.layout.cols);
+        self.layout.tops.get(index).is_none_or(|(_, h)| *h <= 0.0) || (is_heading(table, cols, index) && !has_children(table, cols, index))
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
@@ -319,8 +324,8 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
         if height <= 0.0 {
             continue;
         }
-        let shut = state.is_folded(key);
         let head = facts[k].is_none();
+        let shut = (head && has_children(t, &cols, i)).then(|| state.is_folded(key));
         let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key);
         let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key);
         let chip = chips.get(i).copied().flatten();

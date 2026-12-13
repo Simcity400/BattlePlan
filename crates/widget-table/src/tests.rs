@@ -359,7 +359,7 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let hit = Some(widget_core::Hit { target: TableTarget::Columns, rect: more.rect, local: Point::default() });
     let (s, _) = TableFamily::reduce(&m, &narrow.layout, &TableState::default(), &Input::Press { at: more.rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
     let (_, intents) = TableFamily::reduce(&m, &narrow.layout, &s, &Input::Release { at: more.rect.centre(), over: hit, button: Button::Primary }, &cx);
-    assert_eq!(intents, [Intent::Menu { at: None, subject: None, hour: None }], "and opens the widget's settings, where columns are chosen");
+    assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Menu)], "and opens the widget's settings, where columns are chosen");
     let tip = tooltip(&m, &narrow.layout, &TableTarget::Columns).unwrap();
     let named: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
     let hidden: Vec<&str> = narrow.layout.fit.hidden.iter().map(|&c| &*m.columns()[c].label).collect();
@@ -548,7 +548,7 @@ fn a_status_cell_keeps_its_figure_and_gives_up_words_first() {
 }
 
 #[test]
-fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
+fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let kit = Kit::new();
     let amount = |x: f64| Value::known(Fixed::from_f64(x).unwrap());
     let build = || {
@@ -564,15 +564,15 @@ fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
     let model = build();
     let shown = |l: &TableLayout, key: &str| texts(l.placed(&RowKey::from(key)).unwrap()).into_iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).collect::<Vec<_>>();
     let roomy = draw(&kit, &model, None, &TableState::default(), body(600.0, 300.0)).layout;
-    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659.60".to_owned()], vec!["16,984.14".to_owned()], vec!["8,000.00".to_owned()], vec!["0".to_owned()]], "every row of the column takes the most decimals any row shows");
+    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659".to_owned()], vec!["16,984".to_owned()], vec!["8,000".to_owned()], vec!["0".to_owned()]], "large values use whole amounts");
     let tip = tooltip(&model, &roomy, &TableTarget::Row(RowKey::from("A")));
-    assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a padded figure is shown whole, so the row's card does not repeat it");
+    assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a large figure is shown whole, so the row's card does not repeat it");
     let cx = kit.cx();
     let at_rest = crate::fit::natural(&model, 2, Some(2), &cx);
     let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
-    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.0K".to_owned()]], "a compacted column gives every row the decimals the others need, up to three significant digits");
+    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8K".to_owned()]], "a compacted column shows up to three significant digits");
 
     let mut t = TableBuilder::new(1);
     let name = t.who("giver", "Giver").pinned().id();
@@ -586,8 +586,10 @@ fn a_figure_column_prints_every_row_at_one_precision_and_one_compaction() {
     for width in [260.0, 300.0, 340.0, 600.0] {
         let l = draw(&kit, &fuel, None, &TableState::default(), body(width, 300.0)).layout;
         let shown: Vec<String> = ["A", "B", "C"].iter().flat_map(|k| shown(&l, k)).collect();
-        let first = shown.first().map(|t| (t.ends_with('K') || t.ends_with('M'), decimals(t)));
-        assert!(shown.iter().all(|t| Some((t.ends_with('K') || t.ends_with('M'), decimals(t))) == first || (!t.contains('.') && !t.ends_with('K') && !t.ends_with('M'))), "at {width} px a column that must give way drops decimals or compacts every row together: {shown:?}");
+        assert!(shown.iter().all(|t| decimals(t) <= 2), "at {width} px no figure exceeds two decimals: {shown:?}");
+        if width == 600.0 {
+            assert_eq!(shown, ["8,343,333", "99.55", "20"], "each amount retains only meaningful places");
+        }
     }
 }
 
@@ -964,32 +966,37 @@ fn a_table_says_part_not_recorded_for_the_rows_it_shows_and_not_for_those_its_to
         m.spec.0.top = top;
         m
     };
-    assert_eq!(TableFamily::part_not_recorded(&table(known(1), known(2), None)), None, "whole figures say nothing");
-    assert_eq!(TableFamily::part_not_recorded(&table(known(1), bound(2), None)).as_deref(), Some(gaps), "a table without a top shows every row, so its model decides");
-    let decided = |m: &TableModel| {
-        let state = TableState::default();
-        let d = draw(&kit, m, None, &state, body(500.0, 300.0));
-        TableFamily::in_view(m, &state, &d.layout).map(|f| f.part)
+    let status = |m: &TableModel, state: &TableState| {
+        let d = draw(&kit, m, None, state, body(500.0, 300.0));
+        let foot = TableFamily::in_view(m, state, &d.layout).unwrap_or_default();
+        (foot.part.or_else(|| TableFamily::part_not_recorded(m)), foot.dash.or_else(|| TableFamily::not_recorded(m)))
     };
+    let decided = |model: &TableModel| status(model, &TableState::default());
+    assert_eq!(decided(&table(known(1), known(2), None)), (None, None), "whole figures say nothing");
+    assert_eq!(decided(&table(known(1), bound(2), None)).0.as_deref(), Some(gaps));
     let unread = "This country's losses were not recorded at this hour";
     let dash = || Value::NotRecorded(reason(unread));
-    assert_eq!(TableFamily::not_recorded(&table(known(1), dash(), None)).as_deref(), Some(unread), "a dash in a row is keyed in the foot with its reason");
-    assert_eq!(TableFamily::not_recorded(&table(dash(), dash(), None)), None, "a column of dashes is said by its own foot words, never keyed again");
-    assert_eq!(TableFamily::not_recorded(&table(known(1), bound(2), None)), None, "a lower bound is no dash");
+    assert_eq!(decided(&table(known(1), dash(), None)).1.as_deref(), Some(unread), "a dash in a row is keyed in the foot with its reason");
+    assert_eq!(decided(&table(dash(), dash(), None)).1, None, "a column of dashes is said by its own foot words, never keyed again");
+    assert_eq!(decided(&table(known(1), bound(2), None)).1, None, "a lower bound is no dash");
+    let hidden = TableState { choices: std::sync::Arc::new(Choices::default().shown_as(&"divisions".into(), false, false)), ..Default::default() };
+    let missing = table(bound(1), dash(), None);
+    assert_eq!(status(&missing, &hidden), (None, None), "a hidden column adds no warnings to the picture");
+    let (part, missing) = decided(&missing);
+    assert_eq!((part.as_deref(), missing.as_deref()), (Some(gaps), Some(unread)), "revealing that column brings back both reasons");
     let unread_part = "The country this decision names was not recorded";
     let mut t = TableBuilder::log(1, None);
     let decision = t.text("decision", "Decision").id();
     t.row("d1").text(decision, TextValue::Partial { text: Text::new("Eliminate \u{2039}adjective\u{203a} Guerrillas").unwrap(), reason: reason(unread_part), bound: Bound::Partial });
     let decisions = t.build().unwrap().into_model();
-    assert_eq!(TableFamily::part_not_recorded(&decisions).as_deref(), Some(unread_part), "a text read in part is said in the foot like a figure read in part");
+    assert_eq!(decided(&decisions).0.as_deref(), Some(unread_part), "a text read in part is said in the foot like a figure read in part");
     let mut t = TableBuilder::log(1, None);
     let named = t.who("decision", "Decision").id();
     t.row("d1").who(named, Who::new(TextValue::Partial { text: Text::new("Eliminate \u{2039}name\u{203a} Guerrillas").unwrap(), reason: reason(unread_part), bound: Bound::Partial }));
-    assert_eq!(TableFamily::part_not_recorded(&t.build().unwrap().into_model()).as_deref(), Some(unread_part), "and so is a name read in part");
+    assert_eq!(decided(&t.build().unwrap().into_model()).0.as_deref(), Some(unread_part), "and so is a name read in part");
     let left_out = table(known(1), bound(2), Some(1));
-    assert_eq!(TableFamily::part_not_recorded(&left_out), None, "a top is applied as the table is laid out");
-    assert_eq!(decided(&left_out), Some(None), "so the rows it keeps decide: the lower bound it leaves out is not said");
-    assert_eq!(decided(&table(bound(1), known(2), Some(1))), Some(Some(std::sync::Arc::from(gaps))), "and one it keeps is");
+    assert_eq!(decided(&left_out).0, None, "the rows the top keeps decide, so a lower bound it leaves out is omitted");
+    assert_eq!(decided(&table(bound(1), known(2), Some(1))).0.as_deref(), Some(gaps), "and one it keeps is said");
 }
 
 #[test]
@@ -1123,7 +1130,7 @@ fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
     let held_back = cx.withholding(&withheld);
     let (pressed, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &held_back);
     let (_, offered) = TableFamily::reduce(&m, &d.layout, &pressed, &Input::Release { at, over: Some(widget_core::Hit { target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &held_back);
-    assert_eq!(offered, vec![Intent::Seek { hour: base + 3 }], "a dated log row with no window to open here goes to its date");
+    assert!(offered.is_empty(), "a dated log row without a popup is informational: {offered:?}");
     let s = TableState { cell: Some("event".into()), ..s };
     let (_, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
     assert_eq!(intents, vec![Intent::Copy { text: "War".into() }]);
@@ -1131,6 +1138,8 @@ fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
     let d5 = draw(&kit, &s5, None, &TableState::default(), body(700.0, 300.0));
     let mut st = TableState { cell: Some("factories".into()), ..TableState::default() };
     st.list.focus = Some(TableTarget::Row(RowKey::from("USA")));
+    let (_, intents) = TableFamily::reduce(&s5, &d5.layout, &st, &Input::Key { nav: Nav::Activate, mods: Mods::default(), time_ms: 0 }, &cx);
+    assert!(intents.is_empty(), "activating a country row without a drill leaves the campaign alone: {intents:?}");
     let (_, intents) = TableFamily::reduce(&s5, &d5.layout, &st, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
     assert_eq!(intents, vec![Intent::Copy { text: "300".into() }]);
 }
@@ -1197,7 +1206,7 @@ fn fifteen_hundred_rows_place_and_speak_only_the_visible_window() {
 }
 
 #[test]
-fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_row_pinned() {
+fn a_cut_ranked_table_keeps_its_scope_and_followed_row_while_scrolling() {
     let kit = Kit::new();
     let build = |top: Option<u32>| {
         let mut t = TableBuilder::new(1);
@@ -1215,23 +1224,26 @@ fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_
     };
     let st = &kit.styles.table;
     let three = st.column_head_height + 3.0 * crate::layout::row_height(&build(None), &Choices::default(), st);
-    let seen = |m: &TableModel, d: &Drawn, s: &TableState| TableFamily::in_view(m, s, &d.layout).and_then(|f| f.scope).map(|s| s.text);
+    let seen = |m: &TableModel, d: &Drawn, s: &TableState| {
+        TableFamily::in_view(m, s, &d.layout).unwrap_or_else(|| TableFamily::foot(m, s, &kit.cx())).scope.map(|s| s.text)
+    };
     let state = TableState::default();
 
     let top = build(Some(10));
     assert_eq!(seen(&top, &draw(&kit, &top, None, &state, body(500.0, 800.0)), &state).as_deref(), Some("Top 10 Of 1,500 Countries"), "a table showing every row it holds keeps its foot as it is");
     let short = draw(&kit, &top, None, &state, body(500.0, three));
-    assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 10 Of 1,500 Countries \u{b7} 1\u{2013}2 Shown"), "the filter and the rows in view are told apart; the followed row outside the ten keeps the last place and is not counted");
+    assert_eq!(seen(&top, &short, &state).as_deref(), Some("Top 10 Of 1,500 Countries"));
     assert!(short.layout.placed.iter().any(|p| p.key.as_str() == "r0039" && !p.ghost), "the followed row keeps its place");
 
     let all = build(None);
     let first = draw(&kit, &all, None, &state, body(500.0, three));
-    assert_eq!(seen(&all, &first, &state).as_deref(), Some("1,500 Countries \u{b7} 1\u{2013}2 Shown"));
+    assert_eq!(seen(&all, &first, &state).as_deref(), Some("1,500 Countries"));
     assert!(first.layout.placed.len() < 20, "fifteen hundred rows place only the window: {}", first.layout.placed.len());
     let mut end = TableState::default();
     end.list.scroll = widget_core::Scroll::new(1_000_000.0);
     let last = draw(&kit, &all, None, &end, body(500.0, three));
-    assert_eq!(seen(&all, &last, &end).as_deref(), Some("1,500 Countries \u{b7} 1,499\u{2013}1,500 Shown"), "the followed row above the window takes its first place");
+    assert_eq!(seen(&all, &last, &end).as_deref(), Some("1,500 Countries"));
+    assert!(last.layout.placed.iter().any(|p| p.key.as_str() == "r0039" && !p.ghost));
 
     let cx = kit.cx();
     let shown_in = |m: TableModel, size: (f32, f32)| {
@@ -1242,21 +1254,32 @@ fn a_cut_ranked_table_says_which_of_its_rows_are_in_view_and_keeps_the_followed_
         p.patch();
         p
     };
-    let words = |p: &widget_core::Panel<TableFamily>| p.semantics().into_iter().map(|n| n.name).find(|n| n.contains("Shown"));
+    let words = |p: &widget_core::Panel<TableFamily>| p.semantics().into_iter().map(|n| n.name).find(|n| n.contains("Countries"));
     let roomy = shown_in(build(Some(10)), (1600.0, 860.0));
     let l = roomy.layout().unwrap();
-    assert!(l.extent <= l.viewport, "ten rows and the followed one all show in a page: {}", l.extent);
-    assert_eq!(words(&roomy), None, "a table showing every row says nothing of rows in view");
-    let cut = shown_in(build(None), (1600.0, 860.0));
+    assert!(l.extent <= l.viewport, "the effective top and the followed row all fit: {}", l.extent);
+    let grown = l.top.unwrap();
+    assert!(grown > 10);
+    assert_eq!(words(&roomy), Some(format!("Top {grown} Of 1,500 Countries")));
+    let mut cut = shown_in(build(None), (1600.0, 860.0));
     let l = cut.layout().unwrap();
-    let geo = &l.panes[0].geo;
-    let rows = (0..geo.count).filter(|&i| geo.top(i) >= l.scroll && geo.top(i) + geo.height(i) <= l.scroll + l.whole).count();
-    let followed = usize::from(l.kept[0].is_some());
-    let named = TableFamily::in_view(cut.model().unwrap(), cut.state(), l).and_then(|f| f.scope).map(|s| s.text);
-    assert_eq!(named, Some(format!("1,500 Countries \u{b7} 1\u{2013}{} Shown", group(rows - followed))), "the foot counts the rows the frame shows whole");
-    assert!(words(&cut).is_some_and(|w| w.contains(&format!("1\u{2013}{} Shown", group(rows - followed)))), "the panel's foot says so: {:?}", words(&cut));
+    assert_eq!(words(&cut).as_deref(), Some("1,500 Countries"));
     let (track, thumb) = widget_core::list::rail(Rect::new(l.body.x0, l.rows_top, l.body.x1, l.rows_top + l.viewport), (l.scroll, l.whole, l.extent), &cx.styles.frame).expect("a cut list shows its rail");
-    assert!((track.height() - l.whole).abs() < 0.5 && thumb.height() < track.height(), "the rail's window is the rows the foot names");
+    assert!((track.height() - l.whole).abs() < 0.5 && thumb.height() < track.height(), "the rail shows the visible window");
+
+    let with_footer = cut.picture_rect().unwrap().height();
+    cut.set_frame(widget_core::FrameContent { title: "Ranking".into(), ..Default::default() });
+    cut.set_footers(false);
+    cut.rebuild(&cx, Fades::NONE);
+    cut.patch();
+    assert_eq!(cut.picture_rect(), cut.body_rect());
+    assert!(cut.picture_rect().unwrap().height() > with_footer);
+    let scope = cut.semantics().into_iter().find(|n| n.name == "1,500 Countries").expect("the title still exposes the count");
+    cut.pointer_move(&cx, scope.bounds.centre());
+    assert_eq!(cut.tooltip().and_then(|tip| tip.note).as_deref(), Some("1,500 Countries"));
+    cut.set_footers(true);
+    cut.rebuild(&cx, Fades::NONE);
+    assert_eq!(cut.picture_rect().unwrap().height(), with_footer);
 }
 
 #[test]
@@ -1516,11 +1539,6 @@ fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
         }
         assert_eq!(more.map(String::from), (named.len() < names.len()).then(|| format!("{} More", names.len() - named.len())), "{width}: the stats it leaves out are counted, or the band too narrow for a count says Not recorded alone: {said}");
     }
-}
-
-fn group(n: usize) -> String {
-    let s = n.to_string();
-    s.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join(",")
 }
 
 #[test]
@@ -2064,8 +2082,17 @@ fn dragging_a_headers_edge_sets_its_columns_width_and_a_figure_column_never_narr
     let hit = |at: f32| Some(widget_core::Hit { target: edge.clone(), rect: Rect::default(), local: Point::new(at, 0.0) });
     let (s, intents) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at: Point::new(500.0, 10.0), over: hit(500.0), button: Button::Primary }, &cx);
     assert!(intents.is_empty() && s.resizing.is_some(), "the press starts a resize");
+    let (released, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at: Point::new(540.0, 10.0), over: None, button: Button::Primary }, &cx);
+    assert_eq!(released.choices.column("v0").width, Some((fitted + 40.0).round() as u16), "a quick drag uses the release position even if the last move was coalesced");
+    let (left, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Leave, &cx);
+    let (returned, _) = TableFamily::reduce(&m, &d.layout, &left, &Input::Move { at: Point::new(600.0, 10.0), over: None }, &cx);
+    assert_eq!(returned.choices, state.choices, "a lost pointer cannot resize the column on re-entry");
     let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Move { at: Point::new(560.0, 10.0), over: None }, &cx);
     assert_eq!(s.choices.column("v0").width, Some((fitted + 60.0).round() as u16), "the width follows the pointer");
+    for input in [Input::Focus { on: false }, Input::Leave, Input::Release { at: Point::new(500.0, 10.0), over: hit(500.0), button: Button::Primary }] {
+        let (cancelled, _) = TableFamily::reduce(&m, &d.layout, &s, &input, &cx);
+        assert!(cancelled.resizing.is_none() && cancelled.choices == state.choices, "abandoning a drag or returning to its starting point restores automatic sizing");
+    }
     let (s, _) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at: Point::new(560.0, 10.0), over: None, button: Button::Primary }, &cx);
     assert!(s.resizing.is_none());
     let wide = draw(&kit, &m, None, &s, body(1200.0, 400.0));
@@ -2078,6 +2105,13 @@ fn dragging_a_headers_edge_sets_its_columns_width_and_a_figure_column_never_narr
     let squeezed = narrow.layout.fit.cols.iter().find(|c| c.column == 2).unwrap();
     assert!(squeezed.width - squeezed.lead - squeezed.trail >= crate::fit::natural(&m, 2, Some(2), &cx), "a figure column is never set narrower than its widest figure");
     assert_eq!(s.choices.fitted(), Choices::default(), "fit all columns forgets every set width");
+
+    let last = d.layout.heads.last().unwrap();
+    let key = m.columns()[last.column].key.clone();
+    let choices = Choices::default().with_column(&key, |column| column.width = Some(180));
+    let manual = TableState { choices: choices.into(), ..TableState::default() };
+    let fitted = draw(&kit, &m, None, &manual, body(420.0, 400.0));
+    assert!(fitted.layout.heads.iter().any(|h| h.column == last.column), "an explicitly widened column stays accessible when the automatic columns give way");
 }
 
 #[test]
@@ -2516,6 +2550,9 @@ fn clipped_cells_do_not_take_clicks() {
     let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
     assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("c0".into()))), "an overscan row behind the header does not take its click");
     state.list.scroll = widget_core::Scroll::new(0.0);
+    state.scroll_x = f32::midpoint(col.width, 0.0);
+    let clipped = draw(&kit, &m, None, &state, body(500.0, 400.0));
+    assert!(tooltip(&m, &clipped.layout, &TableTarget::Head("c0".into())).is_some(), "a heading partly under the pinned column needs its full name on hover");
     state.scroll_x = 300.0;
     let d = draw(&kit, &m, None, &state, body(500.0, 400.0));
     let pinned = &d.layout.fit.cols[0];
@@ -4188,7 +4225,7 @@ fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
 }
 
 #[test]
-fn secondary_click_on_a_dated_row_emits_the_rows_hour_in_its_menu_intent() {
+fn secondary_click_opens_widget_settings_even_on_dated_rows() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut t = TableBuilder::new(200);
@@ -4206,21 +4243,12 @@ fn secondary_click_on_a_dated_row_emits_the_rows_hour_in_its_menu_intent() {
     let dated_pt = Point::new(l.body.x0 + 8.0, l.rows_top + dated.top - l.scroll + f32::midpoint(dated.height, 0.0));
     let undated_pt = Point::new(l.body.x0 + 8.0, l.rows_top + undated.top - l.scroll + f32::midpoint(undated.height, 0.0));
 
-    let _ = p.pointer_move(&cx, dated_pt);
-    let intents = p.press(&cx, dated_pt, Button::Secondary);
-    let _ = p.release(&cx, dated_pt, Button::Secondary);
-    assert!(
-        intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: Some(144), .. })),
-        "dated rows carry their hour for Jump to date: {intents:?}"
-    );
-
-    let _ = p.pointer_move(&cx, undated_pt);
-    let intents = p.press(&cx, undated_pt, Button::Secondary);
-    let _ = p.release(&cx, undated_pt, Button::Secondary);
-    assert!(
-        intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: None, .. })),
-        "undated rows carry no hour: {intents:?}"
-    );
+    for point in [dated_pt, undated_pt] {
+        let _ = p.pointer_move(&cx, point);
+        let mut intents = p.press(&cx, point, Button::Secondary);
+        intents.extend(p.release(&cx, point, Button::Secondary));
+        assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Menu)]);
+    }
 }
 
 #[test]
@@ -4590,18 +4618,33 @@ fn a_name_cut_for_room_drops_its_note_first() {
 fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag() {
     let kit = Kit::new();
     let failed = |tag: &str| Who::named(tag).art(Art::missing(tag, widget_core::flag::NOT_RECORDED));
+    let hour = 60_759_360;
     for look in [widget_models::table::Feed::Day, widget_models::table::Feed::Cards] {
-        let mut t = TableBuilder::log(10, None);
+        let mut t = TableBuilder::log(hour, None);
         t.feed(look);
         let title = t.who(widget_models::table::feed::TITLE, "Event").id();
         let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
+        t.text(widget_models::table::feed::CHOSEN, "Chosen").absent_as(Value::NotApplicable(reason("No option for a war")));
         let targets = t.flags(widget_models::table::feed::TARGETS, "Countries").id();
         let kind = t.text(widget_models::table::feed::KIND, "Kind").id();
-        t.row("war").hour(5).who(title, Who::named("War Declared")).who(actor, failed("GER")).flags(targets, vec![failed("POL")]).label(kind, "War Declared");
+        let missing = "The country in this title is unknown";
+        let name = TextValue::Partial { text: Text::new("War Declared").unwrap(), reason: reason(missing), bound: Bound::Partial };
+        t.row("war").hour(hour).who(title, Who::new(name)).who(actor, failed("GER")).flags(targets, vec![failed("POL")]).label(kind, "War Declared");
         let m = t.build().unwrap().into_model();
         let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+        assert!(TableFamily::in_view(&m, &TableState::default(), &d.layout).is_none_or(|foot| foot.part.is_none()), "a partial title is local to one event");
+        let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("war"))).unwrap();
+        assert_eq!(tip.hour, Some(hour));
+        assert!(tip.rows.iter().any(|row| row.value == TipValue::Text(missing.to_owned())));
+        assert!(tip.rows.iter().all(|row| row.label != "Chosen"), "events without a choice have no response");
         let flags: Vec<bool> = d.layout.placed.iter().flat_map(|p| &p.marks).filter_map(|(_, mk)| if let crate::layout::Mark::Art { art, alone, .. } = mk { (art.short.as_ref() != "War Declared").then_some(*alone) } else { None }).collect();
         assert!(!flags.is_empty() && flags.iter().all(|a| *a), "{look:?}: a feed's flags stand without their country's name, so each failed one carries its tag: {flags:?}");
+        let mut panel = table_panel();
+        panel.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        panel.rebuild(&kit.cx(), Fades::NONE);
+        let event = panel.semantics().into_iter().find(|node| node.role == Role::Row).unwrap();
+        let hit = panel.pick(event.bounds.centre()).map(|hit| hit.target);
+        assert_eq!(hit, Some(widget_core::Target::Body(TableTarget::Row(RowKey::from("war")))), "{look:?}: the accessible row targets the event below the year heading");
     }
 }
 

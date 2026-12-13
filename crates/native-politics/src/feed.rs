@@ -563,12 +563,20 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
 
 pub fn named_shallow(facts: &Facts, cells: &[Cell], key: Option<&NameKey>) -> Option<Vec<Cell>> {
     let is_news = matches!(cells.get(column::KIND), Some(Cell::Text(text)) if text.text().map(Text::as_str) == Some("News event"));
-    if is_news {
-        return None;
-    }
-    let [date, _] = key?.list() else { return None };
+    let [date, event] = key?.list() else { return None };
+    let identity = if is_news {
+        let [NameKey::Code(words::EVENT), token, ..] = event.list() else { return None };
+        Cell::Text(words(token.text()?))
+    } else {
+        Cell::Empty
+    };
     let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
-    Some(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Empty, Cell::Empty])
+    Some(vec![Cell::Int(i64::from(context.date(date)?)), identity, Cell::Empty])
+}
+
+pub(crate) fn description_token(detail: &Child) -> Option<&str> {
+    let [NameKey::Code(words::DESCRIPTION), token, ..] = detail.named.as_ref()?.list() else { return None };
+    token.text()
 }
 
 pub const CHILD_NAMED: &[&str] = &["event"];

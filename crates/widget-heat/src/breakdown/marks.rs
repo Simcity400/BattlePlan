@@ -18,7 +18,7 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
     match m {
         Mark::Fill { key, rect, colour, radius, corners } => {
             out.eased(Eased::rect(key.child("eased"), within, (*rect).into()));
-            out.b.rect(*key, *rect, &RectStyle::fill(*colour).radius(*radius).corners(*corners));
+            out.b.rect(*key, *rect, &RectStyle::fill(*colour).grained().radius(*radius).corners(*corners));
             out.b.select_slot(within);
         }
         Mark::Hatch { key, rect, radius } => {
@@ -28,7 +28,7 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
         }
         Mark::Sector { key, centre, radii, angles, gap, colour } => {
             out.eased(Eased::sector(key.child("eased"), within, *radii, (*angles).into()));
-            out.b.sector(*key, *centre, *radii, *angles, *gap, *colour);
+            out.b.grained_sector(*key, *centre, *radii, *angles, *gap, *colour);
             out.b.select_slot(within);
         }
         Mark::Band { key, rect, colour, radius } => out.b.rect(*key, *rect, &RectStyle::fill(*colour).radius(*radius)),
@@ -39,8 +39,8 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
             out.b.node_in(Node::new(*key, Role::ListItem, *rect).name(name.clone()).value(value.clone(), value.clone()), list_key());
         }
         Mark::Outline { key, rect, colour, radius } => out.b.rect(*key, *rect, &widget_core::paint::outline_in(cx, *colour, *radius)),
-        Mark::Toggle { key, rect, name, hidden } => {
-            out.node(widget_core::legend_toggle::node(*key, *rect, name, *hidden));
+        Mark::Toggle { key, rect, name, id, hidden } => {
+            out.node(widget_core::legend_toggle::node(*key, *rect, name, id, *hidden));
         }
         Mark::Shown { .. } | Mark::Own(_) | Mark::Area { .. } => {}
     }
@@ -104,7 +104,7 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
     let clip = out.b.clip(Rect::new(list.rect.x0, list.rect.y0, list.rect.x1, list.rect.y0 + list.whole));
     out.b.set_clip(clip);
     let offset = list.rect.y0 - list.scroll;
-    let below = Some(list.extent.max(list.rect.height()));
+    let below = (list.extent <= list.rect.height()).then_some(list.rect.height());
     let mut slots = Vec::with_capacity(list.rows.len());
     for row in &list.rows {
         let slot = out.moving(Moving { key: row.slot, x: 0.0, y: row.top, offset, glide: true, axis: None, opacity: 1.0 });
@@ -119,5 +119,6 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
     }
     out.still();
     out.b.set_clip(ClipId::WIDGET);
+    widget_core::frame::row_rail(Key::of(("breakdown", "rail")), list.rect, list.scroll, &l.rows(), cx, out);
     let _ = Color::TRANSPARENT;
 }

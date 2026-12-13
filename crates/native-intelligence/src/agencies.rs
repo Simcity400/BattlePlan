@@ -182,6 +182,16 @@ fn defense_level_cell(raw: Option<i64>) -> Cell {
     }
 }
 
+pub(crate) fn displayed_level(cell: &Cell) -> Option<Cell> {
+    let Cell::Text(TextValue::Known(text)) = cell else { return None };
+    let value = Fixed::parse(text.as_str()).ok()?;
+    let shown = widget_data::format::format_shown(value, &Format::Amount).ok()?;
+    if shown == text.as_str() {
+        return None;
+    }
+    Some(Cell::Text(TextValue::Known(Text::new(shown).ok()?)))
+}
+
 struct DefenseTemplate {
     prefix: String,
     suffix: String,

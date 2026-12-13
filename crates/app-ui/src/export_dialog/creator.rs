@@ -538,6 +538,7 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
                     accessible: std::borrow::Cow::Borrowed(&all[at].name),
                     search: format!("{} {}", all[at].name.to_lowercase(), all[at].commander.as_deref().unwrap_or_default().to_lowercase()),
                     art: None,
+                    swatch: None,
                     leading_icon: Some(if matches!(all[at].unit, UnitRef::Army(_)) { Icon::Grid } else { Icon::Flag }),
                     note: notes[at].as_deref(),
                     selected: Some(all[at].unit) == camera.unit,

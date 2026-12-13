@@ -1201,6 +1201,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         zoom: 150,
         editing: true,
         time_static: false,
+        footers: true,
         table: None,
         exported: None,
         expand: None,
@@ -1211,7 +1212,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
         root: Vec::new(),
         drill: Vec::new(),
         pane: false,
-        over_time: false,
+        over_time: None,
         dated: false,
     };
     page.set_presentation(0, presentation.clone());

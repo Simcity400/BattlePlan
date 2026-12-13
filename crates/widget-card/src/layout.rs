@@ -502,15 +502,11 @@ fn item_height(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>
     }
 }
 
-fn lead_height(t: &Table, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -> f32 {
+fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
-    let title_lh = cx.ty(st.lead_font).line_height;
-    let lines = cell(t, i, cols.title).text().map_or(1, |tv| draw::lead_title_lines(&text_of(tv, "Name"), geo, cx).len().max(1));
-    let sub = if geo.subs && !matches!(cell(t, i, cols.sub), Cell::Empty) { cx.ty(st.sub_font).line_height } else { 0.0 };
-    let block = (lines as f32 * title_lh + sub).max(art);
-    let bar = if matches!(cell(t, i, cols.meter), Cell::Empty) { 0.0 } else { st.lead_bar_gap + st.lead_bar_height };
-    (st.lead_pad_top + block + bar + st.lead_pad_bottom).ceil()
+    let lines = cx.ty(st.lead_font).line_height + cx.ty(st.sub_font).line_height;
+    (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + st.lead_bar_height + st.lead_pad_bottom).ceil()
 }
 
 struct Prior<'a> {
@@ -784,7 +780,7 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
         }
         close(&mut tile, &mut y);
         let h = match (row_kind, item_look) {
-            (RowKind::Item, ItemLook::Lead) => lead_height(t, cols, i, geo, cx),
+            (RowKind::Item, ItemLook::Lead) => lead_height(geo, cx),
             (RowKind::Item, _) => item_height(model, cols, i, geo, cx),
             (RowKind::List | RowKind::Meter, _) => st.meter_height,
             (RowKind::Section, _) => st.section_height,
@@ -817,10 +813,12 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let viewport = body.height().max(0.0);
     let natural = widget_core::natural::Natural::tall(end + st.pad_bottom);
     let extent = {
-        let mut spans: Vec<(f32, f32)> = tops.iter().map(|s| (s.top, s.height)).collect();
+        let fixed = usize::from(!tops.is_empty() && look(t, &cols, 0) == ItemLook::Lead);
+        let list = &mut tops[fixed..];
+        let mut spans: Vec<(f32, f32)> = list.iter().map(|s| (s.top, s.height)).collect();
         let frame = &cx.styles.frame;
         let (extent, _) = widget_core::list::stack(&mut spans, end + st.pad_bottom, viewport, frame.row_tighten);
-        for (slot, (top, height)) in tops.iter_mut().zip(spans) {
+        for (slot, (top, height)) in list.iter_mut().zip(spans) {
             (slot.top, slot.height) = (top, height);
         }
         extent

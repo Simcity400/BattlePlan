@@ -353,6 +353,7 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
     assert_eq!(shown_as(&m, &d.layout, "land|0", "note"), Some(Shown::Exact), "the note column shows at 640 wide");
     let narrow = draw(&kit, &m, 400.0, 320.0);
     assert_eq!(shown_as(&m, &narrow.layout, "land|0", "note"), None, "and gives way when narrow");
+    assert_eq!(shown_as(&m, &narrow.layout, "land|1", "note"), Some(Shown::Exact), "an idle meter has room for its banked amount in place of the unused track");
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("land|0"))).unwrap();
     assert_eq!(tip.title, "Armored Spearhead");
     assert!(tip.rows.iter().any(|r| r.label == "Blitz" && r.value == TipValue::Figure("100, reached".into())), "{:?}", tip.rows);
@@ -1313,6 +1314,8 @@ fn a_meter_section_folds_its_rows_from_a_key_and_the_fold_is_saved_and_restored(
     b.meter("infantry", Who::named("Infantry"), known(80), known(200));
     b.section("naval", text("Naval"));
     b.meter("subs", Who::named("Submarines"), known(40), known(200));
+    let air = "Air Doctrine and Airborne Operations";
+    b.section("air", text(air)).caption(text("Not Chosen"));
     let m = b.build().unwrap().into_model();
     let body = Rect::new(0.0, 0.0, 480.0, 400.0);
     let open = draw_with(&kit, &cx, &m, None, &MeterState::default(), body);
@@ -1324,9 +1327,18 @@ fn a_meter_section_folds_its_rows_from_a_key_and_the_fold_is_saved_and_restored(
     assert_eq!(state.folded, [RowKey::from("land")], "activating a section head folds it");
     let folded = draw_with(&kit, &cx, &m, None, &state, body);
     let shown: Vec<&str> = folded.layout.visible.iter().map(|p| p.key.as_str()).collect();
-    assert_eq!(shown, ["land", "naval", "subs"], "its meters are not drawn, the next section's are");
+    assert_eq!(shown, ["land", "naval", "subs", "air"], "its meters are not drawn, the next section's are");
     assert!(folded.layout.extent < open.layout.extent, "and the widget closes up");
     assert_eq!(MeterState::default().with_saved(&state.saved()).folded, state.folded, "the saved fold restores the same sections");
+    let air_target = MeterTarget::Row(RowKey::from("air"));
+    assert!(crate::meter::tooltip(&m, &open.layout, &air_target).is_none());
+    let narrow = draw(&kit, &m, 240.0, 400.0);
+    let tip = crate::meter::tooltip(&m, &narrow.layout, &air_target).expect("a shortened section gives its full name on hover");
+    assert_eq!(tip.title, air);
+    assert_eq!(tip.sub.as_deref(), Some("Not Chosen"));
+    focused.list.focus = Some(air_target);
+    let (state, _) = Meters::reduce(&m, &open.layout, &focused, &widget_core::Input::Key { nav: widget_core::Nav::Activate, mods: widget_core::Mods::default(), time_ms: 0 }, &cx);
+    assert!(state.folded.is_empty(), "a folder with nothing to show cannot hide a future choice");
 }
 
 #[test]

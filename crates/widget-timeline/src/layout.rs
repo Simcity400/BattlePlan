@@ -10,7 +10,7 @@ use widget_core::fit::sample_widest_with;
 use widget_core::model::{Paint, RowKey};
 use widget_core::series::{Dealt, SeriesColours};
 use widget_core::legend_at::LegendAt;
-use widget_core::paint::{LegendEntry, legend_height, missing_stub};
+use widget_core::paint::{LegendEntry, Pattern, Swatch, legend_height, missing_stub};
 use widget_core::stamp::{logged_unchanged, row_stamp, unchanged};
 use widget_core::{Drawn, ListState, Look, Previous, Rows, Shown, TextValue};
 
@@ -48,6 +48,7 @@ pub struct TimelineState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
+    Band(Rect),
     Rect { rect: Tween<Rect>, radius: f32, ink: Color },
     Hatch { rect: Tween<Rect>, radius: f32 },
     Stripes { rect: Tween<Rect>, radius: f32 },
@@ -593,24 +594,28 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         let pair_flag = lane.pair.map_or(0.0, |_| st.pair_gap + sep_w + st.pair_gap + if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 });
         let pair_w = lane.pair.map_or(0.0, |p| pair_flag + p.text().map_or(0.0, |s| cx.text.width(s.as_str(), &name_style)));
         let named = chrome + (name_w + pair_w).max(sub_w);
-        (named, if kind_of(&t.rows()[line.index]) == Some(Kind::Group) { named } else { chrome + pair_flag.max(sub_w) })
+        let bare = match lane.kind {
+            Kind::Group if compact => named.min(st.label_min),
+            Kind::Group => named,
+            _ => chrome + pair_flag.max(sub_w),
+        };
+        (named, bare)
     };
-    let named = sample_widest_with(
-        lines,
-        sample,
-        |line| {
-            if !listed(line) {
-                return 0;
-            }
-            let lane = facts::lane(t, line.index);
-            let n = lane.name.text().map_or(0, |s| s.as_str().len());
-            let s = if compact { 0 } else { lane.sub.map_or(0, |s| said(s, facts::DETAIL).drawn.len()) };
-            let p = lane.pair.and_then(TextValue::text).map_or(0, |s| s.as_str().len());
-            (n + p).max(s)
-        },
-        |line| widths(line).0,
-    );
-    let bare = sample_widest_with(lines, sample, |line| if listed(line) && !compact { facts::lane(t, line.index).sub.map_or(1, |s| said(s, facts::DETAIL).drawn.len() + 1) } else { usize::from(listed(line)) }, |line| widths(line).1);
+    let label_len = |line: &Line, named: bool| {
+        if !listed(line) {
+            return 0;
+        }
+        let lane = facts::lane(t, line.index);
+        let sub = if compact { 0 } else { lane.sub.map_or(0, |s| said(s, facts::DETAIL).drawn.len()) };
+        if !named && lane.kind != Kind::Group {
+            return sub + 1;
+        }
+        let name = lane.name.text().map_or(0, |s| s.as_str().len());
+        let pair = lane.pair.and_then(TextValue::text).map_or(0, |s| s.as_str().len());
+        (name + pair).max(sub) + 1
+    };
+    let named = sample_widest_with(lines, sample, |line| label_len(line, true), |line| widths(line).0);
+    let bare = sample_widest_with(lines, sample, |line| label_len(line, false), |line| widths(line).1);
     let mut named_lanes = lines.iter().filter(|line| listed(line) && kind_of(&t.rows()[line.index]) != Some(Kind::Group) && facts::lane(t, line.index).name.text().is_some()).peekable();
     let flagged = named_lanes.peek().is_some() && named_lanes.all(|line| facts::lane(t, line.index).flag.is_some_and(widget_core::Art::is_flag));
     Labels { named: (named > 0.0).then_some(named), bare: (bare > 0.0).then_some(bare), flagged }
@@ -661,6 +666,17 @@ fn drawn(series: &Dealt<u8>, paint: Option<Paint>) -> Option<Paint> {
     }
 }
 
+fn pattern(paint: Option<Paint>, alike: &[Paint]) -> Pattern {
+    if paint.is_some_and(|p| alike.contains(&p)) { Pattern::Striped } else { Pattern::Solid }
+}
+
+impl TimelineLayout {
+    pub(crate) fn swatch(&self, paint: Paint) -> Option<Swatch> {
+        let colour = drawn(&self.series, Some(paint))?;
+        Some(Swatch::Paint(colour, pattern(Some(colour), &self.alike)))
+    }
+}
+
 pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint], cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
@@ -669,9 +685,9 @@ pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint]
         out.push(LegendEntry { hatched: true, ..LegendEntry::new(label, Color::TRANSPARENT) });
     }
     for e in &spec.legend {
-        let colour = ink_of(drawn(series, e.paint), cx);
-        let striped = drawn(series, e.paint).is_some_and(|p| alike.contains(&p));
-        let pattern = if striped { widget_core::paint::Pattern::Striped } else { widget_core::paint::Pattern::Solid };
+        let paint = drawn(series, e.paint);
+        let colour = ink_of(paint, cx);
+        let pattern = pattern(paint, alike);
         out.push(LegendEntry { pattern, ..LegendEntry::new(said(&e.label, facts::LABEL).drawn, colour).toggles(e.id(), &spec.hidden) });
     }
     out
@@ -792,7 +808,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         a => Decor::keep(axis_marks(&ctx, axis_step.map_or(widget_core::date_axis::Step::new(widget_core::date_axis::Unit::Month, 1), |(_, k)| k), chip.as_ref().map(|c| c.clearance(cx))), a),
     };
     let gaps = Decor::keep(gap_marks(&ctx, whole, scroll, &placed), gaps_b);
-    let playhead = Decor::keep(playhead_marks(&ctx, chip.as_ref()), playhead_b);
+    let playhead = Decor::keep(playhead_marks(&ctx, chip.as_ref(), &placed, scroll), playhead_b);
     let legend = geo.legend.map(|r| {
         match legend_b {
             Some((pr, pe, s)) if pr == r && pe == entries => (pr, pe, s),
@@ -959,20 +975,16 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let (x0, x1) = (c.geo.label.0, c.geo.plot.1.max(geo.outcome.map_or(geo.plot.1, |o| o.1)));
     let spans_plot = lane.kind == Kind::Heading || (lane.kind == Kind::Group && c.index.runs(lane.key).is_empty());
     let right = if spans_plot { geo.outcome.map_or(x1, |o| o.0 - st.outcome_gap) } else { geo.label.1 };
+    let band = Rect::new(x0, 0.0, x1, h);
     if hovered {
-        let ink = cx.ink(st.hover_band);
-        let radius = cx.radius(scene_style::RadiusRole::Control);
-        m.push(Mark::Rect { rect: Tween::from(Rect::new(geo.label.0, 0.0, right, h)), radius, ink });
-        if let Some(o) = geo.outcome {
-            m.push(Mark::Rect { rect: Tween::from(Rect::new(o.0, 0.0, o.1, h)), radius, ink });
-        }
+        m.push(Mark::Band(band));
     }
     let hair = cx.hairline();
     if lane.kind == Kind::Group && line.top > 0.0 {
         m.push(Mark::Rect { rect: Tween::from(Rect::new(x0, 0.0, x1, hair)), radius: 0.0, ink: cx.ink(st.group_divider) });
     }
     if focused {
-        m.push(Mark::Ring { rect: Rect::new(x0, 0.0, x1, h) });
+        m.push(Mark::Ring { rect: band });
     }
     let mut x = geo.label.0 + st.indent * line.depth as f32;
     let mut toggle = None;
@@ -1120,7 +1132,6 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
     }
     lane.unshown = names.clone();
-    let band = Rect::new(x0, 0.0, x1, h);
     let speech = lane.speech(open);
     let printed = lane.sub.map(|s| said(s, facts::DETAIL).drawn).unwrap_or_default();
     let node = lane_node(lane.key);
@@ -1228,7 +1239,10 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
     };
     let same_keys = old_keys.len() == caches.len() && old_keys.iter().zip(&caches).all(|(a, b)| *a == b.key);
     let same_runs = before.as_ref().is_some_and(|b| b.runs_basis == basis) && same_keys;
-    let blank_area = |(a, z): (i32, i32)| Mark::Area { target: TimelineTarget::Blank(lane.key.clone(), a), rect: Rect::new(c.data(a), 0.0, c.data(if z >= now { i32::MAX } else { z }), line.height) };
+    let blank_area = |(a, z): (i32, i32)| {
+        let end = if z == now && now >= c.window.end { i32::MAX } else { z };
+        Mark::Area { target: TimelineTarget::Blank(lane.key.clone(), a), rect: Rect::new(c.data(a), 0.0, c.data(end), line.height) }
+    };
     let run_marks = |list: &[&Item<'_>], blanks: &[(i32, i32)]| {
         let mut out: Vec<Mark> = blanks.iter().copied().map(blank_area).collect();
         for it in list {
@@ -1442,7 +1456,8 @@ fn fits(c: &Context<'_, '_>, scale: Scale, items: &[Item<'_>], k: usize, covered
     let it = &items[k];
     let Some((text, _)) = label_of(it, caches) else { return false };
     let end = it.end;
-    let next = items.get(k + 1).map_or(c.window.end, |o| o.start.max(end)).min(c.window.end);
+    let last = c.window.end.min(m_end(c));
+    let next = items.get(k + 1).map_or(last, |o| o.start.max(end).min(last));
     let room = if covered > end { 0 } else { next - end };
     let needed = f64::from(st.run_label_gap + text.width + st.run_label_gap) * scale.coarse();
     end >= c.window.start && f64::from(room) >= needed && !text.truncated
@@ -1773,16 +1788,32 @@ fn date_chip(c: &Context<'_, '_>, prior: Option<&DateChip>) -> Option<DateChip> 
     Some(widget_core::date_chip::place(c.model.hour, !geo.compact, x, room, prior, c.cx))
 }
 
-fn playhead_marks(c: &Context<'_, '_>, chip: Option<&DateChip>) -> Vec<Mark> {
+fn playhead_marks(c: &Context<'_, '_>, chip: Option<&DateChip>, placed: &[Placed], scroll: f32) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     let geo = c.geo;
     let ink = cx.ink(st.playhead);
     let bottom = chip.map_or(geo.axis.y0, |c| c.rect.y0);
     let half = f32::midpoint(0.0, st.playhead_width);
-    let mut out = vec![Mark::Rect { rect: Tween::from(Rect::new(-half, geo.top, half, bottom.max(geo.top))), radius: 0.0, ink }];
+    let x = playhead_x(c);
+    let mut out = Vec::new();
+    let mut top = geo.top;
+    let line = |a, b| Mark::Rect { rect: Tween::from(Rect::new(-half, a, half, b)), radius: 0.0, ink };
+    for row in placed.iter().filter(|p| p.spans_plot) {
+        let crosses = row.head.iter().any(|m| matches!(m, Mark::Text { origin, text, .. } if origin.from.x <= x && x <= origin.from.x + text.width + st.plot_gap));
+        if crosses {
+            let y = geo.rows_top + row.top - scroll;
+            if top < y {
+                out.push(line(top, y));
+            }
+            top = top.max(y + row.height);
+        }
+    }
+    if top < bottom {
+        out.push(line(top, bottom));
+    }
     if let Some(chip) = chip {
-        out.push(Mark::Chip(DateChip { rect: chip.rect.translate(-playhead_x(c), 0.0), ..chip.clone() }));
+        out.push(Mark::Chip(DateChip { rect: chip.rect.translate(-x, 0.0), ..chip.clone() }));
     }
     out
 }

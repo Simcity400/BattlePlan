@@ -66,10 +66,11 @@ fn ended(run: &Run) -> TipValue {
 }
 
 fn span_text(first: &Run, last: &Run) -> String {
-    let from = text_of_tip(&begun(first));
+    let (from, missing) = begun(first).printed();
     match last.end {
+        None if missing => format!("{JOINED} · {from}"),
         None => format!("Since {from}"),
-        Some(_) => format!("{from} – {}", text_of_tip(&ended(last))),
+        Some(_) => format!("{from} – {}", ended(last).printed().0),
     }
 }
 
@@ -194,7 +195,7 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
                     None => cell_of(table, row, STATE.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &Format::Integer, None)),
                 };
                 let art = cell_of(table, row, dataset::ART.key).and_then(Cell::art).cloned();
-                let term = text_at(table, row, TERM.key).unwrap_or_else(|| DASH.to_owned());
+                let term = text_at(table, row, TERM.key).unwrap_or_else(|| format!("{} · {}", TERM.label, widget_data::tooltip::State::NotRecorded.words()));
                 terms.entry(term).or_default().push(indented(TipRow::new(name, value).art(art)));
             }
             rows.push(heading(GOALS));

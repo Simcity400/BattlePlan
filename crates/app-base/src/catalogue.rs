@@ -131,7 +131,7 @@ pub fn view_ref(view: &views::View) -> ViewRef {
 }
 
 const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "eapm", "campaign-clock", "clock-changes", "game-score"]),
+    ("Overview", &["map", "event-feed", "scoreboard", "world-tension", "faction-strength", "game-score", "eapm", "campaign-clock", "clock-changes"]),
     (
         "Politics",
         &[
@@ -160,7 +160,6 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "factions",
             "subjects",
             "wars",
-            "world-tension",
             "autonomy",
             "peace-deals",
             "territory-transfers",
@@ -172,23 +171,22 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "diplomatic-relations",
             "volunteers",
             "diplomatic-pacts",
-            "faction-strength",
         ],
     ),
     (
         "Economy",
         &[
             "factories",
-            "equipment-produced",
-            "ships-produced",
             "production-lines",
             "equipment-stockpile",
+            "equipment-produced",
+            "ships-produced",
+            "construction-spending",
             "equipment-designs",
             "design-comparison",
             "resource-balance",
             "trade-flows",
             "fuel",
-            "construction-spending",
             "construction-log",
             "fuel-branches",
             "lend-lease-balance",
@@ -202,7 +200,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "military-factory-spending",
         ],
     ),
-    ("Research", &["active-research", "research", "special-projects", "nuclear-arsenal", "doctrine-mastery"]),
+    ("Research", &["active-research", "research", "doctrine-mastery", "special-projects", "nuclear-arsenal"]),
     (
         "Army",
         &[
@@ -248,7 +246,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
     ("eapm", &["table", "graph", "players"]),
     ("equipment-losses", &["parts", "ring", "mosaic"]),
-    ("equipment-produced", &["race", "lines", "mix", "table"]),
+    ("equipment-produced", &["mix", "race", "lines", "table"]),
     ("equipment-stockpile", &["bars", "time"]),
     ("event-feed", &["default", "cards"]),
     ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
@@ -266,7 +264,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("ships-produced", &["race", "lines", "mix", "table"]),
     ("nuclear-arsenal", &["race", "lines", "mix"]),
     ("occupation-reserve-manpower", &["main", "breakdown"]),
-    ("occupation-trend", &["race", "lines", "mix"]),
+    ("occupation-trend", &["lines", "race", "mix"]),
     ("political-power-spending-breakdown", &["parts", "ring", "mosaic"]),
     ("raid-tally", &["race", "lines"]),
     ("resource-balance", &["bars", "time"]),
@@ -404,7 +402,7 @@ const KIND_ICONS: &[(&str, Icon)] = &[
     ("agency-upgrades", Icon::Shield),
     ("decryption", Icon::Lock),
     ("who-spies-on-whom", Icon::Target),
-    ("operatives-roster", Icon::Shield),
+    ("operatives-roster", Icon::Spy),
     ("espionage-log", Icon::Eye),
     ("raid-tally", Icon::Target),
     ("raid-log", Icon::Target),
@@ -577,26 +575,32 @@ pub fn build() -> Catalogue {
             map: false,
         }))
         .collect();
-    let columns = u16::try_from(ACROSS).unwrap_or(u16::MAX);
-    let mut pages: Vec<DefaultPage> = Vec::new();
-    for entry in views.iter().filter(|entry| !entry.map) {
-        let at = match pages.iter().position(|page| page.label == entry.category) {
-            Some(at) => at,
-            None => {
-                pages.push(DefaultPage { id: page_id(&entry.category), label: entry.category.clone(), views: Vec::new() });
-                pages.len() - 1
-            }
-        };
-        let page = &mut pages[at];
-        let n = u16::try_from(page.views.len()).unwrap_or(u16::MAX);
-        let row_top = page.views.iter().skip(usize::from(n - n % columns)).map(|(_, c)| c.y).next();
-        let y = match row_top {
-            Some(y) => y,
-            None => page.views.iter().map(|(_, c)| c.y + c.h).max().unwrap_or(0),
-        };
-        page.views.push((entry.view.clone(), Cell { x: Share::new(u32::from(n % columns), ACROSS), y, w: entry.size.w, h: entry.size.h }));
-    }
+    let pages = views.chunk_by(|a, b| a.category == b.category).filter_map(default_page).collect();
     Catalogue { views, presets: crate::presets::static_presets(), pages, widgets: Default::default() }
+}
+
+fn default_page(entries: &[ViewEntry]) -> Option<DefaultPage> {
+    let mut kinds = std::collections::BTreeSet::new();
+    let starters: Vec<_> = entries.iter().filter(|entry| !entry.map && kinds.insert(&entry.view.kind)).collect();
+    let label = starters.first()?.category.clone();
+    let mut page = DefaultPage { id: page_id(&label), label, views: Vec::with_capacity(starters.len()) };
+    let mut remaining = starters.as_slice();
+    let mut y = 0;
+    while !remaining.is_empty() {
+        let wide = matches!(remaining[0].view.kind.as_str(), "event-feed" | "casualties-between" | "equipment-designs" | "division-template");
+        let pair = remaining.len() == 4 || (wide && remaining.len() > 3);
+        let count = remaining.len().min(if pair { 2 } else { ACROSS as usize });
+        let (row, rest) = remaining.split_at(count);
+        let columns = count as u32;
+        let h = row.iter().map(|entry| entry.size.h).max().unwrap_or(ROWS);
+        for (x, entry) in (0..columns).zip(row) {
+            let cell = Cell { x: Share::new(x, columns), y, w: Share::new(1, columns), h };
+            page.views.push((entry.view.clone(), cell));
+        }
+        y += h;
+        remaining = rest;
+    }
+    Some(page)
 }
 
 const RANGED: &[&str] = &[
@@ -828,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_pages_sit_three_thirds_across_and_every_list_and_chart_holds_three_rows_at_its_least() {
+    fn default_rows_fill_the_page_and_every_list_and_chart_holds_three_rows_at_its_least() {
         use app_state::layout::Share;
         let built = super::build();
         for entry in &built.views {
@@ -839,8 +843,16 @@ mod tests {
         assert_eq!(least("national-focus", "default"), Some(5), "a card holds its one reading in five rows");
         assert_eq!((least("national-spirits", "default"), least("war-goals", "default"), least("faction-upgrades", "default"), least("special-projects", "live")), (Some(7), Some(7), Some(7), Some(7)), "a card that lists its readings shows three of them at its least, as any other list does");
         for page in &built.pages {
-            for (view, cell) in &page.views {
-                assert!(cell.w == Share::new(1, 3) && [0, 1, 2].map(|k| Share::new(k, 3)).contains(&cell.x), "{view:?} on {:?} sits a third wide: {cell:?}", page.id);
+            for row in page.views.chunk_by(|(_, a), (_, b)| a.y == b.y) {
+                let mut edge = Share::ZERO;
+                for (view, cell) in row {
+                    if matches!(view.kind.as_str(), "event-feed" | "casualties-between" | "design-comparison" | "template-comparison") {
+                        assert_eq!(cell.w, Share::new(1, 2), "{view:?} has room for its columns");
+                    }
+                    assert_eq!(cell.x, edge, "{view:?} on {:?} follows the previous widget", page.id);
+                    edge = cell.right();
+                }
+                assert_eq!(edge, Share::WHOLE, "the row on {:?} fills its width", page.id);
             }
         }
         assert_eq!(super::kin("eapm").first().map(|v| v.view), Some("table"), "eAPM opens on the table, which answers who plays fastest; the graph's hourly rates of every country are a second view");
@@ -934,7 +946,16 @@ mod tests {
             let cells: std::collections::BTreeSet<(app_state::layout::Share, u16)> = page.views.iter().map(|(_, cell)| (cell.x, cell.y)).collect();
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
-        assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.iter().filter(|entry| !entry.map).count(), "every view is placed once");
+        let placed: Vec<_> = built.pages.iter().flat_map(|page| page.views.iter().map(|(view, _)| view)).collect();
+        for entry in built.views.iter().filter(|entry| !entry.map) {
+            let mut instances = placed.iter().copied().filter(|view| view.kind == entry.view.kind);
+            let first = instances.next().expect("every widget has a starting view");
+            assert!(instances.next().is_none(), "{} appears just once on the built-in pages", entry.view.kind);
+            if first != &entry.view {
+                let switch = super::switch(first, &entry.title).expect("alternate views remain reachable from the header");
+                assert!(switch.ids.contains(&entry.view.view.as_str()), "missing alternate view {:?}", entry.view);
+            }
+        }
         let maps: Vec<_> = built.views.iter().filter(|entry| entry.map).collect();
         assert_eq!(maps.iter().map(|entry| (&entry.view, entry.category.as_str())).collect::<Vec<_>>(), [(&super::map_view(), "Overview")], "the campaign map tile is offered once, under Overview");
         assert!(!built.pages.iter().flat_map(|page| &page.views).any(|(view, _)| super::is_map(view)), "a default page makes no map: the map is loaded only where the user places it");

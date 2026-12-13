@@ -182,12 +182,9 @@ fn pair(c: &Cx<'_, '_>, p: &Pair, rect: Rect, marks: &mut Vec<Mark>) {
             marks.push(text_mark(k("right figure"), centre + w + st.pair_figure_gap, y, row, df, ink.primary));
         }
     }
-    let (text, colour) = match (taken, dealt) {
-        (Some(t), Some(d)) if t > 0.0 => {
-            let ratio = d / t;
-            (format!("{ratio:.2}"), if ratio >= 1.0 { cx.ink(st.good_ink) } else { cx.ink(st.bad_ink) })
-        }
-        _ => (facts::NOT_RECORDED.to_owned(), ink.tertiary),
+    let (text, colour) = match facts::ratio(&p.dealt, &p.taken, None) {
+        Some(text) => (text, if dealt >= taken { cx.ink(st.good_ink) } else { cx.ink(st.bad_ink) }),
+        None => (facts::NOT_RECORDED.to_owned(), ink.tertiary),
     };
     let rt = cx.shape(&text, st.detail_figure_font, None);
     marks.push(text_mark(k("ratio"), rect.x1 - rt.width, y, row, rt, colour));

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use widget_models::bars::{Bind, Who};
+use widget_data::format::format_shown;
 use widget_data::model::{RowKey, Table};
+use widget_data::{Format, Text, TextValue, Value};
 
 use crate::labels::Labels;
 use crate::{Beside, CountryScope, OptionKind, OptionSpec, Options, When};
@@ -34,6 +36,16 @@ pub const SCOPED_COUNTRIES: OptionSpec = OptionSpec { label: "Chosen Countries",
 
 pub const SHARED_TAG: &str = "More than one country holds this tag at this hour.";
 pub const COUNTRY_ABSENT: &str = "Country Not Present";
+
+pub fn banked_days(value: Option<&Value>) -> TextValue {
+    let days = value.and_then(Value::exact).and_then(|n| format_shown(n, &Format::Amount).ok());
+    let Some(days) = days else {
+        let why = value.and_then(Value::reason).cloned().unwrap_or_else(|| dataset::rows::reason("Banked days were not recorded"));
+        return TextValue::NotRecorded(why);
+    };
+    let unit = if days == "1" { "Day" } else { "Days" };
+    TextValue::Known(Text::new(format!("{days} {unit} Banked")).expect("a formatted day count"))
+}
 
 pub fn choose_country() -> crate::Blocked {
     use widget_data::body::{Action, Ask, Blocked};
@@ -176,6 +188,7 @@ pub fn countries(mut bind: Bind, options: &Options) -> Bind {
         bind.only = Some(chosen.iter().map(|tag| RowKey::new(tag.clone())).collect());
     }
     bind.followed = options.country(FOLLOW.name).map(RowKey::from);
+    bind.country_colours = options.country_colours().cloned();
     bind.emphasis = options.emphasis();
     bind.cues = options.cues();
     bind.legend = crate::chart::legend_at(options);

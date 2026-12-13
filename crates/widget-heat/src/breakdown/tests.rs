@@ -503,7 +503,7 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("v4")).unwrap();
     let rows: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
     assert!(rows.contains(&("Units Lost".to_owned(), widget_core::TipValue::Figure("14,616".into()))), "{rows:?}");
-    assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.80 IC".into()))), "{rows:?}");
+    assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.8 IC".into()))), "{rows:?}");
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text("Not Recorded".into())));
     assert_eq!(tip.lines().len(), tip.rows.len(), "no reason sentence is added under the figure");
@@ -1018,6 +1018,26 @@ fn spent_on(form: Form) -> Valid<BreakdownModel> {
         b.part(&format!("p{k}"), plain(name), known(v));
     }
     b.build().unwrap()
+}
+
+#[test]
+fn a_scroll_shows_newly_visible_parts_in_place_without_a_rank_animation() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, spent_on(Form::Parts), (360.0, 212.0));
+    let list = p.layout().unwrap().list.as_ref().unwrap();
+    assert!(list.extent > list.rect.height());
+    let at = list.rect.centre();
+    p.wheel(&cx, at, scene_marks::Point::new(0.0, list.whole), widget_core::Step::Free);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock { reset: false, dt: 0.016, ..Clock::still(0.0) });
+    let list = p.layout().unwrap().list.as_ref().unwrap();
+    assert!(list.scroll > 0.0);
+    for row in &list.rows {
+        let y = p.scene().transform(row.slot).unwrap().translate.y;
+        assert!((y - (list.rect.y0 + row.top - list.scroll)).abs() < 1.0, "revealed part at {} slid in from {y}", row.top);
+    }
+    assert!(p.scene().painted_bounds(scene_marks::Key::of(("breakdown", "rail")).child("thumb")).is_some());
 }
 
 #[test]

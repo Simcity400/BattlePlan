@@ -1072,9 +1072,7 @@ fn a_lines_colour_is_its_keys_own_slot_and_a_step_gives_what_a_projection_gives(
         }
     });
     let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
-    let looks = |m: &widget_models::time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), (m.paint(&r.key), m.stroke(&r.key)))).collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(looks(&stepped), looks(&projected), "a step gives the colours and strokes a projection gives");
-    assert!(looks(&projected).values().all(|(_, stroke)| *stroke == 0), "the data gives no strokes; the chart chooses them");
+    assert_eq!(slots_of(&stepped), slots_of(&projected), "a step gives each series the colour a projection gives");
 }
 
 #[test]
@@ -1438,6 +1436,17 @@ fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_rea
     assert_eq!(names(&model), [("AAA".to_owned(), Some("Alpha".to_owned())), ("BBB".to_owned(), Some("BBB".to_owned()))], "a line is a country named as itself; an unnamed country shows its tag; a slot no country held is not listed");
     let alpha = RowKey::from("AAA");
     assert_eq!((model.paint(&alpha), model.art(&alpha).map(|a| a.handle.to_string())), (Paint::Series(4), Some("flag-chain/1/AAA".to_owned())), "the recorded colour and the flag");
+    let colours = Arc::new([("AAA#3".to_owned(), [30, 90, 160])].into());
+    let options = crate::Options::of(crate::series::OPTIONS, all.clone()).unwrap().with_country_colours(Some(colours));
+    let sides = [crate::Side::Read(holders_state(&[("AAA", 3, 0, None, "Alpha", 4), ("AAA", 5, 0, None, "Other", 2)]))];
+    let beside = crate::Beside::new(&[crate::series::HOLDERS], &sides).for_options(&options);
+    let customised = crate::series::chart(&score_look(), &crate::series::Lines::of(&options, &beside), &played.slice(10), 10).unwrap();
+    assert_eq!(customised.paint(&RowKey::from("AAA#3")), Paint::rgb([30, 90, 160]));
+    assert_eq!(customised.paint(&RowKey::from("AAA#5")), Paint::Series(2), "a second holder of a mod tag keeps its own colour");
+    let names = [crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 4)]))];
+    let plain = crate::Beside::new(&[crate::series::LABELS], &names);
+    assert_eq!(crate::series::Labels::of(&plain.for_options(&options)).who(3).1, Some(Paint::rgb([30, 90, 160])));
+    assert_eq!(crate::series::Labels::of(&plain).who(3).1, Some(Paint::Series(4)), "display choices leave the source data intact");
     let reason = |key: &str| match model.name(&RowKey::from(key)) {
         Some(TextValue::NotRecorded(why)) | Some(TextValue::Partial { reason: why, .. }) => why.as_str().to_owned(),
         other => panic!("{key} is named {other:?}"),
@@ -2419,6 +2428,13 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
 
     let race_view = find("army-size", "race").unwrap();
     let Program::Bars(race_bind) = race_view.program else { panic!("army-size/race is Bars") };
+    let colours = Arc::new([("KAA#3".to_owned(), [30, 90, 160])].into());
+    let customised = race_view.options(Vec::new()).unwrap().with_country_colours(Some(colours));
+    let race = widget_models::bars::project(&race_bind(&customised), &army_state.table, 5).unwrap();
+    let paint = race.rows.column(widget_models::bars::col::PAINT).unwrap();
+    let paint_of = |key: &str| race.rows.cell(race.rows.position(&RowKey::from(key)).unwrap(), paint).paint();
+    assert_eq!(paint_of("KAA#3"), Some(Paint::rgb([30, 90, 160])));
+    assert_eq!(paint_of("KBB#5"), Some(Paint::Series(1)));
     for (measure, first_key, expected) in [
         ("battalions", "KAA#3", Fixed::integer(40)),
         ("divisions", "KBB#5", Fixed::integer(6)),

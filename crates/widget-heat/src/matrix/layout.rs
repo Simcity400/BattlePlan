@@ -25,16 +25,13 @@ fn is_dash(w: &str) -> bool {
     w == DASH
 }
 
-pub const ADD: &str = "Add Country";
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MatrixTarget {
     Row(RowKey),
     Cell(RowKey, Arc<str>),
     Margin(RowKey),
     Column(Arc<str>),
-    Remove(RowKey),
-    Add,
+    MarginHead,
     Part(Piece),
     Legend(Arc<str>),
 }
@@ -42,8 +39,8 @@ pub enum MatrixTarget {
 impl MatrixTarget {
     pub fn row(&self) -> Option<&RowKey> {
         match self {
-            MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) | MatrixTarget::Remove(k) => Some(k),
-            MatrixTarget::Column(_) | MatrixTarget::Add | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => None,
+            MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) => Some(k),
+            MatrixTarget::Column(_) | MatrixTarget::MarginHead | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => None,
         }
     }
 }
@@ -119,7 +116,6 @@ pub struct PlacedRow {
     pub name: Option<(f32, ShapedText, Color)>,
     pub name_shown: Shown,
     pub art_unshown: Option<Arc<str>>,
-    pub remove: Rect,
     pub cells: Vec<PlacedCell>,
     pub margin: Option<PlacedMargin>,
     pub spoken: (String, String, String),
@@ -144,6 +140,7 @@ pub struct Geo {
     pub grid: Rect,
     pub margin: Option<Rect>,
     pub margin_compact: bool,
+    pub narrow_figures: bool,
     pub cw: f32,
     pub ch: f32,
     pub gutter: f32,
@@ -151,7 +148,6 @@ pub struct Geo {
     pub names: widget_core::ctx::FlagSet,
     pub column_flag: Option<(f32, f32)>,
     pub extent_x: f32,
-    pub rows_extent: f32,
     pub extent_y: f32,
     pub natural: widget_core::natural::Natural,
 }
@@ -178,7 +174,6 @@ pub struct MatrixLayout {
     pub margin_head: Option<(f32, ShapedText)>,
     pub columns: Vec<PlacedColumn>,
     pub visible: Vec<PlacedRow>,
-    pub add: Option<Rect>,
     pub chrome: Stamp,
     pub heads: Stamp,
     pub overlay: Stamp,
@@ -238,6 +233,11 @@ impl MatrixLayout {
         Some(Rect::new(m.x0, head.y0, m.x1, head.y1))
     }
 
+    pub fn margin_head_rect(&self) -> Option<Rect> {
+        let margin = self.geo.margin?;
+        Some(Rect::new(margin.x0, self.geo.top, margin.x1, margin.y0))
+    }
+
     pub fn column_rect(&self, model: &MatrixModel, column: &str) -> Option<Rect> {
         let x = self.column_x(model, column)?;
         Some(Rect::new(x, self.geo.top, x + self.geo.cw, self.geo.grid.y0))
@@ -265,7 +265,7 @@ impl Rows<MatrixTarget> for MatrixRows<'_> {
     fn position(&self, target: &MatrixTarget) -> Option<usize> {
         match target {
             MatrixTarget::Column(c) => self.model.columns.position(&RowKey(c.clone())).map(|_| 0),
-            MatrixTarget::Row(k) | MatrixTarget::Remove(k) => self.model.rows.position(k),
+            MatrixTarget::Row(k) => self.model.rows.position(k),
             MatrixTarget::Cell(k, c) => {
                 let i = self.model.rows.position(k)?;
                 self.model.columns.position(&RowKey(c.clone())).map(|_| i)
@@ -274,7 +274,8 @@ impl Rows<MatrixTarget> for MatrixRows<'_> {
                 let i = self.model.rows.position(k)?;
                 self.layout.geo.margin.is_some().then_some(i)
             }
-            MatrixTarget::Add | MatrixTarget::Legend(_) => self.model.rows.len().checked_sub(1),
+            MatrixTarget::MarginHead => self.layout.geo.margin.map(|_| 0),
+            MatrixTarget::Legend(_) => self.model.rows.len().checked_sub(1),
             MatrixTarget::Part(_) => None,
         }
     }
@@ -452,67 +453,77 @@ fn name_width(size: Size, cx: &Ctx<'_>) -> f32 {
     }
 }
 
-fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &Ctx<'_>) -> Geo {
+fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &Ctx<'_>) -> (Geo, legend::Placed) {
     let st = &cx.styles.heat_matrix;
     let spec = &model.spec.0;
     let size = Size::of(body, cx);
     let wide = size == Size::Wide;
-    let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx), st.legend_step_width, cx) };
+    let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
     let (legend_at, plot) = if legend.is_empty() {
         (None, body)
     } else {
+        let lines = legend::lines(legend, fits(body.width()), max_lines, st.legend_step_width, cx);
         let split = legend_at::split(body, spec.legend, wide, cx.styles.legend.row_height * lines as f32, cx.styles.legend.side_width, st.pad);
         (Some((split.legend, split.at)), split.plot)
+    };
+    let legend_marks = match legend_at {
+        Some((r, LegendAt::Side)) => legend::place_column(legend, r, cx.styles.legend.row_height, st.legend_step_width, st.legend_ramp_radius, cx),
+        Some((r, _)) => legend::place(legend, r, max_lines, st.legend_step_width, st.legend_ramp_radius, cx),
+        None => legend::Placed::default(),
     };
     let tiny = size == Size::Tiny;
     let flags = sums.flags() && !tiny;
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
     let wanted = flag_part + Sums::widest(&sums.names).ceil() + st.pad;
-    let least_cell = row_min_tiny(cx).max(figure_need(model, sums, cx));
-    let least_margin = match (&spec.margin, tiny) {
-        (Some(m), false) => Sums::widest(&sums.margins).max(cx.text.width(&m.header, &cx.ty(st.head_font))).ceil() + st.margin_gap,
-        _ => 0.0,
+    let margin_width = |values| {
+        let Some(margin) = spec.margin.as_ref().filter(|_| !tiny) else { return 0.0 };
+        let head = if margin.icon.is_some() { st.column_head_height } else { cx.text.width(&margin.header, &cx.ty(st.head_font)) };
+        Sums::widest(values).max(head).ceil() + st.margin_gap
     };
-    let free = fits(plot.width() - least_margin - model.columns.len().max(1) as f32 * least_cell);
+    let least_margin = margin_width(&sums.margins);
     let flagged = |i: usize| model.rows.column(col::ART).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag);
     let all_flagged = flags && !model.rows.is_empty() && (0..model.rows.len()).all(flagged);
     let named_in = |gutter: f32| (0..model.rows.len()).all(|i| cx.names_fit(&facts::row_head(model, i).name.drawn, st.name_font, fits(gutter - flag_part - st.pad)));
     let headed = |gutter: f32| if all_flagged && !named_in(gutter) { (st.flag_w + st.head_gap).min(gutter) } else { gutter };
-    let gutter = headed(wanted.min(name_width(size, cx).max(free)).min(fits(plot.width())));
+    let minimum = if all_flagged { st.flag_w + st.head_gap } else { name_width(size, cx) };
+    let cols = model.columns.len().max(1) as f32;
+    let mut least_cell = figure_need(model, sums, false, cx);
+    let can_shorten = spec.scale.format == widget_core::Format::Integer || (legend_marks.ramp && spec.scale.format == widget_core::Format::WholePercent);
+    let narrow_figures = can_shorten && cols * least_cell > plot.width() - least_margin - minimum.min(wanted);
+    if narrow_figures {
+        least_cell = figure_need(model, sums, true, cx);
+    }
+    let free = fits(plot.width() - least_margin - cols * least_cell);
+    let gutter = headed(wanted.min(minimum.max(free)).min(fits(plot.width())));
     let margin_of = |most: f32| {
         let compact = Sums::widest(&sums.margins_full) > most;
-        let w = match (&spec.margin, tiny) {
-            (Some(m), false) => {
-                let head = cx.text.width(&m.header, &cx.ty(st.head_font));
-                Sums::widest(if compact { &sums.margins } else { &sums.margins_full }).max(head).ceil() + st.margin_gap
-            }
-            _ => 0.0,
-        };
+        let w = if compact { least_margin } else { margin_width(&sums.margins_full) };
         (compact, w)
     };
     let grid_y0 = (plot.y0 + st.column_head_height).min(plot.y1);
     let grid_y1 = plot.y1.max(grid_y0);
-    let cols = model.columns.len().max(1) as f32;
     let lines = model.rows.len() as f32;
     let across = |gutter: f32, margin_w: f32| (fits((plot.x1 - margin_w).max(plot.x0 + gutter) - plot.x0 - gutter) / cols).floor();
     let roomy_gutter = headed(wanted.min(st.name_grow_width).min(fits(plot.width())).max(gutter));
     let roomy_margin = margin_of(st.cell_grow_max.max(st.margin_max_width));
     let roomy = wide && across(roomy_gutter, roomy_margin.1) > st.cell_max;
-    let (gutter, (margin_compact, margin_w)) = if roomy { (roomy_gutter, roomy_margin) } else { (gutter, margin_of(st.margin_max_width)) };
+    let margin = margin_of(st.margin_max_width);
+    let (gutter, (margin_compact, margin_w)) = if roomy {
+        (roomy_gutter, roomy_margin)
+    } else if margin.1 > least_margin && across(gutter, margin.1) < least_cell {
+        (gutter, (true, least_margin))
+    } else {
+        (gutter, margin)
+    };
     let natural = widget_core::natural::Natural::size(
         (roomy_gutter + cols * if wide { st.cell_grow_max.max(st.cell_max) } else { st.cell_max } + roomy_margin.1).max(st.wide_min - cx.styles.frame.body_pad_x - cx.styles.frame.body_pad_x),
         body.height() - plot.height() + st.column_head_height + lines * st.row_height,
     );
     let grid_x0 = plot.x0 + gutter;
     let room_x1 = (plot.x1 - margin_w).max(grid_x0);
-    let row_min = if tiny { st.row_min_tiny } else { st.row_min };
-    let (cw, ch) = if roomy {
-        (across(gutter, margin_w).min(st.cell_grow_max.max(st.cell_max)), widget_core::list::whole(st.row_height))
-    } else {
-        let need = figure_need(model, sums, cx);
-        let cw = clamp(across(gutter, margin_w), row_min_tiny(cx).max(need), st.cell_max.max(need));
-        (cw, widget_core::list::whole(clamp(cw, row_min, st.row_height.max(row_min))))
-    };
+    let cell_max = if roomy { st.cell_grow_max.max(st.cell_max) } else { st.cell_max };
+    let cw = clamp(across(gutter, margin_w), least_cell, cell_max.max(least_cell));
+    let ch = widget_core::list::whole(st.row_height);
     let whole_columns = if cw > 0.0 { ((room_x1 - grid_x0) / cw).floor().max(1.0) * cw } else { room_x1 - grid_x0 };
     let grid_x1 = grid_x0 + (model.columns.len() as f32 * cw).min(whole_columns);
     let ch = ch - widget_core::list::pitch(ch, lines * ch, fits(grid_y1 - grid_y0)).tighten(0.0, cx.styles.frame.row_tighten);
@@ -523,8 +534,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         (w, w * st.flag_h / st.flag_w.max(1.0))
     });
     let extent_x = model.columns.len() as f32 * cw;
-    let rows_extent = model.rows.len() as f32 * ch;
-    Geo {
+    let geo = Geo {
         body,
         size: Some(size),
         legend: legend_at,
@@ -532,6 +542,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         grid: Rect::new(grid_x0, grid_y0, grid_x1, grid_y1),
         margin: (margin_w > 0.0).then(|| Rect::new(grid_x1, grid_y0, grid_x1 + margin_w, grid_y1)),
         margin_compact,
+        narrow_figures,
         cw,
         ch,
         gutter,
@@ -542,19 +553,31 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         },
         column_flag,
         extent_x,
-        rows_extent,
-        extent_y: rows_extent,
+        extent_y: lines * ch,
         natural,
+    };
+    (geo, legend_marks)
+}
+
+fn cell_figure(v: &Value, format: &widget_core::Format, compact: bool, narrow: bool, cx: &Ctx<'_>) -> String {
+    if narrow && compact && *format == widget_core::Format::Integer
+        && let Some(count) = v.measured().and_then(widget_core::format::narrow_count)
+    {
+        return count;
     }
+    let mut text = figure(v, format, compact, cx);
+    if narrow && *format == widget_core::Format::WholePercent && text.ends_with('%') {
+        text.pop();
+    }
+    text
 }
 
-fn corner(g: &Geo, cx: &Ctx<'_>) -> Option<Rect> {
-    let s = cx.styles.heat_matrix.remove_size;
-    let (x0, y0) = (g.grid.x0 - g.gutter, g.top);
-    (g.gutter >= s && g.grid.y0 - y0 >= s).then(|| Rect::from_size(x0.round(), (f32::midpoint(y0, g.grid.y0) - f32::midpoint(s, 0.0)).round(), s, s))
+fn cell_padding(narrow: bool, cx: &Ctx<'_>) -> f32 {
+    let pad = cx.styles.heat_matrix.cell_text_pad;
+    if narrow { f32::midpoint(pad, 0.0) } else { pad }
 }
 
-fn figure_need(model: &MatrixModel, sums: &Sums, cx: &Ctx<'_>) -> f32 {
+fn figure_need(model: &MatrixModel, sums: &Sums, narrow: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.heat_matrix;
     let font = cx.ty(st.cell_compact_font);
     let scale = &model.spec.0.scale;
@@ -562,13 +585,9 @@ fn figure_need(model: &MatrixModel, sums: &Sums, cx: &Ctx<'_>) -> f32 {
         crate::Ramp::Diverging => [scale.midpoint.checked_add(k).ok(), scale.midpoint.checked_sub(k).ok()],
         crate::Ramp::Sequential | crate::Ramp::Status => [Some(k), None],
     };
-    let width = |x: widget_core::Fixed| cx.text.width(&figure(&Value::known(x), &scale.format, true, cx), &font);
+    let width = |x: widget_core::Fixed| cx.text.width(&cell_figure(&Value::known(x), &scale.format, true, narrow, cx), &font);
     let widest = widget_core::fixed::decade_ends(sums.tally.measured()).into_iter().flat_map(signed).flatten().map(width).fold(0.0, f32::max);
-    if widest > 0.0 { (widest + st.cell_text_pad + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap) } else { 0.0 }
-}
-
-fn row_min_tiny(cx: &Ctx<'_>) -> f32 {
-    cx.styles.heat_matrix.row_min_tiny
+    (widest + cell_padding(narrow, cx) + st.cell_gap).ceil().max(st.cell_text_min_width + st.cell_gap)
 }
 
 fn self_shown(model: &MatrixModel) -> bool {
@@ -649,14 +668,14 @@ fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &
     })
 }
 
-fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, m: &MatrixModel, census: &Census, compact: bool, cx: &Ctx<'_>) -> Option<(f32, ShapedText, Color)> {
+fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>, compact: bool, cx: &Ctx<'_>) -> Option<(f32, ShapedText, Color)> {
     let st = &cx.styles.heat_matrix;
     if rect.width() < st.cell_text_min_width || rect.height() < st.cell_text_min_height {
         return None;
     }
-    let max_w = fits(rect.width() - st.cell_text_pad);
+    let max_w = fits(rect.width() - cell_padding(frame.geo.narrow_figures, cx));
     let (Said::Figure(f), CellLook::Ramp { t }) = (&cf.said, look) else { return None };
-    let text = figure(f.value(), &m.spec.0.scale.format, compact, cx);
+    let text = cell_figure(f.value(), &frame.model.spec.0.scale.format, compact, frame.geo.narrow_figures, cx);
     let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
         st.cell_font
     } else if cx.text.width(&text, &cx.ty(st.cell_compact_font)) <= max_w {
@@ -664,7 +683,7 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, m: &MatrixModel, 
     } else {
         return None;
     };
-    let fill: Color = cx.tokens.ramp(legend::kind_of(census.span.ramp)).at(t.from).into();
+    let fill: Color = cx.tokens.ramp(legend::kind_of(frame.census.span.ramp)).at(t.from).into();
     let ink = readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
     let shaped = cx.shape(&text, font, None);
     let tx = (rect.x0 + f32::midpoint(rect.width(), -shaped.width)).round();
@@ -701,17 +720,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let room = fits(g.grid.x0 - st.pad - x);
     let shaped = if art.as_ref().is_some_and(|(_, a)| a.is_flag()) { cx.fit_name(&rf.head.name.drawn, st.name_font, room, true, g.names) } else { cx.fit_label(&rf.head.name.drawn, st.name_font, room) };
-    let name_end = x + shaped.width;
-    let unnamed = shaped.glyphs.is_empty();
     let name = Some((x, shaped, ink));
-    let remove = {
-        let s = st.remove_size;
-        let rx = match &art {
-            Some((r, _)) if unnamed => f32::midpoint(r.x0 + r.x1, -s),
-            _ => (name_end + st.flag_gap).min(g.grid.x0 - s).max(g.body.x0),
-        };
-        Rect::from_size(rx.round(), f32::midpoint(g.ch, -s).round(), s, s)
-    };
     let next_row = f.next.and_then(|n| n.rows.position(&key).map(|j| (n, j)));
     let mut cells = Vec::with_capacity(f.slots.len());
     for (k, &(c, x)) in f.slots.iter().enumerate() {
@@ -720,7 +729,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
         let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), f.series, cx);
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
-        let label = cell_label(&cf, &look, rect, m, f.census, f.compact.get(k).copied().unwrap_or(true), cx);
+        let label = cell_label(&cf, &look, rect, f, f.compact.get(k).copied().unwrap_or(true), cx);
         let col_name = facts::column_head(m, c).name.drawn;
         let drills = m.spec.0.drill.is_some() && !cf.parts.is_empty();
         let partial = !cf.own && matches!(&cf.said, Said::Figure(f) if matches!(f.value(), Value::Partial { .. }));
@@ -736,7 +745,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
     });
     let printed = rf.margin_printed().unwrap_or_default();
     let spoken = (rf.head.name.spoken.clone(), printed, rf.speech());
-    PlacedRow { index: i, key, y, held: false, art, name, name_shown: Shown::of(name_look), art_unshown: rf.art, remove, cells, margin, spoken, stamp: Stamp::fresh() }
+    PlacedRow { index: i, key, y, held: false, art, name, name_shown: Shown::of(name_look), art_unshown: rf.art, cells, margin, spoken, stamp: Stamp::fresh() }
 }
 
 fn place_columns(model: &MatrixModel, geo: &Geo, slots: &[(usize, f32)], cx: &Ctx<'_>) -> Vec<PlacedColumn> {
@@ -899,7 +908,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let next_census = next.zip(next_sums.as_ref()).map(|(n, s)| s.tally.census(&n.spec.0.scale));
     let series = legend::categories(&base.spec.0.categories, cx.tokens);
     let legend = Legend { open: state.legend_open, ..legend_of(base, &census, &series, cx) };
-    let geo = geometry(base, body, &legend, &sums, cx);
+    let (geo, legend_marks) = geometry(base, body, &legend, &sums, cx);
     let shown = match dragged_order(base, state, &geo).and_then(|o| reordered(base, &o)) {
         Some(m) => Some(Arc::new(m)),
         None => shown,
@@ -935,15 +944,10 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let slots: Vec<(usize, f32)> = slots_of(cols, followed.and_then(|k| m.columns.position(k)), focused_column, geo.cw, (scroll_x, viewport.0)).into_iter().map(|(c, x, _)| (c, x)).collect();
     let row_slots = slots_of(rows_window, followed.and_then(|k| m.rows.position(k)), focused.and_then(MatrixTarget::row).and_then(|k| m.rows.position(k)), geo.ch, (scroll_y, whole));
     let columns = place_columns(m, &geo, &slots, cx);
-    let margin_head = geo.margin.zip(m.spec.0.margin.as_ref()).map(|(r, mg)| {
+    let margin_head = geo.margin.zip(m.spec.0.margin.as_ref().filter(|mg| mg.icon.is_none())).map(|(r, mg)| {
         let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width()));
         (r.x1 - t.width, t)
     });
-    let legend_marks = match geo.legend {
-        Some((r, LegendAt::Side)) => legend::place_column(&legend, r, cx.styles.legend.row_height, st.legend_step_width, st.legend_ramp_radius, cx),
-        Some((r, _)) => legend::place(&legend, r, widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx), st.legend_step_width, st.legend_ramp_radius, cx),
-        None => legend::Placed::default(),
-    };
     let compact: Vec<bool> = slots.iter().map(|&(c, _)| !full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx)).collect();
     let ctx = Context { geo, slots: slots.clone(), compact: compact.clone() };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
@@ -1006,7 +1010,6 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         margin_head,
         columns,
         visible,
-        add: if drill.is_none() { corner(&ctx.geo, cx) } else { None },
         chrome: stamps.0,
         heads: stamps.1,
         overlay: stamps.2,

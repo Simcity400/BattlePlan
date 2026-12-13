@@ -110,6 +110,7 @@ pub fn loop_schedule(config: &app_state::export::ExportConfig) -> ScheduleReques
 #[derive(Clone, Debug)]
 pub struct Inputs {
     pub job: Job,
+    pub country_colours: Option<views::CountryColours>,
     pub placements: Vec<Placement>,
     pub catalogue: Catalogue,
     pub grid: GridMetrics,
@@ -146,6 +147,7 @@ pub fn theme(settings: &Settings, mode: Mode) -> Theme {
 
 pub struct Chosen<'a> {
     pub pages: &'a app_state::pages::Pages,
+    pub notes: &'a app_state::session::CampaignNotes,
     pub settings: &'a Settings,
     pub mode: Mode,
     pub follow: Follow,
@@ -183,6 +185,7 @@ impl Inputs {
             }
         }
         Ok(Inputs {
+            country_colours: chosen.notes.country_colours(&job.recording).cloned(),
             job,
             placements,
             catalogue: chosen.pages.catalogue().clone(),
@@ -364,6 +367,7 @@ pub(crate) fn presented<'a>(
                 zoom: placement.zoom,
                 editing,
                 time_static,
+                footers: catalogue.widgets.footers.unwrap_or(true),
                 table: Some(crate::table_choices::resolved(&placement.table, &catalogue.widgets)),
                 exported: None,
                 expand: None,
@@ -375,7 +379,7 @@ pub(crate) fn presented<'a>(
                 folded: placement.folded.clone(),
                 drill: Vec::new(),
                 pane: false,
-                over_time: false,
+                over_time: None,
                 dated: false,
             },
         );
@@ -470,6 +474,7 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
     };
     for presentation in presentations.values_mut() {
         presentation.exported = Some(header);
+        presentation.footers = true;
         presentation.campaign.clone_from(&inputs.campaign);
         presentation.drill.clone_from(&drill);
     }
@@ -481,6 +486,7 @@ fn content_of(inputs: &Inputs, page: app_state::layout::PageId, placements: &[Pl
         unavailable,
         waiting,
         recording: job.recording.clone(),
+        country_colours: inputs.country_colours.clone(),
         role: inputs.role,
         branch: job.branch,
         extent: job.extent,
@@ -1586,6 +1592,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
 
 pub struct SessionProfile {
     pub pages: app_state::pages::Pages,
+    pub notes: app_state::session::CampaignNotes,
     pub header: Option<(Role, app_state::session::Selection, Follow)>,
     pub settings: Settings,
     pub mode: Mode,
@@ -1614,7 +1621,8 @@ impl SessionProfile {
         let map = crate::map_settings::resolve(&game, &settings.map.choices);
         let mode = crate::style::theme_mode(&settings, true);
         let protection = crate::publish::Protection::of(Vec::new(), &settings.folders, &app_state::settings::Folders::default());
-        Ok(Self { pages, header: None, settings, mode, grid: grid(), map, backdrop: None, cache, protection })
+        let notes = crate::io::read(&documents.notes)?.unwrap_or_default();
+        Ok(Self { pages, notes, header: None, settings, mode, grid: grid(), map, backdrop: None, cache, protection })
     }
 }
 
@@ -1650,7 +1658,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         return Err(why.to_owned());
     }
     let standalone = profile.is_none();
-    let SessionProfile { pages, header, settings, mode, grid, map, backdrop, cache, mut protection } = match profile {
+    let SessionProfile { pages, notes, header, settings, mode, grid, map, backdrop, cache, mut protection } = match profile {
         Some(profile) => profile,
         None => SessionProfile::saved(args)?,
     };
@@ -1672,6 +1680,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     };
     let chosen = Chosen {
         pages: &pages,
+        notes: &notes,
         settings: &settings,
         mode,
         follow,
@@ -1745,6 +1754,7 @@ mod layout_tests {
         let pages = app_state::pages::Pages::new(crate::catalogue::build(), None);
         let settings = Settings::default();
         let mut chosen = Chosen {
+            notes: &Default::default(),
             pages: &pages, settings: &settings, mode: Mode::Dark, follow: Follow::Country("ZZA".into(), 7), player: Some(1), role: Some(Role(2)),
             grid: grid(), overwrite: Overwrite::CreateOnly, profile: ValidationProfile::Cli, folders: settings.folders.clone(),
             map: crate::map_settings::resolve(&Default::default(), &settings.map.choices), backdrop: None,
@@ -1834,6 +1844,7 @@ mod layout_tests {
         };
         let (effective_options, presentations, unavailable, waiting) = presented(&catalogue, &placements, |_| Some(&source), false);
         let content = Content {
+            country_colours: None,
             page: app_state::layout::PageId("land".into()), placements, effective_options, presentations, unavailable, waiting,
             recording: app_state::session::RecordingId("campaign".into()), role: Some(Role(0)), branch: 1, extent, revision: 0, compared: Vec::new(),
         };

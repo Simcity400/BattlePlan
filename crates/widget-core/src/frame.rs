@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, Drill, Foot, InView, NOT_RECORDED_KEY, SHOWN, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope, shown_more};
+pub use widget_data::frame::{BACK_TO, Drill, Foot, NOT_RECORDED_KEY, Scope, TOTAL, Total, count_words, counted_scope, not_recorded, part_not_recorded, part_reasons, said_scope, shown_more};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -39,6 +39,7 @@ pub struct FootPlaced {
     pub band: Option<Rect>,
     pub total: Option<Rect>,
     pub scope: Option<Rect>,
+    pub title_note: Option<String>,
     pub collapsed: Option<u8>,
 }
 
@@ -62,6 +63,43 @@ pub fn foot_height(content: &FootContent<'_>, cx: &Ctx<'_>) -> f32 {
         0 => 0.0,
         rows => f.foot_gap + f.foot_row_height * rows as f32,
     }
+}
+
+pub(crate) fn foot_on_title<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, layout: &FrameLayout, cx: &Ctx<'_>) -> FootPlaced {
+    let Some((x, title)) = &layout.title else { return FootPlaced::default() };
+    let scope = content.left();
+    let total = content.total.map(Total::said);
+    let words: Vec<_> = scope.as_ref().map(|s| s.text.as_str()).into_iter().chain(content.share).chain(total.as_deref()).collect();
+    if words.is_empty() {
+        return FootPlaced::default();
+    }
+    let f = &cx.styles.frame;
+    let area = Rect::new(*x, 0.0, x + title.width, f.header_height);
+    if content.part.is_some() || content.dash.is_some() || content.total.is_some_and(|t| t.reason().is_some()) {
+        let left = layout.grip.or(layout.back).or(layout.icon).map_or(*x, |r| r.x0);
+        let dot = warning_dot(out, Key::of(("frame", "scope", "dot")), f32::midpoint(left, -f.foot_dot_size).max(0.0), area, f, cx);
+        out.hit_frame(FrameControl::Scope, dot);
+    }
+    if !title.truncated && layout.back.is_none() {
+        out.hit_frame(FrameControl::Title, area);
+    }
+    let mut text = words.join(" \u{b7} ");
+    let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(text.clone());
+    let mut notes: Vec<_> = scope.as_ref().and_then(|s| s.note.as_deref()).into_iter().flat_map(str::lines).collect();
+    if let Some(reason) = content.total.and_then(Total::reason)
+        && !notes.contains(&reason)
+    {
+        notes.push(reason);
+    }
+    if notes.is_empty() {
+        out.node(node);
+    } else {
+        let note = notes.join("\n");
+        text.push('\n');
+        text.push_str(&note);
+        out.node(node.value(note.clone(), note));
+    }
+    FootPlaced { scope: Some(area), title_note: Some(text), ..FootPlaced::default() }
 }
 
 pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: Rect, hover: Option<FrameControl>, cx: &Ctx<'_>) -> (Rect, FootPlaced) {
@@ -103,7 +141,8 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx
     let room = rect.width().max(0.0);
     let full = cx.fit_label(&scope.text, f.foot_font, room);
     let keyed = widget_data::frame::keyed(&scope.text);
-    let marked = full.truncated && (keyed.dash || keyed.part);
+    let truncated = full.truncated;
+    let marked = (keyed.part && !keyed.own.is_empty()) || (truncated && (keyed.dash || keyed.part));
     let dot = marked && keyed.part && room >= f.foot_dot_size;
     let dot_w = if dot { f.foot_dot_size + f.foot_word_gap } else { 0.0 };
     let key = (marked && keyed.dash).then(|| cx.fit_label(NOT_RECORDED_KEY, f.foot_font, (room - dot_w).max(0.0))).filter(|k| !k.truncated && k.width > 0.0);
@@ -124,22 +163,20 @@ fn scoped<T: Hash + Clone>(out: &mut Out<T>, scope: &Scope, rect: Rect, cx: &Ctx
         end = x + k.width;
     }
     if dot {
-        let x = if t.width > 0.0 { end + f.foot_word_gap } else { rect.x0 };
+        let x = if end > rect.x0 { end + f.foot_word_gap } else { rect.x0 };
         warning_dot(out, Key::of(("frame", "scope", "dot")), x, rect, f, cx);
         end = x + f.foot_dot_size;
     }
     let area = Rect::new(rect.x0, rect.y0, end, rect.y1);
     out.b.text(Key::of(("frame", "scope")), Point::new(rect.x0.round(), baseline(rect.y0, rect.height(), &t)), &t, cx.ink(f.foot_ink));
     let node = Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(scope.text.clone());
-    match &scope.note {
-        Some(note) => {
-            out.hit_frame(FrameControl::Scope, area);
-            out.node(node.value(note.clone(), note.clone()));
-        }
-        None => {
-            out.node(node);
-        }
+    if truncated || scope.note.is_some() {
+        out.hit_frame(FrameControl::Scope, area);
     }
+    out.node(match &scope.note {
+        Some(note) => node.value(note.clone(), note.clone()),
+        None => node,
+    });
     Some(area)
 }
 
@@ -268,10 +305,11 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, rect: Rect, cx: &Ctx<
     area
 }
 
-fn warning_dot<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: Rect, f: &scene_style::FrameStyle, cx: &Ctx<'_>) {
+fn warning_dot<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: Rect, f: &scene_style::FrameStyle, cx: &Ctx<'_>) -> Rect {
     let d = f.foot_dot_size;
     let r = Rect::from_size(x.round(), (row.y0 + f32::midpoint(row.height(), -d)).round(), d, d);
     out.b.rect(key, r, &RectStyle::fill(cx.ink(f.foot_dot_mark)).radius(d));
+    r
 }
 
 pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
@@ -397,9 +435,27 @@ pub fn foot_word<T: Hash + Clone>(key: Key, at: Point, text: &ShapedText, cx: &C
     out.with_frame_out(|frame_out| (f.foot_word)(key, at, text, cx, frame_out));
 }
 
-pub fn rail<T: Hash + Clone>(key: Key, (rail, chrome): ((Rect, Rect), scene_marks::Stamp), cx: &Ctx<'_>, out: &mut Out<T>) {
+pub fn row_rail<T: Hash + Clone, Row>(key: Key, area: Rect, scroll: f32, rows: &impl crate::Rows<Row>, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let end = crate::list::track(rows).end();
+    rail(key, crate::list::Rail::down(area, scroll, end, &cx.styles.frame), cx, out);
+}
+
+pub fn column_rail<T: Hash + Clone>(key: Key, area: Rect, scroll: f32, end: f32, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let frame = &cx.styles.frame;
+    let gap = frame.rail_gap.min((frame.body_pad_bottom - frame.rail_width).max(0.0));
+    let columns = area.translate(0.0, gap - frame.rail_gap);
+    rail(key, crate::list::Rail::across(columns, scroll, end, frame), cx, out);
+}
+
+fn rail<T: Hash + Clone>(key: Key, rail: Option<crate::list::Rail>, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let Some(rail) = rail else { return };
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
-    out.group(key, crate::paint::drawn_stamp((crate::paint::rect_bits(rail.0), crate::paint::rect_bits(rail.1), chrome)), |out| out.with_frame_out(|frame_out| (f.rail)(key, rail, cx, frame_out)));
+    out.rails.push(rail);
+    let style = &cx.styles.frame;
+    let stamp = crate::paint::drawn_stamp((crate::paint::rect_bits(rail.track), crate::paint::rect_bits(rail.thumb), cx.ink(style.rail_track).0, cx.ink(style.rail_mark).0));
+    out.still();
+    out.b.set_clip(scene_marks::ClipId::WIDGET);
+    out.group(key, stamp, |out| out.with_frame_out(|frame_out| (f.rail)(key, (rail.track, rail.thumb), cx, frame_out)));
 }
 
 pub fn ring<T: Hash + Clone>(l: &FrameLayout, stop: KeyStop, at: Option<Rect>, cx: &Ctx<'_>, out: &mut Out<T>) {

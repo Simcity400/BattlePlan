@@ -92,7 +92,7 @@ impl Source for Live {
     }
 
     fn page(&self, descriptor: &'static Descriptor, hour: i32, offset: u64, filter: Option<&dataset::log::Filter>) -> Result<Page, String> {
-        let log = views::LogAsk { offset: u32::try_from(offset).unwrap_or(u32::MAX), limit: 1, filter: filter.cloned(), shallow: false };
+        let log = views::LogAsk { offset: u32::try_from(offset).unwrap_or(u32::MAX), limit: 1, filter: filter.cloned(), shallow: false, feed_kinds: None };
         let scope = views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) };
         let ask = WindowAsk { instance: descriptor.instance(descriptor.defaults()), at: self.at(hour), scope };
         let answer = self.windows(&[ask], &Generation::new(0)).into_iter().next().ok_or_else(|| NOT_IN_LOG.to_owned())?;
@@ -467,7 +467,7 @@ mod tests {
         let members: Vec<(String, String)> = facts.rows.iter().skip_while(|row| row.label != war_windows::MEMBERS).skip(1).take_while(|row| row.indent).map(|row| (row.label.clone(), crate::details::layout::value_text(&row.value).0)).collect();
         assert_eq!(
             members,
-            [("Zedland".to_owned(), format!("Since {dash}")), ("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
+            [("Zedland".to_owned(), format!("Joined · {unrecorded}")), ("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
             "every member of this faction and no other, with the hours it joined and left"
         );
         assert_eq!(row_of(&facts, "Old Pact"), Some(widget_data::date::format_date_time(3)), "each name the faction held, from the hour it was first seen");

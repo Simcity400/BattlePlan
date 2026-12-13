@@ -175,7 +175,15 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, view.options, options, &views::Beside::NONE), shallow: false });
+    let log = view.program.log().map(|program| views::LogAsk {
+        offset: 0,
+        limit: views::log::ROWS,
+        filter: views::log::asked(&program, view.options, options, &views::Beside::NONE),
+        shallow: false,
+        feed_kinds: (view.kind == "event-feed").then(|| {
+            view.options.iter().map(|spec| spec.name).filter(|&name| views::table::kinds::section(name).is_some() && options.toggle(name)).collect()
+        }),
+    });
     Some(Scope { trailing, px, zoom: None, log })
 }
 
@@ -218,7 +226,7 @@ fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true }) }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None }) }),
     }
 }
 
@@ -886,7 +894,7 @@ impl Page {
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
-        let Ctx { tokens, styles, revision, withheld, collected, family, names, .. } = *cx;
+        let Ctx { tokens, styles, revision, withheld, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
         let Pool { text, art } = pool;
         let motion = self.motion(clock);
@@ -895,7 +903,7 @@ impl Page {
         self.update_with(motion, dt, admit, out, |mut tasks, due, _| {
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>, collect_after: bool| {
-                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, collected, family, names };
+                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, country_history, collected, family, names };
                 let collect = collect_after && task.heavy && task.admitted;
                 task.widget.set_room(room);
                 let timed = task.heavy && task.admitted;
