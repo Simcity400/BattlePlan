@@ -493,7 +493,7 @@ fn bar_only(row: &mut MeterRow) {
 }
 
 fn columns(name: f32, figure: f32, height: f32) -> Columns {
-    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, short: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
+    Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named }
 }
 
 pub(crate) fn partial_reserve(f: &Formatted, cx: &Ctx<'_>) -> f32 {
@@ -615,10 +615,13 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         ItemLook::Row => {}
     }
     let st = &cx.styles.card;
-    let height = slot.height;
+    let has_meter = i.meter.is_some();
+    let note = i.tip.filter(|_| geo.notes).map(|n| text_of(n, "Description")).filter(|n| !n.look.is_missing());
+    let note_lines = note.as_ref().map(|n| note_lines(n, title_width(geo, has_meter, cx), cx)).unwrap_or_default();
+    let note_h = if note_lines.is_empty() { 0.0 } else { note_height(note.as_ref().expect("lines come from a note"), title_width(geo, has_meter, cx), cx) };
+    let height = slot.height - note_h;
     let mut pen = Pen { cx, marks: Vec::new() };
     let mut names = Vec::new();
-    let has_meter = i.meter.is_some();
     let stacked = has_meter && geo.stacked;
     let mid = if stacked { f32::midpoint(height, 0.0) - st.title_up } else { f32::midpoint(height, 0.0) };
     let centred = |h: f32| (f32::midpoint(height, -h)).round();
@@ -645,7 +648,8 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     }
     if geo.date_w > 0.0 {
         if let Some(d) = i.date {
-            let _ = pen.figure(Rect::new(right - geo.date_w, 0.0, right, height), &d.text(), (st.date_font, cx.ink(st.date_ink)), Field::Date, true);
+            let text = if geo.date_short { d.short() } else { d.text() };
+            let _ = pen.figure(Rect::new(right - geo.date_w, 0.0, right, height), &text, (st.date_font, cx.ink(st.date_ink)), Field::Date, true);
         }
         right -= geo.date_w + st.gap;
     }
@@ -682,7 +686,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     };
     let tw = (title_x1 - x).max(0.0);
     let ended = matches!(i.state, Some((StateMark::Ended, _)));
-    let font = if spec.strong { st.title_strong_font } else { st.title_font };
+    let font = st.title_font;
     let ink = cx.ink(if ended { st.muted_ink } else { st.title_ink });
     let place_line = i.place.filter(|_| geo.place);
     let two = geo.subs && (i.sub.is_some() || i.sub_art.is_some() || place_line.is_some());
@@ -729,9 +733,27 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             }
         }
     }
-    pen.divider((slot.x0, slot.x1), height);
+    let line_h = cx.ty(st.sub_font).line_height;
+    for (k, line) in note_lines.into_iter().enumerate() {
+        pen.text(x, height + f32::midpoint(line_h, 0.0) + k as f32 * line_h, line, cx.ink(st.sub_ink));
+    }
+    pen.divider((slot.x0, slot.x1), slot.height);
     i.unshown.clone_from(&names);
     DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed, spoken: i.speech() }, unshown: names }
+}
+
+fn note_lines(note: &Formatted, width: f32, cx: &Ctx<'_>) -> Vec<ShapedText> {
+    let st = &cx.styles.card;
+    if width <= 0.0 || note.drawn.is_empty() {
+        return Vec::new();
+    }
+    cx.wrap_clamped(&note.drawn, st.sub_font, width, st.note_max_lines_count as usize)
+}
+
+pub fn note_height(note: &Formatted, width: f32, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    let lines = note_lines(note, width, cx).len();
+    if lines == 0 { 0.0 } else { (lines as f32 * cx.ty(st.sub_font).line_height + st.note_pad_bottom).ceil() }
 }
 
 fn gutter(pen: &mut Pen<'_, '_>, g: Option<&TextValue>, geo: &Geo, cy: f32) {

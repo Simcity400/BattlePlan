@@ -6607,6 +6607,8 @@ pub struct CardStyle {
     pub item_wrapped_height: f32,
     pub item_wrapped_sub_height: f32,
     pub title_max_lines_count: u32,
+    pub note_max_lines_count: u32,
+    pub note_pad_bottom: f32,
     pub wrap_line_gap: f32,
     pub date_width: f32,
     pub date_max_width: f32,
@@ -6650,7 +6652,6 @@ pub struct CardStyle {
     pub label_font: TypeRole,
     pub section_font: TypeRole,
     pub title_font: TypeRole,
-    pub title_strong_font: TypeRole,
     pub sub_font: TypeRole,
     pub figure_font: TypeRole,
     pub state_font: TypeRole,
@@ -6776,6 +6777,8 @@ impl CardStyle {
         item_wrapped_height: 42.0,
         item_wrapped_sub_height: 56.0,
         title_max_lines_count: 2,
+        note_max_lines_count: 8,
+        note_pad_bottom: 8.0,
         wrap_line_gap: 2.0,
         date_width: 50.0,
         date_max_width: 92.0,
@@ -6819,7 +6822,6 @@ impl CardStyle {
         label_font: TypeRole::Label,
         section_font: TypeRole::Ui,
         title_font: TypeRole::Figure,
-        title_strong_font: TypeRole::BodyStrong,
         sub_font: TypeRole::Label,
         figure_font: TypeRole::Label,
         state_font: TypeRole::Body,
@@ -6945,6 +6947,8 @@ impl CardStyle {
             item_wrapped_height: scale.px(d.item_wrapped_height),
             item_wrapped_sub_height: scale.px(d.item_wrapped_sub_height),
             title_max_lines_count: d.title_max_lines_count,
+            note_max_lines_count: d.note_max_lines_count,
+            note_pad_bottom: scale.px(d.note_pad_bottom),
             wrap_line_gap: scale.px(d.wrap_line_gap),
             date_width: scale.px(d.date_width),
             date_max_width: scale.px(d.date_max_width),
@@ -6988,7 +6992,6 @@ impl CardStyle {
             label_font: d.label_font,
             section_font: d.section_font,
             title_font: d.title_font,
-            title_strong_font: d.title_strong_font,
             sub_font: d.sub_font,
             figure_font: d.figure_font,
             state_font: d.state_font,
@@ -7087,7 +7090,7 @@ impl CardStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "twoColumnMin", "columnGap", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
+        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "noteMaxLinesCount", "notePadBottom", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "twoColumnMin", "columnGap", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -7116,6 +7119,8 @@ impl CardStyle {
             item_wrapped_height: t.real("itemWrappedHeight")?,
             item_wrapped_sub_height: t.real("itemWrappedSubHeight")?,
             title_max_lines_count: t.whole("titleMaxLinesCount")?,
+            note_max_lines_count: t.whole("noteMaxLinesCount")?,
+            note_pad_bottom: t.real("notePadBottom")?,
             wrap_line_gap: t.real("wrapLineGap")?,
             date_width: t.real("dateWidth")?,
             date_max_width: t.real("dateMaxWidth")?,
@@ -7159,7 +7164,6 @@ impl CardStyle {
             label_font: t.role("labelFont", &TypeRole::ALL, TypeRole::name)?,
             section_font: t.role("sectionFont", &TypeRole::ALL, TypeRole::name)?,
             title_font: t.role("titleFont", &TypeRole::ALL, TypeRole::name)?,
-            title_strong_font: t.role("titleStrongFont", &TypeRole::ALL, TypeRole::name)?,
             sub_font: t.role("subFont", &TypeRole::ALL, TypeRole::name)?,
             figure_font: t.role("figureFont", &TypeRole::ALL, TypeRole::name)?,
             state_font: t.role("stateFont", &TypeRole::ALL, TypeRole::name)?,

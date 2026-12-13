@@ -275,6 +275,16 @@ impl DateFact<'_> {
         }
     }
 
+    pub fn short(&self) -> Formatted {
+        match self {
+            DateFact::Hour(h) => match widget_data::date::clock(*h) {
+                Some(d) => Formatted { drawn: format!("{} {}", widget_data::date::short_month(d.month), widget_data::date::short_year(d.year)), ..self.text() },
+                None => self.text(),
+            },
+            DateFact::Missing(_) => self.text(),
+        }
+    }
+
     pub fn hour(&self) -> Option<i32> {
         match self {
             DateFact::Hour(h) => Some(*h),

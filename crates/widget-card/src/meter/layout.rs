@@ -26,6 +26,7 @@ impl MeterTarget {
 pub struct MeterState {
     pub list: ListState<MeterTarget>,
     pub folded: Vec<RowKey>,
+    pub every: bool,
 }
 
 impl MeterState {
@@ -139,6 +140,10 @@ pub struct RowsOf<'a> {
     layout: &'a MeterLayout,
 }
 
+pub(super) fn foldable(t: &Table, cols: &Cols, index: usize) -> bool {
+    has_children(t, cols, index) && (0..t.len()).filter(|&i| is_heading(t, cols, i)).nth(1).is_some()
+}
+
 pub(super) fn has_children(t: &Table, cols: &Cols, index: usize) -> bool {
     index + 1 < t.len() && !is_heading(t, cols, index + 1)
 }
@@ -235,7 +240,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
     let mut folded = false;
     for i in 0..t.len() {
         if is_heading(t, &cols, i) {
-            folded = state.is_folded(&t.rows()[i].key);
+            folded = !state.every && foldable(t, &cols, i) && state.is_folded(&t.rows()[i].key);
         } else if folded {
             if let Some((last, ..)) = line.take() {
                 chips[last].as_mut().expect("a placed chip").last = true;
@@ -329,7 +334,7 @@ fn layout_from(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState
             continue;
         }
         let head = facts[k].is_none();
-        let shut = (head && has_children(t, &cols, i)).then(|| state.is_folded(key));
+        let shut = (head && foldable(t, &cols, i)).then(|| !state.every && state.is_folded(key));
         let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key);
         let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key);
         let chip = chips.get(i).copied().flatten();
