@@ -122,6 +122,31 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
 }
 
 #[test]
+fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country() {
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.unit("Factories").top(2);
+    for (slot, (tag, value)) in [("GER", 10), ("USA", 9), ("ITA", 8)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let m = b.build().unwrap();
+    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 3 Countries \u{b7} By Factories"), "the foot says how many countries the Top is drawn from");
+    let mut summed = (*m).clone();
+    summed.spec.0.total = Some(widget_core::frame::Total { value: known(27), format: Format::Integer, unit: Some("Factories".into()), out: None });
+    let foot = crate::layout::foot(&summed);
+    assert_eq!(foot.scope.map(|s| s.text).as_deref(), Some("Top 2 Of 3 Countries"), "a unit is said once, in the Total");
+    assert_eq!(foot.total.map(|t| t.said()).as_deref(), Some("Total 27 Factories In All 3"), "the Total says it covers every country, not only the Top");
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.unit("Factories").top(2).follow("FRA");
+    for (slot, (tag, value)) in [("GER", 10), ("USA", 9), ("ITA", 8), ("FRA", 7)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let kept = b.build().unwrap();
+    assert_eq!(kept.rows.len(), 3, "the row between the Top and the followed country is dropped");
+    assert_eq!(crate::layout::foot(&kept).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 4 Countries \u{b7} By Factories"), "and the foot still counts it");
+    assert_eq!(BarsModel::from_bytes(&kept.to_bytes()).unwrap(), *kept, "the count round-trips");
+}
+
+#[test]
 fn a_warning_travels_with_the_model_and_is_never_drawn_above_the_rows() {
     let kit = Kit::new();
     let built = |warned: bool| {
@@ -3812,7 +3837,9 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         }
     }
     let crowded = layout_of(&kit, &with_long, None, 760.0, 260.0);
-    assert!(said(&crowded, "VES").is_empty() && said(&crowded, "GDW").is_empty(), "a name too long to fit whole sends the whole column to flags rather than being cut");
+    assert_eq!((said(&crowded, "VES"), said(&crowded, "GDW")), ("VES".to_owned(), "GDW".to_owned()), "a name too long to fit whole sends the whole column to its short names or tags rather than being cut");
+    let tight = layout_of(&kit, &with_long, None, 260.0, 260.0);
+    assert!(said(&tight, "VES").is_empty() && said(&tight, "GDW").is_empty() && tight.geo.name_w <= 0.5, "and to flags alone where even those leave the bars too little room");
     assert!(crowded.geo.plot_right - crowded.geo.plot_left > wide.geo.plot_right - wide.geo.plot_left, "and the bars take the room the names gave up");
     let unnamed = Bars::layout(&middling, None, &BarsState::default(), canvas(&kit, 700.0, 260.0), &kit.cx().naming(false));
     assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "KOR").is_empty(), "with country names off the flags stand alone however wide the widget");
@@ -3839,6 +3866,8 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
     stacked.share_row("VES", who(long, 1).art(flag("VES")), known(10), [(Arc::from("air"), known(10))]);
     let stacked = stacked.build().unwrap();
     let l = layout_of(&kit, &stacked, None, 300.0, 220.0);
+    assert_eq!(said(&l, "VES"), "VES", "a stacked bar too short for the name shows its tag");
+    let l = layout_of(&kit, &stacked, None, 160.0, 220.0);
     assert!(said(&l, "VES").is_empty());
     assert_eq!(l.geo.plot_left, l.geo.media_x + kit.styles.bars.flag_w + kit.styles.bars.flag_gap, "the stacked bar follows its flag when the country name is hidden");
 }

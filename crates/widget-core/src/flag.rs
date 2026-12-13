@@ -54,8 +54,13 @@ pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
         Some(sprite) => match atlas.look(sprite) {
             Some(seen) => {
                 let fitted = contained(rect, seen.size);
-                let lifted = lift(seen.luminance, panel_luminance(tokens), scene_style::mark_floor()).unwrap_or(0.0);
+                let panel = panel_luminance(tokens);
+                let plate = (!seen.opaque && !scene_style::art_reaches(seen.luminance, panel, scene_style::mark_floor())).then(|| if seen.luminance < panel { ColourRole::FillInkLight } else { styles.frame.art_plate });
+                let lifted = if plate.is_some() { 0.0 } else { lift(seen.luminance, panel, scene_style::mark_floor()).unwrap_or(0.0) };
                 let radius = radius.min(f32::midpoint(fitted.height(), 0.0));
+                if let Some(role) = plate {
+                    b.rect(key.child("plate"), fitted, &RectStyle::fill(tokens.colour(role).into()).radius(radius.max(styles.frame.art_plate_radius.min(f32::midpoint(fitted.height(), 0.0)))));
+                }
                 b.art_toned(key, fitted, sprite, radius, white, lifted, tone.grey);
                 if seen.opaque {
                     b.rect(key.child("edge"), fitted, &edged.radius(radius));
@@ -156,6 +161,37 @@ mod tests {
         };
         assert_eq!(drawn(&Art::new("flag:ZQA", "ZQA")), (true, false), "art the installation could not give draws the stand-in, not the hatch that means the recording lacks it");
         assert_eq!(drawn(&super::missing("ZQA")), (false, true), "art the recording does not hold keeps the hatch");
+    }
+
+    struct Tinted([u8; 4]);
+
+    impl ArtAtlas for Tinted {
+        fn sprite(&self, _: &str, _: ArtSize) -> Option<ArtId> {
+            Some(ArtId(3))
+        }
+
+        fn look(&self, _: ArtId) -> Option<widget_data::art::ArtLook> {
+            let [r, g, b, a] = self.0;
+            widget_data::art::ArtLook::of([4, 4], &[[r, g, b, a], [r, g, b, a], [0, 0, 0, 0], [r, g, b, a]].repeat(4).concat())
+        }
+    }
+
+    #[test]
+    fn art_too_dark_to_lift_clear_of_its_row_sits_on_a_light_plate() {
+        let styles = FamilyStyles::at(Scale::ONE);
+        let plate = |mode: Mode, rgba: [u8; 4]| {
+            let tokens = Tokens::resolve(Theme::built_in(mode), Scale::ONE);
+            let atlas = Tinted(rgba);
+            let look = super::Look { tokens: &tokens, styles: &styles, atlas: &atlas };
+            let mut b = SceneBuilder::new();
+            super::art_in(&mut b, &look, Key::of("art"), Rect::new(0.0, 0.0, 16.0, 16.0), &Art::new("GFX_mio", "MIO"), 0.0, super::Tone::FULL);
+            let mut scene = Scene::new();
+            scene.reconcile(b.finish(), Fades::NONE);
+            scene.painted_bounds(Key::of("art").child("plate")).is_some()
+        };
+        assert!(plate(Mode::Dark, [8, 8, 8, 255]), "a near-black logo on a dark row sits on a light plate");
+        assert!(!plate(Mode::Dark, [150, 150, 150, 255]), "art a lift brings clear of the row needs none");
+        assert!(!plate(Mode::Light, [252, 252, 252, 255]), "a white silhouette on a light row is darkened clear of it by the lift and needs none");
     }
 }
 

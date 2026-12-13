@@ -1148,6 +1148,47 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
 }
 
 #[test]
+fn rows_whose_shown_figures_tie_keep_their_order_and_cue_nothing_until_the_figures_part() {
+    crate::install();
+    use widget_core::out::Ranked;
+    use scene_marks::{Color, Key, RectStyle};
+    let k = kit();
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |hour: i32, places: &[(&'static str, u32, &str)]| {
+        let mut out: Out<()> = Out::new();
+        out.clock(hour);
+        for &(name, place, shown) in places {
+            let key = row(name);
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: None, leave: None, up: key.child("up"), down: key.child("down"), tie: Some(widget_core::pose::tie_of(shown)) });
+            for slot in [slots.up, slots.down] {
+                out.b.set_slot(slot);
+                out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+            }
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let mut show = |hour: i32, places: &[(&'static str, u32, &str)], clock: &Clock, frames: usize| {
+        let (b, p) = rows(hour, places);
+        scene.reconcile(b, Fades::NONE);
+        for _ in 0..frames.max(1) {
+            pose.apply(&p, clock, &k.tokens, &mut scene);
+        }
+        (scene.transform(row("a")).unwrap().translate.y, scene.transform(row("b")).unwrap().translate.y, pose.cue(row("a")), pose.cue(row("b")))
+    };
+    show(10, &[("a", 0, "50%"), ("b", 1, "50%")], &Clock::still(0.0), 1);
+    let (a, b, cue_a, cue_b) = show(11, &[("b", 0, "50%"), ("a", 1, "50%")], &tick, 120);
+    assert_eq!((a, b), (0.0, 20.0), "two rows that still show the same figure keep the order they had, whichever leads underneath");
+    assert_eq!((cue_a, cue_b), (None, None), "and swapping places among themselves cues no rise or fall");
+    let (a, b, ..) = show(12, &[("b", 0, "51%"), ("a", 1, "50%")], &tick, 120);
+    assert_eq!((a, b), (20.0, 0.0), "once the figures part, the rows take their places");
+}
+
+#[test]
 fn ranked_rows_all_glide_to_their_places_crossing_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
     crate::install();
     use widget_core::out::Ranked;
@@ -1167,7 +1208,7 @@ fn ranked_rows_all_glide_to_their_places_crossing_enter_and_leave_just_below_the
         let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down") });
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down"), tie: None });
             for slot in [slots.up, slots.down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
@@ -1271,7 +1312,7 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
         out.clock(10);
         for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
             let key = row(name);
-            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down") });
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down"), tie: None });
             out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
             out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         }
@@ -1404,7 +1445,7 @@ fn an_axis_fitted_to_the_largest_bar_grows_with_that_bar_so_the_others_never_shr
 }
 
 #[test]
-fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
+fn playback_fades_changed_digits_out_then_in_and_cuts_a_change_that_lands_mid_fade() {
     crate::install();
     let k = kit();
     let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
@@ -1427,24 +1468,29 @@ fn playback_crossfades_only_changed_digits_and_stops_on_a_cut() {
             .map(|(r, _)| (char::from_u32(r.color2).unwrap(), scene_marks::Color(r.color).a()))
             .collect::<Vec<_>>()
     };
+    let settle = Clock { dt: 1.0, ..tick };
     assert_eq!(step(1, "12", tick), [('1', 255), ('2', 255)]);
     let changed = step(2, "13", tick);
-    assert!(matches!(changed[..], [('1', 255), ('3', 1..=254), ('2', 1..=254)]), "{changed:?}");
-    assert!(step(3, "13", tick)[1].1 > changed[1].1, "a fresh hour with the same number continues the fade");
+    assert!(matches!(changed[..], [('1', 255), ('3', 0), ('2', 1..=254)]), "the old digit fades out before the new one shows: {changed:?}");
+    assert!(step(3, "13", tick)[2].1 < changed[2].1, "a fresh hour with the same number continues the fade");
+    let later = step(3, "13", Clock { dt: 0.06, ..tick });
+    assert!(matches!(later[..], [('1', 255), ('3', 1..=254), ('2', 0)]), "the new digit fades in once the old one is gone, so two never share a place: {later:?}");
     assert_eq!(step(3, "13", Clock { playing: false, ..tick }), [('1', 255), ('3', 255)]);
     step(4, "14", tick);
     assert_eq!(step(5, "15", Clock { reduced: true, ..tick }), [('1', 255), ('5', 255)]);
     step(6, "16", tick);
     assert_eq!(step(7, "17", Clock { reset: true, ..tick }), [('1', 255), ('7', 255)]);
-    step(8, "99", tick);
+    step(8, "99", settle);
     assert_eq!(step(9, "100", tick).len(), 5);
-    assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 1..=254), ('0', 1..=254)]));
-    assert_eq!(step(10, "101", Clock { dt: 1.0, ..tick }), [('1', 255), ('0', 255), ('1', 255)]);
+    step(9, "100", settle);
+    assert!(matches!(step(10, "101", tick)[..], [('1', 255), ('0', 255), ('1', 0), ('0', 1..=254)]));
+    assert_eq!(step(10, "101", settle), [('1', 255), ('0', 255), ('1', 255)]);
     step(11, "102", tick);
-    let missing = step(12, scene_marks::Unrecorded::Value.token(), tick);
+    assert_eq!(step(12, "103", tick), [('1', 255), ('0', 255), ('3', 255)], "a change that lands mid-fade cuts to the new figure");
+    let missing = step(13, scene_marks::Unrecorded::Value.token(), tick);
     assert!(!missing.is_empty() && !missing.iter().any(|(ch, _)| ch.is_ascii_digit()));
-    assert_eq!(step(13, "4", tick), [('4', 255)]);
-    assert_eq!(step(14, "5", tick).len(), 2);
+    assert_eq!(step(14, "4", tick), [('4', 255)]);
+    assert_eq!(step(15, "5", tick).len(), 2);
     let mut disabled = k.tokens;
     disabled.appearance.smooth_numbers = false;
     let (_, picture) = Out::<()>::new().finish();
@@ -1591,7 +1637,7 @@ fn the_date_stamp_slot_keeps_one_width_and_its_parts_hold_still_as_the_date_chan
 }
 
 #[test]
-fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_when_paused_after_two() {
+fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_paused_or_two_playing_and_dims_only_when_paused() {
     crate::install();
     use widget_core::pose::seconds;
     use widget_core::states::{HeldLook, held_look};
@@ -1603,6 +1649,8 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     assert_eq!(held_look(spin, false, f), HeldLook { spinner: true, dimmed: false }, "after about half a second the chip spins");
     assert_eq!(held_look(dim, false, f), HeldLook { spinner: true, dimmed: true }, "paused, it dims after about two seconds");
     assert_eq!(held_look(dim * 10.0, true, f), HeldLook { spinner: true, dimmed: false }, "it never dims during playback");
+    assert_eq!(held_look(dim * 0.9, true, f), HeldLook { spinner: false, dimmed: false }, "while playing, a picture waiting for its next hour is not a stall, so the chip stays still");
+    assert_eq!(held_look(dim, true, f), HeldLook { spinner: true, dimmed: false }, "a picture held as long as a paused one takes to dim has stalled, and spins");
 
     let body = scene_marks::Key::of("body");
     let time = |panel: &Panel<Dot>| panel.semantics().into_iter().map(|node| node.name).find(|name| name.starts_with("Army size: time, ")).unwrap_or_default();
@@ -1654,7 +1702,10 @@ fn a_held_widget_keeps_its_time_chip_spins_after_half_a_second_and_dims_only_whe
     panel.pose(&cx, &playing);
     panel.pose(&cx, &playing);
     panel.rebuild(&cx, Fades::NONE);
-    assert_eq!(time(&panel), "Army size: time, Live, reading", "once one picture has been held for half a second the chip spins");
+    assert_eq!(time(&panel), "Army size: time, Live", "while playing, one picture held past half a second is still not a stall");
+    panel.pose(&cx, &Clock { dt: dim, ..playing });
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(time(&panel), "Army size: time, Live, reading", "once one picture has been held for two seconds of playback the chip spins");
 }
 
 type Declare = fn(&mut Out<u8>);
@@ -1686,7 +1737,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down") });
+            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down"), tie: None });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("eased", |out| {

@@ -508,7 +508,11 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             if unranked.is_none() && open > 0 {
                 unranked = Some(super::model::incomplete(open, super::model::LOWER_BOUND));
             }
+            let of = chosen.picks.len();
             let (picks, beyond) = order(bind, table, v, need.as_slice(), name, chosen, &mut nothing);
+            if let Some(top) = bind.top.filter(|&t| t > 0 && (t as usize) < of && bind.only.is_none()) {
+                b.counted_of(top, u32::try_from(of).unwrap_or(u32::MAX));
+            }
             followed_rank = beyond.filter(|_| bind.ranks);
             for pick in picks {
                 match pick {

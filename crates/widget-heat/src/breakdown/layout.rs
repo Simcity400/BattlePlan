@@ -436,7 +436,7 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let chosen = model.spec.0.form;
     let fresh = fresh_memory(model, state, cx.tokens.followers.rank_cue.jump_hour_count);
     let (mut l, c_drilled, given_up, listed) = fitting(model, state, body, cx, &tree, |f| {
-        let (named, given_up) = f.fit(state, chosen);
+        let (named, given_up) = f.fit(&BreakdownState { legend_open: false, ..state.clone() }, chosen);
         let listed = f.listed(state, chosen, Some(named));
         let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named));
         let c = match listed {
@@ -735,6 +735,10 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
         if c.hover() == Some(p) {
             marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, share_x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
+        }
+        if s.shown.drills && rect.x1 - share_x1 >= widget_core::paint::drill_cue_width(cx) {
+            let (cue, ink) = widget_core::paint::drill_cue(cx);
+            marks.push(text_mark(key("drill", p), share_x1 + widget_core::paint::drill_cue_width(cx) - cue.width, 0.0, h, cue, ink));
         }
         let mut x = rect.x0 + if s.sub { st.sub_indent } else { 0.0 };
         let sw = st.swatch;

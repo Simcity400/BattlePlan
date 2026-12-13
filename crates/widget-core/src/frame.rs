@@ -10,6 +10,23 @@ pub use widget_data::frame::{BACK_TO, Drill, Foot, NOT_RECORDED_KEY, Scope, TOTA
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
+pub const COUNTRIES: (&str, &str) = ("Country", "Countries");
+
+pub fn counted(rows: usize, top: Option<u32>, (one, many): (&str, &str)) -> String {
+    match top.map(|t| t as usize).filter(|&t| t < rows) {
+        Some(t) => format!("Top {} Of {} {many}", count_words(t), count_words(rows)),
+        None if rows == 1 => format!("1 {one}"),
+        None => format!("{} {many}", count_words(rows)),
+    }
+}
+
+pub fn total_of_all(total: &Total, rows: usize, top: Option<u32>) -> Total {
+    let unit = match top.map(|t| t as usize).filter(|&t| t < rows) {
+        Some(_) => Some(std::sync::Arc::from(total.unit.as_deref().map_or_else(|| format!("In All {}", count_words(rows)), |unit| format!("{unit} In All {}", count_words(rows))))),
+        None => total.unit.clone(),
+    };
+    Total { unit, ..total.clone() }
+}
 
 #[derive(Clone, Copy, Debug, Hash)]
 pub struct FootContent<'a> {

@@ -572,14 +572,22 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
         _ => false,
     };
     let unit = spec.unit.as_deref().filter(|_| spec.total.is_none());
+    let t = &model.rows;
+    let cols = Cols::of(t);
+    let known = spec.counted.or_else(|| spec.top.map(|top| (top, u32::try_from((0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()).unwrap_or(u32::MAX))));
+    let (top, rows) = known.map_or((None, 0), |(top, of)| (Some(top), of as usize));
+    let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty));
+    let counted = (spec.form == Form::Race && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let scope = match spec.form {
         _ if headed => spec.foot.as_deref().map(str::to_owned),
         Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),
+        Form::Race if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
         Form::Shares | Form::Stacked | Form::Race | Form::Split => unit.map(str::to_owned),
         _ if spec.tracks => unit.map(str::to_owned),
         _ => None,
     };
-    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None, part: None, dash: None }
+    let total = spec.total.as_ref().map(|total| if counted.is_some() { widget_core::frame::total_of_all(total, rows, top) } else { total.clone() });
+    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total, share: None, part: None, dash: None }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1357,7 +1365,14 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             Taken::Head(p) => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, Some(p)),
             Taken::Nothing => place(model, &cols, &next_rows, at, span, body, &geo, &axes, bar_h, (state, &before), cx, None),
         };
-        visible.push(Placed { held: kept.is_some_and(|(at, ..)| at == i), ..placed });
+        let mut placed = Placed { held: kept.is_some_and(|(at, ..)| at == i), ..placed };
+        let gap = widget_core::paint::rank_gap((geo.left, geo.right), span.1, false, cx).1;
+        placed.marks.retain(|m| !matches!(m, Mark::Rule { role, .. } if *role == gap));
+        if let Some((at, f, _)) = kept.filter(|&(at, f, _)| at == i && f != at) {
+            let (rect, role) = widget_core::paint::rank_gap((geo.left, geo.right), span.1, f < at, cx);
+            placed.marks.push(Mark::Rule { rect, role });
+        }
+        visible.push(placed);
     }
     let mut spare = reuse.map(|r| r.rows).unwrap_or_default();
     spare.clear();
@@ -1699,7 +1714,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, (body, w): (Rect, f32)
     let sample = st.name_sample_count as usize;
     let inset = inset(body, cx);
     let left = body.x0 + inset;
-    let right = body.x1 - inset;
+    let opens = (0..shown).any(|i| !matches!(cell(t, i, cols.action), Cell::Empty));
+    let right = body.x1 - inset - if opens { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
     let withheld = spec.unranked.is_some() && !cols.rank.is_some_and(|c| (0..shown).any(|i| t.cell(i, c).int().is_some()));
     let ranked = spec.ranks && !withheld;
     let slots = &cx.styles.ranked_row;
@@ -1733,6 +1749,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, (body, w): (Rect, f32)
     let mut flag_names = true;
     let mut has_name = false;
     let mut flag_width = 0.0f32;
+    let mut short_width = (!paired).then_some(0.0f32);
     for (name, art) in sides {
         for i in 0..shown {
             let Some(text) = cell(t, i, name).text() else { continue };
@@ -1746,10 +1763,12 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, (body, w): (Rect, f32)
                 let alt = if name == cols.name { alt_of(t, cols, i) } else { None };
                 let label = widget_core::format::name_or_tag(name_of(text), alt);
                 flag_width = flag_width.max(cx.shape(&label.drawn, st.name_font, None).width);
+                short_width = short_width.zip(short_of(t, cols, i, (name, art))).map(|(w, short)| w.max(cx.shape(short, st.name_font, None).width));
             }
         }
     }
     let flag_names = flag_names && has_name;
+    let short_w = short_width.filter(|&w| flag_names && cx.names && w > 0.0).map(|w| w + st.ordered_name_pad);
     let named_keep = cx.styles.frame.named_plot_least;
     let widest = if flag_names {
         flag_width
@@ -1762,7 +1781,7 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, (body, w): (Rect, f32)
     let names_w = if widest > 0.0 { widest + st.ordered_name_pad } else { 0.0 };
     let wanted = |room: f32| {
         if flag_names && (!cx.names || names_w <= 0.0 || names_w.ceil() > room - named_keep) {
-            0.0
+            short_w.filter(|w| w.ceil() <= room - named_keep).unwrap_or(0.0)
         } else {
             names_w.max(header.ceil())
         }
@@ -1932,7 +1951,11 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, (body, w): (Rect, f32)
     if matches!(spec.form, Form::Paired | Form::Net) {
         held_to_reading_width(&mut g, st.plot_max_width);
     }
-    g.names = FlagSet::all(cx.names && flag_width <= g.name_w);
+    g.names = match short_width {
+        _ if cx.names && flag_width <= g.name_w => FlagSet::Named,
+        Some(w) if short_w.is_some() && w <= g.name_w => FlagSet::Short,
+        _ => FlagSet::all(false),
+    };
     g
 }
 
@@ -1962,6 +1985,11 @@ fn race_reach(t: &Table, cols: &Cols, shown: usize, axis: &Format, cx: &Ctx<'_>)
 fn reach_width(reach: Option<Fixed>, t: &Table, cols: &Cols, short: bool, cx: &Ctx<'_>) -> f32 {
     let (Some(reach), Some(c)) = (reach, cols.value) else { return 0.0 };
     cx.text.width(&shown_value(&Value::known(reach), &t.columns()[c].format, short).drawn, &cx.ty(cx.styles.bars.value_font))
+}
+
+fn short_of<'t>(t: &'t Table, cols: &Cols, i: usize, (name, art): (Option<usize>, Option<usize>)) -> Option<&'t str> {
+    let alt = if name == cols.name { alt_of(t, cols, i) } else { None };
+    alt.or_else(|| cell(t, i, art).art().map(|a| &*a.short)).filter(|s| !s.is_empty())
 }
 
 fn alt_of<'t>(t: &'t Table, cols: &Cols, i: usize) -> Option<&'t str> {
@@ -2114,6 +2142,10 @@ fn place(
             if st.show_row_rules && matches!(spec.form, Form::Net | Form::Paired) && !last {
                 r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: st.row_rule });
             }
+            if !matches!(cell(t, i, cols.action), Cell::Empty) {
+                let (cue, ink) = widget_core::paint::drill_cue(cx);
+                r.plain(g.right + widget_core::paint::drill_cue_width(cx) - cue.width, cue, ink);
+            }
             let who_name = cell(t, i, cols.name).text().map(|n| widget_core::format::name_or_tag(name_of(n), alt_of(t, cols, i)));
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
             if let Some(rank) = cell(t, i, cols.rank).int() {
@@ -2151,11 +2183,12 @@ fn place(
                     let flag = cell(t, i, cols.art).art().is_some_and(Art::is_flag);
                     let line = cx.ty(st.name_font).line_height;
                     let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize, flag, g.names) } else { Vec::new() };
+                    let drawn = short_of(t, cols, i, (cols.name, cols.art)).filter(|_| flag && g.names == FlagSet::Short).unwrap_or(&f.drawn);
                     if !lines.is_empty() {
                         r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
                     } else if g.name_w > 0.0 {
-                        let shaped = if flag { cx.fit_beside(&f.drawn, st.name_font, g.name_w, true, g.names) } else { Some(cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w))) };
+                        let shaped = if flag { cx.fit_beside(drawn, st.name_font, g.name_w, true, g.names) } else { Some(cx.fit_words(&f.drawn, st.name_font, g.name_w).unwrap_or_else(|| cx.fit_label(&f.drawn, st.name_font, g.name_w))) };
                         if let Some(shaped) = shaped {
                             r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                             r.shows(Field::Name, f.look);
@@ -2582,7 +2615,7 @@ fn place(
                     r.stacked(|t| end - t.width, lines, line, if n.look.is_missing() { muted } else { ink });
                     named = true;
                 } else if let Some(n) = &oname
-                    && let Some(shaped) = cx.fit_beside(&n.drawn, st.name_font, g.right_name_w, flag, g.names)
+                    && let Some(shaped) = cx.fit_beside(short_of(t, cols, i, (cols.opp_name, cols.opp_art)).filter(|_| flag && g.names == FlagSet::Short).unwrap_or(&n.drawn), st.name_font, g.right_name_w, flag, g.names)
                 {
                     r.plain(g.right_name_x + g.right_name_w - shaped.width, shaped, if n.look.is_missing() { muted } else { ink });
                     named = true;

@@ -96,6 +96,7 @@ fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     let model = project(&bind, &army(), 0).unwrap();
     assert_eq!(keys(&model), ["GER", "FRA", "ITA"]);
     assert_eq!(model.spec.0.top, None, "the binding applies the top cut itself, so the layout must not cut again");
+    assert_eq!(model.spec.0.counted, Some((2, u32::try_from(army().len()).unwrap())), "but it keeps the Top and how many rows it was cut from, for the foot");
     assert_eq!(model.spec.0.followed, Some(RowKey::from("ITA")));
     bind.followed = Some(RowKey::from("SOV"));
     bind.ranks = true;

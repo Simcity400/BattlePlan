@@ -292,6 +292,16 @@ fn palette_neighbours_stay_apart_and_only_three_slots_may_touch() {
 }
 
 #[test]
+fn a_series_slot_keeps_its_hue_in_both_schemes() {
+    let [dark, light] = [Mode::Dark, Mode::Light].map(|mode| Theme::built_in(mode).series().colours().to_vec());
+    for (slot, (d, l)) in dark.iter().zip(&light).enumerate() {
+        let (a, b) = (d.srgb.oklch().h, l.srgb.oklch().h);
+        let turn = (a - b).rem_euclid(360.0).min((b - a).rem_euclid(360.0));
+        assert!(turn <= 12.0, "slot {slot} is hue {a:.0} in the dark scheme and {b:.0} in the light one");
+    }
+}
+
+#[test]
 fn a_palette_with_neighbours_too_alike_is_refused_by_name() {
     let mut series = APPROVED_DARK.series();
     series[5] = series[4];

@@ -560,15 +560,10 @@ fn counted_words(model: &TableModel, rows: usize, top: Option<u32>) -> String {
     let country = crate::choices::country_column(model).is_some();
     let (one, many) = match &spec.noun {
         Some((one, many)) => (one.to_string(), many.to_string()),
-        None if country => ("Country".to_owned(), "Countries".to_owned()),
+        None if country => (widget_core::frame::COUNTRIES.0.to_owned(), widget_core::frame::COUNTRIES.1.to_owned()),
         None => ("Row".to_owned(), "Rows".to_owned()),
     };
-    let count = widget_core::frame::count_words;
-    match top.map(|t| t as usize).filter(|&t| t < rows) {
-        Some(t) => format!("Top {} Of {} {many}", count(t), count(rows)),
-        None if rows == 1 => format!("1 {one}"),
-        None => format!("{} {many}", count(rows)),
-    }
+    widget_core::frame::counted(rows, top, (&one, &many))
 }
 
 #[derive(Clone, Debug)]
@@ -1304,9 +1299,21 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 }
             }
             match kept {
-                Some((at, f, kept_top)) if at == i => placed.push(Placed { held: true, ..place_line(&g, was.as_mut(), p, p.line(f), kept_top, p.geo.height(f), false) }),
+                Some((at, f, kept_top)) if at == i => {
+                    let mut row = Placed { held: true, ..place_line(&g, was.as_mut(), p, p.line(f), kept_top, p.geo.height(f), false) };
+                    row.marks.retain(|(tag, _)| *tag != GAP);
+                    if f != at {
+                        let (rect, role) = widget_core::paint::rank_gap((p.x, p.x + p.width), p.geo.height(f), f < at, cx);
+                        row.marks.push((GAP, Mark::Rule { rect, role }));
+                    }
+                    placed.push(row);
+                }
                 Some((_, f, _)) if f == i => {}
-                _ => placed.push(place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false)),
+                _ => {
+                    let mut row = place_line(&g, was.as_mut(), p, p.line(i), top, p.geo.height(i), false);
+                    row.marks.retain(|(tag, _)| *tag != GAP);
+                    placed.push(row);
+                }
             }
             i += 1;
         }
@@ -1519,7 +1526,8 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
             let named = widget_core::format::name_or_tag(value.text().clone(), tag);
             let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
             let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-            cx.names_fit(&named.drawn, role, b - a - indent - art_w - acts)
+            let room = b - a - indent - art_w - acts;
+            cx.names_fit(&named.drawn, role, room) || art.is_flag() && !art.short.is_empty() && cx.names_fit(&art.short, role, room)
         });
         c.names = some || (flagged == 0 && cx.names);
     }
@@ -1607,6 +1615,7 @@ pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, 
 
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
+const GAP: u16 = CELL - 1;
 
 pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
     let kind = model.look(column).kind;

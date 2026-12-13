@@ -31,6 +31,7 @@ pub struct Cue {
 #[derive(Clone, Debug)]
 struct Placing {
     place: u32,
+    target: f32,
     cue: Option<Cue>,
     leave: Option<f32>,
     offset: f32,
@@ -133,6 +134,7 @@ pub struct Pose {
     ranks: HashMap<Key, Placing>,
     leaving: Vec<Leaving>,
     order: HashMap<Key, f32>,
+    tied: HashSet<Key>,
     order_age: f32,
     reordered: bool,
     hour: Option<i32>,
@@ -449,8 +451,37 @@ impl Pose {
         moved
     }
 
+    fn hold_ties<T>(&mut self, picture: &Picture<T>, wanted: &mut HashMap<Key, f32>) {
+        self.tied.clear();
+        let mut placed: Vec<(&Ranked, f32)> = picture.ranked.iter().filter_map(|r| Some((r, *wanted.get(&r.row)?))).collect();
+        placed.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut start = 0;
+        while start < placed.len() {
+            let tie = placed[start].0.tie;
+            let end = start + 1 + placed[start + 1..].iter().take_while(|(r, _)| tie.is_some() && r.tie == tie).count();
+            if end - start > 1 {
+                let mut members = placed[start..end].to_vec();
+                members.sort_by(|(a, ya), (b, yb)| self.order.get(&a.row).unwrap_or(ya).total_cmp(self.order.get(&b.row).unwrap_or(yb)));
+                for ((r, y), &(_, slot)) in members.iter().zip(&placed[start..end]) {
+                    self.tied.insert(r.row);
+                    for key in r.keys() {
+                        if let Some(at) = wanted.get_mut(&key) {
+                            *at += slot - y;
+                        }
+                    }
+                }
+            }
+            start = end;
+        }
+    }
+
     fn hold_order<T>(&mut self, picture: &Picture<T>, rows: &HashSet<Key>, clock: &Clock, settle: f32, fresh: bool) -> bool {
-        let wanted: HashMap<Key, f32> = picture.moving.iter().filter(|m| rows.contains(&m.key)).map(|m| (m.key, m.y)).collect();
+        let mut wanted: HashMap<Key, f32> = picture.moving.iter().filter(|m| rows.contains(&m.key)).map(|m| (m.key, m.y)).collect();
+        if fresh {
+            self.tied.clear();
+        } else {
+            self.hold_ties(picture, &mut wanted);
+        }
         self.order_age = if fresh { f32::INFINITY } else { self.order_age + clock.dt };
         if wanted == self.order {
             return false;
@@ -547,8 +578,9 @@ impl Pose {
             let cued = if quiet {
                 None
             } else {
+                let still = |p: &Placing| self.tied.contains(&r.row) && posed.get(&r.row).is_some_and(|&(_, target, _)| (target - p.target).abs() < 1.0);
                 match &before {
-                    Some(p) if p.place != r.place => Some(Cue { up: r.place < p.place, age: 0.0 }),
+                    Some(p) if p.place != r.place && !still(p) => Some(Cue { up: r.place < p.place, age: 0.0 }),
                     Some(p) => p.cue.map(|c| Cue { age: c.age + clock.dt, ..c }).filter(|c| c.age < show + fade),
                     None => None,
                 }
@@ -568,7 +600,7 @@ impl Pose {
             slots.extend(riding);
             slots.extend(marks);
             let follower = self.glides.get(&r.row).copied().unwrap_or(Follower { position: target, velocity: 0.0 });
-            next.insert(r.row, Placing { place: r.place, cue: cued, leave: r.leave, offset, follower, slots });
+            next.insert(r.row, Placing { place: r.place, target, cue: cued, leave: r.leave, offset, follower, slots });
         }
         if snap {
             self.leaving.clear();
@@ -598,6 +630,13 @@ impl Pose {
 fn slid_to(scene: &mut Scene, s: &crate::out::Slide, now: &Slid) {
     let at = Point::new((s.offset.x + now.x.position).round(), (s.offset.y + now.y.position).round());
     scene.set_transform(s.key, Transform { translate: at, scale: Point::new(now.sx.position, now.sy.position), opacity: s.opacity });
+}
+
+pub fn tie_of(shown: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    shown.hash(&mut h);
+    h.finish()
 }
 
 pub fn seconds(ms: u32) -> f32 {

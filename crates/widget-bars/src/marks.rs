@@ -120,7 +120,8 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
-            let _ = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down });
+            let tie = (!p.spoken.printed.is_empty()).then(|| widget_core::pose::tie_of(&p.spoken.printed));
+            let _ = out.ranked(Ranked { row: p.ids.slot, with, place: place(p), enter: below, leave: below, up: keys.up, down: keys.down, tie });
             keys
         });
         let rows = if p.held { rows } else { beside };
