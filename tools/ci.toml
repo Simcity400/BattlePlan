@@ -103,7 +103,7 @@ inputs = ["design/**", "crates/scene-style/src/generated.rs", "tools/design.py"]
 command = ["{python}", "tools/design.py", "check"]
 
 [[job]]
-name = "design-tokens"
+name = "unread-family-styles"
 group = "linux"
 tier = "check"
 toolchain = "python"

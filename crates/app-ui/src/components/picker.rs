@@ -166,7 +166,7 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
     let state = crate::menu::build::RowState { selected: entry.selected, check: true, ..Default::default() };
     let mut cut = false;
     let (response, ()) = m.menu_row(id, &state, style, |m, response| {
-        cut = response.rect.width() > 0.0 && row_width(m, entry) > response.rect.width() + 0.5;
+        cut = response.rect.width() > 0.0 && row_width(m, entry) > response.rect.width();
         let highlighted = response.hovered() || response.has_focus() || active || sole;
         if entry.tag.is_some() || entry.art.is_some() {
             let art = flag_art(entry.art, entry.tag.unwrap_or(entry.key));
@@ -385,7 +385,7 @@ fn row_width(m: &Menu<'_>, entry: &PickerEntry<'_>) -> f32 {
         (None, tag) => m.width(tag.unwrap_or(entry.key), TypeRole::BodyStrong),
     };
     let lead = if entry.tag.is_some() || entry.art.is_some() || entry.leading_icon.is_some() { c.picker_row_flag_width + c.picker_row_gap } else { 0.0 };
-    (c.picker_row_pad_x + lead + words + c.picker_row_gap + m.kit.menu.icon + c.picker_row_pad_x).ceil()
+    c.picker_row_pad_x + lead + words + c.picker_row_gap + m.kit.menu.icon + c.picker_row_pad_x
 }
 
 pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> Option<String> {
@@ -614,7 +614,7 @@ mod tests {
     #[test]
     fn picker_virtualizes_1500_countries_names_missing_art_and_cuts_a_long_name_instead_of_widening() {
         let (kit, ctx) = harness();
-        let long = "Federal Republic of Kabardins and Karachay-Balkars";
+        let long = "Most Serene Confederated Republic of Lower Varnholt";
         let named = |i: usize| match i {
             0 => None,
             3 => Some(long.to_owned()),
