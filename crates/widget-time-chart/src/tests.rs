@@ -640,7 +640,7 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     let kit = Kit::new();
     let share = {
         let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Supply health", Format::Integer);
-        b.step();
+        b.step().unit("Divisions");
         b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (H1936 + 100, known(0))]);
         b.line("in", who("In supply", 2)).readings([(H1936, known(6)), (H1936 + 100, known(40))]);
         b.build().unwrap().into_model()
@@ -671,6 +671,7 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     assert!(above.plot.y1 < under.plot.y0, "one above the other: {:?} {:?}", above.plot, under.plot);
     assert_eq!((above.window, above.plot.x0, above.plot.x1), (under.window, under.plot.x0, under.plot.x1), "both plots read the same hours at the same x");
     assert!(above.time_ticks.is_empty() && !under.time_ticks.is_empty(), "the dates are written once, under the counts");
+    assert!(under.y_ticks.last().is_some_and(|(_, t)| glyphs(t).ends_with(" Divisions")) && !above.y_ticks.iter().any(|(_, t)| glyphs(t).contains("Divisions")), "the counts' axis names its unit once, at its top tick");
     assert!(y_ticks(under).iter().any(|&v| v >= 40.0) && y_ticks(above).iter().all(|&v| v <= 1.0), "each plot has its own scale: {:?} {:?}", y_ticks(above), y_ticks(under));
     let charts = page.scene.semantics().into_iter().filter(|n| n.role == scene_marks::Role::Chart).count();
     assert_eq!(charts, 2, "both plots are drawn and each is a chart to a screen reader");

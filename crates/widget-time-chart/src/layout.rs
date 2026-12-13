@@ -1141,7 +1141,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let y_ticks: Vec<(Decimal, ShapedText)> = match prior.as_mut().filter(|_| ticks_kept) {
         Some(p) => std::mem::take(&mut p.layout.y_ticks),
         None => {
-            let labels = tick_labels(&shown_ticks, &tick_format);
+            let mut labels = tick_labels(&shown_ticks, &tick_format);
+            let counted = stacked.ns == Plot::UNDER.ns && stacked.form == Some(Form::Stacked);
+            if let (true, Some(unit), Some(top)) = (counted, spec.unit.as_deref(), labels.last_mut()) {
+                *top = format!("{top} {unit}");
+            }
             shown_ticks.iter().zip(labels).map(|(d, label)| (*d, cx.shape(&label, st.tick_font, None))).collect()
         }
     };
