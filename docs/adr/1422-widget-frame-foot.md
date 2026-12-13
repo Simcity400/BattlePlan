@@ -14,7 +14,7 @@ A hidden legend key shows a hollow swatch and its name struck through, as Flow's
 
 ## The foot gives the scope and the rail shows the window
 
-The foot names the filter and the size of the data set, such as “Top 10 Of 1,500 Countries”. Its words stay stable during scrolling. A pinned country keeps its own rank. A table whose Top expands to fill a larger window still gives the effective Top, and the country chip explains the saved choice.
+The foot names the filter and the size of the data set, such as “Top 10 Of 1,500 Countries”, in tables and in a ranked race of countries alike (`frame::counted`; Top 10 Of 74 Countries · By Factories, the unit moving to the Total when there is one). A race's Total sums every country, not only the Top, so when the Top leaves countries out it says so after its unit (Total 1,909 Ships In All 74). Its words stay stable during scrolling. A pinned country keeps its own rank. A table whose Top expands to fill a larger window still gives the effective Top, and the country chip explains the saved choice.
 
 Settings › Widgets › Widget Footers controls the band on every dashboard tile. With the band hidden, the picture gets the whole body. Hovering the title reveals the scope, total and drill context, and the header carries the warning dot for incomplete figures. The same summary is available to a screen reader. Back remains in the drilled header. Export uses its own Path and Total choices so exported images carry the context that a viewer would otherwise find on hover.
 

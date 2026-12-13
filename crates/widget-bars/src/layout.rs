@@ -567,14 +567,20 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
         _ => false,
     };
     let unit = spec.unit.as_deref().filter(|_| spec.total.is_none());
+    let t = &model.rows;
+    let cols = Cols::of(t);
+    let rows = (0..t.len()).filter(|&i| !is_section(t, &cols, i)).count();
+    let counted = (spec.form == Form::Race && cols.country.is_some()).then(|| widget_core::frame::counted(rows, spec.top, widget_core::frame::COUNTRIES));
     let scope = match spec.form {
         _ if headed => spec.foot.as_deref().map(str::to_owned),
         Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),
+        Form::Race if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
         Form::Shares | Form::Stacked | Form::Race | Form::Split => unit.map(str::to_owned),
         _ if spec.tracks => unit.map(str::to_owned),
         _ => None,
     };
-    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total: spec.total.clone(), share: None, part: None, dash: None }
+    let total = spec.total.as_ref().map(|total| if counted.is_some() { widget_core::frame::total_of_all(total, rows, spec.top) } else { total.clone() });
+    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total, share: None, part: None, dash: None }
 }
 
 #[derive(Clone, Debug, PartialEq)]

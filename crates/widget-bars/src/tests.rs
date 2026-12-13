@@ -122,6 +122,22 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
 }
 
 #[test]
+fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country() {
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.unit("Factories").top(2);
+    for (slot, (tag, value)) in [("GER", 10), ("USA", 9), ("ITA", 8)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let m = b.build().unwrap();
+    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 3 Countries \u{b7} By Factories"), "the foot says how many countries the Top is drawn from");
+    let mut summed = (*m).clone();
+    summed.spec.0.total = Some(widget_core::frame::Total { value: known(27), format: Format::Integer, unit: Some("Factories".into()), out: None });
+    let foot = crate::layout::foot(&summed);
+    assert_eq!(foot.scope.map(|s| s.text).as_deref(), Some("Top 2 Of 3 Countries"), "a unit is said once, in the Total");
+    assert_eq!(foot.total.map(|t| t.said()).as_deref(), Some("Total 27 Factories In All 3"), "the Total says it covers every country, not only the Top");
+}
+
+#[test]
 fn a_warning_travels_with_the_model_and_is_never_drawn_above_the_rows() {
     let kit = Kit::new();
     let built = |warned: bool| {

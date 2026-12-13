@@ -493,15 +493,10 @@ fn counted_words(model: &TableModel, rows: usize, top: Option<u32>) -> String {
     let country = crate::choices::country_column(model).is_some();
     let (one, many) = match &spec.noun {
         Some((one, many)) => (one.to_string(), many.to_string()),
-        None if country => ("Country".to_owned(), "Countries".to_owned()),
+        None if country => (widget_core::frame::COUNTRIES.0.to_owned(), widget_core::frame::COUNTRIES.1.to_owned()),
         None => ("Row".to_owned(), "Rows".to_owned()),
     };
-    let count = widget_core::frame::count_words;
-    match top.map(|t| t as usize).filter(|&t| t < rows) {
-        Some(t) => format!("Top {} Of {} {many}", count(t), count(rows)),
-        None if rows == 1 => format!("1 {one}"),
-        None => format!("{} {many}", count(rows)),
-    }
+    widget_core::frame::counted(rows, top, (&one, &many))
 }
 
 #[derive(Clone, Debug)]
