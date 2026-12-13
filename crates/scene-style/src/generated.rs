@@ -3998,6 +3998,7 @@ pub struct TimeChartStyle {
     pub mark_ring: ColourRole,
     pub crosshair: ColourRole,
     pub end_label_font: TypeRole,
+    pub end_label_focus_font: TypeRole,
     pub playhead_rule: ColourRole,
     pub band_opacity: f32,
     pub band_alt_opacity: f32,
@@ -4110,7 +4111,7 @@ impl TimeChartStyle {
         wheel_zoom_ratio: 1.25,
         min_zoom_count: 24,
         dim_opacity: 0.3,
-        follow_rest_opacity: 0.45,
+        follow_rest_opacity: 0.3,
         readout_plot_min: 36.0,
         readout_figure_font: TypeRole::FigureLarge,
         readout_name_font: TypeRole::Label,
@@ -4132,6 +4133,7 @@ impl TimeChartStyle {
         mark_ring: ColourRole::MarkRing,
         crosshair: ColourRole::Crosshair,
         end_label_font: TypeRole::Ui,
+        end_label_focus_font: TypeRole::DataStrong,
         playhead_rule: ColourRole::Playhead,
         band_opacity: 0.07,
         band_alt_opacity: 0.035,
@@ -4266,6 +4268,7 @@ impl TimeChartStyle {
             mark_ring: d.mark_ring,
             crosshair: d.crosshair,
             end_label_font: d.end_label_font,
+            end_label_focus_font: d.end_label_focus_font,
             playhead_rule: d.playhead_rule,
             band_opacity: d.band_opacity,
             band_alt_opacity: d.band_alt_opacity,
@@ -4329,7 +4332,7 @@ impl TimeChartStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "followRestOpacity", "readoutPlotMin", "readoutFigureFont", "readoutNameFont", "stackFillOpacity", "stackEdge", "stackRule", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "playheadRule", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
+        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "followRestOpacity", "readoutPlotMin", "readoutFigureFont", "readoutNameFont", "stackFillOpacity", "stackEdge", "stackRule", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "endLabelFocusFont", "playheadRule", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
         Ok(Self {
             y_axis_width: t.real("yAxisWidth")?,
             x_axis_height: t.real("xAxisHeight")?,
@@ -4402,6 +4405,7 @@ impl TimeChartStyle {
             mark_ring: t.colour("markRing")?,
             crosshair: t.colour("crosshair")?,
             end_label_font: t.role("endLabelFont", &TypeRole::ALL, TypeRole::name)?,
+            end_label_focus_font: t.role("endLabelFocusFont", &TypeRole::ALL, TypeRole::name)?,
             playhead_rule: t.colour("playheadRule")?,
             band_opacity: t.real("bandOpacity")?,
             band_alt_opacity: t.real("bandAltOpacity")?,

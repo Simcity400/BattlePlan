@@ -161,6 +161,16 @@ fn picks_four_or_five_value_ticks_at_default_size_and_labels_dates_from_the_firs
             assert!((pair[1] - pair[0]).abs() >= line, "at {h} px tall two tick labels print over each other: {:?} in a plot {} tall", y_ticks(&l), l.plot.height());
         }
     }
+    let cx = kit.cx();
+    for w in (300..=960).step_by(4).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &ChartState::default(), w, 220.0).layout;
+        let (a, b) = l.playhead.as_ref().expect("a playhead chip at the head").clearance(&cx);
+        for (t, text) in l.time_ticks.iter().filter(|(t, _)| l.tick_shown(t.hour)) {
+            let Some(text) = text else { continue };
+            let x = l.to_px((t.hour - l.origin) as f32);
+            assert!(x >= b || x + text.width <= a, "at {w} px the {:?} label, which starts at its tick, runs under the playhead's date chip: [{x}, {}] against [{a}, {b}]", t.label, x + text.width);
+        }
+    }
 }
 
 #[test]
@@ -268,11 +278,29 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
     let play = H1936 + 400 * 24;
     let mut b = TimeChartBuilder::lines(H1936, play, "Command power", Format::Integer);
     b.line("now", who("Command Power", 0)).readings([(H1936, known(0)), (play, known(180))]);
-    b.line("max", who("Maximum", 1)).readings([(H1936, known(80)), (play, known(180))]);
+    b.line("max", who("Maximum", 1)).readings([(H1936, known(80)), (play, known(200))]);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 380.0, 300.0);
     let label = d.layout.labels.iter().find(|e| e.key.as_str() == "now").expect("an end label");
     assert!(label.name.as_ref().is_some_and(|n| !n.truncated && glyphs(n) == "Command Power"), "a short name beside its value is whole while the plot keeps its room: {:?}", label.name.as_ref().map(glyphs));
+
+    let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
+    b.line("army", who("Army", 0)).readings([(H1936, known(0)), (play, known(222))]);
+    b.line("navy", who("Navy", 1)).readings([(H1936, known(0)), (play, known(0))]);
+    b.line("air", who("Air", 2)).readings([(H1936, known(0)), (play, known(0))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
+    let said: Vec<(String, usize)> = d.layout.labels.iter().map(|e| (e.full_name.clone(), e.also.len())).collect();
+    assert_eq!(said, [("Army".to_owned(), 0), ("Navy \u{b7} Air".to_owned(), 1)], "two series ending on one figure share one label that names both and keys both colours");
+    let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
+    for (k, name) in [("army", "Army"), ("navy", "Navy"), ("air", "Air")] {
+        let value = if k == "army" { 222 } else { 0 };
+        b.line(k, who(name, 0).art(Art::new(format!("GFX_{k}_experience"), name))).readings([(H1936, known(0)), (play, known(value))]);
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
+    let merged = d.layout.labels.iter().find(|e| e.full_name == "Navy \u{b7} Air").expect("branches keyed by their icons merge too");
+    assert!(merged.art.is_none() && merged.also.len() == 1, "the merged label keys each branch by its colour rather than one branch's icon");
 }
 
 #[test]
@@ -602,6 +630,16 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     let sum: i64 = held.iter().sum();
     let wanted: Vec<(String, TipValue)> = std::iter::once((crate::family::TOTAL.to_owned(), figure(&sum.to_string()))).chain(held.iter().map(|v| (format!("K{v}"), figure(&v.to_string())))).collect();
     assert_eq!(values(&crowded), wanted, "a stack with more layers than a card holds lists only the layers held then, largest first, under the whole total");
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "Political power", Format::Integer);
+    for i in 0..most + 4 {
+        b.line(&format!("c{i}"), who(&format!("C{i}"), u8::try_from(i % 7).unwrap())).readings([(H1936, known(i64::try_from(100 - i).unwrap()))]);
+    }
+    b.follow(&format!("c{}", most + 3));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
+    let (shown, folded) = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
+    assert!(folded > 0 && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never folded into the count: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -611,7 +649,7 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     let kit = Kit::new();
     let share = {
         let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Supply health", Format::Integer);
-        b.step();
+        b.step().unit("Divisions");
         b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (H1936 + 100, known(0))]);
         b.line("in", who("In supply", 2)).readings([(H1936, known(6)), (H1936 + 100, known(40))]);
         b.build().unwrap().into_model()
@@ -627,6 +665,14 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     };
     let one = draw(&kit, &lines, None, &ChartState::default(), 1600.0, tall + 40.0);
     assert_eq!((one.layout.stacked, one.layout.under.is_none()), (Plot::ONLY, true), "a chart of lines is a stack of one at any size");
+    let popularity = {
+        let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Party popularity", Format::RecordedPercent(2));
+        b.line("fas", who("Fascist", 1)).readings([(H1936, known(30)), (H1936 + 100, known(60))]);
+        b.line("dem", who("Democratic", 2)).readings([(H1936, known(70)), (H1936 + 100, known(40))]);
+        b.build().unwrap().into_model()
+    };
+    let parts = draw(&kit, &popularity, None, &ChartState::default(), 1600.0, tall + 40.0);
+    assert!(parts.layout.under.is_none(), "a share of parts that are already percentages has no counts to stack under it, so it is drawn once");
 
     let page = draw(&kit, &share, None, &ChartState::default(), 1600.0, tall + 40.0);
     let (above, under) = (&page.layout, page.layout.under.as_deref().expect("a share two tiles tall stacks its counts under it"));
@@ -634,6 +680,7 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     assert!(above.plot.y1 < under.plot.y0, "one above the other: {:?} {:?}", above.plot, under.plot);
     assert_eq!((above.window, above.plot.x0, above.plot.x1), (under.window, under.plot.x0, under.plot.x1), "both plots read the same hours at the same x");
     assert!(above.time_ticks.is_empty() && !under.time_ticks.is_empty(), "the dates are written once, under the counts");
+    assert!(under.y_ticks.last().is_some_and(|(_, t)| glyphs(t).ends_with(" Divisions")) && !above.y_ticks.iter().any(|(_, t)| glyphs(t).contains("Divisions")), "the counts' axis names its unit once, at its top tick");
     assert!(y_ticks(under).iter().any(|&v| v >= 40.0) && y_ticks(above).iter().all(|&v| v <= 1.0), "each plot has its own scale: {:?} {:?}", y_ticks(above), y_ticks(under));
     let charts = page.scene.semantics().into_iter().filter(|n| n.role == scene_marks::Role::Chart).count();
     assert_eq!(charts, 2, "both plots are drawn and each is a chart to a screen reader");
@@ -740,6 +787,8 @@ fn markers_leave_playback_alone_and_an_end_label_focuses_its_series() {
     let rest = kit.styles.time_chart.follow_rest_opacity;
     assert!(rest < 1.0 && esp.top && esp.width == focus && esp.opacity == 1.0, "the followed country is on top at full strength with the focus stroke");
     assert!(l.lines.iter().filter(|x| x.key.as_str() != "ESP").all(|x| x.opacity == rest), "and every other line is muted, so one line always reads");
+    let strong: Vec<(&str, bool)> = l.labels.iter().map(|e| (e.key.as_str(), e.strong)).collect();
+    assert_eq!(strong, [("ESP", true), ("GER", false)], "and its end label alone is set strong");
     let l = hovered_in(&kit, &followed, ChartTarget::Label(RowKey::from("GER")));
     assert!(l.line(&RowKey::from("GER")).unwrap().opacity == 1.0 && l.line(&RowKey::from("ESP")).unwrap().opacity < 1.0, "a hovered series takes the full strength from the followed one");
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);
@@ -1393,6 +1442,15 @@ fn a_step_series_holds_its_value_until_the_change_hour() {
     assert_eq!(h.next.y, h.now.y, "the dot holds 10 until hour 101 arrives");
     let label = &d.layout.labels[0];
     assert_eq!(label.anchor.to, label.anchor.from);
+    let diagonals = |d: &Drawn| presented(d).into_iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s) && r.a[0] != r.a[2] && r.a[1] != r.a[3]).count();
+    assert_eq!(diagonals(&d), 0, "a sparse step series draws flat runs and upright rises, never a diagonal");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 900, "Experience", Format::Integer);
+    b.step();
+    b.line("A", who("Army", 0)).readings((0..=900).map(|h| (H1936 + h, known(i64::from(h / 37 * 3 + h % 2)))));
+    let dense = b.build().unwrap().into_model();
+    let d = draw(&kit, &dense, None, &ChartState::default(), 600.0, 240.0);
+    assert!(!d.layout.lines[0].sparse, "the dense series takes the bucketed path");
+    assert_eq!(diagonals(&d), 0, "a bucketed step series draws flat runs and upright rises, never a diagonal");
 }
 
 #[test]
@@ -1710,7 +1768,7 @@ fn a_flagged_line_names_its_country_and_measure_where_it_ends_when_the_frame_has
 }
 
 #[test]
-fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not_recorded_at_the_hour() {
+fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not_recorded_and_an_ended_one_has_none() {
     let kit = Kit::new();
     let play = H1936 + 400;
     let unread = || Value::NotRecorded(reason("Stockpile not read this hour"));
@@ -1725,8 +1783,7 @@ fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not
     assert!((trk.anchor.from - 380.0).abs() < 0.5, "the label sits at its last drawn mark: {}", trk.anchor.from);
     let tip = TimeChart::tooltip(&m, &d.layout, &ChartTarget::Label(trk.key.clone()), None).expect("its label has a hover");
     assert_eq!(tip.title, "Trucks", "the hover names the series");
-    let ftr = d.layout.labels.iter().find(|e| e.key.as_str() == "FTR").expect("a series with nothing listed at the hour still ends in its label");
-    assert!((ftr.anchor.from - 40.0).abs() < 0.5, "at its last drawn mark: {}", ftr.anchor.from);
+    assert!(!d.layout.labels.iter().any(|e| e.key.as_str() == "FTR"), "a series with nothing listed at the hour has no end value, so it has no end label rather than one saying None");
     let mut crowded = TimeChartBuilder::lines(H1936, play, "Autonomy", Format::Integer);
     for i in 0..12 {
         crowded.line(&format!("GONE{i:02}"), who(&format!("Ended {i}"), 3)).readings([(H1936 + 10, known(50)), (H1936 + 11, Value::NotApplicable(reason("No longer a subject")))]);
@@ -3753,6 +3810,18 @@ fn range_bands_and_thresholds_round_trip_and_draw() {
     assert_eq!(d.layout.bands.len(), 3);
     assert_eq!(d.layout.thresholds.len(), 3);
     assert!(d.first.records.iter().any(|r| r.kind == kind::BAND));
+
+    let mut b = TimeChartBuilder::lines(H1936, end, "Balance", Format::Integer);
+    b.min(Fixed::integer(-100)).max(Fixed::integer(100));
+    b.band(crate::RangeBand { min: Fixed::integer(-100), max: Fixed::integer(-30), label: Some("Left dominance".into()), paint: Some(Paint::Series(0)) });
+    b.band(crate::RangeBand { min: Fixed::integer(-100), max: Fixed::integer(-30), label: Some("Left resurgent".into()), paint: Some(Paint::Series(0)) });
+    b.band(crate::RangeBand { min: Fixed::integer(-30), max: Fixed::integer(-27), label: Some("Left edge".into()), paint: None });
+    b.band(crate::RangeBand { min: Fixed::integer(-27), max: Fixed::integer(100), label: Some("Rest".into()), paint: None });
+    b.line("A", who("Arvenia", 0)).readings([(H1936, known(-10)), (end, known(45))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 720.0, 320.0);
+    let captions: Vec<&str> = d.layout.bands.iter().filter(|band| band.label.is_some()).filter_map(|band| band.label_text.as_deref()).collect();
+    assert_eq!(captions, ["Left dominance", "Rest"], "each range shows one caption, and a caption that would overlap another or overflow its band is left out");
 }
 
 #[test]
@@ -3857,6 +3926,31 @@ fn an_event_marker_flag_stands_alone_on_the_axis_so_a_failed_one_carries_its_tag
     assert!(d.layout.markers.iter().any(|m| m.icon.is_some()), "the marker draws its picture: {:?}", d.layout.markers);
     let tag = scene_marks::Key::of(("tc", "marker-icon", "war")).child("art").child("tag");
     assert!(d.scene.painted_bounds(tag).is_some(), "a marker's flag has no name beside it, so its failed picture carries the tag");
+}
+
+#[test]
+fn dense_bare_events_fold_into_counted_ticks_that_never_crowd() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 400, "Stability", Format::Integer);
+    b.line("A", who("Stability", 0)).readings([(H1936, known(1)), (H1936 + 24 * 400, known(5))]);
+    for i in 0..60 {
+        b.marker(&format!("e{i}"), H1936 + 24 * (5 + i * 6), "An event");
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 330.0, 180.0);
+    let ticks: Vec<&crate::layout::MarkerPlace> = d.layout.markers.iter().collect();
+    assert!(ticks.len() < 60 && ticks.iter().map(|t| 1 + t.folded.len()).sum::<usize>() == 60, "dense events fold, and every event is shown or counted: {} kept", ticks.len());
+    let st = &kit.styles.time_chart;
+    let half = f32::midpoint(if d.layout.marker_lane.height() >= st.marker_lane { st.marker_tick } else { st.marker_tick_small }, 0.0);
+    let gap = (st.marker_icon_gap - st.marker_icon).max(0.0);
+    let drawn = |t: &crate::layout::MarkerPlace| {
+        let x = d.layout.to_px(t.at);
+        (x - half, x + half + t.count.as_ref().map_or(0.0, |c| gap + c.width))
+    };
+    for pair in ticks.windows(2) {
+        assert!(drawn(pair[0]).1 <= drawn(pair[1]).0 + 0.5, "a kept tick and its count never run into the next: {:?} {:?}", drawn(pair[0]), drawn(pair[1]));
+    }
+    assert!(ticks.iter().any(|t| t.count.is_some()), "a tick standing for others says how many");
 }
 
 #[test]

@@ -428,7 +428,7 @@ fn lookup_name(names_side: Option<&Side>, key: &str, fallback_label: String, mis
 }
 
 enum TimelineEntry {
-    Command { id: String, start: i32, end: Option<i32>, held_before: bool, unseen: bool, label: TextValue, color_index: u8 },
+    Command { id: String, start: i32, end: Option<i32>, held_before: bool, unseen: bool, label: TextValue },
     Trait { id: String, start: i32, held_before: bool, label: TextValue, gained: bool },
 }
 
@@ -532,7 +532,6 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     let names_side = beside.of(&LEADER_COMMAND_NAMES);
 
     let mut entries: Vec<TimelineEntry> = Vec::with_capacity(runs.len());
-    let mut command_index = 0u8;
     for run in runs {
         if run.start > hour {
             continue;
@@ -561,8 +560,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
             let end = run.end.map(|e| e.min(hour).max(start));
             let unseen = end.is_some() && run.unseen;
             let id = format!("c:{source}:{formation}:{}", run.start);
-            entries.push(TimelineEntry::Command { id, start, end, held_before: run.held_before, unseen, label, color_index: command_index });
-            command_index = command_index.wrapping_add(1);
+            entries.push(TimelineEntry::Command { id, start, end, held_before: run.held_before, unseen, label });
         }
     }
     entries.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
@@ -604,7 +602,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     for entry in entries {
         let _ = entry.start();
         match entry {
-            TimelineEntry::Command { id, start, end, held_before, unseen, label, color_index } => {
+            TimelineEntry::Command { id, start, end, held_before, unseen, label } => {
                 if !seen_ids.insert(id.clone()) {
                     continue;
                 }
@@ -618,7 +616,7 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
                     .label(label)
                     .since(if held_before { Since::HeldBefore } else { Since::Seen })
                     .until(if unseen { Until::Unseen } else { Until::Seen })
-                    .paint(Paint::Series(color_index));
+                    .paint(Paint::Series(0));
                 let _ = r;
             }
             TimelineEntry::Trait { id, start, held_before, label, gained } => {

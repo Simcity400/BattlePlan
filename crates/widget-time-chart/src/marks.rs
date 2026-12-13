@@ -712,7 +712,12 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
         let y = lane.centre().y;
         let x = m.at - l.x_origin;
         owned(l, out, ChartTarget::Marker(m.key.clone()), reach, |out| {
-            out.b.line(Key::of((l.stacked.ns, "marker", m.key.as_str())), (Point::new(x, y - f32::midpoint(tick, 0.0)), Point::new(x, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
+            let key = Key::of((l.stacked.ns, "marker", m.key.as_str()));
+            out.b.line(key, (Point::new(x, y - f32::midpoint(tick, 0.0)), Point::new(x, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
+            if let Some(count) = &m.count {
+                let gap = (st.marker_icon_gap - st.marker_icon).max(0.0);
+                out.b.text(key.child("count"), Point::new(x + f32::midpoint(tick, 0.0) + gap, widget_core::ctx::baseline(lane.y0, lane.height(), count)), count, cx.ink(st.marker_label_ink));
+            }
         });
     }
     for (m, slot) in l.markers.iter().filter(|m| m.icon.is_some()).zip(icons) {
@@ -749,7 +754,7 @@ fn rules(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
 }
 
 fn sample_x(e: &EndLabel, cx: &Ctx<'_>) -> f32 {
-    if e.art.is_some() { cx.styles.time_chart.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap }
+    if e.art.is_some() { cx.styles.time_chart.end_label_art } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * (1 + e.also.len()) as f32 }
 }
 
 fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
@@ -787,7 +792,10 @@ fn who_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTa
         }
     } else {
         let sw = cx.styles.legend.swatch;
-        out.b.rect(k.child("swatch"), Rect::from_size(0.0, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(faded(e.colour, e.opacity)).radius(cx.radius(RadiusRole::Mark)));
+        for (n, colour) in std::iter::once(e.colour).chain(e.also.iter().copied()).enumerate() {
+            let x = (sw + cx.styles.legend.swatch_gap) * n as f32;
+            out.b.rect(k.child(("swatch", n)), Rect::from_size(x, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(faded(colour, e.opacity)).radius(cx.radius(RadiusRole::Mark)));
+        }
     }
     if let Some(sample) = e.sample {
         let x = sample_x(e, cx);
