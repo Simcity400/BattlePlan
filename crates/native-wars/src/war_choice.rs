@@ -26,10 +26,10 @@ pub static WAR_CHOICES: Choices = Choices {
 
 pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
 
-pub const NOT_IN_A_LISTED_WAR: &str = "This country has fought in no war the player's war overview lists through this hour.";
+pub const NOT_IN_A_LISTED_WAR: &str = "This country has fought in no war up to this hour.";
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
 
-pub const NO_WAR: &str = "The player's war overview lists no war at this hour.";
+pub const NO_WAR: &str = "No war has broken out up to this hour.";
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
 pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
 pub const UNREAD: &str = "This war's contributions were not read at this hour";
