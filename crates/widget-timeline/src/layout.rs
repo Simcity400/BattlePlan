@@ -1071,9 +1071,12 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         x += st.swatch_size + st.media_gap;
     }
     let heading = lane.kind == Kind::Heading;
-    let two = !heading && !line.inline && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
+    let outcome_said = lane.outcome.filter(|_| geo.outcome.is_some()).and_then(TextValue::text).map(|t| t.as_str());
+    let beside: Option<TextValue> = lane.sub.and_then(TextValue::text).zip(outcome_said).and_then(|(s, o)| s.as_str().strip_prefix(o)?.strip_prefix(" \u{b7} ").and_then(|tail| widget_core::Text::new(tail).ok())).map(TextValue::Known);
+    let sub = beside.as_ref().or(lane.sub).filter(|s| outcome_said.is_none_or(|o| s.text().is_none_or(|t| t.as_str() != o)));
+    let two = !heading && !line.inline && sub.is_some() && !geo.compact && h > st.lane_height_compact;
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
-    let sub_said = lane.sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
+    let sub_said = sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
     let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
     let (name_line, sub_line) = (cx.ty(font).line_height, cx.ty(st.sub_font).line_height);
     let sub_lines = sub_said.as_ref().map(|f| cx.wrap_within(&f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor() as usize)).unwrap_or_default();
@@ -1141,7 +1144,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             line_end = pair_end;
         }
     }
-    if line.inline && let Some(s) = lane.sub {
+    if line.inline && let Some(s) = sub {
         let mut sx = line_end + st.media_gap;
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
@@ -1157,7 +1160,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         let (_, shown) = words(&mut m, (sx, (right - sx).max(0.0), name_mid), s, facts::DETAIL, st.sub_font, cx.ink(st.sub_ink), (false, FlagSet::Named), c);
         shows(&mut m, "sub", shown);
     }
-    if two && let Some(s) = lane.sub {
+    if two && let Some(s) = sub {
         let mut sx = x;
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
@@ -1598,7 +1601,7 @@ fn faded(c: Color, by: f32) -> Color {
 
 fn tone_ink(c: &Context<'_, '_>, kind: Kind, it: &Item<'_>, first: &RunFacts<'_>) -> Color {
     let st = &c.cx.styles.timeline;
-    if kind == Kind::Group {
+    if kind == Kind::Group && first.paint.is_none() {
         return faded(c.cx.ink(st.chevron_mark), st.ended_opacity);
     }
     let base = ink_of(drawn(c.series, first.paint), c.cx);
@@ -1705,7 +1708,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     }
     if it.shape == Shape::Bar && hours >= tick_hours && !it.open && last.until == Until::Seen {
         let stroke = (f64::from(st.mark_stroke) * scale.grain) as f32;
-        let cap = if lane.kind == Kind::Group { cx.ink(st.chevron_mark) } else { ink_of(drawn(c.series, first.paint), cx) };
+        let cap = if lane.kind == Kind::Group && first.paint.is_none() { cx.ink(st.chevron_mark) } else { ink_of(drawn(c.series, first.paint), cx) };
         out.push(Mark::Rect { rect: Tween::from(Rect::new(xe0 - stroke.min(xe0 - x0), y0, xe0, y1)), radius: 0.0, ink: cap });
     }
     if place == Place::After
@@ -1811,7 +1814,8 @@ fn axis_marks(c: &Context<'_, '_>, step: widget_core::date_axis::Step, chip: Opt
     }
     let geo = c.geo;
     let mut out = Vec::new();
-    let all: Vec<Tick> = ticks(c.window, step, geo.plot, geo.compact, cx);
+    let sliding = c.state.zoom.is_none() && matches!(c.model.spec.0.scope, crate::model::Scope::Trailing(_));
+    let all: Vec<Tick> = ticks(c.window, step, geo.plot, (geo.compact, sliding), cx);
     let hair = cx.hairline();
     let minor = faded(cx.ink(st.tick_grid), st.minor_grid_opacity);
     let rule = (c.data(c.window.start), c.data(c.window.end));
@@ -1885,7 +1889,7 @@ fn date_chip(c: &Context<'_, '_>, prior: Option<&DateChip>) -> Option<DateChip> 
         return None;
     }
     let room = Rect::new(geo.plot.0, geo.axis.y0, geo.plot.1, geo.axis.y1);
-    Some(widget_core::date_chip::place(c.model.hour, !geo.compact, x, room, prior, c.cx))
+    Some(widget_core::date_chip::place(c.model.hour, true, x, room, prior, c.cx))
 }
 
 fn playhead_marks(c: &Context<'_, '_>, chip: Option<&DateChip>, placed: &[Placed], scroll: f32) -> Vec<Mark> {

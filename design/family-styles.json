@@ -612,6 +612,7 @@
   "markerIconGap": 21,
   "plotRightPad": 24,
   "endLabelMinColumn": 56,
+  "endLabelMaxRatio": 0.34,
   "endLabelOffset": 19,
   "endLabelOverhang": 4,
   "endLabelArt": 24,

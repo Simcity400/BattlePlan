@@ -176,7 +176,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
     let lane = (!l.markers.is_empty() || !l.marker_gaps.is_empty()).then(|| {
         let key = Key::of((l.stacked.ns, "marker-lane"));
         out.project(Projection { x: Some(window(l, l.x_origin)), ..plain(key) });
-        (key, out.b.clip(l.marker_lane))
+        (key, out.b.clip(Rect::new(l.marker_lane.x0, l.marker_lane.y0, l.body.x1, l.marker_lane.y1)))
     });
     let icons = l
         .markers
@@ -325,11 +325,12 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
             }
         }
     });
-    for (key, note) in [("month-so-far", &m.so_far), ("month-from", &m.from_note)] {
+    let notes = [("month-so-far", 0, m.so_far.as_ref()), ("month-from", 0, m.from_note.as_ref())].into_iter().chain(m.totals.iter().enumerate().map(|(i, t)| ("month-total", i, Some(t))));
+    for (key, i, note) in notes {
         if let Some(note) = note {
-            let y = (l.y_px(note.value) - st.month_so_far_gap).round();
+            let y = (l.y_px(note.value) - st.month_so_far_gap).max(l.plot.y0 - st.plot_pad_top + note.shaped.ascent).round();
             let at = Point::new((note.centre - f32::midpoint(note.shaped.width, 0.0)).max(l.plot.x0).round(), y);
-            out.b.text(Key::of((l.stacked.ns, key)), at, &note.shaped, cx.ink(st.month_so_far_ink));
+            out.b.text(Key::of((l.stacked.ns, key, i)), at, &note.shaped, cx.ink(st.month_so_far_ink));
         }
     }
     if let Some((rect, entries, placed)) = &l.legend {
@@ -554,10 +555,10 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     if l.lines.iter().any(|line| line.head.is_some() && line.tail.is_none()) {
         out.group(Key::of((l.stacked.ns, "g", "head")), stamps.head, |out| heads(l, &slots, out));
     }
+    out.b.set_clip(ClipId::WIDGET);
     if !slots.rules.is_empty() {
         out.group(Key::of((l.stacked.ns, "g", "rules")), stamps.markers, |out| rules(l, &slots.rules, cx, out));
     }
-    out.b.set_clip(ClipId::WIDGET);
     if !slots.dots.is_empty() {
         out.group(Key::of((l.stacked.ns, "g", "dots")), stamps.dots, |out| dots(l, &slots, cx, out));
     }
@@ -582,6 +583,14 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
             });
             out.group(Key::of((l.stacked.ns, "g", "label", e.key.as_str())), e.stamp, |out| label(e, *slot, l.stacked, cx, out));
         }
+    }
+    if let Some(more) = l.label_more.as_ref().filter(|_| cx.styles.time_chart.show_end_labels) {
+        out.group(Key::of((l.stacked.ns, "g", "label-more")), more.stamp, |out| {
+            out.still();
+            out.owned(ChartTarget::LabelMore, label_reach(cx), |out| {
+                out.b.text(Key::of((l.stacked.ns, "label-more")), Point::new(more.rect.x0.round(), baseline(more.rect.y0, more.rect.height(), &more.text)), &more.text, cx.ink(cx.styles.legend.ink));
+            });
+        });
     }
     if let Some((rect, entries, placed)) = &l.legend {
         out.group(Key::of((l.stacked.ns, "g", "legend")), stamps.legend, |out| legend_entries(out, l.stacked.ns, *rect, entries, placed, l.placed, cx));
@@ -747,14 +756,14 @@ fn rules(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
                 out.b.line(k.child(("rule", at)), (Point::new(0.0, y0), Point::new(0.0, y1)), st.rule_stroke, ink);
             }
             if let Some(label) = &m.label {
-                out.b.text(k.child("label"), Point::new(st.rule_label_gap, (plot.y0 + st.rule_label_gap + label.ascent).round()), label, m.ink);
+                out.b.text(k.child("label"), Point::new(st.rule_label_gap, (plot.y0 - st.rule_label_gap - label.descent).round()), label, m.ink);
             }
         });
     }
 }
 
 fn sample_x(e: &EndLabel, cx: &Ctx<'_>) -> f32 {
-    if e.art.is_some() { cx.styles.time_chart.end_label_art } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * (1 + e.also.len()) as f32 }
+    if e.art.is_some() { cx.styles.time_chart.end_label_art * (1 + e.flags.len()) as f32 } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * (1 + e.also.len()) as f32 }
 }
 
 fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
@@ -781,14 +790,17 @@ fn who_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTa
     let h = cx.styles.time_chart.end_label_height;
     let k = Key::of((ns, "label-marks", e.key.as_str()));
     let row = (-f32::midpoint(h, 0.0), h);
-    if let Some(a) = &e.art {
-        let r = Rect::from_size(0.0, (-f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
-        if e.opacity < 1.0 {
-            widget_core::art::art_toned(out, k.child("art"), r, a, widget_core::art::flag_radius(cx), widget_core::flag::Tone { grey: 0.0, opacity: e.opacity }, cx);
-        } else if e.name.is_some() {
-            flag(out, k.child("art"), r, a, cx);
-        } else {
-            flag_alone(out, k.child("art"), r, a, cx);
+    if let Some(first) = &e.art {
+        for (n, a) in std::iter::once(first).chain(&e.flags).enumerate() {
+            let r = Rect::from_size(cx.styles.time_chart.end_label_art * n as f32, (-f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
+            let key = if n == 0 { k.child("art") } else { k.child(("art", n)) };
+            if e.opacity < 1.0 {
+                widget_core::art::art_toned(out, key, r, a, widget_core::art::flag_radius(cx), widget_core::flag::Tone { grey: 0.0, opacity: e.opacity }, cx);
+            } else if e.name.is_some() {
+                flag(out, key, r, a, cx);
+            } else {
+                flag_alone(out, key, r, a, cx);
+            }
         }
     } else {
         let sw = cx.styles.legend.swatch;
@@ -1649,6 +1661,9 @@ pub fn drawn(model: &TimeChartModel, l: &ChartLayout) -> Vec<Drawn> {
     }
     for e in &l.labels {
         add(e.key.as_str(), "end label", e.shown);
+        for k in &e.with {
+            add(k.as_str(), "end label", e.shown);
+        }
     }
     for g in &l.gaps {
         add(g.key.as_str(), "gap", Shown::Missing);
