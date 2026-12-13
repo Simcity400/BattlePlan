@@ -656,7 +656,10 @@ pub fn scope(options: &Options, labels: &Labels) -> String {
 }
 
 pub fn scope_on(options: &Options, labels: &Labels, hour: i32) -> String {
-    format!("{} \u{b7} {}", scope(options, labels), widget_data::date::format_day(hour))
+    match hour {
+        crate::stamp::UNSTAMPED => scope(options, labels),
+        hour => format!("{} \u{b7} {}", scope(options, labels), widget_data::date::format_day(hour)),
+    }
 }
 
 const EVERY_COUNTRY: &str = "Every Country";

@@ -930,7 +930,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         })
     };
     assert_eq!(tip(&model, bridge, "Lifecycle").as_deref(), Some("30-day timer \u{b7} 30 days left"), "a running decision's lifecycle line");
-    assert_eq!(tip(&model, bridge, "Content Identity").as_deref(), Some("synth_dec_bridge"));
+    assert_eq!(tip(&model, bridge, "Content Identity"), None, "a card names no developer identity");
     assert_eq!(tip(&model, bridge, "Failure Observed"), None);
     assert!(model.column("view").is_none() && model.rows().info(bridge).detail.is_none(), "a decision row opens no popup: the row and its hover already show the decision");
     assert!(model.rows().info(model.rows().position(&RowKey::from("1-0/0")).unwrap()).detail.is_none(), "an event of a decision opens nothing");
@@ -964,7 +964,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         (native_politics::feed_view::DETAIL, false, false, Ok("Spring Floods"), Ok("Waters rise across the basin."), vec![(Ok("Build levees".to_owned()), true)], true),
         "the row opens the game's event window, as the Event Feed does, with the chosen option and no claim about the options offered"
     );
-    assert_eq!(tip(&model, flood, "Content Identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
+    assert_eq!(tip(&model, flood, "Content Identity"), None, "a card names no developer identity");
     assert_eq!(info(&model, flood).hour, Some(1), "the event's card is dated when it fired, the row's own date, never when it was resolved");
     let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
     assert!(
