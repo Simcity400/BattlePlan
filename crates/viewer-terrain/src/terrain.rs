@@ -95,25 +95,10 @@ fn steps_for_viewport(
     blocks: [usize; 2],
     eye: [f32; 3],
     copies: &[f32],
-    viewport: [u32; 2],
-    map: [u32; 2],
+    _viewport: [u32; 2],
+    _map: [u32; 2],
 ) -> Vec<u8> {
-    if viewport[1] >= 720 {
-        return steps(blocks, eye, copies);
-    }
-    let scale = (viewport[1].max(1) as f32 / 900.0).clamp(0.125, 1.0);
-    let extra = ((900.0 / viewport[1].max(1) as f32).log2().floor() as usize).min(2);
-    let mut distances = Vec::with_capacity(LOD_DISTANCES.len() + extra);
-    distances.extend(LOD_DISTANCES.iter().map(|d| d * scale));
-    for level in 0..extra {
-        let step = 1u32 << (LOD_DISTANCES.len() + 1 + level);
-        if map.iter().all(|n| n.is_multiple_of(step)) {
-            distances.push(LOD_DISTANCES[LOD_DISTANCES.len() - 1] * (1u32 << (level + 1)) as f32 * scale);
-        } else {
-            break;
-        }
-    }
-    steps_with_distances(blocks, eye, copies, &distances)
+    steps(blocks, eye, copies)
 }
 
 fn steps(blocks: [usize; 2], eye: [f32; 3], copies: &[f32]) -> Vec<u8> {
@@ -433,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn steps_for_viewport_coarsens_embedded_viewports_and_preserves_full_height() {
+    fn steps_for_viewport_preserves_full_terrain_detail_at_every_viewport_size() {
         let blocks = [88, 32];
         let eye = [2816.0, 3000.0, 1024.0];
         let copies = [0.0];
@@ -441,9 +426,6 @@ mod tests {
         let full = steps(blocks, eye, &copies);
         assert_eq!(steps_for_viewport(blocks, eye, &copies, [1920, 1080], map), full);
         assert_eq!(steps_for_viewport(blocks, eye, &copies, [1280, 720], map), full);
-        let embedded = steps_for_viewport(blocks, eye, &copies, [415, 214], map);
-        assert_eq!(embedded.len(), full.len());
-        assert!(embedded.iter().copied().max().unwrap_or(0) > full.iter().copied().max().unwrap_or(0));
-        assert!(embedded.iter().zip(&full).all(|(&e, &f)| e >= f));
+        assert_eq!(steps_for_viewport(blocks, eye, &copies, [415, 214], map), full);
     }
 }

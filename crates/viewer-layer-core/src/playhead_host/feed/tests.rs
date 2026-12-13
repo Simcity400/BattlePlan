@@ -21,14 +21,30 @@ type Held = BTreeMap<(usize, u128), Vec<String>>;
 
 struct Digest {
     tables: Vec<(TableId, usize)>,
+    hourly: bool,
     held: Held,
     standing: Vec<String>,
     stale: bool,
+    gate: Option<(std::sync::mpsc::Sender<()>, Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>)>,
 }
 
 impl Digest {
     fn new(tables: &[TableId]) -> Self {
-        Self { tables: tables.iter().map(|&table| (table, table.schema().len())).collect(), held: Held::new(), standing: Vec::new(), stale: false }
+        Self { tables: tables.iter().map(|&table| (table, table.schema().len())).collect(), hourly: false, held: Held::new(), standing: Vec::new(), stale: false, gate: None }
+    }
+
+    fn gated(tables: &[TableId]) -> (Self, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut digest = Self::new(tables);
+        digest.gate = Some((entered_tx, Arc::new(std::sync::Mutex::new(release_rx))));
+        (digest, entered_rx, release_tx)
+    }
+
+    fn gated_hourly(tables: &[TableId]) -> (Self, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (mut digest, entered, release) = Self::gated(tables);
+        digest.hourly = true;
+        (digest, entered, release)
     }
 
     fn read(&mut self, mirrors: &Mirrors) {
@@ -63,6 +79,9 @@ impl Layer for Digest {
     fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> std::io::Result<()> {
         for &(table, width) in &self.tables {
             inputs.table(table, true)?;
+            if self.hourly {
+                inputs.hourly(table)?;
+            }
             for column in 0..width {
                 inputs.index(table, column)?;
             }
@@ -71,6 +90,10 @@ impl Layer for Digest {
     }
 
     fn compose(&mut self, mirrors: &Mirrors) -> std::io::Result<()> {
+        if let Some((entered, release)) = &self.gate {
+            let _ = entered.send(());
+            let _ = release.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
+        }
         self.read(mirrors);
         self.stale = false;
         Ok(())
@@ -560,21 +583,28 @@ fn non_due_pace_ready_views_reader_does_not_hold_applied_or_late_run_while_playi
 fn manual_look_ahead_serves_playing_grid_steps_without_synchronous_reads() {
     let mut rng = Rng::new(75);
     let tables = some_plain(&mut rng, 4);
-    let campaign = plain_campaign(76, &tables, HOURS);
+    let expected_stride = super::super::ahead::stride(1440.0, viewer_runtime::display_refresh::hz().unwrap_or(60.0).min(60.0));
+    let hours = (expected_stride as u32 * 6 + 16).max(HOURS);
+    let campaign = plain_campaign(76, &tables, hours);
     let mut theirs = older(&campaign, &tables);
     let mut ours = over_reader(&campaign, campaign.reader.clone(), campaign.line.clone(), &tables);
     ours.reader_feed_mut().unwrap().enable_manual_ahead();
-    ours.anchor(23, false, 0.0, true);
-    ours.catch_up(23).unwrap();
-    ours.anchor(47, true, 1440.0, false);
-    ours.frame(47).unwrap();
+    ours.anchor(0, true, 1440.0, false);
+    let stride = ours.reader_feed().unwrap().clock().stride();
+    let start = stride - 1;
+    let first = start + stride;
+    ours.anchor(start, false, 0.0, true);
+    ours.catch_up(start).unwrap();
+    ours.anchor(first, true, 1440.0, false);
+    ours.frame(first).unwrap();
     let sync_before = ours.reader_feed().unwrap().sync_reads();
     let mut pumped = 0;
     while ours.reader_feed_mut().unwrap().pump_ahead() {
         pumped += 1;
     }
     assert!(pumped >= 3, "manual worker prepared steps ahead: {pumped}");
-    for target in [71, 95, 119] {
+    let targets = [first + stride, first + stride * 2, first + stride * 3];
+    for target in targets {
         ours.anchor(target, true, 1440.0, false);
         ours.frame(target).unwrap();
         seek(&mut theirs, target);
@@ -582,14 +612,16 @@ fn manual_look_ahead_serves_playing_grid_steps_without_synchronous_reads() {
     }
     assert_eq!(ours.reader_feed().unwrap().sync_reads(), sync_before, "grid steps pulled from look-ahead ran zero synchronous reads");
     assert_eq!(ours.reader_feed().unwrap().ahead_hits(), 3, "all three grid steps hit look-ahead");
-    ours.anchor(119, false, 1440.0, false);
-    ours.frame_still(119).unwrap();
+    let pause_at = targets[2];
+    ours.anchor(pause_at, false, 1440.0, false);
+    ours.frame_still(pause_at).unwrap();
     assert!(!ours.reader_feed_mut().unwrap().pump_ahead(), "a paused map prepares no further steps");
     assert_eq!(campaign.reader.memory().followed_own, 0, "a still picture has no advancing cursors");
-    ours.anchor(143, true, 1440.0, false);
-    ours.frame(143).unwrap();
-    seek(&mut theirs, 143);
-    same(&campaign, &ours, &theirs, &tables, 143, "resumed from pause");
+    let resumed = pause_at + stride;
+    ours.anchor(resumed, true, 1440.0, false);
+    ours.frame(resumed).unwrap();
+    seek(&mut theirs, resumed);
+    same(&campaign, &ours, &theirs, &tables, resumed, "resumed from pause");
 }
 
 #[test]
@@ -630,4 +662,231 @@ fn a_still_map_keeps_the_recorded_engagement_history_without_its_advancing_curso
     secondary.fill(&reader, feed.tables().line(), 0, 0, &recording::Generation::new(0), None).unwrap();
     assert!(secondary.history().recording_player(0, 0, 7));
     assert_eq!(reader.memory().followed_own, 0, "a separate history lookup does not restart the map's cursors");
+}
+
+#[test]
+fn late_high_speed_reads_boost_stride_reconfigure_look_ahead_and_pausing_restores_it() {
+    let mut rng = Rng::new(79);
+    let tables = some_plain(&mut rng, 4);
+    let expected_base = super::super::ahead::stride(1440.0, viewer_runtime::display_refresh::hz().unwrap_or(60.0).min(60.0));
+    let expected_step1 = super::super::ahead::boosted_stride(expected_base, 1);
+    let hours = (expected_step1 as u32 * 3 + 16).max(HOURS);
+    let last_hour = hours as Hour - 1;
+    let campaign = plain_campaign(80, &tables, hours);
+    let ticking = Arc::new(Ticking::past_every_deadline(Duration::from_secs(3600)));
+    let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
+    let mut ours = over_reader(&campaign, reader, line, &tables);
+    ours.reader_feed_mut().unwrap().enable_manual_ahead();
+    ours.anchor(5, false, 0.0, true);
+    ours.catch_up(5).unwrap();
+    ours.anchor(5, true, 1440.0, false);
+    let base = ours.reader_feed().unwrap().clock().stride();
+    let step1 = super::super::ahead::boosted_stride(base, 1);
+    let step2 = super::super::ahead::boosted_stride(base, 2);
+    let first_late = super::super::ahead::next_grid(5, base, last_hour).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), base);
+    ours.anchor(first_late, true, 1440.0, false);
+    ours.frame_playing(first_late).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), step1, "a late read at 1440 h/s steps stride up for weak hardware");
+    assert!(ours.reader_feed_mut().unwrap().pump_ahead(), "look-ahead is reconfigured immediately on the boosted stride");
+    let target = super::super::ahead::next_grid(5, step1, last_hour).unwrap();
+    let sync_before = ours.reader_feed().unwrap().sync_reads();
+    let hits_before = ours.reader_feed().unwrap().ahead_hits();
+    ours.anchor(target, true, 1440.0, false);
+    ours.frame_playing(target).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().sync_reads(), sync_before, "boosted look-ahead serves the recovered step without a synchronous read");
+    assert_eq!(ours.reader_feed().unwrap().ahead_hits(), hits_before + 1, "the boosted look-ahead step hits");
+    let missed = super::super::ahead::next_grid(target, step1, last_hour).unwrap();
+    ours.anchor(missed, true, 1440.0, false);
+    ours.frame_playing(missed).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), step2, "another late read steps stride up again");
+    ours.anchor(missed, false, 1440.0, false);
+    ours.frame_still(missed).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), base, "pausing restores the base stride");
+}
+
+#[test]
+fn partial_high_speed_read_recovers_through_boosted_look_ahead_with_exact_state() {
+    let mut rng = Rng::new(81);
+    let tables = some_plain(&mut rng, 2);
+    let (a, b) = (tables[0], tables[1]);
+    let expected_base = super::super::ahead::stride(1440.0, viewer_runtime::display_refresh::hz().unwrap_or(60.0).min(60.0));
+    let expected_step1 = super::super::ahead::boosted_stride(expected_base, 1);
+    let hours = (expected_step1 as u32 * 2 + 16).max(HOURS);
+    let last_hour = hours as Hour - 1;
+    let campaign = plain_campaign(82, &tables, hours);
+    let ticking = Arc::new(Ticking::new(Duration::from_secs(3600)));
+    let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
+    let mut theirs = older(&campaign, &tables);
+    let mut ours = over_reader(&campaign, reader.clone(), line.clone(), &tables);
+    ours.reader_feed_mut().unwrap().enable_manual_ahead();
+    ours.anchor(5, false, 0.0, true);
+    ours.catch_up(5).unwrap();
+    ours.anchor(5, true, 1440.0, false);
+    let base = ours.reader_feed().unwrap().clock().stride();
+    let step1 = super::super::ahead::boosted_stride(base, 1);
+    let partial_target = super::super::ahead::next_grid(5, base, last_hour).unwrap();
+    let mut warm = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
+    warm.declare(&whole_reads(&campaign, a));
+    assert!(warm.read(partial_target, &recording::Generation::new(0), None).is_ok());
+    let _ = ticking.now();
+    ours.anchor(partial_target, true, 1440.0, false);
+    ours.frame_playing(partial_target).unwrap();
+    assert_eq!(ours.applied(), Some(5), "partial read keeps applied at the oldest essential table");
+    assert_eq!(ours.reader_feed().unwrap().tables().behind(), std::collections::BTreeSet::from([b.index()]), "only table b timed out");
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), step1, "partial read steps stride up");
+    assert!(ours.reader_feed_mut().unwrap().pump_ahead(), "boosted look-ahead builds a recovery snapshot from the consistent cursor");
+    let recovered = super::super::ahead::next_grid(5, step1, last_hour).unwrap();
+    let sync_before = ours.reader_feed().unwrap().sync_reads();
+    let hits_before = ours.reader_feed().unwrap().ahead_hits();
+    ours.anchor(recovered, true, 1440.0, false);
+    ours.frame_playing(recovered).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().sync_reads(), sync_before, "boosted look-ahead recovers without a synchronous read");
+    assert_eq!(ours.reader_feed().unwrap().ahead_hits(), hits_before + 1, "recovery consumes the snapshot look-ahead step");
+    seek(&mut theirs, recovered);
+    same(&campaign, &ours, &theirs, &tables, recovered, "partial-read recovery matches exact campaign state");
+}
+
+#[test]
+fn partial_backward_scrub_uses_worker_and_forward_cancel_requeues_without_stranding() {
+    let mut rng = Rng::new(83);
+    let tables = some_plain(&mut rng, 2);
+    let (a, b) = (tables[0], tables[1]);
+    let campaign = plain_campaign(84, &tables, HOURS);
+    let ticking = Arc::new(Ticking::new(Duration::from_secs(3600)));
+    let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
+    let (first, last) = (line.stretches.first().unwrap().first, line.stretches.last().unwrap().last);
+    let clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(reader.clone(), line.clone(), Arc::clone(&campaign.kinds), None);
+    let (layer_a, entered_a, release_a) = Digest::gated(&[a]);
+    let layers: Vec<Box<dyn Layer>> = vec![Box::new(layer_a), Box::new(Digest::new(&[b]))];
+    let mut partial: MapSide = MapSide::on_reader(clock, source, 0, None, layers, View::default(), OrdersPolicy::Bounded).unwrap();
+
+    let start = 120;
+    partial.anchor(start, false, 0.0, true);
+    let start_frame = partial.frame_still(start).unwrap();
+    if start_frame.composing {
+        entered_a.recv_timeout(Duration::from_secs(5)).unwrap();
+        release_a.send(()).unwrap();
+    }
+    partial.catch_up(start).unwrap();
+    assert_eq!(partial.applied(), Some(start));
+
+    let back = 60;
+    let mut warm = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
+    warm.declare(&whole_reads(&campaign, a));
+    assert!(warm.read(back, &recording::Generation::new(0), None).is_ok());
+    let _ = ticking.now();
+    partial.anchor(back, false, 0.0, false);
+    let partial_back = partial.frame_still(back).unwrap();
+    assert!(partial_back.composing, "partial backward scrub routes recomposition to the cancellable worker");
+    entered_a.recv_timeout(Duration::from_secs(5)).unwrap();
+    release_a.send(()).unwrap();
+    drop(partial);
+
+    let clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let (gated_a, entered, release) = Digest::gated(&[a]);
+    let layers: Vec<Box<dyn Layer>> = vec![Box::new(gated_a), Box::new(Digest::new(&[b]))];
+    let mut ours = MapSide::on_reader(clock, source, 0, None, layers, View::default(), OrdersPolicy::Bounded).unwrap();
+    let mut theirs_a = older(&campaign, &[a]);
+    let mut theirs_b = older(&campaign, &[b]);
+
+    ours.anchor(start, false, 0.0, true);
+    let init = ours.frame_still(start).unwrap();
+    if init.composing {
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        release.send(()).unwrap();
+    }
+    ours.catch_up(start).unwrap();
+    assert_eq!(ours.applied(), Some(start));
+
+    ours.anchor(back, false, 0.0, true);
+    let back_frame = ours.frame_still(back).unwrap();
+    assert!(back_frame.composing, "backward scrub launches worker compose");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let forward = 80;
+    ours.anchor(forward, false, 0.0, true);
+    let _ = ours.frame_still(forward).unwrap();
+    release.send(()).unwrap();
+    let mut superseded_seen = false;
+    let mut requeued = false;
+    for _ in 0..10_000 {
+        let frame = ours.frame_still(forward).unwrap();
+        superseded_seen |= frame.superseded;
+        if superseded_seen && frame.resets > 0 {
+            requeued = true;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(superseded_seen, "backward worker compose was cancelled when scrubbing forward");
+    assert!(requeued, "cancelled backward compose requeued replacement compose");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    release.send(()).unwrap();
+    ours.catch_up(forward).unwrap();
+    assert_eq!(ours.applied(), Some(forward), "forward replacement hour applied cleanly");
+    assert!(ours.parts().is_some(), "cancelling backward compose does not leave the map stranded");
+    seek(&mut theirs_a, forward);
+    seek(&mut theirs_b, forward);
+    assert_eq!(digest_of(&ours, 0), digest(&theirs_a), "cancelled layer recomposed against replacement forward mirrors");
+    assert_eq!(digest_of(&ours, 1), digest(&theirs_b), "sibling layer matches replacement forward mirrors");
+}
+
+#[test]
+fn cancelling_a_selective_forward_compose_preserves_sibling_deltas() {
+    let mut rng = Rng::new(85);
+    let tables = some_plain(&mut rng, 2);
+    let (a, b) = (tables[0], tables[1]);
+    let campaign = plain_campaign(86, &tables, HOURS);
+    let (first, last) = (campaign.line.stretches.first().unwrap().first, campaign.line.stretches.last().unwrap().last);
+    let clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let (gated_a, entered, release) = Digest::gated_hourly(&[a]);
+    let layers: Vec<Box<dyn Layer>> = vec![Box::new(gated_a), Box::new(Digest::new(&[b]))];
+    let mut ours: MapSide = MapSide::on_reader(clock, source, 0, None, layers, View::default(), OrdersPolicy::Bounded).unwrap();
+    let mut theirs_a = older(&campaign, &[a]);
+    let mut theirs_b = older(&campaign, &[b]);
+
+    ours.anchor(0, false, 0.0, true);
+    let init = ours.frame_still(0).unwrap();
+    if init.composing {
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        release.send(()).unwrap();
+    }
+    ours.catch_up(0).unwrap();
+    assert_eq!(ours.applied(), Some(0));
+
+    let mid = 60;
+    ours.anchor(mid, false, 0.0, true);
+    let mid_frame = ours.frame_still(mid).unwrap();
+    assert!(mid_frame.composing, "a >48h forward seek resets the hourly layer selectively onto the compose worker");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let final_hour = 80;
+    ours.anchor(final_hour, false, 0.0, true);
+    let _ = ours.frame_still(final_hour).unwrap();
+    release.send(()).unwrap();
+    let mut superseded_seen = false;
+    let mut requeued = false;
+    for _ in 0..10_000 {
+        let frame = ours.frame_still(final_hour).unwrap();
+        superseded_seen |= frame.superseded;
+        if superseded_seen && frame.resets > 0 {
+            requeued = true;
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(superseded_seen, "selective forward compose was cancelled by the second forward seek");
+    assert!(requeued, "cancelled selective forward compose requeued replacement compose");
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    release.send(()).unwrap();
+    ours.catch_up(final_hour).unwrap();
+    assert_eq!(ours.applied(), Some(final_hour));
+    seek(&mut theirs_a, final_hour);
+    seek(&mut theirs_b, final_hour);
+    assert_eq!(digest_of(&ours, 0), digest(&theirs_a), "hourly layer matches the final forward hour");
+    assert_eq!(digest_of(&ours, 1), digest(&theirs_b), "independent sibling layer did not drop its replacement delta");
 }

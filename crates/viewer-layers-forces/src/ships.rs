@@ -569,7 +569,7 @@ pub struct Ships {
     in_province: HashMap<u32, Vec<u64>>,
     dirty: Dirty,
     figures: Dirty,
-    camera: Option<(Placement, [u32; 2])>,
+    camera: Option<(Placement, [u32; 2], viewer_gpu::camera::Projection)>,
     admission: Option<Admission>,
     nearby: Option<Admission>,
     camera_dirty: bool,
@@ -827,9 +827,15 @@ impl Ships {
         self.camera_dirty = false;
         self.touched += 1;
         let (size, defines) = self.naval.map();
-        let camera = self.camera.filter(|(_, viewport)| *viewport != [0, 0]);
-        self.admission = camera.map(|(placement, viewport)| Admission::new(placement.on(size, defines), viewport));
-        self.nearby = camera.map(|(placement, viewport)| {
+        let camera = self.camera.filter(|(_, viewport, _)| *viewport != [0, 0]);
+        self.admission = camera.map(|(placement, viewport, projection)| {
+            let mut defines = defines;
+            defines.projection = projection;
+            Admission::new(placement.on(size, defines), viewport)
+        });
+        self.nearby = camera.map(|(placement, viewport, projection)| {
+            let mut defines = defines;
+            defines.projection = projection;
             let eye = placement.on(size, defines);
             Admission::padded(eye, viewport, eye.height)
         });
@@ -1239,7 +1245,7 @@ impl Layer for Ships {
     }
 
     fn placed(&mut self, view: &View) -> Option<u64> {
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;
@@ -1253,7 +1259,7 @@ impl Layer for Ships {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;

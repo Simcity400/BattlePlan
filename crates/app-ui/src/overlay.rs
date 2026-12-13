@@ -417,7 +417,9 @@ impl Overlay {
                 }
                 if response.drag_stopped() {
                     self.scrubbing = false;
-                    app(acts, AppEvent::Playback(PlaybackEvent::ScrubEnd));
+                    if !response.clicked() {
+                        app(acts, AppEvent::Playback(PlaybackEvent::ScrubEnd));
+                    }
                 }
                 let mut sought = None;
                 if response.clicked()

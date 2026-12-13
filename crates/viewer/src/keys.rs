@@ -45,6 +45,16 @@ impl Chord {
         }
     }
 
+    pub fn pressed_or_repeat_by(&self, event: &egui::Event) -> bool {
+        match event {
+            egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+                let key = logical(*key, *physical_key);
+                key == self.key && modifiers.ctrl == self.ctrl && modifiers.alt == self.alt && (symbol(key) || modifiers.shift == self.shift) && !modifiers.mac_cmd
+            }
+            _ => false,
+        }
+    }
+
     pub fn names(&self) -> Vec<egui::Key> {
         if self.key == egui::Key::Plus { vec![egui::Key::Plus, egui::Key::Equals] } else { vec![self.key] }
     }
@@ -151,6 +161,11 @@ impl Keys {
     pub fn pressed(&self, id: &str, events: &[egui::Event]) -> bool {
         let chords = self.chords(id);
         events.iter().any(|event| chords.iter().any(|chord| chord.pressed_by(event)))
+    }
+
+    pub fn pressed_or_repeat(&self, id: &str, events: &[egui::Event]) -> bool {
+        let chords = self.chords(id);
+        events.iter().any(|event| chords.iter().any(|chord| chord.pressed_or_repeat_by(event)))
     }
 
     pub fn pressed_or_authored(&self, id: &str, authored: Option<&Chord>, event: &egui::Event) -> bool {

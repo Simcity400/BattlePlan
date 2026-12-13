@@ -535,7 +535,12 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
     assert!(opened.is_empty(), "opening the popover changes nothing: {opened:?}");
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     let switches: Vec<String> = chrome.tree().into_iter().filter(|node| node.role == "Switch").filter_map(|node| node.label).collect();
-    assert_eq!(switches, [FOG_OF_WAR, "Day/Night Cycle", "Weather Effects", "Country Names", "City Names", "Battle Plans", "NATO Counters"], "exactly the seven switches, in order");
+    assert_eq!(
+        switches,
+        [FOG_OF_WAR, "Day/Night Cycle", "Weather Effects", "Country Names", "City Names", "Battle Plans", "NATO Counters", "Match The Game’s Map Scale"],
+        "exactly the eight switches, in order"
+    );
+    assert!(node_by_label(&chrome, "Map Interface Scale").is_some(), "Map Interface Scale slider is shown");
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "then All Map Settings…");
     for gone in ["Anti-aliasing", "Counters Shown For", "Advanced", "Sound", "Visual Mods", "Shadows"] {
         assert!(node_by_label(&chrome, gone).is_none(), "{gone} lives only in Settings › Map");
@@ -547,6 +552,19 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
     apply_acts(&mut app, acts);
     assert!(!app.settings().value().map.fog, "the popover writes the same global value as Settings › Map");
     assert_eq!(app.map_options(), ViewerOptions { fog: false, ..picked }, "and the map is given it without losing its picked mode");
+    let _ = run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(app.settings().value().map.map_scale.is_some(), "map scale starts manual by default");
+    let match_scale = chrome.tree().into_iter().find(|node| node.role == "Switch" && node.label.as_deref() == Some("Match The Game’s Map Scale")).map(|node| node.id).expect("Match The Game’s Map Scale");
+    let toggle_scale = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: match_scale, data: None });
+    let scale_acts = run_chrome(&mut chrome, &app, None, vec![toggle_scale]);
+    apply_acts(&mut app, scale_acts);
+    assert!(app.settings().value().map.map_scale.is_none(), "turning on Match The Game’s Map Scale follows the game");
+    let _ = run_chrome(&mut chrome, &app, None, Vec::new());
+    let match_scale = chrome.tree().into_iter().find(|node| node.role == "Switch" && node.label.as_deref() == Some("Match The Game’s Map Scale")).map(|node| node.id).expect("Match The Game’s Map Scale");
+    let toggle_scale = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: match_scale, data: None });
+    let scale_acts = run_chrome(&mut chrome, &app, None, vec![toggle_scale]);
+    apply_acts(&mut app, scale_acts);
+    assert!(app.settings().value().map.map_scale.is_some(), "turning off Match The Game’s Map Scale restores manual scale");
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "the popover stays open after a switch");
     let all = click_node(&chrome, ALL_MAP_SETTINGS);

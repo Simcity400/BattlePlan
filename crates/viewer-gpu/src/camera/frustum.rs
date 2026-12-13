@@ -7,7 +7,7 @@ pub const OBJECT_TOP: f32 = 70.0;
 
 pub fn corners(camera: &Camera, viewport: [u32; 2], near: f32, far: f32) -> [[f32; 3]; 8] {
     let [right, up, forward] = camera.axes();
-    let lens = camera.lens();
+    let lens = camera.lens_for(viewport);
     let tangent_y = (lens.fov_y * 0.5).tan();
     let tangent_x = tangent_y * viewport[0].max(1) as f32 / viewport[1].max(1) as f32;
     let eye = camera.eye();
@@ -30,7 +30,7 @@ pub fn corners(camera: &Camera, viewport: [u32; 2], near: f32, far: f32) -> [[f3
 
 pub fn turned_corners(camera: &Camera, viewport: [u32; 2], near: f32, far: f32, turn: f32) -> Option<[[f32; 3]; 8]> {
     let [right, up, forward] = camera.axes();
-    let tangent_y = (camera.lens().fov_y * 0.5).tan();
+    let tangent_y = (camera.lens_for(viewport).fov_y * 0.5).tan();
     let tangent_x = tangent_y * viewport[0].max(1) as f32 / viewport[1].max(1) as f32;
     let secant = (1.0 + tangent_x * tangent_x + tangent_y * tangent_y).sqrt();
     let cosine = 1.0 / secant;

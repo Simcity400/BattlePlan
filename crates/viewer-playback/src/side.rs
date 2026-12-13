@@ -816,7 +816,7 @@ fn advance(shared: &Shared) {
                     turn = wait(shared, turn);
                     continue;
                 }
-                if turn.side.composing()
+                if turn.side.worker_composing()
                     && !viewpoint
                     && turn.answered == Some((ask.serial, head))
                     && !turn.side.compose_ready()

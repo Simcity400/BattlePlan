@@ -349,6 +349,8 @@ impl PreparedLand {
             hovered[*a]
                 .cmp(&hovered[*b])
                 .then_with(|| depth(groups[*b].anchor).total_cmp(&depth(groups[*a].anchor)))
+                .then_with(|| groups[*a].members.first().cmp(&groups[*b].members.first()))
+                .then_with(|| a.cmp(b))
         });
         let mut ordinal = 0;
         let navy_size = inputs.navy_size();
