@@ -712,7 +712,12 @@ fn markers(l: &ChartLayout, lane_slot: Key, icons: &[Key], cx: &Ctx<'_>, out: &m
         let y = lane.centre().y;
         let x = m.at - l.x_origin;
         owned(l, out, ChartTarget::Marker(m.key.clone()), reach, |out| {
-            out.b.line(Key::of((l.stacked.ns, "marker", m.key.as_str())), (Point::new(x, y - f32::midpoint(tick, 0.0)), Point::new(x, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
+            let key = Key::of((l.stacked.ns, "marker", m.key.as_str()));
+            out.b.line(key, (Point::new(x, y - f32::midpoint(tick, 0.0)), Point::new(x, y + f32::midpoint(tick, 0.0))), cx.stroke(scene_style::StrokeRole::Axis), m.colour);
+            if let Some(count) = &m.count {
+                let gap = (st.marker_icon_gap - st.marker_icon).max(0.0);
+                out.b.text(key.child("count"), Point::new(x + f32::midpoint(tick, 0.0) + gap, widget_core::ctx::baseline(lane.y0, lane.height(), count)), count, cx.ink(st.marker_label_ink));
+            }
         });
     }
     for (m, slot) in l.markers.iter().filter(|m| m.icon.is_some()).zip(icons) {

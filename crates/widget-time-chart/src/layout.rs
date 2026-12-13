@@ -1381,8 +1381,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let tag = (widget_core::art::missing(a, cx) && !a.short.is_empty()).then(|| cx.shape(&a.short, cx.styles.missing.tag_font, None).width).filter(|w| *w <= st.marker_icon + cx.styles.missing.gap);
         tag.unwrap_or(0.0).max(st.marker_icon)
     };
-    let mut last_right = f32::NEG_INFINITY;
-    let mut last_icon: Option<usize> = None;
+    let mut chains: [(f32, Option<usize>); 2] = [(f32::NEG_INFINITY, None); 2];
     let mut label_end = f32::NEG_INFINITY;
     let (lo, hi) = domain.shown_at_rest();
     let y_px = |v: f32| if hi > lo { plot.y1 - (v - lo) / (hi - lo) * plot.height() } else { plot.y1 };
@@ -1397,26 +1396,33 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let Some(row) = mt.row_at(m.row) else { continue };
             let px = plot.x0 + (at - window.0) * px_per_hour;
             let art = row.cells[art_c].art().cloned().filter(|_| !spec.ruled);
-            let wide = art.as_ref().map_or(st.marker_tick, drawn_w);
             let lane = lane_h >= st.marker_lane && !spec.ruled;
-            if lane && px - f32::midpoint(wide, 0.0) < last_right + edge_gap
-                && let Some(at) = last_icon
+            let tick = if lane_h >= st.marker_lane { st.marker_tick } else { st.marker_tick_small };
+            let wide = art.as_ref().filter(|_| lane).map_or(tick, drawn_w);
+            let folds = lane_h > 0.0 && !spec.ruled;
+            let pictured = art.is_some() && lane;
+            let near = |chain: &(f32, Option<usize>)| px - f32::midpoint(wide, 0.0) < chain.0 + edge_gap && chain.1.is_some();
+            let chain = if !pictured && near(&chains[1]) { 1 } else { usize::from(pictured) };
+            let (last_right, last_icon) = &mut chains[chain];
+            if folds && px - f32::midpoint(wide, 0.0) < *last_right + edge_gap
+                && let Some(at) = *last_icon
             {
                 let into = &mut markers[at];
                 into.folded.push(row.key.clone());
                 let count = cx.shape(&format!("+{}", into.folded.len()), st.band_label_font, None);
                 let centre = into.hit.centre().x;
-                into.hit.x1 = into.hit.x1.max(centre + f32::midpoint(st.marker_icon, 0.0) + edge_gap + count.width);
-                last_right = last_right.max(into.hit.x1);
+                let mark = if into.icon.is_some() { st.marker_icon } else { tick };
+                into.hit.x1 = into.hit.x1.max(centre + f32::midpoint(mark, 0.0) + edge_gap + count.width);
+                *last_right = last_right.max(into.hit.x1);
                 into.count = Some(count);
                 continue;
             }
             let icon = art.filter(|_| lane);
-            if icon.is_some() {
-                last_right = px + f32::midpoint(wide, 0.0);
-                last_icon = Some(markers.len());
+            if folds {
+                *last_right = px + f32::midpoint(wide, 0.0);
+                *last_icon = Some(markers.len());
             }
-            let size = if icon.is_some() { st.marker_icon } else if lane_h >= st.marker_lane { st.marker_tick } else { st.marker_tick_small };
+            let size = if icon.is_some() { st.marker_icon } else { tick };
             let title_shown = row.cells[title_c].text().map_or(Shown::Missing, |t| Shown::of(widget_core::format::format_text(t, &text_opts).look));
             let detail_shown = row.cells[detail_c].text().map(|t| Shown::of(widget_core::format::format_text(t, &text_opts).look));
             let shown = match (title_shown, detail_shown) {

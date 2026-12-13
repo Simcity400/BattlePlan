@@ -3920,6 +3920,31 @@ fn an_event_marker_flag_stands_alone_on_the_axis_so_a_failed_one_carries_its_tag
 }
 
 #[test]
+fn dense_bare_events_fold_into_counted_ticks_that_never_crowd() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 24 * 400, "Stability", Format::Integer);
+    b.line("A", who("Stability", 0)).readings([(H1936, known(1)), (H1936 + 24 * 400, known(5))]);
+    for i in 0..60 {
+        b.marker(&format!("e{i}"), H1936 + 24 * (5 + i * 6), "An event");
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 330.0, 180.0);
+    let ticks: Vec<&crate::layout::MarkerPlace> = d.layout.markers.iter().collect();
+    assert!(ticks.len() < 60 && ticks.iter().map(|t| 1 + t.folded.len()).sum::<usize>() == 60, "dense events fold, and every event is shown or counted: {} kept", ticks.len());
+    let st = &kit.styles.time_chart;
+    let half = f32::midpoint(if d.layout.marker_lane.height() >= st.marker_lane { st.marker_tick } else { st.marker_tick_small }, 0.0);
+    let gap = (st.marker_icon_gap - st.marker_icon).max(0.0);
+    let drawn = |t: &crate::layout::MarkerPlace| {
+        let x = d.layout.to_px(t.at);
+        (x - half, x + half + t.count.as_ref().map_or(0.0, |c| gap + c.width))
+    };
+    for pair in ticks.windows(2) {
+        assert!(drawn(pair[0]).1 <= drawn(pair[1]).0 + 0.5, "a kept tick and its count never run into the next: {:?} {:?}", drawn(pair[0]), drawn(pair[1]));
+    }
+    assert!(ticks.iter().any(|t| t.count.is_some()), "a tick standing for others says how many");
+}
+
+#[test]
 fn crowded_event_markers_never_overlap_their_tags_and_fold_into_one_that_names_them_all() {
     let kit = Kit::new();
     let tags = ["GER", "ITA", "FRA", "SOV", "CUB", "MEX"];
