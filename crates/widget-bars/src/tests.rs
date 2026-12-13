@@ -3964,13 +3964,14 @@ fn a_race_of_pairs_shows_both_flags_so_flags_alone_still_say_who_and_whom() {
         }
     }
     let narrow = layout_of(&kit, &m, None, 420.0, 200.0);
-    assert!(!narrow.geo.names.named() || narrow.geo.name_w <= 0.5, "a narrow race of long pair names shows the two flags alone");
+    let said: Vec<String> = ["ENG>ITA", "PHI>GER"].iter().map(|k| texts(&narrow, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ")).collect();
+    assert!(said.iter().all(|t| t.is_empty() || t.ends_with('\u{2026}') || ["United Kingdom \u{2192} Italy", "Commonwealth of the Philippines \u{2192} German Reich"].contains(&t.as_str())), "a narrow race of long pair names shows each whole, cut after a word that tells it apart, or the two flags alone: {said:?}");
     let tip = crate::tooltip(&m, &narrow, &BarTarget::Row(RowKey::from("ENG>ITA"))).unwrap();
     assert_eq!((tip.art, tip.pair_art), (Some(flag("ENG")), Some(flag("ITA"))));
 }
 
 #[test]
-fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_their_room_to_the_bars() {
+fn country_names_beside_flags_keep_a_unique_prefix_or_stand_alone_and_flags_alone_give_their_room_to_the_bars() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
@@ -3991,7 +3992,12 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         for w in [900.0, 760.0, 560.0, 420.0, 330.0, 260.0] {
             let l = layout_of(&kit, m, None, w, 260.0);
             let shown: Vec<String> = keys.iter().map(|k| said(&l, k)).collect();
-            assert!(shown.iter().all(|t| !t.contains('\u{2026}')), "at {w} px no name beside a flag is cut: {shown:?}");
+            for (k, t) in keys.iter().zip(&shown) {
+                let whole = [("VES", "Vessin"), ("KOR", "Korrland of the Upper Valleys"), ("GDW", long)].into_iter().find(|(tag, _)| tag == k).map_or("", |(_, name)| name);
+                if let Some(kept) = t.strip_suffix('\u{2026}') {
+                    assert!(!kept.is_empty() && whole.strip_prefix(kept).is_some_and(|rest| rest.starts_with(' ')), "at {w} px a name beside a flag is cut only after a whole word: {t:?}");
+                }
+            }
             assert!(shown.iter().all(String::is_empty) || shown.iter().all(|t| !t.is_empty()), "at {w} px the names show together or not at all: {shown:?}");
             if shown.iter().all(String::is_empty) {
                 assert!(l.geo.name_w <= 0.5, "at {w} px flags alone keep no empty name column, heading included: {}", l.geo.name_w);
@@ -3999,8 +4005,13 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         }
     }
     let crowded = layout_of(&kit, &with_long, None, 760.0, 260.0);
-    assert!(said(&crowded, "VES").is_empty() && said(&crowded, "GDW").is_empty(), "a name too long to fit whole sends the whole column to flags rather than being cut");
-    assert!(crowded.geo.plot_right - crowded.geo.plot_left > wide.geo.plot_right - wide.geo.plot_left, "and the bars take the room the names gave up");
+    assert_eq!(said(&crowded, "VES"), "Vessin", "a name that fits stays whole beside one that does not");
+    assert!(said(&crowded, "GDW").starts_with("Grand") && said(&crowded, "GDW").ends_with('\u{2026}'), "a name too long to fit whole keeps the words that tell it apart rather than sending the column to flags: {}", said(&crowded, "GDW"));
+    assert!(crowded.geo.plot_right - crowded.geo.plot_left >= kit.styles.frame.named_plot_least, "and the bars keep their least beside the names");
+    let tight = layout_of(&kit, &with_long, None, 260.0, 260.0);
+    if said(&tight, "VES").is_empty() {
+        assert!(tight.geo.name_w <= 0.5, "flags alone give their room to the bars");
+    }
     let unnamed = Bars::layout(&middling, None, &BarsState::default(), canvas(&kit, 700.0, 260.0), &kit.cx().naming(false));
     assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "KOR").is_empty(), "with country names off the flags stand alone however wide the widget");
 
@@ -4025,7 +4036,7 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
     let mut stacked = BarsBuilder::stacked(1, "Losses", Format::Integer, &parts);
     stacked.share_row("VES", who(long, 1).art(flag("VES")), known(10), [(Arc::from("air"), known(10))]);
     let stacked = stacked.build().unwrap();
-    let l = layout_of(&kit, &stacked, None, 300.0, 220.0);
+    let l = Bars::layout(&stacked, None, &BarsState::default(), canvas(&kit, 300.0, 220.0), &kit.cx().naming(false));
     assert!(said(&l, "VES").is_empty());
     assert_eq!(l.geo.plot_left, l.geo.media_x + kit.styles.bars.flag_w + kit.styles.bars.flag_gap, "the stacked bar follows its flag when the country name is hidden");
 }

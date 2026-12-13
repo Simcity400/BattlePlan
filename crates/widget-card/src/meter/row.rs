@@ -223,11 +223,16 @@ struct Pen<'a, 'b> {
     names: FlagSet,
 }
 
-pub fn name_fits(t: &TextValue, width: f32, cx: &Ctx<'_>) -> bool {
+pub fn name_room(t: &TextValue, width: f32, cx: &Ctx<'_>) -> (String, f32) {
     let st = &cx.styles.meter;
     let f = text_of(t, "Name");
     let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-    cx.names_fit(&f.drawn, st.name_font, (width - dot).max(0.0))
+    (f.drawn, (width - dot).max(0.0))
+}
+
+pub fn names_fit(named: impl IntoIterator<Item = (String, f32)>, cx: &Ctx<'_>) -> FlagSet {
+    let named: Vec<(String, f32)> = named.into_iter().collect();
+    cx.flag_set(named.iter().map(|(name, room)| (name.as_str(), *room)), cx.styles.meter.name_font)
 }
 
 pub fn flagged_name<'f>(facts: &Facts<'f>) -> Option<&'f TextValue> {

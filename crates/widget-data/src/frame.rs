@@ -497,6 +497,7 @@ pub enum TimeMark {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct FrameContent {
     pub title: String,
+    pub short: Option<String>,
     pub icon: Option<Art>,
     pub summary: Option<String>,
     pub country: Option<CountryChip>,

@@ -211,10 +211,8 @@ enum DropStage {
     NoSummary,
     Compact,
     Tight,
-    MeasureFolded,
     ViewIcon,
     Icons,
-    ViewFolded,
 }
 
 #[derive(Clone, Copy)]
@@ -223,9 +221,10 @@ struct Stage {
     summary: bool,
     country: Form,
     time: Form,
-    view: Option<Form>,
-    measure: Option<Form>,
+    view: Form,
 }
+
+const FULL: Stage = Stage { kind: DropStage::Full, summary: true, country: Form::Full, time: Form::Full, view: Form::Full };
 
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
     if let Some(shown) = content.exported.or(content.pane.then_some(Exported { title: true, country: false })) {
@@ -233,16 +232,53 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     }
     let f = &cx.styles.frame;
     let narrow = width < f.fold_time_width && (content.time.is_some() || expand_of(content).is_some());
-    let shown = if narrow { FrameContent { time: None, expand: None, ..content.clone() } } else { content.clone() };
-    let st = stage(&shown, width, show_summary, cx);
-    let mut l = laid(&shown, st, true, width, height, show_summary, cx);
-    if l.title.as_ref().is_some_and(|(_, t)| t.truncated) && l.icon.is_some() {
-        l = laid(&shown, st, false, width, height, show_summary, cx);
+    let base = if narrow { FrameContent { time: None, expand: None, ..content.clone() } } else { content.clone() };
+    let whole = shown_title(content);
+    let short = content.short.as_deref().filter(|s| !s.is_empty() && *s != whole && content.back.is_none());
+    let mut last = None;
+    for title in std::iter::once(whole.as_str()).chain(short) {
+        let title_w = cx.text.width(title, &cx.ty(f.title_font));
+        for (at, shown) in folds(&base).into_iter().enumerate() {
+            if let Some(st) = stage(&shown, width, show_summary, title_w, at > 0, cx) {
+                return folded(laid(&shown, (title, title != whole), st, width, height, show_summary, cx), content, &shown);
+            }
+            last = Some((title, shown));
+        }
     }
-    if narrow {
-        l.folded.extend(content.time.map(|_| FrameControl::Time).into_iter().chain(expand_of(content).map(|_| FrameControl::Expand)));
-        l.stage = TIME_FOLDED;
+    let (title, shown) = last.expect("a header always has its own content to lay out");
+    let st = ladder(width, shown.back.is_some(), false, cx).last().copied().unwrap_or(FULL);
+    folded(laid(&shown, (title, title != whole), st, width, height, show_summary, cx), content, &shown)
+}
+
+fn folds(content: &FrameContent) -> Vec<FrameContent> {
+    let steps: [(bool, fn(&mut FrameContent)); 5] = [
+        (content.views.as_ref().is_some_and(|v| v.choices.len() > 1), |c| c.views = None),
+        (content.icon.is_some() && content.back.is_none(), |c| c.icon = None),
+        (content.time.is_some(), |c| c.time = None),
+        (content.country.is_some(), |c| c.country = None),
+        (content.measure.is_some(), |c| c.measure = None),
+    ];
+    let mut shown = content.clone();
+    let mut out = vec![shown.clone()];
+    for (applies, fold) in steps {
+        if applies {
+            fold(&mut shown);
+            out.push(shown.clone());
+        }
     }
+    out
+}
+
+fn folded(mut l: FrameLayout, content: &FrameContent, shown: &FrameContent) -> FrameLayout {
+    let views = |c: &FrameContent| c.views.as_ref().is_some_and(|v| v.choices.len() > 1);
+    let gone = [
+        (views(content) && !views(shown), FrameControl::ViewMenu),
+        (content.time.is_some() && shown.time.is_none(), FrameControl::Time),
+        (expand_of(content).is_some() && expand_of(shown).is_none(), FrameControl::Expand),
+        (content.country.is_some() && shown.country.is_none(), FrameControl::Country),
+        (content.measure.is_some() && shown.measure.is_none(), FrameControl::Measure),
+    ];
+    l.folded = gone.into_iter().filter_map(|(gone, control)| gone.then_some(control)).collect();
     l
 }
 
@@ -260,9 +296,25 @@ fn expand_of(content: &FrameContent) -> Option<widget_core::Expand> {
     content.expand.filter(|_| !content.editing && content.exported.is_none())
 }
 
-pub const TIME_FOLDED: u8 = DropStage::ViewFolded as u8 + 1;
+fn ladder(width: f32, drilled: bool, live_compact: bool, cx: &Ctx<'_>) -> Vec<Stage> {
+    let f = &cx.styles.frame;
+    let live_time = if live_compact { Form::Compact } else { Form::Full };
+    let no_summary = Stage { kind: DropStage::NoSummary, summary: false, time: live_time, ..FULL };
+    let compact = Stage { kind: DropStage::Compact, country: Form::Compact, ..no_summary };
+    let tight = Stage { kind: DropStage::Tight, time: Form::Compact, ..compact };
+    let view_icon = Stage { kind: DropStage::ViewIcon, view: Form::Icon, ..tight };
+    let icons = Stage { kind: DropStage::Icons, country: Form::Icon, time: Form::Icon, ..view_icon };
+    let floor = if width < f.compact_width {
+        DropStage::Icons
+    } else if drilled && width < f.drilled_flag_width {
+        DropStage::Compact
+    } else {
+        DropStage::Full
+    };
+    [FULL, no_summary, compact, tight, view_icon, icons].into_iter().filter(|s| s.kind >= floor).collect()
+}
 
-fn stage(content: &FrameContent, width: f32, show_summary: bool, cx: &Ctx<'_>) -> Stage {
+fn stage(content: &FrameContent, width: f32, show_summary: bool, title_w: f32, folding: bool, cx: &Ctx<'_>) -> Option<Stage> {
     let f = &cx.styles.frame;
     let chip_slot = scene_controls::chip::widget(cx.tokens, f);
     let m = Measure { cx };
@@ -273,7 +325,6 @@ fn stage(content: &FrameContent, width: f32, show_summary: bool, cx: &Ctx<'_>) -
     let grip_w = if content.editing { f.grip_width } else { 0.0 };
     let has_icon = (f.show_icon && content.icon.is_some()) || drilled;
     let icon_w = if has_icon { f.icon_size } else { 0.0 };
-    let title_w = f.header_title_reference;
     let summary_w = content.summary.as_deref().filter(|_| has_summary).map_or(0.0, |s| m.w(s, f.summary_font));
     let country_w = |form: Form| content.country.as_ref().map_or(0.0, |c| m.country(c, country_form(c, form)));
     let view_w = |form: Form| content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), form));
@@ -283,55 +334,35 @@ fn stage(content: &FrameContent, width: f32, show_summary: bool, cx: &Ctx<'_>) -
     let fits = |s: &Stage| {
         let tight = s.kind >= DropStage::Tight;
         let (pads, gap, control_gap) = if tight { (f.tight_pad_left + f.tight_pad_right, f.tight_gap, f.tight_control_gap) } else { (f.header_pad_left + f.header_pad_right, f.title_gap, f.control_gap) };
-        let views = has_views && s.view.is_some();
-        let right_count = usize::from(content.country.is_some()) + usize::from(views) + usize::from(content.time.is_some()) + usize::from(expand.is_some()) + 1;
+        let right_count = usize::from(content.country.is_some()) + usize::from(has_views) + usize::from(content.time.is_some()) + usize::from(expand.is_some()) + 1;
         let leading = (usize::from(content.editing) + usize::from(has_icon)) as f32 * gap;
         let controls_gaps = right_count.saturating_sub(1) as f32 * control_gap;
         let summary = if s.summary && has_summary { gap + summary_w } else { 0.0 };
-        let measure = match (content.measure.as_deref(), s.measure) {
-            (Some(label), Some(Form::Full)) if drilled => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil() + gap,
-            (Some(label), Some(_)) => m.measure(label) + gap,
-            _ => 0.0,
+        let measure = match content.measure.as_deref() {
+            Some(label) if drilled => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil() + gap,
+            Some(label) => m.measure(label) + gap,
+            None => 0.0,
         };
-        let view = s.view.map_or(0.0, view_w);
-        let used = grip_w + icon_w + f.menu_width + expand_w + leading + gap + controls_gaps + summary + title_w + measure + view + country_w(s.country) + time_w(s.time);
-        used <= (width - pads).max(0.0)
+        let used = grip_w + icon_w + f.menu_width + expand_w + leading + gap + controls_gaps + summary + title_w + measure + view_w(s.view) + country_w(s.country) + time_w(s.time);
+        used <= (width - pads).max(0.0) + f.fit_slack
     };
-
-    let live_time = if live_compact { Form::Compact } else { Form::Full };
-    let full = Stage { kind: DropStage::Full, summary: true, country: Form::Full, time: Form::Full, view: Some(Form::Full), measure: Some(Form::Full) };
-    let no_summary = Stage { kind: DropStage::NoSummary, summary: false, time: live_time, ..full };
-    let compact = Stage { kind: DropStage::Compact, country: Form::Compact, ..no_summary };
-    let tight = Stage { kind: DropStage::Tight, time: Form::Compact, ..compact };
-    let measure_folded = Stage { kind: DropStage::MeasureFolded, measure: None, ..tight };
-    let view_icon = Stage { kind: DropStage::ViewIcon, view: Some(Form::Icon), ..measure_folded };
-    let icons = Stage { kind: DropStage::Icons, country: Form::Icon, time: Form::Icon, ..view_icon };
-    let view_folded = Stage { kind: DropStage::ViewFolded, view: None, ..icons };
-    let floor = if width < f.compact_width {
-        DropStage::Icons
-    } else if drilled && width < f.drilled_flag_width {
-        DropStage::Compact
-    } else {
-        DropStage::Full
-    };
-    [full, no_summary, compact, tight, measure_folded, view_icon, icons, view_folded]
-        .into_iter()
-        .filter(|s| s.kind >= floor && (s.kind != DropStage::NoSummary || has_summary))
-        .find(fits)
-        .unwrap_or(view_folded)
+    let forms = ladder(width, drilled, live_compact, cx);
+    let narrowest = forms.last().copied();
+    if folding {
+        return narrowest.filter(fits);
+    }
+    forms.into_iter().filter(|s| s.kind != DropStage::NoSummary || has_summary).find(fits)
 }
 
-fn laid(content: &FrameContent, st: Stage, iconed: bool, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
+fn laid(content: &FrameContent, (shown, short): (&str, bool), st: Stage, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
     let f = &cx.styles.frame;
     let chip_slot = scene_controls::chip::widget(cx.tokens, f);
     let m = Measure { cx };
     let header = Rect::new(0.0, 0.0, width, f.header_height);
     let drilled = content.back.is_some();
-    let shown = shown_title(content);
-    let has_icon = ((f.show_icon && content.icon.is_some()) || drilled) && (iconed || drilled);
-    let title_w = m.w(&shown, f.title_font);
-    let has_views = content.views.as_ref().is_some_and(|v| v.choices.len() > 1) && st.view.is_some();
-    let view_w = |form: Form| content.views.as_ref().filter(|_| has_views).map_or(0.0, |v| m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), form));
+    let has_icon = (f.show_icon && content.icon.is_some()) || drilled;
+    let title_w = m.w(shown, f.title_font);
+    let has_views = content.views.as_ref().is_some_and(|v| v.choices.len() > 1);
     let expand = expand_of(content);
 
     let tight = st.kind >= DropStage::Tight;
@@ -355,7 +386,7 @@ fn laid(content: &FrameContent, st: Stage, iconed: bool, width: f32, height: f32
     let back = slot.filter(|_| drilled).map(|r| r.centred(f.back_size, f.back_size).round());
 
     let country_item = content.country.as_ref().map(|c| (FrameControl::Country, m.country(c, country_form(c, st.country))));
-    let view_item = if has_views { st.view.map(|form| (FrameControl::ViewMenu, view_w(form))) } else { None };
+    let view_item = content.views.as_ref().filter(|_| has_views).map(|v| (FrameControl::ViewMenu, m.view_menu(v.choices.get(usize::from(v.current)).map_or("", String::as_str), st.view)));
     let time_item = content.time.as_ref().map(|t| (FrameControl::Time, m.time(t, content.window.as_deref(), time_form(content, st.time), content.busy)));
     let ordered = match f.controls_order {
         scene_style::FrameControlsOrder::CountryViewTime => [country_item, view_item, time_item],
@@ -385,23 +416,19 @@ fn laid(content: &FrameContent, st: Stage, iconed: bool, width: f32, height: f32
     let controls_left = controls.first().map_or(width - pad_right, |p| p.rect.x0 - header_gap);
 
     let room = (controls_left - left).max(0.0);
-    let measure_room = content.measure.as_deref().zip(st.measure).map(|(label, form)| match form {
-        Form::Full if drilled && title_w + header_gap + m.measure(label) > room => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil(),
-        _ => m.measure(label),
+    let measure_room = content.measure.as_deref().map(|label| {
+        if drilled && title_w + header_gap + m.measure(label) > room { (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil() } else { m.measure(label) }
     });
     let title_room = measure_room.map_or(room, |w| (room - w - header_gap).max(0.0));
-    let title = cx.fit_whole(&shown, f.title_font, title_room);
+    let mut title = cx.fit_whole(shown, f.title_font, title_room + f.fit_slack);
+    title.truncated |= short;
     let mut cursor = left + title.width;
-    let measure = content.measure.as_deref().zip(measure_room).zip(st.measure).map(|((label, w), _)| {
+    let measure = content.measure.as_deref().zip(measure_room).map(|(label, w)| {
         let rect = Rect::from_size(cursor + header_gap, (header.centre().y - f32::midpoint(chip_slot.height, 0.0)).round(), w, chip_slot.height).round();
         cursor = rect.x1;
         let look = Look::Chip { text: Some(cx.shape(label, chip_slot.font, Some((w - m.measure_chrome()).max(0.0) + f.fit_slack))), flag: None, chevron: true, mark: None, glyph: None, date: None };
         Placed { control: FrameControl::Measure, rect, hit: hit_of(rect, f.hit_target, f.header_height), look, name: format!("{}: measure, {label}", content.title), label: None }
     });
-    let folded: Vec<FrameControl> = [(content.measure.is_some() && st.measure.is_none(), FrameControl::Measure), (content.views.as_ref().is_some_and(|v| v.choices.len() > 1) && st.view.is_none(), FrameControl::ViewMenu)]
-        .into_iter()
-        .filter_map(|(folded, control)| folded.then_some(control))
-        .collect();
     let summary = content.summary.as_deref().filter(|s| show_summary && st.summary && !s.is_empty()).and_then(|s| {
         let rest = controls_left - cursor - header_gap;
         (rest > f.icon_size).then(|| {
@@ -422,7 +449,7 @@ fn laid(content: &FrameContent, st: Stage, iconed: bool, width: f32, height: f32
         measure,
         summary,
         controls,
-        folded,
+        folded: Vec::new(),
     }
 }
 
@@ -479,7 +506,7 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         FrameControl::ViewMenu => {
             let v = content.views.as_ref().expect("view switch");
             let current = v.choices.get(usize::from(v.current)).cloned().unwrap_or_default();
-            let (text, glyph) = if st.view == Some(Form::Icon) {
+            let (text, glyph) = if st.view == Form::Icon {
                 (None, Some((centred_box(rect.x0 + chip_slot.pad_left, chip_slot.glyph, chip_slot.glyph), v.icon)))
             } else {
                 (Some(cx.shape(&current, chip_slot.font, None)), None)

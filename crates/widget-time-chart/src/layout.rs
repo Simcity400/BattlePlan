@@ -1219,7 +1219,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let flagged_name = |l: &EndLabel| l.name.is_some() && l.art.as_ref().is_some_and(widget_core::Art::is_flag);
-    let widest = labels.iter().map(|l| l.width).fold(0.0f32, f32::max);
+    let flagged_names: Vec<&str> = labels.iter().filter(|l| flagged_name(l)).map(|l| l.full_name.as_str()).collect();
+    let mut least = cx.least_widths(&flagged_names, st.end_label_font).into_iter();
+    let widest = labels.iter().map(|l| if flagged_name(l) { l.width - l.name.as_ref().map_or(0.0, |n| n.width) + least.next().unwrap_or(0.0) } else { l.width }).fold(0.0f32, f32::max);
     let names_fit = cx.names && (st.end_label_offset + widest + st.end_label_pad).ceil() <= (body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least).min(body.width() * st.end_label_max_ratio);
     if !names_fit {
         for l in labels.iter_mut().filter(|l| flagged_name(l)) {
@@ -1269,12 +1271,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     });
     let named = labels.iter().map(|l| l.width - l.value.width).fold(0.0f32, f32::max);
     let labelled = !labels.is_empty();
+    let flags_named = labels.iter().any(flagged_name);
+    let flagged_only = labels.iter().all(|l| l.value_only || l.art.as_ref().is_some_and(widget_core::Art::is_flag));
+    let keep = if flagged_only { cx.styles.frame.time_plot_least.max((body.width() * st.plot_least_ratio).floor()) } else { cx.styles.frame.time_plot_least };
     let column_for = |value: f32| {
         if !labelled {
             return st.plot_right_pad;
         }
         let wanted = st.end_label_min_column.max((st.end_label_offset + named + value + st.end_label_pad).ceil());
-        widget_core::fit::label_beside(body.width() - st.y_axis_min_width, wanted, cx.styles.frame.time_plot_least)
+        let wanted = if flags_named { wanted.min((body.width() * st.end_label_max_ratio).floor()).max(st.end_label_min_column) } else { wanted };
+        widget_core::fit::label_beside(body.width() - st.y_axis_min_width, wanted, keep)
     };
     let span = window.1 - window.0;
     let floor = model.floor().max(next.map_or(0, TimeChartModel::floor));
@@ -1359,7 +1365,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let budget = (body.x1 - label_x).max(0.0);
     let flagged = |l: &EndLabel| l.art.as_ref().is_some_and(widget_core::Art::is_flag);
     let room_of = |l: &EndLabel| l.name.as_ref().map_or(0.0, |n| (budget - (l.width - n.width - st.end_label_inner_gap) - st.end_label_inner_gap).max(0.0));
-    let set = widget_core::ctx::FlagSet::all(labels.iter().filter(|l| flagged(l) && l.name.is_some()).all(|l| l.width <= budget || cx.names_fit(&l.full_name, st.end_label_font, room_of(l))));
+    let set = cx.flag_set(labels.iter().filter(|l| flagged(l) && l.name.is_some()).map(|l| (l.full_name.as_str(), if l.width <= budget { f32::INFINITY } else { room_of(l) })), st.end_label_font);
     for l in &mut labels {
         if (l.width > budget || (flagged(l) && set == widget_core::ctx::FlagSet::Bare))
             && let Some(n) = l.name.take()

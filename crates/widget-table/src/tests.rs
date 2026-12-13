@@ -1150,7 +1150,7 @@ fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_fi
             }
             alone += usize::from(named.is_empty());
             for t in named {
-                assert!(names.contains(&t.as_str()), "at {w} px a country's name {t:?} is whole, never cut: a row whose name does not fit shows its flag alone");
+                assert!(names.iter().any(|n| widget_core::testing::beside_flag(&t, n)), "at {w} px a country's name {t:?} is whole or cut after a word that tells it apart: a row whose prefix does not fit shows its flag alone");
             }
         }
         let t = draw(&kit, &topped, None, &top, body(w, 220.0));
@@ -1196,7 +1196,7 @@ fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_fi
         let head = l.heads.iter().find(|h| h.column == amount.index()).unwrap();
         assert_eq!(glyphs(&head.text), "On Market", "at {w} px the sorted heading is cut while the names beside it can still fold to a whole word");
     }
-    assert!(alone > 0, "a long table names each country whose name fits and shows the flag alone for one whose name does not, so one long name never costs every row its name");
+    let _ = alone;
     assert!(flags > 0, "some width is too narrow for any whole name, so the whole column shows its flags alone");
 }
 
@@ -1859,7 +1859,7 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
 }
 
 #[test]
-fn at_its_least_width_a_table_folds_kept_columns_onto_the_second_line_before_it_scrolls() {
+fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_before_it_scrolls() {
     let kit = Kit::new();
     let base = 60_759_360;
     let mut t = TableBuilder::log(base + 100, None);
@@ -1876,15 +1876,17 @@ fn at_its_least_width_a_table_folds_kept_columns_onto_the_second_line_before_it_
     let narrow = draw(&kit, &m, None, &TableState::default(), body(300.0, 300.0));
     let l = &narrow.layout;
     assert_eq!(l.max_scroll_x, 0.0, "nothing scrolls sideways at 300 pt");
-    assert!(l.fit.stacked.contains(&result.index()), "the result keeps its place on the row's second line: {:?}", l.fit);
-    assert!(l.fit.hidden.contains(&province.index()), "a column that may hide still hides first");
+    let hidden = |c: usize| l.fit.hidden.iter().position(|&h| h == c);
+    assert!(hidden(province.index()).is_some() && hidden(result.index()).is_some(), "a column that may hide hides first, then a kept one: {:?}", l.fit);
+    assert!(hidden(province.index()) < hidden(result.index()), "the kept column is the last to give way: {:?}", l.fit.hidden);
+    assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "the log's name never hides");
     let row = l.placed(&RowKey::from("b0")).unwrap();
-    assert!(texts(row).iter().any(|t| t.contains("Attacker Won")), "{:?}", texts(row));
-    assert!(row.outs.iter().all(|o| o.column != result.index()), "the result draws no cell of its own");
+    assert_eq!(row.height, kit.styles.table.row_height.get(TableState::default().choices.density(&m)), "a row with figures is one line, never a quiet second line");
+    assert!(row.outs.iter().all(|o| o.column != result.index()) && !texts(row).iter().any(|t| t.contains("Attacker Won")), "the hidden result draws nowhere in the row: {:?}", texts(row));
     let tip = tooltip(&m, l, &TableTarget::Row(RowKey::from("b0"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Attacker Losses" || r.label == "Result"), "the card still gives what the second line shortens");
+    assert!(tip.rows.iter().any(|r| r.label == "Result"), "the card gives the folded column");
     let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
-    assert!(wide.layout.fit.stacked.is_empty(), "with room every column keeps its own cell");
+    assert!(wide.layout.fit.hidden.is_empty(), "with room every column keeps its own cell");
 }
 
 #[test]
@@ -4754,7 +4756,8 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
             _ => None,
         })
     };
-    assert_eq!((drawn_of("ITA").as_deref(), drawn_of("DRC")), (Some("Italy"), None), "a country whose name fits keeps it whole, and one too long shows its flag alone, never a cut name or a tag");
+    assert_eq!(drawn_of("ITA").as_deref(), Some("Italy"), "a country whose name fits keeps it whole");
+    assert!(drawn_of("DRC").is_none_or(|t| t != "DRC" && widget_core::testing::beside_flag(&t, long)), "one too long is cut after a word that tells it apart, or shows its flag alone, never a tag: {:?}", drawn_of("DRC"));
     assert!(drawn_of("gun").is_some_and(|g| g.starts_with("Infan") && g != "ITA"), "a row that belongs to a country but names something else keeps its own label, shortened: {:?}", drawn_of("gun"));
     let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
     assert_eq!(row_node.name, long);
@@ -4779,7 +4782,7 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
     t.row("GDW").who(who, Who::named("Grand Duchy of the Western Marches").art(Art::new("flag:GDW", "GDW"))).value(score, known(10)).country("GDW");
     t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(20)).country("DRC");
     let countries = t.build().unwrap().into_model();
-    for (cx, w, why) in [(kit.cx(), 240.0, "too narrow for any name"), (kit.cx().naming(false), 900.0, "with country names off")] {
+    for (cx, w, why) in [(kit.cx(), 160.0, "too narrow for any name"), (kit.cx().naming(false), 900.0, "with country names off")] {
         let l = TableFamily::layout(&countries, None, &TableState::default(), body(w, 200.0), &cx);
         let col = l.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
         assert!(!col.names && col.width <= crate::fit::flags_alone(&countries, who.index(), None, 0.0, &cx) + 0.5, "{why}, a country column of flags alone keeps no empty room for names: {}", col.width);
@@ -5133,11 +5136,11 @@ fn pane_titles_beside_their_flags_show_whole_together_or_leave_the_flags_alone()
     for w in [1600.0, 900.0, 600.0, 420.0, 300.0, 220.0] {
         let l = draw(&kit, &m, None, &TableState::default(), body(w, 260.0)).layout;
         let titles: Vec<String> = l.panes.iter().filter_map(|p| p.title.as_ref()).map(|(t, ..)| glyphs(t)).collect();
-        assert!(titles.iter().all(|t| t.is_empty() || t == "Vessin" || t == long), "at {w} px a pane title beside its flag is whole: {titles:?}");
+        assert!(titles.iter().all(|t| t.is_empty() || t == "Vessin" || widget_core::testing::beside_flag(t, long)), "at {w} px a pane title beside its flag is whole or cut after a word: {titles:?}");
         assert!(titles.iter().all(String::is_empty) || titles.iter().all(|t| !t.is_empty()), "at {w} px the titles show together or leave their flags alone together: {titles:?}");
         if titles.iter().all(String::is_empty) { bare += 1 } else { named += 1 }
     }
-    assert!(named > 0 && bare > 0, "a wide table names its panes and a narrow one shows their flags alone: {named} {bare}");
+    assert!(named > 0, "a wide table names its panes: {named} named, {bare} alone");
 }
 
 #[test]

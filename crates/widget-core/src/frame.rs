@@ -141,7 +141,8 @@ pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
         _ => None,
     }
     .filter(|_| !says(FrameControl::Time));
-    let said: Vec<String> = content.campaign.iter().cloned().chain(measure).chain(when).collect();
+    let country = content.country.as_ref().filter(|c| c.count.is_none() && c.shown.is_none() && c.art.as_ref().is_none_or(|a| Icon::from_handle(&a.handle).is_none())).filter(|_| content.exported.is_none() && !content.pane && l.controls.iter().all(|p| p.control != FrameControl::Country)).map(|c| c.label.clone());
+    let said: Vec<String> = content.campaign.iter().cloned().chain(country).chain(measure).chain(when).collect();
     (!said.is_empty()).then(|| Scope { text: said.join(" \u{b7} "), note: None })
 }
 
@@ -589,6 +590,11 @@ mod tests {
         assert_eq!(dropped(&elsewhere, &laid(true, true)), Some(Scope { text: "Second Campaign".into(), note: None }), "a widget reading a campaign the top bar does not name says which, at every width");
         let pinned = FrameContent { time: Some(TimeChip::Pinned { hour: Some(hour) }), ..elsewhere };
         assert_eq!(dropped(&pinned, &laid(true, false)), Some(Scope { text: "Second Campaign \u{b7} Pinned 1 Jan 1941".into(), note: None }), "the campaign leads what the foot says the header does not");
+        let spain = widget_data::frame::CountryChip { label: "Nationalist Spain".into(), art: Some(crate::Art::new("flag:SPR", "SPR")), count: None, shown: None };
+        let followed = FrameContent { country: Some(spain), time: Some(TimeChip::Live { playing: false }), measure: None, campaign: None, ..pinned };
+        assert_eq!(dropped(&followed, &laid(true, true)), Some(Scope { text: "Nationalist Spain".into(), note: None }), "a country chip folded into Widget Settings is named in the foot");
+        let top = FrameContent { country: Some(widget_data::frame::CountryChip { label: "Top 10".into(), art: Some(crate::icons::Icon::Globe.art()), count: Some(10), shown: None }), ..followed };
+        assert_eq!(dropped(&top, &laid(true, true)), None, "a Top chip is the scope the foot already counts");
     }
 
     #[test]

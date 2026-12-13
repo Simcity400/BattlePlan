@@ -164,6 +164,10 @@ where
     set.lock().unwrap().insert(key);
     Ok(())
 }
+pub fn beside_flag(shown: &str, whole: &str) -> bool {
+    shown == whole || shown.strip_suffix('\u{2026}').is_some_and(|kept| !kept.is_empty() && whole.strip_prefix(kept).is_some_and(|rest| rest.starts_with([' ', '-'])))
+}
+
 pub fn acts_through_intents<S>(before: &S, after: &S) -> Option<String> {
     let _ = (before, after);
     None

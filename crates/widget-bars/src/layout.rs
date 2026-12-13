@@ -1830,6 +1830,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let mut flag_names = true;
     let mut has_name = false;
     let mut flag_width = 0.0f32;
+    let mut flagged: Vec<String> = Vec::new();
     for (name, art) in sides {
         for &i in rows {
             let Some(text) = cell(t, i, name).text() else { continue };
@@ -1843,10 +1844,12 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
                 let alt = if name == cols.name { alt_of(t, cols, i) } else { None };
                 let label = widget_core::format::name_or_tag(name_of(text), alt);
                 flag_width = flag_width.max(cx.shape(&label.drawn, st.name_font, None).width);
+                flagged.push(label.drawn);
             }
         }
     }
     let flag_names = flag_names && has_name;
+    let flag_least = cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max);
     let named_keep = cx.styles.frame.named_plot_least;
     let widest = if flag_names {
         flag_width
@@ -1857,9 +1860,12 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         sample_name_width(t, cols.name, rows, sample, st.name_font, cx, name_widths).max(flag_width)
     };
     let names_w = if widest > 0.0 { widest + st.ordered_name_pad } else { 0.0 };
+    let least_w = if flag_least > 0.0 { flag_least + st.ordered_name_pad } else { 0.0 };
     let wanted = |room: f32| {
-        if flag_names && (!cx.names || names_w <= 0.0 || names_w.ceil() > room - named_keep) {
+        if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep) {
             0.0
+        } else if flag_names {
+            names_w.min((room - named_keep).floor().max(least_w.ceil())).max(header.ceil())
         } else {
             names_w.max(header.ceil())
         }
@@ -2038,7 +2044,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     if matches!(spec.form, Form::Paired | Form::Net) {
         held_to_reading_width(&mut g, st.plot_max_width);
     }
-    g.names = FlagSet::all(cx.names && flag_width <= g.name_w);
+    g.names = FlagSet::all(cx.names && flag_least <= g.name_w);
     g
 }
 

@@ -1960,7 +1960,7 @@ fn row_words(p: &crate::Placed) -> Vec<String> {
 }
 
 #[test]
-fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() {
+fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_cut_after_a_word_or_not_at_all() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and Isles";
@@ -1976,13 +1976,12 @@ fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() 
     }
     let meters = b.build().unwrap().into_model();
     let (mut tile_bare, mut meter_bare) = (0, 0);
-    for w in [1200.0, 900.0, 600.0, 420.0, 330.0] {
+    for w in [1200.0, 900.0, 600.0, 420.0, 330.0, 240.0] {
         let d = draw(&kit, &tiles, w, 400.0);
         for k in ["tile:0", "tile:1"] {
             let said = row_words(placed(&d.layout, k));
-            assert!(said.iter().all(|t| !t.contains('\u{2026}')), "at {w} px tile {k} never cuts a name beside its flag: {said:?}");
             if d.layout.geo.tile_names.named() {
-                assert!(said.len() == 1 && names.contains(&said[0].as_str()), "at {w} px tile {k} shows its whole name: {said:?}");
+                assert!(said.len() == 1 && names.iter().any(|n| widget_core::testing::beside_flag(&said[0], n)), "at {w} px tile {k} shows its name, whole or cut after a word: {said:?}");
             } else {
                 tile_bare += 1;
             }
@@ -1990,15 +1989,15 @@ fn card_tiles_and_card_meter_rows_show_names_beside_flags_whole_or_not_at_all() 
         let d = draw(&kit, &meters, w, 400.0);
         for k in ["meter:VES", "meter:GDW"] {
             let said = row_words(placed(&d.layout, k));
-            assert!(said.iter().all(|t| !t.contains('\u{2026}')), "at {w} px card meter row {k} never cuts a name beside its flag: {said:?}");
             if d.layout.geo.meter_names.named() {
-                assert!(said.iter().any(|t| names.contains(&t.as_str())), "at {w} px card meter row {k} shows its whole name: {said:?}");
+                assert!(said.iter().any(|t| names.iter().any(|n| widget_core::testing::beside_flag(t, n))), "at {w} px card meter row {k} shows its name, whole or cut after a word: {said:?}");
             } else {
                 meter_bare += 1;
             }
         }
     }
-    assert!(tile_bare > 0 && meter_bare > 0, "a narrow card shows its flags alone in tiles ({tile_bare}) and meter rows ({meter_bare})");
+    assert!(meter_bare > 0, "a narrow card shows its flags alone in meter rows ({meter_bare}) once even a name's unique prefix has no room");
+    assert_eq!(tile_bare, 0, "a tile keeps each name's unique prefix down to 240 px");
     let mut b = CardBuilder::new(HOUR, "Level", percent());
     for (k, (tag, name)) in [("VES", "Vessin"), ("KOR", "Korrland")].into_iter().enumerate() {
         b.item(&format!("tile:{k}"), text(name)).flag(flag(tag)).look(crate::model::ItemLook::Tile);

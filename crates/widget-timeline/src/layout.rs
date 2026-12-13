@@ -528,7 +528,7 @@ fn names_beside_flags(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx:
     let font = cx.ty(st.name_font);
     let sep_w = cx.text.width("\u{2013}", &cx.ty(st.sub_font));
     let flag = |a: Option<&widget_core::Art>| a.is_some_and(widget_core::Art::is_flag);
-    let (mut names, mut pairs) = (true, true);
+    let (mut names, mut pairs): (Vec<(String, f32)>, Vec<(String, f32)>) = (Vec::new(), Vec::new());
     for line in lines {
         let row = &t.rows()[line.index];
         let lane = facts::lane(t, line.index);
@@ -549,10 +549,17 @@ fn names_beside_flags(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx:
             }
             None => (room, None),
         };
-        names &= !flag(lane.flag) || cx.names_fit(&name, st.name_font, name_room);
-        pairs &= !flag(lane.pair_flag) || pair.is_none_or(|(p, r)| cx.names_fit(&p, st.name_font, r));
+        if flag(lane.pair_flag)
+            && let Some(pair) = pair
+        {
+            pairs.push(pair);
+        }
+        if flag(lane.flag) {
+            names.push((name, name_room));
+        }
     }
-    (FlagSet::all(names), FlagSet::all(pairs))
+    let set = |named: &[(String, f32)]| cx.flag_set(named.iter().map(|(name, room)| (name.as_str(), *room)), st.name_font);
+    (set(&names), set(&pairs))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

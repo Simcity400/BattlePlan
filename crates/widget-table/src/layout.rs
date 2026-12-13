@@ -1091,7 +1091,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let base = if feed.is_none() && !spec.media && (!fit.stacked.is_empty() || names_cut(model, &fit, &fitted, cx)) {
+    let figures = fit.cols.iter().any(|c| model.look(c.column).kind.numeric());
+    let base = if feed.is_none() && !spec.media && !figures && names_cut(model, &fit, &fitted, cx) {
         let two = widget_core::list::whole(st.media_row_height.get(state.choices.density(model)));
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
@@ -1514,32 +1515,37 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
         let (a, b) = c.inner(st.cell_pad_x);
         let shown: std::collections::HashSet<usize> = drawn.iter().copied().collect();
         if kind == Kind::Flags {
-            c.names = shown.iter().all(|&row| match model.rows.cell(row, c.column) {
-                TableCell::Flags(crate::model::FlagList::Listed(items, _)) if items.len() == 1 => {
-                    items[0].name.text().is_none_or(|t| cx.names_fit(t.as_str(), st.name_font, b - a - st.flag_w - st.flag_gap))
-                }
-                _ => true,
-            });
+            let alone: Vec<&str> = shown
+                .iter()
+                .filter_map(|&row| match model.rows.cell(row, c.column) {
+                    TableCell::Flags(crate::model::FlagList::Listed(items, _)) if items.len() == 1 => items[0].name.text().map(|t| t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            c.names = cx.flag_set(alone.into_iter().map(|name| (name, b - a - st.flag_w - st.flag_gap)), st.name_font).named();
             continue;
         }
-        let mut flagged = 0usize;
-        let some = drawn.iter().any(|&row| {
-            let TableCell::Who(w) = model.rows.cell(row, c.column) else { return false };
-            let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
-            let Some(art) = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some()) else { return false };
-            flagged += 1;
-            let info = model.rows.info(row);
-            let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
-            let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
-            let acts = if acting == Some(c.column) { actions_width(model, row, cx) } else { 0.0 };
-            let facts = crate::facts::compose(model, row, c.column, None);
-            let Some(value) = facts.item(Field::Value) else { return false };
-            let named = widget_core::format::name_or_tag(value.text().clone(), tag);
-            let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
-            let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-            cx.names_fit(&named.drawn, role, b - a - indent - art_w - acts)
-        });
-        c.names = some || (flagged == 0 && cx.names);
+        let flagged: Vec<(usize, String, TypeRole, f32)> = drawn
+            .iter()
+            .filter_map(|&row| {
+                let TableCell::Who(w) = model.rows.cell(row, c.column) else { return None };
+                let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
+                let art = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some())?;
+                let info = model.rows.info(row);
+                let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
+                let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
+                let acts = if acting == Some(c.column) { actions_width(model, row, cx) } else { 0.0 };
+                let facts = crate::facts::compose(model, row, c.column, None);
+                let named = widget_core::format::name_or_tag(facts.item(Field::Value)?.text().clone(), tag);
+                let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
+                let role = if strong { TypeRole::BodyStrong } else { st.name_font };
+                Some((row, named.drawn, role, b - a - indent - art_w - acts))
+            })
+            .collect();
+        let ends = widget_core::ctx::unique_ends(flagged.iter().map(|(_, name, ..)| name.as_str()));
+        let some = flagged.iter().zip(&ends).any(|((_, name, role, room), &end)| cx.names && cx.least_width(name, end, *role) <= *room);
+        c.least = std::sync::Arc::new(flagged.iter().zip(ends).map(|((row, ..), end)| (*row, end)).collect());
+        c.names = some || (flagged.is_empty() && cx.names);
     }
     fit
 }
@@ -2077,7 +2083,6 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         marks: Vec::new(),
         areas: Vec::new(),
         partial: false,
-        under: (g.fit.anchor == Some(c.column) && !g.fit.stacked.is_empty()).then(|| cells::stacked_line(model, row, &g.fit.stacked)),
     };
     if tree_cell {
         let lane = st.tree_indent;
