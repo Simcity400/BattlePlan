@@ -372,7 +372,7 @@ mod tests {
         let opts_filter = NAVAL_BATTLES.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQB#2"))))]).unwrap();
         assert_eq!(filter(&opts_filter), Some(Filter::one(COL_COUNTRY as u8, 2)));
 
-        let mut won = page.clone();
+        let mut won = page;
         if let Some(row) = won.rows.first_mut() {
             row.occurrence.cells[COL_RESULT] = known(STATUS_ATTACKER_WON);
         }

@@ -201,7 +201,7 @@ mod tests {
         let flags_text = widget_models::table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Bexholm") && flags_text.contains("Aldenmark"), "{flags_text}");
         assert!(model.rows().info(0).tips.is_empty(), "a sinking recorded the day it happened needs no word on when it was recorded");
-        let mut later = page.clone();
+        let mut later = page;
         later.rows[0].occurrence.born = 50;
         let model_later = sinkings_table(&options, &later, &beside, 60).unwrap();
         let tips: Vec<(&str, &widget_models::table::TipFigure)> = model_later.rows().info(0).tips.iter().map(|line| (&*line.label, &line.figure)).collect();
