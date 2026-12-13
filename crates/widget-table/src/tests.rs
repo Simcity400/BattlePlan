@@ -1411,7 +1411,7 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     };
     let top = |n: u32| noted(n, None);
     let shown = |p: &widget_core::Panel<TableFamily>| p.layout().unwrap().placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count();
-    let said = |p: &widget_core::Panel<TableFamily>| TableFamily::in_view(p.model().unwrap(), p.state(), p.layout().unwrap()).and_then(|f| f.scope).map(|s| s.text);
+    let said = |p: &widget_core::Panel<TableFamily>| p.foot().scope.as_ref().map(|scope| scope.text.clone());
     let tile = laid(top(3), (560.0, 280.0));
     assert_eq!(shown(&tile), 3, "a tile shows the player's three");
     assert_eq!(said(&tile).as_deref(), Some("Top 3 Of 40 Countries"), "and its foot says the player's Top 3");
