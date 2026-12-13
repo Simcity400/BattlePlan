@@ -230,7 +230,7 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, "KCC#9"), "chosen countries replace the top rows");
     let unread = &model.rows().info(0).tips;
     assert!(matches!(&unread[0].figure, widget_models::table::TipFigure::Text(TextValue::NotRecorded(_))), "a faction not read is not recorded: {unread:?}");
-    assert!(unread[1..].iter().all(|line| matches!(&line.figure, widget_models::table::TipFigure::Value(widget_data::Value::NotRecorded(_), _))), "multipliers not read are not recorded, never one: {unread:?}");
+    assert!(unread.len() == 2 && matches!(&unread[1].figure, widget_models::table::TipFigure::Value(widget_data::Value::NotRecorded(_), _)), "multipliers not read are not recorded in one line, never one: {unread:?}");
 
     let mut multipliers = dataset::Fold::shown(&crate::score_multipliers::Multipliers::new()).clone();
     let raw = [100_000, 150_000, 50_000, 125_000, 0, 200_000];
@@ -245,11 +245,10 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
     let model = program(&view.options(Vec::new()).unwrap(), &scores_state(), &views::Population::default(), &beside, 9).unwrap();
     let tips = &model.rows().info(row_of(&model, "KAA#3")).tips;
     let labels: Vec<&str> = tips.iter().map(|line| &*line.label).collect();
-    assert_eq!(labels, ["Faction", "Total Score multiplier", "Army multiplier", "Navy multiplier", "Air multiplier", "Industry multiplier", "Land multiplier"], "the row tip gives the faction and the recorded multipliers, as the old tooltip did");
-    assert!(tips[0].divider && tips[1].divider && !tips[2].divider);
+    assert_eq!(labels, ["Faction"], "the row tip gives the faction; the recorded multipliers sit on the score heads");
+    let heads: Vec<&str> = model.columns().iter().skip(2).map(|c| &*c.label).collect();
+    assert_eq!(heads, ["Total Score", "Army \u{d7}1.5", "Navy \u{d7}0.5", "Air \u{d7}1.25", "Industry \u{d7}0", "Land \u{d7}2"], "each head carries its recorded multiplier unless it is 1, a zero one included");
     assert_eq!(tips[0].figure, widget_models::table::TipFigure::Text(TextValue::from_option(Some("Northern Pact"), Reason::new("not recorded").unwrap())), "the faction at the hour");
-    let values: Vec<Option<Fixed>> = tips[1..].iter().map(|line| match &line.figure { widget_models::table::TipFigure::Value(value, _) => value.measured(), widget_models::table::TipFigure::Text(_) => None }).collect();
-    assert_eq!(values, raw.map(|r| Some(Fixed::new(r, 5).unwrap())), "each multiplier as recorded, a zero one included");
     let alone = &model.rows().info(row_of(&model, "KBB#5")).tips[0].figure;
     assert!(matches!(alone, widget_models::table::TipFigure::Text(TextValue::Known(text)) if text.as_str() == "No faction"), "a country in no faction: {alone:?}");
     assert!(model.rows().info(0).group.is_none(), "rows are not grouped until asked");
@@ -1695,7 +1694,7 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
             ("total", _) => "This campaign multiplies army, navy and air scores by 0".to_owned(),
             (part, _) => format!("This campaign multiplies {part} scores by 0"),
         };
-        let said = |empty: Option<&widget_data::body::Empty>| {
+        let said = |empty: Option<&widget_data::body::Empty>, zeroed: Option<(&str, Option<&str>)>| {
             let label = empty.map(|e| e.label().to_owned());
             assert!(label.as_deref().is_none_or(|l| !l.contains("No Current") && !l.contains("Not Recorded")), "a known zero never reads as missing: {label:?}");
             match zeroed {
@@ -1709,12 +1708,24 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
                 }
             }
         };
+        let offer = zeroed.and_then(|(_, offer)| offer);
+        let nothing = zeroed.filter(|_| offer.is_none());
+        let shown = offer.unwrap_or(by);
         let bars = race_fn(&race.options(rank.clone()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
-        said(bars.spec.0.empty.as_ref());
-        assert!(zeroed.is_none() || bars.rows.len() == 0, "with every score 0 the race draws no bars at all, not a row of zero bars: {} rows", bars.rows.len());
+        said(bars.spec.0.empty.as_ref(), nothing);
+        assert!(nothing.is_none() || bars.rows.len() == 0, "with every score 0 the race draws no bars at all, not a row of zero bars: {} rows", bars.rows.len());
         let line_sides = [holders.clone(), views::Side::Read(multipliers(raw))];
         let chart = (stepping.project)(&lines.options(rank.clone()).unwrap(), &s, &views::Beside::new(lines.beside(), &line_sides), 9).unwrap();
-        said(chart.spec().empty.as_ref());
+        said(chart.spec().empty.as_ref(), nothing);
+        let measure = |key: &str| match key {
+            "total" => "Total Score",
+            "army" => "Army Score",
+            "navy" => "Navy Score",
+            "air" => "Air Score",
+            "industry" => "Industry Score",
+            _ => "Land Score",
+        };
+        assert_eq!(&*chart.spec().measure, measure(shown), "ranked by {by} under {raw:?}, the lines draw the score the table ranks by, as the race does");
         let rows = table_fn(&table.options(rank).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
         assert_eq!(rows.rows().len(), 3, "the table always lists every scored country with the scores the game gives it");
         let keys = ["total", "army", "navy", "air", "industry", "land"];
@@ -1724,6 +1735,8 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
         };
         for column in rows.columns().iter().filter(|c| keys.contains(&&*c.key)) {
             assert_eq!(column.label.ends_with(" \u{d7}0"), zero(&column.key), "a column the campaign multiplies by 0 says so at its head, and only such a column: {} under {raw:?}", column.label);
+            let multiplied = raw[keys.iter().position(|k| *k == &*column.key).unwrap()];
+            assert_eq!(column.label.contains('\u{d7}'), multiplied != one || zero(&column.key), "a head carries its multiplier unless it is 1: {} under {raw:?}", column.label);
         }
         let sorted = rows.spec().sort.map(|(c, _)| rows.columns()[usize::from(c)].key.to_string());
         for key in keys {
@@ -1740,7 +1753,7 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
                 assert_eq!(sorted.as_deref(), Some(by), "and its chosen ranking");
             }
             Some((words, offer)) => {
-                let ranked = offer.map(|o| format!("Ranked By {}", rows.columns().iter().find(|c| &*c.key == o).map(|c| c.label.trim_end_matches(" \u{d7}0").to_owned()).unwrap()));
+                let ranked = offer.map(|o| format!("Ranked By {}", measure(o).trim_end_matches(" Score")).replace("By Total", "By Total Score"));
                 assert_eq!(rows.spec().end_note.as_deref(), Some(ranked.as_deref().unwrap_or(words)), "the foot says what the table is ranked by while the chosen score is 0, or that every score is 0");
                 assert!(rows.spec().end_why.as_deref().is_some_and(|w| w.starts_with(&multiplier)), "and its note says why: {:?}", rows.spec().end_why);
                 let empty = rows.spec().empty.as_ref().map(|e| (e.message.to_string(), e.why.as_deref().is_some_and(|w| w.starts_with(&multiplier))));
@@ -1748,7 +1761,8 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
                 assert_eq!(sorted.as_deref(), Some(offer.unwrap_or(by)), "tied zeros are ordered by the part the game does score");
                 let hint = rows.look(rows.column(by).unwrap()).hint.as_deref().map(str::to_owned);
                 assert!(hint.is_some_and(|h| h.contains(&multiplier)), "the zeroed column's head says why it is 0");
-                assert_eq!(rows.spec().ranks, widget_models::table::Ranks::Off, "tied zeros are not ranked");
+                let ranks = if offer.is_some() { widget_models::table::Ranks::On } else { widget_models::table::Ranks::Off };
+                assert_eq!(rows.spec().ranks, ranks, "a table ranked by the live score numbers its ranks; tied zeros are not ranked");
             }
         }
     }
