@@ -210,6 +210,7 @@
   "drilledMeasureWidth": 44,
   "drilledFlagWidth": 680,
   "foldTimeWidth": 230,
+  "headerTitleReference": 170,
   "fitSlack": 0.5,
   "footRowHeight": 16,
   "footGap": 2,

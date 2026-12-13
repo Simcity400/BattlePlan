@@ -463,7 +463,7 @@ impl TimeChip {
     pub fn mark_in(&self, busy: bool, form: Form) -> TimeMark {
         match self.shown_mark(busy) {
             TimeMark::None if form == Form::Icon => TimeMark::Glyph(crate::icons::Icon::Clock),
-            TimeMark::Dot if form != Form::Full => TimeMark::LiveClock,
+            TimeMark::Dot => TimeMark::LiveClock,
             mark => mark,
         }
     }
