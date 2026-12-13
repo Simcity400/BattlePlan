@@ -192,6 +192,11 @@ fn fuel_day_row(country: u32) -> replay_data::rows::FuelDayRow {
     }
 }
 
+fn leftover_day_row(country: u32) -> replay_data::rows::FuelDayRow {
+    use replay_data::rows::Recorded::Value as Read;
+    replay_data::rows::FuelDayRow { burned: Read(32_768), received_army: Read(100_001), received_air: Read(0), received_navy: Read(0), outgoing: Read(0), ..fuel_day_row(country) }
+}
+
 #[test]
 fn a_fuel_day_draws_what_it_gained_and_burned_and_leaves_out_what_was_nothing() {
     use crate::fuel_day::{self, FUEL_DAY};
@@ -232,6 +237,16 @@ fn a_fuel_day_draws_what_it_gained_and_burned_and_leaves_out_what_was_nothing() 
     let missing = none.rows.cell(1, none.rows.column(bars_col::VALUE).unwrap()).value().cloned();
     assert!(matches!(&missing, Some(Value::NotRecorded(why)) if why.as_str() == fuel_day::NO_DAY), "a country with no day read says so in every figure: {missing:?}");
     assert_eq!(none.spec.0.caption_right, None, "and has no balance to show");
+
+    let h23 = at(&states, 23);
+    let sides23 = [Side::Read(Arc::new(at(&countries, 23).clone()))];
+    let beside23 = Beside::new(DAY.beside(), &sides23);
+    let (slot, _) = views::common::chosen_slot(&country(&DAY, Some("KRR")), &beside23).unwrap();
+    let rest = h23.table.column(fuel_day::REST).map(|at| h23.table.cell(h23.table.position(&fuel_day::country_key(u32::try_from(slot).unwrap())).unwrap(), at).value().and_then(Value::measured));
+    assert_eq!(rest, Some(fuel(-1, 100_000)), "the dataset keeps the exact remainder: the branches' receipts, on the game's 100,000 scale, pass the burn on its 32,768 scale by what the hourly conversion leaves");
+    let leftover = program(&country(&DAY, Some("KRR")), h23, &h23.population, &beside23, 23).expect("a conversion leftover never stops the day from drawing");
+    let keys: Vec<&str> = leftover.rows.rows().iter().map(|row| row.key.as_str()).collect();
+    assert!(keys.contains(&"Burned/received-army") && !keys.contains(&"Burned/burned-other"), "a remainder below nothing burned nothing else, so Other is left out: {keys:?}");
 }
 
 fn fuel_stock_campaign() -> Campaign {
@@ -246,7 +261,7 @@ fn fuel_stock_campaign() -> Campaign {
                 fuel_row(MNN, 0, 100_000 * 32_768 + 7),
                 fuel_row(UNLINKED, STOCK_HUGE, CAP_A),
             ]);
-            snapshot(synthetic, TableId::FuelDays, &[fuel_day_row(KRR)]);
+            snapshot(synthetic, TableId::FuelDays, &[if hour >= 23 { leftover_day_row(KRR) } else { fuel_day_row(KRR) }]);
         }
     });
     Campaign { facts: fuel_facts(), recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: Default::default() }
