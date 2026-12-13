@@ -113,7 +113,7 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
     let paint = out.layered(list.rows.iter().map(|r| (r.slot, r.top)));
     for i in paint {
         let row = &list.rows[i];
-        let _ = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, up: row.slot.child("up"), down: row.slot.child("down") });
+        let _ = out.ranked(Ranked { row: row.slot, with: (None, None), place: row.place, enter: below, leave: below, up: row.slot.child("up"), down: row.slot.child("down"), tie: None });
         out.b.set_slot(slots[i]);
         out.group(row.group, row.stamp, |out| draw(&row.marks, row.slot, cx, out, wrap));
     }

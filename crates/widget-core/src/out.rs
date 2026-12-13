@@ -115,6 +115,7 @@ pub struct Ranked {
     pub leave: Option<f32>,
     pub up: Key,
     pub down: Key,
+    pub tie: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

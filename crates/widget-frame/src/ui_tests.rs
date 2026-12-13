@@ -1148,6 +1148,47 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
 }
 
 #[test]
+fn rows_whose_shown_figures_tie_keep_their_order_and_cue_nothing_until_the_figures_part() {
+    crate::install();
+    use widget_core::out::Ranked;
+    use scene_marks::{Color, Key, RectStyle};
+    let k = kit();
+    let row = |name: &'static str| Key::of(("row", name));
+    let rows = |hour: i32, places: &[(&'static str, u32, &str)]| {
+        let mut out: Out<()> = Out::new();
+        out.clock(hour);
+        for &(name, place, shown) in places {
+            let key = row(name);
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: None, leave: None, up: key.child("up"), down: key.child("down"), tie: Some(widget_core::pose::tie_of(shown)) });
+            for slot in [slots.up, slots.down] {
+                out.b.set_slot(slot);
+                out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+            }
+            out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
+        }
+        out.finish()
+    };
+    let tick = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let mut show = |hour: i32, places: &[(&'static str, u32, &str)], clock: &Clock, frames: usize| {
+        let (b, p) = rows(hour, places);
+        scene.reconcile(b, Fades::NONE);
+        for _ in 0..frames.max(1) {
+            pose.apply(&p, clock, &k.tokens, &mut scene);
+        }
+        (scene.transform(row("a")).unwrap().translate.y, scene.transform(row("b")).unwrap().translate.y, pose.cue(row("a")), pose.cue(row("b")))
+    };
+    show(10, &[("a", 0, "50%"), ("b", 1, "50%")], &Clock::still(0.0), 1);
+    let (a, b, cue_a, cue_b) = show(11, &[("b", 0, "50%"), ("a", 1, "50%")], &tick, 120);
+    assert_eq!((a, b), (0.0, 20.0), "two rows that still show the same figure keep the order they had, whichever leads underneath");
+    assert_eq!((cue_a, cue_b), (None, None), "and swapping places among themselves cues no rise or fall");
+    let (a, b, ..) = show(12, &[("b", 0, "51%"), ("a", 1, "50%")], &tick, 120);
+    assert_eq!((a, b), (20.0, 0.0), "once the figures part, the rows take their places");
+}
+
+#[test]
 fn ranked_rows_all_glide_to_their_places_crossing_enter_and_leave_just_below_the_list_and_a_jump_settles_without_a_cue() {
     crate::install();
     use widget_core::out::Ranked;
@@ -1167,7 +1208,7 @@ fn ranked_rows_all_glide_to_their_places_crossing_enter_and_leave_just_below_the
         let slide = below.then(|| places.len() as f32 * 20.0);
         for &(name, place) in places {
             let key = row(name);
-            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down") });
+            let slots = out.ranked(Ranked { row: key, with: (None, None), place, enter: slide, leave: slide, up: key.child("up"), down: key.child("down"), tie: None });
             for slot in [slots.up, slots.down] {
                 out.b.set_slot(slot);
                 out.b.rect(key.child(("mark", slot)), Rect::new(0.0, 0.0, 10.0, 10.0), &RectStyle::fill(Color::TRANSPARENT));
@@ -1271,7 +1312,7 @@ fn two_rows_trading_places_every_frame_never_settle_on_top_of_each_other() {
         out.clock(10);
         for (name, place) in [("a", if a_first { 0 } else { 1 }), ("b", if a_first { 1 } else { 0 })] {
             let key = row(name);
-            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down") });
+            out.ranked(Ranked { row: key, with: (None, None), place, enter: Some(40.0), leave: Some(40.0), up: key.child("up"), down: key.child("down"), tie: None });
             out.moving(Moving { key, x: 0.0, y: place as f32 * 20.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
             out.b.rect(key.child("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         }
@@ -1696,7 +1737,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("wake_after", |out| out.wake_after(250)),
         ("clock", |out| out.clock(7)),
         ("ranked", |out| {
-            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down") });
+            out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down"), tie: None });
         }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("eased", |out| {
