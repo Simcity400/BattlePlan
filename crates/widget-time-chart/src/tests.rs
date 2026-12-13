@@ -621,6 +621,16 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     let sum: i64 = held.iter().sum();
     let wanted: Vec<(String, TipValue)> = std::iter::once((crate::family::TOTAL.to_owned(), figure(&sum.to_string()))).chain(held.iter().map(|v| (format!("K{v}"), figure(&v.to_string())))).collect();
     assert_eq!(values(&crowded), wanted, "a stack with more layers than a card holds lists only the layers held then, largest first, under the whole total");
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "Political power", Format::Integer);
+    for i in 0..most + 4 {
+        b.line(&format!("c{i}"), who(&format!("C{i}"), u8::try_from(i % 7).unwrap())).readings([(H1936, known(i64::try_from(100 - i).unwrap()))]);
+    }
+    b.follow(&format!("c{}", most + 3));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
+    let (shown, folded) = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
+    assert!(folded > 0 && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never folded into the count: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
 }
 
 #[test]

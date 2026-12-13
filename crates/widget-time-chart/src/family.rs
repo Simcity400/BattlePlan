@@ -702,6 +702,12 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     } else {
         said.reverse();
     }
+    let room = l.tip_rows.saturating_sub(usize::from(stacked));
+    let cut = said.len() + usize::from(stacked) > l.tip_rows + 1;
+    if let Some(at) = model.spec().followed.as_ref().and_then(|f| said.iter().position(|(k, _)| *k == f)).filter(|&at| cut && room > 0 && at >= room) {
+        let followed = said.remove(at);
+        said.insert(room - 1, followed);
+    }
     let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
     let lines: Vec<TipRow> = said
         .iter()
