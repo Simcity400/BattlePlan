@@ -856,6 +856,7 @@ struct Routing {
     shortcut_text: Option<char>,
     copied_key: bool,
     header_press: Option<(app_state::layout::PlacementId, f64, egui::Pos2)>,
+    escape: Option<FullScreen>,
 }
 
 #[derive(Default)]
@@ -4049,6 +4050,40 @@ impl Shell {
         if frame.captured && self.app.input().grab().is_none() {
             self.map.release_input();
         }
+        let full = match at {
+            MapAt::Page => Some(FullScreen::Main),
+            MapAt::PopOut { .. } => Some(FullScreen::PopOut),
+            MapAt::Tile(_) | MapAt::Lend(_) => None,
+        };
+        if let Some(full) = full
+            && self.routing.escape == Some(full)
+        {
+            self.routing.escape = None;
+            if !frame.escape_kept {
+                self.leave_full_screen(full);
+            }
+        }
+    }
+
+    fn leave_full_screen(&mut self, full: FullScreen) {
+        if self.full_screen != Some(full) {
+            return;
+        }
+        match full {
+            FullScreen::Main => self.window_asks.push(crate::chrome::WindowAsk::FullScreen(false)),
+            FullScreen::PopOut => self.popout_window_asks.push(crate::chrome::WindowAsk::FullScreen(false)),
+        }
+    }
+
+    fn escape_to_map(&mut self, full: FullScreen) {
+        if self.full_screen != Some(full) {
+            return;
+        }
+        if self.map.is_open() {
+            self.routing.escape = Some(full);
+        } else {
+            self.leave_full_screen(full);
+        }
     }
 
     fn campaign_named(&self, role: Role, shown: &RecordingId) -> String {
@@ -4398,6 +4433,7 @@ impl Shell {
                 sources.insert(assigned, source);
             }
         }
+        let mut clips = BTreeMap::new();
         let placements: std::borrow::Cow<'_, [app_state::layout::Placement]> = if let Some((companion, _)) = &companion {
             let mut list = self.app.pages().placements().to_vec();
             list.push(companion.clone());
@@ -4407,6 +4443,7 @@ impl Shell {
             for shown in self.chrome.catalogue_previews() {
                 if let Some(preview) = self.app.pages().catalogue().placement(&shown.view, shown.placement, None) {
                     list.push(preview);
+                    clips.insert(shown.placement, pixels(shown.clip, ppp));
                     if let Some(rects) = owned_rects.as_mut() {
                         rects.insert(shown.placement, pixels(shown.rect, ppp));
                     }
@@ -4514,6 +4551,7 @@ impl Shell {
             }
             self.dashboard.remember(&shown);
         }
+        self.dashboard.clip_previews(&clips, &mut self.renderer);
         self.sync_dashboard_analytics_updating(role);
         let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
         let clock_hour = clock.position.floor() as i32;
@@ -4744,6 +4782,7 @@ impl Shell {
     pub fn set_full_screen(&mut self, at: Option<FullScreen>) {
         if self.full_screen != at {
             self.full_screen = at;
+            self.routing.escape = None;
             if at.is_none() {
                 self.overlaying = None;
                 self.overlay_pixels = None;
@@ -5063,6 +5102,7 @@ impl Shell {
             chrome
         });
         let ours = chrome.drawn_bounds();
+        let chrome_takes_escape = chrome.plate_holds_escape();
         let over_ours = |at: egui::Pos2| ours.is_some_and(|rect| at.x >= rect.x0 && at.x <= rect.x1 && at.y >= rect.y0 && at.y <= rect.y1);
         let full_screen_keys = self.app.keymap().chords(Shortcut::FullScreen).to_vec();
         for event in &events {
@@ -5070,6 +5110,12 @@ impl Shell {
                 egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => Some(*at),
                 _ => None,
             };
+            if full_screen && escape(event) {
+                if chrome_takes_escape {
+                    continue;
+                }
+                self.escape_to_map(FullScreen::PopOut);
+            }
             if open && !pointer.is_some_and(over_ours) && !crate::input::names_key(event, &full_screen_keys) {
                 self.map.input(in_map_points(event.clone(), interface / zoom));
             }
@@ -6781,7 +6827,19 @@ impl Shell {
             return;
         }
         match to {
-            Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
+            Surface::Chrome | Surface::Text(_) => {
+                if to == Surface::Chrome
+                    && escape(&event)
+                    && self.app.location() == Location::Map
+                    && !self.chrome.plate_holds_escape()
+                    && self.app.prompt().is_none()
+                    && self.detail_modal.is_none()
+                    && !self.aircraft.is_open()
+                {
+                    self.leave_full_screen(FullScreen::Main);
+                }
+                self.routing.chrome.push(event);
+            }
             Surface::Widget(placement)
                 if self.map_tile(placement)
                     && self.map.holds_focus()
@@ -6803,6 +6861,9 @@ impl Shell {
                     _ => false,
                 };
                 if here {
+                    if n == 0 && escape(&event) {
+                        self.escape_to_map(FullScreen::Main);
+                    }
                     let event = in_map_points(event, self.map_points());
                     self.map.input(event);
                 }
@@ -9076,6 +9137,10 @@ pub(crate) fn multi_country_chip(
         None => EVERY_COUNTRY.to_owned(),
     };
     Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit, shown: None })
+}
+
+fn escape(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
 }
 
 fn in_map_points(event: egui::Event, per_chrome_point: f32) -> egui::Event {

@@ -91,6 +91,27 @@ pub fn mark_step(label: Step, per_hour: f64, ladder: &[Step], spacing: f32) -> O
 pub fn boundaries(step: Step, from: f64, to: f64) -> Vec<f64> {
     let mut out = Vec::new();
     let every = step.every.max(1);
+    if step.unit == Unit::Day && every > 1 {
+        let Some(start) = game_date(from.floor() as i32) else { return out };
+        let per = months_per_year();
+        let mut total = start.year * per + i32::from(start.month) - 1;
+        let month_start = |total: i32| u8::try_from(total.rem_euclid(per) + 1).ok().and_then(|m| first_hour_of_month(total.div_euclid(per), m));
+        let stride = every * HOURS_PER_DAY;
+        while let (Some(first), Some(next)) = (month_start(total), month_start(total + 1)) {
+            if f64::from(first) > to {
+                break;
+            }
+            let mut h = first;
+            while h == first || next - h >= stride {
+                if f64::from(h) >= from && f64::from(h) <= to {
+                    out.push(f64::from(h));
+                }
+                h += stride;
+            }
+            total += 1;
+        }
+        return out;
+    }
     if matches!(step.unit, Unit::Hour | Unit::Day) {
         let span = if step.unit == Unit::Day { every * HOURS_PER_DAY } else { every };
         let epoch = f64::from(HOUR_EPOCH);
@@ -246,5 +267,18 @@ mod tests {
         assert_eq!(Step::new(Unit::Hour, 6).parent(&all), Some(Step::new(Unit::Day, 1)));
         assert_eq!(Step::new(Unit::Day, 7).parent(&all), None, "a week does not nest in a month");
         assert_eq!(boundaries(Step::new(Unit::Month, 3), f64::from(hour(1939, 2, 1)), f64::from(hour(1940, 1, 1))).len(), 4);
+    }
+
+    #[test]
+    fn day_steps_restart_on_each_first_of_the_month_and_never_crowd_the_next_one() {
+        let day = |h: f64| game_date(h as i32).map(|d| (d.month, d.day)).unwrap();
+        let three = boundaries(Step::new(Unit::Day, 3), f64::from(hour(1941, 12, 20)), f64::from(hour(1942, 1, 9)));
+        assert_eq!(three.iter().map(|&h| day(h)).collect::<Vec<_>>(), [(12, 22), (12, 25), (12, 28), (1, 1), (1, 4), (1, 7)], "1 Jan is a tick, and 31 Dec, a day before it, is not");
+        for (step, first, last) in [(2, hour(1939, 1, 1), hour(1940, 1, 1)), (3, hour(1939, 1, 1), hour(1940, 1, 1)), (5, hour(1939, 1, 1), hour(1940, 1, 1)), (7, hour(1939, 1, 1), hour(1940, 1, 1)), (14, hour(1939, 1, 1), hour(1940, 1, 1))] {
+            let marks = boundaries(Step::new(Unit::Day, step), f64::from(first), f64::from(last));
+            let days = |a: f64, b: f64| ((b - a) / f64::from(HOURS_PER_DAY)).round() as i32;
+            assert!(marks.windows(2).all(|w| (step..2 * step).contains(&days(w[0], w[1]))), "every {step} days, never closer, and less than two steps across a month's end");
+            assert!((1..=12).all(|m| marks.contains(&f64::from(hour(1939, m, 1)))), "each first of the month is a tick for {step}-day steps");
+        }
     }
 }

@@ -27,6 +27,7 @@ pub(crate) struct BandGpu {
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct WidgetGpu {
     pub rect: [f32; 4],
+    pub shown: [f32; 4],
     pub fraction: f32,
     pub opacity: f32,
     pub slot_base: u32,

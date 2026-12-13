@@ -53,7 +53,6 @@ pub struct Sensed {
     pub plate: Rect,
     pub screen: Rect,
     pub held: bool,
-    pub escape: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,12 +60,11 @@ pub struct Reveal {
     shown: bool,
     left_at: Option<f64>,
     changed_at: f64,
-    dismissed: bool,
 }
 
 impl Default for Reveal {
     fn default() -> Self {
-        Self { shown: false, left_at: None, changed_at: f64::NEG_INFINITY, dismissed: false }
+        Self { shown: false, left_at: None, changed_at: f64::NEG_INFINITY }
     }
 }
 
@@ -90,15 +88,7 @@ impl Reveal {
     pub fn step(&mut self, now: f64, sensed: &Sensed, c: &ChromeStyle) -> bool {
         let near = sensed.pointer.is_some_and(|at| sensed.plate.expand(c.overlay_reveal_margin).contains(at));
         let edge = sensed.pointer.is_some_and(|at| at.y <= sensed.screen.top() + c.overlay_hot_edge && sensed.screen.x_range().contains(at.x));
-        if sensed.escape && self.shown && !sensed.held {
-            self.set(false, now);
-            self.dismissed = true;
-            return false;
-        }
-        if self.dismissed && !near && !edge {
-            self.dismissed = false;
-        }
-        if sensed.held || ((near || edge) && !self.dismissed) {
+        if sensed.held || near || edge {
             self.set(true, now);
             return true;
         }
@@ -112,7 +102,6 @@ impl Reveal {
     }
 
     pub fn show_now(&mut self, now: f64) {
-        self.dismissed = false;
         self.set(true, now);
     }
 }
@@ -236,6 +225,10 @@ impl Overlay {
         self.scrubbing
     }
 
+    pub fn holds_escape(&self, ctx: &egui::Context) -> bool {
+        popover_open(ctx) || self.scrubbing || self.drag.is_some()
+    }
+
     fn plate_at(&self, ctx: &egui::Context, kit: &Kit, place: Option<OverlayPlace>, screen: Rect, now: f64) -> Pos2 {
         let edge = kit.c.popover_edge;
         if let Some((at, _)) = self.drag {
@@ -262,9 +255,8 @@ impl Overlay {
         }
         let top_left = self.plate_at(ctx, kit, place, screen, now);
         let plate = Rect::from_min_size(top_left, self.size);
-        let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !popover_open(ctx);
         let held = popover_open(ctx) || self.scrubbing || self.drag.is_some();
-        let sensed = Sensed { pointer: ctx.pointer_latest_pos(), plate, screen, held, escape };
+        let sensed = Sensed { pointer: ctx.pointer_latest_pos(), plate, screen, held };
         let was = self.reveal.shown();
         let showing = self.reveal.step(now, &sensed, &kit.c);
         if was != showing {
@@ -685,31 +677,25 @@ mod tests {
         assert_eq!(squeezed.x, 1928.0, "a monitor narrower than the plate pins it to the left edge of that monitor");
     }
 
-    fn sensed(pointer: Option<Pos2>, held: bool, escape: bool) -> Sensed {
+    fn sensed(pointer: Option<Pos2>, held: bool) -> Sensed {
         let plate = Rect::from_min_size(Pos2::new(580.0, 400.0), PLATE);
-        Sensed { pointer, plate, screen: SCREEN, held, escape }
+        Sensed { pointer, plate, screen: SCREEN, held }
     }
 
     #[test]
     fn the_overlay_shows_on_its_spot_or_the_top_edge_hides_after_a_second_and_a_half_and_never_while_held() {
         let mut reveal = Reveal::default();
-        assert!(!reveal.step(0.0, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "hidden until the pointer comes near");
-        assert!(reveal.step(0.1, &sensed(Some(Pos2::new(900.0, 2.0)), false, false), &chrome()), "the top-edge hot zone brings it back at its remembered spot");
-        assert!(reveal.step(0.2, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome()), "on the plate it stays");
-        assert!(reveal.step(0.3, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "just left: still shown");
-        assert!(reveal.step(1.79, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()));
-        assert!(!reveal.step(1.81, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "hidden 1.5 s after the pointer left");
-        assert!(reveal.step(2.0, &sensed(Some(Pos2::new(570.0, 395.0)), false, false), &chrome()), "the plate's spot plus a margin reveals it");
-        assert!(reveal.step(3.0, &sensed(Some(Pos2::new(100.0, 900.0)), true, false), &chrome()), "a popover, scrubbing or a drag holds it");
-        assert!(reveal.step(9.0, &sensed(Some(Pos2::new(100.0, 900.0)), true, false), &chrome()));
-        assert!(reveal.step(9.1, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()), "released, the clock starts again");
-        assert!(!reveal.step(10.7, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()));
-        reveal.step(11.0, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome());
-        assert!(reveal.step(11.1, &sensed(Some(Pos2::new(900.0, 420.0)), true, true), &chrome()), "Esc while a popover is open closes the popover, not the overlay");
-        assert!(!reveal.step(11.2, &sensed(Some(Pos2::new(900.0, 420.0)), false, true), &chrome()), "then Esc hides it");
-        assert!(!reveal.step(11.3, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome()), "and the pointer resting on its spot does not bring it straight back");
-        assert!(!reveal.step(11.4, &sensed(Some(Pos2::new(100.0, 900.0)), false, false), &chrome()));
-        assert!(reveal.step(11.5, &sensed(Some(Pos2::new(900.0, 420.0)), false, false), &chrome()), "coming back to it does");
+        assert!(!reveal.step(0.0, &sensed(Some(Pos2::new(100.0, 900.0)), false), &chrome()), "hidden until the pointer comes near");
+        assert!(reveal.step(0.1, &sensed(Some(Pos2::new(900.0, 2.0)), false), &chrome()), "the top-edge hot zone brings it back at its remembered spot");
+        assert!(reveal.step(0.2, &sensed(Some(Pos2::new(900.0, 420.0)), false), &chrome()), "on the plate it stays");
+        assert!(reveal.step(0.3, &sensed(Some(Pos2::new(100.0, 900.0)), false), &chrome()), "just left: still shown");
+        assert!(reveal.step(1.79, &sensed(Some(Pos2::new(100.0, 900.0)), false), &chrome()));
+        assert!(!reveal.step(1.81, &sensed(Some(Pos2::new(100.0, 900.0)), false), &chrome()), "hidden 1.5 s after the pointer left");
+        assert!(reveal.step(2.0, &sensed(Some(Pos2::new(570.0, 395.0)), false), &chrome()), "the plate's spot plus a margin reveals it");
+        assert!(reveal.step(3.0, &sensed(Some(Pos2::new(100.0, 900.0)), true), &chrome()), "a popover, scrubbing or a drag holds it");
+        assert!(reveal.step(9.0, &sensed(Some(Pos2::new(100.0, 900.0)), true), &chrome()));
+        assert!(reveal.step(9.1, &sensed(Some(Pos2::new(100.0, 900.0)), false), &chrome()), "released, the clock starts again");
+        assert!(!reveal.step(10.7, &sensed(Some(Pos2::new(100.0, 900.0)), false), &chrome()));
     }
 
     #[test]
