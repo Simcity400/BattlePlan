@@ -1282,6 +1282,10 @@ impl Scene {
         }
     }
 
+    pub fn is_unsent(&self) -> bool {
+        self.sent_pool_len == u32::MAX
+    }
+
     pub fn reset_sent(&mut self) {
         self.sent_pool_len = u32::MAX;
         self.sent_order_len = u32::MAX;

@@ -954,7 +954,8 @@ impl Page {
                 }
             }
             let heavy = tasks.iter().filter(|task| task.heavy && task.admitted).count();
-            if tasks.len() <= 1 || (heavy == 0 && tasks.len() < 16) || job_priority::usable_processors() <= 1 {
+            let restoring = tasks.iter().any(|task| task.restore);
+            if tasks.len() <= 1 || (heavy == 0 && !restoring && tasks.len() < 16) || job_priority::usable_processors() <= 1 {
                 return tasks.into_iter().map(run_one).collect();
             }
             let done = match update_pool() {
@@ -1206,7 +1207,9 @@ impl Page {
             let since = if heavy { self.pending.iter().find(|(held, _)| *held == key).map_or(frame, |(_, since)| *since) } else { frame };
             let last_admitted = self.admitted_at.iter().find(|(held, _)| *held == key).map_or(0, |(_, at)| *at);
             let estimate = self.costs.iter().find(|(held, _)| *held == key).map_or(0, |(_, cost)| *cost);
-            tasks.push(Task { index, key, widget, decision, readings, pose, admitted: admit(index), heavy, since, last_admitted, frame, estimate });
+            let admitted = admit(index);
+            let restore = admitted && widget.scene().is_unsent() && widget.scene().mark_count() > 0;
+            tasks.push(Task { index, key, widget, decision, readings, pose, admitted, heavy, since, last_admitted, frame, estimate, restore });
         }
         let done = build(tasks, &due, began);
         let mut deferred: Vec<SourceId> = Vec::new();
@@ -1314,6 +1317,7 @@ struct Task<'a> {
     last_admitted: u64,
     frame: u64,
     estimate: u64,
+    restore: bool,
 }
 
 struct Done {
@@ -1359,15 +1363,16 @@ impl Task<'_> {
     }
 
     fn defer(self, cx: &Ctx<'_>, allow_late: bool) -> Done {
-        let Task { index, key, widget, pose, heavy, since, frame, .. } = self;
+        let Task { index, key, widget, pose, heavy, since, frame, restore, .. } = self;
         let before = widget.work();
         let source = widget.source();
         let late = allow_late && widget.late(frame - since);
-        let rebuilt = late && widget.rebuild(cx, Fades::NONE);
-        if late {
+        let draw = late || restore;
+        let rebuilt = draw && widget.rebuild(cx, Fades::NONE);
+        if draw {
             widget.pose(cx, widget_core::Clock { fraction: 0.0, ..pose }, Fades::NONE);
         }
-        let patch = if late { widget.patch() } else { Patch::default() };
+        let patch = if draw { widget.patch() } else { Patch::default() };
         Done { index, key, source, since, heavy, deferred: true, waiting: false, late, cost: 0, patch, offered: 0, built: false, rebuilt, restamped: false, delta: widget.work().delta(before), model_ns: 0, build_ns: 0 }
     }
 }

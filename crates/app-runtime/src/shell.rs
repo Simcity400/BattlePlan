@@ -4781,12 +4781,15 @@ impl Shell {
         }
         let idle_ok = self.first_frame_drawn
             && self.app.location() == Location::Analytics
+            && !matches!(self.app.frames(), app_state::frame::Frames::Open { .. })
             && !clock.playing
             && !self.dashboard.turning()
             && !self.first_pictures_pending()
             && !self.map.loading()
+            && self.opening.is_empty()
             && self.analytics_refreshes.is_empty()
             && self.held_pool.is_none()
+            && (self.tab_prewarm.in_flight.is_some() || self.pool.in_flight() == 0)
             && !self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active
             && !self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active
             && !self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active;
@@ -7944,6 +7947,7 @@ impl Shell {
     }
 
     fn begin_opening(&mut self, role: Role, token: Token) -> replay::campaign::recorded::OpenControl {
+        self.tab_prewarm.cancel();
         let (entry, control) = make_opening(token, &self.wake);
         if let Some(previous) = self.opening.insert(role, entry) {
             previous.cancel.store(true, std::sync::atomic::Ordering::Release);
