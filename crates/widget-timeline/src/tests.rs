@@ -2074,6 +2074,16 @@ fn a_group_says_its_count_on_its_title_line_and_a_heading_never_ends_the_view_al
         _ => None,
     }).collect();
     assert!(matches!(lines.as_slice(), [(name, a), (count, b)] if name == "United Kingdom" && count == "4 subjects" && b > a), "the count follows the name on its line: {lines:?}");
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimelineBuilder::new(FIRST + YEAR, FIRST);
+    b.group("war", text("Civil war in Nationalist Arvenia")).opens(true).flag(flag("ARV")).pair(text("Free Arvenian Republic"), Some(flag("FAR"))).sub(text("Won by Nationalist Arvenia \u{b7} 3 sides"));
+    b.run("war", "r", FIRST, Some(FIRST + 100 * DAY));
+    b.lane("side", text("Arvenia")).within("war");
+    b.run("side", "r", FIRST, Some(FIRST + 100 * DAY));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 560.0, 240.0);
+    assert_eq!(d.layout.placed(&RowKey::from("war")).unwrap().height, st.lane_height, "a group whose detail would starve the plot keeps it on a second line");
+    assert!(d.layout.geo.plot.1 - d.layout.geo.plot.0 >= kit.styles.frame.time_plot_least, "{:?}", d.layout.geo.plot);
 
     let mut b = TimelineBuilder::new(FIRST + YEAR, FIRST);
     b.group("pacts", text("Military Access")).opens(true);

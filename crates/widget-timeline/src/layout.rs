@@ -78,6 +78,7 @@ pub struct Geometry {
     pub rows_top: f32,
     pub viewport: f32,
     pub names: (FlagSet, FlagSet),
+    pub inline: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +89,7 @@ pub struct Line {
     pub depth: u32,
     pub open: Option<bool>,
     pub heading: bool,
+    pub inline: bool,
     pub place: u32,
 }
 
@@ -469,12 +471,13 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let w = body.width().max(0.0);
     let keep = cx.styles.frame.time_plot_least;
     let wanted = |desired: Option<f32>, standard: f32| desired.filter(|d| *d > 0.0).unwrap_or(standard);
-    let roomy = |d: f32| d.ceil() <= w - st.plot_gap - cx.styles.frame.named_time_plot_least;
-    let named = labels.titled.is_some_and(|d| cx.names && roomy(d));
-    let desired_label = match labels.named {
-        _ if labels.flagged && !named => labels.bare,
-        Some(whole) if roomy(whole) => Some(whole),
-        _ => labels.titled,
+    let roomy = |d: Option<f32>| d.is_some_and(|d| d.ceil() <= w - st.plot_gap - cx.styles.frame.named_time_plot_least);
+    let named = cx.names && roomy(labels.stacked);
+    let (desired_label, inline) = match () {
+        () if labels.flagged && !named => (labels.bare, false),
+        () if roomy(labels.named) => (labels.named, true),
+        () if roomy(labels.titled) => (labels.titled, true),
+        () => (labels.stacked, false),
     };
     let label_w = widget_core::fit::label_beside(w - st.plot_gap, wanted(desired_label, if compact { st.label_min } else { st.label_width }), keep);
     let has_outcome = !compact && w >= st.outcome_min_width && any_outcome;
@@ -499,7 +502,7 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let axis = Rect::new(body.x0, (body.y1 - st.axis_height).max(y), body.x1, body.y1);
     let rows_top = y + st.top_pad;
     let viewport = (axis.y0 - rows_top).max(0.0);
-    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport, names: (FlagSet::Named, FlagSet::Named) }
+    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport, names: (FlagSet::Named, FlagSet::Named), inline }
 }
 
 impl Geometry {
@@ -556,6 +559,7 @@ fn names_beside_flags(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx:
 struct Labels {
     named: Option<f32>,
     titled: Option<f32>,
+    stacked: Option<f32>,
     bare: Option<f32>,
     flagged: bool,
 }
@@ -571,9 +575,9 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         let row = &t.rows()[line.index];
         !(line.heading || (kind_of(row) == Some(Kind::Group) && index.runs(&row.key).is_empty()))
     };
-    let widths = |line: &Line| -> (f32, f32, f32) {
+    let widths = |line: &Line| -> [f32; 4] {
         if !listed(line) {
-            return (0.0, 0.0, 0.0);
+            return [0.0; 4];
         }
         let lane = facts::lane(t, line.index);
         let mut chrome = st.indent * line.depth as f32;
@@ -601,16 +605,16 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         let pair_flag = lane.pair.map_or(0.0, |_| st.pair_gap + sep_w + st.pair_gap + if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 });
         let pair_w = lane.pair.map_or(0.0, |p| pair_flag + p.text().map_or(0.0, |s| cx.text.width(s.as_str(), &name_style)));
         let titled_sub = if lane.kind == Kind::Lane { sub_w.min((name_w + pair_w).max(st.label_width - chrome)) } else { sub_w };
-        let named = |sub_w: f32| match lane.kind {
-            Kind::Group if sub_w > 0.0 => chrome + name_w + pair_w + st.media_gap + sub_w,
+        let named = |sub_w: f32, inline: bool| match lane.kind {
+            Kind::Group if inline && sub_w > 0.0 => chrome + name_w + pair_w + st.media_gap + sub_w,
             _ => chrome + (name_w + pair_w).max(sub_w),
         };
         let bare = match lane.kind {
-            Kind::Group if compact => named(sub_w).min(st.label_min),
-            Kind::Group => named(sub_w),
+            Kind::Group if compact => named(sub_w, false).min(st.label_min),
+            Kind::Group => named(sub_w, false),
             _ => chrome + pair_flag.max(titled_sub),
         };
-        (named(sub_w), named(titled_sub), bare)
+        [named(sub_w, true), named(titled_sub, true), named(titled_sub, false), bare]
     };
     let label_len = |line: &Line, named: bool| {
         if !listed(line) {
@@ -623,14 +627,14 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         }
         let name = lane.name.text().map_or(0, |s| s.as_str().len());
         let pair = lane.pair.and_then(TextValue::text).map_or(0, |s| s.as_str().len());
-        if lane.kind == Kind::Group { name + pair + sub + 1 } else { (name + pair).max(sub) + 1 }
+        (name + pair).max(sub) + 1
     };
-    let named = sample_widest_with(lines, sample, |line| label_len(line, true), |line| widths(line).0);
-    let titled = sample_widest_with(lines, sample, |line| label_len(line, true), |line| widths(line).1);
-    let bare = sample_widest_with(lines, sample, |line| label_len(line, false), |line| widths(line).2);
+    let widest = |k: usize, named: bool| sample_widest_with(lines, sample, |line| label_len(line, named), |line| widths(line)[k]);
+    let (named, titled, stacked, bare) = (widest(0, true), widest(1, true), widest(2, true), widest(3, false));
     let mut named_lanes = lines.iter().filter(|line| listed(line) && kind_of(&t.rows()[line.index]) != Some(Kind::Group) && facts::lane(t, line.index).name.text().is_some()).peekable();
     let flagged = named_lanes.peek().is_some() && named_lanes.all(|line| facts::lane(t, line.index).flag.is_some_and(widget_core::Art::is_flag));
-    Labels { named: (named > 0.0).then_some(named), titled: (titled > 0.0).then_some(titled), bare: (bare > 0.0).then_some(bare), flagged }
+    let some = |w: f32| (w > 0.0).then_some(w);
+    Labels { named: some(named), titled: some(titled), stacked: some(stacked), bare: some(bare), flagged }
 }
 
 fn desired_outcome_width(model: &TimelineModel, lines: &[Line], compact: bool, cx: &Ctx<'_>) -> Option<f32> {
@@ -732,7 +736,6 @@ fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'
         let kind = kind_of(row).unwrap_or(Kind::Lane);
         let height = match kind {
             Kind::Heading => st.heading_height,
-            Kind::Group => st.lane_height_compact,
             _ if compact || cell(L::Sub).text().is_none() => st.lane_height_compact,
             _ => st.lane_height,
         };
@@ -740,10 +743,24 @@ fn lines(model: &TimelineModel, state: &TimelineState, compact: bool, cx: &Ctx<'
         if kind != Kind::Heading {
             places = places.saturating_add(1);
         }
-        out.push(Line { index: i, top: y, height, depth: depth[i], open: is_open, heading: kind == Kind::Heading, place: if kind == Kind::Heading { 0 } else { places } });
+        out.push(Line { index: i, top: y, height, depth: depth[i], open: is_open, heading: kind == Kind::Heading, inline: false, place: if kind == Kind::Heading { 0 } else { places } });
         y += height;
     }
     (out, vis, y, any_outcome, places)
+}
+
+fn inline_groups(model: &TimelineModel, lines: &mut [Line], cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.timeline;
+    let mut y = 0.0;
+    for line in lines {
+        if kind_of(&model.lanes.rows()[line.index]) == Some(Kind::Group) && model.lanes.cell(line.index, L::Sub.at()).text().is_some() {
+            line.inline = true;
+            line.height = st.lane_height_compact;
+        }
+        line.top = y;
+        y += line.height;
+    }
+    y
 }
 
 pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>) -> TimelineLayout {
@@ -775,6 +792,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     };
     let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
     let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
+    let extent = if geo.inline && !geo.compact { inline_groups(model, &mut lines, cx) } else { extent };
     let frame = &cx.styles.frame;
     let plot_w = geo.plot.1 - geo.plot.0;
     let natural = widget_core::natural::Natural::size(body.width() - plot_w + frame.tile_width, geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
@@ -1046,7 +1064,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         x += st.swatch_size + st.media_gap;
     }
     let heading = lane.kind == Kind::Heading;
-    let two = lane.kind == Kind::Lane && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
+    let two = !heading && !line.inline && lane.sub.is_some() && !geo.compact && h > st.lane_height_compact;
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
     let sub_said = lane.sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
     let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
@@ -1116,7 +1134,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             line_end = pair_end;
         }
     }
-    if titled && !geo.compact && let Some(s) = lane.sub {
+    if line.inline && let Some(s) = lane.sub {
         let mut sx = line_end + st.media_gap;
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
