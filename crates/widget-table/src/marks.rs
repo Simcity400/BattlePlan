@@ -175,7 +175,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         let base = Key::of(("table", "line", &p.id));
         let cue = ranked(p).then(|| {
             let (up, down) = (base.child("up"), base.child("down"));
-            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie: None });
+            let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
+            let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
+            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
             (up, down)
         });
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };

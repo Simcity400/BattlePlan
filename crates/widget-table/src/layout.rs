@@ -610,6 +610,7 @@ pub struct TableLayout {
     pub stacked: bool,
     pub top: Option<u32>,
     pub chosen: Option<u32>,
+    pub page: bool,
 }
 
 impl Placed {
@@ -629,6 +630,14 @@ impl Placed {
 }
 
 impl TableLayout {
+    pub fn is_open(&self, model: &TableModel, row: usize, open: &BTreeMap<RowKey, bool>) -> bool {
+        let info = model.rows.info(row);
+        match self.page {
+            true => info.branch && open.get(model.rows.key(row)).copied().unwrap_or(true),
+            false => order::is_open(&model.rows, row, open),
+        }
+    }
+
     pub fn titled(&self) -> f32 {
         if self.stacked { self.panes.first().map_or(0.0, |p| p.geo.lead) } else { 0.0 }
     }
@@ -976,9 +985,15 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
     let feed = crate::feed::of(model);
     let shut = BTreeMap::new();
-    let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { &state.open };
+    let page = widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
+    let opened = |m: &TableModel, open: &BTreeMap<RowKey, bool>| -> Option<BTreeMap<RowKey, bool>> {
+        page.then(|| (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(true))).collect())
+    };
+    let opened_now = opened(model, &state.open);
+    let opened_before = before.as_ref().and_then(|b| opened(b.model, &b.state.open));
+    let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
-        (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { &b.state.open }, std::mem::take(&mut o.order)),
+        (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { opened_before.as_ref().unwrap_or(&b.state.open) }, std::mem::take(&mut o.order)),
         _ => order::fresh(model, order::wanted(model, &state.sort), expanded),
     };
     let sort = order.sort;
@@ -1289,6 +1304,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
+        page,
         cx,
     };
     let mut placed = Vec::new();
@@ -1369,6 +1385,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         stacked,
         top: top_n,
         chosen,
+        page,
     }
 }
 
@@ -1654,6 +1671,7 @@ struct Step<'a, 'b> {
     tree: Option<usize>,
     treed: bool,
     acting: Option<usize>,
+    page: bool,
     cx: &'a Ctx<'b>,
 }
 
@@ -1939,7 +1957,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         digits: g.digits,
         next_rank,
         level: l.level,
-        open: info.branch.then(|| order::is_open(&model.rows, row, &g.state.open)),
+        open: info.branch.then(|| if g.page { g.state.open.get(key).copied().unwrap_or(true) } else { order::is_open(&model.rows, row, &g.state.open) }),
         followed: model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
         focused,

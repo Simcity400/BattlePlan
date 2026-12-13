@@ -1880,6 +1880,32 @@ fn at_its_least_width_a_table_folds_kept_columns_onto_the_second_line_before_it_
 }
 
 #[test]
+fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_them() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").id();
+    let width = t.figure("width", "Width", Format::Integer).id();
+    t.row("a").label(name, "Infantry").value(width, known(20)).branch();
+    t.row("a1").label(name, "Older Infantry").value(width, known(18)).parent("a");
+    let m = t.build().unwrap().into_model();
+    let rows = |d: &Drawn| d.layout.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).count();
+    let state = TableState::default();
+    let tile = draw(&kit, &m, None, &state, body(400.0, 200.0));
+    assert_eq!(rows(&tile), 1, "a tile keeps the group as the view left it");
+    let page = body(1600.0, 900.0);
+    let expanded = draw(&kit, &m, None, &state, page);
+    assert_eq!(rows(&expanded), 2, "expanded, every group opens");
+    assert_eq!(expanded.layout.placed(&RowKey::from("a")).unwrap().open, Some(true), "and its chevron says so");
+    let toggle = TableTarget::Toggle(RowKey::from("a"));
+    let hit = || Some(widget_core::Hit { target: toggle.clone(), rect: Rect::default(), local: Point::default() });
+    let at = Point::default();
+    let (s, _) = TableFamily::reduce(&m, &expanded.layout, &state, &Input::Press { at, over: hit(), button: Button::Primary }, &cx);
+    let (s, _) = TableFamily::reduce(&m, &expanded.layout, &s, &Input::Release { at, over: hit(), button: Button::Primary }, &cx);
+    assert_eq!(rows(&draw(&kit, &m, None, &s, page)), 1, "its chevron still closes it");
+}
+
+#[test]
 fn each_lifecycle_state_draws_its_own_shape_whatever_its_tone() {
     let kit = Kit::new();
     let marks = [StatusMark::Outline, StatusMark::Half, StatusMark::Fill, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
