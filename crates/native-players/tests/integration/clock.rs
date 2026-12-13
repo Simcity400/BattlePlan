@@ -15,7 +15,6 @@ use views::{Beside, Population, Program};
 use widget_data::format::format_shown;
 use widget_data::model::{Cell, RowKey};
 use widget_data::{Fixed, Format, TextValue, Value};
-use widget_models::table::TableCell;
 
 fn instance() -> dataset::Instance {
     CLOCK.instance(CLOCK.defaults())
@@ -194,11 +193,11 @@ fn players_clock_handles_fractional_ticks_unknown_pause_overlaps_and_absent_comm
 }
 
 #[test]
-fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
-    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign Clock", "Overview", "Table"));
+fn campaign_clock_view_projects_its_figures_and_refuses_withheld_hours() {
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("campaign-clock", "default", "Campaign Clock", "Overview", "Figures"));
     assert_eq!(DEFAULT.hosted(), Ok(()));
-    let Program::Stamped(views::Stamped::Table(project)) = DEFAULT.program else {
-        panic!("campaign-clock/default must be a table view");
+    let Program::Stamped(views::Stamped::Card(project)) = DEFAULT.program else {
+        panic!("campaign-clock/default must be a card of figures");
     };
     let options = DEFAULT.options(Vec::new()).unwrap();
 
@@ -208,16 +207,10 @@ fn campaign_clock_view_projects_formatted_table_and_refuses_withheld_hours() {
 
     let state = &decoded[&12];
     let model = project(&options, state, &Population::default(), &Beside::NONE, 12).unwrap();
-    assert_eq!(model.len(), 1);
-    let rec_col = model.column(RECORDED.key).unwrap();
-    let play_col = model.column(PLAYING.key).unwrap();
-    let pause_col = model.column(PAUSED.key).unwrap();
-    let cov_col = model.column(COVERAGE.key).unwrap();
-    assert_eq!(model.columns()[rec_col].format, Format::ClockSeconds);
-    assert_eq!(format_shown(model.rows().cell(0, rec_col).value().unwrap().measured().unwrap(), &Format::ClockSeconds).unwrap(), "0:04:00");
-    assert_eq!(format_shown(model.rows().cell(0, play_col).value().unwrap().measured().unwrap(), &Format::ClockSeconds).unwrap(), "0:02:00");
-    assert_eq!(format_shown(model.rows().cell(0, pause_col).value().unwrap().measured().unwrap(), &Format::ClockSeconds).unwrap(), "0:02:00");
-    assert!(matches!(model.rows().cell(0, cov_col), TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Complete"));
+    let heroes: Vec<(&str, &Format)> = model.spec.0.heroes.iter().map(|hero| (&*hero.key, &hero.format)).collect();
+    assert_eq!(heroes, [(RECORDED.key, &Format::ClockSeconds), (PLAYING.key, &Format::ClockSeconds), (PAUSED.key, &Format::ClockSeconds), (PAUSES.key, &Format::Integer)]);
+    let figure = |key: &str| model.head.get(key).value().and_then(|value| value.measured()).map(|value| format_shown(value, &Format::ClockSeconds).unwrap());
+    assert_eq!((figure(RECORDED.key).as_deref(), figure(PLAYING.key).as_deref(), figure(PAUSED.key).as_deref()), (Some("0:04:00"), Some("0:02:00"), Some("0:02:00")));
 
     let gap_err = project(&options, &decoded[&15], &Population::default(), &Beside::NONE, 15).unwrap_err();
     assert!(!gap_err.to_string().is_empty());
