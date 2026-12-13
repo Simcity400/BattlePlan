@@ -148,19 +148,23 @@ fn the_centre_is_clamped_to_the_map_plus_the_outside_distance() {
 
 #[test]
 fn the_opening_view_shows_the_maps_whole_height_and_no_more_centred_east_to_west_on_the_place_given() {
-    let defines = MapDefines::test();
     let map = MapSize::TEST;
-    for viewport in [VIEWPORT, [1688, 955], [1048, 675], [947, 277], [640, 328], [328, 640]] {
-        let camera = Camera::opening(map, defines, viewport, Some(2750.0));
-        assert_eq!(camera.center[0], 2750.0, "{viewport:?}");
-        assert!((defines.heights[0]..=defines.heights[1]).contains(&camera.height), "{viewport:?}");
-        let [_, south, _, north] = camera.visible_ground(viewport, 0.0).unwrap();
-        assert!(south > -1.0 && north < map.y() + 1.0, "nothing past the north or south edge at {viewport:?}: {south}..{north}");
-        assert!(
-            (south < 1.0 && north > map.y() - 1.0) || camera.height == defines.heights[1],
-            "the whole height unless the engine's ceiling stops it at {viewport:?}: {south}..{north}"
-        );
+    for reference_height in [0.0, 1080.0] {
+        let mut defines = MapDefines::test();
+        defines.reference_height = reference_height;
+        for viewport in [VIEWPORT, [1688, 955], [1048, 675], [947, 277], [640, 328], [328, 640]] {
+            let camera = Camera::opening(map, defines, viewport, Some(2750.0));
+            assert_eq!(camera.center[0], 2750.0, "{viewport:?}");
+            assert!((defines.heights[0]..=defines.heights[1]).contains(&camera.height), "{viewport:?}");
+            let [_, south, _, north] = camera.visible_ground(viewport, 0.0).unwrap();
+            assert!(south > -1.0 && north < map.y() + 1.0, "nothing past the north or south edge at {viewport:?}: {south}..{north}");
+            assert!(
+                (south < 1.0 && north > map.y() - 1.0) || camera.height == defines.heights[1],
+                "the whole height unless the engine's ceiling stops it at {viewport:?} (ref {reference_height}): {south}..{north}"
+            );
+        }
     }
+    let defines = MapDefines::test();
     let middle = Camera::opening(map, defines, VIEWPORT, None);
     assert_eq!(middle.center[0], map.x() * 0.5, "with no place, the middle of the map");
     let small = MapSize { width: 100, height: 20 };

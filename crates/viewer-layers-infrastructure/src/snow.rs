@@ -565,7 +565,7 @@ impl Layer for Snow {
         let size = self.content.as_ref().map(|content| content.cells.dimensions()).unwrap_or([0, 0]);
         self.in_view = match (view.camera, self.content.as_ref()) {
             (Some(placement), Ok(content)) if view.viewport != [0, 0] && size != [0, 0] => {
-                Shown::of(&placement.on(content.size, content.defines), view.viewport, size)
+                Shown::of(&placement.on(content.size, view.defines(content.defines)), view.viewport, size)
             }
             _ => None,
         };

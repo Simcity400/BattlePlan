@@ -631,12 +631,7 @@ impl Camera {
             defines,
             pose: Pose::Map,
         };
-        let opening_viewport = if defines.reference_height.is_finite() && defines.reference_height > 0.0 {
-            [viewport[0], viewport[1].max(defines.reference_height.round() as u32)]
-        } else {
-            viewport
-        };
-        let span = |height: f32| at(height).visible_ground(opening_viewport, 0.0).map(|rect| [rect[1], rect[3]]);
+        let span = |height: f32| at(height).visible_ground(viewport, 0.0).map(|rect| [rect[1], rect[3]]);
         let deep = |height: f32| span(height).is_some_and(|[south, north]| north - south >= map.y());
         let [mut low, mut high] = defines.heights;
         if deep(low) {

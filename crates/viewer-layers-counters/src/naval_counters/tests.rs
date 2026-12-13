@@ -37,7 +37,7 @@ impl Waters for Shore {
         f32::INFINITY
     }
 
-    fn admits(&self, _placement: Placement, _viewport: [u32; 2]) -> Option<Admits> {
+    fn admits(&self, _placement: Placement, _viewport: [u32; 2], _reference_height: f32) -> Option<Admits> {
         None
     }
 }

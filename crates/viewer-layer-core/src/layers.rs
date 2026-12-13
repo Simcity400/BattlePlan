@@ -26,6 +26,7 @@ pub struct View {
     pub target: Option<viewer_gpu::camera::Placement>,
     pub fog: bool,
     pub viewport: [u32; 2],
+    pub reference_height: f32,
     pub graphics: dashboard_core::protocol::MapGraphics,
     pub sound: bool,
     pub audio: dashboard_core::protocol::MapAudio,
@@ -36,8 +37,13 @@ pub struct View {
 
 impl View {
     pub fn same_declaration(&self, other: &Self) -> bool {
-        let unplaced = |view: &Self| Self { camera_height: 0.0, camera: None, target: None, viewport: [0; 2], ..view.clone() };
+        let unplaced = |view: &Self| Self { camera_height: 0.0, camera: None, target: None, viewport: [0; 2], reference_height: 0.0, ..view.clone() };
         unplaced(self) == unplaced(other)
+    }
+
+    pub fn defines(&self, mut defines: viewer_gpu::camera::MapDefines) -> viewer_gpu::camera::MapDefines {
+        defines.reference_height = self.reference_height;
+        defines
     }
 
     pub fn orders_request(&self) -> (&perspective::Choice, bool, bool) {
@@ -54,6 +60,7 @@ impl Default for View {
             camera: None,
             target: None,
             viewport: [0, 0],
+            reference_height: 0.0,
             fog: true,
             graphics: Default::default(),
             sound: true,
@@ -650,7 +657,7 @@ impl<'a> Sight<'a> {
         if view.viewport == [0, 0] || !counting_in_view() {
             return Self::none();
         }
-        let camera = placement.on(MapSize::of(&content.scene.map), content.scene.map_defines);
+        let camera = placement.on(MapSize::of(&content.scene.map), view.defines(content.scene.map_defines));
         let eye = camera.eye();
         Self { admission: Some(Admission::new(camera, view.viewport)), content: Some(content), eye: Some(eye) }
     }

@@ -24,12 +24,14 @@ impl Waters for crate::document::Content {
         self.counters.defines.icons_cutoff
     }
 
-    fn admits(&self, placement: Placement, viewport: [u32; 2]) -> Option<Admits> {
+    fn admits(&self, placement: Placement, viewport: [u32; 2], reference_height: f32) -> Option<Admits> {
         if viewport == [0, 0] {
             return None;
         }
         let map = viewer_gpu::camera::MapSize::of(&self.map);
-        let admission = viewer_gpu::province_admission::Admission::new(placement.on(map, self.map_defines), viewport);
+        let mut defines = self.map_defines;
+        defines.reference_height = reference_height;
+        let admission = viewer_gpu::province_admission::Admission::new(placement.on(map, defines), viewport);
         let counters = Arc::clone(&self.counters);
         Some(Arc::new(move |province| admission.admits_province(&counters.bounds, province)))
     }

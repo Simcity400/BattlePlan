@@ -379,6 +379,10 @@ impl MapView {
         self.held.as_ref().is_some_and(|held| held.map.holds_focus())
     }
 
+    pub fn holds_playback_keys(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.holds_playback_keys())
+    }
+
     pub fn focus_ring(&self) -> Option<egui::Rect> {
         self.held.as_ref().and_then(|held| held.ring)
     }
@@ -464,6 +468,12 @@ impl MapView {
     pub fn set_tile(&mut self, tile: bool) {
         if let Some(held) = &mut self.held {
             held.map.set_tile(tile);
+        }
+    }
+
+    pub fn set_export(&mut self, export: bool) {
+        if let Some(held) = &mut self.held {
+            held.map.set_export(export);
         }
     }
 

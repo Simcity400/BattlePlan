@@ -20,7 +20,7 @@ impl Front for crate::document::Content {
         self.counters.defines.land_combat_cutoff
     }
 
-    fn admits(&self, placement: Placement, viewport: [u32; 2]) -> Option<Admits> {
-        viewer_layers_counters::naval_counters::Waters::admits(self, placement, viewport)
+    fn admits(&self, placement: Placement, viewport: [u32; 2], reference_height: f32) -> Option<Admits> {
+        viewer_layers_counters::naval_counters::Waters::admits(self, placement, viewport, reference_height)
     }
 }

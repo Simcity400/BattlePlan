@@ -461,6 +461,10 @@ impl Map {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
     }
 
+    pub fn holds_playback_keys(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.holds_playback_keys())
+    }
+
     pub fn enter(&mut self, back: bool) {
         let held = self.held();
         held.viewer.map_enter(back);
@@ -711,6 +715,10 @@ impl Map {
 
     pub fn set_tile(&mut self, tile: bool) {
         self.held().viewer.set_tile(tile);
+    }
+
+    pub fn set_export(&mut self, export: bool) {
+        self.held().viewer.set_export(export);
     }
 
     pub fn has_apart(&self) -> bool {

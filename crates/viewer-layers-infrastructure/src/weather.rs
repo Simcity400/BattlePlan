@@ -28,7 +28,7 @@ pub struct Weather {
     installed: Option<(replay_data::Hour, bool)>,
     kinds_changed: bool,
     hour: Option<replay_data::Hour>,
-    view: Option<(viewer_gpu::camera::Placement, [u32; 2])>,
+    view: Option<(viewer_gpu::camera::Placement, [u32; 2], f32)>,
     staged: Option<map_display_data::WeatherField>,
 }
 
@@ -115,19 +115,19 @@ impl Layer for Weather {
     }
 
     fn placed(&mut self, view: &viewer_layer_core::layers::View) -> Option<u64> {
-        self.view = view.camera.map(|camera| (camera, view.viewport));
+        self.view = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
         Some(0)
     }
 
     fn viewed(&mut self, view: &View, _mirrors: &Mirrors) {
-        self.view = view.camera.map(|camera| (camera, view.viewport));
+        self.view = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
         if self.installed.is_some_and(|(_, pushed)| !pushed) {
             self.kinds_changed = true;
         }
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        self.view = view.camera.map(|camera| (camera, view.viewport));
+        self.view = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
         let table = TableId::WeatherRegions;
         inputs.table(table, true)?;
         self.columns = Some(Columns {
@@ -193,13 +193,15 @@ impl Layer for Weather {
 
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         let Some(field) = self.staged.take() else { return Ok(()) };
-        let Some((placement, viewport)) = self.view else { return Ok(()) };
+        let Some((placement, viewport, reference_height)) = self.view else { return Ok(()) };
         let content = gpu.content;
+        let mut defines = content.map_defines;
+        defines.reference_height = reference_height;
         let camera = viewer_gpu::camera::Camera {
             center: placement.center,
             height: placement.height,
             map: viewer_gpu::camera::MapSize { width: content.map.width, height: content.map.height },
-            defines: content.map_defines,
+            defines,
             pose: placement.pose,
         };
         if camera.height > content.weather_distance_cutoff && !content.weather_effects.is_ready() {

@@ -24,7 +24,7 @@ pub trait Waters: Send + Sync {
     fn place(&self, province: u32, route: &UnitRoute<'_>) -> Result<task_force_visual::Placement, &'static str>;
     fn port(&self, province: u32) -> Option<[f32; 3]>;
     fn icons_cutoff(&self) -> f32;
-    fn admits(&self, placement: Placement, viewport: [u32; 2]) -> Option<Admits>;
+    fn admits(&self, placement: Placement, viewport: [u32; 2], reference_height: f32) -> Option<Admits>;
 }
 
 
@@ -318,7 +318,7 @@ pub struct NavalCounters {
     statuses: HashMap<usize, Status>,
     frame: u64,
     marked: usize,
-    camera: Option<(Placement, [u32; 2])>,
+    camera: Option<(Placement, [u32; 2], f32)>,
     camera_dirty: bool,
     admits: Option<Admits>,
     asked: Vec<u64>,
@@ -460,7 +460,7 @@ impl NavalCounters {
 
     fn readmit(&mut self, mirrors: &Mirrors) {
         self.camera_dirty = false;
-        let admits = self.camera.and_then(|(placement, viewport)| self.waters.admits(placement, viewport));
+        let admits = self.camera.and_then(|(placement, viewport, reference_height)| self.waters.admits(placement, viewport, reference_height));
         self.admits = admits;
         self.asked.clear();
         self.admitted.clear();
@@ -884,7 +884,7 @@ impl Layer for NavalCounters {
     }
 
     fn placed(&mut self, view: &viewer_layer_core::layers::View) -> Option<u64> {
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;
@@ -893,7 +893,7 @@ impl Layer for NavalCounters {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;

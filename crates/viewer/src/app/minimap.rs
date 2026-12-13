@@ -220,10 +220,14 @@ impl Viewer {
         };
         let find_input = input.clone().map(|input| input.filter(|at| !covered(&over_find, at)));
         let input = input.map(|input| input.filter(|at| !covered(&over_minimap, at)));
+        let defines = self
+            .last_view
+            .as_ref()
+            .map_or(document.map_defines, |view| view.camera.defines);
         let footprint = self.camera.map(|placement| {
             let camera = placement.on(
                 viewer_gpu::camera::MapSize::of(&document.map),
-                document.map_defines,
+                defines,
             );
             viewer_gpu::province_admission::water_footprint(
                 camera,

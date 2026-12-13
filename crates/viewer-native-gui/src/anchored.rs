@@ -109,6 +109,9 @@ impl Shifts {
             return Err(Refused::NotAMove);
         }
         let pad = if allow_zoom && placed.height != camera.height {
+            if !zoom_covered(placed, camera, viewport, extent) {
+                return Err(Refused::PastThePad);
+            }
             PAD * 3.0
         } else {
             PAD
@@ -319,6 +322,29 @@ fn zoomed_over_the_map(placed: &Camera, camera: &Camera) -> bool {
         && placed.map == camera.map
         && placed.defines == camera.defines
         && (camera.height - placed.height).abs() <= placed.height.max(1.0) * 0.25
+}
+
+fn zoom_covered(placed: &Camera, camera: &Camera, viewport: [u32; 2], extent: [i32; 2]) -> bool {
+    let [w, h] = viewport.map(|side| side.max(1) as f32);
+    let [ew, eh] = extent.map(|side| side.max(1) as f32);
+    let margin = PAD * 0.75;
+    for corner in [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]] {
+        let Some(ground) = camera.unproject_ground(corner, viewport) else {
+            return false;
+        };
+        let Some(at) = placed.project_wrapped(
+            [ground[0], viewer_gpu::camera::WATER_HEIGHT, ground[1]],
+            viewport,
+        ) else {
+            return false;
+        };
+        let x = at[0] * (ew / w);
+        let y = at[1] * (eh / h);
+        if x < -margin || x > ew + margin || y < -margin || y > eh + margin {
+            return false;
+        }
+    }
+    true
 }
 
 fn step(
@@ -629,18 +655,30 @@ mod tests {
     #[test]
     fn zoom_easing_shifts_anchors_without_rebuilding_until_cutoff_or_band() {
         let placed = looking_at(1000.0);
-        let zoomed = Placement::map([1000.0, 500.0], 120.0).on(MapSize::TEST, MapDefines::test());
+        let zoomed_in = Placement::map([1000.0, 500.0], 95.0).on(MapSize::TEST, MapDefines::test());
+        let zoomed_out_inside = Placement::map([1000.0, 500.0], 112.0).on(MapSize::TEST, MapDefines::test());
+        let zoomed_out_past_pad = Placement::map([1000.0, 500.0], 130.0).on(MapSize::TEST, MapDefines::test());
         let far = Placement::map([1000.0, 500.0], 200.0).on(MapSize::TEST, MapDefines::test());
         let mut shifts = Shifts::default();
         let mut batch = Batch::default();
         paint(&mut batch, [100.0, 200.0, 4.0, 4.0]);
         assert_eq!(
-            shifts.move_to(&mut batch, &placed, &zoomed, VIEWPORT, EXTENT, Head::default(), false).err(),
+            shifts.move_to(&mut batch, &placed, &zoomed_in, VIEWPORT, EXTENT, Head::default(), false).err(),
             Some(Refused::NotAMove)
         );
         shifts
-            .move_to_zoom(&mut batch, &placed, &zoomed, VIEWPORT, EXTENT, Head::default(), false)
-            .expect("small zoom step shifts existing quads on GPU");
+            .move_to_zoom(&mut batch, &placed, &zoomed_in, VIEWPORT, EXTENT, Head::default(), false)
+            .expect("zooming in stays inside placed admission and shifts quads on GPU");
+        shifts
+            .move_to_zoom(&mut batch, &placed, &zoomed_out_inside, VIEWPORT, EXTENT, Head::default(), false)
+            .expect("small zoom-out inside the placed pad reuses quads");
+        assert_eq!(
+            shifts
+                .move_to_zoom(&mut batch, &placed, &zoomed_out_past_pad, VIEWPORT, EXTENT, Head::default(), false)
+                .err(),
+            Some(Refused::PastThePad),
+            "zooming out beyond the placed pad margin must rebuild so newly visible icons are never omitted"
+        );
         assert_eq!(
             shifts.move_to_zoom(&mut batch, &placed, &far, VIEWPORT, EXTENT, Head::default(), false).err(),
             Some(Refused::NotAMove)

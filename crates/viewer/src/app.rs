@@ -805,6 +805,8 @@ pub struct Viewer {
     capture: Option<Capture>,
     capture_note: Option<String>,
     private_playhead: bool,
+    export_surface: bool,
+    zoom_moving: bool,
     pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
     video_preload: Option<(
         Arc<viewer_playback::on_reader::OnReader>,
@@ -1485,6 +1487,8 @@ impl Viewer {
             capture,
             capture_note: None,
             private_playhead: false,
+            export_surface: false,
+            zoom_moving: false,
             video_crop: None,
             video_preload: None,
             failure,
@@ -1842,6 +1846,21 @@ impl Viewer {
 
     pub(crate) fn set_tile(&mut self, tile: bool) {
         self.tile_map = tile;
+    }
+
+    pub(crate) fn set_export(&mut self, export: bool) {
+        self.export_surface = export;
+    }
+
+    fn for_export(&self) -> bool {
+        self.export_surface || self.exported.is_some()
+    }
+
+    pub(crate) fn holds_playback_keys(&self) -> bool {
+        self.map_keys.holds()
+            || (!self.picker.hidden && self.picker.find.typing())
+            || self.input.captured()
+            || self.camera_mode == dashboard_core::protocol::CameraMode::Walk
     }
 
     pub(crate) fn follow_sample(&mut self, sample: playback_clock::Sample) {
@@ -3354,6 +3373,7 @@ impl Viewer {
             self.camera = self.options.camera;
             self.camera_manual = self.options.camera.is_some();
             self.zoom.reset();
+            self.zoom_moving = false;
             self.walk.reset();
             self.flight = None;
             self.free_cam = None;
@@ -3583,7 +3603,9 @@ impl Viewer {
         };
         let map_size = MapSize::of(&document.map);
         let mut defines = document.map_defines;
-        if let Some(ppp) = opening_ppp {
+        if let Some(ppp) = opening_ppp
+            && !self.for_export()
+        {
             defines.reference_height = 1080.0 * ppp;
         }
         let camera = match self.camera {
@@ -4508,6 +4530,7 @@ impl Viewer {
             camera: view.map(|view| view.camera.placement()),
             target: self.zoom.target(),
             viewport: view.map_or([0, 0], |view| view.viewport),
+            reference_height: view.map_or(0.0, |view| view.camera.defines.reference_height),
             fog: self.perspective.fog,
             graphics: self.graphics,
             sound: self.audio_focus,
@@ -4720,6 +4743,7 @@ impl Viewer {
                 .then(|| self.side_ask(document));
             let wanted = builds_warnings(self.diagnostics_shown(), self.capture.as_ref());
             let saved = self.saves_a_frame();
+            let for_export = self.for_export();
             let mut installed = None;
             let mut withdrawn = false;
             let mut unsettled = None;
@@ -4737,7 +4761,7 @@ impl Viewer {
                         let settled = side.on_screen().is_some_and(|on| {
                             !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
                         });
-                        let wait = if settled || (playing && !self.scrubbing) || (drawing && self.zoom.target().is_some()) {
+                        let wait = if settled || (playing && !self.scrubbing) || (drawing && self.zoom_moving) {
                             Duration::ZERO
                         } else {
                             Duration::from_millis(4)
@@ -4758,7 +4782,7 @@ impl Viewer {
                         let _f1 = initial_load.then(|| viewer_runtime::load_record::stage("frame1.upload"));
                         let upload_start = Instant::now();
                         let gpu_before = shader_pipeline::gpu::stats::peek();
-                        let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || (!self.playing && self.zoom.target().is_none()) };
+                        let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || for_export || (!self.playing && !self.zoom_moving) };
                         window.upload(&mut gpu);
                         if shader_pipeline::gpu::stats::peek() != gpu_before {
                             self.full_upload_seq = self.full_upload_seq.wrapping_add(1);
@@ -4834,7 +4858,7 @@ impl Viewer {
                 let written = self.playhead.map(|head| head.hour).filter(|_| !saved);
                 let install_start = Instant::now();
                 let gpu_before = shader_pipeline::gpu::stats::peek();
-                let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || !self.playing };
+                let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: saved || for_export || (!self.playing && !self.zoom_moving) };
                 side.install(&mut gpu, written);
                 if shader_pipeline::gpu::stats::peek() != gpu_before {
                     self.full_upload_seq = self.full_upload_seq.wrapping_add(1);
@@ -4955,7 +4979,7 @@ impl Viewer {
             self.camera = None;
         }
         let mut defines = document.map_defines;
-        if pinned.is_none() {
+        if pinned.is_none() && !self.for_export() {
             defines.reference_height = 1080.0 * ctx.pixels_per_point();
         }
         let mut camera = match self.camera {
@@ -5433,10 +5457,13 @@ impl Viewer {
             (lines, zoom_keys, keys)
         });
         let native = !free_mode;
+        let mut zoom_key_stepped = false;
         if focused && !free_mode {
             for zoom_in in zoom_keys {
                 self.camera_manual = true;
+                let before = self.zoom.target();
                 self.zoom.key(camera, law, zoom_in, &floor);
+                zoom_key_stepped |= self.zoom.target() != before;
             }
         }
         let notches = if pointed && native {
@@ -5473,11 +5500,13 @@ impl Viewer {
             ground: None,
             keys: if native { held } else { Pan::default() },
         };
-        let stepped = wheel_stepped
+        let stepped = zoom_key_stepped
+            || wheel_stepped
             || self
                 .zoom
                 .step(camera, law, frame_delta, pixels, &input, &floor);
         let moved = self.zoom.ease(camera, law, frame_delta, pixels, &floor);
+        self.zoom_moving = stepped || moved;
         if stepped || moved {
             self.camera_manual = true;
             request_animation_frame(ctx, map_timer.elapsed());
@@ -5485,6 +5514,7 @@ impl Viewer {
         let pending_camera = crate::suite_input::take_camera(view_id).filter(|command| !command.is_cancelled());
         if let Some(command) = &pending_camera {
             self.zoom.reset();
+            self.zoom_moving = false;
             self.camera_manual = crate::suite_input::apply_camera(camera, command.target, pixels, &floor, self.opening_east.flatten());
             ctx.request_repaint();
         }
@@ -7104,7 +7134,8 @@ impl Viewer {
                     SceneInput::SetGraphics(graphics),
                 )
                 .map_err(|error| error.to_string())?;
-            if pinned.is_none() && camera.height <= defines.map_objects_cutoff * 1.5 {
+            let sync_scenery = pinned.is_some() || self.export_surface || self.exported.is_some();
+            if !sync_scenery && camera.height <= defines.map_objects_cutoff * 1.5 {
                 let wake = ctx.clone();
                 document.trees.warm(move || wake.request_repaint());
                 let wake = ctx.clone();
@@ -7119,7 +7150,7 @@ impl Viewer {
                 document.content.aircraft.warm(move || wake.request_repaint());
             }
             if !scene.has_trees() && camera.height <= defines.tree_fade[1] {
-                let loaded = if pinned.is_some() {
+                let loaded = if sync_scenery {
                     document.trees.try_load().ok()
                 } else {
                     match document.trees.try_get() {
@@ -7149,7 +7180,7 @@ impl Viewer {
             if !scene.has_sprawl()
                 && camera.height - viewer_gpu::camera::WATER_HEIGHT < defines.sprawl_cutoff
             {
-                let loaded = if pinned.is_some() {
+                let loaded = if sync_scenery {
                     document.sprawl.try_load().ok()
                 } else {
                     match document.sprawl.try_get() {

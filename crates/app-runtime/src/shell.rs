@@ -5129,7 +5129,8 @@ impl Shell {
             let mut handled = false;
             if frame.focused
                 && !popout_menus
-                && !self.map.holds_focus()
+                && !self.map.holds_playback_keys()
+                && !self.grab_in_popout()
                 && !self.app.input().recording()
                 && let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = &event
                 && let Some(chord) = app_state::keys::Chord::of(crate::input::key_of(*key, *physical_key), crate::input::mods(*modifiers))

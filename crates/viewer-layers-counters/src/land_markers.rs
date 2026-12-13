@@ -33,7 +33,7 @@ pub trait Front: Send + Sync {
     fn movement(&self) -> Option<&MovementMap>;
     fn defines(&self) -> LandCombatDefines;
     fn cutoff(&self) -> f32;
-    fn admits(&self, placement: Placement, viewport: [u32; 2]) -> Option<Admits>;
+    fn admits(&self, placement: Placement, viewport: [u32; 2], reference_height: f32) -> Option<Admits>;
 }
 
 
@@ -422,7 +422,7 @@ pub struct LandMarkers {
     statuses: HashMap<usize, Status>,
     frame: u64,
     marked: usize,
-    camera: Option<(Placement, [u32; 2])>,
+    camera: Option<(Placement, [u32; 2], f32)>,
     camera_dirty: bool,
     admits: Option<Admits>,
     asked: Vec<u64>,
@@ -602,7 +602,7 @@ impl LandMarkers {
         self.camera_dirty = false;
         let admitted = |layer: &Self| -> Vec<u64> { layer.outcomes.iter().flatten().filter(|made| layer.admitted(made.province)).map(|made| made.id).collect() };
         let before = admitted(self);
-        self.admits = self.camera.and_then(|(placement, viewport)| self.field.admits(placement, viewport));
+        self.admits = self.camera.and_then(|(placement, viewport, reference_height)| self.field.admits(placement, viewport, reference_height));
         self.asked.clear();
         self.admitted.clear();
         if admitted(self) != before {
@@ -1043,7 +1043,7 @@ impl Layer for LandMarkers {
     }
 
     fn placed(&mut self, view: &viewer_layer_core::layers::View) -> Option<u64> {
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;
@@ -1052,7 +1052,7 @@ impl Layer for LandMarkers {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        let camera = view.camera.map(|camera| (camera, view.viewport));
+        let camera = view.camera.map(|camera| (camera, view.viewport, view.reference_height));
         if camera != self.camera {
             self.camera = camera;
             self.camera_dirty = true;
