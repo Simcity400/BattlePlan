@@ -316,21 +316,16 @@ fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, right: f32, top: f32, height: 
     let slot = right - (cap as f32 * st.flag_w + cap.saturating_sub(1) as f32 * st.flags_gap);
     let shown = if m.targets.len() > cap { cap - 1 } else { m.targets.len() };
     let more = m.targets.len() - shown;
-    let mut x = right;
+    let mut x = slot;
+    for w in &m.targets[..shown] {
+        pen.flag(Rect::from_size(x, top + f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h), w);
+        x += st.flag_w + st.flags_gap;
+    }
     if more > 0 {
         let t = pen.cx.shape(&format!("+{more}"), TypeRole::Label, None);
-        x -= t.width;
         pen.text(x, top, height, t, pen.cx.ink(st.tertiary_ink));
-        x -= st.flags_gap;
     }
-    for (i, w) in m.targets[..shown].iter().enumerate().rev() {
-        x -= st.flag_w;
-        pen.flag(Rect::from_size(x, top + f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h), w);
-        if i > 0 {
-            x -= st.flags_gap;
-        }
-    }
-    x = x.min(slot) - st.feed_part_gap;
+    let x = slot - st.feed_part_gap;
     let s = pen.cx.styles.frame.chevron_size;
     let rect = Rect::from_size((x - s).round(), (top + f32::midpoint(height, -s)).round(), s, s);
     pen.icon(rect, Icon::ChevronRight, pen.cx.ink(st.tertiary_ink));
