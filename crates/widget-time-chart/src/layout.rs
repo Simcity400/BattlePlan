@@ -1054,7 +1054,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     if !keyed && form == Form::Lines {
         let mut merged: Vec<EndLabel> = Vec::with_capacity(labels.len());
         for label in std::mem::take(&mut labels) {
-            let alike = |m: &EndLabel| model.art(&m.key).is_none() && model.art(&label.key).is_none() && m.drawn == label.drawn && m.anchor == label.anchor && m.sample == label.sample && m.value_ink == label.value_ink && m.strong == label.strong;
+            let unflagged = |k: &RowKey| !model.art(k).is_some_and(Art::is_flag);
+            let alike = |m: &EndLabel| unflagged(&m.key) && unflagged(&label.key) && m.drawn == label.drawn && m.anchor == label.anchor && m.sample == label.sample && m.value_ink == label.value_ink && m.strong == label.strong;
             match merged.iter_mut().find(|m| alike(m)) {
                 Some(m) => {
                     m.full_name = format!("{} \u{b7} {}", m.full_name, label.full_name);
@@ -1070,7 +1071,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             label.value_only = true;
             continue;
         }
-        label.art = model.art(&label.key).cloned();
+        label.art = model.art(&label.key).filter(|_| label.also.is_empty()).cloned();
         label.unshown = label.art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
         label.width += if label.art.is_some() { st.end_label_art } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * (1 + label.also.len()) as f32 };
         if label.sample.is_some() {

@@ -292,6 +292,15 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
     let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
     let said: Vec<(String, usize)> = d.layout.labels.iter().map(|e| (e.full_name.clone(), e.also.len())).collect();
     assert_eq!(said, [("Army".to_owned(), 0), ("Navy \u{b7} Air".to_owned(), 1)], "two series ending on one figure share one label that names both and keys both colours");
+    let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
+    for (k, name) in [("army", "Army"), ("navy", "Navy"), ("air", "Air")] {
+        let value = if k == "army" { 222 } else { 0 };
+        b.line(k, who(name, 0).art(Art::new(format!("GFX_{k}_experience"), name))).readings([(H1936, known(0)), (play, known(value))]);
+    }
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
+    let merged = d.layout.labels.iter().find(|e| e.full_name == "Navy \u{b7} Air").expect("branches keyed by their icons merge too");
+    assert!(merged.art.is_none() && merged.also.len() == 1, "the merged label keys each branch by its colour rather than one branch's icon");
 }
 
 #[test]

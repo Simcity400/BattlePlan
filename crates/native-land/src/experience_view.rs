@@ -9,7 +9,7 @@ use crate::experience::{ABSENT, ARMY_COL, EXPERIENCE};
 
 const FORMAT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: false, percent: Percent::No, unit: None });
 
-const LOOK: Look = Look { measure: "Experience", format: FORMAT, decimals: ARMY_COL.decimals, step: false, absent: ABSENT };
+const LOOK: Look = Look { measure: "Experience", format: FORMAT, decimals: ARMY_COL.decimals, step: true, absent: ABSENT };
 
 pub const BRANCH_ART: &[&str] = &["GFX_army_experience", "GFX_navy_experience", "GFX_air_experience"];
 
