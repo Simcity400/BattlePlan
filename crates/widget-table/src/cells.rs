@@ -43,7 +43,7 @@ pub struct CellCx<'a, 'b> {
     pub indent: f32,
     pub muted: bool,
     pub strong: bool,
-    pub show_date: bool,
+    pub new_day: bool,
     pub hover: bool,
     pub sorted: bool,
     pub density: scene_style::Density,
@@ -447,7 +447,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let pad = f32::midpoint(st.cell_pad_x, 0.0).min((cc.cell_x1 - right).max(0.0));
         let end = right + pad;
         let span = (end - left + pad).clamp(0.0, st.behind_bar_max_width);
-        let r = |f: f32| Rect::new(end - span * f, y, end, y + h);
+        let r = |f: f32| Rect::new(end - if f > 0.0 { (span * f).max(st.behind_bar_min_width.min(span)) } else { 0.0 }, y, end, y + h);
         cc.marks.push(Mark::Fill { rect: Tween::new(r(n), r(later)), colour, radius: cc.cx.radius(st.behind_bar_radius), is_bar: true });
     }
     let value = if v.look.is_missing() {
@@ -551,6 +551,9 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
+    if !flag_only && status.is_none() && name_h + name_h <= cc.height && let Some(printed) = two_lines(cc, f, note, who.is_some(), (x, right), role, ink) {
+        return printed;
+    }
     if let Some(n) = note.filter(|_| who.is_none()) {
         return status_note(cc, f, n, x, right, role, ink);
     }
@@ -570,6 +573,45 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         printed.push_str(&s);
     }
     printed
+}
+
+fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, who: bool, (x, right): (f32, f32), role: TypeRole, ink: Color) -> Option<String> {
+    let st = &cc.cx.styles.table;
+    let room = (right - x).max(0.0);
+    let width = |s: &str, role: TypeRole| cc.cx.text.width(s, &cc.cx.ty(role));
+    let joined = |n: &str| if who { format!(" \u{b7} {n}") } else { format!(" {n}") };
+    let name_fits = width(&f.drawn, role) <= room;
+    let note = note.map(|n| n.text().drawn.clone());
+    if name_fits && note.as_ref().is_none_or(|n| width(&f.drawn, role) + width(&joined(n), st.note_font) <= room) {
+        return None;
+    }
+    let name_h = cc.cx.ty(role).line_height;
+    let top = (cc.mid() - name_h).round();
+    let printed = format!("{}{}", f.drawn, note.as_deref().map(joined).unwrap_or_default());
+    cc.shown(Field::Value, facts::shown(f));
+    let noted = note.is_some();
+    match note.filter(|_| name_fits) {
+        Some(n) => {
+            let name = cc.shape(&f.drawn, role, None);
+            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
+            match cc.cx.fit_entire(&n, st.note_font, room) {
+                Some(under) => {
+                    let ink = cc.secondary();
+                    cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, name_h, &under)), text: under, ink });
+                    cc.shown(Field::Note, Shown::Exact);
+                }
+                None => cc.partial = true,
+            }
+        }
+        None => {
+            let lines = cc.cx.wrap_clamped(&f.drawn, role, room, 2);
+            cc.partial |= noted || lines.iter().any(|l| l.truncated) || cc.cx.wrap_clamped(&f.drawn, role, room, 3).len() > 2;
+            for (k, line) in lines.into_iter().enumerate() {
+                cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h * k as f32, name_h, &line)), text: line, ink });
+            }
+        }
+    }
+    Some(printed)
 }
 
 fn status_note(cc: &mut CellCx<'_, '_>, f: &Formatted, n: &Item<'_>, x: f32, right: f32, role: TypeRole, ink: Color) -> String {
@@ -683,12 +725,9 @@ fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
         return f.drawn.clone();
     }
     let day = day_of(hour).unwrap_or_else(|| f.drawn.clone());
-    cc.partial |= !cc.show_date;
-    if cc.show_date {
-        let ink = cc.secondary();
-        cc.left_text(left, &day, st.figure_font, ink, right - left);
-        cc.shown(Field::Value, facts::shown(f));
-    }
+    let ink = if cc.new_day { cc.secondary() } else { cc.ink(st.tertiary_ink) };
+    cc.left_text(left, &day, TypeRole::Label, ink, right - left);
+    cc.shown(Field::Value, facts::shown(f));
     day
 }
 

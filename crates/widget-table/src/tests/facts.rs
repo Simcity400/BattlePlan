@@ -265,6 +265,35 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
 }
 
 #[test]
+fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_recorded() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("w", "Air Wing").id();
+    let men = t.figure_as("m", "Manpower", Format::Integer, Kind::OutOf).id();
+    let short = t.figure_as("s", "Operatives", Format::Integer, Kind::OutOf).id();
+    let cost = t.figure("c", "Cost", Format::Integer).id();
+    let planes = "Ki-10 \u{b7} Ki-43 Hayabusa \u{b7} Ki-43 Hayabusa Kai B \u{b7} Ki-43 Hayabusa Kai C";
+    for k in ["r", "q"] {
+        t.row(k)
+            .who(who, Who::named("51. Hikodan").note(planes))
+            .figure(men, Figure::of(known(34_719)).out_of(known(40_644)))
+            .figure(short, Figure::of(Value::NotRecorded(reason("Agents unread"))).out_of(known(6)))
+            .value(cost, Value::NotRecorded(reason("Costs unread")));
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(160.0, 300.0));
+    let tip = row_tip(&m, &d, "r");
+    let said = rows_said(&tip);
+    assert!(!tip.rows.iter().any(|r| r.label.contains("note") || r.label.contains("(of)")), "no line carries an internal label: {said}");
+    let note = tip.rows.iter().find(|r| r.value == TipValue::Figure(planes.to_owned())).expect("the cut note is listed");
+    assert!(note.label.is_empty() && note.indent, "a note continues its name's line: {said}");
+    assert!(has_row(&tip, |r| r.label == "Manpower" && r.value == TipValue::Figure("34,719 of 40,644".to_owned())), "a part and its whole read as one line: {said}");
+    assert!(has_row(&tip, |r| r.label == "Operatives" && matches!(r.value, TipValue::NotRecorded(_))), "a missing part keeps its own line: {said}");
+    assert!(has_row(&tip, |r| r.label.is_empty() && r.indent && r.value == TipValue::Figure("of 6".to_owned())), "and its whole continues it: {said}");
+    assert!(!has_row(&tip, |r| r.label == "Cost"), "a column no row recorded is left to the foot: {said}");
+}
+
+#[test]
 fn sort_ranks_on_what_is_reported() {
     let kit = Kit::new();
     let mk = |x: Value| {
@@ -483,11 +512,13 @@ fn every_kind(e: &Every) -> TableModel {
 
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
-    let exact = |printed: &String| printed == &f.unabbreviated;
+    let whole_of = |printed: &str| printed.split_once(" of ").is_some_and(|(a, b)| a == f.unabbreviated || b == f.unabbreviated);
+    let exact = |printed: &String| printed == &f.unabbreviated || printed.strip_prefix("of ") == Some(f.unabbreviated.as_str()) || whole_of(printed);
     match (&row.value, f.look) {
         (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
         (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => {
-            let figure = if f.at_least { figure.strip_prefix(widget_core::format::AT_LEAST).map(str::trim_start).map(str::to_owned).unwrap_or_default() } else { figure.clone() };
+            let figure = figure.strip_prefix("of ").unwrap_or(figure);
+            let figure = if f.at_least { figure.strip_prefix(widget_core::format::AT_LEAST).map(str::trim_start).map(str::to_owned).unwrap_or_default() } else { figure.to_owned() };
             (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
         }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),

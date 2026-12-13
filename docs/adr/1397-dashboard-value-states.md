@@ -58,7 +58,7 @@ The dashboard shows at most two decimal places for a number in a widget, axis la
 
 ## A figure is shown whole or left to the hover
 
-A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it is kept short: the autonomy meter's note is the score, with the tier's bounds in its hover, and the decryption meter's notes fall back to their amounts' compact form, every shown row together, when one row's full amounts do not fit, which the hover still gives.
+A figure in a widget's body is never cut with an ellipsis. Where it does not fit it takes its compact form; where even that does not fit it is left out and the hover card gives it. A table column takes one form for all its figures and keeps it from frame to frame until a fuller form fits with a digit to spare, so playback does not flip it. A name may be cut after a whole word. A column head takes its declared short label before it is cut, and the unit line under it shows whole or not at all, since the head's hover names the unit. A meter's note is shown whole or left out, so it is kept short: the autonomy meter's note is the score, with the tier's bounds in its hover, and the decryption meter's notes fall back to their amounts' compact form, every shown row together, when one row's full amounts do not fit, which the hover still gives.
 
 ## Figures shown together read one way
 
@@ -80,7 +80,7 @@ A control whose label is shown whole has no tooltip unless the tooltip says more
 
 ## A table row's hover card adds to the row
 
-A table card shows the hidden or shortened parts of a row, the names of its pictures, the hour behind a date and any withheld rank. It includes the value under keyboard focus. The heading has room for the date. A single country’s flag goes beside its name in the heading. For a named pair, show both flags in title order at the smaller row size. In a card comparing countries each flag goes beside its country’s row.
+A table card shows the hidden or shortened parts of a row, the names of its pictures, the hour behind a date and any withheld rank. It leaves out a column the recording holds for no row, which the foot already says. A note continues its name's line and a part and its whole read as one line (34,719 of 40,644), never under an internal label. It includes the value under keyboard focus, in strong type. The heading has room for the date. A single country’s flag goes beside its name in the heading. For a named pair, show both flags in title order at the smaller row size. In a card comparing countries each flag goes beside its country’s row.
 
 A dashboard card states a missing or partial value in its own row (ADR 1441). When every figure carries the same `Part Not Recorded` status, put it once in the heading. A lower bound reads `At least 80 PP`. A short reason can stand in for the state, and the missing-data log keeps the full reason. A value that does not fit beside its label reads under it at the card's width (ADR 1441). A list of names or legend entries uses the full row width.
 
