@@ -18,7 +18,7 @@ use crate::axis::{Tick, ticks};
 use crate::facts::{self, GapFacts, LaneFacts, RunFacts, said};
 use crate::family::Timeline;
 use crate::model::{Height, Kind, L, Opens, R, Shape, Since, TimelineModel, Tone, Until, end_of, kind_of, lane_of, opens_of, start_of};
-use crate::window::{Scale, Span, Zoom, hour_at, shown, x_of};
+use crate::window::{Room, Scale, Span, Zoom, hour_at, shown, x_of};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TimelineTarget {
@@ -255,6 +255,7 @@ pub struct TimelineLayout {
     pub geo: Geometry,
     pub hour: i32,
     pub origin: i32,
+    pub room: Room,
     pub window: Span,
     pub next_window: Option<Span>,
     pub next_hour: Option<i32>,
@@ -775,8 +776,9 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     };
     let geo = Geometry { names: names_beside_flags(model, &lines, &geo, cx), ..geo.fitted(extent, cx) };
     let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series && p.layout.alike == alike).map(|p| Prior { model: p.model, layout: p.layout });
-    let window = shown(model, state.zoom.as_ref());
-    let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
+    let room = Room { width: geo.plot.1 - geo.plot.0, pad: cx.styles.timeline.event_size };
+    let window = shown(model, state.zoom.as_ref(), room);
+    let next_window = next.map(|n| shown(n, state.zoom.as_ref(), room));
     let scale = Scale::of(window, geo.plot.1 - geo.plot.0);
     let origin = crate::window::origin(window);
     let (scroll, whole) = {
@@ -796,13 +798,12 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     }
     let chip = date_chip(&ctx, prior.as_ref().and_then(|p| p.layout.chip.as_ref()));
     let same_view = prior.as_ref().is_some_and(|p| p.layout.window == window && p.layout.scale == scale && p.layout.extent == extent && p.layout.scroll == scroll && p.layout.chip.as_ref().map(|c| c.rect) == chip.as_ref().map(|c| c.rect));
-    let step_before = prior.as_ref().and_then(|p| p.layout.axis_step.filter(|(b, _)| scale.is_some_and(|s| s.bucket == *b)));
     let before = prior.map(|p| (p.layout.axis, p.layout.gaps, p.layout.legend, p.layout.playhead, p.layout.empty, p.layout.focus));
     let (axis_b, gaps_b, legend_b, playhead_b, empty_b, focus_b) = match before {
         Some((a, g, l, p, e, f)) => (Some(a), Some(g), l, Some(p), e, Some(f)),
         None => (None, None, None, None, None, None),
     };
-    let axis_step = scale.map(|s| step_before.unwrap_or_else(|| (s.bucket, crate::axis::step_for(window, s, geo.compact, cx))));
+    let axis_step = scale.map(|s| (s.bucket, crate::axis::step_for(window, geo.plot, geo.compact, cx)));
     let axis = match axis_b {
         Some(a) if same_view => a,
         a => Decor::keep(axis_marks(&ctx, axis_step.map_or(widget_core::date_axis::Step::new(widget_core::date_axis::Unit::Month, 1), |(_, k)| k), chip.as_ref().map(|c| c.clearance(cx))), a),
@@ -818,7 +819,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
     let legend_stops = legend.as_ref().map(|(r, e, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, None, geo.placed, cx), |id| TimelineTarget::Legend(RowKey(id)))).unwrap_or_default();
-    TimelineLayout { legend_stops, body, hour: model.hour, origin, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
+    TimelineLayout { legend_stops, body, hour: model.hour, origin, room, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
 }
 
 struct Context<'a, 'c> {

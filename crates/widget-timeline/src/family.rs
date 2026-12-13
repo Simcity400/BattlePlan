@@ -36,10 +36,10 @@ impl Family for Timeline {
         {
             let mut next = state.clone();
             if let Some(hour) = run_start(model, &target) {
-                let w = window::shown(model, state.zoom.as_ref());
+                let w = window::shown(model, state.zoom.as_ref(), layout.room);
                 if state.zoom.is_some() && (hour < w.start || hour >= w.end) {
                     let lead = (w.hours() as f32 * cx.styles.timeline.pan_ratio).round() as i32;
-                    next.zoom = panned(model, state, hour - w.start - lead);
+                    next.zoom = panned(model, layout, state, hour - w.start - lead);
                 }
             }
             next.list.focus = Some(target);
@@ -53,9 +53,9 @@ impl Family for Timeline {
             }
             Input::Key { nav: nav @ (Nav::Left | Nav::Right), .. } if state.zoom.is_some() => {
                 let st = &cx.styles.timeline;
-                let by = (window::shown(model, state.zoom.as_ref()).hours() as f32 * st.pan_ratio).round() as i32;
+                let by = (window::shown(model, state.zoom.as_ref(), layout.room).hours() as f32 * st.pan_ratio).round() as i32;
                 let by = if *nav == Nav::Left { -by.max(1) } else { by.max(1) };
-                return (TimelineState { zoom: panned(model, state, by), ..state.clone() }, Vec::new());
+                return (TimelineState { zoom: panned(model, layout, state, by), ..state.clone() }, Vec::new());
             }
             _ => {}
         }
@@ -115,7 +115,7 @@ impl Family for Timeline {
 
     fn settle(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState) -> TimelineState {
         let flipped = state.flipped.iter().filter(|k| model.lanes.row(k).is_some_and(|r| opens_of(r).is_some())).cloned().collect();
-        TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref()), flipped, legend_open: state.legend_open }
+        TimelineState { list: state.list.settled(&layout.rows(model)), zoom: window::settled(model, state.zoom.as_ref(), layout.room), flipped, legend_open: state.legend_open }
     }
 
     fn natural(_: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<widget_core::natural::Natural> {
@@ -147,7 +147,7 @@ fn run_start(model: &TimelineModel, target: &TimelineTarget) -> Option<i32> {
 fn stepped(model: &TimelineModel, layout: &TimelineLayout, state: &TimelineState, right: bool) -> Option<TimelineTarget> {
     let focus = state.list.focus.as_ref()?;
     let lane = focus.lane();
-    let all = window::full(model);
+    let all = window::full(model, layout.room);
     let now = i64::from(model.hour.saturating_add(1));
     let runs: Vec<&widget_core::model::RowKey> = layout
         .index
@@ -188,15 +188,15 @@ fn over_axis(l: &TimelineLayout, at: Point) -> bool {
 
 fn zoomed(model: &TimelineModel, l: &TimelineLayout, state: &TimelineState, at: Point, delta: Point, cx: &Ctx<'_>) -> Option<Zoom> {
     let st = &cx.styles.timeline;
-    let all = window::full(model);
-    let w = window::shown(model, state.zoom.as_ref());
+    let all = window::full(model, l.room);
+    let w = window::shown(model, state.zoom.as_ref(), l.room);
     if delta.y == 0.0 {
         if delta.x == 0.0 {
             return state.zoom;
         }
         let per = window::hours_px(w, l.geo.plot);
         let by = if per > 0.0 { (f64::from(delta.x) / per).round() as i32 } else { 0 };
-        return panned(model, state, by);
+        return panned(model, l, state, by);
     }
     let factor = if delta.y > 0.0 { st.zoom_step } else { st.zoom_step.recip() };
     let floor = i32::try_from(st.zoom_min_hours).unwrap_or(i32::MAX).min(all.hours());
@@ -211,9 +211,9 @@ fn zoomed(model: &TimelineModel, l: &TimelineLayout, state: &TimelineState, at: 
     Some(Zoom { span, end: (end < all.end).then_some(end) })
 }
 
-fn panned(model: &TimelineModel, state: &TimelineState, by: i32) -> Option<Zoom> {
-    let all = window::full(model);
-    let w = window::shown(model, state.zoom.as_ref());
+fn panned(model: &TimelineModel, l: &TimelineLayout, state: &TimelineState, by: i32) -> Option<Zoom> {
+    let all = window::full(model, l.room);
+    let w = window::shown(model, state.zoom.as_ref(), l.room);
     if w.hours() >= all.hours() {
         return None;
     }

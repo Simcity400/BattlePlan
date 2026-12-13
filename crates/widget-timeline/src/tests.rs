@@ -695,7 +695,7 @@ fn a_trailing_window_follows_the_playhead() {
     m.spec.0.scope = crate::Scope::Trailing(u32::try_from(YEAR).unwrap());
     let d = draw(&kit, &m, 640.0, 200.0);
     assert_eq!(d.layout.window, crate::Span { start: FIRST + 2 * YEAR + 1, end: FIRST + 3 * YEAR + 1 });
-    let z = crate::window::settled(&m, Some(&Zoom { span: YEAR, end: Some(FIRST + 10 * YEAR) }));
+    let z = crate::window::settled(&m, Some(&Zoom { span: YEAR, end: Some(FIRST + 10 * YEAR) }), d.layout.room);
     assert_eq!(z, Some(Zoom { span: YEAR, end: None }), "a panned window past the playhead follows it again");
 }
 
@@ -712,6 +712,8 @@ fn consecutive_holders_with_the_same_name_stay_two_runs_and_only_interchangeable
     assert_eq!(nodes, 2, "two recorded holders are two runs even with one name");
     let mut b = TimelineBuilder::new(FIRST + 10 * YEAR, FIRST);
     b.lane("marks", text("Holders"));
+    b.lane("span", text("Campaign"));
+    b.run("span", "s", FIRST, None);
     b.run("marks", "c", FIRST + 2000, Some(FIRST + 2000)).label(text("Alpha"));
     b.run("marks", "d", FIRST + 2002, Some(FIRST + 2002)).label(text("Beta"));
     b.run("marks", "e", FIRST + 2004, Some(FIRST + 2004)).label(text("Beta"));
@@ -729,6 +731,8 @@ fn a_merged_mark_answers_with_its_last_run_wherever_it_is_drawn() {
     let empty = {
         let mut b = TimelineBuilder::new(FIRST + 10 * YEAR, FIRST);
         b.lane("l", text("Lane"));
+        b.lane("span", text("Campaign"));
+        b.run("span", "s", FIRST, None);
         b.build().unwrap().into_model()
     };
     let grain = draw(&kit, &empty, size.0, size.1).layout.scale.unwrap().grain;
@@ -739,6 +743,8 @@ fn a_merged_mark_answers_with_its_last_run_wherever_it_is_drawn() {
     b.run("l", "first", FIRST + 2000, Some(FIRST + 2000)).label(text("Same"));
     b.run("l", "second", FIRST + 2004, Some(FIRST + 2004)).label(text("Same"));
     b.lane("m", text("Wide"));
+    b.lane("span", text("Campaign"));
+    b.run("span", "s", FIRST, None);
     for i in 0..members {
         let start = FIRST + 30_000 + i * len;
         b.run("m", &format!("p{i}"), start, Some(start + len - 1)).label(text("Same"));
@@ -799,6 +805,8 @@ fn the_centre_of_each_event_targets_its_own_hour_with_a_nearby_later_event() {
     let at = |later: i32| {
         let mut b = TimelineBuilder::new(FIRST + hours - 1, FIRST);
         b.lane("l", text("Lane"));
+        b.lane("span", text("Campaign"));
+        b.run("span", "s", FIRST, None);
         b.event("l", "early", FIRST + 40);
         b.event("l", "late", FIRST + 40 + later);
         let mut p = panel(size);
@@ -1969,7 +1977,7 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
 }
 
 #[test]
-fn an_event_is_a_diamond_the_axis_starts_at_the_quarter_of_the_first_bar_and_a_tone_lightens_an_open_run() {
+fn an_event_is_a_diamond_the_axis_starts_just_before_the_first_bar_and_a_tone_lightens_an_open_run() {
     let kit = Kit::new();
     let start = FIRST + 2 * YEAR + 40 * DAY;
     let mut b = TimelineBuilder::new(FIRST + 3 * YEAR, FIRST);
@@ -1979,10 +1987,9 @@ fn an_event_is_a_diamond_the_axis_starts_at_the_quarter_of_the_first_bar_and_a_t
     b.event("war", "fall", start + 100 * DAY).label(text("Belmont capitulated"));
     b.run("member", "lead", start, None).label(text("Leader")).paint(Paint::Series(0)).tone(crate::Tone::Light);
     let m = b.build().unwrap().into_model();
-    let window = crate::window::full(&m);
-    let quarter = game_base::calendar::first_hour_of_month(game_base::calendar::game_date(start).unwrap().year, 1).unwrap();
-    assert_eq!(window.start, quarter, "the axis starts at the quarter holding the first bar, not at the recording's first hour");
     let d = draw(&kit, &m, 640.0, 200.0);
+    let inset = d.layout.x(start) - d.layout.geo.plot.0;
+    assert!(d.layout.window.start > FIRST && (kit.styles.timeline.event_size - 1.0..=kit.styles.timeline.event_size + 1.0).contains(&inset), "the axis starts a point mark's width before the first bar, not at the recording's first hour: {inset} px in");
     let war = d.layout.placed(&RowKey::from("war")).unwrap();
     assert_eq!(war.points.len(), 1, "the capitulation is one diamond on the war's row");
     assert!(matches!(war.points[0].marks.as_slice(), [Mark::Own(Some(TimelineTarget::Run(..))), Mark::Diamond { .. }]), "the diamond is the event's own hit");
@@ -2012,6 +2019,37 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
     let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, true, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
     assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step:?}, {labelled:?}");
+}
+
+#[test]
+fn a_timeline_fits_its_window_to_its_runs_with_whole_marks_at_both_ends_and_names_each_year() {
+    let kit = Kit::new();
+    let now = FIRST + 6 * YEAR;
+    let mut b = TimelineBuilder::new(now, FIRST);
+    b.lane("war", text("Short War"));
+    b.event("war", "start", FIRST);
+    b.run("war", "a", FIRST + 200 * DAY, Some(FIRST + 500 * DAY)).label(text("Fighting"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 560.0, 220.0);
+    let l = &d.layout;
+    assert!(l.window.end < now && l.window.end > FIRST + 500 * DAY, "the runs ended years before the playhead, so the window ends just after them: {:?}", l.window);
+    assert!(l.chip.is_none(), "the playhead lies past the window and draws no chip");
+    let war = l.placed(&RowKey::from("war")).unwrap();
+    let point = war.points.first().expect("the opening event is a point");
+    let x = l.to_panel(war, Rect::new(point.at, 0.0, point.at, 0.0), true).x0;
+    let half = kit.styles.timeline.event_size * std::f32::consts::FRAC_1_SQRT_2;
+    assert!(x - half >= l.geo.plot.0, "an event at the recording's first hour draws whole, never clipped to a chevron: centre {x}, half {half}, plot from {}", l.geo.plot.0);
+
+    let mut b = TimelineBuilder::new(FIRST + 5 * YEAR, FIRST);
+    b.lane("law", text("Conscription"));
+    b.run("law", "volunteer", FIRST, None).label(text("Volunteer Only"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 560.0, 220.0);
+    let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
+    let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, false, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
+    for year in 1936..=1940 {
+        assert!(labelled.contains(&year.to_string()), "a five-year span at the default width names its first year and each year after it: {labelled:?}");
+    }
 }
 
 #[test]
