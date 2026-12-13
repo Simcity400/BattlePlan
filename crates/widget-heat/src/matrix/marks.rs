@@ -255,12 +255,13 @@ fn row(l: &MatrixLayout, p: &PlacedRow, followed: bool, c: &Clips, cx: &Ctx<'_>,
     let k = |part: &'static str| Key::of(("heat-matrix", rk, part));
     let radius = cell_radius(cx);
     let row_band = (p.y, g.ch);
-    enter_slot(out, row_slot(rk), c.heads);
     if followed {
-        let band = Rect::new(g.body.x0, p.y, g.grid.x0, p.y + g.ch);
+        enter_slot(out, row_slot(rk), c.rows);
+        let band = Rect::new(g.body.x0, p.y, c.rows.x1, p.y + g.ch);
         out.b.rect(k("followed"), band, &RectStyle::fill(cx.ink(st.selected_band)).radius(cx.radius(scene_style::RadiusRole::Control)));
         out.b.rect(k("followed-edge"), Rect::new(band.x0, band.y0, band.x0 + st.selected_edge, band.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
     }
+    enter_slot(out, row_slot(rk), c.heads);
     if let Some((r, a)) = &p.art {
         if a.is_flag() && !g.names.named() {
             flag_alone(out, k("art"), *r, a, cx);
@@ -316,6 +317,13 @@ fn row(l: &MatrixLayout, p: &PlacedRow, followed: bool, c: &Clips, cx: &Ctx<'_>,
         }
         let node = Node::new(ck.child("node"), if cell.drills { Role::Button } else { Role::Cell }, cell.rect).name(cell.name.clone()).value(cell.printed.clone(), cell.spoken.clone());
         out.b.node_in(node, table_key());
+    }
+    if followed && !p.cells.is_empty() {
+        enter_slot(out, row_slot(rk), c.rows);
+        let half = f32::midpoint(st.cell_gap, 0.0);
+        let end = (g.grid.x0 + g.extent_x - l.scroll_x).min(c.cells.x1);
+        let ring = Rect::new(c.cells.x0 + half, p.y + half, end - half, p.y + g.ch - half);
+        out.b.rect(k("followed-ring"), ring, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(st.hover_stroke, cx.ink(st.selected_edge_mark)));
     }
     leave(out);
 }
@@ -373,6 +381,8 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
             out.b.rect(k.child("down"), Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), &RectStyle::fill(colour));
             enter(out, "cols", c.cols);
             out.b.rect(k.child("top"), Rect::new(x, g.top, x + g.cw, g.grid.y0), &RectStyle::fill(colour).radius(radius).corners(Corners::ROUND_TOP));
+            let (half, lit) = (f32::midpoint(st.cell_gap, 0.0), cx.ink(st.hover_mark).with_alpha(st.hover_mark_opacity));
+            out.b.rect(k.child("head-lit"), Rect::new(x + half, g.grid.y0 - st.hover_stroke - half, x + g.cw - half, g.grid.y0 - half), &RectStyle::fill(lit));
         }
     }
     leave(out);
