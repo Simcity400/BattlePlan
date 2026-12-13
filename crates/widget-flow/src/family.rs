@@ -45,6 +45,9 @@ impl Family for Flow {
         }
         let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         list.scroll = widget_core::Scroll::default();
+        if matches!(list.focus, Some(FlowTarget::Legend(_))) {
+            list.focus.clone_from(&state.list.focus);
+        }
         let mut legend_open = state.legend_open;
         let mut others = state.others;
         let mut intents = Vec::new();
@@ -67,7 +70,7 @@ impl Family for Flow {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (FlowState { list, legend_open, others }, intents)
+        (FlowState { list, legend_open, others, order: state.order.clone() }, intents)
     }
 
     fn hover(state: &FlowState) -> Option<FlowTarget> {
@@ -89,7 +92,8 @@ impl Family for Flow {
     }
 
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {
-        FlowState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
+        let order = crate::plan::settled_order(state.order.as_ref(), &layout.natural, layout.ahead.as_deref(), model.hour, layout.readings);
+        FlowState { list: state.list.settled(&layout.rows(model)), order: Some(order), ..state.clone() }
     }
 
     fn drillable(model: &FlowModel) -> Option<&widget_core::Drillable> {
@@ -103,6 +107,11 @@ impl Family for Flow {
 
     fn leave(state: &FlowState) -> FlowState {
         FlowState { others: None, ..state.clone() }
+    }
+
+    fn drawn_view(model: &FlowModel, layout: &FlowLayout) -> Option<widget_core::ViewDrawn> {
+        let cut = layout.plan.cut.filter(|&n| model.spec.0.top.is_some_and(|chosen| n < chosen))?;
+        Some(widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(cut) })
     }
 
     fn foot(model: &FlowModel, _: &FlowState, _: &Ctx<'_>) -> widget_core::frame::Foot {

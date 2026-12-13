@@ -204,7 +204,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
             let room = (x1 - x0).max(0.0);
             let minimum = match size {
                 Size::Wide => d.medallion + st.name_gap + st.name_min,
-                Size::Standard | Size::Compact => d.medallion + st.pip_gap,
+                Size::Standard | Size::Compact => d.medallion + st.figure_gap,
             };
             let columns = widest.min((room / minimum) as usize).max(1);
             let pitch = match size {
@@ -214,7 +214,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
             let mut row_top = top;
             for (b, branch) in branches.iter().enumerate() {
                 let height = branch.upgrades.len().div_ceil(columns).max(1) as f32 * d.row;
-                let below = st.pip_drop + st.pip;
+                let below = st.level_height;
                 let slots = (0..branch.upgrades.len())
                     .map(|u| {
                         let line = row_top + (u / columns) as f32 * d.row;

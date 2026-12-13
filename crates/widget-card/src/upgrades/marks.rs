@@ -157,34 +157,31 @@ fn ring<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, fract
     }
 }
 
-fn pips<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, upgrade: &Upgrade, fraction: Option<Tween<f32>>, cx: &Ctx<'_>) {
+pub fn level_words(upgrade: &Upgrade) -> Option<String> {
+    (upgrade.levels > 1).then(|| format!("{}/{}", count(&super::layout::held_value(upgrade)).drawn, upgrade.levels))
+}
+
+fn level<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, upgrade: &Upgrade, state: State, cx: &Ctx<'_>) {
     let st = &cx.styles.upgrades;
-    if upgrade.levels <= 1 {
-        return;
-    }
-    let held = upgrade.held.count().unwrap_or(0);
-    let target = upgrade.work.as_ref().and_then(|w| w.target());
-    let n = upgrade.levels as f32;
-    let row = n * st.pip + (n - 1.0) * st.pip_gap;
-    let x0 = centre(art).x - f32::midpoint(row, 0.0);
-    let y0 = art.y1 + st.pip_drop;
-    let r = f32::midpoint(st.pip, 0.0);
-    for level in 1..=upgrade.levels {
-        let left = x0 + (level - 1) as f32 * (st.pip + st.pip_gap);
-        let pip = Rect::new(left, y0, left + st.pip, y0 + st.pip);
-        let k = key.child(level);
-        if level <= held && !matches!(upgrade.held, Held::NotRecorded(_)) {
-            out.b.rect(k, pip, &RectStyle::fill(cx.ink(st.pip_fill)).radius(r));
-        } else if Some(level) == target {
-            out.b.rect(k.child("ring"), pip, &RectStyle::fill(Color::TRANSPARENT).radius(r).stroke(st.pip_stroke, cx.ink(st.pip_fill)));
-            if let Some(f) = fraction {
-                let start = -FRAC_PI_2;
-                out.b.sector(k.child("pie"), centre(pip), (0.0, r), f.map(|f| (start, start + TAU * f.clamp(0.0, 1.0))), 0.0, cx.ink(st.pip_fill));
-            }
-        } else {
-            out.b.rect(k, pip, &RectStyle::fill(Color::TRANSPARENT).radius(r).stroke(st.pip_stroke, cx.ink(st.pip_line)));
-        }
-    }
+    let Some(words) = level_words(upgrade) else { return };
+    let ink = match state {
+        State::Missing => cx.styles.missing.not_applicable_ink,
+        State::Held => st.name_ink,
+        State::Quiet | State::Waking => st.quiet_ink,
+    };
+    let t = cx.shape(&words, st.level_font, None);
+    out.b.text(key, Point::new((centre(art).x - f32::midpoint(t.width, 0.0)).round(), baseline(art.y1, st.level_height, &t)), &t, cx.ink(ink));
+}
+
+fn owned<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, cx: &Ctx<'_>) {
+    let st = &cx.styles.upgrades;
+    let d = st.owned_badge;
+    let badge = Rect::new(art.x1 - d * 0.8, art.y1 - d * 0.8, art.x1 + d * 0.2, art.y1 + d * 0.2);
+    let fill = cx.ink(st.owned_fill);
+    out.b.rect(key.child("disc"), badge, &RectStyle::fill(fill).radius(f32::midpoint(d, 0.0)));
+    let inset = d * 0.2;
+    let check = widget_core::ctx::readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
+    widget_core::icons::draw(out, key.child("check"), Rect::new(badge.x0 + inset, badge.y0 + inset, badge.x1 - inset, badge.y1 - inset), widget_core::icons::Icon::Check, check);
 }
 
 pub fn progress_words(upgrade: &Upgrade) -> Option<String> {
@@ -349,7 +346,10 @@ fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super:
         if let Some(f) = fraction {
             ring(out, uk.child("ring"), art, f, l, cx);
         }
-        pips(out, uk.child("pips"), art, upgrade, fraction, cx);
+        level(out, uk.child("level"), art, upgrade, shown_state, cx);
+        if shown_state == State::Held {
+            owned(out, uk.child("owned"), art, cx);
+        }
         if l.size == Size::Wide {
             let (x0, x1) = slot.name;
             let name = text_of(&upgrade.name).drawn;

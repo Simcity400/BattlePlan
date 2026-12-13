@@ -447,7 +447,13 @@ fn figure_hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     HeroDrawn { marks: pen.marks, spoken: Spoken { name: facts.label.to_owned(), printed: v.drawn.clone(), spoken: facts.speech() } }
 }
 
-fn section(s: &SectionFacts<'_>, slot: Slot, (folded, ruled): (bool, bool), cx: &Ctx<'_>) -> DrawnRow {
+fn figure_edge(geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    let beside = |w: f32| if w > 0.0 { w + st.gap } else { 0.0 };
+    slot.x1 - beside(geo.state_w) - beside(geo.date_w)
+}
+
+fn section(s: &SectionFacts<'_>, slot: Slot, (folded, ruled): (bool, bool), head: Option<(&str, f32)>, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new() };
     let (x0, x1) = (slot.x0, slot.x1);
@@ -455,14 +461,22 @@ fn section(s: &SectionFacts<'_>, slot: Slot, (folded, ruled): (bool, bool), cx: 
         pen.marks.push(Mark::Fill { rect: Rect::new(x0.round(), 0.0, x1.round(), cx.hairline()), radius: 0.0, ink: cx.ink(st.section_rule) });
     }
     let cy = f32::midpoint(slot.height, 0.0);
-    let chevron = Rect::from_size(x1 - st.chevron_size, (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
-    pen.marks.push(Mark::Icon { rect: chevron, icon: if folded { Icon::ChevronRight } else { Icon::ChevronDown }, ink: cx.ink(st.chevron_ink) });
-    let mut right = chevron.x0 - st.fold_gap;
-    if let Some(c) = s.count {
-        let (start, _) = pen.words((x0, right - x0, cy), &text_of(c, "Count"), (st.tally_font, cx.ink(st.chevron_ink)), Field::Count, true);
-        right = start - st.tally_gap;
+    let quiet = (st.tally_font, cx.ink(st.chevron_ink));
+    let head = head.filter(|_| !folded).map(|(words, edge)| (cx.shape(words, st.tally_font, None), edge));
+    let right = head.as_ref().map_or(x1, |(t, edge)| edge - t.width - st.tally_gap);
+    let count = s.count.map(|c| text_of(c, "Count"));
+    let count_w = count.as_ref().map_or(0.0, |c| cx.text.width(&c.drawn, &cx.ty(st.tally_font)) + st.tally_gap);
+    let title_room = (right - x0 - count_w - st.fold_gap - st.chevron_size).max(0.0);
+    let (_, mut x) = pen.words((x0, title_room, cy), &text_of(s.title, "Title"), (st.section_font, cx.ink(st.section_ink)), Field::Title, false);
+    if let Some(c) = &count {
+        let (_, end) = pen.words((x + st.tally_gap, (right - x - st.tally_gap).max(0.0), cy), c, quiet, Field::Count, false);
+        x = end;
     }
-    let _ = pen.words((x0, right - x0, cy), &text_of(s.title, "Title"), (st.section_font, cx.ink(st.section_ink)), Field::Title, false);
+    let chevron = Rect::from_size((x + st.fold_gap).min(x1 - st.chevron_size), (cy - f32::midpoint(st.chevron_size, 0.0)).round(), st.chevron_size, st.chevron_size);
+    pen.marks.push(Mark::Icon { rect: chevron, icon: if folded { Icon::ChevronRight } else { Icon::ChevronDown }, ink: cx.ink(st.chevron_ink) });
+    if let Some((t, edge)) = head.filter(|(t, edge)| edge - t.width >= chevron.x1 + st.tally_gap) {
+        pen.text(edge - t.width, cy, t, quiet.1);
+    }
     DrawnRow { marks: pen.marks, spoken: Spoken { name: s.name(), printed: String::new(), spoken: s.speech() }, unshown: Vec::new() }
 }
 
@@ -594,7 +608,7 @@ fn tile(i: &mut ItemFacts<'_>, geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow 
     DrawnRow { marks: pen.marks, spoken: Spoken { name: i.name(), printed: String::new(), spoken: i.speech() }, unshown: names }
 }
 
-fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {
+fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, head): (Slot, Option<&str>), cx: &Ctx<'_>) -> DrawnRow {
     match i.look {
         ItemLook::Lead => return lead(i, later, (spec, meter_spec), geo, slot, cx),
         ItemLook::Tile | ItemLook::Mark => return tile(i, geo, slot, cx),
@@ -637,7 +651,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     }
     let mut printed = String::new();
     if geo.figure_w > 0.0 {
-        if let Some(f) = i.figure_text() {
+        if let Some(f) = i.figure_text().map(|f| crate::facts::under_head(f, head)) {
             let _ = pen.figure(Rect::new(right - geo.figure_w, 0.0, right, height), &f, (st.figure_font, cx.ink(st.figure_ink)), Field::Figure, true);
             printed = f.drawn;
         }
@@ -794,10 +808,11 @@ fn meter_row(r: &mut MeterRowFacts<'_>, later: Option<&crate::meter::Facts<'_>>,
     DrawnRow { marks: pen.marks, spoken: Spoken { name: r.name(), printed, spoken: r.speech() }, unshown }
 }
 
-pub fn row(f: &mut RowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, specs: (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, folded, ruled): (Slot, bool, bool), cx: &Ctx<'_>) -> DrawnRow {
+pub fn row(f: &mut RowFacts<'_>, later: Option<&crate::meter::Facts<'_>>, specs: (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, (slot, folded, ruled, head): (Slot, bool, bool, Option<&str>), cx: &Ctx<'_>) -> DrawnRow {
+    let head = head.filter(|_| geo.figure_w > 0.0);
     match f {
-        RowFacts::Section(s) => section(s, slot, (folded, ruled), cx),
-        RowFacts::Item(i) => item(i, later, specs, geo, slot, cx),
+        RowFacts::Section(s) => section(s, slot, (folded, ruled), head.map(|h| (h, figure_edge(geo, slot, cx))), cx),
+        RowFacts::Item(i) => item(i, later, specs, geo, (slot, head), cx),
         RowFacts::List(l) => list(l, geo, slot.height, cx),
         RowFacts::Meter(m) => meter_row(m, later, specs.1, geo, slot.height, cx),
     }

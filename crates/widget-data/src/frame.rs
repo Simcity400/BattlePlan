@@ -319,6 +319,9 @@ impl CountryChip {
 }
 
 pub fn shown_more(chosen: u32, shown: u32) -> String {
+    if shown < chosen {
+        return format!("Top {chosen} chosen, and {shown} fit at this size");
+    }
     format!("Top {chosen} chosen, and {shown} are shown while there is room")
 }
 

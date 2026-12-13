@@ -356,6 +356,8 @@ fn doctrine_mastery_ports_its_thresholds_figures_and_missing_mastery() {
     assert_eq!(shown_as(&m, &narrow.layout, "land|1", "note"), Some(Shown::Exact), "an idle meter has room for its banked amount in place of the unused track");
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("land|0"))).unwrap();
     assert_eq!(tip.title, "Armored Spearhead");
+    assert_eq!(tip.rows.first().map(|r| (r.label.as_str(), r.value.clone())), Some(("Mastery", TipValue::Figure("124 / 200".into()))), "the reading and its ceiling are one row, as the meter prints them: {:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == "Full track"), "the ceiling is said once: {:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Blitz" && r.value == TipValue::Figure("100, reached".into())), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "A day" && r.value == TipValue::Text("+1.5 a day".into())), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Units\u{2019} daily gain" && r.value == TipValue::Text("+1.2 a day".into())), "{:?}", tip.rows);
@@ -419,6 +421,10 @@ fn autonomy_keeps_the_product_order_and_lists_an_unread_subject_as_missing() {
     assert_eq!(shown_as(&m, &d.layout, "SLO", "value"), Some(Shown::Missing), "an unread subject is listed and marked, not drawn as zero");
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("SLO"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Within Level" && matches!(&r.value, TipValue::NotRecorded(why) if why == "Autonomy is not recorded at this hour")), "{:?}", tip.rows);
+    let full = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("RAJ"))).unwrap();
+    assert!(full.rows.iter().any(|r| r.label == "Within Level") && !full.rows.iter().any(|r| r.label == "Next level"), "a share of a whole track says no 100% ceiling beside it: {:?}", full.rows);
+    let ceiling = crate::meter::tooltip(&one(known(30), known(80)), &draw(&kit, &one(known(30), known(80)), 480.0, 120.0).layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
+    assert_eq!(ceiling.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Progress", "Full track"], "a ceiling the figure does not print keeps its own row");
 }
 
 fn ciphers() -> MeterModel {
@@ -1394,4 +1400,32 @@ fn meter_rows_show_names_beside_flags_whole_or_not_at_all_and_flags_alone_give_t
     assert!(named > 0 && bare > 0, "a wide meter names its flags and a narrow one shows them alone: {named} {bare}");
     let unnamed = draw_with(&kit, &kit.cx().naming(false), &m, None, &MeterState::default(), Rect::new(0.0, 0.0, 1200.0, 300.0));
     assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "GDW").is_empty(), "with country names off the flags stand alone however wide the meter");
+}
+
+#[test]
+fn the_note_column_keeps_one_form_across_readings_and_rows_out_of_sight() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let long = "13,023.75 / 16,250.00 decrypted of the cipher's whole threshold";
+    let reading = |hour: i32, wide: bool| {
+        let mut b = MeterBuilder::new(hour, "Progress", Format::Integer);
+        for k in 0..12 {
+            let note = if wide && k == 11 { long } else { "11 / 12" };
+            let short = if wide && k == 11 { "13.0K / 16.2K" } else { "11/12" };
+            let _ = b.meter(&format!("r{k}"), Who::named("Greater Italy"), known(40), known(100)).note(text(note)).short_note(text(short));
+        }
+        b.build().unwrap().into_model()
+    };
+    let body = Rect::new(0.0, 0.0, 900.0, 120.0);
+    let state = MeterState::default();
+    let wide = reading(1, true);
+    let first = Meters::layout(&wide, None, &state, body, &cx);
+    assert!(first.columns.short, "a note too wide in a row out of sight still sets the column's form");
+    let narrow = reading(2, false);
+    let previous = widget_core::Previous { model: &wide, next: None, state: &state, body, layout: first };
+    let kept = Meters::relayout(&narrow, None, &state, body, &cx, previous);
+    assert!(kept.columns.short, "the next reading keeps the short form rather than flipping back");
+    let fresh = Meters::layout(&narrow, Some(&wide), &state, body, &cx);
+    assert!(fresh.columns.short, "a form the next reading needs is taken now, so playback switches once");
+    assert!(!Meters::layout(&narrow, None, &state, body, &cx).columns.short, "a set whose notes all fit shows them whole");
 }

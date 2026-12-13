@@ -240,6 +240,7 @@ pub struct Placed {
     pub hovered: bool,
     pub folded: bool,
     pub ruled: bool,
+    pub head: Option<Arc<str>>,
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
@@ -279,6 +280,7 @@ pub struct CardLayout {
     pub head: Head,
     pub head_top: f32,
     pub tops: Vec<Slot>,
+    pub bands: Vec<f32>,
     pub viewport: f32,
     pub window: f32,
     pub extent: f32,
@@ -384,8 +386,8 @@ impl Rows<CardTarget> for RowsOf<'_> {
     }
 
     fn band(&self, y: f32) -> (f32, f32) {
-        let tops = &self.layout.tops;
-        widget_core::list::band_of(tops.len(), |i| tops[i].top, self.layout.extent, y)
+        let bands = &self.layout.bands;
+        widget_core::list::band_of(bands.len(), |i| bands[i], self.layout.extent, y)
     }
 }
 
@@ -417,7 +419,7 @@ fn plain_item(t: &Table, cols: &Cols, i: usize) -> bool {
     kind(t, cols, i) == RowKind::Item && look(t, cols, i) == ItemLook::Row
 }
 
-fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_>) -> Measured {
+fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], has_figure: bool, cx: &Ctx<'_>) -> Measured {
     let t = &model.rows;
     let st = &cx.styles.card;
     let spec = &model.spec.0;
@@ -456,7 +458,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
             |&i| cell(t, i, cols.figure).text().map_or(0, |tv| words(tv).map_or(1, str::len)),
             |&i| {
                 cell(t, i, cols.figure).text().map_or(0.0, |tv| {
-                    let f = text_of(tv, "Figure");
+                    let f = crate::facts::under_head(text_of(tv, "Figure"), heads.get(i).cloned().flatten().as_deref());
                     if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) + draw::partial_reserve(&f, cx) }
                 })
             },
@@ -792,6 +794,30 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
     (tops, y)
 }
 
+fn two_column_width(model: &CardModel, cols: &Cols, body: Rect, cx: &Ctx<'_>) -> Option<f32> {
+    let st = &cx.styles.card;
+    let t = &model.rows;
+    let inner = body.width() - st.pad_x - st.pad_x;
+    let sections = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Section).count();
+    let plain = (0..t.len()).all(|i| matches!(kind(t, cols, i), RowKind::Section | RowKind::Item));
+    (plain && sections > 1 && inner >= st.two_column_min + st.two_column_min + st.column_gap).then(|| f32::midpoint(inner - st.column_gap, 0.0).floor().min(st.row_max_width))
+}
+
+fn into_columns(tops: &mut [Slot], t: &Table, cols: &Cols, end: f32, shift: f32) -> f32 {
+    let sections: Vec<usize> = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Section).collect();
+    let Some(&first) = sections.first() else { return end };
+    let start = tops[first].top;
+    let taller = |at: usize| (tops[at].top - start).max(end - tops[at].top);
+    let Some(split) = sections[1..].iter().copied().min_by(|&a, &b| taller(a).total_cmp(&taller(b))) else { return end };
+    let (lift, right) = (tops[split].top - start, end - tops[split].top);
+    for slot in &mut tops[split..] {
+        slot.top -= lift;
+        slot.x0 += shift;
+        slot.x1 += shift;
+    }
+    start + lift.max(right)
+}
+
 fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Card>>) -> CardLayout {
     let st = &cx.styles.card;
     let t = &model.rows;
@@ -806,13 +832,19 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let head_top = st.pad_top;
     let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && !matches!(t.cell(i, c), Cell::Empty)));
     let has_figure = has_item(cols.figure);
-    let measured = measure_columns(model, &cols, has_figure, cx);
-    let base_geo = Geo::of(&model.spec.0, body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx);
+    let heads = crate::facts::figure_heads(t, &cols);
+    let measured = measure_columns(model, &cols, &heads, has_figure, cx);
+    let column = two_column_width(model, &cols, body, cx);
+    let geo_body = column.map_or(body, |w| Rect::new(body.x0, body.y0, body.x0 + st.pad_x + w + st.pad_x, body.y1));
+    let base_geo = Geo::of(&model.spec.0, geo_body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx);
     let start = head_top + head.height;
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
+    let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));
     let viewport = body.height().max(0.0);
     let natural = widget_core::natural::Natural::tall(end + st.pad_bottom);
-    let extent = {
+    let extent = if column.is_some() {
+        end + st.pad_bottom
+    } else {
         let fixed = usize::from(!tops.is_empty() && look(t, &cols, 0) == ItemLook::Lead);
         let list = &mut tops[fixed..];
         let mut spans: Vec<(f32, f32)> = list.iter().map(|s| (s.top, s.height)).collect();
@@ -823,8 +855,10 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
         }
         extent
     };
+    let mut bands: Vec<f32> = tops.iter().map(|s| s.top).collect();
+    bands.sort_by(f32::total_cmp);
     let (scroll, window) = {
-        let track = widget_core::Track::new(extent, viewport, |y| widget_core::list::band_of(tops.len(), |i| tops[i].top, extent, y));
+        let track = widget_core::Track::new(extent, viewport, |y| widget_core::list::band_of(bands.len(), |i| bands[i], extent, y));
         let scroll = track.clamp(state.list.scroll.at());
         (scroll, track.window(scroll))
     };
@@ -861,7 +895,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let was = at(&pm.rows, p.index, key)?;
             let pk = meter_key(&pm.rows, &cols, was.1);
             let meter_same = pk == mk && unchanged(meter_at(Some(model), mk), meter_at(Some(pm), pk), None) && unchanged(meter_at(next, mk), meter_at(pn, pk), None);
-            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded && p.ruled == ruled;
+            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded && p.ruled == ruled && p.head == heads[i];
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -876,13 +910,13 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let j = nm.model.rows.position(k)?;
             Some(crate::meter::compose(&nm.model.rows, nm.cols, &nm.model.spec.0, j))
         });
-        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled), cx);
+        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled, heads[i].as_deref()), cx);
         let date = match f {
             RowFacts::Item(item) => item.date.and_then(|d| d.hour()),
             _ => None,
         };
-        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: heads[i].clone(), marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     let arrived = read_on.map(|was| visible.iter().filter(|p| was.rows.position(&p.key).is_none()).map(|p| p.ids.slot).collect()).unwrap_or_default();
-    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, viewport, window, extent, scroll, visible, folding, arrived, natural }
+    CardLayout { body, cols, meter_cols, geo, head, head_top, tops, bands, viewport, window, extent, scroll, visible, folding, arrived, natural }
 }

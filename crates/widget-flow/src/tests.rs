@@ -90,6 +90,11 @@ fn of_two_senders_the_recording_paints_alike_the_later_s_links_are_striped_and_a
     let d = draw(&kit, &m, 640.0, 320.0);
     let striped = |from: &str| placed(&d.layout, &ribbon(from, "ARV")).marks.iter().any(|mk| matches!(mk, Mark::Stripes { .. }));
     assert_eq!((striped("BEL"), striped("COR"), striped("DRA")), (false, true, false), "the later of two senders the recording paints alike takes stripes across its links");
+    let keys: Vec<(String, widget_core::paint::Pattern)> = d.layout.fixed.legend.as_ref().expect("a sender-tinted flow keys its colours").1.iter().map(|e| (e.label.clone(), e.pattern)).collect();
+    let solid = widget_core::paint::Pattern::Solid;
+    assert_eq!(keys, [("Belmont".to_owned(), solid), ("Cordia".to_owned(), widget_core::paint::Pattern::Striped), ("Dravia".to_owned(), solid)], "each sender's colour has a key, the striped one striped");
+    let link_ink = placed(&d.layout, &ribbon("DRA", "ARV")).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.with_alpha(1.0)) } else { None }).unwrap();
+    assert_eq!(d.layout.fixed.legend.as_ref().unwrap().1[2].colour.with_alpha(1.0), link_ink, "a key is its sender's link colour");
 
     let edge = cx.ink(cx.styles.flow.lit_edge_mark);
     for how in ["hovered", "focused"] {
@@ -1921,4 +1926,129 @@ fn no_two_parts_or_sending_nodes_one_flow_draws_look_alike_and_the_hover_swatch_
     for (n, a) in bands.iter().enumerate() {
         assert!(bands[n + 1..].iter().all(|b| apart(*a, *b)), "two senders' ribbons are drawn alike: {bands:?}");
     }
+}
+
+#[test]
+fn a_folded_legend_opens_from_its_more_key_and_keeps_it_hovered() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = trade();
+    b.legend(widget_core::legend_at::LegendAt::Top, true);
+    let names = ["Oil", "Aluminium", "Rubber", "Tungsten", "Steel", "Chromium", "Coal"];
+    for (i, name) in names.iter().enumerate() {
+        b.part(&format!("p{i}"), text(name), Some(Paint::Series(u8::try_from(i).unwrap())));
+    }
+    b.node("USA", Side::Centre, Who::named("United States"));
+    b.node("HOL", Side::Left, Who::named("Netherlands"));
+    let mut edge = b.edge("HOL", "USA", known(70));
+    for i in 0..names.len() {
+        edge = edge.part(&format!("p{i}"), known(10));
+    }
+    let mut p = panel((340.0, 240.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let is_more = |t: &FlowTarget| matches!(t, FlowTarget::Legend(id) if widget_core::legend_toggle::is_more(id));
+    let (more, rect) = p.layout().unwrap().fixed.legend_stops.iter().find(|(t, _)| is_more(t)).cloned().expect("seven keys fold at this width");
+    let at = rect.centre();
+    assert_eq!(p.over(at), Some(Target::Body(more.clone())), "the +N More key is under the pointer");
+    let _ = p.pointer_move(&cx, at);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(Flow::hover(p.state()), Some(more), "the More key keeps its hover, so its card can open");
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    let _ = p.release(&cx, at, widget_core::Button::Primary);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let shown = l.fixed.legend.as_ref().expect("a parts legend").1.iter().filter(|e| e.id.as_deref().is_some_and(|id| !widget_core::legend_toggle::is_more(id))).count();
+    assert_eq!(shown, names.len(), "clicking +N More opens the legend to every key");
+}
+
+#[test]
+fn a_top_cut_by_the_room_says_how_many_are_drawn() {
+    let kit = Kit::new();
+    let mut topped = many(40, None);
+    topped.spec.0.top = Some(10);
+    let shown = |w: f32, h: f32| {
+        let d = draw(&kit, &topped, w, h);
+        let named = d.layout.plan.entries.iter().filter(|e| e.side == Side::Left && matches!(e.end, End::Node(_))).count();
+        (named, Flow::drawn_view(&topped, &d.layout).and_then(|v| v.shown))
+    };
+    let (named, said) = shown(640.0, 220.0);
+    assert!(named < 10, "the short frame folds before the Top: {named}");
+    assert_eq!(said, u32::try_from(named).ok(), "the chip says the count drawn, not the Top chosen");
+    let (named, said) = shown(846.0, 600.0);
+    assert_eq!((named, said), (10, None), "a frame that holds the whole Top leaves the chip as chosen");
+}
+
+#[test]
+fn at_rest_the_followed_country_s_links_stand_out_and_a_hover_lifts_the_rest() {
+    let kit = Kit::new();
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    for (k, name) in [("A", "Alpha"), ("B", "Beta")] {
+        let node = b.node(k, Side::Left, Who::named(name));
+        if k == "A" {
+            node.held();
+        }
+    }
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.node("S", Side::Right, Who::named("Sender"));
+    b.edge("A", "R", known(10));
+    b.edge("B", "S", known(10));
+    let m = b.build().unwrap().into_model();
+    let alpha = |state: &FlowState, t: &FlowTarget| {
+        let d = draw_with(&kit, &m, None, state, Rect::new(0.0, 0.0, 640.0, 300.0));
+        placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None }).expect("a drawn link")
+    };
+    let rest = FlowState::default();
+    assert!(alpha(&rest, &ribbon("B", "S")) < alpha(&rest, &ribbon("A", "R")), "a link the followed country neither sends nor receives fades at rest");
+    let mut hovered = FlowState::default();
+    hovered.list.hover = Some(ribbon("B", "S"));
+    assert!(alpha(&hovered, &ribbon("B", "S")) >= alpha(&rest, &ribbon("A", "R")), "a hovered link is lit whoever it belongs to");
+    let mut b = FlowBuilder::bipartite(1, "Amount", Format::Integer);
+    b.node("A", Side::Left, Who::named("Alpha"));
+    b.node("B", Side::Left, Who::named("Beta"));
+    b.node("R", Side::Right, Who::named("Receiver"));
+    b.node("S", Side::Right, Who::named("Sender"));
+    b.edge("A", "R", known(10));
+    b.edge("B", "S", known(10));
+    let unfollowed = b.build().unwrap().into_model();
+    let d = draw(&kit, &unfollowed, 640.0, 300.0);
+    let ink = |t: &FlowTarget| placed(&d.layout, t).marks.iter().find_map(|mk| if let Mark::Band { ink, .. } = mk { Some(ink.a()) } else { None });
+    assert_eq!(ink(&ribbon("B", "S")), ink(&ribbon("A", "R")), "with no followed country drawn, every link rests alike");
+}
+
+#[test]
+fn during_playback_a_new_node_order_waits_for_a_second_reading() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let reading = |hour: i32, x: i64, y: i64| {
+        let mut b = FlowBuilder::centred(hour, "Amount", Format::Integer);
+        b.headers("Imports from", "Exports to").unit("per day").others("other partner", "other partners");
+        b.node("USA", Side::Centre, Who::named("United States"));
+        for (k, v) in [("X", x), ("Y", y)] {
+            b.node(k, Side::Left, Who::named(k));
+            b.edge(k, "USA", known(v));
+        }
+        b.build().unwrap()
+    };
+    let order = |p: &Panel<Flow>| p.layout().unwrap().plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| e.end.id()).collect::<Vec<_>>();
+    let play = |steps: &[(Valid<FlowModel>, Option<Valid<FlowModel>>)]| {
+        let mut p = panel((846.0, 360.0));
+        let mut seen = Vec::new();
+        for (m, n) in steps {
+            p.set_model(m.clone(), n.clone());
+            p.rebuild(&cx, Fades::NONE);
+            seen.push(order(&p));
+        }
+        seen
+    };
+    let (xy, yx) = (vec!["X", "Y"], vec!["Y", "X"]);
+    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 100, 90), None)]);
+    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone()], "a swap the next reading undoes is not drawn");
+    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 80, 95)))]);
+    assert_eq!(seen, [xy.clone(), yx.clone()], "a swap the next reading keeps is drawn at once");
+    let seen = play(&[(reading(10, 100, 90), None), (reading(11, 90, 95), None)]);
+    assert_eq!(seen, [xy.clone(), yx.clone()], "with no reading ahead, as when paused, the order is the hour's own");
+    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 90, 95), Some(reading(13, 100, 90)))]);
+    assert_eq!(seen, [xy.clone(), xy, yx], "an order held for the rank follower's readings gives way, however the next reading falls");
 }

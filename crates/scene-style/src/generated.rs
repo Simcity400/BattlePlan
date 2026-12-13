@@ -1232,6 +1232,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "card.doneMark", ink: Ink::Role(ColourRole::Positive), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "card.endedMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "upgrades.ownedFill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "upgrades.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.quietInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.subInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -1241,7 +1242,6 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "upgrades.progressInk", ink: Ink::Role(ColourRole::AccentInk), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.missingInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "upgrades.ringFill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
-        Pairing { name: "upgrades.pipFill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.buttonInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillPress, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::FillControlHover, 1.0)]), (Ground::Backdrop, &[(ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControlHover, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillControlHover, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::MenuControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.primaryInk", ink: Ink::Role(ColourRole::TextOnAccent), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::Accent, 1.0)]), (Ground::Backdrop, &[(ColourRole::Accent, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::Accent, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::Accent, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::Accent, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.quietInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::RowSelected, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[]), (Ground::Backdrop, &[(ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::MenuControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)])], opacity: 1.0 },
@@ -6396,6 +6396,7 @@ pub struct FlowStyle {
     pub ribbon_opacity: f32,
     pub ribbon_hover_opacity: f32,
     pub others_opacity: f32,
+    pub unfollowed_opacity: f32,
     pub ribbon_curvature: f32,
     pub name_font: TypeRole,
     pub name_strong_font: TypeRole,
@@ -6442,6 +6443,7 @@ impl FlowStyle {
         ribbon_opacity: 0.62,
         ribbon_hover_opacity: 0.9,
         others_opacity: 0.45,
+        unfollowed_opacity: 0.35,
         ribbon_curvature: 0.5,
         name_font: TypeRole::Key,
         name_strong_font: TypeRole::LabelStrong,
@@ -6488,6 +6490,7 @@ impl FlowStyle {
             ribbon_opacity: d.ribbon_opacity,
             ribbon_hover_opacity: d.ribbon_hover_opacity,
             others_opacity: d.others_opacity,
+            unfollowed_opacity: d.unfollowed_opacity,
             ribbon_curvature: d.ribbon_curvature,
             name_font: d.name_font,
             name_strong_font: d.name_strong_font,
@@ -6509,7 +6512,7 @@ impl FlowStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("flow", &["labelWidthMin", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark", "litEdgeMark"])?;
+        let t = r.family("flow", &["labelWidthMin", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "unfollowedOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark", "litEdgeMark"])?;
         Ok(Self {
             label_width_min: t.real("labelWidthMin")?,
             name_min_width: t.real("nameMinWidth")?,
@@ -6536,6 +6539,7 @@ impl FlowStyle {
             ribbon_opacity: t.real("ribbonOpacity")?,
             ribbon_hover_opacity: t.real("ribbonHoverOpacity")?,
             others_opacity: t.real("othersOpacity")?,
+            unfollowed_opacity: t.real("unfollowedOpacity")?,
             ribbon_curvature: t.real("ribbonCurvature")?,
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             name_strong_font: t.role("nameStrongFont", &TypeRole::ALL, TypeRole::name)?,
@@ -6590,6 +6594,8 @@ pub struct CardStyle {
     pub date_width: f32,
     pub date_max_width: f32,
     pub row_max_width: f32,
+    pub two_column_min: f32,
+    pub column_gap: f32,
     pub item_flag_w: f32,
     pub item_flag_h: f32,
     pub art_icon: f32,
@@ -6757,6 +6763,8 @@ impl CardStyle {
         date_width: 50.0,
         date_max_width: 92.0,
         row_max_width: 960.0,
+        two_column_min: 560.0,
+        column_gap: 40.0,
         item_flag_w: 20.0,
         item_flag_h: 13.0,
         art_icon: 18.0,
@@ -6924,6 +6932,8 @@ impl CardStyle {
             date_width: scale.px(d.date_width),
             date_max_width: scale.px(d.date_max_width),
             row_max_width: scale.px(d.row_max_width),
+            two_column_min: scale.px(d.two_column_min),
+            column_gap: scale.px(d.column_gap),
             item_flag_w: scale.px(d.item_flag_w),
             item_flag_h: scale.px(d.item_flag_h),
             art_icon: scale.px(d.art_icon),
@@ -7060,7 +7070,7 @@ impl CardStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
+        let t = r.family("card", &["padX", "padTop", "padBottom", "heroHeight", "sectionHeight", "meterHeight", "flagColumn", "flagW", "flagH", "flagTop", "heroMinWidth", "heroGap", "heroLabelY", "heroFigureY", "heroDeltaY", "triangleWidth", "triangleHeight", "triangleGap", "changeGap", "tabGap", "tallyGap", "itemHeight", "itemShortHeight", "itemTallHeight", "itemWrappedHeight", "itemWrappedSubHeight", "titleMaxLinesCount", "wrapLineGap", "dateWidth", "dateMaxWidth", "rowMaxWidth", "twoColumnMin", "columnGap", "itemFlagW", "itemFlagH", "artIcon", "artSquare", "artWideW", "artWideH", "artPortraitW", "artPortraitH", "artRadius", "gap", "titleMin", "titleUp", "subDown", "subFlagW", "subFlagH", "subFlagGap", "itemMeterWidth", "itemMeterFigure", "figureWidth", "figureMinWidth", "stateWidth", "stateDot", "partialDot", "partialDotGap", "partialMark", "badgeCentreXRatio", "badgeCentreYRatio", "stateGap", "stateRing", "compactBelow", "gutterWidth", "gutterGap", "meterFigure", "heroFont", "labelFont", "sectionFont", "titleFont", "titleStrongFont", "subFont", "figureFont", "stateFont", "gutterFont", "listFont", "tallyFont", "dateFont", "hoverBand", "labelInk", "heroInk", "deltaInk", "changeInk", "sectionInk", "titleInk", "mutedInk", "subInk", "figureInk", "stateInk", "gutterInk", "listInk", "noneInk", "dateInk", "missingInk", "gainMark", "lossMark", "runningMark", "waitingMark", "doneMark", "endedMark", "sectionRule", "itemDivider", "wideMin", "mediumMin", "compressedMin", "leadArt", "leadArtTiny", "leadPadTop", "leadPadBottom", "leadGap", "leadBarGap", "leadBarHeight", "tileHeight", "tileMinWidth", "tileArtW", "tileArtH", "tileGap", "markWidth", "markHeight", "chevronSize", "foldGap", "itemStackedHeight", "profilePadTop", "profilePadBottom", "profileGap", "profileNarrowBelow", "profileRowGap", "portraitW", "portraitH", "portraitCompressedW", "portraitCompressedH", "portraitTinyW", "portraitTinyH", "badgeW", "badgeH", "badgeCompressedW", "badgeCompressedH", "badgeTinyW", "badgeTinyH", "skillArtW", "skillArtH", "skillArtTinyW", "skillArtTinyH", "skillGap", "skillNumberGap", "profileMeterMinWidth", "profileFlagW", "profileFlagH", "battleGap", "battleWordGap", "leadFont", "leadFigureFont", "profileFont", "skillFont", "badgeFont", "battleFont", "battleWordFont", "chevronInk", "battleWordInk", "battleInk", "badgeEdgeInk", "badgeFaceInk", "subTertiaryInk", "slideMotion", "foldMotion"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -7093,6 +7103,8 @@ impl CardStyle {
             date_width: t.real("dateWidth")?,
             date_max_width: t.real("dateMaxWidth")?,
             row_max_width: t.real("rowMaxWidth")?,
+            two_column_min: t.real("twoColumnMin")?,
+            column_gap: t.real("columnGap")?,
             item_flag_w: t.real("itemFlagW")?,
             item_flag_h: t.real("itemFlagH")?,
             art_icon: t.real("artIcon")?,
@@ -7272,10 +7284,8 @@ pub struct UpgradesStyle {
     pub ring_compact_offset: f32,
     pub ring_stroke: f32,
     pub ring_compact_stroke: f32,
-    pub pip: f32,
-    pub pip_gap: f32,
-    pub pip_drop: f32,
-    pub pip_stroke: f32,
+    pub level_height: f32,
+    pub owned_badge: f32,
     pub quiet_opacity: f32,
     pub quiet_grey_ratio: f32,
     pub waking_grey_ratio: f32,
@@ -7293,10 +7303,13 @@ pub struct UpgradesStyle {
     pub name_font: TypeRole,
     pub tally_font: TypeRole,
     pub progress_font: TypeRole,
+    pub level_font: TypeRole,
     pub hover_band: ColourRole,
     pub row_divider: ColourRole,
     pub ring_track: ColourRole,
-    pub pip_line: ColourRole,
+    pub owned_fill: ColourRole,
+    pub fill_ink_dark: ColourRole,
+    pub fill_ink_light: ColourRole,
     pub kpi_divider: ColourRole,
     pub missing_line: ColourRole,
     pub name_ink: ColourRole,
@@ -7308,7 +7321,6 @@ pub struct UpgradesStyle {
     pub progress_ink: ColourRole,
     pub missing_ink: ColourRole,
     pub ring_fill: ColourRole,
-    pub pip_fill: ColourRole,
 }
 
 impl UpgradesStyle {
@@ -7354,10 +7366,8 @@ impl UpgradesStyle {
         ring_compact_offset: 1.9,
         ring_stroke: 2.0,
         ring_compact_stroke: 1.6,
-        pip: 4.0,
-        pip_gap: 2.0,
-        pip_drop: 2.0,
-        pip_stroke: 1.0,
+        level_height: 8.0,
+        owned_badge: 10.0,
         quiet_opacity: 0.46,
         quiet_grey_ratio: 1.0,
         waking_grey_ratio: 0.55,
@@ -7375,10 +7385,13 @@ impl UpgradesStyle {
         name_font: TypeRole::Label,
         tally_font: TypeRole::Label,
         progress_font: TypeRole::Label,
+        level_font: TypeRole::Micro,
         hover_band: ColourRole::RowHover,
         row_divider: ColourRole::Hairline,
         ring_track: ColourRole::HairlineStrong,
-        pip_line: ColourRole::TextTertiary,
+        owned_fill: ColourRole::Accent,
+        fill_ink_dark: ColourRole::FillInkDark,
+        fill_ink_light: ColourRole::FillInkLight,
         kpi_divider: ColourRole::Hairline,
         missing_line: ColourRole::Missing,
         name_ink: ColourRole::TextPrimary,
@@ -7390,7 +7403,6 @@ impl UpgradesStyle {
         progress_ink: ColourRole::AccentInk,
         missing_ink: ColourRole::Missing,
         ring_fill: ColourRole::Accent,
-        pip_fill: ColourRole::Accent,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -7436,10 +7448,8 @@ impl UpgradesStyle {
             ring_compact_offset: scale.px(d.ring_compact_offset),
             ring_stroke: scale.px(d.ring_stroke),
             ring_compact_stroke: scale.px(d.ring_compact_stroke),
-            pip: scale.px(d.pip),
-            pip_gap: scale.px(d.pip_gap),
-            pip_drop: scale.px(d.pip_drop),
-            pip_stroke: scale.px(d.pip_stroke),
+            level_height: scale.px(d.level_height),
+            owned_badge: scale.px(d.owned_badge),
             quiet_opacity: d.quiet_opacity,
             quiet_grey_ratio: d.quiet_grey_ratio,
             waking_grey_ratio: d.waking_grey_ratio,
@@ -7457,10 +7467,13 @@ impl UpgradesStyle {
             name_font: d.name_font,
             tally_font: d.tally_font,
             progress_font: d.progress_font,
+            level_font: d.level_font,
             hover_band: d.hover_band,
             row_divider: d.row_divider,
             ring_track: d.ring_track,
-            pip_line: d.pip_line,
+            owned_fill: d.owned_fill,
+            fill_ink_dark: d.fill_ink_dark,
+            fill_ink_light: d.fill_ink_light,
             kpi_divider: d.kpi_divider,
             missing_line: d.missing_line,
             name_ink: d.name_ink,
@@ -7472,12 +7485,11 @@ impl UpgradesStyle {
             progress_ink: d.progress_ink,
             missing_ink: d.missing_ink,
             ring_fill: d.ring_fill,
-            pip_fill: d.pip_fill,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("upgrades", &["padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "slotGap", "nameLinesCount", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "pip", "pipGap", "pipDrop", "pipStroke", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "partialDot", "partialDotGap", "partialMark", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "hoverBand", "rowDivider", "ringTrack", "pipLine", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill", "pipFill"])?;
+        let t = r.family("upgrades", &["padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "slotGap", "nameLinesCount", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "levelHeight", "ownedBadge", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "partialDot", "partialDotGap", "partialMark", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "levelFont", "hoverBand", "rowDivider", "ringTrack", "ownedFill", "fillInkDark", "fillInkLight", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             wide_min: t.real("wideMin")?,
@@ -7520,10 +7532,8 @@ impl UpgradesStyle {
             ring_compact_offset: t.real("ringCompactOffset")?,
             ring_stroke: t.real("ringStroke")?,
             ring_compact_stroke: t.real("ringCompactStroke")?,
-            pip: t.real("pip")?,
-            pip_gap: t.real("pipGap")?,
-            pip_drop: t.real("pipDrop")?,
-            pip_stroke: t.real("pipStroke")?,
+            level_height: t.real("levelHeight")?,
+            owned_badge: t.real("ownedBadge")?,
             quiet_opacity: t.real("quietOpacity")?,
             quiet_grey_ratio: t.real("quietGreyRatio")?,
             waking_grey_ratio: t.real("wakingGreyRatio")?,
@@ -7541,10 +7551,13 @@ impl UpgradesStyle {
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             tally_font: t.role("tallyFont", &TypeRole::ALL, TypeRole::name)?,
             progress_font: t.role("progressFont", &TypeRole::ALL, TypeRole::name)?,
+            level_font: t.role("levelFont", &TypeRole::ALL, TypeRole::name)?,
             hover_band: t.colour("hoverBand")?,
             row_divider: t.colour("rowDivider")?,
             ring_track: t.colour("ringTrack")?,
-            pip_line: t.colour("pipLine")?,
+            owned_fill: t.colour("ownedFill")?,
+            fill_ink_dark: t.colour("fillInkDark")?,
+            fill_ink_light: t.colour("fillInkLight")?,
             kpi_divider: t.colour("kpiDivider")?,
             missing_line: t.colour("missingLine")?,
             name_ink: t.colour("nameInk")?,
@@ -7556,7 +7569,6 @@ impl UpgradesStyle {
             progress_ink: t.colour("progressInk")?,
             missing_ink: t.colour("missingInk")?,
             ring_fill: t.colour("ringFill")?,
-            pip_fill: t.colour("pipFill")?,
         })
     }
 }

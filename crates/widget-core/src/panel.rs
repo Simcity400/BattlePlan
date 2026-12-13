@@ -1617,7 +1617,7 @@ fn lay_frame<'a>(
 
 fn presented<'a>(frame: &'a FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook, drawn: Option<&frame::ViewDrawn>) -> std::borrow::Cow<'a, FrameContent> {
     let views = frame.views.as_ref().zip(drawn).map(|(views, drawn)| views.drawing(drawn)).filter(|views| Some(views) != frame.views.as_ref());
-    let country = frame.country.as_ref().zip(drawn.and_then(|drawn| drawn.shown)).filter(|(chip, shown)| chip.count.is_some_and(|chosen| chosen < *shown)).map(|(chip, shown)| chip.drawing(shown));
+    let country = frame.country.as_ref().zip(drawn.and_then(|drawn| drawn.shown)).filter(|(chip, shown)| chip.count.is_some_and(|chosen| chosen != *shown)).map(|(chip, shown)| chip.drawing(shown));
     let time = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })).map(|chip| {
         let steady = steady.unwrap_or(TimeChip::Live { playing });
         if chip.is_static() { steady.as_static() } else { steady }
