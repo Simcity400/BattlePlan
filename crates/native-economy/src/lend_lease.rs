@@ -9,7 +9,7 @@ use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
 
 pub static LEND_LEASE: Descriptor = Descriptor {
     name: "economy.lend-lease",
-    version: 2,
+    version: 3,
     title: "Lend-lease agreements",
     shape: Shape::Table,
     key: "The agreement's recorded key (giver id and handle packed as one number) and what it sends: key:variant for a design, key:fuel for fuel, key:terms for an agreement that lists neither; one row for every design and fuel of every lend-lease agreement at the hour",
