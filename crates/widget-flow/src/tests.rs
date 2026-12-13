@@ -1978,10 +1978,10 @@ fn a_flow_of_one_colour_draws_no_key_and_each_sides_figures_stand_in_a_column() 
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 800.0, 300.0);
     assert!(d.layout.fixed.legend.is_none(), "one colour drawn needs no key");
-    let figure_end = |k: &str| placed(&d.layout, &node(k)).marks.iter().filter_map(|mk| match mk {
+    let figure_end = |k: &str| placed(&d.layout, &node(k)).marks.iter().rev().find_map(|mk| match mk {
         Mark::Text { origin, text, .. } if text.glyphs.iter().all(|g| char::from_u32(g.id.0).is_some_and(|c| c.is_ascii_digit())) => Some(origin.x + text.width),
         _ => None,
-    }).last();
+    });
     let (boh, ita) = (figure_end("h:boh").expect("a figure"), figure_end("h:ita").expect("a figure"));
     assert!((boh - ita).abs() <= 0.5, "the hosts' figures end in one column, apart from their names: {boh} {ita}");
     let mut b = FlowBuilder::bipartite(10, "Divisions", Format::Integer);
