@@ -45,6 +45,9 @@ impl Family for Flow {
         }
         let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         list.scroll = widget_core::Scroll::default();
+        if matches!(list.focus, Some(FlowTarget::Legend(_))) {
+            list.focus.clone_from(&state.list.focus);
+        }
         let mut legend_open = state.legend_open;
         let mut others = state.others;
         let mut intents = Vec::new();

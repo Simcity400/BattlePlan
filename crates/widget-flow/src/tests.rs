@@ -1922,3 +1922,38 @@ fn no_two_parts_or_sending_nodes_one_flow_draws_look_alike_and_the_hover_swatch_
         assert!(bands[n + 1..].iter().all(|b| apart(*a, *b)), "two senders' ribbons are drawn alike: {bands:?}");
     }
 }
+
+#[test]
+fn a_folded_legend_opens_from_its_more_key_and_keeps_it_hovered() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = trade();
+    b.legend(widget_core::legend_at::LegendAt::Top, true);
+    let names = ["Oil", "Aluminium", "Rubber", "Tungsten", "Steel", "Chromium", "Coal"];
+    for (i, name) in names.iter().enumerate() {
+        b.part(&format!("p{i}"), text(name), Some(Paint::Series(u8::try_from(i).unwrap())));
+    }
+    b.node("USA", Side::Centre, Who::named("United States"));
+    b.node("HOL", Side::Left, Who::named("Netherlands"));
+    let mut edge = b.edge("HOL", "USA", known(70));
+    for i in 0..names.len() {
+        edge = edge.part(&format!("p{i}"), known(10));
+    }
+    let mut p = panel((340.0, 240.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let is_more = |t: &FlowTarget| matches!(t, FlowTarget::Legend(id) if widget_core::legend_toggle::is_more(id));
+    let (more, rect) = p.layout().unwrap().fixed.legend_stops.iter().find(|(t, _)| is_more(t)).cloned().expect("seven keys fold at this width");
+    let at = rect.centre();
+    assert_eq!(p.over(at), Some(Target::Body(more.clone())), "the +N More key is under the pointer");
+    let _ = p.pointer_move(&cx, at);
+    p.rebuild(&cx, Fades::NONE);
+    assert_eq!(Flow::hover(p.state()), Some(more), "the More key keeps its hover, so its card can open");
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    let _ = p.release(&cx, at, widget_core::Button::Primary);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let shown = l.fixed.legend.as_ref().expect("a parts legend").1.iter().filter(|e| e.id.as_deref().is_some_and(|id| !widget_core::legend_toggle::is_more(id))).count();
+    assert_eq!(shown, names.len(), "clicking +N More opens the legend to every key");
+}

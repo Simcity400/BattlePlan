@@ -186,6 +186,9 @@ impl Rows<FlowTarget> for RowsOf<'_> {
     }
 
     fn position(&self, target: &FlowTarget) -> Option<usize> {
+        if let FlowTarget::Legend(_) = target {
+            return self.layout.fixed.legend_stops.iter().any(|(t, _)| t == target).then_some(0);
+        }
         self.layout.stops.iter().position(|s| &s.target == target)
     }
 
