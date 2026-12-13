@@ -622,6 +622,9 @@ impl<F: Family> Panel<F> {
         if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
             self.steady = Some(chip.unwrapped());
         }
+        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore)) {
+            self.dirty = true;
+        }
         if self.frame != frame {
             self.frame = frame;
             self.dirty = true;

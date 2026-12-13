@@ -558,6 +558,56 @@ fn the_size_ladder_moves_the_bar_under_the_name_then_moves_data_lines_and_rates_
     assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and a missing expiry is still spoken as missing: {said}");
 }
 
+#[test]
+fn a_list_of_one_leading_section_draws_no_head_and_its_count_goes_to_the_foot_and_expanded_it_shows_its_notes() {
+    let kit = Kit::new();
+    let day = |year: i32, month: u8| widget_core::date::first_hour_of_month(year, month).unwrap() + 24 * 21;
+    let mut b = CardBuilder::new(day(1942, 1), "Progress", percent());
+    b.section("spirits", text("National Spirits")).tally(text("2"));
+    b.item("a", text("National Recovery")).date(day(1939, 6)).tip(text("The war has left the country in ruins, and rebuilding it will take years of patient work."));
+    b.item("b", text("Carlism")).date(day(1941, 5));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 400.0);
+    assert!(d.layout.placed(&RowKey::from("spirits")).is_none(), "a sole leading section draws no head");
+    assert_eq!(Card::foot(&m, &CardState::default(), &kit.cx()).scope.map(|s| s.text).as_deref(), Some("2 National Spirits"), "its count goes to the foot");
+    let folded = draw_with(&kit, &kit.cx(), &m, None, &CardState::default().toggled(&RowKey::from("spirits")), Rect::new(0.0, 0.0, 640.0, 400.0));
+    assert!(folded.layout.placed(&RowKey::from("a")).is_some(), "with no head it cannot be folded away");
+    let narrow = (150..=320).step_by(2).map(|w| draw(&kit, &m, w as f32, 400.0)).find(|n| n.layout.geo.date_short).expect("some width keeps only the short date");
+    assert!(narrow.layout.geo.date_w > 0.0, "a list too narrow for the whole date keeps it in a short form");
+    let tip = crate::tooltip(&m, &narrow.layout, &CardTarget::Row(RowKey::from("b"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Date"), "and its hover card gives the whole date: {:?}", tip.rows);
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.item("long", text("Expand the Axis Gold Trade With Our Neighbours"));
+    b.item("short", text("Carlism"));
+    let titles = b.build().unwrap().into_model();
+    let compact = draw(&kit, &titles, 250.0, 300.0);
+    assert_eq!(compact.layout.geo.size, crate::layout::Size::Compressed);
+    assert_eq!(placed(&compact.layout, "long").slot.height, placed(&compact.layout, "short").slot.height, "a compact list keeps every item on one line");
+    let open = draw_with(&kit, &kit.cx(), &m, None, &CardState { every: true, ..CardState::default() }, Rect::new(0.0, 0.0, 640.0, 400.0));
+    assert!(placed(&open.layout, "a").slot.height > placed(&d.layout, "a").slot.height, "an expanded list shows the description under its title");
+    assert_eq!(placed(&open.layout, "b").slot.height, placed(&d.layout, "b").slot.height, "a row without one keeps its height");
+    let tip = crate::tooltip(&m, &open.layout, &CardTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.sub.is_none(), "and its hover card no longer repeats it");
+}
+
+#[test]
+fn a_card_of_four_figures_and_nothing_else_lays_them_two_by_two_when_it_has_the_height() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    for (k, label) in [("rec", "Recorded"), ("play", "Playing"), ("pause", "Paused"), ("count", "Pauses")] {
+        b.hero(k, label, Format::Integer, known(30));
+    }
+    let m = b.build().unwrap().into_model();
+    let rows = |w: f32, h: f32| {
+        let d = draw(&kit, &m, w, h);
+        let mut tops: Vec<i32> = d.layout.head.heroes.iter().map(|h| h.rect.y0 as i32).collect();
+        tops.dedup();
+        tops.len()
+    };
+    assert_eq!(rows(800.0, 260.0), 2, "with room for two rows the four figures sit two by two, not in a thin strip");
+    assert_eq!(rows(800.0, 120.0), 1, "a short card keeps them in one row");
+}
+
 fn focus_card() -> CardModel {
     let mut b = CardBuilder::new(HOUR, "Progress", Format::Number(NumberFormat::new(2).percent(Percent::Fraction)));
     b.art_shape(ArtShape::Square);
@@ -1716,7 +1766,8 @@ fn special_projects_name_column_takes_slack_never_collapses_to_bare_ellipsis_and
         })
         .collect();
     assert!(texts.iter().any(|s| s == "Completed"), "the state stays whole: {texts:?}");
-    assert!(texts.iter().all(|s| !s.ends_with('\u{2026}') || full.split(' ').any(|w| w.starts_with(s.trim_end_matches('\u{2026}')))), "a column is whole or left out, never a fragment; only the title may shorten: {texts:?}");
+    let whole_words = |cut: &str| full.strip_prefix(cut).is_some_and(|rest| rest.starts_with(' '));
+    assert!(texts.iter().all(|s| !s.ends_with('\u{2026}') || whole_words(s.trim_end_matches('\u{2026}').trim_end())), "a column is whole or left out, never a fragment; only the title shortens, after a whole word: {texts:?}");
 }
 
 #[test]

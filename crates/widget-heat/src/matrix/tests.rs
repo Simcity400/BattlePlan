@@ -171,19 +171,19 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     let m = b.build().unwrap();
     let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(400.0, 200.0));
     let cells = &d.layout.visible[0].cells;
-    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is a small open box, never the lowest colour, and a pair the reading does not apply to is the bare grid");
+    assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is a quiet empty cell, never the lowest colour, and a pair the reading does not apply to draws no cell at all");
     assert_eq!(cells[1].look, CellLook::Missing);
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
     assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
     let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
-    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark))), Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground)))), "none and not applicable are each keyed in their own words, each with the swatch its cells draw");
+    assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground))), Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark)))), "none and not applicable are each keyed in their own words: the empty cell, and the outline of a cell not drawn");
     for mode in [scene_style::Mode::Light, scene_style::Mode::Dark] {
         let tokens = scene_style::Tokens::resolve(&scene_style::Theme::built_in(mode), scene_style::Scale::ONE);
         let st = scene_style::FamilyStyles::at(scene_style::Scale::ONE).heat_matrix;
         let panel = tokens.colour(scene_style::ColourRole::GlassPanel).over(tokens.colour(scene_style::ColourRole::SurfaceCanvas));
         let line = tokens.colour(st.empty_mark).over(panel);
         let ratio = scene_style::contrast_ratio(line.srgb, panel.srgb);
-        assert!(ratio >= scene_style::mark_floor(), "{mode:?}: a None cell's outline clears the marks gate against the panel, {ratio:.2}:1");
+        assert!(ratio >= scene_style::mark_floor(), "{mode:?}: the Not Applicable key's outline clears the marks gate against the panel, {ratio:.2}:1");
     }
     assert!(!d.layout.legend.entries.iter().any(|e| e.label == crate::matrix::facts::OWN), "no Self key without a Self cell");
 }
@@ -303,7 +303,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     }
     let model = b.build().unwrap();
     assert_eq!(Valid::<MatrixModel>::read(&model.to_bytes()).unwrap(), model);
-    let mut p = panel_of(model, (300.0, 340.0), &cx);
+    let mut p = panel_of(model, (300.0, 420.0), &cx);
     let l = p.layout().unwrap();
     assert_eq!(l.columns.len(), 11, "the default selection plus a followed country fits without scrolling");
     let margin = l.geo.margin.unwrap();
@@ -382,6 +382,26 @@ fn big_following(n: usize, followed: Option<&str>) -> Valid<MatrixModel> {
         b.row(&format!("C{i:04}"), Head::named(&format!("Country {i}"))).absent(Entry::word("None")).cell(&format!("C{:04}", (i + 1) % n), Entry::value(known(1 + i as i64 % 7)));
     }
     b.build().unwrap()
+}
+
+#[test]
+fn a_compact_matrix_draws_the_largest_square_top_that_fits_whole_and_says_how_many() {
+    let kit = Kit::new();
+    let m = big_following(11, Some("C0010"));
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(270.0, 190.0));
+    let l = &d.layout;
+    let g = &l.geo;
+    let shown = l.model(&m);
+    let n = shown.rows.len();
+    assert!((3..11).contains(&n), "a compact matrix draws a smaller Top, at least three: {n}");
+    assert!(g.extent_x <= g.grid.width() + 0.5 && g.extent_y <= g.grid.height() + 0.5, "nothing scrolls either way");
+    let rows: Vec<&RowKey> = shown.rows.rows().iter().map(|r| &r.key).collect();
+    let columns: Vec<&RowKey> = shown.columns.rows().iter().map(|r| &r.key).collect();
+    assert_eq!(rows, columns, "the rows and columns are the same countries, a square");
+    assert_eq!(rows.last(), Some(&&RowKey::from("C0010")), "the followed country keeps its row");
+    assert_eq!(HeatMatrix::drawn_view(&m, l).and_then(|v| v.shown), u32::try_from(n).ok(), "the header says the drawn count");
+    let wide = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(800.0, 400.0));
+    assert!(wide.layout.squared.is_none() && HeatMatrix::drawn_view(&m, &wide.layout).is_none(), "a matrix with room draws its whole Top");
 }
 
 #[test]
@@ -958,7 +978,7 @@ fn a_dense_matrix_shortens_figures_before_losing_a_column() {
     }
     let m = b.build().unwrap();
     for (width, expected) in [(295.0, "85"), (780.0, "85%")] {
-        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(width, 380.0));
+        let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(width, 600.0));
         assert!(d.layout.legend_marks.ramp);
         assert_eq!(d.layout.columns.len(), 14, "all columns fit at {width}");
         let cell = &d.layout.visible[0].cells[1];
@@ -1098,13 +1118,12 @@ fn a_cell_carries_further_hover_facts_and_an_empty_cell_says_what_it_is() {
     assert!(full.rows.iter().any(|r| r.label == "Operatives" && r.value == TipValue::Text("Hans, Greta".into())), "{:?}", full.rows);
     assert!(full.rows.iter().any(|r| r.label == "Strength" && matches!(r.value, TipValue::NotRecorded(_))), "an unread fact is a dash: {:?}", full.rows);
     let empty = tip("FRA", "ENG").rows;
-    assert_eq!(empty.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::NONE_BETWEEN], "a pair known to hold none says so and nothing else: {empty:?}");
+    assert!(matches!(&empty[..], [r] if r.label == "FRA \u{2192} ENG" && r.value == TipValue::Text(crate::matrix::facts::NONE.into())), "a pair known to hold none says None under its directed pair and nothing else: {empty:?}");
     let apart = tip("FRA", "GER").rows;
     assert!(matches!(&apart[..], [r] if r.value == TipValue::NotApplicable(reason("Not at war with each other"))), "a pair the reading does not apply to says so with its reason, never that nothing was recorded: {apart:?}");
     let spoken = |row: &str, column: &str| crate::matrix::facts::cell(&m, m.rows.position(&RowKey::from(row)).unwrap(), column).spoken();
-    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE_BETWEEN.to_owned(), crate::matrix::facts::NOT_APPLICABLE.to_owned()), "and speech tells the two apart, saying the key's words");
-    let own = tip("GER", "GER").rows;
-    assert_eq!(own.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::matrix::facts::OWN]);
+    assert_eq!((spoken("FRA", "ENG"), spoken("FRA", "GER")), (crate::matrix::facts::NONE.to_owned(), crate::matrix::facts::NOT_APPLICABLE.to_owned()), "and speech tells the two apart, saying the key's words");
+    assert!(crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("GER"))).is_none(), "a country's cell with itself has nothing to add, so it shows no card");
     let mut wrong = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
     wrong.column("A", Head::named("A"));
     wrong.row("A", Head::named("A")).fact("Z", "Operatives", text("Hans"));
@@ -1557,7 +1576,7 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
         assert!(cut.is_empty(), "at {w}: a column is cut at the grid's edge, so its figures read short: {cut:?}");
         let g = &d.layout.geo;
         let across = d.scene.painted_bounds(Key::of(("heat-matrix", "rail", "across")).child("thumb")).map(|(r, _)| r);
-        let hidden = d.layout.columns.len() < tags.len();
+        let hidden = g.extent_x > g.grid.width() + 0.5;
         assert_eq!(across.is_some(), hidden, "at {w}: columns off to the side are told by the rail, and only then ({} of {} shown)", d.layout.columns.len(), tags.len());
         if let Some(thumb) = across {
             assert!(thumb.y0 >= g.grid.y1 && (thumb.width() - g.grid.width() * g.grid.width() / g.extent_x).abs() <= 1.0, "at {w}: the rail sits under the grid and its thumb is the share of columns in view: {thumb:?} grid {:?} extent {}", g.grid, g.extent_x);
@@ -1570,7 +1589,7 @@ fn every_ramp_cell_drawn_carries_its_figure_however_narrow_the_matrix() {
     assert!(tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "down")).child("thumb")).is_none() && tall.scene.painted_bounds(Key::of(("heat-matrix", "rail", "across")).child("thumb")).is_none(), "a matrix that shows everything draws no rail");
 
     let cx = kit.cx();
-    let mut p = panel_of(big(50), (320.0, 240.0), &cx);
+    let mut p = panel_of(big(50), (620.0, 240.0), &cx);
     for axis in ["across", "down"] {
         let key = Key::of(("heat-matrix", "rail", axis));
         let (thumb, _) = p.scene().painted_bounds(key.child("thumb")).unwrap();

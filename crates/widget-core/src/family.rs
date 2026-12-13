@@ -21,6 +21,11 @@ pub trait Family {
         false
     }
 
+    fn expanded(state: &mut Self::State, on: bool) -> bool {
+        let _ = (state, on);
+        false
+    }
+
     fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
 
     fn relayout(

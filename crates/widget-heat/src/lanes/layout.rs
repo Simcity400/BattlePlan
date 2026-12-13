@@ -161,6 +161,7 @@ pub struct Geo {
     pub stacked: bool,
     pub tiny: bool,
     pub short_years: bool,
+    pub now_band: Option<Rect>,
     pub natural: widget_core::natural::Natural,
 }
 
@@ -418,21 +419,24 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
     let wide = size == Size::Wide;
     let max_lines = widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx);
     let at = spec.legend.shown(wide);
-    let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width()), max_lines, st.legend_step_width, cx) };
-    let band = cx.styles.legend.row_height * lines as f32;
-    let (legend_rect, plot_area) = if legend.is_empty() {
-        (None, body)
-    } else {
-        let split = legend_at::split(body, at, wide, band, cx.styles.legend.side_width, st.plot_top_pad);
-        (Some((split.legend, split.at)), split.plot)
-    };
-    let rows_top = plot_area.y0 + if legend_rect.is_some_and(|(_, a)| a == LegendAt::Top) { 0.0 } else { st.plot_top_pad };
-    let axis_y0 = (plot_area.y1 - st.axis_height).max(rows_top);
     let stacked = size.stacked();
     let tiny = size == Size::Tiny;
     let value_font = cx.ty(TypeRole::Data);
     let now_w = if stacked { 0.0 } else { cx.text.width(facts::NOW, &cx.ty(TypeRole::Label)) };
     let value_w = if tiny { 0.0 } else { readouts.iter().map(|r| cx.text.width(&r.text, &value_font)).fold(now_w, f32::max).ceil() };
+    let head_w = if stacked || tiny || at != LegendAt::Top { 0.0 } else { value_w + st.pad };
+    let lines = if legend.is_empty() { 0 } else { legend::lines(legend, fits(body.width() - head_w), max_lines, st.legend_step_width, cx) };
+    let band = cx.styles.legend.row_height * lines as f32;
+    let (legend_rect, plot_area) = if legend.is_empty() {
+        (None, body)
+    } else {
+        let split = legend_at::split(body, at, wide, band, cx.styles.legend.side_width, st.plot_top_pad);
+        let shrunk = if split.at == LegendAt::Top { Rect::new(split.legend.x0, split.legend.y0, (split.legend.x1 - head_w).max(split.legend.x0), split.legend.y1) } else { split.legend };
+        (Some((shrunk, split.at)), split.plot)
+    };
+    let now_band = legend_rect.filter(|(_, a)| *a == LegendAt::Top && head_w > 0.0).map(|(r, _)| Rect::new(body.x1 - value_w, r.y0, body.x1, r.y0 + cx.styles.legend.row_height));
+    let rows_top = plot_area.y0 + if legend_rect.is_some_and(|(_, a)| a == LegendAt::Top) { 0.0 } else { st.plot_top_pad };
+    let axis_y0 = (plot_area.y1 - st.axis_height).max(rows_top);
     let flags = model.lanes.column(col::ART).is_some_and(|a| model.lanes.rows().iter().any(|r| r.cells[a].art().is_some()));
     let name_w = if stacked {
         0.0
@@ -509,6 +513,7 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         stacked,
         tiny,
         short_years: stacked,
+        now_band,
         natural,
     }
 }
@@ -834,6 +839,18 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         }
         None => legend::Placed::default(),
     };
+    let window_lanes: Vec<&RowKey> = {
+        let first = order.partition_point(|&i| tops[i].0 + tops[i].1 <= scroll);
+        let end = order.partition_point(|&i| tops[i].0 < scroll + whole).max(first);
+        order[first..end].iter().filter(|&&i| !facts::is_section(model, i)).map(|&i| &model.lanes.rows()[i].key).collect()
+    };
+    let (legend, legend_marks) = match (geo.legend, shown_first(model, &index, &window_lanes, &legend, geo.start)) {
+        (Some((r, at)), Some(lead)) if at != LegendAt::Side && legend_marks.hits.iter().any(|(_, id, _)| widget_core::legend_toggle::is_more(id)) => {
+            let placed = legend::place(&lead, r, widget_core::paint::legend_lines(LegendAt::Top, body.height(), cx), st.legend_step_width, st.legend_ramp_radius, cx);
+            (lead, placed)
+        }
+        _ => (legend, legend_marks),
+    };
     let next_index = next.map(|n| Index::of(n, None));
     let frame = Frame { model, next, next_index, geo: &geo, census: &census, series: &series };
     let mut chrome = Stamp::fresh();
@@ -939,6 +956,27 @@ fn layout_from(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState
         overlay,
         tip_lanes: st.tip_lane_count as usize,
     }
+}
+
+fn shown_first(model: &LanesModel, index: &Index, lanes: &[&RowKey], legend: &Legend, from: i32) -> Option<Legend> {
+    let mut seen: Vec<&Arc<str>> = Vec::new();
+    for key in lanes {
+        for r in index.runs(model, key).filter(|r| r.last(model.hour) >= from) {
+            let keys: Vec<&Arc<str>> = match &r.tile {
+                crate::lanes::model::Tile::Category(k) => vec![k],
+                crate::lanes::model::Tile::Parts(parts) => parts.iter().map(|(k, _)| k).collect(),
+                crate::lanes::model::Tile::Level(_) => Vec::new(),
+            };
+            for k in keys {
+                if !seen.contains(&k) {
+                    seen.push(k);
+                }
+            }
+        }
+    }
+    let mut entries = legend.entries.clone();
+    entries.sort_by_key(|e| !e.id.as_ref().is_some_and(|id| seen.contains(&id)));
+    (entries != legend.entries).then(|| Legend { entries, ..legend.clone() })
 }
 
 pub fn dropped_order(model: &LanesModel, layout: &LanesLayout) -> Vec<RowKey> {

@@ -118,8 +118,9 @@ fn a_part_at_two_thirds_opens_in_its_place_and_closes_only_below_sixty_two_perce
 }
 
 #[test]
-fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never_repeat() {
-    let colours = rules(&light()).colours;
+fn an_open_parts_own_parts_take_lightness_steps_of_its_colour_never_a_siblings_hue() {
+    let tokens = light();
+    let colours = rules(&tokens).colours;
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
     b.whole(known(1000));
     b.part("big", plain("Big"), known(900));
@@ -129,35 +130,40 @@ fn an_open_parts_colours_skip_every_colour_its_siblings_and_itself_use_and_never
     b.part("small", plain("Small"), known(100));
     let m = b.build().unwrap();
     let l = level_in(&m, &[], &[], colours * 3);
-    let siblings: Vec<Colour> = l.parts.iter().map(|p| p.colour).collect();
-    let own: Vec<Colour> = l.parts[0].own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).map(|o| o.colour).filter(|c| *c != Colour::Other).collect();
-    assert!(own.iter().all(|c| !siblings.contains(c)), "{own:?} against {siblings:?}");
-    let mut seen = own.clone();
-    seen.dedup();
-    assert_eq!(seen.len(), own.len(), "no colour repeats");
-    assert_eq!(own.len(), colours - 2, "as many parts as free colours");
-    let rest: Vec<&str> = l.parts[0].own.iter().filter(|o| o.colour == Colour::Other).map(|o| o.name.as_str()).collect();
-    assert_eq!(rest, [format!("Kid {}", colours - 2), format!("Kid {}", colours - 1), format!("Kid {colours}"), format!("Kid {}", colours + 1)], "the rest, each as large as an Other of them would be, keep their names in the Other ink");
+    let big = &l.parts[0];
+    assert!(big.open, "Big at 90% opens across the level");
+    let steps = level::shades(big.colour, rules(&tokens), &tokens).len();
+    let rows: Vec<&level::Shown> = big.own.iter().filter(|o| matches!(o.piece, Piece::Row(_))).collect();
+    assert!(rows.len() > steps, "more parts than steps are named: {} of {steps}", rows.len());
+    for (n, o) in rows.iter().enumerate() {
+        assert_eq!(o.colour, big.colour, "{} is drawn in Big's own hue, never a sibling's", o.name);
+        assert_eq!(o.shade.map(|s| usize::from(s.step)), Some(n % steps), "{} takes a step of Big's colour", o.name);
+    }
+    assert!(rows.windows(2).all(|w| w[0].shade != w[1].shade), "neighbours never share a step");
+}
 
-    let crowded = |siblings: usize| {
-        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
-        b.whole(known(1000));
-        b.part("big", plain("Big"), known(900));
-        for i in 0..4 {
-            b.child("big", &format!("k{i}"), plain(&format!("Kid {i}")), known(100 - i));
-        }
-        for i in 0..siblings {
-            b.part(&format!("s{i}"), plain(&format!("Small {i}")), known(2));
-        }
-        b.build().unwrap()
-    };
-    let opened = |siblings: usize| {
-        let l = level_in(&crowded(siblings), &[], &[], colours * 3);
-        let own = &l.parts[0].own;
-        (l.parts[0].open, own.iter().filter(|o| matches!(o.piece, Piece::Row(_)) && o.shade.is_none() && o.colour != Colour::Other).count(), own.iter().filter(|o| o.colour == Colour::Other).count())
-    };
-    assert_eq!(opened(colours - 3), (true, 2, 2), "two free colours open it, and the parts beyond them, each as large as an Other of them, keep their names in the Other ink");
-    assert_eq!(opened(colours - 2), (false, 0, 0), "with one free colour it stays closed, its parts in shades of its colour");
+#[test]
+fn fewer_own_parts_than_steps_spread_across_the_steps_the_nearest_first() {
+    assert_eq!(level::spread(1, 4), [0]);
+    assert_eq!(level::spread(2, 4), [0, 3], "two parts take the nearest step and the farthest");
+    assert_eq!(level::spread(3, 4), [0, 2, 3]);
+    assert_eq!(level::spread(4, 4), [0, 1, 2, 3]);
+    assert_eq!(level::spread(6, 4), [0, 1, 2, 3, 0, 1], "past the steps they take the steps again");
+    assert!(level::spread(3, 0).is_empty(), "a colour without steps shades nothing");
+    let tokens = light();
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+    b.whole(known(1000));
+    b.part("screen", plain("Screen Ships"), known(150));
+    b.child("screen", "churruca", plain("Churruca Class"), known(98));
+    b.child("screen", "jupiter", plain("Jupiter Class"), known(52));
+    b.part("convoy", plain("Convoy"), known(680));
+    b.part("capital", plain("Capital Ships"), known(170));
+    let l = level_of(&b.build().unwrap(), &[], &[]);
+    let screen = l.parts.iter().find(|p| p.name == "Screen Ships").unwrap();
+    let steps = level::shades(screen.colour, rules(&tokens), &tokens).len();
+    assert!(screen.listed, "a small level lists the parts of each part");
+    let picked: Vec<Option<u8>> = screen.own.iter().map(|o| o.shade.map(|s| s.step)).collect();
+    assert_eq!(picked, [Some(0), u8::try_from(steps - 1).ok()], "two classes sit as far apart as the steps allow");
 }
 
 #[test]
@@ -216,7 +222,7 @@ fn a_level_of_more_parts_than_colours_shows_the_largest_and_other_drills_into_it
 }
 
 #[test]
-fn categories_keep_the_recordings_order_and_rest_of_the_world_is_always_last() {
+fn parts_rank_largest_first_at_every_level_and_rest_of_the_world_is_always_last() {
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Controlled", Format::Integer);
     b.whole(known(60));
     b.part("rest", plain("Rest Of The World"), known(30)).rest();
@@ -224,10 +230,10 @@ fn categories_keep_the_recordings_order_and_rest_of_the_world_is_always_last() {
     b.part("b", plain("Beta"), known(20));
     let m = b.build().unwrap();
     let l = level_of(&m, &[], &[]);
-    assert_eq!(l.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta", "Rest Of The World"]);
+    assert_eq!(l.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Beta", "Alpha", "Rest Of The World"]);
     assert_eq!(l.parts[2].colour, Colour::Other);
     let short = level_in(&m, &[], &[], 2);
-    assert_eq!(short.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta", "Rest Of The World"], "a list too short for every part keeps the recording's order");
+    assert_eq!(short.parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Beta", "Alpha", "Rest Of The World"], "the order never depends on the room");
 
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Controlled", Format::Integer);
     b.whole(known(100));
@@ -241,8 +247,8 @@ fn categories_keep_the_recordings_order_and_rest_of_the_world_is_always_last() {
         let room = Room { sub_rows: 12, small: true, rules: Rules { named, ..rules(&tokens) }, tokens: &tokens };
         level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &room).parts.iter().map(|p| p.name.clone()).collect()
     };
-    assert_eq!(named(usize::MAX), ["Alpha", "Beta", "Gamma", "Delta"]);
-    assert_eq!(named(2), ["Beta", "Gamma", "Other (2)"], "a form that can name fewer parts names the largest, still in the recording's order");
+    assert_eq!(named(usize::MAX), ["Gamma", "Beta", "Delta", "Alpha"]);
+    assert_eq!(named(2), ["Gamma", "Beta", "Other (2)"], "a form that can name fewer parts names the largest");
 }
 
 #[test]
@@ -448,7 +454,7 @@ fn the_list_drops_figures_before_names_as_the_widget_narrows() {
     };
     assert_eq!(texts(600.0), (Size::Wide, true, true, true));
     assert_eq!(texts(360.0), (Size::Medium, true, true, true));
-    assert_eq!(texts(260.0), (Size::Compressed, true, true, false));
+    assert_eq!(texts(260.0), (Size::Compressed, true, true, true), "a compressed list keeps every row's share, never one row's alone");
     assert_eq!(texts(200.0), (Size::Tiny, true, false, true));
     let mut b = BreakdownBuilder::new(1, Form::Ring, "Spent", Format::Integer);
     b.whole(known(100));
@@ -603,7 +609,7 @@ fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
     let (bar, list) = (bar.expect("the bar draws its parts"), l.list.as_ref().expect("the parts list").rect);
     assert!((bar.x0 - list.x0).abs() <= 1.0 && (bar.x1 - list.x1).abs() <= 1.0, "a parts bar and its list share one width: {bar:?} over {list:?}");
     let body = l.body;
-    assert!((f32::midpoint(list.x0, list.x1) - body.centre().x).abs() <= 1.0, "and sit centred in a frame wider than they need: {list:?} in {body:?}");
+    assert!((list.x0 - body.x0).abs() <= 1.0 && list.width() <= kit.styles.breakdown.list_max_width + 0.5, "and start at the frame's left edge, no wider than a reading width: {list:?} in {body:?}");
 }
 
 #[test]
@@ -1335,7 +1341,7 @@ fn a_label_on_a_dimmed_mark_is_drawn_whole_in_an_ink_that_reads_on_the_fill_actu
 }
 
 #[test]
-fn a_rows_figures_end_at_the_bars_end_and_the_bar_keeps_a_reading_width_however_wide_the_widget() {
+fn the_bar_and_list_span_the_body_from_its_left_edge_and_a_rows_figures_end_at_the_bars_end() {
     let kit = Kit::new();
     let cx = kit.cx();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Held", Format::Integer);
@@ -1346,8 +1352,9 @@ fn a_rows_figures_end_at_the_bars_end_and_the_bar_keeps_a_reading_width_however_
     for w in [700.0, 1180.0] {
         let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, 400.0), &cx);
         let bar = crate::breakdown::bar_rect(&l).unwrap();
-        assert!(bar.width() <= crate::breakdown::layout::wide_floor(&cx) + 0.5, "at {w}: the bar keeps its reading width, {}", bar.width());
+        assert_eq!((bar.x0, bar.x1), (0.0, w.min(cx.styles.breakdown.list_max_width)), "at {w}: the bar spans the body from its left edge up to a reading width, never a narrow column in the middle");
         let list = l.list.as_ref().unwrap();
+        assert_eq!((list.rect.x0, list.rect.x1), (bar.x0, bar.x1), "at {w}: the list spans the bar");
         for r in &list.rows {
             let end = |kind: &'static str| r.marks.iter().find_map(|m| match m {
                 crate::breakdown::Mark::Text { key, origin, text, .. } if *key == crate::breakdown::layout::key(kind, &r.piece) => Some(origin.x + text.width),
@@ -1356,6 +1363,78 @@ fn a_rows_figures_end_at_the_bars_end_and_the_bar_keeps_a_reading_width_however_
             assert!((end("share").unwrap() - bar.x1).abs() <= 1.0, "at {w}: the share ends at the bar's end");
         }
     }
+}
+
+#[test]
+fn a_compact_amount_column_keeps_one_form_and_full_figures_when_they_are_no_wider() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let amounts = |parts: &[(&str, i64)]| -> Vec<String> {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Spent", Format::Integer);
+        b.whole(known(parts.iter().map(|(_, v)| v).sum()));
+        for (k, v) in parts {
+            b.part(k, plain(&format!("A Rather Long Spending Category Called {k}")), known(*v));
+        }
+        let l = crate::breakdown::layout::layout(&b.build().unwrap(), None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, 250.0, 300.0), &cx);
+        l.list.as_ref().unwrap().rows.iter().filter_map(|r| r.marks.iter().find_map(|m| match m {
+            crate::breakdown::Mark::Text { key, text, .. } if *key == crate::breakdown::layout::key("amount", &r.piece) => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })).collect()
+    };
+    assert_eq!(amounts(&[("a", 1961), ("b", 840), ("c", 720)]), ["1,961", "840", "720"], "a full figure as narrow as its short form stays full");
+    let wide = amounts(&[("a", 194_632), ("b", 2_733), ("c", 762)]);
+    assert!(wide.iter().all(|a| !a.contains(',')), "when a full figure is wider, the column shortens every figure, never one alone: {wide:?}");
+}
+
+#[test]
+fn a_row_that_breaks_down_shows_its_cue_at_rest_and_its_figures_end_before_it() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    for w in [700.0, 260.0] {
+        let l = crate::breakdown::layout::layout(&spending(10, 500, 300, 500), None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, w, 300.0), &cx);
+        let list = l.list.as_ref().unwrap();
+        let cue = |r: &crate::breakdown::layout::ListRow| r.marks.iter().find_map(|m| match m {
+            crate::breakdown::Mark::Text { key, origin, .. } if *key == crate::breakdown::layout::key("drill", &r.piece) => Some(origin.x),
+            _ => None,
+        });
+        let land = list.rows.iter().find(|r| r.piece == row("land")).unwrap();
+        let at = cue(land).unwrap_or_else(|| panic!("at {w}: Land breaks down, so it shows the cue with nothing hovered"));
+        let share_end = land.marks.iter().find_map(|m| match m {
+            crate::breakdown::Mark::Text { key, origin, text, .. } if *key == crate::breakdown::layout::key("share", &land.piece) => Some(origin.x + text.width),
+            _ => None,
+        });
+        assert!(share_end.is_some_and(|e| e <= at), "at {w}: the share ends before the cue");
+        let heavy = list.rows.iter().find(|r| r.piece == row(&child_key("land", "heavy")));
+        assert!(heavy.is_none_or(|r| cue(r).is_some()), "at {w}: Heavy Tank breaks down further");
+        let medium = list.rows.iter().find(|r| r.piece == row(&child_key("land", "medium")));
+        assert!(medium.is_none_or(|r| cue(r).is_none()), "at {w}: a part without parts shows no cue");
+    }
+}
+
+#[test]
+fn the_largest_part_leads_and_when_its_open_parts_fill_the_room_the_other_parts_stay_one_row_each() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+    b.title("Military Factory Spending").unit("IC").whole(known(1_000));
+    b.part("inf", plain("Infantry & Artillery Equipment"), known(260));
+    for (i, v) in [86, 75, 29, 25, 22, 16, 7].into_iter().enumerate() {
+        b.child("inf", &format!("i{i}"), plain(&format!("Infantry Kind {i}")), known(v));
+    }
+    b.part("arm", plain("Armored Vehicles"), known(740));
+    for (i, v) in [710, 20, 5, 3, 2].into_iter().enumerate() {
+        b.child("arm", &format!("a{i}"), plain(&format!("Armour Kind {i}")), known(v));
+    }
+    let m = b.build().unwrap();
+    let l = crate::breakdown::layout::layout(&m, None, &BreakdownState::default(), scene_marks::Rect::new(0.0, 0.0, 800.0, 260.0), &cx);
+    let pieces: Vec<&Piece> = l.entries.iter().map(|e| &e.piece).collect();
+    assert_eq!(pieces.first(), Some(&&row("arm")), "the 74% group leads the list");
+    let arm = l.level.parts.iter().find(|p| p.piece == row("arm")).unwrap();
+    assert!(arm.open, "it opens across the level");
+    assert!(arm.own.iter().all(|o| o.colour == arm.colour || o.colour == Colour::Other), "its parts are steps of its colour, so the bar shows the group, not a new hue");
+    assert!(!pieces.iter().any(|p| matches!(p, Piece::Row(k) if k.as_str().starts_with(&child_key("inf", "")))), "the other group stays one row while its parts would run past the room: {pieces:?}");
+    let every = crate::breakdown::layout::layout(&m, None, &BreakdownState { every: true, ..BreakdownState::default() }, scene_marks::Rect::new(0.0, 0.0, 800.0, 260.0), &cx);
+    assert!(every.entries.iter().any(|e| e.piece == row(&child_key("inf", "i0"))), "an expanded widget opens every group");
 }
 
 #[test]

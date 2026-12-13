@@ -189,6 +189,7 @@ pub struct MatrixLayout {
     pub grow: Option<Rect>,
     pub shrink: Option<(RowKey, Arc<str>, Rect)>,
     pub drilled: Option<Box<Drilled>>,
+    pub squared: Option<u32>,
 }
 
 impl MatrixLayout {
@@ -661,10 +662,10 @@ fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx:
         entries.push(Entry::key(facts::OWN, Sample::Own));
     }
     if census.none {
-        entries.push(Entry::key(facts::NONE, Sample::Outline(cx.ink(st.empty_mark))));
+        entries.push(Entry::key(facts::NONE, Sample::Fill(cx.ink(st.blank_ground))));
     }
     if census.seen.not_applicable {
-        entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Fill(cx.ink(st.blank_ground))));
+        entries.push(Entry::key(facts::NOT_APPLICABLE, Sample::Outline(cx.ink(st.empty_mark))));
     }
     let ramp = (census.span.known() || census.seen.missing || census.seen.partial || model.rows.is_empty()).then(|| legend::ramp_key(&census.span, &spec.scale.format, None));
     let unit = ramp.as_ref().and(spec.scale.unit.as_deref()).map(str::to_owned);
@@ -954,7 +955,10 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
 
 fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
     let st = &cx.styles.heat_matrix;
-    let mut previous = previous;
+    let mut previous = match previous {
+        Some(p) if p.model == model && p.next == next && p.state == state && p.body == body => return p.layout,
+        other => other,
+    };
     let was_drilled = previous.as_ref().and_then(|p| p.layout.drilled.as_ref().and_then(|d| crate::breakdown::bar_rect(&d.layout)).zip(p.state.drill.clone()));
     let was_cell = previous.as_ref().and_then(|p| match &p.layout.drilled {
         None => state.drill.as_ref().and_then(|(r, c)| p.layout.cell_rect(p.model, r, c)),
@@ -969,7 +973,9 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let base = shown.as_deref().unwrap_or(model);
     let fresh = |m: &MatrixModel| (Sums::of(m, cx), false);
     let reuse = shown.is_none() && !state.dragging() && previous.as_ref().is_some_and(|p| p.layout.shown.is_none() && same_keys(&p.model.columns, &model.columns));
+    let was_squared = previous.as_ref().is_some_and(|p| p.layout.squared.is_some());
     let kept = previous.as_mut().map(|p| std::mem::take(&mut p.layout.sums));
+    let (prior_squared, kept) = if was_squared { (kept, None) } else { (None, kept) };
     let (sums, held) = match (kept, previous.as_ref()) {
         (Some(s), Some(p)) if reuse => s.moved(p.model, base, cx).unwrap_or_else(|| fresh(base)),
         _ => fresh(base),
@@ -980,6 +986,17 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let series = legend::categories(&base.spec.0.categories, cx.tokens);
     let legend = Legend { open: state.legend_open, ..legend_of(base, &census, &series, cx) };
     let (geo, legend_marks) = geometry(base, body, &legend, &sums, cx);
+    let (shown, sums, held, census, legend, geo, legend_marks, squared) = match squared_fit(base, &geo, state, body, cx) {
+        Some(fit) => {
+            let n = u32::try_from(fit.model.rows.len()).ok();
+            let same = prior_squared.as_ref() == Some(&fit.sums);
+            (Some(Arc::new(fit.model)), fit.sums, same, fit.census, fit.legend, fit.geo, fit.placed, n)
+        }
+        None => (shown, sums, held, census, legend, geo, legend_marks, None),
+    };
+    let reuse = reuse && squared.is_none();
+    let squared_reuse = squared.is_some() && was_squared && !state.dragging();
+    let base = shown.as_deref().unwrap_or(model);
     let shown = match dragged_order(base, state, &geo).and_then(|o| reordered(base, &o)) {
         Some(m) => Some(Arc::new(m)),
         None => shown,
@@ -1024,15 +1041,20 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         (r.x0 + geo.rest - t.width, t)
     });
     let axes = axis_words(m, &geo, cx);
-    let compact: Vec<bool> = slots.iter().map(|&(c, _)| !full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx)).collect();
+    let shortened = !slots.iter().all(|&(c, _)| full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx));
+    let compact: Vec<bool> = vec![shortened; slots.len()];
     let ctx = Context { geo, slots: slots.clone(), compact: compact.clone() };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());
     let mut keep_ctx = false;
     let mut prev_model = None;
     let mut prev_next = None;
-    if let Some(p) = previous.filter(|_| reuse) {
+    let mut prev_shown: Option<Arc<MatrixModel>> = None;
+    if let Some(p) = previous.filter(|_| reuse || squared_reuse) {
         let pl = p.layout;
+        if squared_reuse {
+            prev_shown.clone_from(&pl.shown);
+        }
         let same_ctx = Context { geo: pl.geo, slots: pl.columns.iter().filter_map(|c| m.columns.position(&RowKey(c.key.clone())).map(|at| (at, c.x))).collect(), compact: pl.compact.clone() } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
         keep_ctx = same_ctx && p.model.spec == model.spec && pl.columns == columns;
         if keep_ctx && pl.legend == legend && pl.margin_head == margin_head && pl.rest_head == rest_head && pl.axes == axes && pl.legend_marks == legend_marks {
@@ -1046,6 +1068,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_model = Some(p.model);
         prev_next = p.next;
     }
+    let prev_model: Option<&MatrixModel> = if squared_reuse { prev_shown.as_deref() } else { prev_model };
     let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact, series: &series };
     let mut visible = Vec::with_capacity(row_slots.len());
     for &(i, y, held) in &row_slots {
@@ -1100,7 +1123,85 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         grow: drill.as_ref().and(was_cell),
         shrink: if drill.is_none() { was_drilled.map(|(bar, (r, c))| (r, c, bar)) } else { None },
         drilled: drill,
+        squared,
     }
+}
+
+struct Squared {
+    model: MatrixModel,
+    sums: Sums,
+    census: Census,
+    legend: Legend,
+    geo: Geo,
+    placed: legend::Placed,
+}
+
+fn whole_in(g: &Geo) -> bool {
+    g.extent_x <= g.grid.width() + 0.5 && g.extent_y <= g.grid.height() + 0.5
+}
+
+pub fn squared(m: &MatrixModel, n: usize) -> Option<MatrixModel> {
+    if n == 0 || n >= m.rows.len() && n >= m.columns.len() {
+        return None;
+    }
+    let mut keep: Vec<usize> = (0..m.rows.len().min(n)).collect();
+    if let Some(f) = m.spec.0.followed.as_ref().and_then(|k| m.rows.position(k)).filter(|&f| f >= n) {
+        keep.pop();
+        keep.push(f);
+    }
+    let keys: Vec<&RowKey> = keep.iter().map(|&i| &m.rows.rows()[i].key).collect();
+    let shared: Vec<usize> = (0..m.columns.len()).filter(|&c| keys.contains(&&m.columns.rows()[c].key)).collect();
+    let picked = if shared.is_empty() { (0..m.columns.len().min(n)).collect() } else { shared };
+    let mut columns = Table::new(m.columns.columns().to_vec());
+    for &c in &picked {
+        let r = &m.columns.rows()[c];
+        columns.push(r.key.clone(), r.cells.clone()).ok()?;
+    }
+    let kept: Vec<&str> = picked.iter().map(|&c| m.columns.rows()[c].key.as_str()).collect();
+    let at = m.rows.column(col::CELLS);
+    let mut rows = Table::new(m.rows.columns().to_vec());
+    for &i in &keep {
+        let r = &m.rows.rows()[i];
+        let mut cells = r.cells.clone();
+        if let Some(MCell::Entries(list)) = at.and_then(|a| cells.get_mut(a)) {
+            *list = list.iter().filter(|(k, _)| kept.contains(&&**k)).cloned().collect();
+        }
+        rows.push(r.key.clone(), cells).ok()?;
+    }
+    Some(MatrixModel { hour: m.hour, spec: m.spec.clone(), columns, rows })
+}
+
+fn squared_fit(base: &MatrixModel, geo: &Geo, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> Option<Squared> {
+    if whole_in(geo) || geo.size == Some(Size::Wide) || state.dragging() || geo.cw <= 0.0 || geo.ch <= 0.0 {
+        return None;
+    }
+    let least = cx.styles.heat_matrix.square_least_count as usize;
+    let fit = |n: usize| -> Option<Squared> {
+        let model = squared(base, n)?;
+        let sums = Sums::of(&model, cx);
+        let census = sums.tally.census(&model.spec.0.scale);
+        let series = legend::categories(&model.spec.0.categories, cx.tokens);
+        let legend = Legend { open: state.legend_open, ..legend_of(&model, &census, &series, cx) };
+        let (geo, placed) = geometry(&model, body, &legend, &sums, cx);
+        Some(Squared { model, sums, census, legend, geo, placed })
+    };
+    let start = ((geo.grid.height() / geo.ch).floor() as usize).min((geo.grid.width() / geo.cw).floor() as usize).max(least);
+    let mut n = start;
+    let mut best = fit(n)?;
+    while !whole_in(&best.geo) && n > least {
+        n -= 1;
+        best = fit(n)?;
+    }
+    while whole_in(&best.geo) {
+        match fit(n + 1).filter(|f| whole_in(&f.geo)) {
+            Some(f) => {
+                n += 1;
+                best = f;
+            }
+            None => break,
+        }
+    }
+    Some(best)
 }
 
 pub fn ramp_kind(layout: &MatrixLayout) -> RampKind {

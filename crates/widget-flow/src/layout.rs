@@ -450,32 +450,19 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
             }
         }
     };
-    match side {
-        Side::Left => {
-            let mut x = bar_x - st.label_gap;
-            x -= figure.width;
-            pen.text(x, row, figure, fig_ink);
-            if name.width > 0.0 {
-                x -= st.label_gap + name.width;
-                pen.text(x, row, name, name_ink);
-                x -= st.flag_gap;
-            } else {
-                x -= st.label_gap;
-            }
-            picture(pen, x - st.flag_w);
-        }
-        _ => {
-            let mut x = bar_x + width_of(side, cx) + st.label_gap;
-            if l.art.is_some() {
-                picture(pen, x);
-                x += st.flag_w + st.flag_gap;
-            }
-            if name.width > 0.0 {
-                x += pen.text(x, row, name, name_ink) + st.label_gap;
-            }
-            pen.text(x, row, figure, fig_ink);
-        }
+    let (start, end) = match side {
+        Side::Left => (bar_x - room, bar_x - st.label_gap),
+        _ => (bar_x + width_of(side, cx) + st.label_gap, bar_x + width_of(side, cx) + room),
+    };
+    let mut x = start;
+    if l.art.is_some() {
+        picture(pen, x);
+        x += st.flag_w + st.flag_gap;
     }
+    if name.width > 0.0 {
+        pen.text(x, row, name, name_ink);
+    }
+    pen.text(end - figure.width, row, figure, fig_ink);
     pen.shows("name", Shown::of(l.name.look));
     pen.shows("figure", Shown::of(l.figure.look));
 }
@@ -802,6 +789,16 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let (from_name, to_name) = ends_names(c, link);
     let t = title(c.model, &from_name, &to_name);
     let printed = widget_core::fact::printed_to_magnitude(value, &crate::facts::format_of(c.model, c.cols));
+    if c.plan.links.len() == 1 && g.band > 0.0 && !printed.look.is_missing() {
+        let unit = c.model.spec.0.unit.as_deref().unwrap_or_default();
+        let figure = figure_text(&printed);
+        let said = if unit.is_empty() { format!("{t} \u{b7} {figure}") } else { format!("{t} \u{b7} {figure} {unit}") };
+        let (x0, x1) = (c.columns.left - c.columns.left_label, c.columns.right + st.node_bar_width + c.columns.right_label);
+        if let Some(shaped) = cx.fit_entire(&said, st.name_font, x1 - x0) {
+            let x = (bounds.centre().x - f32::midpoint(shaped.width, 0.0)).clamp(x0, (x1 - shaped.width).max(x0));
+            pen.text(x, (bounds.y1 + st.label_gap, cx.ty(st.name_font).line_height), shaped, cx.ink(st.figure_ink));
+        }
+    }
     let spoken = match &facts {
         Some(f) => f.speech(&t),
         None => format!("{t}, {}", printed.spoken),
@@ -884,6 +881,10 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], al
     }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
         entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
+    }
+    let keyed = |e: &LegendEntry| e.label != widget_core::missing::NOT_RECORDED && e.label != crate::facts::UNACCOUNTED && (e.hidden || e.size != Some(0.0));
+    if entries.iter().filter(|e| keyed(e)).count() == 1 {
+        entries.retain(|e| !keyed(e));
     }
     entries
 }

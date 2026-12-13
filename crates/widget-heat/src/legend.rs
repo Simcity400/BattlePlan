@@ -495,6 +495,11 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                     let style = GradientStyle::new(steps[j].into(), steps[j + 1].into(), true).radius(seg_r).corners(corners);
                     out.b.gradient(k.child(j), Rect::new(x0, rect.y0, x1, rect.y1), &style);
                 }
+                if *ramp == Ramp::Diverging {
+                    let w = cx.styles.heat_matrix.ramp_mid_width;
+                    let x = (rect.centre().x - f32::midpoint(w, 0.0)).round();
+                    out.b.rect(k.child("mid"), Rect::new(x, rect.y0, x + w, rect.y1), &RectStyle::fill(cx.ink(l.ink)));
+                }
             }
             Mark::Swatch { rect, look } => match look {
                 Sample::Shade(ramp, t) => out.b.rect(k, *rect, &shade(*ramp, *t, cx).radius(radius)),

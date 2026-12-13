@@ -180,7 +180,8 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     let beside = c.between(widget_core::list::beside_held(kept, (c.cells.y0, c.cells.y1)));
     for p in &l.visible {
         let clips = if p.held { c } else { beside };
-        out.group(Key::of(("heat-matrix", "row", p.key.as_str())), drawn_stamp((p.stamp, clips.stamp())), |out| row(l, p, &clips, cx, out));
+        let followed = m.spec.0.followed.as_ref() == Some(&p.key);
+        out.group(Key::of(("heat-matrix", "row", p.key.as_str())), drawn_stamp((p.stamp, clips.stamp(), followed)), |out| row(l, p, followed, &clips, cx, out));
     }
     out.group(Key::of(("heat-matrix", "over")), l.overlay, |out| over(model, l, state, &c, cx, out));
 }
@@ -202,6 +203,10 @@ fn chrome(model: &MatrixModel, l: &MatrixLayout, cx: &Ctx<'_>, out: &mut Out<Mat
     }
     for (n, (x, t)) in l.axes.iter().enumerate() {
         out.b.text(Key::of(("heat-matrix", "axis", n)), Point::new(x.round(), baseline(g.top, st.column_head_height, t)), t, ink);
+    }
+    if let Some(m) = g.margin {
+        let x = (m.x0 + f32::midpoint(st.margin_gap, 0.0)).round();
+        out.b.rect(Key::of(("heat-matrix", "margin-rule")), Rect::new(x, g.top, x + cx.hairline(), g.grid.y1), &RectStyle::fill(cx.ink(st.margin_rule)));
     }
     legend::draw(out, Key::of(("heat-matrix", "legend")), &l.legend_marks.marks, cx);
     for (rect, id, hidden) in &l.legend_marks.hits {
@@ -238,12 +243,12 @@ fn cell_style(look: &CellLook, l: &MatrixLayout, radius: f32, cx: &Ctx<'_>) -> O
         CellLook::Fill(colour) => Some(RectStyle::fill(*colour).grained().radius(radius)),
         CellLook::Track => Some(RectStyle::fill(cx.ink(st.track_ground)).radius(radius)),
         CellLook::Missing => Some(RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
-        CellLook::Empty | CellLook::Nothing => Some(RectStyle::fill(cx.ink(st.blank_ground)).radius(radius)),
-        CellLook::Own => None,
+        CellLook::Empty => Some(RectStyle::fill(cx.ink(st.blank_ground)).radius(radius)),
+        CellLook::Nothing | CellLook::Own => None,
     }
 }
 
-fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
+fn row(l: &MatrixLayout, p: &PlacedRow, followed: bool, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let st = &cx.styles.heat_matrix;
     let g = &l.geo;
     let rk = p.key.as_str();
@@ -251,6 +256,11 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     let radius = cell_radius(cx);
     let row_band = (p.y, g.ch);
     enter_slot(out, row_slot(rk), c.heads);
+    if followed {
+        let band = Rect::new(g.body.x0, p.y, g.grid.x0, p.y + g.ch);
+        out.b.rect(k("followed"), band, &RectStyle::fill(cx.ink(st.selected_band)).radius(cx.radius(scene_style::RadiusRole::Control)));
+        out.b.rect(k("followed-edge"), Rect::new(band.x0, band.y0, band.x0 + st.selected_edge, band.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
+    }
     if let Some((r, a)) = &p.art {
         if a.is_flag() && !g.names.named() {
             flag_alone(out, k("art"), *r, a, cx);
@@ -293,11 +303,6 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         match cell.look {
             CellLook::Own => legend::own_mark(out, ck, cell.rect, radius, cx),
             CellLook::Missing => legend::missing_hatch(out, ck.child("hatch"), cell.rect, radius, cx),
-            CellLook::Empty => {
-                let d = st.none_box.min(cell.rect.width()).min(cell.rect.height());
-                let r = Rect::from_size((cell.rect.centre().x - f32::midpoint(d, 0.0)).round(), (cell.rect.centre().y - f32::midpoint(d, 0.0)).round(), d, d);
-                out.b.rect(ck.child("none"), r, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.empty_mark)));
-            }
             _ => {}
         }
         out.area(target, cell.rect);

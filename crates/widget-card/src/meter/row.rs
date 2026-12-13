@@ -13,7 +13,7 @@ use widget_core::{Art, Drawn, Look, Out, Shown, TextValue};
 use crate::meter::facts::{Facts, Heading, fill_shown, fraction, name_of, shown_of, text_of};
 use crate::meter::model::{Media, MeterModel, MeterSpec};
 
-const PAIRED: &str = "\u{203a}";
+const PAIRED: &str = "\u{2192}";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Presence {
@@ -43,8 +43,19 @@ pub struct Columns {
     pub height: f32,
     pub sub: bool,
     pub short: bool,
+    pub joined: bool,
     pub names: FlagSet,
     pub chip_names: FlagSet,
+}
+
+const JOIN: &str = " \u{b7} ";
+
+pub fn joined_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.meter;
+    match facts.note.zip(facts.short_note) {
+        Some(((label, _), s)) if !facts.value.text().look.is_missing() => figure_width(facts, cx) + cx.text.width(&format!("{JOIN}{}", text_of(s, label).drawn), &cx.ty(st.note_font)),
+        _ => 0.0,
+    }
 }
 
 pub fn figure_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
@@ -68,6 +79,7 @@ pub struct Widths {
     pub figure: f32,
     pub name: f32,
     pub sub: f32,
+    pub joined: f32,
     pub flags: bool,
 }
 
@@ -76,7 +88,7 @@ impl Widths {
         let widest = |w: &dyn Fn(&Facts<'_>) -> f32| facts.clone().map(w).fold(0.0f32, f32::max);
         let mut named = facts.clone().filter(|f| f.pair.or(f.name).is_some()).peekable();
         let flags = named.peek().is_some() && named.all(|f| flagged_name(f).is_some());
-        Widths { figure: widest(&|f| figure_width(f, cx)), name: widest(&|f| name_width(f, cx)), sub: widest(&|f| sub_width(f, cx)), flags }
+        Widths { figure: widest(&|f| figure_width(f, cx)), name: widest(&|f| name_width(f, cx)), sub: widest(&|f| sub_width(f, cx)), joined: widest(&|f| joined_width(f, cx)), flags }
     }
 
     pub fn name_column(&self, room: f32, cx: &Ctx<'_>) -> f32 {
@@ -110,6 +122,8 @@ impl Columns {
         let pair = if presence.pair { st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + media.0 } else { 0.0 };
         let note = if presence.note && width >= st.note_min_width { st.note_width } else { 0.0 };
         let figure = st.figure_width.max(widths.figure.ceil());
+        let joined = presence.note && note <= 0.0 && widths.joined > 0.0 && widths.joined <= figure + st.note_width;
+        let figure = if joined { figure.max(widths.joined.ceil()) } else { figure };
         let media_room = if media.0 > 0.0 { media.0 + st.media_gap } else { 0.0 };
         let note_room = if note > 0.0 { note + st.note_gap } else { 0.0 };
         let inner = (width - st.pad_x - st.pad_x).max(0.0);
@@ -121,7 +135,7 @@ impl Columns {
             crate::meter::model::Height::Regular if sub => st.sub_row_height,
             crate::meter::model::Height::Regular => st.row_height,
         };
-        Columns { media, pair, name, figure, note, height, sub, short: false, names: FlagSet::Named, chip_names: FlagSet::Named }
+        Columns { media, pair, name, figure, note, height, sub, short: false, joined, names: FlagSet::Named, chip_names: FlagSet::Named }
     }
 }
 
@@ -328,8 +342,18 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             pen.shows(Field::Fill, Shown::Missing);
         }
     } else if !note_only {
+        let tail = facts.note.zip(facts.short_note).filter(|_| columns.joined).map(|((label, _), s)| (text_of(s, label), cx.shape(&format!("{JOIN}{}", text_of(s, label).drawn), st.note_font, None)));
+        let end = match tail {
+            Some((f, t)) => {
+                let x = text_x1 - t.width;
+                pen.text(x, 0.0, t, cx.ink(st.note_ink));
+                pen.shows(Field::Note, Shown::of(f.look));
+                x
+            }
+            None => text_x1,
+        };
         let text = cx.shape(&printed.drawn, st.figure_font, None);
-        let left = text_x1 - text.width;
+        let left = end - text.width;
         pen.text(left, 0.0, text, cx.ink(st.figure_ink));
         match fraction(&facts.fill) {
             _ if width <= 0.0 => {}

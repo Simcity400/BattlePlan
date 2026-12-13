@@ -1269,10 +1269,30 @@ fn the_date_card_leads_with_the_pointed_lane_then_the_active_ones_and_folds_the_
     let fold = kit.styles.heat_lanes.tip_lane_count as usize;
     assert_eq!((labels[0], tip.rows[0].strong), ("Sea Zone 8", true), "the pointed lane leads, strong");
     assert_eq!(labels[1..4], ["Sea Zone 2", "Sea Zone 5", "Sea Zone 7"], "then the lanes with something to say");
-    assert_eq!(tip.rows.len(), 1 + fold + 1, "the rest fold");
-    assert_eq!(labels.last().copied(), Some(format!("{} {}", 8 - fold, widget_core::legend_toggle::MORE).as_str()));
+    assert!(fold >= 3, "the test names three distinct readings");
+    assert_eq!(labels[4..], ["5 Others"], "the lanes that share a reading fold into one line counting them");
+    assert_eq!(tip.rows[4].value, TipValue::Text(crate::lanes::facts::IDLE.to_owned()), "and say the reading they share");
     assert_eq!(d.layout.now.as_ref().map(|t| t.text.glyphs.len()), Some(crate::lanes::facts::NOW.chars().count()), "the value column is headed Now");
-    assert!(d.layout.now.as_ref().is_some_and(|t| t.x >= d.layout.geo.plot.x1), "under the value column, clear of the time axis");
+    assert!(d.layout.now.as_ref().is_some_and(|t| t.x >= d.layout.geo.plot.x1), "over the value column, clear of the time axis");
+    let band = d.layout.geo.now_band.expect("a legend on top carries the head");
+    assert!(band.y1 <= d.layout.geo.rows_top && band.x0 >= d.layout.geo.plot.x1, "Now heads the value column at the top, on the legend's row");
+}
+
+#[test]
+fn a_folded_legend_keys_the_categories_its_drawn_lanes_show_before_the_rest() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 30, window(), Scale::sequential(Format::Integer));
+    let names = ["Clear", "Arctic Water", "Light Rain", "Snow", "Heavy Rain", "Sandstorm", "Blizzard"];
+    for (slot, name) in names.iter().enumerate() {
+        b.category(Category::new(&name.to_lowercase(), name, Some(Paint::Series(u8::try_from(slot).unwrap()))));
+    }
+    b.lane("a", LaneHead::named("Northwestern Iberia")).run("a", s, Some(s + 9), Tile::Category("blizzard".into())).run("a", s + 10, None, Tile::Category("clear".into()));
+    let m = b.build().unwrap();
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(270.0, 200.0));
+    let shown: Vec<&str> = d.layout.legend_marks.hits.iter().filter(|(_, id, _)| !widget_core::legend_toggle::is_more(id)).filter_map(|(_, id, _)| d.layout.legend.entries.iter().find(|e| e.id.as_ref() == Some(id)).map(|e| e.label.as_str())).collect();
+    assert!(d.layout.legend_marks.hits.iter().any(|(_, id, _)| widget_core::legend_toggle::is_more(id)), "the narrow legend folds");
+    assert_eq!(shown[..2], ["Clear", "Blizzard"], "the categories the lane shows lead, in the model's order");
 }
 
 #[test]

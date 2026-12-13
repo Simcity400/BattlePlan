@@ -450,7 +450,7 @@ fn cipher_pairs_name_both_sides_in_compact_rows() {
     assert_eq!(p.row.spoken.printed, "62%");
     assert_eq!(shown_as(&m, &d.layout, "1:3", "value"), Some(Shown::Missing));
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("2:3"))).unwrap();
-    assert_eq!(tip.title, "German Reich \u{203a} Soviet Union");
+    assert_eq!(tip.title, "German Reich \u{2192} Soviet Union");
 }
 
 struct NoSprites;
@@ -833,6 +833,26 @@ fn cases(default: u32) -> u32 {
     std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default)
 }
 
+#[test]
+fn a_sole_section_cannot_fold_and_a_narrow_meter_keeps_its_short_note_beside_its_figure() {
+    let kit = Kit::new();
+    let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
+    b.section("decrypting", text("Decrypting"));
+    let _ = b.meter("jap", Who::named("Imperial Japan"), known(81), known(100)).note(text("16.5K / 20.5K")).short_note(text("16.5K/20.5K"));
+    let _ = b.meter("eng", Who::named("United Kingdom"), known(76), known(100)).note(text("18.8K / 24.7K")).short_note(text("18.8K/24.7K"));
+    let m = b.build().unwrap().into_model();
+    let folded = MeterState::default().toggled(&RowKey::from("decrypting"));
+    let d = draw_with(&kit, &kit.cx(), &m, None, &folded, Rect::new(0.0, 0.0, 700.0, 300.0));
+    let head = d.layout.visible.iter().find(|p| p.heading).expect("the section heads its meters");
+    assert_eq!(head.folded, None, "a sole section has nothing to fold away from, so it draws no chevron");
+    assert!(d.layout.visible.iter().any(|p| !p.heading), "and its meters stay drawn whatever was saved");
+    let narrow = (240..=420).step_by(4).map(|w| draw(&kit, &m, w as f32, 300.0)).find(|n| n.layout.columns.note <= 0.0 && n.layout.columns.joined);
+    let narrow = narrow.expect("a meter too narrow for its note column keeps the short note in the figure column");
+    let row = narrow.layout.visible.iter().find(|p| !p.heading).unwrap();
+    let texts: Vec<String> = row.row.marks.iter().filter_map(|mk| match mk { crate::meter::row::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()), _ => None }).collect();
+    assert!(texts.iter().any(|t| t.contains("16.5K/20.5K")), "the short note is drawn: {texts:?}");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(48)))]
 
@@ -900,7 +920,7 @@ proptest! {
         let d = draw(&kit, &m, w, 600.0);
         for p in d.layout.visible.iter() {
             let y = d.layout.rows_top + p.top - d.layout.scroll + p.height * 0.5;
-            if y >= d.layout.rows_top + d.layout.viewport {
+            if y >= d.layout.rows_top + d.layout.viewport || p.heading && p.folded.is_none() {
                 continue;
             }
             let got = d.scene.hit(Point::new(w * fx, y)).and_then(|k| d.picture.target(k));
@@ -1241,7 +1261,7 @@ fn chips_sit_in_a_row_under_their_owner_wrap_at_the_edge_and_each_answers_for_it
     assert_eq!(hit(at(sov, s)), Some(MeterTarget::Row(RowKey::from("GER>SOV"))), "each chip is its own hover target");
     assert_eq!(hit(at(eng, e)), Some(MeterTarget::Row(RowKey::from("GER>ENG"))));
     let tip = crate::meter::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("GER>SOV"))).unwrap();
-    assert_eq!(tip.title, "German Reich \u{203a} Soviet Union");
+    assert_eq!(tip.title, "German Reich \u{2192} Soviet Union");
     let rows: Vec<(String, TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
     assert_eq!(rows, [("Broken".to_owned(), TipValue::Text("12 Mar 1941".into())), ("Started".to_owned(), TipValue::Text("1 Jan 1936".into()))]);
     assert!(tip.anchor.x1 - tip.anchor.x0 < d.layout.body.width() * 0.5, "the hover anchors on the chip: {:?}", tip.anchor);

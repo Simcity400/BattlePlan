@@ -78,6 +78,10 @@ impl Family for Breakdown {
         Some(BreakdownDelta { hour: Some(hour), ..BreakdownDelta::default() })
     }
 
+    fn expanded(state: &mut BreakdownState, on: bool) -> bool {
+        std::mem::replace(&mut state.every, on) != on
+    }
+
     fn layout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> BreakdownLayout {
         layout::layout(model, next, state, body, cx)
     }

@@ -27,6 +27,24 @@ impl Family for Card {
     type Target = CardTarget;
     type Hover = Option<CardTarget>;
 
+    fn expanded(state: &mut CardState, on: bool) -> bool {
+        std::mem::replace(&mut state.every, on) != on
+    }
+
+    fn foot(model: &CardModel, _: &CardState, _: &Ctx<'_>) -> widget_core::frame::Foot {
+        let cols = crate::facts::Cols::of(&model.rows);
+        let meter_cols = crate::meter::Cols::of(&model.meters.rows);
+        let meters = Meters { model: &model.meters, cols: &meter_cols };
+        let scope = layout::sole_section(model, &cols).and_then(|i| match compose(&model.rows, &cols, i, &meters) {
+            RowFacts::Section(s) => {
+                let title = text_of(s.title, "Title").drawn;
+                Some(widget_core::frame::Scope { text: s.count.map_or_else(|| title.clone(), |c| format!("{} {title}", text_of(c, "Count").drawn)), note: None })
+            }
+            _ => None,
+        });
+        widget_core::frame::Foot { scope, ..widget_core::frame::Foot::default() }
+    }
+
     fn retime(_: &CardModel, _: &CardLayout, hour: i32) -> Option<crate::model::CardDelta> {
         Some(crate::model::CardDelta { hour: Some(hour), meters: crate::meter::MeterDelta { hour: Some(hour), ..crate::meter::MeterDelta::default() }, ..crate::model::CardDelta::default() })
     }
@@ -52,7 +70,7 @@ impl Family for Card {
                 ListEvent::Activate(CardTarget::Row(key)) => {
                     let Some(i) = model.rows.position(&key) else { continue };
                     if crate::facts::kind(&model.rows, &layout.cols, i) == RowKind::Section {
-                        folded = CardState { list: state.list.clone(), folded }.toggled(&key).folded;
+                        folded = CardState { list: state.list.clone(), folded, every: state.every }.toggled(&key).folded;
                         continue;
                     }
                     let meters = Meters { model: &model.meters, cols: &layout.meter_cols };
@@ -65,7 +83,7 @@ impl Family for Card {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (CardState { list, folded }, intents)
+        (CardState { list, folded, every: state.every }, intents)
     }
 
     fn hover(state: &CardState) -> Option<CardTarget> {
@@ -91,7 +109,7 @@ impl Family for Card {
     }
 
     fn settle(model: &CardModel, layout: &CardLayout, state: &CardState) -> CardState {
-        CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone() }
+        CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone(), every: state.every }
     }
 
     fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {
@@ -177,12 +195,12 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                         Some(widget_models::card::facts::DateFact::Hour(hour)) => Some(hour),
                         _ => None,
                     };
-                    let note = item.tip.map(|s| text_of(s, "Description").spoken);
+                    let note = item.tip.filter(|_| !l.geo.notes).map(|s| text_of(s, "Description").spoken);
                     let sub = item.sub.map(|s| text_of(s, "Detail").drawn);
                     let art = item.flag.or(item.art).cloned();
                     let row = item.look == crate::model::ItemLook::Row;
                     let drawn = |label: &str| match label {
-                        "Date" => row && l.geo.date_w > 0.0,
+                        "Date" => row && l.geo.date_w > 0.0 && !l.geo.date_short,
                         "Place" => row && l.geo.place,
                         "State" => row && l.geo.state_w > 0.0,
                         _ => false,
