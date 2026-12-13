@@ -631,3 +631,24 @@ fn a_still_map_keeps_the_recorded_engagement_history_without_its_advancing_curso
     assert!(secondary.history().recording_player(0, 0, 7));
     assert_eq!(reader.memory().followed_own, 0, "a separate history lookup does not restart the map's cursors");
 }
+
+#[test]
+fn late_high_speed_reads_boost_stride_and_pausing_restores_it() {
+    let mut rng = Rng::new(79);
+    let tables = some_plain(&mut rng, 4);
+    let campaign = plain_campaign(80, &tables, HOURS);
+    let ticking = Arc::new(Ticking::past_every_deadline(Duration::from_secs(3600)));
+    let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
+    let mut ours = over_reader(&campaign, reader, line, &tables);
+    ours.anchor(5, false, 0.0, true);
+    ours.catch_up(5).unwrap();
+    ours.anchor(29, true, 1440.0, false);
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 24);
+    ours.frame_playing(29).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 48, "a late read at 1440 h/s steps stride up for weak hardware");
+    ours.frame_playing(77).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 72, "sustained lateness continues stepping stride up");
+    ours.anchor(77, false, 1440.0, false);
+    ours.frame_still(77).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 24, "pausing restores the base stride");
+}

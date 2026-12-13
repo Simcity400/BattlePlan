@@ -220,19 +220,16 @@ impl Viewer {
         };
         let find_input = input.clone().map(|input| input.filter(|at| !covered(&over_find, at)));
         let input = input.map(|input| input.filter(|at| !covered(&over_minimap, at)));
-        let defines = self
-            .last_view
-            .as_ref()
-            .map_or(document.map_defines, |view| view.camera.defines);
+        let (defines, footprint_viewport) = self.last_view.as_ref().map_or_else(
+            || (document.map_defines, extent.map(|value| value.max(1.0) as u32)),
+            |view| (view.camera.defines, view.viewport),
+        );
         let footprint = self.camera.map(|placement| {
             let camera = placement.on(
                 viewer_gpu::camera::MapSize::of(&document.map),
                 defines,
             );
-            viewer_gpu::province_admission::water_footprint(
-                camera,
-                extent.map(|value| value.max(1.0) as u32),
-            )
+            viewer_gpu::province_admission::water_footprint(camera, footprint_viewport)
         });
         let mut refused = BTreeMap::new();
         let viewport = extent.map(|value| value as i32);

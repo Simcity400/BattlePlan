@@ -712,10 +712,14 @@ impl ApplicationHandler<Back> for Main {
 
 fn mark_keypad(event: &WindowEvent, events: &mut [egui::Event]) {
     if let WindowEvent::KeyboardInput { event: key, .. } = event
-        && let winit::keyboard::PhysicalKey::Code(code) = key.physical_key
         && let Some(last) = events.iter_mut().rev().find(|event| matches!(event, egui::Event::Key { .. }))
     {
-        crate::input::keypad(last, code);
+        if let egui::Event::Key { repeat, .. } = last {
+            *repeat = key.repeat;
+        }
+        if let winit::keyboard::PhysicalKey::Code(code) = key.physical_key {
+            crate::input::keypad(last, code);
+        }
     }
 }
 

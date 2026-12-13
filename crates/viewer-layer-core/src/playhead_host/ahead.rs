@@ -13,15 +13,30 @@ use super::lock;
 use super::mirror::Mirror;
 use crate::layers::{Moving, Read};
 
-pub const STRIDES: [Hour; 8] = [1, 2, 3, 4, 6, 8, 12, 24];
-const DEPTH: usize = 3;
+pub const STRIDES: [Hour; 12] = [1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 96, 120];
+const DEPTH: usize = 6;
 
 pub fn stride(speed: f64, frame_rate: f64) -> Hour {
     if !(speed > 0.0) || !(frame_rate > 0.0) {
         return 1;
     }
     let per_frame = speed / frame_rate;
-    STRIDES.iter().copied().find(|&step| f64::from(step) >= per_frame - 1e-9).unwrap_or(24)
+    STRIDES
+        .iter()
+        .copied()
+        .find(|&step| f64::from(step) >= per_frame - 1e-9)
+        .unwrap_or(*STRIDES.last().expect("strides"))
+}
+
+pub fn boosted_stride(base: Hour, boost: u8) -> Hour {
+    if boost == 0 {
+        return base.max(1);
+    }
+    let start = STRIDES
+        .iter()
+        .position(|&step| step >= base)
+        .unwrap_or(STRIDES.len() - 1);
+    STRIDES[(start + usize::from(boost)).min(STRIDES.len() - 1)]
 }
 
 pub fn on_grid(hour: Hour, step: Hour) -> Hour {
@@ -465,4 +480,17 @@ fn discarded_look_ahead_names_reach_the_foreground_after_reseeding() {
     for slot in shown.rows() {
         assert_eq!(hourly.named_text(text, slot).unwrap().value(), shown.text(text, slot).value().and_then(|id| shown.string(id)));
     }
+}
+
+#[test]
+fn boosted_stride_scales_smoothly_for_slow_machines_at_1440_hours_per_second() {
+    assert_eq!(stride(1440.0, 60.0), 24);
+    assert_eq!(stride(1440.0, 30.0), 48);
+    assert_eq!(stride(1440.0, 20.0), 72);
+    assert_eq!(boosted_stride(24, 0), 24);
+    assert_eq!(boosted_stride(24, 1), 48);
+    assert_eq!(boosted_stride(24, 2), 72);
+    assert_eq!(boosted_stride(24, 3), 96);
+    assert_eq!(boosted_stride(24, 4), 120);
+    assert_eq!(boosted_stride(24, 9), 120);
 }

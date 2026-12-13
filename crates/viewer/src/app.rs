@@ -820,6 +820,22 @@ pub struct Viewer {
     laps: Option<Laps>,
 }
 
+fn sample_jumped(
+    last_hour: Option<(replay_data::BranchId, i32)>,
+    sample: playback_clock::Sample,
+    scrubbing: bool,
+    for_export: bool,
+) -> bool {
+    let hour = sample.hour();
+    last_hour.is_some_and(|(branch, prev)| {
+        branch != sample.branch
+            || hour < prev
+            || (!sample.playing
+                && !for_export
+                && ((scrubbing && hour - prev > 240) || (!scrubbing && hour != prev)))
+    })
+}
+
 pub(crate) fn load_scene(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -1920,14 +1936,11 @@ impl Viewer {
 
     fn give_reader(&mut self) {
         let Some(sample) = self.head_sample() else { return };
+        let for_export = self.for_export();
         let (Some(hosted), Some(side)) = (self.hosted.as_mut(), self.playhead_map.as_ref()) else { return };
         let hour = sample.hour();
         let generation_changed = hosted.reader != Some(sample.generation);
-        let jumped = hosted.last_hour.is_some_and(|(branch, prev)| {
-            branch != sample.branch
-                || hour < prev
-                || (!sample.playing && ((self.scrubbing && hour - prev > 240) || (!self.scrubbing && hour != prev)))
-        });
+        let jumped = sample_jumped(hosted.last_hour, sample, self.scrubbing, for_export);
         let sought = generation_changed || jumped;
         let playing = sample.playing || self.scrubbing;
         let speed = if self.scrubbing { 1.0 } else { sample.hours_per_second };
@@ -5978,7 +5991,7 @@ impl Viewer {
             {
                 self.overlay_fraction = None;
             }
-            let pace_overlay = (self.dashboard_map || self.tile_map)
+            let pace_overlay = (self.dashboard_map || self.tile_map || self.speed >= 720.0)
                 && self.shown_whole
                 && self.playing
                 && !saved
@@ -5991,7 +6004,7 @@ impl Viewer {
                 && self.overlay_camera_before == Some(overlay_camera)
                 && self.overlay_placed == Some(overlay_camera)
                 && self.overlay_placed_view == Some((pixels, ui_scale.to_bits()))
-                && self.overlay_paced_skips < if full_map_upload_busy { 3 } else { 2 };
+                && self.overlay_paced_skips < if full_map_upload_busy || self.speed >= 720.0 { 3 } else { 2 };
             let allow_zoom_shift = (stepped || moved) && !saved;
             let moved_now = !(clock_lost || clock_recovered || saved || pace_overlay)
                 && self.move_overlay(overlay_camera, pixels, ui_scale, at, allow_zoom_shift)?;
@@ -10646,5 +10659,40 @@ pub(crate) mod tests {
         assert_eq!(presented.kept(Some(8)), None, "stale generation is not kept");
         assert_eq!(presented.kept(None), None, "missing scene generation is not kept");
         assert_eq!(presented.kept(Some(7)), Some(texture), "matching map texture prevents zoom-in blank frame");
+    }
+
+    #[test]
+    fn export_forward_hours_keep_movement_continuity_while_interactive_paused_steps_seek() {
+        let sample = |branch, hour| playback_clock::Sample {
+            branch,
+            position: f64::from(hour),
+            playing: false,
+            hours_per_second: 0.0,
+            generation: 1,
+        };
+        assert!(
+            !sample_jumped(Some((1, 100)), sample(1, 101), false, true),
+            "consecutive forward export hours preserve movement continuity"
+        );
+        assert!(
+            sample_jumped(Some((1, 100)), sample(1, 99), false, true),
+            "backward export steps still reset continuity"
+        );
+        assert!(
+            sample_jumped(Some((1, 100)), sample(2, 101), false, true),
+            "export branch switches still reset continuity"
+        );
+        assert!(
+            sample_jumped(Some((1, 100)), sample(1, 101), false, false),
+            "interactive paused forward jumps seek directly"
+        );
+        assert!(
+            !sample_jumped(Some((1, 100)), sample(1, 150), true, false),
+            "short interactive forward scrubs stay continuous"
+        );
+        assert!(
+            sample_jumped(Some((1, 100)), sample(1, 400), true, false),
+            "large interactive forward scrubs seek"
+        );
     }
 }

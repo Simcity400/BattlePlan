@@ -38,7 +38,7 @@ impl ReaderClock {
 
     pub fn stride(&self) -> Hour {
         let speed = lock(&self.pace).0;
-        let rate = viewer_runtime::display_refresh::fastest();
+        let rate = viewer_runtime::display_refresh::fastest().min(60.0);
         super::ahead::stride(speed, rate)
     }
 
@@ -66,6 +66,10 @@ impl ReaderClock {
         let mut clock = lock(&self.clock);
         let held = clock.held().map(|_| clock.frame(now));
         (self.epoch.load(Ordering::Acquire), held)
+    }
+
+    fn live_playing(&self) -> bool {
+        lock(&self.clock).playing()
     }
 
     fn taken(&self, decided: u64, held: Option<Hour>) -> u64 {
@@ -242,6 +246,8 @@ pub struct ReaderFeed {
     strict: bool,
     late: u64,
     late_run: u32,
+    stride_boost: u8,
+    on_time_run: u32,
     #[cfg(test)]
     sync_reads: u64,
     #[cfg(test)]
@@ -271,6 +277,8 @@ impl ReaderFeed {
             strict: false,
             late: 0,
             late_run: 0,
+            stride_boost: 0,
+            on_time_run: 0,
             #[cfg(test)]
             sync_reads: 0,
             #[cfg(test)]
@@ -375,6 +383,10 @@ impl ReaderFeed {
         self.tables.lend(mirrors);
     }
 
+    pub fn effective_stride(&self) -> Hour {
+        super::ahead::boosted_stride(self.clock.stride(), self.stride_boost)
+    }
+
     pub fn read(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
         if scope.is_none() && let Some(ahead) = &self.ahead {
             ahead.pause();
@@ -393,11 +405,30 @@ impl ReaderFeed {
                 engaged.stop_following();
             }
         }
+        let playing = self.clock.live_playing();
+        if !playing {
+            self.stride_boost = 0;
+            self.on_time_run = 0;
+        }
         if matches!(&fed, Fed::Late) || matches!(&fed, Fed::Took { essential_behind: true, .. }) {
             self.late += 1;
             self.late_run = self.late_run.saturating_add(1);
+            self.on_time_run = 0;
+            if playing && !self.blocking && !self.strict && self.clock.stride() >= 2 {
+                self.stride_boost = (self.stride_boost + 1).min(4);
+            }
         } else {
             self.late_run = 0;
+            if matches!(&fed, Fed::Took { sought: true, .. }) {
+                self.stride_boost = 0;
+                self.on_time_run = 0;
+            } else if playing && matches!(&fed, Fed::Took { essential_behind: false, .. }) {
+                self.on_time_run = self.on_time_run.saturating_add(1);
+                if self.on_time_run >= 30 && self.stride_boost > 0 {
+                    self.stride_boost -= 1;
+                    self.on_time_run = 0;
+                }
+            }
         }
         Ok(fed)
     }
@@ -429,7 +460,7 @@ impl ReaderFeed {
             }
             return;
         }
-        let stride = self.clock.stride();
+        let stride = self.effective_stride();
         let cap = Instant::now() + DEFERRED_BUDGET;
         let deferred_deadline = Some(deadline.map_or(cap, |until| until.min(cap)));
         self.tables.lend(mirrors);
@@ -468,17 +499,19 @@ impl ReaderFeed {
             None => head,
         };
         let sought = held.is_some() || decided != epoch;
-        let scope = scope.filter(|_| !sought && !self.blocking && !self.strict && shown.is_some());
-        if sought {
+        let playing = self.clock.live_playing();
+        let scope = scope.filter(|_| (!sought || playing) && !self.blocking && !self.strict && shown.is_some());
+        let stride = if sought {
             self.jump_target = Some(head);
             if let Some(ahead) = &self.ahead {
                 ahead.pause();
             }
+            self.clock.stride()
         } else {
             self.jump_target = None;
+            let stride = self.effective_stride();
             if scope.is_some() && self.ahead.is_some() {
                 let (first, last) = self.clock.range();
-                let stride = self.clock.stride();
                 if stride > 1 && head < last {
                     let slot = super::ahead::on_grid(head, stride).max(first);
                     if shown.is_none_or(|prev| slot >= prev) {
@@ -486,15 +519,17 @@ impl ReaderFeed {
                     }
                 }
             }
-        }
-        let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| self.clock.playing() || shown != head))
+            stride
+        };
+        let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
             .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
-        let moving_list = moving_columns(moving);
+        let skip_subhour_moves = playing && stride >= 24;
+        let moving_list = if skip_subhour_moves { Vec::new() } else { moving_columns(moving) };
         if !sought && shown == Some(head) {
             if self.tables.hour() == Some(head) {
                 if let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref()) {
                     let essential_decl = self.essential_declared(scope.essential);
-                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
                 }
                 return Ok(Fed::Nothing);
             }
@@ -508,7 +543,7 @@ impl ReaderFeed {
                     }
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
-                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
                     }
                     return Ok(Fed::Nothing);
                 }
@@ -525,7 +560,6 @@ impl ReaderFeed {
         }
         if let (Some(scope), Some(from), Some(ahead)) = (scope.as_ref(), shown.filter(|&from| from < head), self.ahead.as_ref()) {
             let essential_decl = self.essential_declared(scope.essential);
-            let stride = self.clock.stride();
             let (rev, line_id) = (self.tables.reader().revision(), self.tables.line().id);
             if let Some(prepared) = ahead.take(rev, line_id, from, head, stride, &essential_decl, &moving_list, deadline) {
                 let mut steps = Vec::with_capacity(prepared.len() + 1);
@@ -544,7 +578,8 @@ impl ReaderFeed {
                 }
                 let mut behind = self.tables.behind();
                 self.tables.lend(mirrors);
-                if missing_moved
+                if !skip_subhour_moves
+                    && missing_moved
                     && let Some((layers, reads, ready)) = moving
                     && let Ok(fallback) = super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline)
                 {
@@ -592,7 +627,7 @@ impl ReaderFeed {
         Ok(match moved {
             Moved::Same if sought => {
                 let behind = self.tables.behind();
-                let essential_behind = !behind.is_empty();
+                let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
                 let next_epoch = if essential_behind { epoch } else { self.clock.taken(decided, held) };
                 Fed::Took {
                     steps: vec![Arc::new(Step::made(next_epoch, head + 1, head, Vec::new(), Vec::new()))],
@@ -609,7 +644,7 @@ impl ReaderFeed {
                 if let Some(scope) = scope.as_ref() {
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
-                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
                     }
                     let mut steps = Vec::new();
                     let mut reset = BTreeSet::new();
@@ -637,7 +672,7 @@ impl ReaderFeed {
                 let next_epoch = if same || essential_behind { epoch } else { self.clock.taken(decided, held) };
                 if let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref()) {
                     let essential_decl = self.essential_declared(scope.essential);
-                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                    ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
                 }
                 Fed::Took {
                     steps: vec![Arc::new(Step::reset_at(next_epoch, head))],
@@ -652,7 +687,7 @@ impl ReaderFeed {
             }
             Moved::Step { step, mut reset, mut widened, mut behind, moved: derived, .. } => {
                 let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
-                let moved = if sought {
+                let moved = if sought || skip_subhour_moves {
                     MovedHours::default()
                 } else {
                     match derived {
@@ -671,7 +706,7 @@ impl ReaderFeed {
                 if let Some(scope) = scope.as_ref().filter(|_| !essential_behind) {
                     if let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
-                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, self.clock.stride(), &essential_decl, &moving_list);
+                        ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list);
                     }
                     self.catch_up_deferred(head, deadline, mirrors, notes, scope, &mut steps, &mut reset, &mut widened, &mut behind);
                 }

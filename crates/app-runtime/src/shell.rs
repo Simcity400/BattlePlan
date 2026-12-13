@@ -5132,16 +5132,18 @@ impl Shell {
                 && !self.map.holds_playback_keys()
                 && !self.grab_in_popout()
                 && !self.app.input().recording()
-                && let egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } = &event
+                && let egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers, .. } = &event
                 && let Some(chord) = app_state::keys::Chord::of(crate::input::key_of(*key, *physical_key), crate::input::mods(*modifiers))
                 && let Some(action) = self.app.keymap().action(&[app_state::keys::Scope::Playback], chord)
             {
-                match action {
-                    app_state::keys::Action::Play => playback_events.push(AppEvent::Playback(app_state::playback::PlaybackEvent::Toggle)),
-                    app_state::keys::Action::SpeedUp => playback_events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Up)),
-                    app_state::keys::Action::SpeedDown => playback_events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Down)),
-                    app_state::keys::Action::Speed(n) => playback_events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(n))),
-                    _ => {}
+                if !*repeat {
+                    match action {
+                        app_state::keys::Action::Play => playback_events.push(AppEvent::Playback(app_state::playback::PlaybackEvent::Toggle)),
+                        app_state::keys::Action::SpeedUp => playback_events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Up)),
+                        app_state::keys::Action::SpeedDown => playback_events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Down)),
+                        app_state::keys::Action::Speed(n) => playback_events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(n))),
+                        _ => {}
+                    }
                 }
                 handled = true;
             }
