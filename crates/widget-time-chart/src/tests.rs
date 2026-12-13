@@ -646,6 +646,14 @@ fn a_share_chart_two_tiles_tall_stacks_its_counts_under_its_shares_on_one_time_a
     };
     let one = draw(&kit, &lines, None, &ChartState::default(), 1600.0, tall + 40.0);
     assert_eq!((one.layout.stacked, one.layout.under.is_none()), (Plot::ONLY, true), "a chart of lines is a stack of one at any size");
+    let popularity = {
+        let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Party popularity", Format::RecordedPercent(2));
+        b.line("fas", who("Fascist", 1)).readings([(H1936, known(30)), (H1936 + 100, known(60))]);
+        b.line("dem", who("Democratic", 2)).readings([(H1936, known(70)), (H1936 + 100, known(40))]);
+        b.build().unwrap().into_model()
+    };
+    let parts = draw(&kit, &popularity, None, &ChartState::default(), 1600.0, tall + 40.0);
+    assert!(parts.layout.under.is_none(), "a share of parts that are already percentages has no counts to stack under it, so it is drawn once");
 
     let page = draw(&kit, &share, None, &ChartState::default(), 1600.0, tall + 40.0);
     let (above, under) = (&page.layout, page.layout.under.as_deref().expect("a share two tiles tall stacks its counts under it"));

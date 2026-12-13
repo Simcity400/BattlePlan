@@ -781,9 +781,15 @@ pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &C
 }
 
 pub fn stacks(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> bool {
+    use widget_core::Format;
     let spec = model.spec();
     let frame = &cx.styles.frame;
-    spec.form == Form::Share && !spec.split && spec.months.is_none() && widget_core::natural::tall(frame, body.height())
+    let percents = match &spec.format {
+        Format::Percent2 | Format::RecordedPercent(_) | Format::Share | Format::WholePercent => true,
+        Format::Number(n) => n.percent != widget_core::format::Percent::No,
+        _ => false,
+    };
+    spec.form == Form::Share && !percents && !spec.split && spec.months.is_none() && widget_core::natural::tall(frame, body.height())
 }
 
 fn stack(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
