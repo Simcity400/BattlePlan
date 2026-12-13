@@ -86,6 +86,7 @@ pub struct More {
     pub rect: Rect,
     pub count: usize,
     pub text: ShapedText,
+    pub chevron: Rect,
     pub terse: bool,
 }
 
@@ -105,7 +106,7 @@ fn chip_label(count: usize, terse: bool) -> String {
 
 fn chip_width(text: f32, cx: &Ctx<'_>) -> f32 {
     let pad = cx.space(scene_style::SpaceRole::Xs);
-    (text + pad + pad).ceil().max(cx.styles.table.action_height)
+    (pad + text + cx.space(scene_style::SpaceRole::Hair) + cx.styles.table.glyph_size + pad).ceil().max(cx.styles.table.action_height)
 }
 
 fn chip_room(count: usize, terse: bool, cx: &Ctx<'_>) -> f32 {
@@ -126,7 +127,10 @@ fn more(fit: &Fit, row: Rect, terse: bool, pane: &PaneGeo, cx: &Ctx<'_>) -> More
     let height = st.action_height.min(row.height());
     let x1 = pane.x + pane.width - st.row_margin_x;
     let y0 = (row.y0 + f32::midpoint(row.height(), -height)).round();
-    More { rect: Rect::new((x1 - width).round(), y0, x1.round(), y0 + height), count, text, terse }
+    let rect = Rect::new((x1 - width).ceil(), y0, x1.round(), y0 + height);
+    let s = st.glyph_size.min(height);
+    let chevron = Rect::from_size((rect.x1 - cx.space(scene_style::SpaceRole::Xs) - s).round(), (y0 + f32::midpoint(height, -s)).round(), s, s);
+    More { rect, count, text, chevron, terse }
 }
 
 fn pane_title(model: &TableModel, index: usize, room: f32, names: FlagSet, cx: &Ctx<'_>) -> Option<(ShapedText, Option<Art>, Color)> {

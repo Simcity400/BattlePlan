@@ -384,11 +384,11 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
     let said = format!("{}: {}", more.text_label(), names.join(", "));
     out.b.set_clip(ClipId::WIDGET);
     out.group(key.child("group"), drawn_stamp((rect_bits(more.rect), hovered, &said)), |out| {
-        if hovered {
-            band(out, key.child("band"), more.rect, st.head_tool_band, cx);
-        }
-        let at = Point::new((more.rect.centre().x - f32::midpoint(more.text.width, 0.0)).round(), baseline(more.rect.y0, more.rect.height(), &more.text));
-        out.b.text(key, at, &more.text, cx.ink(st.secondary_ink));
+        band(out, key.child("band"), more.rect, if hovered { st.control_hover_band } else { st.control_band }, cx);
+        let at = Point::new((more.rect.x0 + cx.space(scene_style::SpaceRole::Xs)).round(), baseline(more.rect.y0, more.rect.height(), &more.text));
+        let ink = cx.ink(if hovered { st.primary_ink } else { st.secondary_ink });
+        out.b.text(key, at, &more.text, ink);
+        widget_core::icons::draw(out, key.child("chevron"), more.chevron, widget_core::icons::Icon::ChevronDown, ink);
         out.area(TableTarget::Columns, more.rect);
         out.b.node_in(Node::new(key, Role::Button, more.rect).name(said.clone()), table_key());
     });
