@@ -37,7 +37,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
         rows.push(order);
         let key = t.rows()[order].key.as_str();
         let mut lines: Vec<usize> = chosen_rows.iter().copied().filter(|&row| parent_of(row).as_deref() == Some(key)).collect();
-        lines.sort_by_key(|&row| place(row));
+        lines.sort_by_key(|&row| (chosen::value(t, row, c[5]).measured().is_none(), chosen::value(t, row, c[5]).measured(), place(row)));
         rows.extend(lines);
     }
     let mut b = TableBuilder::new(hour);

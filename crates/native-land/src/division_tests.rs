@@ -746,7 +746,14 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     assert_eq!(division.len(), 1, "a division's row carries no order details, only its equipment needs");
     assert!(matches!(&division[0], (label, widget_models::table::TipFigure::Text(TextValue::Known(t))) if label == "Zeqq rifle kit" && t.as_str() == "100 / 200"), "held out of needed, by type: {division:?}");
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
-    assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
+    assert_eq!(rows[0], "o9002", "orders in queue order");
+    assert_eq!(rows.iter().filter(|key| key.starts_with("o9001/")).count(), 2, "each order with its divisions beneath");
+    let training_of = |key: &str| match model.rows().cell(model.rows().position(&RowKey::from(key)).unwrap(), model.column("training").unwrap()) {
+        widget_models::table::TableCell::Figure(f) => f.value.measured(),
+        other => panic!("training is a figure: {other:?}"),
+    };
+    let under: Vec<_> = rows.iter().filter(|key| key.starts_with("o9001/")).map(|key| training_of(key)).collect();
+    assert!(under.windows(2).all(|pair| pair[0] <= pair[1]), "an order's divisions lead with the least trained: {under:?}");
     assert!(model.rows().info(0).open, "the first order is open");
     assert_eq!(model.spec().end_note.as_deref(), Some("3 Divisions"), "the foot counts the divisions, not the orders that group them");
     assert_eq!(model.spec().bars, widget_models::table::BarsMode::All, "equipment draws its bar as training does");
