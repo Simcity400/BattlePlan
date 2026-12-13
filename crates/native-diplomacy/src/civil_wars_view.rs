@@ -19,6 +19,7 @@ pub const OUTCOME_UNSEEN: &str = "This civil war ended in hours the recording di
 pub const OUTCOME_UNREAD: &str = "This recording was prepared by an older version of the app, which did not read who won its civil wars; opening it from the library prepares it again";
 pub const ENDED_WITHOUT_ANNEXATION: &str = "Ended without annexation";
 pub const ENDED_UNWON: &str = "Ended";
+const NOW: &str = "Now";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];
 const READS: &[Read] = &[Read { dataset: &CIVIL_WARS, params: &[] }, HOLDERS];
@@ -116,6 +117,13 @@ fn outcome(episode: &Episode, annexations: &[(u32, u32, i32)], countries: &Label
         [winner] => worded(countries.who_at(u64::from(*winner), episode.last).0, |name| format!("Won by {name}")),
         _ => known(ENDED_UNWON),
     }
+}
+
+fn dates(episode: &Episode) -> TextValue {
+    let start = widget_data::date::format_day(episode.first);
+    let start = if episode.held_before { format!("< {start}") } else { start };
+    let end = if episode.ongoing { NOW.to_owned() } else { widget_data::date::format_day(episode.last.max(episode.first)) };
+    known(&format!("{start} \u{2013} {end}"))
 }
 
 struct Episode {
@@ -243,8 +251,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let lead_paint = data_paint(lead_paint);
         let title = lead_name;
         let outcome = if episode.ongoing { known("Ongoing") } else { outcome(&episode, &annexations, &countries) };
-        let sides = episode.sides.len();
-        let sub = worded(outcome.clone(), |status| format!("{status} \u{00b7} {sides} sides"));
+        let sub = dates(&episode);
 
         let mut group = b.group(&war_key, title.clone()).sub(sub).outcome(outcome).opens(episode.ongoing);
         if let Some(paint) = lead_paint {
@@ -417,7 +424,8 @@ mod tests {
         let text = |key: &str, column: L| model.lanes.cell(lane(key), column.at()).text().cloned();
         let known_text = |s: &str| Some(TextValue::Known(Text::new(s).unwrap()));
         assert_eq!(text("cw:1:1", L::Outcome), known_text("Won by Qarn Union"), "the side that annexed both others won");
-        assert_eq!(text("cw:1:1", L::Sub), known_text("Won by Qarn Union · 3 sides"));
+        let sub = text("cw:1:1", L::Sub).and_then(|t| t.text().map(|t| t.as_str().to_owned())).unwrap_or_default();
+        assert!(sub.contains('\u{2013}') && !sub.contains("Won by"), "the outcome is said once, in its own column; the line under the sides gives the dates: {sub}");
         assert!(model.lanes.position(&RowKey::from("cw:0:1")).is_none() && model.lanes.rows().iter().all(|row| !row.key.as_str().contains(&annexation_key(1, 2).to_string())), "an annexation is no war of its own");
         assert!(matches!(text("cw:4:4", L::Outcome), Some(TextValue::NotRecorded(why)) if why.as_str() == OUTCOME_UNSEEN), "a war whose end the recording did not read has no known outcome, and says why");
     }
@@ -505,8 +513,8 @@ mod tests {
         assert_eq!(kind_of(&model.lanes.rows()[pos_b]), Some(Kind::Group));
         assert_eq!(kind_of(&model.lanes.rows()[pos_a]), Some(Kind::Group));
         assert_eq!(model.lanes.cell(pos_a, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Qarn Union"), "a civil war is named by the country it broke out in, the widget already saying it is a civil war");
-        assert!(matches!(model.lanes.cell(pos_a, L::Sub.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == OUTCOME_UNREAD), "an ended war from an index that read no annexations keeps its outcome not recorded, saying why");
-        assert_eq!(model.lanes.cell(pos_b, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ongoing · 2 sides"));
+        assert!(matches!(model.lanes.cell(pos_a, L::Outcome.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == OUTCOME_UNREAD), "an ended war from an index that read no annexations keeps its outcome not recorded, saying why");
+        assert!(model.lanes.cell(pos_b, L::Sub.at()).text().and_then(TextValue::text).is_some_and(|t| t.as_str().ends_with("\u{2013} Now")), "an ongoing war runs to now");
 
         assert!(model.lanes.position(&RowKey::from("cw:1:1:s:1")).is_some());
         assert!(model.lanes.position(&RowKey::from("cw:1:1:s:2")).is_some());

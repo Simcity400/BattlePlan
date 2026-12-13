@@ -155,13 +155,6 @@ fn known(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NOT_A_READING)), TextValue::Known)
 }
 
-fn token_tip(cell: &Cell) -> Option<TipLine> {
-    match cell {
-        Cell::Text(token @ TextValue::Known(_)) => Some(TipLine::text("Content Identity", token.clone())),
-        _ => None,
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChoiceState {
     Chosen { at: i32 },
@@ -309,7 +302,6 @@ fn decision_tips(o: &dataset::log::Occurrence, hour: i32) -> Vec<TipLine> {
     if let Some(failed) = o.children.iter().find(|child| word_of(&child.cells[decision::STATUS]) == Some(feed_logs::FAILED_WORD)) {
         tips.push(TipLine::text("Failure Observed", known(&format_date_time(failed.hour))));
     }
-    tips.extend(token_tip(&o.cells[decision::TOKEN]));
     tips
 }
 
@@ -432,7 +424,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
             TipLine::text("Timing", known(&format!("{} \u{2192} {what} {} \u{b7} {after}", format_day(when), format_day(at))))
         };
-        let mut tips = match &state {
+        let tips = match &state {
             ChoiceState::Chosen { at } => vec![timing(*at, "chosen")],
             ChoiceState::Expired { at } => vec![timing(*at, "expired")],
             ChoiceState::Awaiting { due } => {
@@ -443,7 +435,6 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             ChoiceState::Offers(TextValue::NotApplicable(_)) => Vec::new(),
             ChoiceState::Offers(_) => vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))],
         };
-        tips.extend(token_tip(&cells[choice::TOKEN]));
         let r = t
             .row(&key)
             .hour(when)

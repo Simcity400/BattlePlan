@@ -981,7 +981,8 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     let share_col = model.columns().iter().position(|c| &*c.key == "share").unwrap();
     let last_col = model.columns().iter().position(|c| &*c.key == "last").unwrap();
     assert_eq!(model.spec().sort, Some((spent_col as u16, Direction::Descending)));
-    assert_eq!(model.look(spent_col).unit.as_deref(), Some("PP"));
+    let total = model.spec().total.as_ref().expect("the foot gives the whole spent");
+    assert_eq!((model.look(spent_col).unit.as_deref(), total.unit.as_deref(), total.value.measured()), (None, Some("PP"), Some(Fixed::from(200i64))), "the head says Spent once and the foot gives the total in PP");
     assert!(model.spec().title.as_deref().is_some_and(|t| t.contains("200 PP spent") && t.contains("20 PP gained")));
 
     let adv_row = model.rows().position(&RowKey::from("advisors")).unwrap();
@@ -1066,7 +1067,7 @@ fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
     assert_eq!(model.rows().len(), 4);
     let spent_col = model.columns().iter().position(|c| &*c.key == "spent").unwrap();
     let share_col = model.columns().iter().position(|c| &*c.key == "share").unwrap();
-    assert_eq!(model.look(spent_col).unit.as_deref(), Some("CP"));
+    assert_eq!((model.look(spent_col).unit.as_deref(), model.spec().total.as_ref().and_then(|t| t.unit.as_deref())), (None, Some("CP")), "the head says Spent once and the foot gives the total in CP");
     assert!(
         model
             .spec()

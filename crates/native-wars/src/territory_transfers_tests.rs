@@ -471,6 +471,9 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     let filtered = program(&filtered_opts, exact, &dataset::rows::population(exact), &beside, 36).unwrap();
     assert_eq!(filtered.len(), 1, "filtering finds a historical holder even after it lost its slot");
     assert_eq!(who_name(&filtered, "ZQB#1").as_deref(), Some("Bramvale"));
+    let follow = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("ZQD"))))]).unwrap();
+    let followed = program(&follow, exact, &dataset::rows::population(exact), &beside, 36).unwrap();
+    assert_eq!(followed.spec().followed.as_ref().map(|k| k.as_str()), Some("ZQD#3"), "the followed tag names the row its slot holds, so that row is tinted and pinned");
 
     let gap = &hours[&52];
     assert!(program(&options, gap, &dataset::rows::population(gap), &beside, 52).is_err(), "refused gap hour returns Err");

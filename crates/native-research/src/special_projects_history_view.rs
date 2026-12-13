@@ -285,7 +285,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
 
-    for (ordinal, (local, mut proj_runs)) in by_local.into_iter().enumerate() {
+    let first_seen = |local: u32, runs: &[ClippedRun]| runs.iter().map(|r| r.start).min().or_else(|| live.get(&local).and_then(|info| info.completed_at)).unwrap_or(i32::MAX);
+    let mut ordered: Vec<(usize, u32, Vec<ClippedRun>)> = by_local.into_iter().enumerate().map(|(ordinal, (local, runs))| (ordinal, local, runs)).collect();
+    ordered.sort_by_key(|(_, local, runs)| (first_seen(*local, runs), *local));
+    for (ordinal, local, mut proj_runs) in ordered {
         proj_runs.sort_by_key(|r| (r.start, r.def_id, r.key));
         let lane_key = format!("project:{local}");
         let paint = Paint::Series((ordinal % 10) as u8);

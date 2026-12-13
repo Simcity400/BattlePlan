@@ -115,12 +115,12 @@ const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 
-pub const LOOK: Look = Look { measure: "Total Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const ARMY_LOOK: Look = Look { measure: "Army Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const NAVY_LOOK: Look = Look { measure: "Navy Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const AIR_LOOK: Look = Look { measure: "Air Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const INDUSTRY_LOOK: Look = Look { measure: "Industry Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Total Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const ARMY_LOOK: Look = Look { measure: "Army Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const NAVY_LOOK: Look = Look { measure: "Navy Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const AIR_LOOK: Look = Look { measure: "Air Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const INDUSTRY_LOOK: Look = Look { measure: "Industry Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
 
 const TABLE_ABSENT: &str = "The recording holds no score for this country at this hour.";
 const TABLE_MISSING: &str = "Game scores were not recorded";
@@ -351,6 +351,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let zero = ranking.zero.as_ref();
     let live = zero.and_then(|z| z.live);
     let shown_by = ranking.by;
+    let scored = zero_cause(beside, shown_by).is_none();
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
@@ -364,6 +365,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         let marked = |label: &str| times.as_ref().map_or_else(|| label.to_owned(), |times| format!("{label} {times}"));
         let column = b.figure(key, &marked(label), format).hint(&hint).bars().absent(absent.clone());
         let column = match key {
+            _ if times_zero.is_some() && key != shown_by && scored => column.hidden(),
             _ if times_zero.is_some() && key != shown_by => column.optional(),
             "total" => column.short(&marked("Score")),
             "army" => column.priority(2),
@@ -400,7 +402,10 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         b.top(top);
     }
     if let Some(follow) = options.country(FOLLOW.name) {
-        b.follow(follow);
+        b.follow(match dataset::rows::holder(t, follow) {
+            Ok(Some(at)) => t.rows()[at].key.as_str(),
+            _ => follow,
+        });
     }
     b.emphasis(options.emphasis());
     let found = contenders(options, t);

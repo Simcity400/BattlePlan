@@ -503,7 +503,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
         MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
     };
-    b.sorted(Direction::Descending).ranked().empty(&nothing_of(look.measure));
+    b.sorted(Direction::Descending).ranked().empty_because(&nothing_of(look.measure), &scope_on(options, &labels, hour));
     if chosen.is_empty()
         && let Some(top) = options.count(TOP.name)
     {
@@ -643,15 +643,31 @@ pub fn unattributed_name() -> TextValue {
     Text::new(UNATTRIBUTED_NAME).map_or_else(|_| TextValue::NotRecorded(reason(UNATTRIBUTED)), |text| TextValue::Partial { text, reason: reason(UNATTRIBUTED), bound: Bound::Partial })
 }
 
-fn none_held(lines: &Lines, whole: bool, measure: &str) -> Option<String> {
+fn none_held(lines: &Lines, whole: bool) -> Option<String> {
     let Keys::Parts { subject: Ok(subject), .. } = &lines.keys else { return None };
-    let name = lines.labels.tag_name(&subject.tag).filter(|_| whole)?;
-    Some(format!("{name} has no {}", measure.to_lowercase()))
+    lines.labels.tag_name(&subject.tag).filter(|_| whole)
 }
 
 pub fn nothing_of(measure: &str) -> String {
     format!("No {measure}")
 }
+
+pub fn scope(options: &Options, labels: &Labels) -> String {
+    match options.countries(COUNTRIES.name) {
+        [] => EVERY_COUNTRY.to_owned(),
+        tags => labels.names_of(tags).unwrap_or_else(|| CHOSEN_COUNTRIES.to_owned()),
+    }
+}
+
+pub fn scope_on(options: &Options, labels: &Labels, hour: i32) -> String {
+    match hour {
+        crate::stamp::UNSTAMPED => scope(options, labels),
+        hour => format!("{} \u{b7} {}", scope(options, labels), widget_data::date::format_day(hour)),
+    }
+}
+
+const EVERY_COUNTRY: &str = "Every Country";
+const CHOSEN_COUNTRIES: &str = "Chosen Countries";
 
 pub fn real(values: &[Value]) -> bool {
     values.iter().any(|v| v.measured().is_some_and(|f| f != Fixed::ZERO))
@@ -2294,10 +2310,10 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if let Some(empty) = &lines.empty {
         b.empty_state(empty.clone());
     } else if lines.top.is_some() {
-        b.empty(&nothing_of(look.measure));
+        b.empty_because(&nothing_of(look.measure), EVERY_COUNTRY);
     } else {
         let nothing = nothing_of(look.measure);
-        match none_held(&lines, spans.is_empty(), look.measure) {
+        match none_held(&lines, spans.is_empty()) {
             Some(why) => b.empty_because(&nothing, &why),
             None => b.empty(&nothing),
         };

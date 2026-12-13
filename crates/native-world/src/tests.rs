@@ -228,6 +228,9 @@ fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_w
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KCC")]))]).unwrap();
     let model = program(&only, &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
     assert_eq!((model.len(), model.rows().key(0).as_str()), (1, "KCC#9"), "chosen countries replace the top rows");
+    let follow = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("KBB"))))]).unwrap();
+    let followed = program(&follow, &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    assert_eq!(followed.spec().followed, Some(RowKey::from("KBB#5")), "the followed tag names the row its slot holds, so that row is tinted and pinned");
     let unread = &model.rows().info(0).tips;
     assert!(matches!(&unread[0].figure, widget_models::table::TipFigure::Text(TextValue::NotRecorded(_))), "a faction not read is not recorded: {unread:?}");
     assert!(unread.len() == 2 && matches!(&unread[1].figure, widget_models::table::TipFigure::Value(widget_data::Value::NotRecorded(_), _)), "multipliers not read are not recorded in one line, never one: {unread:?}");
@@ -498,7 +501,7 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let pop = dataset::rows::population(&zeros);
     let sides = [views::Side::Read(Arc::new(baked_countries[&10].clone())), views::Side::Read(Arc::new(types[&10].clone()))];
     let none = race(&view.options(top()).unwrap(), &zeros, &pop, &views::Beside::new(view.beside(), &sides), 10).unwrap();
-    assert_eq!((none.rows.len(), none.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)))), (0, Some(("No Nuclear Weapons".to_owned(), Some("No country holds one".to_owned())))), "a race no country holds a place in names what it counts");
+    assert_eq!((none.rows.len(), none.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)))), (0, Some(("No Nuclear Weapons".to_owned(), Some(format!("Every Country \u{b7} {}", widget_data::date::format_day(10)))))), "a race no country holds a place names what it counts, and its quiet line gives the scope and date instead of saying it again");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {
@@ -1753,8 +1756,10 @@ fn a_score_whose_recorded_multipliers_zero_it_says_so_by_name_in_the_score_views
             let look = rows.look(rows.column(key).unwrap());
             if sorted.as_deref() == Some(key) {
                 assert!(!look.optional, "the ranked score must be visible");
+            } else if zero(key) && !zero(sorted.as_deref().unwrap_or(key)) {
+                assert!(look.hidden, "the campaign disables {key} while it scores the ranked part, so its column of zeros is neither drawn, offered nor listed in a row's card");
             } else if zero(key) {
-                assert!(look.optional, "the campaign disables {key}, so it belongs in the column chooser");
+                assert!(look.optional, "with every part disabled the zeros are the table, so {key} stays in the column chooser");
             }
         }
         match zeroed {

@@ -13,6 +13,7 @@ use crate::factions::FACTION_NAMES;
 
 const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
 const NO_VALUE: &str = "Not recorded for this faction at this hour";
+const UNSUMMED: &str = "The factions' figures are too large to add together.";
 pub const AREA_NOTE: &str = "Map area exaggerates territory near the poles.";
 
 pub const MEASURE: OptionSpec = OptionSpec {
@@ -83,6 +84,7 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     if shown.field.is_some_and(|field| field.ends_with("_area")) {
         b.info(AREA_NOTE);
     }
+    let mut drawn: Vec<Value> = Vec::with_capacity(table.len());
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
         let (name, paint, _) = names.who(faction_id);
@@ -94,9 +96,15 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             Cell::Value(v) => v.clone(),
             _ => Value::NotRecorded(reason(NO_VALUE)),
         };
+        drawn.push(value.clone());
         b.row(&faction_id.to_string(), Who::new(name, paint), value);
     }
-    b.build().map_err(views::not_built)
+    let mut model = b.finish().map_err(views::not_built)?;
+    if !drawn.is_empty() {
+        let value = Value::sum(drawn.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED)));
+        model.spec.0.total = Some(widget_data::frame::Total { value, format: Format::Integer, unit: Some(Arc::from(shown.label)), out: None });
+    }
+    Valid::new(model).map_err(views::not_built)
 }
 
 pub static RACE: View = View {
@@ -175,6 +183,8 @@ mod tests {
 
         assert!(at_hour(101).unwrap_err().to_string().ends_with("at this hour"), "blind hour refuses with the table's reason");
         assert_eq!(m10.spec.0.info, None, "no note under a factory count");
+        let total = m10.spec.0.total.as_ref().expect("the foot gives the factions' total");
+        assert_eq!((total.value.measured(), total.unit.as_deref()), (Some(Fixed::from(built(0) + built(1) + built(2) + built(4) + built(5))), Some("Available Factories")), "the total in the measure's own words, not the dropdown's");
 
         let territory = |measure: &str| {
             let given = [("measure", "territory"), ("territoryMeasure", measure)].map(|(name, value)| (name.to_owned(), views::OptionValue::Choice(Arc::from(value))));

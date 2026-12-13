@@ -13,7 +13,7 @@ use widget_data::model::{Cell, RowKey};
 use widget_data::{Fixed, Value};
 use widget_models::table::TableCell;
 
-use crate::casualties_tests::{COUNT, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, lifetimes, not_recorded, taken, totals};
+use crate::casualties_tests::{COUNT, HOURS, MISSING, ORDINARY, Variant, cell, country_rows, dealt, defaults, id, key, known, lifetimes, not_recorded, tag, taken, totals};
 
 const SHIPS_MISSING: std::ops::Range<u32> = 90..96;
 
@@ -202,6 +202,9 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let default = view.options(std::iter::empty()).unwrap();
     let model = program(&default, &board, &population, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     assert!(model.column("nukes").is_none(), "the six are off until chosen, as in the old scoreboard");
+    let follow = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from(tag(5).as_str()))))]).unwrap();
+    let model = program(&follow, &board, &population, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+    assert_eq!(model.spec().followed, Some(RowKey::from(key(5).as_str())), "the followed tag names the row its slot holds, so that row is tinted and pinned");
 }
 
 fn loaded(missed: bool) -> Campaign {

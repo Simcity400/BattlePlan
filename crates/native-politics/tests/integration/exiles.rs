@@ -256,23 +256,23 @@ fn governments_in_exile_view_shows_host_legitimacy_track_and_manpower_of_cap_sor
     let options = view.options(Vec::new()).unwrap();
     let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["country", "host", "legitimacy", "manpower", "air-crews", "leaders"], "the cap is read with the manpower, as its denominator");
+    assert_eq!(keys[1..], ["country", "host", "legitimacy", "manpower", "manpower-cap", "air-crews", "leaders"], "the cap is its own column beside the manpower, since the manpower can stand above it");
     let leg_col = model.column("legitimacy").unwrap();
     let mp_col = model.column("manpower").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(mp_col).unwrap(), Direction::Descending)), "manpower first, as the old table sorted");
-    assert_eq!((model.look(leg_col).kind, model.look(mp_col).kind, model.look(mp_col).bars), (widget_models::table::Kind::Track, widget_models::table::Kind::OutOf, true));
-    assert_eq!(&*model.columns()[mp_col].label, "Manpower / Max", "the head names both figures of 34,719/40,644");
+    let cap_col = model.column("manpower-cap").unwrap();
+    assert_eq!((model.look(leg_col).kind, model.look(mp_col).kind, model.look(mp_col).bars), (widget_models::table::Kind::Track, widget_models::table::Kind::Figure, true));
+    assert_eq!((&*model.columns()[mp_col].label, &*model.columns()[cap_col].label), ("Manpower", "Cap"), "two heads for two figures");
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
     let figure = |row: usize, col: usize| match model.rows().cell(row, col) {
         widget_models::table::TableCell::Figure(f) => (**f).clone(),
         other => panic!("not a figure: {other:?}"),
     };
     assert_eq!(figure(row_k, leg_col).bar.as_ref().and_then(Value::measured).map(Fixed::approx_f64), Some(0.75), "75% legitimacy fills three quarters of its track");
-    let manpower = figure(row_k, mp_col);
-    assert_eq!((manpower.value.measured(), manpower.of.as_ref().and_then(Value::measured)), (Some(Fixed::from(12_000i64)), Some(Fixed::from(50_000i64))));
+    assert_eq!((figure(row_k, mp_col).value.measured(), figure(row_k, cap_col).value.measured()), (Some(Fixed::from(12_000i64)), Some(Fixed::from(50_000i64))));
     let row_p = model.rows().position(&RowKey::from("PQQ#2")).unwrap();
     assert_eq!(model.rows().cell(row_p, mp_col).value(), Some(&Value::NotRecorded(missing)));
-    assert_eq!(figure(row_p, mp_col).of.as_ref().and_then(Value::measured), Some(Fixed::from(20_000i64)), "a cap is kept where the manpower was not read");
+    assert_eq!(figure(row_p, cap_col).value.measured(), Some(Fixed::from(20_000i64)), "a cap is kept where the manpower was not read");
     let tips = |row: usize| match model.rows().cell(row, 0) {
         widget_models::table::TableCell::Info(info) => info.tips.iter().map(|tip| (tip.label.to_string(), tip.figure.clone())).collect::<Vec<_>>(),
         other => panic!("no row info: {other:?}"),

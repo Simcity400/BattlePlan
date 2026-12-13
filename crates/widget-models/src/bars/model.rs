@@ -1030,7 +1030,8 @@ impl BarsBuilder {
                 let mut rows: Vec<&Row> = self.table.rows().iter().filter(|&r| data(r)).collect();
                 let followed = self.spec.followed.clone();
                 let missing = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
-                let nothing = widget_data::value::keep_places(&mut rows, widget_data::body::NOTHING_RANKED, |r| followed.as_ref() == Some(&r.key), |r| widget_data::value::Place::of([r.cells[v].value().unwrap_or(&missing)]));
+                let own = self.spec.empty.clone();
+                let nothing = widget_data::value::keep_places(&mut rows, own.as_ref().map_or(widget_data::body::NOTHING_RANKED, widget_data::body::Empty::label), |r| followed.as_ref() == Some(&r.key), |r| widget_data::value::Place::of([r.cells[v].value().unwrap_or(&missing)]));
                 let kept_keys: HashSet<RowKey> = rows.iter().map(|r| r.key.clone()).collect();
                 let mut kept = Table::new(self.table.columns().to_vec());
                 for r in self.table.rows() {
@@ -1041,7 +1042,10 @@ impl BarsBuilder {
                 }
                 self.table = kept;
                 if let Some(nothing) = nothing {
-                    self.spec.empty = Some(nothing);
+                    self.spec.empty = Some(match own {
+                        Some(own) if own.label() == nothing.label() => own,
+                        _ => nothing,
+                    });
                 }
             }
             let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
