@@ -74,7 +74,8 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let building = t.who("building", "Building").id();
-    let country = t.flags("country", "Country").id();
+    let country = t.flags("country", "Country");
+    let country = if options.country(CHOSEN.name).is_some() { country.optional() } else { country }.id();
     let place = t.text("place", "Place").id();
     let levels = t.text("levels", "Levels").id();
     let factories = t.figure("factories", "Factories", Format::Integer).id();

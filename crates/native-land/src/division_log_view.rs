@@ -101,7 +101,8 @@ pub fn division_log_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let division = t.who("division", "Division").id();
-    let country = t.flags("country", "Country").named().id();
+    let country = t.flags("country", "Country").named();
+    let country = if options.country(CHOSEN.name).is_some() { country.optional() } else { country }.id();
     let place = t.text("place", "Place").id();
     let event = t.status("event", "Event").id();
     let killer = t.flags("killer", "Removal").named().id();
