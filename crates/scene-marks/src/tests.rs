@@ -3995,3 +3995,48 @@ fn a_repaint_names_only_marks_whose_ink_changed_and_reads_their_bounds_through_s
     assert_eq!(live.painted_bounds(Key::of("cut")).map(|(rect, _)| rect), Some(Rect::new(10.0, 0.0, 15.0, 10.0)), "bounds stop at the clip");
     assert_eq!(live.painted_bounds(Key::of("absent")), None);
 }
+
+#[test]
+fn semantics_epoch_and_full_patch_track_structure_not_fraction() {
+    let mut b = SceneBuilder::new();
+    let row = b.slot(Key::of("row"), Transform::IDENTITY);
+    b.set_slot(row);
+    b.rect(Key::of("r"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+    b.art(Key::of("flag"), Rect::new(0.0, 0.0, 16.0, 10.0), ArtId(7), 1.0, Color::hex(0xffffff));
+    let mut scene = Scene::new();
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let epoch = scene.semantics_epoch();
+    let pick_before = scene.pick_epoch();
+    scene.set_fraction(0.5);
+    assert_eq!(scene.semantics_epoch(), epoch, "advancing animation fraction does not invalidate accessibility semantics");
+    assert!(scene.pick_epoch() >= pick_before);
+
+    scene.set_transform(Key::of("row"), Transform::translate(0.0, 24.0));
+    assert_ne!(scene.semantics_epoch(), epoch, "moving a slot invalidates accessibility geometry");
+
+    let mut presented = Presented::default();
+    presented.apply(&scene.patch());
+    assert!(scene.patch().is_empty(), "incremental patch is empty after drain");
+
+    let mut reattached = Presented::default();
+    reattached.apply(&scene.full_patch());
+    assert_eq!(reattached.draw_list(), presented.draw_list(), "full_patch reproduces the entire live scene for a new renderer");
+
+    let mut b2 = SceneBuilder::new();
+    b2.rect(Key::of("r"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+    scene.reconcile_from(&mut b2, Fades::NONE);
+    let _ = scene.patch();
+    let full = scene.full_patch();
+    assert!(full.records.iter().all(|rec| rec.kind != crate::record::kind::ART), "freed art records are cleared before full_patch upload");
+
+    let mut restored = Presented::default();
+    restored.apply(&full);
+    let mut b3 = SceneBuilder::new();
+    let row = b3.slot(Key::of("row"), Transform::translate(0.0, 24.0));
+    b3.set_slot(row);
+    b3.rect(Key::of("r"), Rect::new(0.0, 0.0, 20.0, 10.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+    b3.art(Key::of("flag"), Rect::new(0.0, 0.0, 16.0, 10.0), ArtId(7), 1.0, Color::hex(0xffffff));
+    scene.reconcile_from(&mut b3, Fades::NONE);
+    restored.apply(&scene.patch());
+    assert_eq!(restored.draw_list(), presented.draw_list(), "a returning mark reusing a cleared free slot uploads and renders on the restored renderer");
+}

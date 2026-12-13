@@ -118,6 +118,12 @@ pub struct Dataset {
 pub trait Fold: Send {
     fn hour(&mut self, at: &Hour<'_>);
 
+    fn step_into(&mut self, at: &Hour<'_>) {
+        self.hour(at);
+    }
+
+    fn finish_steps(&mut self) {}
+
     fn gap(&mut self, reason: &str);
 
     fn gap_at(&mut self, hour: i32, reason: &str) {

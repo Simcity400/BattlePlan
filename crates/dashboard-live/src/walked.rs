@@ -75,26 +75,52 @@ impl Walks {
         Walking { hours: self.hours.load(Ordering::Relaxed), checkpoints: self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner).len(), kept: *self.kept.lock().unwrap_or_else(PoisonError::into_inner) }
     }
 
+    pub fn clear_walks(&self) {
+        self.walks.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_walks(&self) -> usize {
+        self.walks.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    fn store_walk(&self, walk: Walk) {
+        let mut walks = self.walks.lock().unwrap_or_else(PoisonError::into_inner);
+        walks.retain(|held| !(held.name == walk.name && held.stretch == walk.stretch));
+        walks.push(walk);
+    }
+
     fn step(&self, walk: &mut Walk) {
         let (first, _) = walk.stretch;
         walk.at += 1;
-        walk.fold.hour(&Hour::without_tables(walk.at, walk.at == first));
-        walk.fold.settle();
+        walk.fold.step_into(&Hour::without_tables(walk.at, walk.at == first));
         self.hours.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn checkpoint(&self, walk: &Walk) {
+    fn flush(&self, walk: &mut Walk) {
+        walk.fold.finish_steps();
+        walk.fold.settle();
+    }
+
+    fn checkpoint(&self, walk: &mut Walk) {
         let (first, _) = walk.stretch;
         if (walk.at - first) % EVERY != EVERY - 1 {
             return;
         }
         let key = (walk.name.clone(), first, walk.at);
-        let mut checkpoints = self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner);
-        if checkpoints.contains_key(&key) {
-            return;
+        {
+            let checkpoints = self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner);
+            if checkpoints.contains_key(&key) {
+                return;
+            }
         }
+        self.flush(walk);
         let mut records: Records = Vec::new();
         if !walk.fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))) {
+            return;
+        }
+        let mut checkpoints = self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner);
+        if checkpoints.contains_key(&key) {
             return;
         }
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
@@ -110,13 +136,19 @@ impl Walks {
         checkpoints.insert(key, records);
     }
 
-    fn walk_to(&self, walk: &mut Walk, hour: i32) {
+    fn walk_to_until(&self, walk: &mut Walk, hour: i32, cancelled: impl Fn() -> bool) -> bool {
         let mut scratch = Vec::new();
+        let mut steps = 0u32;
         while walk.at < hour {
+            if steps & 0xff == 0 && cancelled() {
+                return false;
+            }
             self.step(walk);
             series_of(walk.fold.as_mut(), false, &mut scratch);
             self.checkpoint(walk);
+            steps = steps.wrapping_add(1);
         }
+        true
     }
 
     fn opened(&self, dataset: &'static Dataset, instance: &Instance, facts: &Facts, stretch: (i32, i32), hour: i32) -> Result<Walk, String> {
@@ -138,6 +170,10 @@ impl Walks {
     }
 
     pub fn state(&self, dataset: &'static Dataset, instance: &Instance, facts: &Facts, stretch: (i32, i32), hour: i32) -> Result<Arc<State>, String> {
+        self.state_until(dataset, instance, facts, stretch, hour, || false).map(|state| state.expect("uncancellable walk completes"))
+    }
+
+    pub fn state_until(&self, dataset: &'static Dataset, instance: &Instance, facts: &Facts, stretch: (i32, i32), hour: i32, cancelled: impl Fn() -> bool) -> Result<Option<Arc<State>>, String> {
         let name = instance.to_string();
         let held = {
             let mut walks = self.walks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -147,16 +183,35 @@ impl Walks {
             Some(walk) if walk.at <= hour => walk,
             _ => self.opened(dataset, instance, facts, stretch, hour)?,
         };
-        self.walk_to(&mut walk, hour);
-        let answer = match walk.fold.fault() {
-            Some(why) => Err(format!("{instance} could not be read at hour {hour}: {why}")),
-            None => Ok(walk.fold.state()),
+        let completed = self.walk_to_until(&mut walk, hour, cancelled);
+        let answer = if !completed {
+            Ok(None)
+        } else {
+            self.flush(&mut walk);
+            match walk.fold.fault() {
+                Some(why) => Err(format!("{instance} could not be read at hour {hour}: {why}")),
+                None => Ok(Some(walk.fold.state())),
+            }
         };
-        self.walks.lock().unwrap_or_else(PoisonError::into_inner).push(walk);
+        self.store_walk(walk);
         answer
     }
 
     pub fn timeline(&self, dataset: &'static Dataset, instance: &Instance, facts: &Facts, stretches: &[(u32, i32, i32)], from: i32, through: i32) -> Result<Vec<(i32, Vec<(u64, Held)>)>, String> {
+        self.timeline_until(dataset, instance, facts, stretches, from, through, || false)
+            .map(|rows| rows.expect("uncancellable timeline completes"))
+    }
+
+    pub fn timeline_until(
+        &self,
+        dataset: &'static Dataset,
+        instance: &Instance,
+        facts: &Facts,
+        stretches: &[(u32, i32, i32)],
+        from: i32,
+        through: i32,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
         let mut out = Vec::new();
         let mut decoder = Decoder::default();
         let mut population = Population::default();
@@ -171,16 +226,24 @@ impl Walks {
             Ok(())
         };
         let mut hour = from;
+        let mut steps = 0u32;
         while hour <= through {
+            if steps & 0xff == 0 && cancelled() {
+                return Ok(None);
+            }
             let at = stretches.partition_point(|&(_, _, last)| last < hour);
             match stretches.get(at).copied().filter(|&(_, first, _)| first <= hour) {
                 None => {
                     let end = stretches.get(at).map_or(through, |&(_, first, _)| first.saturating_sub(1)).min(through);
                     let fold = held.get_or_insert_with(|| (dataset.open)(instance, facts));
                     for gap in hour..=end {
+                        if steps & 0xff == 0 && cancelled() {
+                            return Ok(None);
+                        }
                         fold.gap_at(gap, GAP);
                         fold.settle();
                         settle(fold.as_mut(), gap, &mut bytes)?;
+                        steps = steps.wrapping_add(1);
                     }
                     hour = end.saturating_add(1);
                 }
@@ -200,22 +263,29 @@ impl Walks {
                             }
                         }
                     };
-                    if walk.at < hour - 1 {
-                        self.walk_to(&mut walk, hour - 1);
+                    if walk.at < hour - 1 && !self.walk_to_until(&mut walk, hour - 1, &cancelled) {
+                        self.store_walk(walk);
+                        return Ok(None);
                     }
                     if walk.at == hour {
                         settle(walk.fold.as_mut(), walk.at, &mut bytes)?;
                     }
                     while walk.at < end {
+                        if steps & 0xff == 0 && cancelled() {
+                            self.store_walk(walk);
+                            return Ok(None);
+                        }
                         self.step(&mut walk);
                         settle(walk.fold.as_mut(), walk.at, &mut bytes)?;
-                        self.checkpoint(&walk);
+                        self.checkpoint(&mut walk);
+                        steps = steps.wrapping_add(1);
                     }
+                    self.flush(&mut walk);
                     if let Some(why) = walk.fold.fault() {
                         return Err(format!("{instance} could not be read at hour {}: {why}", walk.at));
                     }
                     if end == through {
-                        self.walks.lock().unwrap_or_else(PoisonError::into_inner).push(walk);
+                        self.store_walk(walk);
                     } else {
                         held = Some(walk.fold);
                     }
@@ -223,7 +293,7 @@ impl Walks {
                 }
             }
         }
-        Ok(out)
+        Ok(Some(out))
     }
 }
 

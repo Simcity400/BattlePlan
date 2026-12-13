@@ -25,10 +25,10 @@ struct Counting {
     work: Mutex<Work>,
 }
 
-const FOLLOWED_BYTES: usize = 3 << 20;
-const FORMED_KEPT: usize = 16;
-const FORMED_BYTES: usize = 2 << 20;
-const FORMED_CACHE_BYTES: usize = 512 << 10;
+const FOLLOWED_BYTES: usize = 10 << 20;
+const FORMED_KEPT: usize = 64;
+const FORMED_BYTES: usize = 8 << 20;
+const FORMED_CACHE_BYTES: usize = 2 << 20;
 
 struct KeptForm {
     instance: Instance,
@@ -174,6 +174,7 @@ impl OnReader {
         kept.followed.clear();
         kept.formed.clear();
         kept.countries = None;
+        self.walks.clear_walks();
     }
 
     pub fn standings_bytes(&self) -> usize {
@@ -237,12 +238,16 @@ impl OnReader {
         if hour > through { Err(Refusal::Beyond { through }) } else { Ok(()) }
     }
 
-    fn walked(&self, dataset: &'static dataset::Dataset, instance: &Instance, hour: i32) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+    fn walked(&self, dataset: &'static dataset::Dataset, instance: &Instance, hour: i32, asked: &Generation, generation: u64) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
         let Some(stretch) = self.line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last) else {
             return Err(refused(UNREADABLE, format!("{instance} was asked at hour {hour}, outside every stretch of its line")));
         };
         self.reached(hour)?;
-        self.walks.state(dataset, instance, &self.facts, (stretch.first, stretch.last), hour).map(|state| (state, crate::live::Standing::Complete)).map_err(|why| refused(UNREADABLE, why))
+        match self.walks.state_until(dataset, instance, &self.facts, (stretch.first, stretch.last), hour, || asked.load() != generation) {
+            Ok(Some(state)) => Ok((state, crate::live::Standing::Complete)),
+            Ok(None) => Err(Refusal::Cancelled),
+            Err(why) => Err(refused(UNREADABLE, why)),
+        }
     }
 
     pub fn counts(&self) -> Counts {
@@ -311,7 +316,10 @@ impl OnReader {
     }
 
     pub fn answer(&self, asks: &[Ask], asked: &Generation, deadline: Option<Instant>, registered: fn(&str) -> Option<Registration>) -> Vec<Answered> {
-        let generation = asked.load();
+        self.answer_for(asks, asked, asked.load(), deadline, registered)
+    }
+
+    pub(crate) fn answer_for(&self, asks: &[Ask], asked: &Generation, generation: u64, deadline: Option<Instant>, registered: fn(&str) -> Option<Registration>) -> Vec<Answered> {
         let here = self.at(0);
         let frontier = self.frontier();
         let mut out: Vec<Option<Answered>> = asks.iter().map(|_| None).collect();
@@ -351,7 +359,7 @@ impl OnReader {
                 at.iter().for_each(|&index| out[index] = Some((Err(Refusal::Cancelled), None)));
                 continue;
             }
-            let answered = self.hour(asks, &ways, &at, hour, asked, deadline);
+            let answered = self.hour(asks, &ways, &at, hour, asked, generation, deadline);
             for (index, answer) in at.into_iter().zip(answered) {
                 out[index] = Some((answer.map(|(state, standing)| Answer { at: asks[index].at, generation, standing, sampled: None, frontier: (frontier.live && hour == frontier.through).then_some(frontier.through), state }), None));
             }
@@ -359,7 +367,7 @@ impl OnReader {
         out.into_iter().map(|answer| answer.unwrap_or_else(|| (Err(refused(UNREADABLE, "no answer was made".to_owned())), None))).collect()
     }
 
-    fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
+    fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, generation: u64, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
         let reading = self.at(hour);
         let before = self.before(hour);
         let countries = back::countries();
@@ -776,13 +784,35 @@ impl OnReader {
         for (position, res) in form_results {
             out[position] = res;
         }
-        for &(position, dataset) in &walked {
-            let instance = &asks[at[position]].instance;
-            out[position] = guarded(|| self.walked(dataset, instance, hour)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+        if walked.len() > 1 {
+            let results = self.reader.spread(walked, |(position, dataset)| {
+                let instance = &asks[at[position]].instance;
+                let res = guarded(|| self.walked(dataset, instance, hour, asked, generation)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+                (position, res)
+            });
+            for (position, res) in results {
+                out[position] = res;
+            }
+        } else {
+            for (position, dataset) in walked {
+                let instance = &asks[at[position]].instance;
+                out[position] = guarded(|| self.walked(dataset, instance, hour, asked, generation)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+            }
         }
-        for (position, registration) in series {
-            let instance = &asks[at[position]].instance;
-            out[position] = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+        if series.len() > 1 {
+            let results = self.reader.spread(series, |(position, registration)| {
+                let instance = &asks[at[position]].instance;
+                let res = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+                (position, res)
+            });
+            for (position, res) in results {
+                out[position] = res;
+            }
+        } else {
+            for (position, registration) in series {
+                let instance = &asks[at[position]].instance;
+                out[position] = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+            }
         }
         out
     }

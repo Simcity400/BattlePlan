@@ -115,10 +115,35 @@ fn charted(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    let held = model.markers.len();
-    let now = markers(options, slice, beside, hour);
-    if now.markers.len() != held {
-        return Err(views::not_recorded(RESTEPPED));
+    let base = model.hour();
+    let marker_moved = if hour < base {
+        true
+    } else if series::single_country_tag(options).is_none() {
+        false
+    } else {
+        let gov_moved = match series::log_window(beside, &GOVERNMENT_CHANGES, hour) {
+            LogWindow::Page(page) => page.rows.iter().any(|row| {
+                row.occurrence
+                    .cells
+                    .get(COL_DATE)
+                    .and_then(series::int_cell)
+                    .and_then(|at| i32::try_from(at).ok())
+                    .is_some_and(|at| at > base && at <= hour)
+            }),
+            _ => false,
+        };
+        let ruling_moved = match beside.window(&RULING_PARTIES) {
+            Some(WindowSide::Read(ruling)) => ruling.window.gains(Some(base), hour, |g| !g.is_empty()),
+            _ => false,
+        };
+        gov_moved || ruling_moved
+    };
+    if marker_moved {
+        let held = model.markers.len();
+        let now = markers(options, slice, beside, hour);
+        if now.markers.len() != held {
+            return Err(views::not_recorded(RESTEPPED));
+        }
     }
     series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
 }

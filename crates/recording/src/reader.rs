@@ -18,7 +18,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub const ASSIGNED: Limits = Limits { epoch_cache: 5 << 20, materialised: 2 << 20 };
+    pub const ASSIGNED: Limits = Limits { epoch_cache: 12 << 20, materialised: 6 << 20 };
 }
 
 impl Default for Limits {

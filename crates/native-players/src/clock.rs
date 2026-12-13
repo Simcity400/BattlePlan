@@ -92,50 +92,50 @@ impl Stretch {
         }
     }
 
-    fn count(&mut self, changes: &[ClockChangeHour<'_>]) {
-        for at in changes {
-            match at.change.control {
-                ClockControl::Pause if at.change.paused => self.pauses += 1,
-                ClockControl::Pause => {}
-                ClockControl::Speed => self.speed_changes += 1,
-            }
+    fn count_one(&mut self, at: &ClockChangeHour<'_>) {
+        match at.change.control {
+            ClockControl::Pause if at.change.paused => self.pauses += 1,
+            ClockControl::Pause => {}
+            ClockControl::Speed => self.speed_changes += 1,
         }
     }
 
-    fn absorb(&mut self, hour: i32, readings: &[ClockReading]) {
-        for reading in readings {
-            self.speedless |= !reading.controls;
-            self.speedful |= reading.controls;
-            match self.regions.get_mut(&reading.timeline) {
-                Some(region) => {
-                    let continuous = reading.from_qpc == region.to_qpc
-                        && i64::from(hour) <= i64::from(region.last_hour) + 1;
-                    region.last_hour = region.last_hour.max(hour);
-                    region.from_qpc = region.from_qpc.min(reading.from_qpc);
-                    region.to_qpc = region.to_qpc.max(reading.to_qpc);
-                    region.complete &= reading.complete && continuous;
-                }
-                None => {
-                    self.regions.insert(
-                        reading.timeline,
-                        TimelineRegion {
-                            session: reading.session,
-                            first_hour: hour,
-                            last_hour: hour,
-                            from_qpc: reading.from_qpc,
-                            to_qpc: reading.to_qpc,
-                            complete: reading.complete,
-                        },
-                    );
-                }
+    fn absorb_one(&mut self, hour: i32, reading: &ClockReading) {
+        self.speedless |= !reading.controls;
+        self.speedful |= reading.controls;
+        match self.regions.get_mut(&reading.timeline) {
+            Some(region) => {
+                let continuous = reading.from_qpc == region.to_qpc
+                    && i64::from(hour) <= i64::from(region.last_hour) + 1;
+                region.last_hour = region.last_hour.max(hour);
+                region.from_qpc = region.from_qpc.min(reading.from_qpc);
+                region.to_qpc = region.to_qpc.max(reading.to_qpc);
+                region.complete &= reading.complete && continuous;
             }
-            let (recorded, playing) = self.clocks.entry(reading.frequency).or_insert((0, Some(0)));
-            *recorded = recorded.saturating_add(reading.recorded_ticks);
-            *playing = playing.zip(reading.playing_ticks).map(|(a, b)| a.saturating_add(b));
+            None => {
+                self.regions.insert(
+                    reading.timeline,
+                    TimelineRegion {
+                        session: reading.session,
+                        first_hour: hour,
+                        last_hour: hour,
+                        from_qpc: reading.from_qpc,
+                        to_qpc: reading.to_qpc,
+                        complete: reading.complete,
+                    },
+                );
+            }
         }
+        let (recorded, playing) = self.clocks.entry(reading.frequency).or_insert((0, Some(0)));
+        *recorded = recorded.saturating_add(reading.recorded_ticks);
+        *playing = playing.zip(reading.playing_ticks).map(|(a, b)| a.saturating_add(b));
     }
 
     fn check_continuity(&self, at_hour: i32) -> Result<bool, &'static str> {
+        if self.regions.len() == 1 {
+            let region = self.regions.values().next().expect("single region");
+            return Ok(region.complete && region.first_hour <= self.first_hour && region.last_hour >= at_hour);
+        }
         let mut regions: Vec<TimelineRegion> = self.regions.values().copied().collect();
         regions.sort_unstable_by_key(|r| (r.session, r.from_qpc));
         let mut continuous = true;
@@ -296,6 +296,9 @@ struct ClockFold {
     commands: Arc<Commands>,
     stretch: Option<Stretch>,
     shown: Shown<i32>,
+    complete_text: Text,
+    incomplete_text: Text,
+    pending_hour: Option<i32>,
 }
 
 impl ClockFold {
@@ -309,10 +312,18 @@ impl ClockFold {
             Column::new(SPEED_CHANGES.key, SPEED_CHANGES.label).format(Format::Integer),
             Column::new(COVERAGE.key, COVERAGE.label),
         ];
-        Self { commands, stretch: None, shown: Shown::new(columns) }
+        Self {
+            commands,
+            stretch: None,
+            shown: Shown::new(columns),
+            complete_text: Text::new("Complete").expect("non-empty coverage text"),
+            incomplete_text: Text::new("Incomplete").expect("non-empty coverage text"),
+            pending_hour: None,
+        }
     }
 
     fn withhold(&mut self, why: &str) {
+        self.pending_hour = None;
         self.shown.clear();
         self.shown.refuse(Some(Arc::from(why)));
     }
@@ -320,7 +331,13 @@ impl ClockFold {
 
 impl Fold for ClockFold {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.step_into(at);
+        self.finish_steps();
+    }
+
+    fn step_into(&mut self, at: &Hour<'_>) {
         if let Some(why) = self.commands.unavailable_reason().map(Arc::from) {
+            self.pending_hour = None;
             self.stretch = None;
             self.shown.clear();
             self.shown.refuse(Some(why));
@@ -335,15 +352,20 @@ impl Fold for ClockFold {
             self.shown.clear();
             self.stretch = Some(Stretch::new(at.hour));
         }
-        let readings = self.commands.clock(at.hour);
         let stretch = self.stretch.as_mut().expect("stretch initialised");
-        stretch.absorb(at.hour, &readings);
-        stretch.count(&self.commands.clock_changes(at.hour));
+        self.commands.for_each_clock(at.hour, |reading| stretch.absorb_one(at.hour, &reading));
+        self.commands.for_each_clock_change(at.hour, |change| stretch.count_one(&change));
+        self.pending_hour = Some(at.hour);
+    }
+
+    fn finish_steps(&mut self) {
+        let Some(at_hour) = self.pending_hour.take() else { return };
+        let Some(stretch) = self.stretch.as_ref() else { return };
         if stretch.regions.is_empty() {
             self.withhold(NO_CLOCK_YET_REASON);
             return;
         }
-        let complete = match stretch.check_continuity(at.hour) {
+        let complete = match stretch.check_continuity(at_hour) {
             Ok(complete) => complete,
             Err(why) => {
                 self.withhold(why);
@@ -379,10 +401,10 @@ impl Fold for ClockFold {
             (not_recorded.clone(), not_recorded)
         };
         let coverage = Cell::Text(if complete {
-            TextValue::Known(Text::new("Complete").expect("non-empty coverage text"))
+            TextValue::Known(self.complete_text.clone())
         } else {
             TextValue::Partial {
-                text: Text::new("Incomplete").expect("non-empty coverage text"),
+                text: self.incomplete_text.clone(),
                 reason: reason(INCOMPLETE_WARNING),
                 bound: Bound::Partial,
             }
@@ -457,6 +479,7 @@ impl Fold for ClockFold {
         self.shown.import(handover::SHOWN, records)?;
         let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over campaign clock holds no stretch".to_owned())?;
         self.stretch = handover::read("campaign clock", own, |r| r.opt(take_stretch))?;
+        self.pending_hour = None;
         Ok(())
     }
 }

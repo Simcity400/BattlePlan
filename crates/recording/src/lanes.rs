@@ -595,7 +595,7 @@ impl Lanes {
             }
         }
         self.shed(cap, |followed| followed == Some(Follow::Own));
-        let own_cap = cap.min(1536 << 10);
+        let own_cap = cap.min(4 << 20);
         if self.own > own_cap {
             let tick = self.tick;
             for (.., key) in self.order(|lane| lane.own > 0) {

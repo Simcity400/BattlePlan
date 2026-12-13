@@ -148,3 +148,15 @@ fn unknown_holders_make_every_group_unavailable_with_the_reason() {
     let held = Memberships::assemble(&[], &Tenures::unavailable("holders were not read"));
     assert_eq!(tags(held.members(Of::Humans, Counted::AtHour, 0)), Err("Country groups are not known: holders were not read".to_owned()));
 }
+
+#[test]
+fn valid_range_spans_between_membership_transitions() {
+    let held = campaign();
+    let (lo, hi) = held.valid_range(20);
+    assert!(lo <= 20 && 20 <= hi, "valid_range contains the queried hour: ({lo}, {hi})");
+    assert!(hi > lo, "quiet periods span multiple hours instead of invalidating every hour: ({lo}, {hi})");
+    let at_20 = tags(held.members(Of::Faction(900), Counted::AtHour, 20));
+    for hour in lo..=hi {
+        assert_eq!(tags(held.members(Of::Faction(900), Counted::AtHour, hour)), at_20, "faction membership is constant across valid_range at hour {hour}");
+    }
+}

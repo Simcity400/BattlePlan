@@ -171,6 +171,12 @@ pub struct Observation {
 
 impl Observation {
     fn counts_at(&self, hour: i32) -> (Counts, bool) {
+        let (Some(first), Some(last)) = (self.counts.first(), self.counts.last()) else {
+            return (Counts::default(), false);
+        };
+        if hour < first.hour || hour > last.hour {
+            return (Counts::default(), false);
+        }
         match self.counts.binary_search_by_key(&hour, |entry| entry.hour) {
             Ok(at) => (self.counts[at].counts, self.counts[at].incomplete),
             Err(_) => (Counts::default(), false),
@@ -278,6 +284,15 @@ impl Timing {
     }
 }
 
+#[derive(Clone, Copy)]
+struct HourSpans {
+    from: usize,
+    to: usize,
+    from_qpc: u64,
+    to_qpc: u64,
+    unknown_hour: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Timeline {
     hours: (i32, i32),
@@ -325,14 +340,8 @@ impl Timeline {
     }
 
     fn clock(&self, timeline: u32, hour: i32) -> Option<ClockReading> {
-        if !self.contains(hour) || self.frequency == 0 {
-            return None;
-        }
-        let from = self.spans.partition_point(|span| span.hour < hour);
-        let to = self.spans.partition_point(|span| span.hour <= hour);
-        if from >= to {
-            return None;
-        }
+        let bounds = self.hour_spans(hour)?;
+        let (from, to) = (bounds.from, bounds.to);
         let start = &self.spans[from];
         let end = &self.spans[to - 1];
         let missing = |at: usize| {
@@ -356,18 +365,47 @@ impl Timeline {
         })
     }
 
-    fn measure(&self, hour: i32, from_qpc: u64, to_qpc: u64) -> Option<Ticks> {
-        if !self.contains(hour) || from_qpc >= to_qpc || self.frequency == 0 {
+    fn hour_spans(&self, hour: i32) -> Option<HourSpans> {
+        if !self.contains(hour) || self.frequency == 0 {
             return None;
         }
-        let from = self
-            .spans
-            .partition_point(|span| span.hour < hour)
-            .max(self.spans.partition_point(|span| span.to_qpc <= from_qpc));
-        let to = self
-            .spans
-            .partition_point(|span| span.hour <= hour)
-            .min(self.spans.partition_point(|span| span.from_qpc < to_qpc));
+        let from = self.spans.partition_point(|span| span.hour < hour);
+        let first = self.spans.get(from)?;
+        if first.hour != hour {
+            return None;
+        }
+        let mut to = from + 1;
+        while to < self.spans.len() && self.spans[to].hour == hour && to - from < 8 {
+            to += 1;
+        }
+        if to < self.spans.len() && self.spans[to].hour == hour {
+            to += self.spans[to..].partition_point(|span| span.hour <= hour);
+        }
+        let unknown_hour = !self.unknown_hours.is_empty() && self.unknown_hours.binary_search(&hour).is_ok();
+        Some(HourSpans {
+            from,
+            to,
+            from_qpc: first.from_qpc,
+            to_qpc: self.spans[to - 1].to_qpc,
+            unknown_hour,
+        })
+    }
+
+    fn measure_in(&self, bounds: &HourSpans, from_qpc: u64, to_qpc: u64) -> Option<Ticks> {
+        if from_qpc >= to_qpc || to_qpc <= bounds.from_qpc || from_qpc >= bounds.to_qpc {
+            return None;
+        }
+        let sub = &self.spans[bounds.from..bounds.to];
+        let from = if from_qpc < bounds.from_qpc {
+            bounds.from
+        } else {
+            bounds.from + sub.partition_point(|span| span.to_qpc <= from_qpc)
+        };
+        let to = if to_qpc > bounds.to_qpc {
+            bounds.to
+        } else {
+            bounds.from + sub.partition_point(|span| span.from_qpc < to_qpc)
+        };
         if from >= to {
             return None;
         }
@@ -385,12 +423,12 @@ impl Timeline {
         let present = self.timing.recorded[to] - self.timing.recorded[from] - before - after;
         let complete = self.timing.faults[to] == self.timing.faults[from]
             && self.timing.gaps[to] == self.timing.gaps[from + 1]
-            && self.unknown_hours.binary_search(&hour).is_err();
+            && !bounds.unknown_hour;
         Some(Ticks { ticks, present, frequency: self.frequency, complete })
     }
 
     fn paused_unknown(&self, hour: i32) -> bool {
-        self.paused_unknown_hours.binary_search(&hour).is_ok()
+        !self.paused_unknown_hours.is_empty() && self.paused_unknown_hours.binary_search(&hour).is_ok()
     }
 
     fn memory_bytes(&self) -> usize {
@@ -683,8 +721,7 @@ impl Commands {
         inner.covered.get(at).is_some_and(|&(start, end)| start <= hour && hour <= end)
     }
 
-    pub fn placement(&self, raw: u32, hour: i32) -> Result<u32, &str> {
-        let placements = self.inner().placements.at(hour);
+    fn placement_in<'a>(placements: &'a Placements, raw: u32, hour: i32) -> Result<u32, &'a str> {
         let Ok(entry) = placements.binary_search_by_key(&raw, |(id, _)| *id) else {
             return Err(NO_COUNTRY_LINKS);
         };
@@ -697,40 +734,75 @@ impl Commands {
         }
     }
 
+    pub fn placement(&self, raw: u32, hour: i32) -> Result<u32, &str> {
+        Self::placement_in(self.inner().placements.at(hour), raw, hour)
+    }
+
+    fn country_in<'a>(placements: &'a Placements, raw: u32, tag: Option<&'a str>, hour: i32) -> ActorCountry<'a> {
+        if raw == 0 {
+            return match tag {
+                Some(_) => ActorCountry::Unplaced { raw: 0, tag, reason: ZERO_COUNTRY_REF },
+                None => ActorCountry::Observer,
+            };
+        }
+        match Self::placement_in(placements, raw, hour) {
+            Ok(slot) => ActorCountry::Placed { slot, tag },
+            Err(reason) => ActorCountry::Unplaced { raw, tag, reason },
+        }
+    }
+
     fn actor_country<'a>(&'a self, obs: &'a Observation, hour: i32) -> ActorCountry<'a> {
         self.country_of(obs.country, obs.tag.as_deref(), hour)
     }
 
-    pub fn clock(&self, hour: i32) -> Vec<ClockReading> {
-        let mut out = Vec::new();
+    pub fn for_each_clock(&self, hour: i32, mut f: impl FnMut(ClockReading)) {
         for (index, timeline) in self.inner().timelines.iter().enumerate() {
             if let Some(reading) = timeline.clock(u32::try_from(index).unwrap_or(u32::MAX), hour) {
-                out.push(reading);
+                f(reading);
             }
         }
+    }
+
+    pub fn clock(&self, hour: i32) -> Vec<ClockReading> {
+        let mut out = Vec::new();
+        self.for_each_clock(hour, |reading| out.push(reading));
         out
     }
 
-    pub fn clock_changes(&self, hour: i32) -> Vec<ClockChangeHour<'_>> {
-        let mut out = Vec::new();
-        for (index, timeline) in self.inner().timelines.iter().enumerate() {
-            if !timeline.contains(hour) || timeline.frequency == 0 {
+    pub fn for_each_clock_change<'a>(&'a self, hour: i32, mut f: impl FnMut(ClockChangeHour<'a>)) {
+        let inner = self.inner();
+        let mut placements: Option<&'a Placements> = None;
+        for (index, timeline) in inner.timelines.iter().enumerate() {
+            if !timeline.contains(hour) || timeline.frequency == 0 || timeline.clock.is_empty() {
+                continue;
+            }
+            let from = timeline.clock.partition_point(|change| change.hour < hour);
+            let to = from + timeline.clock[from..].partition_point(|change| change.hour <= hour);
+            if from >= to {
                 continue;
             }
             let start = timeline.spans.first().map_or(0, |span| span.from_qpc);
-            let from = timeline.clock.partition_point(|change| change.hour < hour);
-            let to = timeline.clock.partition_point(|change| change.hour <= hour);
+            let tl_id = u32::try_from(index).unwrap_or(u32::MAX);
             for change in &timeline.clock[from..to] {
-                out.push(ClockChangeHour {
-                    timeline: u32::try_from(index).unwrap_or(u32::MAX),
+                let country = change.by.as_ref().and_then(|by| by.country).map(|raw| {
+                    let held = *placements.get_or_insert_with(|| inner.placements.at(hour));
+                    Self::country_in(held, raw, None, hour)
+                });
+                f(ClockChangeHour {
+                    timeline: tl_id,
                     session: timeline.session,
                     change,
                     into_session: Ticks { ticks: u128::from(change.qpc.saturating_sub(start)), present: u128::from(change.qpc.saturating_sub(start)), frequency: timeline.frequency, complete: change.complete },
-                    country: change.by.as_ref().and_then(|by| by.country).map(|raw| self.country_of(raw, None, hour)),
+                    country,
                     controls: timeline.controls,
                 });
             }
         }
+    }
+
+    pub fn clock_changes(&self, hour: i32) -> Vec<ClockChangeHour<'_>> {
+        let mut out = Vec::new();
+        self.for_each_clock_change(hour, |change| out.push(change));
         out
     }
 
@@ -747,29 +819,32 @@ impl Commands {
         }
     }
 
-    pub fn actors(&self, hour: i32) -> Vec<ActorHour<'_>> {
-        let mut out = Vec::new();
-        for (index, timeline) in self.inner().timelines.iter().enumerate() {
+    pub fn for_each_actor<'a>(&'a self, hour: i32, mut f: impl FnMut(ActorHour<'a>)) {
+        let inner = self.inner();
+        let mut placements: Option<&'a Placements> = None;
+        for (index, timeline) in inner.timelines.iter().enumerate() {
             if !timeline.contains(hour) {
                 continue;
             }
             let tl_id = u32::try_from(index).unwrap_or(u32::MAX);
             let pause_unknown_hour = timeline.paused_unknown(hour);
+            let hour_spans = timeline.hour_spans(hour);
             for actor in &timeline.actors {
                 for obs in &actor.observations {
-                    let unpaused = timeline.measure(hour, obs.at_qpc, obs.end_qpc);
+                    let unpaused = hour_spans.as_ref().and_then(|b| timeline.measure_in(b, obs.at_qpc, obs.end_qpc));
                     let (counts, counts_incomplete) = obs.counts_at(hour);
                     if unpaused.is_none() && counts.is_empty() && !counts_incomplete {
                         continue;
                     }
-                    out.push(ActorHour {
+                    let held = *placements.get_or_insert_with(|| inner.placements.at(hour));
+                    f(ActorHour {
                         timeline: tl_id,
                         session: timeline.session,
                         actor: actor.actor,
                         player_id: actor.player_id.as_str(),
                         player: obs.player,
                         player_name: &obs.name,
-                        country: self.actor_country(obs, hour),
+                        country: Self::country_in(held, obs.country, obs.tag.as_deref(), hour),
                         counts,
                         counts_incomplete,
                         unpaused,
@@ -778,7 +853,110 @@ impl Commands {
                 }
             }
         }
+    }
+
+    pub fn actors(&self, hour: i32) -> Vec<ActorHour<'_>> {
+        let mut out = Vec::new();
+        self.for_each_actor(hour, |entry| out.push(entry));
         out
+    }
+
+    pub fn for_each_country_apm<'a>(&'a self, hour: i32, mut f: impl FnMut(CountryKey<'a>, Counts, bool, &[Ticks], bool)) {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        enum Key {
+            Placed(u32),
+            Unplaced(u32),
+        }
+        struct Acc<'a> {
+            key: Key,
+            country: CountryKey<'a>,
+            counts: Counts,
+            counts_incomplete: bool,
+            unpaused: Vec<Ticks>,
+            pause_unknown: bool,
+            ranges: Vec<(u64, u64)>,
+        }
+        let inner = self.inner();
+        let mut placements: Option<&'a Placements> = None;
+        let mut entries: Vec<Acc<'a>> = Vec::new();
+        let mut index: std::collections::HashMap<Key, usize> = std::collections::HashMap::new();
+        for timeline in &inner.timelines {
+            if !timeline.contains(hour) {
+                continue;
+            }
+            let pause_unknown_hour = timeline.paused_unknown(hour);
+            let hour_spans = timeline.hour_spans(hour);
+            for actor in &timeline.actors {
+                for obs in &actor.observations {
+                    let unpaused = hour_spans.as_ref().and_then(|b| timeline.measure_in(b, obs.at_qpc, obs.end_qpc));
+                    let (counts, counts_incomplete) = obs.counts_at(hour);
+                    if unpaused.is_none() && counts.is_empty() && !counts_incomplete {
+                        continue;
+                    }
+                    let held = *placements.get_or_insert_with(|| inner.placements.at(hour));
+                    let (group_key, country_key) = match Self::country_in(held, obs.country, obs.tag.as_deref(), hour) {
+                        ActorCountry::Observer => continue,
+                        ActorCountry::Placed { slot, tag } => (Key::Placed(slot), CountryKey::Placed { slot, tag }),
+                        ActorCountry::Unplaced { raw, tag, reason } => (Key::Unplaced(raw), CountryKey::Unplaced { raw, tag, reason }),
+                    };
+                    let idx = *index.entry(group_key).or_insert_with(|| {
+                        let idx = entries.len();
+                        entries.push(Acc {
+                            key: group_key,
+                            country: country_key,
+                            counts: Counts::default(),
+                            counts_incomplete: false,
+                            unpaused: Vec::new(),
+                            pause_unknown: false,
+                            ranges: Vec::new(),
+                        });
+                        idx
+                    });
+                    let entry = &mut entries[idx];
+                    if let (CountryKey::Placed { tag: held, .. }, CountryKey::Placed { tag: Some(tag), .. }) = (&mut entry.country, country_key)
+                        && held.is_none()
+                    {
+                        *held = Some(tag);
+                    }
+                    entry.counts.add(counts);
+                    entry.counts_incomplete |= counts_incomplete;
+                    if unpaused.is_some() {
+                        entry.ranges.push((obs.at_qpc, obs.end_qpc));
+                    }
+                }
+            }
+            if let Some(bounds) = hour_spans.as_ref() {
+                for entry in &mut entries {
+                    if entry.ranges.is_empty() {
+                        continue;
+                    }
+                    if entry.ranges.len() > 1 {
+                        merge_intervals(&mut entry.ranges);
+                    }
+                    let mut total_ticks = 0u128;
+                    let mut total_present = 0u128;
+                    let mut complete = true;
+                    let mut measured_any = false;
+                    for &(from, to) in &entry.ranges {
+                        if let Some(measured) = timeline.measure_in(bounds, from, to) {
+                            total_ticks += measured.ticks;
+                            total_present += measured.present;
+                            complete &= measured.complete;
+                            measured_any = true;
+                        }
+                    }
+                    entry.ranges.clear();
+                    if measured_any {
+                        entry.unpaused.push(Ticks { ticks: total_ticks, present: total_present, frequency: timeline.frequency, complete });
+                        entry.pause_unknown |= pause_unknown_hour;
+                    }
+                }
+            }
+        }
+        entries.sort_unstable_by_key(|e| e.key);
+        for entry in entries {
+            f(entry.country, entry.counts, entry.counts_incomplete, &entry.unpaused, entry.pause_unknown);
+        }
     }
 
     pub fn countries(&self, hour: i32) -> Vec<CountryHour<'_>> {
@@ -801,10 +979,11 @@ impl Commands {
                 continue;
             }
             let pause_unknown_hour = timeline.paused_unknown(hour);
+            let hour_spans = timeline.hour_spans(hour);
             let mut intervals: BTreeMap<Key, Vec<(u64, u64)>> = BTreeMap::new();
             for actor in &timeline.actors {
                 for obs in &actor.observations {
-                    let unpaused = timeline.measure(hour, obs.at_qpc, obs.end_qpc);
+                    let unpaused = hour_spans.as_ref().and_then(|b| timeline.measure_in(b, obs.at_qpc, obs.end_qpc));
                     let (counts, counts_incomplete) = obs.counts_at(hour);
                     if unpaused.is_none() && counts.is_empty() && !counts_incomplete {
                         continue;
@@ -835,23 +1014,25 @@ impl Commands {
                     }
                 }
             }
-            for (group_key, mut ranges) in intervals {
-                merge_intervals(&mut ranges);
-                let mut total_ticks = 0u128;
-                let mut total_present = 0u128;
-                let mut complete = true;
-                let mut measured_any = false;
-                for (from, to) in ranges {
-                    if let Some(measured) = timeline.measure(hour, from, to) {
-                        total_ticks += measured.ticks;
-                        total_present += measured.present;
-                        complete &= measured.complete;
-                        measured_any = true;
+            if let Some(bounds) = hour_spans.as_ref() {
+                for (group_key, mut ranges) in intervals {
+                    merge_intervals(&mut ranges);
+                    let mut total_ticks = 0u128;
+                    let mut total_present = 0u128;
+                    let mut complete = true;
+                    let mut measured_any = false;
+                    for (from, to) in ranges {
+                        if let Some(measured) = timeline.measure_in(bounds, from, to) {
+                            total_ticks += measured.ticks;
+                            total_present += measured.present;
+                            complete &= measured.complete;
+                            measured_any = true;
+                        }
                     }
-                }
-                if measured_any && let Some(entry) = by_country.get_mut(&group_key) {
-                    entry.unpaused.push(Ticks { ticks: total_ticks, present: total_present, frequency: timeline.frequency, complete });
-                    entry.pause_unknown |= pause_unknown_hour;
+                    if measured_any && let Some(entry) = by_country.get_mut(&group_key) {
+                        entry.unpaused.push(Ticks { ticks: total_ticks, present: total_present, frequency: timeline.frequency, complete });
+                        entry.pause_unknown |= pause_unknown_hour;
+                    }
                 }
             }
         }
@@ -1086,5 +1267,40 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(lazy.recorded());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn zero_duration_incomplete_span_at_boundary_does_not_contaminate_following_complete_span() {
+        let t = TimelineInput {
+            hours: (100, 100),
+            session: 1,
+            capture: 1,
+            world: 1,
+            frequency: 1,
+            spans: vec![
+                span(100, 100, 100, false, false),
+                span(100, 200, 100, false, true),
+            ],
+            actors: vec![ActorTimeline {
+                actor: 1,
+                player_id: "p1".into(),
+                observations: vec![Observation {
+                    at_qpc: 100,
+                    end_qpc: 200,
+                    country: 300,
+                    player: 1,
+                    tag: Some("KRR".into()),
+                    name: PlayerName::Set("Vexil".into()),
+                    counts: vec![],
+                }],
+            }],
+            unknown_hours: vec![],
+            paused_unknown_hours: vec![],
+            clock: vec![],
+        };
+        let commands = Commands::new(true, vec![t], vec![(300, vec![(100, Placement::Placed(5))])]);
+        let countries = commands.countries(100);
+        assert_eq!(countries.len(), 1);
+        assert_eq!(countries[0].unpaused, vec![Ticks { ticks: 100, present: 100, frequency: 1, complete: true }]);
     }
 }

@@ -175,6 +175,21 @@ impl Side {
     pub fn floating(&self) -> bool {
         self.float != Float::Docked
     }
+
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.range == other.range
+            && self.shown == other.shown
+            && self.float == other.float
+            && self.campaign == other.campaign
+            && self.nav == other.nav
+            && self.tint_at.is_some() == other.tint_at.is_some()
+            && self.map_current == other.map_current
+            && self.analytics_open == other.analytics_open
+            && self.pages == other.pages
+            && self.library == other.library
+            && self.settings_current == other.settings_current
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -367,8 +382,13 @@ pub struct Model {
 
 impl Model {
     pub fn same_layout(&self, other: &Self) -> bool {
+        let same_side = match (&self.side, &other.side) {
+            (Some(a), Some(b)) => a.same_layout(b),
+            (None, None) => true,
+            _ => false,
+        };
         self.location == other.location
-            && self.side == other.side
+            && same_side
             && self.narrow == other.narrow
             && self.bar == other.bar
             && self.timeline.is_some() == other.timeline.is_some()
@@ -474,4 +494,29 @@ pub fn half(value: f32) -> f32 {
 
 pub fn mid(a: f32, b: f32) -> f32 {
     f32::midpoint(a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_layout_ignores_sidebar_tint_slide_position() {
+        let make = |tint_at: Option<f32>| Side {
+            width: 220.0,
+            range: (180.0, 320.0),
+            shown: 1.0,
+            float: Float::Docked,
+            campaign: None,
+            nav: true,
+            tint_at,
+            map_current: false,
+            analytics_open: true,
+            pages: vec![],
+            library: vec![],
+            settings_current: false,
+        };
+        assert!(make(Some(12.0)).same_layout(&make(Some(64.0))), "sliding tint_at keeps the sidebar layout cached");
+        assert!(!make(None).same_layout(&make(Some(12.0))), "showing or hiding tint_at still invalidates layout");
+    }
 }

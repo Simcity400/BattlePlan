@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
-use dataset::commands::{ActorCountry, ActorHour, Commands, CountryHour, CountryKey, Counts, PlayerName, Ticks};
+use dataset::commands::{ActorCountry, ActorHour, Commands, CountryKey, Counts, PlayerName, Ticks};
 use dataset::handover;
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
@@ -233,10 +233,6 @@ struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    fn country(entry: &'a CountryHour<'_>) -> Self {
-        Self { counts: entry.counts, counts_incomplete: entry.counts_incomplete, unpaused: &entry.unpaused, pause_unknown: entry.pause_unknown }
-    }
-
     fn actor(entry: &'a ActorHour<'_>) -> Self {
         Self { counts: entry.counts, counts_incomplete: entry.counts_incomplete, unpaused: entry.unpaused.as_slice(), pause_unknown: entry.pause_unknown }
     }
@@ -489,6 +485,11 @@ struct ApmFold {
     gaps: bool,
     started: bool,
     withheld: bool,
+    row_keys: HashMap<u64, RowKey>,
+    dirty_all: bool,
+    dirty_population: bool,
+    dirty_rows: BTreeSet<u64>,
+    placed_scratch: BTreeSet<u64>,
 }
 
 impl ApmFold {
@@ -510,6 +511,11 @@ impl ApmFold {
             gaps: false,
             started: false,
             withheld: false,
+            row_keys: HashMap::new(),
+            dirty_all: false,
+            dirty_population: false,
+            dirty_rows: BTreeSet::new(),
+            placed_scratch: BTreeSet::new(),
         }
     }
 
@@ -523,6 +529,9 @@ impl ApmFold {
         self.ends.clear();
         self.breaks = 0;
         self.gaps = false;
+        self.dirty_all = false;
+        self.dirty_population = false;
+        self.dirty_rows.clear();
         self.shown.clear();
         self.shown.populate(Population::default());
     }
@@ -540,18 +549,22 @@ impl ApmFold {
         Population { refused, unplaced: u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX), breakdown: None }
     }
 
-    fn countries(&mut self, commands: &Commands, hour: i32, observed: bool, touched: &mut BTreeSet<u64>) {
-        let mut placed_now = BTreeSet::new();
-        for entry in commands.countries(hour) {
-            match entry.country {
+    fn countries(&mut self, commands: &Commands, hour: i32, observed: bool) {
+        self.placed_scratch.clear();
+        let mode = self.mode;
+        let breaks = self.breaks;
+        commands.for_each_country_apm(hour, |country, counts, counts_incomplete, unpaused, pause_unknown| {
+            match country {
                 CountryKey::Placed { slot, .. } => {
-                    let part = Part::country(&entry);
+                    let part = Part { counts, counts_incomplete, unpaused, pause_unknown };
                     let row = u64::from(slot);
-                    self.totals.entry(row).or_default().absorb(part, self.mode, self.breaks);
-                    touched.insert(row);
+                    self.totals.entry(row).or_default().absorb(part, mode, breaks);
+                    if !self.dirty_all {
+                        self.dirty_rows.insert(row);
+                    }
                     if observed {
-                        placed_now.insert(row);
-                        let reading = self.windows.entry(slot).or_default().advance(part, self.mode);
+                        self.placed_scratch.insert(row);
+                        let reading = self.windows.entry(slot).or_default().advance(part, mode);
                         self.series.set(row, reading);
                     }
                 }
@@ -559,25 +572,27 @@ impl ApmFold {
                     self.unplaced.entry(raw).or_insert_with(|| reason.to_owned());
                 }
             }
-        }
+        });
         if observed {
-            let gone: Vec<u64> = self.series.keys().filter(|key| !placed_now.contains(key)).collect();
+            let gone: Vec<u64> = self.series.keys().filter(|key| !self.placed_scratch.contains(key)).collect();
             for key in gone {
                 self.series.gone(key);
             }
-            self.windows.retain(|slot, _| placed_now.contains(&u64::from(*slot)));
+            self.windows.retain(|slot, _| self.placed_scratch.contains(&u64::from(*slot)));
         }
     }
 
-    fn players(&mut self, commands: &Commands, hour: i32, touched: &mut BTreeSet<u64>) {
+    fn players(&mut self, commands: &Commands, hour: i32) {
         let mut names_changed = false;
-        for entry in commands.actors(hour) {
+        let mode = self.mode;
+        let breaks = self.breaks;
+        commands.for_each_actor(hour, |entry| {
             let slot = match entry.country {
                 ActorCountry::Placed { slot, .. } => slot,
-                ActorCountry::Observer => continue,
+                ActorCountry::Observer => return,
                 ActorCountry::Unplaced { raw, reason, .. } => {
                     self.unplaced.entry(raw).or_insert_with(|| reason.to_owned());
-                    continue;
+                    return;
                 }
             };
             let player = match entry.player_name {
@@ -597,12 +612,14 @@ impl ApmFold {
                 names_changed = true;
             }
             let row = player_row(slot, part);
-            self.totals.entry(row).or_default().absorb(Part::actor(&entry), self.mode, self.breaks);
-            touched.insert(row);
-        }
+            self.totals.entry(row).or_default().absorb(Part::actor(&entry), mode, breaks);
+            if !self.dirty_all {
+                self.dirty_rows.insert(row);
+            }
+        });
         if names_changed {
             self.labels = player_labels(&self.names);
-            touched.extend(self.totals.keys());
+            self.dirty_all = true;
         }
     }
 
@@ -620,16 +637,25 @@ impl ApmFold {
         }
     }
 
-    fn row_key(&self, row: u64) -> RowKey {
-        match self.by {
-            By::Country => RowKey::new(format!("#{row}")),
-            By::Player => RowKey::new(format!("#{}:{}", row >> 32, row as u32)),
-        }
+    fn row_key(&mut self, row: u64) -> RowKey {
+        let by = self.by;
+        self.row_keys
+            .entry(row)
+            .or_insert_with(|| match by {
+                By::Country => RowKey::new(format!("#{row}")),
+                By::Player => RowKey::new(format!("#{}:{}", row >> 32, row as u32)),
+            })
+            .clone()
     }
 }
 
 impl Fold for ApmFold {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.step_into(at);
+        self.finish_steps();
+    }
+
+    fn step_into(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
         let commands = Arc::clone(&self.commands);
         if let Some(why) = commands.unavailable_reason() {
@@ -662,30 +688,49 @@ impl Fold for ApmFold {
             self.series.dark(Dark::Blind(Arc::from(GAP)));
         }
         let breaks = self.breaks;
-        for reading in commands.clock(at.hour) {
+        commands.for_each_clock(at.hour, |reading| {
             if self.ends.insert(reading.timeline, reading.to_qpc).is_some_and(|end| end != reading.from_qpc) {
                 self.breaks += 1;
             }
-        }
+        });
         if !observed || self.breaks != breaks {
             self.windows.clear();
         }
-        let mut touched = BTreeSet::new();
         let unplaced_before = self.unplaced.len();
+        if all {
+            self.dirty_all = true;
+        }
         match self.by {
-            By::Country => self.countries(&commands, at.hour, observed, &mut touched),
-            By::Player => self.players(&commands, at.hour, &mut touched),
+            By::Country => self.countries(&commands, at.hour, observed),
+            By::Player => self.players(&commands, at.hour),
         }
         if all || self.unplaced.len() != unplaced_before {
+            self.dirty_population = true;
+        }
+    }
+
+    fn finish_steps(&mut self) {
+        if std::mem::take(&mut self.dirty_population) {
             self.shown.populate(self.population());
         }
-        let rows: Vec<u64> = if all { self.totals.keys().copied().collect() } else { touched.into_iter().collect() };
+        let rows: Vec<u64> = if std::mem::take(&mut self.dirty_all) {
+            self.dirty_rows.clear();
+            self.totals.keys().copied().collect()
+        } else if !self.dirty_rows.is_empty() {
+            std::mem::take(&mut self.dirty_rows).into_iter().collect()
+        } else {
+            return;
+        };
         for row in rows {
-            let total = &self.totals[&row];
-            if total.measured {
-                let cells = self.cells(row, total);
-                self.shown.set(row, self.row_key(row), cells);
-            }
+            let cells = {
+                let Some(total) = self.totals.get(&row) else { continue };
+                if !total.measured {
+                    continue;
+                }
+                self.cells(row, total)
+            };
+            let key = self.row_key(row);
+            self.shown.set(row, key, cells);
         }
     }
 
@@ -822,6 +867,9 @@ impl Fold for ApmFold {
             self.gaps = r.bool()?;
             self.started = r.bool()?;
             self.withheld = r.bool()?;
+            self.dirty_all = false;
+            self.dirty_population = false;
+            self.dirty_rows.clear();
             Ok(())
         })
     }

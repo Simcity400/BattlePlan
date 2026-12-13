@@ -79,9 +79,9 @@ pub const NOT_LIVE: &str = "not read live";
 pub const ANOTHER_LINE: &str = "another recording or line";
 pub const UNREADABLE: &str = "unreadable";
 
-const WINDOWS_KEPT: usize = 16;
-const WINDOWS_BYTES_CAP: usize = 12 << 20;
-const SPANS_KEPT: usize = 16;
+const WINDOWS_KEPT: usize = 64;
+const WINDOWS_BYTES_CAP: usize = 24 << 20;
+const SPANS_KEPT: usize = 64;
 
 pub type SeriesOf = fn(&Instance) -> Option<CountrySeries>;
 
@@ -99,7 +99,7 @@ fn guarded_window<T>(instance: &Instance, hour: i32, work: impl FnOnce() -> Resu
     }
 }
 
-const LOGS_KEPT: usize = 16;
+const LOGS_KEPT: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LiveMemory {
@@ -263,13 +263,19 @@ impl Live {
     }
 
     fn windowed(&self, asks: &[WindowAsk], generation: &Generation) -> Vec<Result<WindowAnswer, Refusal>> {
+        self.windowed_for(asks, generation, generation.load())
+    }
+
+    fn windowed_for(&self, asks: &[WindowAsk], generation: &Generation, started: u64) -> Vec<Result<WindowAnswer, Refusal>> {
         use crate::reader_windows::{FromReader, Windowed};
         let on = &self.on;
-        let started = generation.load();
         let here = on.at(0);
         let going = || generation.load() == started;
         asks.iter()
             .map(|ask| {
+                if !going() {
+                    return Err(Refusal::Cancelled);
+                }
                 if (ask.at.revision, ask.at.line) != (here.revision, here.line) {
                     return Err(refused(ANOTHER_LINE, format!("{} was asked of another recording or line than the one opened", ask.instance)));
                 }
@@ -289,7 +295,7 @@ impl Live {
                     Windowed::Walked(dataset) => {
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
                         let mut stock = self.take_stock(&ask.instance, shift, span.first());
-                        let mut source = crate::reader_windows::FromWalk { on, dataset, instance: &ask.instance, span };
+                        let mut source = crate::reader_windows::FromWalk { on, dataset, instance: &ask.instance, span, generation, expected: started };
                         let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                             Ok(Some(charted)) => Ok(charted),
                             Ok(None) => Err(Refusal::Cancelled),
@@ -397,7 +403,10 @@ impl Live {
                             spans.retain(|((rev, ..), _)| *rev == ask.at.revision);
                             if let Some(at) = spans.iter().position(|((_, inst, from), _)| *inst == ask.instance && *from == first) {
                                 if spans[at].1.0.through() >= last {
-                                    (Some(Arc::clone(&spans[at].1.0)), None)
+                                    let entry = spans.remove(at);
+                                    let found = Arc::clone(&entry.1.0);
+                                    spans.push(entry);
+                                    (Some(found), None)
                                 } else {
                                     (None, Some(spans.remove(at).1))
                                 }
@@ -478,14 +487,18 @@ impl Live {
         hours.dedup();
         let mut out = Vec::new();
         for (generation, hour) in hours {
+            let (cancel_gen, expected) = if generation == 0 { (wanted.lifetime(), 0) } else { (wanted.generation(), generation) };
+            if cancel_gen.load() != expected {
+                continue;
+            }
             let held: Vec<&(Instance, Request)> = asks.iter().filter(|(_, request)| request.generation == generation && request.hour == hour && wanted.wants(request)).collect();
             if held.is_empty() {
                 continue;
             }
             let (windowed, at_hour): (Vec<&(Instance, Request)>, Vec<&(Instance, Request)>) = held.into_iter().partition(|(_, request)| request.window.is_some());
-            if !at_hour.is_empty() {
+            if !at_hour.is_empty() && cancel_gen.load() == expected {
                 let questions: Vec<Ask> = at_hour.iter().map(|(instance, _)| Ask { instance: instance.clone(), at: self.at(hour), sort: None, rows: None }).collect();
-                let answered = self.on.answer(&questions, &Generation::new(generation), None, self.registered);
+                let answered = self.on.answer_for(&questions, cancel_gen, expected, None, self.registered);
                 out.extend(at_hour.into_iter().zip(answered).filter_map(|((instance, request), (answer, gapped))| found(instance, answer, gapped, hour).map(|found| Delivery { request: request.clone(), found })));
             }
             if windowed.len() > 1 {
@@ -500,8 +513,11 @@ impl Live {
                 let results = self.on.reader().spread(groups, |(_, items)| {
                     let mut local = Vec::with_capacity(items.len());
                     for (instance, request) in items {
+                        if cancel_gen.load() != expected {
+                            break;
+                        }
                         let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
-                        let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
+                        let answer = self.windowed_for(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen, expected).remove(0);
                         if let Some(found) = windowed_found(instance, answer, request.hour) {
                             local.push(Delivery { request: request.clone(), found });
                         }
@@ -513,8 +529,11 @@ impl Live {
                 }
             } else {
                 for (instance, request) in windowed {
+                    if cancel_gen.load() != expected {
+                        break;
+                    }
                     let Some(scope) = request.window.clone().filter(|_| wanted.wants(request)) else { continue };
-                    let answer = self.windowed(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], &Generation::new(generation)).remove(0);
+                    let answer = self.windowed_for(&[WindowAsk { instance: instance.clone(), at: self.at(hour), scope }], cancel_gen, expected).remove(0);
                     out.extend(windowed_found(instance, answer, request.hour).map(|found| Delivery { request: request.clone(), found }));
                 }
             }

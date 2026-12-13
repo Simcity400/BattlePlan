@@ -207,13 +207,17 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32, on
         keys.retain(|key| only.contains(key));
     }
     for &key in &keys {
-        let lane = lanes.entry(key).or_default();
-        for i in 0..read.closed.len() {
-            let start = i32::try_from(bucket_start(read.first + i as i64, shift)).unwrap_or(i32::MIN).max(first);
-            lane.at(start, read.closed.bucket_at(i, key).as_ref().and_then(|b| summarised(look, b)));
+        lanes.entry(key).or_default();
+    }
+    for i in 0..read.closed.len() {
+        let start = i32::try_from(bucket_start(read.first + i as i64, shift)).unwrap_or(i32::MIN).max(first);
+        for &key in &keys {
+            lanes.get_mut(&key).expect("seeded").at(start, read.closed.bucket_at(i, key).as_ref().and_then(|b| summarised(look, b)));
         }
-        let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
-        lane.at(edge, read.entered.get(&key).and_then(|held| tile(look, held)));
+    }
+    let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
+    for &key in &keys {
+        lanes.get_mut(&key).expect("seeded").at(edge, read.entered.get(&key).and_then(|held| tile(look, held)));
     }
     for (_, gain) in &gains {
         let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
@@ -289,22 +293,25 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
     for (start, last, kind, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), *kind, reason(why));
     }
-    let mut runs: Vec<(i32, String, Option<i32>, Tile)> = Vec::new();
-    for (_, id) in order {
-        let held = &segs[&id].1;
-        let mut lane = Lane::default();
-        let within = |at: i32| held.iter().find(|(_, a, z)| *a <= at && at <= *z).map(|(key, ..)| *key);
-        for i in 0..read.closed.len() {
-            let at = read.first + i as i64;
-            let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
-            let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
+    let mut built_lanes: Vec<Lane> = (0..order.len()).map(|_| Lane::default()).collect();
+    for i in 0..read.closed.len() {
+        let at = read.first + i as i64;
+        let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
+        let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
+        for (idx, (_, id)) in order.iter().enumerate() {
+            let held = &segs[id].1;
             let tile = match held.iter().find(|(_, a, z)| *a <= start && *z >= end) {
                 Some((key, ..)) => read.closed.bucket_at(i, *key).as_ref().and_then(|b| summarised(look, b)),
                 None if held.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason("Another country took this place within these hours; a finer zoom shows whose each reading is.")))),
                 None => None,
             };
-            lane.at(start, tile);
+            built_lanes[idx].at(start, tile);
         }
+    }
+    let mut runs: Vec<(i32, String, Option<i32>, Tile)> = Vec::new();
+    for ((_, id), mut lane) in order.into_iter().zip(built_lanes) {
+        let held = &segs[&id].1;
+        let within = |at: i32| held.iter().find(|(_, a, z)| *a <= at && at <= *z).map(|(key, ..)| *key);
         let mut now: BTreeMap<u64, Option<Tile>> = held.iter().map(|(key, ..)| (*key, read.entered.get(key).and_then(|h| tile(look, h)))).collect();
         let shown = |at: i32, now: &BTreeMap<u64, Option<Tile>>| within(at).and_then(|key| now.get(&key).cloned().flatten());
         lane.at(edge, shown(edge, &now));

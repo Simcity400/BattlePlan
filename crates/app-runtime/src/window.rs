@@ -1119,17 +1119,28 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 shell.retire_gpu_async(old, Some(old_instance), prev_shared);
             }
             Turn::Drawn | Turn::Hidden | Turn::Idle if recycled.is_some() => {
+                if let SurfaceAction::End(why) = action {
+                    return Err(format!("The window can’t be drawn any more: {why}"));
+                }
                 if let Some((gpu, cache)) = recycled {
                     let (old, prev_shared) = shell.replace_gpu(gpu, cache.as_deref())?;
                     let next_instance = shell.gpu().instance().clone();
-                    surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
-                    configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+                    let needs_recreate = matches!(action, SurfaceAction::Recreate);
+                    if needs_recreate || configure(&surface, shell.gpu(), state.size, shell.vsync()).is_err() {
+                        surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
+                        configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+                    }
                     configured = (state.size, shell.vsync());
                     if let Some(held) = popped.as_mut() {
-                        let remade = next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| remade));
+                        let remade = configure_popout(&held.surface, shell.gpu(), held.state.size)
+                            .map(|()| None)
+                            .or_else(|_| next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|remade| configure_popout(&remade, shell.gpu(), held.state.size).map(|()| Some(remade))));
                         match remade {
-                            Ok(remade) => {
+                            Ok(Some(remade)) => {
                                 held.surface = remade;
+                                held.configured = held.state.size;
+                            }
+                            Ok(None) => {
                                 held.configured = held.state.size;
                             }
                             Err(why) => pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why })),
