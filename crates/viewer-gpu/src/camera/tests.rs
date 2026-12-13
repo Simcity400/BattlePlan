@@ -605,6 +605,11 @@ fn reference_height_keeps_world_scale_constant_across_window_sizes() {
         (full - small).abs() < 1e-3 && (full - uhd).abs() < 1e-3,
         "world pixels per unit stay constant when resizing the map window: full={full}, small={small}, uhd={uhd}"
     );
+    let low_mod = Camera { height: 32.0, ..cam };
+    assert!(
+        low_mod.visible_ground([3840, 2160], 0.0).is_some(),
+        "modded low minimum height stays below the horizon at 4K"
+    );
 }
 
 #[test]

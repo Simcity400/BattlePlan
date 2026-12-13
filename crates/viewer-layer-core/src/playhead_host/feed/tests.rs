@@ -811,15 +811,18 @@ fn partial_backward_scrub_uses_worker_and_forward_cancel_requeues_without_strand
     let _ = ours.frame_still(forward).unwrap();
     release.send(()).unwrap();
     let mut superseded_seen = false;
-    loop {
+    let mut requeued = false;
+    for _ in 0..10_000 {
         let frame = ours.frame_still(forward).unwrap();
         superseded_seen |= frame.superseded;
         if superseded_seen && frame.resets > 0 {
+            requeued = true;
             break;
         }
         std::thread::yield_now();
     }
     assert!(superseded_seen, "backward worker compose was cancelled when scrubbing forward");
+    assert!(requeued, "cancelled backward compose requeued replacement compose");
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     release.send(()).unwrap();
     ours.catch_up(forward).unwrap();
@@ -866,15 +869,18 @@ fn cancelling_a_selective_forward_compose_preserves_sibling_deltas() {
     let _ = ours.frame_still(final_hour).unwrap();
     release.send(()).unwrap();
     let mut superseded_seen = false;
-    loop {
+    let mut requeued = false;
+    for _ in 0..10_000 {
         let frame = ours.frame_still(final_hour).unwrap();
         superseded_seen |= frame.superseded;
         if superseded_seen && frame.resets > 0 {
+            requeued = true;
             break;
         }
         std::thread::yield_now();
     }
     assert!(superseded_seen, "selective forward compose was cancelled by the second forward seek");
+    assert!(requeued, "cancelled selective forward compose requeued replacement compose");
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     release.send(()).unwrap();
     ours.catch_up(final_hour).unwrap();

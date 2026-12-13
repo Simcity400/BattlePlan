@@ -800,10 +800,16 @@ fn cancelled_compose_followed_by_late_replacement_read_recovers_without_new_requ
     side.ask(View::default(), Head::Still(120), None, None);
     entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     release_tx.send(()).unwrap();
-    while !side.on_screen().is_some_and(|on| on.drawn == Some(120)) {
+    let mut reached_initial = false;
+    for _ in 0..200 {
+        if side.on_screen().is_some_and(|on| on.drawn == Some(120)) {
+            reached_initial = true;
+            break;
+        }
         let _ = woke_rx.recv_timeout(Duration::from_millis(50));
         pump_ui(&mut side);
     }
+    assert!(reached_initial, "side scheduler reached initial hour 120");
 
     side.anchor(60, false, 0.0, true);
     side.ask(View::default(), Head::Still(60), None, None);
@@ -812,10 +818,16 @@ fn cancelled_compose_followed_by_late_replacement_read_recovers_without_new_requ
     clock_gate.0.store(true, Ordering::Release);
     side.anchor(80, false, 0.0, true);
     side.ask(View::default(), Head::Still(80), None, None);
-    while super::lock(&side.shared.held).answered.is_none_or(|(_, head)| head != 80) {
+    let mut saw_cancel_target = false;
+    for _ in 0..200 {
+        if super::lock(&side.shared.held).answered.is_some_and(|(_, head)| head == 80) {
+            saw_cancel_target = true;
+            break;
+        }
         let _ = woke_rx.recv_timeout(Duration::from_millis(50));
         pump_ui(&mut side);
     }
+    assert!(saw_cancel_target, "side scheduler received the replacement target hour 80 before releasing the blocked compose");
     release_tx.send(()).unwrap();
 
     let mut stranded_state_seen = false;

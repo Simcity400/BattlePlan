@@ -347,7 +347,9 @@ impl Camera {
             && let Some(scale) = self.defines.projection.scale_for(viewport)
         {
             let half_tan = (lens.fov_y * 0.5).tan() * scale;
-            lens.fov_y = (2.0 * half_tan.atan()).clamp(0.05, 1.50);
+            let pitch_down = (self.height - WATER_HEIGHT).max(0.0).atan2(self.defines.tilt_lead.abs());
+            let max_fov = (2.0 * (pitch_down - 0.05)).clamp(0.05, 1.50);
+            lens.fov_y = (2.0 * half_tan.atan()).clamp(0.05, max_fov);
         }
         lens
     }
