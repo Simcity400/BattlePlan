@@ -143,11 +143,11 @@ fn picks_four_or_five_value_ticks_at_default_size_and_labels_dates_from_the_firs
     let wide = draw(&kit, &m, None, &ChartState::default(), 958.0, 314.0);
     assert_eq!(y_ticks(&wide.layout), vec![0.0, 50.0, 100.0, 150.0, 200.0]);
     let dates: Vec<&str> = wide.layout.time_ticks.iter().filter_map(|t| t.0.label.as_deref()).collect();
-    assert_eq!(dates[..2], ["Jul 1936", "1937"], "a chart starting after New Year labels from its first half-year boundary with the year, the finest step whose 12-point labels fit, with no faded label before it: {dates:?}");
-    for year in 1937..=1941 {
+    assert_eq!(dates[..2], ["1936", "Jul"], "a chart starting twelve hours after New Year, less than a pixel, names its first year at its edge and steps by the finest half-year whose 12-point labels fit: {dates:?}");
+    for year in 1936..=1941 {
         assert!(dates.contains(&year.to_string().as_str()), "a default-size chart still names every year of its span: {dates:?}");
     }
-    assert_eq!(dates.iter().filter(|d| **d == "Jul").count(), 5, "and every half-year between them: {dates:?}");
+    assert_eq!(dates.iter().filter(|d| **d == "Jul").count(), 6, "and every half-year between them: {dates:?}");
     let small = draw(&kit, &m, None, &ChartState::default(), 476.0, 186.0);
     assert_eq!(y_ticks(&small.layout), vec![0.0, 100.0, 200.0]);
     assert!(small.layout.axis.lo < 0.0, "room below zero for a negative reading");
@@ -301,6 +301,47 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
     let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
     let merged = d.layout.labels.iter().find(|e| e.full_name == "Navy \u{b7} Air").expect("branches keyed by their icons merge too");
     assert!(merged.art.is_none() && merged.also.len() == 1, "the merged label keys each branch by its colour rather than one branch's icon");
+    assert!(d.layout.labels.iter().all(|e| e.art.is_none()), "an icon that is not a flag never stands for its line at the end: its colour does, as on the line itself");
+}
+
+#[test]
+fn tied_end_labels_merge_where_the_names_allow_and_otherwise_keep_their_order() {
+    let kit = Kit::new();
+    let play = H1936 + 400 * 24;
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let capped = |order: [&str; 3]| {
+        let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
+        for tag in order {
+            b.line(tag, who(&format!("Country {tag}"), 0).art(flag(tag))).readings([(H1936, known(0)), (play, known(2_000))]);
+        }
+        b.line("SPR", who("Nationalist Spain", 1).art(flag("SPR"))).readings([(H1936, known(0)), (play, known(594))]);
+        b.build().unwrap().into_model()
+    };
+    let wide = draw(&kit, &capped(["BRA", "KAS", "WIN"]), None, &ChartState::default(), 800.0, 320.0);
+    let named: Vec<(&str, bool)> = wide.layout.labels.iter().map(|e| (e.key.as_str(), e.name.is_some())).collect();
+    assert_eq!(named.len(), 4, "with room for names each tied country keeps its own named label: {named:?}");
+    let tied: Vec<&str> = wide.layout.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect();
+    let body = Rect::new(0.0, 0.0, 800.0, 320.0);
+    let next = TimeChart::relayout(&capped(["WIN", "BRA", "KAS"]), None, &ChartState::default(), body, &kit.cx(), widget_core::Previous { model: &capped(["BRA", "KAS", "WIN"]), next: None, state: &ChartState::default(), body, layout: wide.layout.clone() });
+    let held: Vec<&str> = next.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect();
+    assert_eq!(held, tied, "ties keep the order they had when the series reorder");
+    let anchors: Vec<f32> = next.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.anchor.from).collect();
+    assert!(anchors.windows(2).all(|w| w[0] == w[1]), "tied labels share one anchor, so only their held order places them: {anchors:?}");
+    let narrow = draw(&kit, &capped(["BRA", "KAS", "WIN"]), None, &ChartState::default(), 300.0, 200.0);
+    let merged = narrow.layout.labels.iter().find(|e| e.drawn == "2,000").expect("a tied label");
+    assert!(merged.name.is_none() && merged.flags.len() == 2 && merged.with.len() == 2, "flags standing alone merge a tie into one label with every flag: {merged:?}");
+    let tip = TimeChart::tooltip(&capped(["BRA", "KAS", "WIN"]), &narrow.layout, &ChartTarget::Label(merged.key.clone()), None).expect("a merged label's card");
+    assert_eq!(tip.rows.len(), 3, "its card names every country it holds");
+
+    let mut b = TimeChartBuilder::lines(H1936, play, "Stability", Format::WholePercent);
+    b.line("stab", who("Stability", 0)).readings([(H1936, known(50)), (play, known(1))]);
+    b.line("war", who("War Support", 1)).readings([(H1936, known(20)), (play, known(1))]);
+    let m = b.build().unwrap().into_model();
+    for width in [560.0, 300.0] {
+        let d = draw(&kit, &m, None, &ChartState::default(), width, 260.0);
+        let names: Vec<String> = d.layout.labels.iter().filter_map(|e| e.name.as_ref().map(glyphs)).collect();
+        assert!(names.iter().any(|n| n.contains("Stability")) && names.iter().any(|n| n.contains("War Support")) && !names.iter().any(|n| n.ends_with('\u{2026}')), "at {width} px both measures stay named in full when they tie: {names:?}");
+    }
 }
 
 #[test]
@@ -369,6 +410,13 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line").value.width;
     assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13K", scene_style::TypeRole::Data, None).width), "end labels compact with only meaningful decimals");
+    let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
+    for (k, v) in [("A", 2_000), ("B", 1_320), ("C", 594)] {
+        b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    let drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
+    assert_eq!(drawn, ["2,000", "1,320", "594"], "one form for the set: full figures where the widest is no wider than its compact form, never 2K beside 1.32K");
 }
 
 #[test]
@@ -971,13 +1019,13 @@ fn a_marker_with_folded_events_shows_its_hour_without_a_click_action() {
 fn time_ticks_label_days_months_and_years_as_today() {
     let kit = Kit::new();
     let cx = kit.cx();
-    let days = time_ticks(hour(1936, 3, 1), hour(1936, 3, 20), 600.0, &cx, &Default::default()).0;
+    let days = time_ticks(hour(1936, 3, 1), hour(1936, 3, 20), 600.0, false, &cx, &Default::default()).0;
     let labels: Vec<&str> = days.iter().filter_map(|t| t.label.as_deref()).collect();
     assert!(labels.len() >= 5 && labels.iter().all(|l| l.ends_with(" Mar")), "days are labelled by date, and a dated first label would crowd the next: {labels:?}");
-    let months = time_ticks(hour(1936, 3, 1), hour(1937, 2, 1), 600.0, &cx, &Default::default()).0;
+    let months = time_ticks(hour(1936, 3, 1), hour(1937, 2, 1), 600.0, false, &cx, &Default::default()).0;
     let labels: Vec<&str> = months.iter().filter_map(|t| t.label.as_deref()).collect();
     assert_eq!(labels, ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "1937"], "every month is named from its tick, the year on January; Mar 1936 would crowd April");
-    let years = time_ticks(H1936, hour(1946, 1, 1), 600.0, &cx, &Default::default()).0;
+    let years = time_ticks(H1936, hour(1946, 1, 1), 600.0, false, &cx, &Default::default()).0;
     assert_eq!(years.first().and_then(|t| t.label.as_deref()), Some("1936"));
     assert!(years.iter().filter(|t| t.label.is_some()).all(|t| t.major), "a ten-year span labels each year start");
     assert!(years.iter().any(|t| t.label.is_none() && !t.major), "half years are marked between the years");
@@ -1591,11 +1639,12 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
     let ys = d.picture.stacks[0].place(0.0, d.pose.domain(d.picture.stacks[0].axis).unwrap());
     let half = f32::midpoint(st.end_label_height, 0.0);
     assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
-    let (_, entries, hits) = l.legend.as_ref().expect("a legend once labels give way");
-    assert_eq!(entries.len(), hits.len(), "every painted entry is a hit");
-    let listed = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
-    let more = hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore));
-    assert!(listed == 12 || (more && listed < 12), "the legend lists every series or folds the rest behind More: {listed} listed, More {more}");
+    assert!(l.legend.is_none(), "end labels are the chart's one legend: no band legend beside them");
+    let more = l.label_more.as_ref().expect("the series the lane cannot hold are counted on its last row");
+    assert_eq!(l.labels.len() + more.keys.len(), 12, "every series is labelled or counted, once");
+    assert!(more.rect.y0 >= lane.1 && more.rect.x0 == l.label_x, "the count sits on its own row below the labels, at the labels' edge: {:?} {lane:?}", more.rect);
+    let tip = TimeChart::tooltip(&m, l, &ChartTarget::LabelMore, Some(more.rect)).expect("the count names what it holds");
+    assert_eq!(tip.rows.len(), more.keys.len(), "with each one's reading");
     assert_eq!(d.scene.semantics().iter().filter(|n| n.role == Role::Series).count(), 12);
 
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 500, "Tension", Format::Integer);
@@ -1614,9 +1663,8 @@ fn end_labels_that_do_not_fit_the_lane_give_way_and_every_series_stays_reachable
         assert!(ys.iter().all(|y| *y - half >= lane.0 - 1e-3 && *y + half <= lane.1 + 1e-3), "{ys:?} in {lane:?}");
         assert!(l.labels.iter().any(|e| e.key.as_str() == "C00"), "the followed series keeps its label though it is the smallest");
         assert!(l.labels.iter().any(|e| e.key.as_str() == "C11"), "the largest band keeps its label");
-        let (_, _, hits) = l.legend.as_ref().expect("labels that give way go to the legend");
-        let listed = hits.iter().filter(|(t, _)| matches!(t, ChartTarget::Legend(_))).count();
-        assert!(listed == 12 || hits.iter().any(|(t, _)| matches!(t, ChartTarget::LegendMore)), "every series stays reachable");
+        assert!(l.legend.is_none(), "no band legend beside the end labels");
+        assert_eq!(l.labels.len() + l.label_more.as_ref().map_or(0, |m| m.keys.len()), 12, "every series stays reachable");
     }
 }
 
@@ -1740,11 +1788,12 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
         assert_eq!((line.top, line.opacity == 1.0), (followed, followed), "ranking by losses still highlights both measures of the followed country");
     }
     let narrow = draw(&kit, &m, None, &ChartState::default(), 290.0, 200.0);
-    let tip = crate::tooltip(&m, &narrow.layout, &ChartTarget::LegendMore).expect("the paired keys fold in a narrow tile");
-    for row in &tip.rows {
-        let line = d.layout.lines.iter().find(|l| l.spoken.name == row.label).unwrap();
-        assert_eq!(row.art.as_ref(), m.art(&line.key));
-        assert_eq!(row.swatch, Some(d.layout.paints.line(&m, &line.key)));
+    let (_, entries, _) = narrow.layout.legend.as_ref().expect("the dash key stays in a narrow tile");
+    assert!(entries.iter().all(|e| e.id.is_none()), "it keys the strokes, never the countries the end labels name: {entries:?}");
+    for line in &narrow.layout.lines {
+        let labelled = narrow.layout.labels.iter().find(|e| e.key == line.key || e.with.contains(&line.key));
+        let counted = narrow.layout.label_more.as_ref().is_some_and(|m| m.keys.contains(&line.key));
+        assert!(labelled.is_some_and(|e| e.art.is_some()) || counted, "{} keeps its flag at its end, or is counted below the labels", line.key.as_str());
     }
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
@@ -1752,6 +1801,17 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     b.line("B", who("B", 1)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
     assert!(d.layout.lines.iter().all(|l| l.dash.is_none()) && d.layout.labels.iter().all(|e| e.sample.is_none()), "one line per country stays solid with no stroke sample");
+
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Fuel", Format::Integer);
+    b.line("fuel", who("Fuel", 0)).readings([(H1936, known(30_000)), (H1936 + 100, known(154_000))]);
+    b.line("cap", who("Capacity", 1).role(crate::Role::Ceiling)).readings([(H1936, known(120_000)), (H1936 + 100, known(225_000))]);
+    let fuel = b.build().unwrap().into_model();
+    for (w, h) in [(560.0, 300.0), (300.0, 200.0)] {
+        let d = draw(&kit, &fuel, None, &ChartState::default(), w, h);
+        assert!(d.layout.legend.is_none(), "at {w} px the end labels name the stock and its ceiling, so no legend repeats them");
+        let said: Vec<(Option<String>, Option<crate::layout::Sample>)> = d.layout.labels.iter().map(|e| (e.name.as_ref().map(glyphs), e.sample)).collect();
+        assert_eq!(said, [(Some("Fuel".to_owned()), Some(crate::layout::Sample::Solid)), (Some("Capacity".to_owned()), Some(crate::layout::Sample::Dashed((st.paired_dash, st.paired_gap))))], "at {w} px each end label names its line and draws its stroke");
+    }
 }
 
 #[test]
@@ -4051,10 +4111,10 @@ fn a_share_names_every_state_it_drew_in_view_and_says_since_when_one_state_has_h
     b.line("in", who("In Supply", 2)).readings([(H1936, known(6)), (calm, known(10))]);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
-    let (_, entries, _) = d.layout.legend.as_ref().expect("states no longer current still need a name");
-    let named: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+    assert!(d.layout.legend.is_none(), "the end labels name every state, so there is no legend");
+    let named: Vec<(&str, &str)> = d.layout.labels.iter().map(|e| (e.full_name.as_str(), e.drawn.as_str())).collect();
     for state in ["No Supply", "Strained", "In Supply"] {
-        assert!(named.contains(&state), "{state} drew in view and is named: {named:?}");
+        assert!(named.iter().any(|(n, _)| *n == state), "{state} drew in view and is named where the stack ends, at 0% if it holds none now: {named:?}");
     }
     let scope = crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
     let since = widget_core::date::format_date(widget_core::date::clock(calm).unwrap());

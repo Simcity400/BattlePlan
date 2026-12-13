@@ -267,21 +267,29 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
         TimelineTarget::Lane(key) => {
             let title = lane.title();
             let detail = lane.sub.and_then(|sub| sub.text()).map(|text| text.as_str()).unwrap_or_default();
-            let mut rows = lane.tip_rows();
-            for k in l.index.runs(key) {
-                let Some(f) = model.runs.row(k).and_then(|r| facts::run(model, r)).filter(facts::RunFacts::ongoing) else { continue };
+            let says = |v: &TipValue, within: &str| matches!(v, TipValue::Text(s) | TipValue::Figure(s) if !s.is_empty() && within.contains(s.as_str()));
+            let mut rows: Vec<TipRow> = lane.tip_rows().into_iter().filter(|r| !(r.label == facts::DETAIL && says(&r.value, &title)) && !(r.label == facts::OUTCOME && says(&r.value, detail))).collect();
+            let runs: Vec<facts::RunFacts<'_>> = l.index.runs(key).iter().filter_map(|k| model.runs.row(k).and_then(|r| facts::run(model, r))).collect();
+            let first = runs.iter().map(|f| f.start).min();
+            let last = if runs.iter().any(facts::RunFacts::ongoing) { None } else { runs.iter().filter_map(|f| f.end).max() };
+            if let [one] = runs.as_slice() {
+                rows.extend(one.tip_rows(&lane, true, model.hour).into_iter().filter(|r| r.label == facts::DURATION));
+            }
+            for f in runs.iter().filter(|f| f.ongoing()) {
                 let label = f.label_said().map(|s| s.drawn).filter(|name| {
                     let in_detail = detail.strip_prefix(name.as_str()).is_some_and(|tail| tail.is_empty() || tail.starts_with(" \u{b7} "));
                     !name.is_empty() && name != &title && !in_detail
                 });
                 let began = said(&f.began(), STARTED);
                 let value = match TipValue::of(&began) {
+                    TipValue::Figure(e) if detail.contains(e.as_str()) => continue,
                     TipValue::Figure(e) if label.is_some() => TipValue::Text(format!("{ONGOING_SINCE} {e}")),
                     other => other,
                 };
                 rows.push(TipRow::new(label.as_deref().unwrap_or(ONGOING_SINCE), value));
             }
-            Some(Tooltip::new(title, Some(model.hour), rows, band).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned)))
+            let span = first.filter(|_| runs.len() > 1 || last.is_some()).map(|start| facts::span_said(start, last));
+            Some(Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned)))
         }
     }
 }

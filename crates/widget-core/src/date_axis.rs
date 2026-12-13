@@ -183,19 +183,32 @@ pub fn label_step_for(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateA
 }
 
 pub fn ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    placed(axis, step, measure, st, false)
+}
+
+pub fn sliding_ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    placed(axis, step, measure, st, true)
+}
+
+pub fn sliding_ticks(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    sliding_ticks_at(axis, label_step_for(axis, measure, st), measure, st)
+}
+
+fn placed(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle, sliding: bool) -> Vec<DateTick> {
     if axis.width <= 0.0 || axis.to <= axis.from {
         return Vec::new();
     }
     let per_hour = f64::from(axis.width) / f64::from(axis.to - axis.from);
     let all = ladder(st);
     let (from, to) = (f64::from(axis.from), f64::from(axis.to));
-    let labelled = boundaries(step, from, to);
+    let edge = from - 1.0 / per_hour;
+    let labelled = boundaries(step, edge, to);
     let marks = mark_step(step, per_hour, &all, st.min_mark_spacing).map_or_else(Vec::new, |m| boundaries(m, from, to));
     let mut hours: Vec<i32> = labelled.iter().chain(&marks).map(|h| h.round() as i32).collect();
     hours.sort_unstable();
     hours.dedup();
     let labelled: Vec<i32> = labelled.iter().map(|h| h.round() as i32).collect();
-    let x_of = |hour: i32| ((f64::from(hour) - from) * per_hour) as f32;
+    let x_of = |hour: i32| ((f64::from(hour) - from) * per_hour).max(0.0) as f32;
     let mut right = f32::NEG_INFINITY;
     let mut shown_year = None;
     hours
@@ -209,7 +222,7 @@ pub fn ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: 
                     x >= right + st.tick_gap && end <= limit && !axis.clear.iter().any(|&(a, b)| end > a && x < b)
                 };
                 let next = labelled.iter().find(|&&h| h > hour).map_or(axis.width, |&h| (x_of(h) - st.tick_gap).min(axis.width));
-                let dated = (shown_year != Some(d.year)).then(|| label(step, d, true, axis.short)).filter(|text| fits(text, next));
+                let dated = (!sliding && shown_year != Some(d.year)).then(|| label(step, d, true, axis.short)).filter(|text| fits(text, next));
                 let text = dated.or_else(|| Some(label(step, d, false, axis.short)).filter(|text| fits(text, axis.width)))?;
                 right = x + measure(&text);
                 shown_year = Some(d.year);
@@ -248,6 +261,17 @@ mod tests {
         let crowded = Axis { from: hour(1936, 3, 1), to: hour(1940, 12, 1), width: 340.0, finest: Unit::Day, short: false, clear: &[] };
         let labels: Vec<String> = ticks(crowded, &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert!(["1937", "1938", "1939", "1940"].iter().all(|y| labels.iter().any(|l| l == y)), "a first label's year never crowds out the next January: {labels:?}");
+        for width in [240.0, 520.0] {
+            let campaign = Axis { from: hour(1936, 1, 1) + 11, to: hour(1942, 1, 4), width, finest: Unit::Day, short: false, clear: &[] };
+            let first = ticks(campaign, &measure, &st).into_iter().find(|t| t.label.is_some()).map(|t| (t.hour, t.label));
+            assert_eq!(first, Some((hour(1936, 1, 1), Some("1936".to_owned()))), "at {width} px a window opening hours after a year boundary, less than a pixel, still names its first year");
+        }
+        let window = |from: i32| Axis { from, to: from + 30 * HOURS_PER_DAY, width: 300.0, finest: Unit::Day, short: false, clear: &[] };
+        let slid = |from: i32| -> Vec<(i32, String)> { sliding_ticks(window(from), &measure, &st).into_iter().filter_map(|t| Some((t.hour, t.label?))).collect() };
+        let (a, b) = (slid(hour(1941, 12, 5)), slid(hour(1941, 12, 8)));
+        let shared: Vec<&(i32, String)> = a.iter().filter(|x| b.iter().any(|y| y.0 == x.0)).collect();
+        assert!(!shared.is_empty() && shared.iter().all(|x| b.contains(x)), "a sliding window keeps every tick it still holds, with the same words, as it moves: {a:?} then {b:?}");
+        assert!(a.iter().all(|(h, l)| !l.contains("1941") || year_start(*h)), "and names a year only at its first day, not on whichever tick slid in first: {a:?}");
         let late = Axis { from: hour(1939, 2, 10), ..axis(520.0) };
         let first = ticks_at(late, Step::new(Unit::Month, 1), &measure, &st).into_iter().find_map(|t| t.label);
         assert_eq!(first.as_deref(), Some("Mar 1939"), "the first label of a year that is not January carries the year");

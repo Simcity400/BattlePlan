@@ -1225,6 +1225,18 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     assert!(!d.layout.placed(&RowKey::from("winter")).unwrap().spoken.2.contains("picture not available"));
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("winter"))).unwrap();
     assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
+    assert_eq!(tip.hour, None, "a lane's card is dated by its own runs, never by the replay hour");
+    assert_eq!(tip.sub, Some(widget_core::date::format_date_range(FIRST + 100 * DAY, FIRST + 200 * DAY)), "an ended war's card gives its dates");
+    assert!(tip.rows.iter().any(|r| r.label == crate::facts::DURATION), "and how long it lasted: {:?}", tip.rows);
+
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.group("cw", text("Spanish Civil War")).sub(text("Won by Nationalist Spain \u{b7} 3 sides")).outcome(text("Won by Nationalist Spain"));
+    b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 640.0, 200.0);
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
+    let said: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
+    assert!(!said.contains(&crate::facts::OUTCOME), "an outcome its detail already says is said once: {said:?}");
 }
 
 #[test]
@@ -2038,7 +2050,7 @@ fn an_event_is_a_diamond_the_axis_starts_just_before_the_first_bar_and_a_tone_li
     assert_eq!(tip.title, "Belmont capitulated");
     assert!(war.head.iter().any(|mk| matches!(mk, Mark::Art { art, .. } if &*art.handle == "idea:0")), "the second line leads with its icon");
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
-    let ticks: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, false, &kit.cx()).into_iter().map(|t| t.text).collect();
+    let ticks: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, (false, false), &kit.cx()).into_iter().map(|t| t.text).collect();
     assert!(ticks.iter().any(|t| t == "Apr" || t == "Jul" || t == "Oct"), "under three years the axis marks quarters: {ticks:?}");
 }
 
@@ -2052,8 +2064,11 @@ fn a_compact_five_year_timeline_keeps_a_year_label_for_each_year_it_has_room_for
     let d = draw(&kit, &m, 340.0, 220.0);
     assert!(d.layout.geo.compact, "a 340 px timeline lays out compact");
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
-    let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, true, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
+    let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, (true, false), &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
     assert!(labelled.len() >= 3, "a five-year span keeps enough short year labels to read the span at 340 px, not one: step {step:?}, {labelled:?}");
+    let chip = d.layout.chip.as_ref().expect("the playhead lies in the window");
+    let year = game_base::calendar::game_date(m.hour).unwrap().year.to_string();
+    assert!(chip.date.label.ends_with(&year), "a compact chip still carries its year, {year}: {:?}", chip.date.label);
 }
 
 #[test]
@@ -2164,7 +2179,7 @@ fn a_timeline_fits_its_window_to_its_runs_with_whole_marks_at_both_ends_and_name
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 560.0, 220.0);
     let step = d.layout.axis_step.map(|(_, s)| s).unwrap();
-    let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, false, &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
+    let labelled: Vec<String> = crate::axis::ticks(d.layout.window, step, d.layout.geo.plot, (false, false), &kit.cx()).into_iter().filter(|t| t.labelled).map(|t| t.text).collect();
     for year in 1936..=1940 {
         assert!(labelled.contains(&year.to_string()), "a five-year span at the default width names its first year and each year after it: {labelled:?}");
     }

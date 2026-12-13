@@ -113,7 +113,7 @@ impl Family for TimeChart {
         }
         let tip = tooltip(model, layout, target)?;
         Some(match (target, posed) {
-            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::Unread | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
+            (ChartTarget::Gap(_) | ChartTarget::MarkerGap(_) | ChartTarget::Marker(_) | ChartTarget::Legend(_) | ChartTarget::LegendMore | ChartTarget::LabelMore | ChartTarget::Unread | ChartTarget::Label(_), Some(anchor)) => Tooltip { anchor, ..tip },
             _ => tip,
         })
     }
@@ -264,6 +264,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
         ChartTarget::Hour(_) | ChartTarget::Readout => false,
         ChartTarget::Legend(k) => legend(t) || l.panels.as_ref().is_some_and(|p| p.entries.iter().any(|e| e.id.as_deref() == Some(k.as_str()))),
         ChartTarget::LegendMore | ChartTarget::Unread => legend(t),
+        ChartTarget::LabelMore => l.label_more.is_some(),
         ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
@@ -410,7 +411,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                         intents.extend(activate_hour(model, l, &mut s, hour));
                     }
                 }
-                Some(ChartTarget::Readout | ChartTarget::Hour(_) | ChartTarget::Marker(_) | ChartTarget::MarkerGap(_) | ChartTarget::Unread) | None => {}
+                Some(ChartTarget::Readout | ChartTarget::Hour(_) | ChartTarget::Marker(_) | ChartTarget::MarkerGap(_) | ChartTarget::Unread | ChartTarget::LabelMore) | None => {}
             }
         }
         Input::Release { .. } => {}
@@ -755,6 +756,11 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     Some(if ranged { tip.note(Some(RANGES.to_owned())) } else { tip })
 }
 
+fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRow> {
+    let said = said_last(model, k)?;
+    Some(TipRow::of(said.name.drawn, &said.text).swatch(l.paints.line(model, k)).art(model.art(k).filter(|a| a.is_flag()).cloned()).at(said.at))
+}
+
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     match target {
         ChartTarget::Hour(h) if l.months.is_some() => month_tooltip(model, l, l.months.as_ref()?, *h),
@@ -765,12 +771,22 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
                 None => hovered_tooltip(model, l, *h, Exactly::at(hover.and_then(|x| x.exact.as_ref()), *h)),
             }
         }
+        ChartTarget::Label(k) if l.labels.iter().any(|e| &e.key == k && !e.with.is_empty()) => {
+            let e = l.labels.iter().find(|e| &e.key == k)?;
+            let rows: Vec<TipRow> = std::iter::once(k).chain(&e.with).filter_map(|k| said_row(model, l, k)).collect();
+            Some(Tooltip::new(e.full_name.clone(), None, rows, l.plot))
+        }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
             let rows = vec![TipRow::of(said.label, &said.text).swatch(l.paints.line(model, k)).at(said.at)];
-            Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).cloned()))
+            Some(Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).filter(|a| a.is_flag()).cloned()))
         }
         ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),
+        ChartTarget::LabelMore => {
+            let more = l.label_more.as_ref()?;
+            let rows: Vec<TipRow> = more.keys.iter().filter_map(|k| said_row(model, l, k)).collect();
+            Some(Tooltip::new(widget_core::paint::more_label(more.keys.len()), None, rows, more.rect))
+        }
         ChartTarget::Readout => l.readout.as_ref().filter(|r| r.said.truncated || r.said.width <= 0.0).map(|r| Tooltip::new(r.spoken.clone(), None, Vec::new(), r.rect)),
         ChartTarget::Unread => {
             let m = l.months.as_ref()?;

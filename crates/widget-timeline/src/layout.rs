@@ -1811,7 +1811,8 @@ fn axis_marks(c: &Context<'_, '_>, step: widget_core::date_axis::Step, chip: Opt
     }
     let geo = c.geo;
     let mut out = Vec::new();
-    let all: Vec<Tick> = ticks(c.window, step, geo.plot, geo.compact, cx);
+    let sliding = c.state.zoom.is_none() && matches!(c.model.spec.0.scope, crate::model::Scope::Trailing(_));
+    let all: Vec<Tick> = ticks(c.window, step, geo.plot, (geo.compact, sliding), cx);
     let hair = cx.hairline();
     let minor = faded(cx.ink(st.tick_grid), st.minor_grid_opacity);
     let rule = (c.data(c.window.start), c.data(c.window.end));
@@ -1885,7 +1886,7 @@ fn date_chip(c: &Context<'_, '_>, prior: Option<&DateChip>) -> Option<DateChip> 
         return None;
     }
     let room = Rect::new(geo.plot.0, geo.axis.y0, geo.plot.1, geo.axis.y1);
-    Some(widget_core::date_chip::place(c.model.hour, !geo.compact, x, room, prior, c.cx))
+    Some(widget_core::date_chip::place(c.model.hour, true, x, room, prior, c.cx))
 }
 
 fn playhead_marks(c: &Context<'_, '_>, chip: Option<&DateChip>, placed: &[Placed], scroll: f32) -> Vec<Mark> {

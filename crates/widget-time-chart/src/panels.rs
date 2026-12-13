@@ -293,6 +293,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         labels: Vec::new(),
         label_x: plot.x1,
         label_lane: (plot.y0, plot.y1),
+        label_more: None,
         gaps: Vec::new(),
         unread: None,
         log_refused: None,
