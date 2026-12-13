@@ -1200,6 +1200,15 @@ fn totals_continue_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_1
 }
 
 #[test]
+fn recorder_oracle_totals_take_the_same_columns_after_a_stop_at_an_hour_whose_factories_were_truncated() {
+    let mut first = recorded_hours(5);
+    first[0].coverage[1] = dataset::testing::Coverage::Truncated;
+    let runs = vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: first }, RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(1) }];
+    let plan = Plan { start: 0, begin: Begin::Empty, content: None, runs };
+    stopped_and_loaded(&plan, 10_130_963_371_893_437_186, 1).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn recorder_oracle_a_war_starting_while_casualties_are_unread_is_seen_after_recovery_with_or_without_a_stop() {
     let run = RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(23) };
     let plan = Plan { start: 23, begin: Begin::Held, content: None, runs: vec![run] };

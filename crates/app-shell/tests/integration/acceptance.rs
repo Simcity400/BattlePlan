@@ -3787,7 +3787,8 @@ fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
     assert_eq!(said.trim(), "ready");
     let second = launch(&second_local, script([vec![frames(1)]]), false).output().unwrap();
     first.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
-    assert!(first.wait_with_output().unwrap().status.success());
+    let first = first.wait_with_output().unwrap();
+    assert!(first.status.success(), "the first instance ran to its end: {}, said {}, second said {}", first.status, String::from_utf8_lossy(&first.stderr), String::from_utf8_lossy(&second.stderr));
     let refused = self::said(&second);
     assert!(!second.status.success() && refused.contains(app_shell::io::IN_USE), "a second instance on the same documents is refused: {refused}");
 }
