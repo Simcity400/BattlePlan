@@ -1601,7 +1601,7 @@ fn faded(c: Color, by: f32) -> Color {
 
 fn tone_ink(c: &Context<'_, '_>, kind: Kind, it: &Item<'_>, first: &RunFacts<'_>) -> Color {
     let st = &c.cx.styles.timeline;
-    if kind == Kind::Group {
+    if kind == Kind::Group && first.paint.is_none() {
         return faded(c.cx.ink(st.chevron_mark), st.ended_opacity);
     }
     let base = ink_of(drawn(c.series, first.paint), c.cx);
@@ -1708,7 +1708,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     }
     if it.shape == Shape::Bar && hours >= tick_hours && !it.open && last.until == Until::Seen {
         let stroke = (f64::from(st.mark_stroke) * scale.grain) as f32;
-        let cap = if lane.kind == Kind::Group { cx.ink(st.chevron_mark) } else { ink_of(drawn(c.series, first.paint), cx) };
+        let cap = if lane.kind == Kind::Group && first.paint.is_none() { cx.ink(st.chevron_mark) } else { ink_of(drawn(c.series, first.paint), cx) };
         out.push(Mark::Rect { rect: Tween::from(Rect::new(xe0 - stroke.min(xe0 - x0), y0, xe0, y1)), radius: 0.0, ink: cap });
     }
     if place == Place::After

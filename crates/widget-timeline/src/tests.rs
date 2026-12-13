@@ -1231,9 +1231,12 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
 
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
     b.group("cw", text("Spanish Civil War")).sub(text("Won by Nationalist Spain \u{b7} 3 sides")).outcome(text("Won by Nationalist Spain"));
-    b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY));
+    b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY)).paint(Paint::Series(2));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 840.0, 200.0);
+    let grey = kit.cx().ink(kit.styles.timeline.chevron_mark);
+    let inks: Vec<Color> = d.layout.placed(&RowKey::from("cw")).unwrap().runs.iter().filter_map(|mk| match mk { crate::Mark::Rect { ink, .. } => Some(*ink), _ => None }).collect();
+    assert!(!inks.is_empty() && inks.iter().all(|i| i.r() != grey.r() || i.g() != grey.g() || i.b() != grey.b()), "a group's run drawn in a paint keeps it, never the chevron grey: {inks:?}");
     assert!(d.layout.geo.outcome.is_some(), "a wide frame keeps its outcome column");
     let texts: Vec<String> = d.layout.placed(&RowKey::from("cw")).unwrap().head.iter().filter_map(|mk| match mk {
         crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
