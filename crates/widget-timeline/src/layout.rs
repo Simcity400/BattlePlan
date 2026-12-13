@@ -763,8 +763,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
     let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
     let frame = &cx.styles.frame;
-    let plot_w = geo.plot.1 - geo.plot.0;
-    let natural = widget_core::natural::Natural::size(body.width() - plot_w + frame.tile_width, geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
+    let natural = widget_core::natural::Natural::tall(geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1));
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
         let (extent, _) = widget_core::list::stack(&mut tops, extent, geo.viewport, frame.row_tighten);

@@ -1061,8 +1061,8 @@ where
         }
     }
 
-    fn companion_room(&self, gap: f32) -> Option<widget_core::natural::Reserve> {
-        self.panel.companion_room(gap)
+    fn plate(&self, room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
+        self.panel.plate(room)
     }
 
     fn set_reserve(&mut self, reserve: Option<widget_core::natural::Reserve>) {

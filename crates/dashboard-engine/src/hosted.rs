@@ -163,7 +163,7 @@ pub trait Hosted: Send {
 
     fn set_presentation(&mut self, presentation: Presentation);
 
-    fn companion_room(&self, _gap: f32) -> Option<widget_core::natural::Reserve> {
+    fn plate(&self, _room: widget_core::natural::Room) -> Option<widget_core::natural::Plate> {
         None
     }
 

@@ -592,8 +592,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         let l = model.look(c);
         if l.grow && l.kind.text_like() && set(c).is_none() { w.max((desired_content(model, c, cx) + pad2).ceil()) } else { w }
     }).sum::<f32>();
-    let floor = ranked + edges + widths.iter().map(|&(c, w)| if model.look(c).width == Width::Cut && set(c).is_none() { w.min(st.text_width) } else { w }).sum::<f32>();
-    let natural = if wish <= width { wish } else { floor };
     let mut shown = widths;
     let shrinks = |c: usize| model.look(c).kind.text_like() && set(c).is_none();
     if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
@@ -817,5 +815,5 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
         x += width;
     }
-    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural, room: width }
+    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural: wish, room: width }
 }

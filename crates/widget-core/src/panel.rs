@@ -511,6 +511,13 @@ impl<F: Family> Panel<F> {
         crate::natural::Reserve::for_companion(self.whole?, natural, gap)
     }
 
+    pub fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
+        let whole = self.whole.filter(|_| !self.loading())?;
+        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some());
+        let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
+        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), room))
+    }
+
     pub fn set_reserve(&mut self, reserve: Option<crate::natural::Reserve>) {
         if self.reserve != reserve {
             self.reserve = reserve;

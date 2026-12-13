@@ -1116,6 +1116,7 @@ pub struct Shell {
     lift: Option<crate::arrange::Lift>,
     raised: Option<app_state::layout::PlacementId>,
     reserved: Option<app_state::layout::PlacementId>,
+    plate: Option<(app_state::layout::PlacementId, Option<widget_core::natural::Plate>)>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
@@ -1808,6 +1809,7 @@ impl Shell {
             lift: None,
             raised: None,
             reserved: None,
+            plate: None,
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
@@ -4448,45 +4450,42 @@ impl Shell {
         waits
     }
 
-    fn companion(&mut self, expansion: Option<app_base::ui_types::Expansion>, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
-        let wanted = expansion.filter(|expansion| expansion.grow >= 1.0 && expansion.others <= 0.0).and_then(|expansion| {
-            let expanded = self.app.pages().placement(expansion.placement)?.clone();
-            let drilling = self.dashboard.drilling(expanded.id).unwrap_or_default();
-            let shown = drilling.steps.last().and_then(|step| step.view.as_ref()).map_or_else(|| expanded.view.clone(), |sibling| app_state::layout::ViewRef { kind: expanded.view.kind.clone(), view: sibling.view.to_string() });
-            let view = crate::catalogue::companion(&shown)?;
-            let country = drilling.country().map(str::to_owned);
-            Some((expanded, view, country))
-        });
-        let room = wanted.as_ref().and_then(|(expanded, ..)| self.dashboard.companion_room(expanded.id, gap));
-        let id = wanted.as_ref().map(|(expanded, ..)| expanded.id);
-        if let Some(old) = self.reserved.filter(|&old| Some(old) != id) {
+    fn lent(&self, placement: app_state::layout::PlacementId) -> Option<app_state::layout::Placement> {
+        let expanded = self.app.pages().placement(placement)?;
+        let drilling = self.dashboard.drilling(expanded.id).unwrap_or_default();
+        let shown = drilling.steps.last().and_then(|step| step.view.as_ref()).map_or_else(|| expanded.view.clone(), |sibling| app_state::layout::ViewRef { kind: expanded.view.kind.clone(), view: sibling.view.to_string() });
+        crate::catalogue::lent(self.app.pages().catalogue(), expanded, &shown, drilling.country(), crate::dashboard::COMPANION)
+    }
+
+    fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, tile: scene_marks::Rect, area: scene_marks::Rect, gap: f32) -> (scene_marks::Rect, Option<(app_state::layout::Placement, scene_marks::Rect)>) {
+        use widget_core::natural::{Plate, Room};
+        let Some(expansion) = expansion else {
+            self.plate = None;
+            if let Some(old) = self.reserved.take() {
+                self.dashboard.set_reserve(old, None);
+            }
+            return (area, None);
+        };
+        let lent = self.lent(expansion.placement);
+        let room = Room { area: (area.width(), area.height()), tile: (tile.width(), tile.height()), companion: lent.is_some(), gap };
+        let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
+        let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
+        self.plate = Some((expansion.placement, plate));
+        let reserve = match plate {
+            Some(Plate::Lends(reserve)) if expansion.grow >= 1.0 && expansion.others <= 0.0 => Some(reserve),
+            _ => None,
+        };
+        if let Some(old) = self.reserved.filter(|&old| old != expansion.placement) {
             self.dashboard.set_reserve(old, None);
         }
-        if let Some(id) = id {
-            self.dashboard.set_reserve(id, room);
-        }
-        self.reserved = id;
-        let (expanded, view, country) = wanted?;
-        room?;
-        let band = self.dashboard.band(expanded.id)?;
-        let mut companion = self.app.pages().catalogue().placement(&view, crate::dashboard::COMPANION, None)?;
-        for (name, value) in &expanded.options {
-            if let Some(held) = companion.options.get_mut(name) {
-                held.clone_from(value);
-            }
-        }
-        let one = country.or_else(|| match expanded.options.get(views::common::COUNTRY.name) {
-            Some(app_state::layout::OptionValue::Country(Some(tag))) => Some(tag.clone()),
-            _ => None,
-        });
-        let over_time = crate::catalogue::find(&view).filter(|shown| shown.family == views::Family::TimeChart);
-        if let (Some(tag), Some(_)) = (one, over_time.filter(|shown| shown.options.iter().any(|spec| spec.name == views::common::COUNTRIES.name))) {
-            companion.options.insert(views::common::COUNTRIES.name.to_owned(), app_state::layout::OptionValue::Countries(vec![tag]));
-        }
-        companion.countries = expanded.countries.clone();
-        companion.reads = expanded.reads;
-        companion.title = crate::catalogue::find(&view).map(|shown| crate::catalogue::view_label(shown).to_owned());
-        Some((companion, band))
+        self.dashboard.set_reserve(expansion.placement, reserve);
+        self.reserved = Some(expansion.placement);
+        let settled = match plate {
+            Some(Plate::Fitted(width, height)) => scene_marks::Rect::from_size((area.x0 + (area.width() - width) / 2.0).round(), area.y0, width, height),
+            _ => area,
+        };
+        let pane = reserve.and(lent).and_then(|lent| Some((lent, self.dashboard.band(expansion.placement)?)));
+        (settled, pane)
     }
 
     fn dashboard_source(&mut self, role: Role, hour: i32, grouped: bool) -> Option<crate::export::Source> {
@@ -4543,16 +4542,21 @@ impl Shell {
         let expansion = self.chrome.expansion().filter(|expansion| edit.is_none() && base_rects.contains_key(&expansion.placement));
         let picking = matches!(edit, Some((_, app_state::pages::Panel::Picker { .. })));
         let mut owned_rects = (expansion.is_some() || picking).then(|| base_rects.clone());
+        let tile = expansion.and_then(|expansion| owned_rects.as_ref()?.get(&expansion.placement).copied());
+        let (edge, offset) = (inset * ppp, self.dashboard.offset());
+        let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + offset, area.x1 - edge, area.y1 + offset).round();
+        let (settled, companion) = self.expanded_plate(expansion.filter(|_| tile.is_some()), tile.unwrap_or(full), full, inset * ppp);
         let solo = if let Some(expansion) = expansion
             && let Some(rects) = owned_rects.as_mut()
-            && let Some(tile) = rects.get(&expansion.placement).copied()
+            && let Some(tile) = tile
         {
-            let (edge, offset) = (inset * ppp, self.dashboard.offset());
-            let full = scene_marks::Rect::new(area.x0 + edge, area.y0 + offset, area.x1 - edge, area.y1 + offset).round();
             let at = |from: f32, to: f32| (from + (to - from) * expansion.grow).round();
-            let viewport = scene_marks::Rect::new(at(tile.x0, full.x0), at(tile.y0, full.y0), at(tile.x1, full.x1), at(tile.y1, full.y1));
-            let layout = scene_marks::Rect::from_size(viewport.x0, viewport.y0, full.width(), full.height());
+            let viewport = scene_marks::Rect::new(at(tile.x0, settled.x0), at(tile.y0, settled.y0), at(tile.x1, settled.x1), at(tile.y1, settled.y1));
+            let layout = scene_marks::Rect::from_size(viewport.x0, viewport.y0, settled.width(), settled.height());
             rects.insert(expansion.placement, layout);
+            if let Some((_, band)) = &companion {
+                rects.insert(crate::dashboard::COMPANION, *band);
+            }
             if self.raised != Some(expansion.placement) {
                 self.dashboard.raise(expansion.placement, &mut self.renderer);
             }
@@ -4562,10 +4566,6 @@ impl Shell {
         };
         self.raised = expansion.map(|expansion| expansion.placement);
         self.dashboard.set_solo(solo, &mut self.renderer);
-        let companion = if picking { None } else { self.companion(expansion, inset * ppp) };
-        if let (Some((_, band)), Some(rects)) = (&companion, owned_rects.as_mut()) {
-            rects.insert(crate::dashboard::COMPANION, *band);
-        }
         let picked = match self.app.frames() {
             app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, placement, .. } => self.app.pages().placement(*placement).map(|placed| placed.reads),
             _ => None,
