@@ -422,7 +422,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
             TipLine::text("Timing", known(&format!("{} \u{2192} {what} {} \u{b7} {after}", format_day(when), format_day(at))))
         };
-        let mut tips = match &state {
+        let tips = match &state {
             ChoiceState::Chosen { at } => vec![timing(*at, "chosen")],
             ChoiceState::Expired { at } => vec![timing(*at, "expired")],
             ChoiceState::Awaiting { due } => {
