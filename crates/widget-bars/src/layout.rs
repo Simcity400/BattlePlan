@@ -569,9 +569,10 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
     let unit = spec.unit.as_deref().filter(|_| spec.total.is_none());
     let t = &model.rows;
     let cols = Cols::of(t);
-    let (top, rows) = spec.counted.map_or_else(|| (spec.top, (0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()), |(top, of)| (Some(top), of as usize));
+    let known = spec.counted.or_else(|| spec.top.map(|top| (top, u32::try_from((0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()).unwrap_or(u32::MAX))));
+    let (top, rows) = known.map_or((None, 0), |(top, of)| (Some(top), of as usize));
     let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty));
-    let counted = (spec.form == Form::Race && countries).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
+    let counted = (spec.form == Form::Race && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let scope = match spec.form {
         _ if headed => spec.foot.as_deref().map(str::to_owned),
         Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),

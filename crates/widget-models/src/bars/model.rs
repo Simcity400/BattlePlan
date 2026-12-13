@@ -881,6 +881,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn counted_of(&mut self, top: u32, of: u32) -> &mut Self {
+        self.spec.counted = Some((top, of));
+        self
+    }
+
     pub fn legend(&mut self, at: widget_data::legend_at::LegendAt) -> &mut Self {
         self.spec.legend = at;
         self
