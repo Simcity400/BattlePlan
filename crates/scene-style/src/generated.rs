@@ -1233,7 +1233,6 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "card.endedMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "upgrades.ownedFill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
-        Pairing { name: "upgrades.ownedInk", ink: Ink::Role(ColourRole::TextOnAccent), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "upgrades.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.quietInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.subInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
@@ -7297,7 +7296,8 @@ pub struct UpgradesStyle {
     pub row_divider: ColourRole,
     pub ring_track: ColourRole,
     pub owned_fill: ColourRole,
-    pub owned_ink: ColourRole,
+    pub fill_ink_dark: ColourRole,
+    pub fill_ink_light: ColourRole,
     pub kpi_divider: ColourRole,
     pub missing_line: ColourRole,
     pub name_ink: ColourRole,
@@ -7378,7 +7378,8 @@ impl UpgradesStyle {
         row_divider: ColourRole::Hairline,
         ring_track: ColourRole::HairlineStrong,
         owned_fill: ColourRole::Accent,
-        owned_ink: ColourRole::TextOnAccent,
+        fill_ink_dark: ColourRole::FillInkDark,
+        fill_ink_light: ColourRole::FillInkLight,
         kpi_divider: ColourRole::Hairline,
         missing_line: ColourRole::Missing,
         name_ink: ColourRole::TextPrimary,
@@ -7459,7 +7460,8 @@ impl UpgradesStyle {
             row_divider: d.row_divider,
             ring_track: d.ring_track,
             owned_fill: d.owned_fill,
-            owned_ink: d.owned_ink,
+            fill_ink_dark: d.fill_ink_dark,
+            fill_ink_light: d.fill_ink_light,
             kpi_divider: d.kpi_divider,
             missing_line: d.missing_line,
             name_ink: d.name_ink,
@@ -7475,7 +7477,7 @@ impl UpgradesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("upgrades", &["padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "slotGap", "nameLinesCount", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "levelHeight", "ownedBadge", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "partialDot", "partialDotGap", "partialMark", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "levelFont", "hoverBand", "rowDivider", "ringTrack", "ownedFill", "ownedInk", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill"])?;
+        let t = r.family("upgrades", &["padX", "wideMin", "standardMin", "leadWideHeight", "leadHeight", "leadCompactHeight", "flagWideW", "flagWideH", "flagW", "flagH", "flagCompactW", "flagCompactH", "flagGap", "leadLineGap", "kpiGap", "kpiLabelGap", "kpiArt", "kpiArtGap", "figureGap", "sectionHeight", "labelWide", "labelStandard", "labelCompact", "labelGap", "medallionWide", "medallionStandard", "medallionCompact", "rowWide", "rowStandard", "rowCompact", "slotGap", "nameLinesCount", "nameGap", "nameMin", "tallyGap", "tallyWidth", "ringReachRatio", "ringOffset", "ringCompactOffset", "ringStroke", "ringCompactStroke", "levelHeight", "ownedBadge", "quietOpacity", "quietGreyRatio", "wakingGreyRatio", "wakingOpacity", "missingOpacity", "partialDot", "partialDotGap", "partialMark", "leadFont", "subFont", "figureFont", "labelFont", "sectionFont", "branchFont", "nameFont", "tallyFont", "progressFont", "levelFont", "hoverBand", "rowDivider", "ringTrack", "ownedFill", "fillInkDark", "fillInkLight", "kpiDivider", "missingLine", "nameInk", "quietInk", "subInk", "labelInk", "figureInk", "ofInk", "progressInk", "missingInk", "ringFill"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             wide_min: t.real("wideMin")?,
@@ -7542,7 +7544,8 @@ impl UpgradesStyle {
             row_divider: t.colour("rowDivider")?,
             ring_track: t.colour("ringTrack")?,
             owned_fill: t.colour("ownedFill")?,
-            owned_ink: t.colour("ownedInk")?,
+            fill_ink_dark: t.colour("fillInkDark")?,
+            fill_ink_light: t.colour("fillInkLight")?,
             kpi_divider: t.colour("kpiDivider")?,
             missing_line: t.colour("missingLine")?,
             name_ink: t.colour("nameInk")?,

@@ -177,9 +177,11 @@ fn owned<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, cx: 
     let st = &cx.styles.upgrades;
     let d = st.owned_badge;
     let badge = Rect::new(art.x1 - d * 0.8, art.y1 - d * 0.8, art.x1 + d * 0.2, art.y1 + d * 0.2);
-    out.b.rect(key.child("disc"), badge, &RectStyle::fill(cx.ink(st.owned_fill)).radius(f32::midpoint(d, 0.0)));
+    let fill = cx.ink(st.owned_fill);
+    out.b.rect(key.child("disc"), badge, &RectStyle::fill(fill).radius(f32::midpoint(d, 0.0)));
     let inset = d * 0.2;
-    widget_core::icons::draw(out, key.child("check"), Rect::new(badge.x0 + inset, badge.y0 + inset, badge.x1 - inset, badge.y1 - inset), widget_core::icons::Icon::Check, cx.ink(st.owned_ink));
+    let check = widget_core::ctx::readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
+    widget_core::icons::draw(out, key.child("check"), Rect::new(badge.x0 + inset, badge.y0 + inset, badge.x1 - inset, badge.y1 - inset), widget_core::icons::Icon::Check, check);
 }
 
 pub fn progress_words(upgrade: &Upgrade) -> Option<String> {
