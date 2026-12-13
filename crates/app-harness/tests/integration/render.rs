@@ -384,6 +384,33 @@ fn a_dashed_line_leaves_its_gaps_unpainted_and_its_phase_moves_them() {
     assert!(at(&moved, 27) != at(&empty, 27) && at(&moved, 22) == at(&empty, 22), "the phase moves the pattern along the line");
 }
 
+fn a_translucent_polyline_draws_each_joint_once_in_the_ink_of_its_runs() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let corners = [Point::new(20.0, 60.0), Point::new(100.0, 60.0), Point::new(100.0, 100.0), Point::new(180.0, 100.0)];
+    let mut b = SceneBuilder::new();
+    b.join(Key::of("line"));
+    for (i, ends) in corners.windows(2).enumerate() {
+        b.line(Key::of(("line", i)), (ends[0], ends[1]), 4.0, Color::rgba(210, 60, 60, 90));
+    }
+    b.end_join();
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    let mut s = Scene::new();
+    s.reconcile(b.finish(), Fades::NONE);
+    off.renderer.apply(id, &s.patch()).expect("the patch applies");
+    let shot = off.shot(&gpu);
+    let at = |x: usize, y: usize| {
+        let i = (y * shot.width as usize + x) * 4;
+        shot.rgba[i..i + 4].to_vec()
+    };
+    let near = |a: Vec<u8>, b: Vec<u8>| a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= 3);
+    assert!(near(at(100, 60), at(60, 60)), "a step's first corner is drawn once, as dark as the run before it (the backdrop's glow moves a pixel a level or two): {:?} {:?}", at(100, 60), at(60, 60));
+    assert!(near(at(100, 100), at(140, 100)), "and so is its second: {:?} {:?}", at(100, 100), at(140, 100));
+    assert!(near(at(100, 80), at(60, 60)), "the upright between them is the same ink: {:?} {:?}", at(100, 80), at(60, 60));
+}
+
 fn a_record_whose_clip_is_past_the_widget_clips_draws_nothing() {
     use scene_marks::record::{Record, kind};
     let gpu = gpu();
@@ -1911,6 +1938,7 @@ fn marks_order_clips_clocks_and_fades() {
     widgets_paint_in_the_order_they_were_added_whichever_slot_they_reuse();
     an_order_that_grows_without_being_written_draws_the_blank_record_there();
     a_dashed_line_leaves_its_gaps_unpainted_and_its_phase_moves_them();
+    a_translucent_polyline_draws_each_joint_once_in_the_ink_of_its_runs();
     a_record_whose_clip_is_past_the_widget_clips_draws_nothing();
     a_waving_slot_dims_by_the_renderer_clock_with_no_patch_and_two_renderers_agree_at_the_same_clock();
     a_tinted_slot_draws_its_marks_in_their_colour_plus_the_tint();

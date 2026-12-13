@@ -152,6 +152,37 @@ fn sort_rect(a: vec2f, b: vec2f) -> vec4f {
     return vec4f(min(a, b), max(a, b));
 }
 
+fn joint_dir(code: u32, scale: vec2f) -> vec2f {
+    let angle = f32(code - 1u) / 65534.0 * 6.2831853 - 3.1415927;
+    let d = vec2f(cos(angle), sin(angle)) * scale;
+    let l = length(d);
+    return select(vec2f(0.0), d / max(l, 1e-6), l > 1e-6);
+}
+
+fn joint_cuts(packed: u32, along: vec2f, scale: vec2f) -> vec4f {
+    let l = length(along);
+    if (l <= 1e-6) {
+        return vec4f(0.0);
+    }
+    let d = along / l;
+    var cuts = vec4f(0.0);
+    let before = packed & 0xffffu;
+    let after = packed >> 16u;
+    if (before != 0u) {
+        let n = joint_dir(before, scale) + d;
+        if (length(n) > 1e-3) {
+            cuts = vec4f(normalize(n), cuts.zw);
+        }
+    }
+    if (after != 0u) {
+        let n = d + joint_dir(after, scale);
+        if (length(n) > 1e-3) {
+            cuts = vec4f(cuts.xy, normalize(n));
+        }
+    }
+    return cuts;
+}
+
 fn band_ease(u_in: f32, curvature: f32) -> vec2f {
     let u = clamp(u_in, 0.0, 1.0);
     if (curvature <= 0.0) {
@@ -250,8 +281,9 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             let hw = r.b.x;
             quad = sort_rect(p0, p1) + vec4f(-hw - 1.0, -hw - 1.0, hw + 1.0, hw + 1.0);
             o.g0 = vec4f(p0, p1);
-            o.g1 = vec4f(org.x + s.t.x - r.b.w * s.s.x, r.b.y, r.b.z, 0.0);
-            o.g2 = vec4f(hw, 0.0, 0.0, 0.0);
+            let cuts = joint_cuts(r.color2, p1 - p0, s.s);
+            o.g1 = vec4f(org.x + s.t.x - r.b.w * s.s.x, r.b.y, r.b.z, cuts.w);
+            o.g2 = vec4f(hw, cuts.xyz);
         }
         case 4u: {
             let x0 = org.x + (a.x * s.s.x + s.t.x);
@@ -674,6 +706,10 @@ fn fs(i: VOut) -> @location(0) vec4f {
         case 3u: {
             let pa = i.px - i.g0.xy;
             let ba = i.g0.zw - i.g0.xy;
+            let after = vec2f(i.g2.w, i.g1.w);
+            if (dot(pa, i.g2.yz) < 0.0 || (dot(i.px - i.g0.zw, after) >= 0.0 && any(after != vec2f(0.0)))) {
+                return vec4f(0.0);
+            }
             let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
             var cov = clamp(0.5 - (length(pa - ba * h) - i.g2.x), 0.0, 1.0);
             let on = i.g1.y;

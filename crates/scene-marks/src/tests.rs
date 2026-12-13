@@ -1492,6 +1492,38 @@ fn a_joined_mark_draws_what_its_primitives_draw_and_grows_in_place() {
     assert_eq!(grown.draw_list(), scene(draw(false, true)).draw_list());
 }
 
+#[test]
+fn a_polyline_tells_each_segment_its_neighbours_so_a_translucent_line_covers_its_joints_once() {
+    let mut b = SceneBuilder::new();
+    let ink = Color::rgba(40, 90, 200, 80);
+    b.join(Key::of("line"));
+    for (i, (from, to)) in [((0.0, 0.0), (10.0, 0.0)), ((10.0, 0.0), (10.0, 10.0)), ((10.0, 10.0), (20.0, 10.0))].into_iter().enumerate() {
+        b.line(Key::of(("line", i)), (Point::new(from.0, from.1), Point::new(to.0, to.1)), 2.0, ink);
+    }
+    b.end_join();
+    b.line(Key::of("thicker"), (Point::new(20.0, 10.0), Point::new(30.0, 0.0)), 3.0, ink);
+    b.line(Key::of("apart"), (Point::new(40.0, 0.0), Point::new(50.0, 0.0)), 3.0, ink);
+    let build = b.finish();
+    let joints: Vec<(u32, u32)> = build.records.iter().map(|r| (r.color2 & 0xffff, r.color2 >> 16)).collect();
+    let (start, end) = (joints[0], joints[2]);
+    assert!(start.0 == 0 && start.1 != 0 && end.0 != 0 && end.1 == 0, "the ends of the run have one neighbour each: {joints:?}");
+    assert!(joints[1].0 != 0 && joints[1].1 != 0, "a middle segment knows both: {joints:?}");
+    assert_eq!(start.1, end.0, "both neighbours of the upright middle segment are told its direction");
+    assert_eq!(&joints[3..], &[(0, 0), (0, 0)], "a segment of another width, or one that does not meet, is drawn whole");
+
+    let mut b = SceneBuilder::new();
+    b.slot(Key::of("first"), Transform::IDENTITY);
+    b.slot(Key::of("second"), Transform { translate: Point::new(10.0, 0.0), ..Transform::IDENTITY });
+    for (i, (slot, to)) in ["first", "second"].into_iter().zip([Point::new(10.0, 0.0), Point::new(0.0, 10.0)]).enumerate() {
+        b.group(Key::of(("chunk", i)), Stamp::fresh());
+        b.select_slot(Key::of(slot));
+        b.line(Key::of(("seam", i)), (Point::new(0.0, 0.0), to), 2.0, ink);
+        b.end_group();
+    }
+    let seamed = b.finish();
+    assert!(seamed.records[0].color2 >> 16 != 0 && seamed.records[1].color2 & 0xffff != 0, "a line drawn in chunks, each in its own group and slot, joins where the chunks meet");
+}
+
 fn joined_run(b: &mut SceneBuilder, key: &str, ys: &[f32]) {
     b.join(Key::of(key));
     for (i, y) in ys.iter().enumerate() {
