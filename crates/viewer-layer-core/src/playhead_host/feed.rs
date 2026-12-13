@@ -207,6 +207,7 @@ impl MapClock for ReaderClock {
 
 pub type Moving<'a> = (&'a [Box<dyn Layer>], &'a [Result<BTreeSet<usize>, String>], &'a [bool]);
 
+#[derive(Clone, Copy)]
 pub struct Scope<'a> {
     pub essential: &'a BTreeSet<usize>,
     pub deferred: &'a BTreeSet<usize>,
@@ -405,6 +406,7 @@ impl ReaderFeed {
                 engaged.stop_following();
             }
         }
+        let old_boost = self.stride_boost;
         let playing = self.clock.live_playing();
         if !playing {
             self.stride_boost = 0;
@@ -429,6 +431,16 @@ impl ReaderFeed {
                     self.on_time_run = 0;
                 }
             }
+        }
+        if self.stride_boost != old_boost
+            && playing
+            && !self.blocking
+            && !self.strict
+            && let (Some(scope), Some(ahead), Some(anchor)) = (scope.as_ref(), self.ahead.as_ref(), self.tables.read_hour().or(applied.0))
+        {
+            let essential_decl = self.essential_declared(scope.essential);
+            let moving_list = moving_columns(moving);
+            ahead.follow(self.tables.reader().revision(), self.tables.line().id, anchor, self.effective_stride(), &essential_decl, &moving_list);
         }
         Ok(fed)
     }
@@ -523,8 +535,7 @@ impl ReaderFeed {
         };
         let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
             .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
-        let skip_subhour_moves = playing && stride >= 24;
-        let moving_list = if skip_subhour_moves { Vec::new() } else { moving_columns(moving) };
+        let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {
             if self.tables.hour() == Some(head) {
                 if let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref()) {
@@ -578,8 +589,7 @@ impl ReaderFeed {
                 }
                 let mut behind = self.tables.behind();
                 self.tables.lend(mirrors);
-                if !skip_subhour_moves
-                    && missing_moved
+                if missing_moved
                     && let Some((layers, reads, ready)) = moving
                     && let Ok(fallback) = super::at_hour::moves_between(layers, reads, ready, &self.tables, from, head, &self.generation, deadline)
                 {
@@ -687,7 +697,7 @@ impl ReaderFeed {
             }
             Moved::Step { step, mut reset, mut widened, mut behind, moved: derived, .. } => {
                 let essential_behind = scope.as_ref().map_or(!behind.is_empty(), |scope| behind.iter().any(|table| scope.essential.contains(table)));
-                let moved = if sought || skip_subhour_moves {
+                let moved = if sought {
                     MovedHours::default()
                 } else {
                     match derived {

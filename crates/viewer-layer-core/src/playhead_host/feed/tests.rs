@@ -633,22 +633,36 @@ fn a_still_map_keeps_the_recorded_engagement_history_without_its_advancing_curso
 }
 
 #[test]
-fn late_high_speed_reads_boost_stride_and_pausing_restores_it() {
+fn late_high_speed_reads_boost_stride_reconfigure_look_ahead_and_pausing_restores_it() {
     let mut rng = Rng::new(79);
     let tables = some_plain(&mut rng, 4);
     let campaign = plain_campaign(80, &tables, HOURS);
     let ticking = Arc::new(Ticking::past_every_deadline(Duration::from_secs(3600)));
     let (reader, line) = campaign.clocked(Arc::clone(&ticking) as Arc<dyn Clock>);
     let mut ours = over_reader(&campaign, reader, line, &tables);
+    ours.reader_feed_mut().unwrap().enable_manual_ahead();
     ours.anchor(5, false, 0.0, true);
     ours.catch_up(5).unwrap();
     ours.anchor(29, true, 1440.0, false);
-    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 24);
+    let base = ours.reader_feed().unwrap().clock().stride();
+    let step1 = super::super::ahead::boosted_stride(base, 1);
+    let step2 = super::super::ahead::boosted_stride(base, 2);
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), base);
     ours.frame_playing(29).unwrap();
-    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 48, "a late read at 1440 h/s steps stride up for weak hardware");
-    ours.frame_playing(77).unwrap();
-    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 72, "sustained lateness continues stepping stride up");
-    ours.anchor(77, false, 1440.0, false);
-    ours.frame_still(77).unwrap();
-    assert_eq!(ours.reader_feed().unwrap().effective_stride(), 24, "pausing restores the base stride");
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), step1, "a late read at 1440 h/s steps stride up for weak hardware");
+    assert!(ours.reader_feed_mut().unwrap().pump_ahead(), "look-ahead is reconfigured immediately on the boosted stride");
+    let target = super::super::ahead::next_grid(5, step1, HOURS as Hour - 1).unwrap();
+    let sync_before = ours.reader_feed().unwrap().sync_reads();
+    let hits_before = ours.reader_feed().unwrap().ahead_hits();
+    ours.anchor(target, true, 1440.0, false);
+    ours.frame_playing(target).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().sync_reads(), sync_before, "boosted look-ahead serves the recovered step without a synchronous read");
+    assert_eq!(ours.reader_feed().unwrap().ahead_hits(), hits_before + 1, "the boosted look-ahead step hits");
+    let missed = super::super::ahead::next_grid(target, step1, HOURS as Hour - 1).unwrap();
+    ours.anchor(missed, true, 1440.0, false);
+    ours.frame_playing(missed).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), step2, "another late read steps stride up again");
+    ours.anchor(missed, false, 1440.0, false);
+    ours.frame_still(missed).unwrap();
+    assert_eq!(ours.reader_feed().unwrap().effective_stride(), base, "pausing restores the base stride");
 }

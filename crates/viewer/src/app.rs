@@ -5996,6 +5996,8 @@ impl Viewer {
                 && self.playing
                 && !saved
                 && !self.scrubbing
+                && self.overlay_fraction != Some(document.hour_fraction)
+                && self.prepared_overlay.is_some()
                 && (self.speed >= 120.0 || full_map_upload_busy)
                 && !clock_lost
                 && !clock_recovered

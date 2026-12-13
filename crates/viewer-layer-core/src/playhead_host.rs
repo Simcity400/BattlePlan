@@ -1859,7 +1859,9 @@ impl<P: PlaybackProducts> MapSide<P> {
         if let feed::Fed::Took { steps: taken_steps, epoch, reset, widened, moved: glide, behind, essential_behind, sought } = fed {
             moved = glide;
             sought_now = sought;
-            after_reset |= taken_steps.iter().any(|step| step.reset());
+            let backward = taken_steps.last().is_some_and(|step| self.applied.is_some_and(|prev| step.last() < prev));
+            after_reset |= taken_steps.iter().any(|step| step.reset())
+                || (sought && (backward || reset.as_ref().is_none_or(|tables| !tables.is_empty())));
             self.took_read(&taken_steps, epoch, reset.as_deref(), &widened, &behind, essential_behind, sought, &mut frame, &mut compose);
             applied.extend(taken_steps);
         }
