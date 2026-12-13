@@ -46,19 +46,21 @@ fn padded<R>(m: &mut menu::Menu<'_>, add: impl FnOnce(&mut menu::Menu<'_>) -> R)
     m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::column(c.menu_item_gap) }, add)
 }
 
-pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, reveal: bool, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) -> bool {
     if !menu.heads {
-        return;
+        return true;
     }
     let c = m.kit.c;
     let id = egui::Id::new(("table columns", menu.columns.len()));
     m.separator();
-    m.boxed(taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(m.kit.menu.gap) }, |m| {
+    let heading = m.keyed(id.with("heading"), taffy::Style { padding: build::pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..build::row(m.kit.menu.gap) }, menu::Kind::Box);
+    m.inside(heading, |m| {
         m.label(COLUMNS, c.group_font, c.group_ink, false);
         if menu.order_changed && m.icon_button(id.with("reset order"), Icon::Undo, RESET_ORDER, false, Availability::Open).clicked() {
             acts.push(put(menu, set, menu.choices().reset_order()));
         }
     });
+    let settled = reveal && m.reveal_top(id.with("heading"));
     let list = id.with("list");
     let mut lifted = None;
     let mut rows = Vec::with_capacity(menu.columns.len());
@@ -118,6 +120,7 @@ pub fn columns(m: &mut menu::Menu<'_>, menu: &Menu, acts: &mut Vec<Act>, set: &d
             }
         }
     });
+    settled
 }
 
 fn named<T: PartialEq + Copy>(all: &[(T, &'static str)], value: T) -> &'static str {

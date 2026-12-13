@@ -250,7 +250,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
             }
         }
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
-        TableTarget::Columns => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
+        TableTarget::Columns => intents.push(Intent::ChooseColumns),
         TableTarget::Fresh => {
             s.list.scroll.glide(0.0);
             s.anchor = None;
@@ -451,7 +451,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         TableTarget::Columns => {
             let more = l.more.as_ref()?;
             let rows = l.fit.hidden.iter().map(|&c| TipRow::new(model.columns()[c].label.to_string(), TipValue::Text(String::new()))).collect();
-            return Some(Tooltip::new(more.text_label(), None, rows, more.rect).note(Some(crate::layout::CHOOSE_COLUMNS.to_owned())));
+            return Some(Tooltip::new(more.text_label(), None, rows, more.rect));
         }
         _ => {}
     }

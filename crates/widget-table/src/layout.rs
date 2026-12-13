@@ -84,8 +84,6 @@ pub const REMOVE: &str = "Remove";
 pub const COMPARE: &str = "Compare";
 pub const COMPARING: &str = "Comparing";
 
-pub const CHOOSE_COLUMNS: &str = "Choose columns in Widget Settings";
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct More {
     pub rect: Rect,
@@ -97,8 +95,12 @@ pub struct More {
 
 impl More {
     pub fn text_label(&self) -> String {
-        widget_core::paint::more_label(self.count)
+        columns_label(self.count)
     }
+}
+
+pub fn columns_label(count: usize) -> String {
+    format!("+{count} {}", if count == 1 { "Column" } else { "Columns" })
 }
 
 fn terse_label(count: usize) -> String {
@@ -106,7 +108,7 @@ fn terse_label(count: usize) -> String {
 }
 
 fn chip_label(count: usize, terse: bool) -> String {
-    if terse { terse_label(count) } else { widget_core::paint::more_label(count) }
+    if terse { terse_label(count) } else { columns_label(count) }
 }
 
 fn chip_width(text: f32, cx: &Ctx<'_>) -> f32 {

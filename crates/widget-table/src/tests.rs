@@ -373,8 +373,12 @@ fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_
     let hit = Some(widget_core::Hit { target: TableTarget::Columns, rect: more.rect, local: Point::default() });
     let (s, _) = TableFamily::reduce(&m, &narrow.layout, &TableState::default(), &Input::Press { at: more.rect.centre(), over: hit.clone(), button: Button::Primary }, &cx);
     let (_, intents) = TableFamily::reduce(&m, &narrow.layout, &s, &Input::Release { at: more.rect.centre(), over: hit, button: Button::Primary }, &cx);
-    assert_eq!(intents, [Intent::Control(widget_core::FrameControl::Menu)], "and opens the widget's settings, where columns are chosen");
+    assert_eq!(intents, [Intent::ChooseColumns], "and opens the widget's settings at its columns");
+    assert_eq!(widget_core::tooltip::Click::of(&intents[0]).map(widget_core::tooltip::Click::words), Some("Choose Columns"), "which its hover names as its click");
     let tip = tooltip(&m, &narrow.layout, &TableTarget::Columns).unwrap();
+    let words = crate::layout::columns_label(more.count);
+    assert_eq!(tip.title, words, "its hover says it holds columns");
+    assert_eq!(glyphs(&more.text), if more.terse { format!("+{}", more.count) } else { words }, "and so does the chip where the words fit");
     let named: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
     let hidden: Vec<&str> = narrow.layout.fit.hidden.iter().map(|&c| &*m.columns()[c].label).collect();
     assert_eq!(named.len(), hidden.len(), "its hover names every hidden column: {named:?}");
@@ -434,6 +438,7 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
     let tagged = sides(true);
     let untagged = sides(false);
     let read = scoreboard(1, &[("GER", "German Reich", known(293), known(120)), ("FRA", "France", known(180), known(90)), ("LUX", "Luxembourg", known(3), known(1))]);
+    let mut worded = 0;
     for scale in [1.0f32, 1.5, 1.75] {
         let kit = Kit::at(Scale::new(scale).unwrap());
         for (m, w) in [(&tagged, 380.0), (&tagged, 400.0), (&tagged, 540.0), (&tagged, 600.0), (&untagged, 380.0), (&untagged, 600.0), (&read, 170.0), (&five(), 170.0), (&five(), 190.0), (&five(), 220.0), (&five(), 250.0), (&five(), 300.0), (&five(), 360.0)] {
@@ -441,6 +446,10 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             let d = draw(&kit, m, None, &TableState::default(), body(w, 300.0));
             let l = &d.layout;
             let Some(more) = l.more.as_ref() else { continue };
+            if !more.terse {
+                assert_eq!(glyphs(&more.text), crate::layout::columns_label(more.count), "at {scale}x and {w} px the worded chip says it holds columns");
+                worded += 1;
+            }
             if l.max_scroll_x > 0.0 {
                 assert!(more.terse, "at {scale}x and {w} px the shown columns overflow beside \"{}\" while the chip could go terse", more.text_label());
             }
@@ -480,6 +489,7 @@ fn the_hidden_columns_control_never_shares_pixels_with_a_head_in_any_pane_or_sca
             }
         }
     }
+    assert!(worded > 0, "some case words the chip");
 }
 
 #[test]
