@@ -569,8 +569,9 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
     let unit = spec.unit.as_deref().filter(|_| spec.total.is_none());
     let t = &model.rows;
     let cols = Cols::of(t);
-    let rows = (0..t.len()).filter(|&i| !is_section(t, &cols, i)).count();
-    let counted = (spec.form == Form::Race && cols.country.is_some()).then(|| widget_core::frame::counted(rows, spec.top, widget_core::frame::COUNTRIES));
+    let (top, rows) = spec.counted.map_or_else(|| (spec.top, (0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()), |(top, of)| (Some(top), of as usize));
+    let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty));
+    let counted = (spec.form == Form::Race && countries).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let scope = match spec.form {
         _ if headed => spec.foot.as_deref().map(str::to_owned),
         Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),
@@ -579,7 +580,7 @@ pub fn foot(model: &BarsModel) -> widget_core::frame::Foot {
         _ if spec.tracks => unit.map(str::to_owned),
         _ => None,
     };
-    let total = spec.total.as_ref().map(|total| if counted.is_some() { widget_core::frame::total_of_all(total, rows, spec.top) } else { total.clone() });
+    let total = spec.total.as_ref().map(|total| if counted.is_some() { widget_core::frame::total_of_all(total, rows, top) } else { total.clone() });
     widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total, share: None, part: None, dash: None }
 }
 
@@ -1696,7 +1697,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
     let sample = st.name_sample_count as usize;
     let inset = inset(body, cx);
     let left = body.x0 + inset;
-    let right = body.x1 - inset;
+    let opens = (0..shown).any(|i| !matches!(cell(t, i, cols.action), Cell::Empty));
+    let right = body.x1 - inset - if opens { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
     let withheld = spec.unranked.is_some() && !cols.rank.is_some_and(|c| (0..shown).any(|i| t.cell(i, c).int().is_some()));
     let ranked = spec.ranks && !withheld;
     let slots = &cx.styles.ranked_row;
@@ -2068,6 +2070,10 @@ fn place(
             }
             if st.show_row_rules && matches!(spec.form, Form::Net | Form::Paired) && !last {
                 r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: st.row_rule });
+            }
+            if !matches!(cell(t, i, cols.action), Cell::Empty) {
+                let (cue, ink) = widget_core::paint::drill_cue(cx);
+                r.plain(g.right + widget_core::paint::drill_cue_width(cx) - cue.width, cue, ink);
             }
             let who_name = cell(t, i, cols.name).text().map(|n| widget_core::format::name_or_tag(name_of(n), alt_of(t, cols, i)));
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());

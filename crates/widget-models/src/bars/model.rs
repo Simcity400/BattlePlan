@@ -94,6 +94,7 @@ pub struct BarsSpec {
     pub own_parts: bool,
     pub part_art: Vec<(Arc<str>, Art)>,
     pub kept: Option<widget_data::drill::Kept>,
+    pub counted: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -544,6 +545,7 @@ impl BarsBuilder {
                 own_parts: false,
                 part_art: Vec::new(),
                 kept: None,
+                counted: None,
             },
             table: Table::new(columns),
             error: None,
@@ -971,7 +973,9 @@ impl BarsBuilder {
         let Some(last) = (0..followed).filter(|&i| !heading(i)).nth(top as usize - 1) else { return };
         let followed_heading = (last + 1..followed).rfind(|&i| heading(i));
         let removed: Vec<_> = (last + 1..self.table.len()).filter(|&i| i != followed && Some(i) != followed_heading).collect();
+        let of = (0..self.table.len()).filter(|&i| !heading(i)).count();
         self.table.apply_sorted(&removed, Vec::new(), Vec::new());
+        self.spec.counted = Some((top, u32::try_from(of).unwrap_or(u32::MAX)));
         self.spec.top = None;
     }
 
@@ -1130,6 +1134,10 @@ impl Codec for BarsSpec {
                 w.u8(*c);
             });
         });
+        w.opt(&self.counted, |w, &(top, of)| {
+            w.u64(u64::from(top));
+            w.u64(u64::from(of));
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1173,6 +1181,7 @@ impl Codec for BarsSpec {
         let own_parts = r.bool()?;
         let part_art = r.list(|r| Ok((r.str()?, Art::decode(r)?)))?;
         let kept = r.opt(|r| Ok(widget_data::drill::Kept { opened: r.list(Reader::str)?, colours: r.list(|r| Ok((r.str()?, r.u8()?)))? }))?;
+        let counted = r.opt(|r| Ok((u32::try_from(r.u64()?).unwrap_or(u32::MAX), u32::try_from(r.u64()?).unwrap_or(u32::MAX))))?;
         Ok(BarsSpec {
             form,
             axis,
@@ -1212,6 +1221,7 @@ impl Codec for BarsSpec {
             own_parts,
             part_art,
             kept,
+            counted,
         })
     }
 }

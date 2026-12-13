@@ -135,6 +135,15 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
     let foot = crate::layout::foot(&summed);
     assert_eq!(foot.scope.map(|s| s.text).as_deref(), Some("Top 2 Of 3 Countries"), "a unit is said once, in the Total");
     assert_eq!(foot.total.map(|t| t.said()).as_deref(), Some("Total 27 Factories In All 3"), "the Total says it covers every country, not only the Top");
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.unit("Factories").top(2).follow("FRA");
+    for (slot, (tag, value)) in [("GER", 10), ("USA", 9), ("ITA", 8), ("FRA", 7)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let kept = b.build().unwrap();
+    assert_eq!(kept.rows.len(), 3, "the row between the Top and the followed country is dropped");
+    assert_eq!(crate::layout::foot(&kept).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 4 Countries \u{b7} By Factories"), "and the foot still counts it");
+    assert_eq!(BarsModel::from_bytes(&kept.to_bytes()).unwrap(), *kept, "the count round-trips");
 }
 
 #[test]

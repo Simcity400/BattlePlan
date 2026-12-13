@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use scene_marks::motion::Decimal;
 use scene_marks::{Area, AreaPaint, Color, Hatch, Key, Point, RampId, Rect, RectStyle, Shadow, ShapedText, Stamp};
-use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, StrokeRole};
+use scene_style::{ColourRole, RadiusRole, RampKind, ShadowLayer, SpaceRole, StrokeRole, TypeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::fixed::Fixed;
@@ -139,6 +139,16 @@ pub fn sort_arrow<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: 
     out.b.line(key.child("arrow-shaft"), (Point::new(at.x, tail), Point::new(at.x, tip)), w, ink);
     out.b.line(key.child("arrow-a"), (Point::new(at.x - s, back), Point::new(at.x, tip)), w, ink);
     out.b.line(key.child("arrow-b"), (Point::new(at.x, tip), Point::new(at.x + s, back)), w, ink);
+}
+
+pub const DRILL_CUE: &str = "\u{203a}";
+
+pub fn drill_cue(cx: &Ctx<'_>) -> (ShapedText, Color) {
+    (cx.shape(DRILL_CUE, TypeRole::Label, None), cx.ink(cx.styles.legend.hidden_ink))
+}
+
+pub fn drill_cue_width(cx: &Ctx<'_>) -> f32 {
+    (cx.text.width(DRILL_CUE, &cx.ty(TypeRole::Label)) + cx.space(SpaceRole::Sm)).ceil()
 }
 
 pub fn band<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, role: ColourRole, cx: &Ctx<'_>) {
