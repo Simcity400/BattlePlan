@@ -453,7 +453,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .text(description, text(&cells[choice::DESCRIPTION]))
             .tips(tips);
         let r = match event_shown(cells, &state, &labels) {
-            Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, &shown.subject()),
+            Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, "Event", &shown.subject()),
             None => r,
         };
         let r = match (&state, &cells[choice::RESOLVED]) {

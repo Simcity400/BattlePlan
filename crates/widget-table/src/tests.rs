@@ -150,7 +150,7 @@ fn event_feed(hour: i32, events: &[(&str, i32, &str, &str, bool)]) -> TableModel
     let event = t.text("event", "Event").width(Width::Wide).id();
     let open = t.action("open", "").id();
     for (key, at, tag, title, live) in events {
-        let r = t.row(key).at(date, *at).mark(kind, MarkCell::Glyph(Glyph::Place)).who(country, Who::named(tag)).label(event, title).detail("event", key);
+        let r = t.row(key).at(date, *at).mark(kind, MarkCell::Glyph(Glyph::Place)).who(country, Who::named(tag)).label(event, title).detail("event", "Event", key);
         let r = if *live { r.live() } else { r };
         r.action(open, "View");
     }
@@ -992,6 +992,43 @@ fn hit_testing_returns_the_cell_and_the_header_under_the_point() {
     let h = d.layout.head.unwrap();
     let at = Point::new(col.x + f32::midpoint(col.width, 0.0), f32::midpoint(h.y0, h.y1));
     assert_eq!(d.scene.hit(at).and_then(|k| d.picture.target(k)), Some(Target::Body(TableTarget::Head("factories".into()))));
+}
+
+#[test]
+fn the_eye_opens_details_and_the_plus_compares_on_a_row_that_also_opens_its_children() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Template").id();
+    let width = t.figure("width", "Width", Format::Integer).id();
+    t.row("a").label(name, "Infantry Division").value(width, known(20)).detail("template", "Division Designer", "a").collect("compare", "templates").branch();
+    t.row("a1").label(name, "Older Infantry Division").value(width, known(18)).parent("a");
+    let m = t.build().unwrap().into_model();
+    let state = TableState::default();
+    let d = draw(&kit, &m, None, &state, body(600.0, 300.0));
+    let p = d.layout.placed(&RowKey::from("a")).unwrap();
+    let on_screen = |r: Rect| Point::new(r.centre().x, d.layout.rows_top + p.top - d.layout.scroll + r.centre().y);
+    let click = |r: Rect| {
+        let at = on_screen(r);
+        let target = match d.scene.hit(at).and_then(|k| d.picture.target(k)) {
+            Some(Target::Body(t)) => t,
+            other => panic!("no table target under {at:?}: {other:?}"),
+        };
+        let hit = || Some(widget_core::Hit { target: target.clone(), rect: Rect::default(), local: Point::default() });
+        let (s, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: hit(), button: Button::Primary }, &cx);
+        let (s, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Release { at, over: hit(), button: Button::Primary }, &cx);
+        (s, intents)
+    };
+    let eye = p.view.expect("the row offers its details");
+    let tip = tooltip(&m, &d.layout, &TableTarget::View(RowKey::from("a"))).expect("the eye says where it leads");
+    assert_eq!(tip.title, "Open Division Designer");
+    let (s, intents) = click(eye);
+    assert_eq!(intents, vec![Intent::OpenDetail(widget_core::family::Open::new("template", "a"))], "the eye opens the details, never the children");
+    assert!(s.open.is_empty(), "and leaves the children as they were");
+    let (rect, _) = p.collect.expect("the row offers to compare");
+    let (s, intents) = click(rect);
+    assert_eq!(intents, vec![Intent::Collect { into: "compare".into(), option: "templates".into(), key: "a".into() }], "the plus adds the row to the comparison, never opens the designer");
+    assert!(s.open.is_empty());
 }
 
 #[test]
@@ -2257,7 +2294,7 @@ fn a_row_keeps_its_actions_slot_at_rest_so_hovering_never_moves_its_name() {
                 _ => r,
             };
             if key == "a" {
-                r.detail("template", "a").collect("compare", "templates");
+                r.detail("template", "Division Designer", "a").collect("compare", "templates");
             }
         }
         let name = text.map_or_else(|| who.map_or(0, |c| c.index()), |c| c.index());

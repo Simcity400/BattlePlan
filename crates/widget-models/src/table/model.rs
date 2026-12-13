@@ -411,6 +411,7 @@ impl TipLine {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Detail {
     pub detail: Arc<str>,
+    pub name: Arc<str>,
     pub subject: Arc<str>,
 }
 
@@ -1526,6 +1527,7 @@ impl Codec for RowInfo {
         w.opt(&self.reveal, |w, h| put_i32(w, *h));
         w.opt(&self.detail, |w, d| {
             w.str(&d.detail);
+            w.str(&d.name);
             w.str(&d.subject);
         });
         opt_str(w, &self.country);
@@ -1555,7 +1557,7 @@ impl Codec for RowInfo {
             pane: r.opt(u16_of)?,
             hour: r.opt(i32_of)?,
             reveal: r.opt(i32_of)?,
-            detail: r.opt(|r| Ok(Detail { detail: r.str()?, subject: r.str()? }))?,
+            detail: r.opt(|r| Ok(Detail { detail: r.str()?, name: r.str()?, subject: r.str()? }))?,
             country: read_opt_str(r)?,
             tip_title: read_opt_str(r)?,
             tip_note: read_opt_str(r)?,

@@ -113,7 +113,7 @@ impl Family for TableFamily {
 
     fn tooltip(model: &TableModel, layout: &TableLayout, target: &TableTarget, posed: Option<Rect>) -> Option<Tooltip> {
         let anchor = posed.map(|r| match target {
-            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) | TableTarget::Columns => r,
+            TableTarget::Head(_) | TableTarget::HeadTool(..) | TableTarget::Collect(_) | TableTarget::View(_) | TableTarget::Columns => r,
             _ => Rect::new(layout.body.x0, r.y0, layout.body.x1, r.y1),
         });
         tooltip(model, layout, target).map(|t| Tooltip { anchor: anchor.unwrap_or(t.anchor), ..t })
@@ -237,6 +237,11 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
         TableTarget::Collect(k) => {
             if let Some(collect) = model.rows.position(k).and_then(|row| model.rows.info(row).collect.clone()) {
                 intents.push(Intent::Collect { into: collect.into, option: collect.option, key: k.0.clone() });
+            }
+        }
+        TableTarget::View(k) => {
+            if let Some(d) = model.rows.position(k).and_then(|row| model.rows.info(row).detail.as_ref()).filter(|d| cx.offers(&d.detail)) {
+                intents.push(Intent::OpenDetail(widget_core::family::Open::new(d.detail.clone(), d.subject.clone())));
             }
         }
         TableTarget::Group { .. } | TableTarget::Gap { .. } | TableTarget::Edge(_) => {}
@@ -431,6 +436,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         TableTarget::Collect(k) => {
             let (anchor, on) = l.placed(k).and_then(|p| p.collect)?;
             return Some(Tooltip::new(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }, None, Vec::new(), anchor));
+        }
+        TableTarget::View(k) => {
+            let anchor = l.placed(k).and_then(|p| p.view)?;
+            let detail = model.rows.position(k).and_then(|row| model.rows.info(row).detail.clone())?;
+            return Some(Tooltip::new(crate::layout::opens_label(&detail), None, Vec::new(), anchor));
         }
         TableTarget::Edge(_) => return None,
         TableTarget::Columns => {

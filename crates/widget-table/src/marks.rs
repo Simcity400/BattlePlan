@@ -219,7 +219,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         out.b.set_slot(slot);
         let before = model.spec().paged.map_or(0, |paged| paged.newer);
         let index = l.nav_of(p.line).map(|at| u32::try_from(before.saturating_add(at as u64)).unwrap_or(u32::MAX));
-        out.group(base.child(("nodes", index)), p.stamp, |out| nodes(l, p, index, base, out));
+        out.group(base.child(("nodes", index)), p.stamp, |out| nodes(model, l, p, index, base, out));
     }
     out.b.set_clip(ClipId::WIDGET);
     out.still();
@@ -521,7 +521,7 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
     if p.ghost {
         return;
     }
-    for (target, rect) in &p.areas {
+    for (target, rect) in p.areas.iter().filter(|(t, _)| !t.is_action()) {
         out.area(target.clone(), *rect);
     }
     for c in &p.outs {
@@ -530,9 +530,13 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
             out.area(target.clone(), *rect);
         }
     }
+    out.b.set_clip(clip);
+    for (target, rect) in p.areas.iter().filter(|(t, _)| t.is_action()) {
+        out.area(target.clone(), *rect);
+    }
 }
 
-fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut Out<TableTarget>) {
+fn nodes(model: &TableModel, l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut Out<TableTarget>) {
     let rect = p.row_band(&l.panes[p.pane]);
     let node_key = base.child("node");
     let mut node = Node::new(node_key, Role::Row, rect).name(p.name.clone());
@@ -568,8 +572,8 @@ fn nodes(l: &TableLayout, p: &Placed, index: Option<u32>, base: Key, out: &mut O
         node = node.grid(Grid::Row { index, level: tree.then_some(p.level.max(1)), expanded: p.open });
     }
     let id = out.b.node_in(node, table_key());
-    if let Some(view) = p.view {
-        out.node(Node::new(base.child("view"), Role::Button, view).parent(id).name(crate::layout::VIEW_DETAILS));
+    if let Some((view, detail)) = p.view.zip(p.row.and_then(|row| model.rows.info(row).detail.as_ref())) {
+        out.node(Node::new(base.child("view"), Role::Button, view).parent(id).name(crate::layout::opens_label(detail)));
     }
     if let Some((rect, on)) = p.collect {
         out.node(Node::new(base.child("collect"), Role::Button, rect).parent(id).name(if on { crate::layout::COMPARING } else { crate::layout::COMPARE }));

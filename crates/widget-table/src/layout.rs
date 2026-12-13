@@ -26,6 +26,7 @@ pub enum TableTarget {
     Cell(RowKey, Arc<str>),
     Toggle(RowKey),
     Collect(RowKey),
+    View(RowKey),
     Head(Arc<str>),
     HeadTool(Arc<str>, HeadTool),
     Edge(Arc<str>),
@@ -46,9 +47,13 @@ impl TableTarget {
 
     pub fn row(&self) -> Option<&RowKey> {
         match self {
-            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) => Some(k),
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) | TableTarget::View(k) => Some(k),
             _ => None,
         }
+    }
+
+    pub fn is_action(&self) -> bool {
+        matches!(self, TableTarget::Collect(_) | TableTarget::View(_))
     }
 
     pub fn column(&self) -> Option<&Arc<str>> {
@@ -699,7 +704,7 @@ impl Rows<TableTarget> for TableRows<'_> {
             TableTarget::Fresh => return l.fresh.is_some().then_some(0),
             TableTarget::Columns => return l.more.is_some().then_some(0),
             TableTarget::Cell(_, c) if !l.fit.cols.iter().any(|col| l.head_keys.get(col.column) == Some(c)) => return None,
-            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
+            TableTarget::Row(k) | TableTarget::Cell(k, _) | TableTarget::Toggle(k) | TableTarget::Collect(k) | TableTarget::View(k) => self.model.rows.position(k).and_then(|r| l.order.line_of(r))?,
             TableTarget::Group { pane, group } => l.special(&LineId::Group { pane: *pane, group: group.clone() })?,
             TableTarget::Gap { pane, first } => l.special(&LineId::Gap { pane: *pane, first: *first })?,
         };
@@ -1446,7 +1451,10 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
 }
 
 pub const FRESH: &str = "New Events";
-pub const VIEW_DETAILS: &str = "View Details";
+
+pub fn opens_label(detail: &crate::model::Detail) -> String {
+    format!("Open {}", detail.name)
+}
 
 pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
     model.rows.info(row).detail.as_ref().is_some_and(|d| cx.offers(&d.detail))
@@ -1575,7 +1583,7 @@ fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Opt
         let (icon, ink) = if on { (widget_core::icons::Icon::Check, cx.ink(st.accent_ink)) } else { (widget_core::icons::Icon::Plus, quiet) };
         button(icon, ink, TableTarget::Collect(key.clone()), marks)
     });
-    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, quiet, TableTarget::Row(key.clone()), marks));
+    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, quiet, TableTarget::View(key.clone()), marks));
     (view_rect, collect_rect)
 }
 
@@ -1608,7 +1616,7 @@ pub(crate) fn view_marks(key: &RowKey, x1: f32, band: (f32, f32), cx: &Ctx<'_>, 
     marks.push((ROW, Mark::Band { rect: room, role: st.hover_band }));
     let icon = Rect::from_size((x1 - st.cell_pad_x - s).round(), (top + f32::midpoint(height, -s)).round(), s, s);
     marks.push((ROW, Mark::Icon { rect: icon, icon: widget_core::icons::Icon::Eye, ink: cx.ink(st.secondary_ink) }));
-    areas.push((TableTarget::Row(key.clone()), room));
+    areas.push((TableTarget::View(key.clone()), room));
     room
 }
 

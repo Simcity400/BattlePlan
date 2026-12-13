@@ -190,7 +190,7 @@ pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, ho
             .status(result, st)
             .tips(tips(&labels, cells, o.born));
         let r = match battles_log::battle_key(o) {
-            Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
+            Some(battle) => r.detail(DETAIL, "Land Battle", &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,
         };
         if live {

@@ -59,6 +59,7 @@ pub enum Subject {
 #[derive(Clone, Copy, Debug)]
 pub struct Link {
     pub detail: &'static str,
+    pub name: &'static str,
     pub subject: Subject,
 }
 
@@ -404,7 +405,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             };
         }
         if let Some((link, subject)) = link.zip(subject_of(key)) {
-            r = r.detail(link.detail, &subject);
+            r = r.detail(link.detail, link.name, &subject);
         }
         if !tipping.is_empty() {
             r = r.tips(tipping.iter().filter_map(|&c| tip(t, i, c, &absent)).collect());

@@ -237,7 +237,7 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .status(result, status)
             .tips(tips);
         let r = match crate::battles_log::battle_key(o) {
-            Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
+            Some(battle) => r.detail(DETAIL, "Naval Battle", &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
             None => r,
         };
         if is_live {
