@@ -131,7 +131,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         .bars()
         .absent(reason(ABSENT))
         .id();
-    let status_col = b.status(STATE.key, STATE.label).id();
+    let status_col = b.status(STATE.key, STATE.label).keep().id();
     b.sort(prog_col, Direction::Descending);
 
     let mut shown = 0usize;

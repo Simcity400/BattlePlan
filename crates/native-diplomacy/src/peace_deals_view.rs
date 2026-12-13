@@ -42,7 +42,7 @@ fn sides(cells: &[Cell]) -> Vec<Who> {
 pub fn peace_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
-    let kind = t.text("kind", "Kind").id();
+    let kind = t.text("kind", "Kind").keep().id();
     let parties = t.flags("sides", "Sides").id();
     let terms = t.text("terms", "Terms").inapplicable("No Terms").id();
     t.title(PEACE_LOG.title);
