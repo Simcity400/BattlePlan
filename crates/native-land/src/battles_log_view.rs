@@ -130,12 +130,22 @@ fn tips(labels: &Labels, cells: &[Cell], hour: i32) -> Vec<TipLine> {
     tips
 }
 
-fn status(cell: &Cell) -> (Status, bool) {
-    let word = text(cell);
+fn fought_on(cell: &Cell, chosen: &Filter) -> bool {
+    text(cell).text().is_some_and(|slots| slots.as_str().split(',').filter_map(|slot| slot.parse::<u64>().ok()).any(|slot| chosen.contains(slot)))
+}
+
+fn status(cells: &[Cell], chosen: Option<&Filter>) -> (Status, bool) {
+    let word = text(&cells[battles_log::RESULT]);
     let live = word.text().is_some_and(|t| t.as_str() == battles_log::ONGOING);
+    let side = |at: usize| chosen.is_some_and(|chosen| fought_on(&cells[at], chosen));
+    let outcome = |won: bool| if won { Tone::Positive } else { Tone::Negative };
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
         Some(battles_log::ONGOING) => (StatusMark::Dot, Tone::Accent),
-        Some(battles_log::ATTACKER_WON | battles_log::DEFENDER_WON) => (StatusMark::Fill, Tone::Positive),
+        Some(won @ (battles_log::ATTACKER_WON | battles_log::DEFENDER_WON)) => match (side(battles_log::ATTACKERS), side(battles_log::DEFENDERS)) {
+            (true, false) => (StatusMark::Fill, outcome(won == battles_log::ATTACKER_WON)),
+            (false, true) => (StatusMark::Fill, outcome(won == battles_log::DEFENDER_WON)),
+            _ => (StatusMark::Fill, Tone::Plain),
+        },
         _ => (StatusMark::Outline, Tone::Grey),
     };
     (Status { word, mark, tone }, live)
@@ -143,6 +153,7 @@ fn status(cell: &Cell) -> (Status, bool) {
 
 pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
+    let chosen = filter(options);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
     let battle = t.who("battle", "Battle").id();
@@ -151,7 +162,7 @@ pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, ho
     let casualties = t.pair("casualties", "Casualties", Format::Integer, ("Attacker", "Defender")).id();
     let ic = t.pair("ic", "IC Lost", Format::Decimal1, ("Attacker", "Defender")).id();
     let divisions = t.pair("divisions", "Divisions", Format::Integer, ("Attacker", "Defender")).id();
-    let result = t.status("result", "Result").id();
+    let result = t.status("result", "Result").keep().id();
     t.title(BATTLES_LOG.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -164,8 +175,8 @@ pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, ho
         };
         let mut flags = side_flags(&labels, &cells[battles_log::ATTACKERS], o.born);
         flags.extend(side_flags(&labels, &cells[battles_log::DEFENDERS], o.born));
-        let (st, live) = status(&cells[battles_log::RESULT]);
-        let item = Who::new(battle_title(&text(&cells[battles_log::PLACE]), &cells[battles_log::NUMBER])).art(dataset::art::sprite("GFX_landbattle_strip", "Battle"));
+        let (st, live) = status(cells, chosen.as_ref());
+        let item = Who::new(battle_title(&text(&cells[battles_log::PLACE]), &cells[battles_log::NUMBER]));
         let r = t
             .row(&key)
             .hour(when)

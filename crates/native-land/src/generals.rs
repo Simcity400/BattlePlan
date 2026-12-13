@@ -144,6 +144,7 @@ impl<'a> Battles<'a> {
 pub fn commanders(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let t = &state.table;
     let battles = Battles::of(beside);
+    let labels = views::series::Labels::of(beside);
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let [parent, name, art, rank, country, flag, traits] = [PARENT.key, "name", "art", "rank", "country", "flag", "traits"].map(at);
     let (parent, name, art, rank, country, flag, traits) = (parent.map_err(views::not_recorded)?, name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, rank.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, traits.map_err(views::not_recorded)?);
@@ -194,7 +195,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         if let Some(rank) = text(t, row, rank).text() {
             commander = commander.note(rank.as_str());
         }
-        let mut flagged = Who::new(tag);
+        let named = owner.as_deref().and_then(|owner| labels.tag_name(owner)).and_then(|name| Text::new(name).ok());
+        let mut flagged = Who::new(named.map_or(tag, TextValue::Known));
         if let Cell::Art(a) = t.cell(row, flag) {
             flagged = flagged.art(a.clone());
         }
@@ -241,7 +243,7 @@ pub static LAND: View = View {
     group: "Army",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }, Read { dataset: &LEADER_CAREER, params: &[] }],
+    reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Option(LEADERS_OPTION.name))] }, Read { dataset: &LEADER_CAREER, params: &[] }, views::series::LABELS],
     options: &[LEADERS_OPTION, COUNTRIES],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(generals)),

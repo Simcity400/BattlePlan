@@ -305,6 +305,9 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     let all_opts = aces_view::DEFAULT.options([]).unwrap();
     let model = project(&all_opts, h4, &h4.population, &Beside::NONE, 4).unwrap();
     assert_eq!(model.len(), 3);
+    assert_eq!(model.spec().noun.as_ref().map(|(one, many)| (&**one, &**many)), Some(("Ace", "Aces")), "the foot counts aces, not the countries beside them");
+    let wing_col = model.column("wing").unwrap();
+    assert!((0..model.len()).all(|row| matches!(model.rows().cell(row, wing_col), widget_models::table::TableCell::Who(who) if who.note.is_none())), "the air wing is named alone; its aircraft are listed once, in the hover");
     assert!(!model.spec().warnings.is_empty());
     let since_idx = model.column("since").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(since_idx).unwrap(), widget_data::Direction::Descending)));

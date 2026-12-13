@@ -121,6 +121,24 @@ const UNRANKED_WHY: &str = "A region's air superiority scores are not recorded a
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const ENEMIES: &str = "Enemies";
+pub const SUPERIORITY_HEAD: &str = "Superiority";
+pub const EVERY_THEATRE: &str = "Every Theatre";
+
+fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> String {
+    let counted = if regions == 1 { "1 Region".to_owned() } else { format!("{regions} Regions") };
+    let within = match views::choices::any(options, beside, &THEATRES_OPTION) {
+        Ok(picks) if !picks.every => {
+            let name = picks.state.table.column("name");
+            let names: Vec<&str> = picks.rows.iter().filter_map(|&row| name.and_then(|c| picks.state.table.cell(row, c).text()).and_then(TextValue::text).map(Text::as_str)).collect();
+            match names.as_slice() {
+                [one] => (*one).to_owned(),
+                many => format!("{} Theatres", many.len().max(picks.keys.len())),
+            }
+        }
+        _ => EVERY_THEATRE.to_owned(),
+    };
+    format!("{counted} \u{b7} {within}")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RegionOrder {
@@ -245,6 +263,8 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
             (Some(total_fixed), Some(f_raw), Some(e_raw)) => {
                 let (lead, total_raw) = view_lead_and_total(f_raw, e_raw);
                 let label = match superiority_state(f_raw, e_raw) {
+                    Some(SuperiorityState::Friendly) => known_text(&viewer.label),
+                    Some(SuperiorityState::Enemy) => known_text(ENEMIES),
                     Some(st) => known_text(st.label()),
                     None => TextValue::NotApplicable(reason("No air activity")),
                 };
@@ -292,7 +312,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
     b.unit("Air Score").empty_because(NO_AIR_REGIONS, &none);
-    b.readout_header("State").noted();
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(&scope(options, beside, entries.len()));
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
     } else if entries.iter().any(|entry| !entry.known) {
@@ -489,7 +509,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
         let state_label = match best {
             Some((leader_name, score)) if total_raw > 0 => {
                 if superiority_state(score, total_raw.saturating_sub(score)) == Some(SuperiorityState::Friendly) {
-                    known_text(&format!("{leader_name}: {}", SuperiorityState::Friendly.label()))
+                    known_text(leader_name)
                 } else {
                     known_text(SuperiorityState::Contested.label())
                 }
@@ -537,7 +557,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
     b.unit("Air Score").empty_because(NO_AIR_REGIONS, "No region has seen air combat between these sides at this date");
-    b.readout_header("State").noted();
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(&scope(options, beside, entries.len()));
     if let Some(gone) = &kept.gone {
         b.warn(gone);
     }

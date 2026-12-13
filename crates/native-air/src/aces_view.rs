@@ -6,7 +6,7 @@ use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Reason, Text, TextValue, Value};
 use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
-use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLED_AT, KILLER, NO_WING, SINCE, STATUS, WING};
+use crate::aces::{ACES, AIRCRAFT, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, KILLED_AT, KILLER, SINCE, STATUS, WING};
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &ACES, params: &[] }, views::series::HOLDERS];
@@ -68,6 +68,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
         (name.map_err(views::not_recorded)?, art.map_err(views::not_recorded)?, callsign.map_err(views::not_recorded)?, country.map_err(views::not_recorded)?, country_tag.map_err(views::not_recorded)?, flag.map_err(views::not_recorded)?, wing.map_err(views::not_recorded)?, aircraft.map_err(views::not_recorded)?, since.map_err(views::not_recorded)?, status.map_err(views::not_recorded)?, killed.map_err(views::not_recorded)?, killer.map_err(views::not_recorded)?);
 
     let mut b = TableBuilder::new(hour);
+    b.noun("Ace", "Aces");
     let ace_col = b.who("ace", "Ace").pinned().id();
     let country_col = b.flags("country", "Country").id();
     let wing_col = b.who("wing", "Air Wing").id();
@@ -101,12 +102,8 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
         if let Cell::Art(art) = t.cell(row, flag) {
             flagged = flagged.art(art.clone());
         }
-        let wing_name = text_cell(t, row, wing);
         let planes = text_cell(t, row, aircraft);
-        let mut wing_who = Who::new(wing_name.clone());
-        if let (Some(_), Some(line)) = (wing_name.text().filter(|wing| wing.as_str() != NO_WING), planes.text()) {
-            wing_who = wing_who.note(line.as_str());
-        }
+        let wing_who = Who::new(text_cell(t, row, wing));
         let since_val = t.cell(row, since).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
 
         let mut tips = Vec::with_capacity(5);

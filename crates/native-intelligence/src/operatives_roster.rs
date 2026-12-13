@@ -30,7 +30,7 @@ const TABLE_LOOK: TableLook = TableLook {
     empty: "No Operatives",
     hints: &[],
     noun: Some(("Operative", "Operatives")),
-    words: &[],
+    words: &[("progress", "Max")],
     why: Some("{country} has no operatives at this hour"),
 };
 

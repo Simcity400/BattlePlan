@@ -56,15 +56,16 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, beside: 
 
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
+    b.noun("Region", "Regions");
     let region_id = b.who("region", "Region").pinned().id();
     let mission_cols: Vec<(usize, Col<kind::Figure>)> = mission_indices
         .into_iter()
         .map(|col| {
             let spec = &t.columns()[col];
-            (col, b.figure(&spec.key, &spec.label, Format::Integer).absent(absent.clone()).id())
+            (col, b.figure(&spec.key, &spec.label, Format::Integer).unit("Aircraft").absent(absent.clone()).id())
         })
         .collect();
-    let wings_id = b.figure("wings", "Wings", Format::Integer).absent(absent.clone()).id();
+    let wings_id = b.figure("wings", "Wings", Format::Integer).unit("Wings").absent(absent.clone()).id();
     b.sort(wings_id, Direction::Descending);
 
     for &row in &rows {

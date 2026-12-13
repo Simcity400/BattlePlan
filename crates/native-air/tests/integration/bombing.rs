@@ -343,7 +343,7 @@ fn bombing_views_project_suffered_and_inflicted_damage_in_every_view_with_a_dril
         .filter(|&i| suffered.rows.cell(i, suffered.rows.column(widget_models::breakdown::col::PARENT).unwrap()).key().is_none())
         .filter_map(|i| suffered.rows.cell(i, suffered.rows.column(widget_models::breakdown::col::TITLE).unwrap()).text().and_then(|t| t.text()).map(|t| t.as_str().to_owned()))
         .collect();
-    assert!(!titles.is_empty() && titles.iter().all(|t| t.ends_with(" Bombing Damage")), "each building drills to <Building> Bombing Damage: {titles:?}");
+    assert!(titles.is_empty(), "a building drills to its own name, leaving the header room for the measure: {titles:?}");
 
     let inflicted_opts = bombing_view::PARTS
         .options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN")))), ("direction".to_owned(), OptionValue::Choice(Arc::from("dealt")))])

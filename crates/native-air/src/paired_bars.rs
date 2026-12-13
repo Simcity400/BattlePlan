@@ -270,7 +270,7 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
             Some(n) => widget_models::bars::top_by(n, label),
             None => widget_models::bars::chosen_by(label),
         };
-        builder.foot(&foot);
+        builder.foot(&format!("{foot} \u{b7} {}", spec.unit));
     }
     builder.unit(spec.unit);
     if let Some(why) = &unranked {

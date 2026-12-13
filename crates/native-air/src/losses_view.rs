@@ -15,11 +15,15 @@ use crate::paired_bars::{self, PairedSpec};
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
-    label: "Measure",
-    kind: OptionKind::Choice { choices: &[(TAKEN_COL.key, TAKEN_COL.label), (DEALT_COL.key, DEALT_COL.label)], default: TAKEN_COL.key },
+    label: views::MEASURE,
+    kind: OptionKind::Choice { choices: &[(TAKEN_COL.key, "Most Losses"), (DEALT_COL.key, "Most Kills")], default: TAKEN_COL.key },
 };
 
-pub const RANK_BY: OptionSpec = OptionSpec { name: MEASURE.name, label: "Rank By", kind: MEASURE.kind };
+pub const RANK_BY: OptionSpec = OptionSpec {
+    name: MEASURE.name,
+    label: "Rank By",
+    kind: OptionKind::Choice { choices: &[(TAKEN_COL.key, TAKEN_COL.label), (DEALT_COL.key, DEALT_COL.label)], default: TAKEN_COL.key },
+};
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, REGIONS, CAUSES, views::chart::RATIO];
 const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, RANK_BY, REGIONS, CAUSES, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN];

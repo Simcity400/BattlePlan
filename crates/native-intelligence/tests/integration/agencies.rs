@@ -370,11 +370,14 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let with_uncreated = view.options([("uncreated".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let all = program(&with_uncreated, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let row_m = all.rows().position(&RowKey::from("MNN#1")).expect("an agency not created is shown when asked");
-    assert!(matches!(all.rows().cell(row_m, def_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.1"));
+    let agency_col = all.column("agency").unwrap();
+    assert!(matches!(all.rows().cell(row_m, agency_col), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Not Created"), "an agency not created says so where its name would be, as Agency Upgrades does");
+    assert!(matches!(all.rows().cell(row_m, def_col), widget_models::table::TableCell::Text(TextValue::NotApplicable(_), _)), "no agency, no counter-intelligence: {:?}", all.rows().cell(row_m, def_col));
+    for key in ["upgrades", "active"] {
+        assert!(matches!(all.rows().cell(row_m, all.column(key).unwrap()), widget_models::table::TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_))), "no agency, no {key}");
+    }
     assert_eq!(cell(&state, "KRR#0", "defense"), &text("0.30"), "recorded localization retains the original text");
-    let tips: Vec<String> = all.rows().info(row_m).tips.iter().map(|tip| format!("{}: {:?}", tip.label, tip.figure)).collect();
-    assert!(tips.len() == 1 && tips[0].starts_with("Agency: ") && tips[0].contains("Not created"), "its hover says it is not created: {tips:?}");
-    assert!(all.rows().info(all.rows().position(&RowKey::from("KRR#0")).unwrap()).tips.is_empty(), "a created agency's hover adds nothing");
+    assert!(all.rows().info(row_m).tips.is_empty(), "the row itself says it is not created, so the hover does not repeat it");
     let row_v = model.rows().position(&RowKey::from("VXX#3")).unwrap();
     assert!(matches!(model.rows().cell(row_v, def_col), widget_models::table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
 
@@ -386,7 +389,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert!(model_u.rows().position(&RowKey::from("MNN")).is_none(), "a followed country with no agency is never pinned by its tag");
     let row_u = model_u.rows().position(&RowKey::from("MNN#1")).expect("a followed country with no agency keeps its own row, named as the recording names it");
     assert_eq!(model_u.spec().followed, Some(RowKey::from("MNN#1")));
-    assert!(model_u.rows().info(row_u).tips.iter().any(|tip| format!("{:?}", tip.figure).contains("Not created")), "and its hover says its agency is not created");
+    assert!(matches!(model_u.rows().cell(row_u, model_u.column("agency").unwrap()), widget_models::table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "Not Created"), "and the row says its agency is not created");
 
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("VXX")]))]).unwrap();
     let filtered = program(&only, &state, &Population::default(), &Beside::NONE, 10).unwrap();

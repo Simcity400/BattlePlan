@@ -10,7 +10,7 @@ use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, DivisionEquipmentCountRow, Tabl
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, TextValue, Value};
 
-use crate::template::{self, count, items, partial, share};
+use crate::template::{self, count, items, items_short, partial, share};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country whose divisions hold the equipment, as world.countries shows it; expeditionary divisions count for the country that sent them").label("Country");
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on an equipment type's row; on a design's row, the key of its equipment type's row");
@@ -19,7 +19,7 @@ pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "On an equipme
 pub const DESIGNS: ColumnSpec = ColumnSpec::new("designs", CellKind::Text, "Empty when the type's designs are the rows beneath it; the reason when the recording does not hold which designs the divisions hold at the hour").label("Designs");
 pub const HELD: ColumnSpec = ColumnSpec::new("held", CellKind::Value, "Items of the type, or of the design, the country's divisions hold, in whole items (DivisionEquipmentByType.held)").label("In Divisions").unit("Items");
 pub const NEEDED: ColumnSpec = ColumnSpec::new("needed", CellKind::Value, "Items of the type the country's divisions need, in whole items; partial while some divisions' equipment was not recorded").label("Needed").unit("Items");
-pub const MISSING: ColumnSpec = ColumnSpec::new("missing", CellKind::Value, "Items of the type the divisions lack against their need, in whole items; partial while some divisions' equipment was not recorded").label("Missing").unit("Items");
+pub const MISSING: ColumnSpec = ColumnSpec::new("missing", CellKind::Value, "Items of the type the divisions lack against their need, rounded up to whole items, the items it takes to fill the need; partial while some divisions' equipment was not recorded").label("Short").unit("Items");
 pub const FILL: ColumnSpec = ColumnSpec::new("fill", CellKind::Value, "Each division's holding of the type capped at its own need, summed, as a share of the need in percentage points, five decimals").label("Fill").unit("%").decimals(5);
 pub const SHORT: ColumnSpec = ColumnSpec::new("short", CellKind::Value, "Divisions short of the type; partial while some divisions' equipment was not recorded").label("Divisions Short").unit("Divisions");
 
@@ -31,7 +31,7 @@ pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, PARENT, NAME, ART, DESIGNS, HELD
 
 pub static DIVISION_EQUIPMENT: Descriptor = Descriptor {
     name: "land.division-equipment",
-    version: 2,
+    version: 3,
     title: "Division equipment by type",
     shape: Shape::Table,
     key: "s<slot>/t<type token> for an equipment type the country's divisions hold or need (s<slot>/unclassified for designs whose type is not resolved), and s<slot>/t<type>/v<design> for each design of it they hold; counted for the owner, expeditionary divisions for the country that sent them",
@@ -282,7 +282,7 @@ impl Equipment {
                 designs,
                 Cell::Value(items(number(0), NOT_HELD)),
                 Cell::Value(partial(items(needed, NOT_NEEDED), why.as_deref())),
-                Cell::Value(partial(items(number(3), NO_SHORTFALL), why.as_deref())),
+                Cell::Value(partial(items_short(number(3), NO_SHORTFALL), why.as_deref())),
                 Cell::Value(partial(fill, why.as_deref())),
                 Cell::Value(partial(short, why.as_deref())),
                 unread.clone(),

@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+content-reader-localisation.workspace = true
 dataset.workspace = true
 game-model.workspace = true
 replay-data.workspace = true

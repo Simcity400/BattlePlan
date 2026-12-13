@@ -63,6 +63,10 @@ pub fn items(raw: Option<i64>, why: &str) -> Value {
     raw.map_or_else(|| Value::NotRecorded(reason(why)), |raw| Value::known(Fixed::integer(i128::from(raw / 100_000))))
 }
 
+pub fn items_short(raw: Option<i64>, why: &str) -> Value {
+    raw.map_or_else(|| Value::NotRecorded(reason(why)), |raw| Value::known(Fixed::integer(i128::from(raw).div_euclid(100_000) + i128::from(raw.rem_euclid(100_000) != 0))))
+}
+
 pub fn count(value: Option<i64>, why: &str) -> Value {
     value.map_or_else(|| Value::NotRecorded(reason(why)), |n| Value::known(Fixed::integer(i128::from(n))))
 }

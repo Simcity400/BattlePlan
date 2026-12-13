@@ -100,7 +100,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub const NO_IDENTITY: u8 = 1;
 const NO_UPGRADE: &str = "No agency upgrade is in progress at this hour";
-const NO_AGENCY_YET: &str = "No intelligence agency yet";
+pub(crate) const NO_AGENCY_YET: &str = "No intelligence agency yet";
 pub const UPGRADE_NOT_RECORDED: &str = "This recording was made before the recorder kept agency upgrades";
 const UPGRADE_KEY_MISSING: &str = "The upgrade in progress has no recorded name";
 const UPGRADE_LEVEL_MISSING: &str = "The level of the upgrade in progress was not read because the agency's acquired upgrades were not";

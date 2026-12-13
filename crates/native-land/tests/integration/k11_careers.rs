@@ -591,14 +591,16 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
 
     let t35 = run_tl(35, vec![("country".into(), OptionValue::Country(Some(Arc::from("K00"))))]).unwrap();
     let lane_keys: Vec<&str> = t35.lanes.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(lane_keys, ["leader", "command", "traits", "training"], "the timeline has the leader heading, command spans, trait milestones and the traits in training");
+    assert_eq!(lane_keys[..4], ["leader", "command", "traits", "training"], "the timeline has the leader heading, command spans, trait milestones and the traits in training");
+    assert!(lane_keys.len() > 4 && lane_keys[4..].iter().all(|key| key.starts_with("training:")), "each trait in training is a row of its own under the Training group: {lane_keys:?}");
     let head = t35.lanes.position(&RowKey::from("leader")).unwrap();
     assert_eq!(t35.lanes.cell(head, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Varo Quill"));
     let lane_text = |key: &str, at: L| t35.lanes.cell(t35.lanes.position(&RowKey::from(key)).unwrap(), at.at()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned());
     assert_eq!(lane_text("leader", L::Outcome).as_deref(), Some("10 fought \u{b7} 7 won \u{b7} 2 lost \u{b7} 1 unresolved \u{b7} 78%"), "the heading reads the battles fought, won, lost, unresolved and the decided win rate");
     let standing = lane_text("leader", L::Sub).unwrap();
     assert!(standing.starts_with("K00 \u{b7} ") && standing.contains("\u{2605} "), "the heading names the country, rank and skill: {standing}");
-    assert!(lane_text("training", L::Sub).is_some_and(|t| t.contains('%')), "the traits in training are listed with their progress");
+    assert!(lane_keys[4..].iter().all(|key| lane_text(key, L::Note).is_some_and(|t| t.ends_with('%'))), "each trait in training gives its progress");
+    assert!(lane_keys[4..].iter().all(|key| t35.lanes.cell(t35.lanes.position(&RowKey::from(*key)).unwrap(), L::Parent.at()) == &Cell::Key(RowKey::from("training"))), "and sits under the Training group");
     assert_eq!(t35.lanes.cell(head, L::Icon.at()), &Cell::Art(dataset::art::portrait(1, "gfx/leaders/K00/zz_varo.dds", "LD")));
 
     let cmd_runs: Vec<_> = t35.runs.rows().filter(|r| matches!(r.cells[R::Lane.at()], Cell::Key(ref k) if k.as_str() == "command")).collect();

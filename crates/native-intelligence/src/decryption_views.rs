@@ -246,7 +246,7 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     if let Some(why) = why {
         b.empty_because(NO_CIPHER_WORK, &why);
     }
-    b.max_label("Broken").note_label("Progress").chip_label(BROKEN);
+    b.max_label("Broken At").note_label("Progress").chip_label(BROKEN);
 
     let sections = [
         (Bucket::Decrypting, "decrypting", "Decrypting"),

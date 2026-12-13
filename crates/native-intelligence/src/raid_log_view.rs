@@ -103,11 +103,11 @@ pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
-    let parties = t.flags("parties", "Countries").id();
+    let parties = t.flags("parties", "Raider And Target").led().id();
     let raid = t.text("raid", "Raid").id();
+    let state = t.status("status", "Status").keep().id();
     let place = t.text("place", "Place").id();
     let preparation = t.text("preparation", "Preparation").id();
-    let state = t.status("status", "Status").id();
     t.title(RAID_LOG.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -126,9 +126,9 @@ pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
             .at(date, when)
             .flags(parties, party)
             .text(raid, text_of(&cells[RAID_TYPE]))
+            .status(state, status_of(&cells[STATUS]))
             .text(place, text_of(&cells[PLACE]))
             .text(preparation, preparation_text(cells))
-            .status(state, status_of(&cells[STATUS]))
             .tips(no_longer_seen(cells, when));
     }
     t.counted(page.total, "Raid", "Raids");

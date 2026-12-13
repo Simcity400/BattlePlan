@@ -395,7 +395,7 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     assert_eq!(spec.form, Form::Paired);
     assert_eq!((spec.left_header.as_deref(), spec.right_header.as_deref(), spec.name_header.as_deref()), (Some("Losses"), Some("Kills"), Some("Country")));
     assert_eq!((spec.ratio, spec.order), (Some((RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS)), Some(Head::Left)), "enemy losses over own losses: more is better; rows come ranked by own losses");
-    assert_eq!(spec.foot.as_deref(), Some("Top 10 By Losses"));
+    assert_eq!(spec.foot.as_deref(), Some("Top 10 By Losses \u{b7} Aircraft"), "the foot names the unit the figures count");
     assert_eq!(spec.unit.as_deref(), Some("Aircraft"));
     assert_eq!(spec.unranked, None);
     assert_eq!(bar_keys(&b0), vec!["KRR#0", "MNN#1"]);
@@ -410,7 +410,7 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
         .unwrap();
     let b0_dealt = butterfly_fn(&dealt_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_dealt), vec!["MNN#1", "KRR#0"]);
-    assert_eq!((b0_dealt.spec.0.order, b0_dealt.spec.0.foot.as_deref()), (Some(Head::Right), Some("Top 10 By Kills")));
+    assert_eq!((b0_dealt.spec.0.order, b0_dealt.spec.0.foot.as_deref()), (Some(Head::Right), Some("Top 10 By Kills \u{b7} Aircraft")));
     assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
     assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
 
@@ -420,14 +420,14 @@ fn losses_butterfly_ranks_by_measure_heads_its_sort_and_tones_its_ratio() {
     let b0_tf = butterfly_fn(&top_follow_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_tf), vec!["KRR#0", "MNN#1"]);
     assert_eq!(b0_tf.spec.0.followed, Some(RowKey::from("MNN#1")));
-    assert_eq!(b0_tf.spec.0.foot.as_deref(), Some("Top 1 By Losses"));
+    assert_eq!(b0_tf.spec.0.foot.as_deref(), Some("Top 1 By Losses \u{b7} Aircraft"));
 
     let only_absent_opts = butterfly
         .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))])
         .unwrap();
     let b0_absent = butterfly_fn(&only_absent_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
     assert_eq!(bar_keys(&b0_absent), vec!["PQQ#2"]);
-    assert_eq!(b0_absent.spec.0.foot.as_deref(), Some("Chosen Countries By Losses"));
+    assert_eq!(b0_absent.spec.0.foot.as_deref(), Some("Chosen Countries By Losses \u{b7} Aircraft"));
     assert_eq!(bar_cell(&b0_absent, "PQQ#2", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(0, 5).unwrap())), "a country with no air losses is a recorded zero, not absent");
 
     let h3 = &by_hour[&3];
