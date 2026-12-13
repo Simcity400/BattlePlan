@@ -742,6 +742,7 @@ pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
 pub struct Shared {
     decimals: Option<u8>,
     compact: bool,
+    tier: Option<(i32, char)>,
 }
 
 impl Shared {
@@ -754,6 +755,49 @@ impl Shared {
     }
 }
 
+const SET_SIGNIFICANT: usize = 3;
+const SMALL_SIGNIFICANT: usize = 2;
+
+pub fn set_forms(values: &[Fixed], format: &Format) -> Vec<Shared> {
+    let full = std::iter::successors(Some(shared_form(format, false)), Shared::fewer);
+    let compact = set_compact(values, format).into_iter().flat_map(|first| std::iter::successors(Some(first), Shared::fewer));
+    full.chain(compact).collect()
+}
+
+fn set_compact(values: &[Fixed], format: &Format) -> Option<Shared> {
+    let compactable = match format {
+        Format::Integer | Format::Decimal1 | Format::Amount | Format::Width => true,
+        Format::Number(number) => number.percent == Percent::No,
+        _ => false,
+    };
+    let magnitudes: Vec<Decimal> = values.iter().filter(|v| !v.is_zero()).map(|v| Decimal::of(*v)).collect();
+    let largest = magnitudes.iter().map(Decimal::whole_digits).max().filter(|_| compactable)?;
+    let smallest = magnitudes.iter().map(Decimal::whole_digits).min().unwrap_or(largest);
+    let (exp, _, letter) = COMPACT_TIERS.into_iter().find(|(_, least, _)| largest >= *least)?;
+    let tier = usize::try_from(exp).unwrap_or(0);
+    let showing = |digits: usize, significant: usize| if digits > tier { significant.saturating_sub(digits - tier) } else { tier - digits + significant };
+    let decimals = showing(largest, SET_SIGNIFICANT).max(showing(smallest, SMALL_SIGNIFICANT)).min(usize::from(MAX_DISPLAY_DECIMALS));
+    Some(Shared { decimals: Some(u8::try_from(decimals).unwrap_or(MAX_DISPLAY_DECIMALS)), compact: true, tier: Some((exp, letter)) })
+}
+
+fn tiered(value: Fixed, format: &Format, (exp, letter): (i32, char), decimals: usize) -> String {
+    let (signed, unit) = match format {
+        Format::Number(number) => (number.signed, number.suffix()),
+        _ => (false, String::new()),
+    };
+    if value.is_zero() {
+        return format!("0{unit}");
+    }
+    let cut = Decimal::of(value).shifted(-exp).cut(decimals);
+    let suffix = format!("{letter}{unit}");
+    if cut.whole == "0" && cut.fraction.bytes().all(|b| b == b'0') {
+        return render(cut, Style { decimals, signed, percent: false, suffix: &suffix });
+    }
+    let sign = if cut.negative { MINUS.to_string() } else if signed { "+".to_owned() } else { String::new() };
+    let point = if decimals == 0 { "" } else { "." };
+    format!("{sign}{}{point}{:0<decimals$}{suffix}", group(&cut.whole), cut.fraction)
+}
+
 pub fn shared_form(format: &Format, compact: bool) -> Shared {
     let decimals = match format {
         Format::Decimal1 | Format::Width => Some(1),
@@ -762,10 +806,13 @@ pub fn shared_form(format: &Format, compact: bool) -> Shared {
         Format::Number(number) if !number.fixed => Some(number.decimals),
         _ => None,
     };
-    Shared { decimals: decimals.map(|n| n.min(MAX_DISPLAY_DECIMALS)), compact }
+    Shared { decimals: decimals.map(|n| n.min(MAX_DISPLAY_DECIMALS)), compact, tier: None }
 }
 
 pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<String, FormatError> {
+    if let (true, Some(tier)) = (shared.compact, shared.tier) {
+        return Ok(tiered(value, format, tier, usize::from(shared.decimals.unwrap_or(0))));
+    }
     if shared.compact && let Some(text) = compact_text(value, format) {
         return Ok(text);
     }

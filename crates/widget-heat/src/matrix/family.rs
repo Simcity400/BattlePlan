@@ -344,7 +344,7 @@ fn said(text: &str) -> TipRow {
 pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget) -> Option<Tooltip> {
     let model = layout.model(model);
     if let MatrixTarget::Legend(id) = target {
-        return layout.legend_marks.more_tip().filter(|_| widget_core::legend_toggle::is_more(id));
+        return layout.legend_marks.tip(id);
     }
     if let MatrixTarget::Column(c) = target {
         let ci = model.columns.position(&RowKey(c.clone()))?;

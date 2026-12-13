@@ -953,6 +953,9 @@ fn a_category_takes_the_colour_every_view_gives_its_slot_and_no_two_shown_parts_
         assert_eq!(colour("daily"), Some(Colour::Slot(7)), "{mode:?}: slot 7 is slot 7's colour, as the table of the same data draws it");
         assert_eq!((colour("decisions"), colour("ideas")), (Some(Colour::Slot(2)), Some(Colour::Slot(0))), "{mode:?}: each keeps its own slot's colour");
         assert!(colour("laws").is_some_and(|c| c != Colour::Slot(0)), "{mode:?}: a second category the data gives slot 0 takes another colour");
+        let narrow = level::level(&m, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 12, small: true, rules: Rules { named: 4, ..rules(&tokens) }, tokens: &tokens });
+        let narrowed = |k: &str| narrow.parts.iter().find(|p| p.piece == row(k)).map(|p| p.colour);
+        assert_eq!((narrowed("laws"), narrowed("decisions")), (colour("laws"), colour("decisions")), "{mode:?}: a part keeps its colour when a smaller size folds the part it stepped away from into Other");
         let slots: Vec<usize> = l.parts.iter().filter_map(|p| match p.colour {
             Colour::Slot(s) => Some(usize::from(s)),
             _ => None,

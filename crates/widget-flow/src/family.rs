@@ -170,7 +170,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
             rows.insert(0, tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed_to_magnitude(&total, &format)).strong());
             Some(card(others_label(model, e.members.len()), rows))
         }
-        FlowTarget::Legend(id) => l.fixed.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id)).and_then(|(rect, entries, _, _)| widget_core::paint::more_tip(entries, *rect)),
+        FlowTarget::Legend(id) => l.fixed.legend.as_ref().and_then(|(rect, entries, _, _)| widget_core::paint::legend_tip(entries, id, l.fixed.legend_stops.iter().find(|(t, _)| t == target).map_or(*rect, |(_, r)| *r))),
         FlowTarget::Ribbon(a, b) => {
             let link = plan.links.iter().find(|x| &x.from == a && &x.to == b)?;
             let others = matches!(a, End::Others(_)) || matches!(b, End::Others(_));

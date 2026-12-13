@@ -569,9 +569,10 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
 
     let mut book = SeriesColours::new(room.tokens);
     let mut held = Held { series: Dealt::default(), dealt: Vec::new() };
-    reserve(t, &cut.shown, &mut book, &mut held);
-    remembered(t, &cut.shown, memory, &mut book, &mut held);
-    let spare = book.left().saturating_sub(unheld(t, &cut.shown, &held));
+    let palette = if rules.every { cut.shown.clone() } else { split(t, &rows, rules.colours, by_size(t, &rows, rules)).shown };
+    reserve(t, &palette, &mut book, &mut held);
+    remembered(t, &palette, memory, &mut book, &mut held);
+    let spare = book.left().saturating_sub(unheld(t, &palette, &held));
     let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
         let s = share(amount(&value_of(t, i)), base);
         let was = memory.opened.contains(&t.rows()[i].key);
@@ -586,7 +587,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         reserve(t, &c.shown, &mut book, &mut held);
         remembered(t, &c.shown, memory, &mut book, &mut held);
     }
-    fresh(t, &cut.shown, &mut book, &mut held);
+    fresh(t, &palette, &mut book, &mut held);
     if let Some(c) = &open_cut {
         fresh(t, &c.shown, &mut book, &mut held);
     }

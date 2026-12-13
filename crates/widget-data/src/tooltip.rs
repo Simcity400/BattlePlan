@@ -9,6 +9,71 @@ pub fn more(count: usize) -> String {
     format!("+{count} More")
 }
 
+const TIMES: char = '\u{d7}';
+const LISTED: &str = ", ";
+const LIST_ITEM_WORDS: usize = 4;
+
+fn identity(value: &str) -> bool {
+    let chars: Vec<char> = value.trim().chars().collect();
+    let joined = |i: usize| chars[i] == '_' || (chars[i] == '.' && i > 0 && i + 1 < chars.len() && (chars[i - 1].is_ascii_alphabetic() || chars[i + 1].is_ascii_alphabetic()));
+    !chars.is_empty() && chars.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.')) && chars.iter().any(char::is_ascii_alphabetic) && (0..chars.len()).any(joined)
+}
+
+fn counted(items: impl IntoIterator<Item = String>) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for item in items {
+        match out.iter_mut().find(|(seen, _)| *seen == item) {
+            Some((_, n)) => *n += 1,
+            None => out.push((item, 1)),
+        }
+    }
+    out
+}
+
+fn times((item, n): &(String, usize)) -> String {
+    if *n > 1 { format!("{item} {TIMES}{n}") } else { item.clone() }
+}
+
+fn listed_value(value: TipValue, most: usize) -> TipValue {
+    let TipValue::Text(text) = &value else { return value };
+    let items: Vec<&str> = text.split(LISTED).collect();
+    if items.len() < 2 || items.iter().any(|item| item.trim().is_empty() || item.split_whitespace().count() > LIST_ITEM_WORDS) {
+        return value;
+    }
+    let seen = counted(items.iter().map(|item| (*item).to_owned()));
+    if seen.len() == items.len() && items.len() <= most {
+        return value;
+    }
+    let mut shown: Vec<String> = seen.iter().take(most).map(times).collect();
+    if seen.len() > most {
+        shown.push(format!("+{}", seen.len() - most));
+    }
+    TipValue::Text(shown.join(LISTED))
+}
+
+fn folded(lines: Vec<TipRow>, most: usize) -> Vec<TipRow> {
+    let mut out: Vec<TipRow> = Vec::with_capacity(lines.len());
+    let mut run = 0;
+    for (n, row) in lines.iter().enumerate() {
+        let joins = n > 0 && {
+            let last = &lines[n - 1];
+            (row.indent && last.indent) || (!row.indent && !last.indent && !row.label.is_empty() && row.label == last.label)
+        };
+        run = if joins { run + 1 } else { 1 };
+        if run <= most {
+            out.push(row.clone());
+            continue;
+        }
+        let left = lines[n..].iter().take_while(|next| (row.indent && next.indent) || (!row.indent && !next.indent && next.label == row.label)).count();
+        if run == most + 1 && left > 1 {
+            out.push(TipRow { indent: row.indent, ..TipRow::new("", TipValue::Text(more(left))) });
+        } else if run == most + 1 {
+            out.push(row.clone());
+        }
+    }
+    out
+}
+
 pub const CLICK: &str = "Click";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,6 +81,8 @@ pub enum Click {
     OverTime,
     Drill,
     Detail,
+    Hide,
+    Show,
 }
 
 impl Click {
@@ -34,6 +101,8 @@ impl Click {
             Click::OverTime => "Show Over Time",
             Click::Drill => "Break Down",
             Click::Detail => "Open Details",
+            Click::Hide => "Hide Series",
+            Click::Show => "Show Series",
         }
     }
 }
@@ -277,22 +346,43 @@ impl Tooltip {
     }
 
     pub fn lines(&self) -> Vec<TipRow> {
+        self.listed(usize::MAX)
+    }
+
+    pub fn listed(&self, most: usize) -> Vec<TipRow> {
         let headed = |value: &str| std::iter::once(self.title.as_str()).chain(self.sub.as_deref()).any(|line| line.trim().eq_ignore_ascii_case(value.trim()));
         let mut lines: Vec<TipRow> = Vec::with_capacity(self.rows.len());
+        let mut missing: Vec<String> = Vec::new();
         for row in &self.rows {
             let row = row.clone().unprefixed();
-            if !row.figure().is_some_and(headed) && !lines.iter().any(|earlier| row.repeats(earlier)) {
-                lines.push(row);
+            if row.figure().is_some_and(|v| headed(v) || identity(v)) || lines.iter().any(|earlier| row.repeats(earlier)) {
+                continue;
+            }
+            if !row.indent && !row.label.is_empty() && matches!(&row.value, TipValue::NotRecorded(reason) if reason.short().is_none()) {
+                missing.push(row.label);
+                continue;
+            }
+            lines.push(TipRow { value: listed_value(row.value, most), ..row });
+        }
+        for word in self.unrecorded().into_iter().map(|kind| kind.word().to_owned()) {
+            if !missing.contains(&word) {
+                missing.push(word);
             }
         }
-        for kind in self.unrecorded() {
-            lines.push(TipRow::new(kind.word(), TipValue::Text(State::NotRecorded.words().to_owned())));
+        let lines = folded(lines, most);
+        match missing.as_slice() {
+            [] => lines,
+            [one] => lines.into_iter().chain([TipRow::new(one.clone(), TipValue::Text(State::NotRecorded.words().to_owned()))]).collect(),
+            many => lines.into_iter().chain([TipRow::new(State::NotRecorded.words(), TipValue::Text(many.join(", ")))]).collect(),
         }
-        lines
     }
 
     pub fn summary(&self, most: usize) -> (Vec<TipRow>, usize) {
-        let lines = self.lines();
+        self.summary_listed(most, usize::MAX)
+    }
+
+    pub fn summary_listed(&self, most: usize, listed: usize) -> (Vec<TipRow>, usize) {
+        let lines = self.listed(listed);
         let all = lines.iter().filter(|row| !row.indent).count();
         if all <= most + 1 {
             return (lines, 0);
@@ -429,6 +519,25 @@ mod tests {
         let named = Tooltip::new("Hellenic State", None, vec![row("Country", "Political Power")], at).sub(Some("Political Power".to_owned()));
         assert!(named.lines().is_empty(), "a value the subtitle already says is left out");
         assert_eq!(Tooltip::new("t", None, vec![row("Since", "Sincerely")], at).lines()[0].label, "Since", "a label is dropped only before a whole word");
+    }
+
+    #[test]
+    fn a_card_caps_each_list_folds_repeats_says_every_missing_field_on_one_line_and_shows_no_identities() {
+        let at = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let text = |label: &str, value: &str| TipRow::new(label, TipValue::Text(value.into()));
+        let missing = |label: &str| TipRow::new(label, TipValue::NotRecorded(crate::value::Reason::from("The game kept no record of this field at this hour")));
+        let trait_row = |n: usize| TipRow { indent: true, ..text(&format!("Trait {n}"), "Gained") };
+        let mut rows = vec![text("Aircraft", "Fighter I, Fighter I, Fighter I, Fighter I, Fighter II, Heavy Fighter I, Naval Bomber I"), text("Content Identity", "news.135"), text("Good", "SWE_trade_ball_bearings"), missing("Attack"), missing("Defence"), text("Traits", "")];
+        rows.extend((0..17).map(trait_row));
+        let tip = Tooltip::new("Grenfell", None, rows, at);
+        let lines: Vec<(String, String)> = tip.listed(3).into_iter().map(|row| (row.label, row.value.printed().0)).collect();
+        assert_eq!(lines[0], ("Aircraft".to_owned(), "Fighter I \u{d7}4, Fighter II, Heavy Fighter I, +1".to_owned()), "a list keeps three items, folds repeats and counts the rest");
+        assert!(!lines.iter().any(|(_, value)| value.contains("news.135") || value.contains("SWE_trade")), "no identity reaches the card: {lines:?}");
+        let traits: Vec<&(String, String)> = lines.iter().skip_while(|(label, _)| label != "Traits").skip(1).take_while(|(label, _)| label != "Not Recorded").collect();
+        assert_eq!(traits.len(), 4, "a run of seventeen lines keeps three and counts the rest: {traits:?}");
+        assert_eq!(traits[3].1, super::more(14));
+        assert_eq!(lines.last(), Some(&("Not Recorded".to_owned(), "Attack, Defence".to_owned())), "every missing field is said on one line");
+        assert_eq!(Tooltip::new("t", None, vec![text("Price", "3.5K"), text("Ratio", "1.25")], at).lines().len(), 2, "a figure is never taken for an identity");
     }
 
     #[test]

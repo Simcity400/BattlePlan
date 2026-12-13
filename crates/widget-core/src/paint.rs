@@ -81,7 +81,7 @@ pub fn outline_in(cx: &Ctx<'_>, line: Color, radius: f32) -> RectStyle {
 }
 
 pub fn partial_cue<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, ink: Color, cx: &Ctx<'_>) {
-    let r = f32::midpoint(rect.width().min(rect.height()), 0.0);
+    let r = f32::midpoint(rect.width().min(rect.height()).max(cx.styles.frame.partial_cue_size), 0.0);
     let ring = rect.centred(r + r, r + r);
     out.b.rect(key, ring, &RectStyle::fill(Color::TRANSPARENT).radius(r).stroke(cx.styles.frame.partial_cue_stroke.min(r), ink));
     let left = std::f32::consts::FRAC_PI_2;
@@ -277,6 +277,16 @@ pub fn legend_more(count: usize, rows: impl Iterator<Item = crate::TipRow>, name
 pub fn more_tip(entries: &[LegendEntry], anchor: Rect) -> Option<crate::Tooltip> {
     let more = entries.iter().find(|e| e.hidden && e.id.as_deref().is_some_and(crate::legend_toggle::is_more))?;
     Some(crate::Tooltip::new(more.label.clone(), None, more.folded.clone(), anchor))
+}
+
+pub fn legend_tip(entries: &[LegendEntry], id: &str, anchor: Rect) -> Option<crate::Tooltip> {
+    if crate::legend_toggle::is_more(id) {
+        return more_tip(entries, anchor);
+    }
+    let entry = entries.iter().find(|e| e.id.as_deref() == Some(id))?;
+    let shown = |e: &&LegendEntry| !e.hidden && e.id.as_deref().is_some_and(|other| other != id && !crate::legend_toggle::is_more(other));
+    let click = if entry.hidden { crate::tooltip::Click::Show } else if entries.iter().any(|e| shown(&e)) || entries.iter().any(|e| !e.folded_ids.is_empty()) { crate::tooltip::Click::Hide } else { return None };
+    Some(crate::Tooltip { click: Some(click), ..crate::Tooltip::new(String::new(), None, Vec::new(), anchor) })
 }
 
 pub fn legend_fewer() -> LegendEntry {
