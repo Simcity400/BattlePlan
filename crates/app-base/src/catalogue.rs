@@ -630,11 +630,46 @@ fn ranged(view: &views::View) -> bool {
     RANGED.contains(&view.kind) && !FOLLOW_AND_PIN_VIEWS.contains(&(view.kind, view.view))
 }
 
+const SAME_MEANING: &[(&str, [&str; 2])] = &[("military-factory-spending", ["scope", "equipment"])];
+
+fn same_meaning<'a>(kind: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    let named = SAME_MEANING.iter().filter(move |(of, _)| *of == kind).filter_map(move |(_, [a, b])| match name {
+        _ if *a == name => Some(*b),
+        _ if *b == name => Some(*a),
+        _ => None,
+    });
+    std::iter::once(name).chain(named)
+}
+
 pub fn companion(view: &ViewRef) -> Option<ViewRef> {
     let kin = kin(&view.kind);
     let shown = kin.iter().find(|other| other.view == view.view)?;
     let over_time = spans_time(shown.program);
     kin.iter().find(|other| spans_time(other.program) != over_time).map(|other| view_ref(other))
+}
+
+pub fn lent(catalogue: &Catalogue, widget: &app_state::layout::Placement, shown: &ViewRef, country: Option<&str>, id: app_state::layout::PlacementId) -> Option<app_state::layout::Placement> {
+    let view = companion(shown)?;
+    let mut lent = catalogue.placement(&view, id, None)?;
+    for option in &catalogue.view(&view)?.options {
+        let Some(value) = same_meaning(&view.kind, &option.name).find_map(|name| widget.options.get(name)) else { continue };
+        if !option.kind.holds(value) {
+            return None;
+        }
+        lent.options.insert(option.name.clone(), value.clone());
+    }
+    let one = country.map(str::to_owned).or_else(|| match widget.options.get(views::common::COUNTRY.name) {
+        Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
+        _ => None,
+    });
+    let over_time = find(&view).filter(|shown| shown.family == views::Family::TimeChart && shown.options.iter().any(|spec| spec.name == views::common::COUNTRIES.name));
+    if let (Some(tag), Some(_)) = (one, over_time) {
+        lent.options.insert(views::common::COUNTRIES.name.to_owned(), OptionValue::Countries(vec![tag]));
+    }
+    lent.countries = widget.countries.clone();
+    lent.reads = widget.reads;
+    lent.title = find(&view).map(|shown| view_label(shown).to_owned());
+    Some(lent)
 }
 
 pub fn over_time(view: &ViewRef) -> Option<&'static views::View> {
@@ -814,6 +849,42 @@ mod tests {
         assert_eq!(of("war-contribution", "sides"), None, "a kind whose views are all at the hour has none");
         assert_eq!(of("political-power-spending-breakdown", "parts"), None, "a mosaic is the same hour laid otherwise, not more of the reading");
         assert_eq!(of("campaign-clock", "default"), None, "a kind of one view has none");
+    }
+
+    #[test]
+    fn a_companion_pane_takes_every_option_its_widget_shares_by_name_or_meaning_and_is_lent_only_when_it_can_show_them() {
+        use app_state::layout::{OptionKind, OptionValue, PlacementId, ViewRef};
+        let catalogue = super::build();
+        let gaps = [("military-factory-spending", "scope", "all")];
+        let mut met = std::collections::BTreeSet::new();
+        for view in catalogue::views() {
+            let shown = ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() };
+            let Some(pane) = super::companion(&shown) else { continue };
+            let (widget, lent) = (catalogue.view(&shown).expect("a catalogued view"), catalogue.view(&pane).expect("a catalogued companion"));
+            for option in &lent.options {
+                let Some(own) = super::same_meaning(view.kind, &option.name).find_map(|name| widget.options.iter().find(|own| own.name == name)) else { continue };
+                let values = match &own.kind {
+                    OptionKind::Choice { choices, .. } => choices.iter().map(|choice| OptionValue::Choice(choice.clone())).collect(),
+                    kind => vec![kind.default_value()],
+                };
+                for value in values {
+                    let mut placement = catalogue.placement(&shown, PlacementId(1), None).expect("a placement");
+                    placement.options.insert(own.name.clone(), value.clone());
+                    let gap = placement.options.iter().find_map(|(name, held)| gaps.iter().find(|(kind, gap, at)| *kind == view.kind && gap == name && *held == OptionValue::Choice((*at).to_owned())));
+                    match (super::lent(&catalogue, &placement, &shown, None, PlacementId(2)), gap) {
+                        (Some(lent), None) => assert_eq!(lent.options.get(&option.name), Some(&value), "{shown:?} lends {pane:?} its {} as {}", own.name, option.name),
+                        (None, Some(gap)) => drop(met.insert(*gap)),
+                        (lent, gap) => panic!("{shown:?} with {} {value:?} lends {:?} though the gap it meets is {gap:?}", own.name, lent.map(|lent| lent.view)),
+                    }
+                }
+            }
+        }
+        assert_eq!(met.len(), gaps.len(), "every gap a companion cannot show is still met, or it leaves the list: {met:?}");
+        for (kind, pair) in super::SAME_MEANING {
+            for name in pair {
+                assert!(super::kin(kind).iter().any(|view| view.options.iter().any(|spec| spec.name == *name)), "{kind} has an option {name} its companions share");
+            }
+        }
     }
 
     #[test]
@@ -1129,4 +1200,3 @@ mod tests {
         assert!(rules >= 3, "every rule of the catalogue is checked against each value of its option");
     }
 }
-
