@@ -619,7 +619,7 @@ fn line_look(model: &TimeChartModel, paints: &Paints, key: &RowKey, state: &Char
     } else if lit.is_none() && !top && spec.emphasis && spec.form == Form::Lines && spec.followed.as_ref().is_some_and(|f| model.has_line(f)) {
         opacity *= st.follow_rest_opacity;
     }
-    let area = spec.area && (spec.followed.is_none() || fill);
+    let area = spec.area && !matches!(role, Role::Ceiling | Role::Comparison) && (spec.followed.is_none() || fill);
     (colour, width, opacity, area, top)
 }
 
@@ -833,6 +833,7 @@ pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::F
         return Foot { scope: unit.map(str::to_owned).and_then(scope), ..Foot::default() };
     }
     match spec.form {
+        Form::Stacked if percents(&spec.format) => Foot { scope: unit.map(str::to_owned).and_then(scope), ..Foot::default() },
         Form::Stacked => Foot::total(Some(Total { value: crate::facts::stack_total(model), format: spec.format.clone(), unit: spec.unit.clone(), out: None })),
         Form::Share => {
             let words: Vec<String> = unit.map(|u| format!("{SHARE_OF} {u}")).into_iter().chain(since(model)).collect();
@@ -886,16 +887,18 @@ pub fn relayout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &C
     stack(model, next, state, body, cx, Some(previous))
 }
 
-pub fn stacks(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> bool {
+fn percents(format: &widget_core::Format) -> bool {
     use widget_core::Format;
-    let spec = model.spec();
-    let frame = &cx.styles.frame;
-    let percents = match &spec.format {
+    match format {
         Format::Percent2 | Format::RecordedPercent(_) | Format::Share | Format::WholePercent => true,
         Format::Number(n) => n.percent != widget_core::format::Percent::No,
         _ => false,
-    };
-    spec.form == Form::Share && !percents && !spec.split && spec.months.is_none() && widget_core::natural::tall(frame, body.height())
+    }
+}
+
+pub fn stacks(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> bool {
+    let spec = model.spec();
+    spec.form == Form::Share && !percents(&spec.format) && !spec.split && spec.months.is_none() && widget_core::natural::tall(&cx.styles.frame, body.height())
 }
 
 fn stack(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TimeChart>>) -> ChartLayout {
@@ -980,6 +983,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let mut labels: Vec<EndLabel> = Vec::new();
     let in_view = window.1 >= head;
     if spec.end_labels && in_view && spec.months.is_none() {
+        let lone = keys.iter().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part)).count() == 1;
         let bands = bands_at(model, form == Form::Share, model.hour(), false);
         let shares = if form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
         for (i, k) in keys.iter().enumerate() {
@@ -1022,6 +1026,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             };
             let sample = paints.paired.then(|| paints.dash(k, st).map_or(Sample::Solid, Sample::Dashed));
             let full_name = before.filter(|e| e.with.is_empty()).map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
+            let full_name = if lone && spec.bands.iter().any(|b| b.label.is_some()) {
+                let held = spec.bands.iter().find(|b| (b.min.plotted().min(b.max.plotted())..=b.min.plotted().max(b.max.plotted())).contains(&v)).and_then(|b| b.label.as_deref());
+                held.map_or_else(|| name_of(model.name(k)).drawn, str::to_owned)
+            } else {
+                full_name
+            };
             let colour = paints.line(model, k).resolve(cx.tokens);
             let opacity = if lit(state).is_some_and(|lit| lit != k) { st.dim_opacity } else { 1.0 };
             labels.push(EndLabel { key: k.clone(), colour, also: Vec::new(), with: Vec::new(), flags: Vec::new(), strong, value_only: false, sample, art: None, unshown: None, full_name, name: None, width: value.width, value, value_ink, opacity, anchor: Tween::new(anchor_now, next_v), shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
@@ -1527,9 +1537,12 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 let into = &mut markers[at];
                 into.folded.push(row.key.clone());
                 let count = cx.shape(&format!("+{}", into.folded.len()), st.band_label_font, None);
-                let centre = into.hit.centre().x;
+                let centre = plot.x0 + (into.at - window.0) * px_per_hour;
                 let mark = if into.icon.is_some() { st.marker_icon } else { tick };
                 into.hit.x1 = into.hit.x1.max(centre + f32::midpoint(mark, 0.0) + edge_gap + count.width);
+                let over = (into.hit.x1 - plot.x1).min(into.hit.x0 - plot.x0).max(0.0);
+                into.hit = into.hit.translate(-over, 0.0);
+                into.at -= over / px_per_hour.max(f32::MIN_POSITIVE);
                 *last_right = last_right.max(into.hit.x1);
                 into.count = Some(count);
                 continue;
@@ -1571,6 +1584,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 continue;
             }
             let half = half.max(f32::midpoint(wide, 0.0));
+            let px = px.clamp(plot.x0 + half, (plot.x1 - half).max(plot.x0 + half));
+            let at = window.0 + (px - plot.x0) / px_per_hour.max(f32::MIN_POSITIVE);
             let hit = Rect::new(px - half, marker_lane.y0, px + half, marker_lane.y1);
             markers.push(MarkerPlace { key: row.key.clone(), hour: m.hour, at, icon, unshown, colour, shown, hit, ruled: false, label: None, ink: colour, rule: Vec::new(), folded: Vec::new(), count: None });
         }

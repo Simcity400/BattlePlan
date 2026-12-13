@@ -225,7 +225,7 @@ fn crowded() -> TimeChartModel {
     let h0 = H1936;
     let play = H1936 + 400 * 24;
     let mut b = TimeChartBuilder::lines(h0, play, "Political power", Format::Integer);
-    b.line("GER", who("German Reich", 0).art(Art::new("flag:GER", "GER"))).readings([(h0, known(10)), (h0 + 100 * 24, known(-25)), (play, known(50))]);
+    b.line("GER", who("German Reich", 0).art(Art::new(format!("{}GER", widget_core::art::FLAG_PREFIX), "GER"))).readings([(h0, known(10)), (h0 + 100 * 24, known(-25)), (play, known(50))]);
     b.line("ENG", who("United Kingdom", 1)).readings([(h0, known(20)), (play, known(51))]);
     b.marker("m1", h0 + 50 * 24, "Early").art(Art::new("icon:1", "E"));
     b.marker("m2", h0 + 52 * 24, "Crowded").art(Art::new("icon:2", "C"));
@@ -1805,13 +1805,22 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Fuel", Format::Integer);
     b.line("fuel", who("Fuel", 0)).readings([(H1936, known(30_000)), (H1936 + 100, known(154_000))]);
     b.line("cap", who("Capacity", 1).role(crate::Role::Ceiling)).readings([(H1936, known(120_000)), (H1936 + 100, known(225_000))]);
+    b.area();
     let fuel = b.build().unwrap().into_model();
+    let filled: Vec<(String, bool)> = draw(&kit, &fuel, None, &ChartState::default(), 560.0, 300.0).layout.lines.iter().map(|l| (l.key.as_str().to_owned(), l.area)).collect();
+    assert_eq!(filled, [("fuel".to_owned(), true), ("cap".to_owned(), false)], "only the stock is filled; its ceiling is a dashed line over the fill, never a second fill blending into it");
     for (w, h) in [(560.0, 300.0), (300.0, 200.0)] {
         let d = draw(&kit, &fuel, None, &ChartState::default(), w, h);
         assert!(d.layout.legend.is_none(), "at {w} px the end labels name the stock and its ceiling, so no legend repeats them");
         let said: Vec<(Option<String>, Option<crate::layout::Sample>)> = d.layout.labels.iter().map(|e| (e.name.as_ref().map(glyphs), e.sample)).collect();
         assert_eq!(said, [(Some("Fuel".to_owned()), Some(crate::layout::Sample::Solid)), (Some("Capacity".to_owned()), Some(crate::layout::Sample::Dashed((st.paired_dash, st.paired_gap))))], "at {w} px each end label names its line and draws its stroke");
     }
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Party Popularity", Format::RecordedPercent(2));
+    b.unit("Popularity");
+    b.line("F", who("Fascist", 0)).reading(H1936, known(58));
+    b.line("N", who("Non-Aligned", 1)).reading(H1936, known(42));
+    let foot = crate::layout::foot(&b.build().unwrap().into_model(), &ChartState::default());
+    assert!(foot.total.is_none(), "a stack of recorded percentages always sums to its whole, so its foot gives no Total: {foot:?}");
 }
 
 #[test]
@@ -3877,6 +3886,8 @@ fn range_bands_and_thresholds_round_trip_and_draw() {
     assert_eq!(d.layout.bands.len(), 3);
     assert_eq!(d.layout.thresholds.len(), 3);
     assert!(d.first.records.iter().any(|r| r.kind == kind::BAND));
+    let names: Vec<&str> = d.layout.labels.iter().map(|e| e.full_name.as_str()).collect();
+    assert_eq!(names, ["Right dominance"], "a lone line among named ranges is labelled by the range it ends in, beside its value");
 
     let mut b = TimeChartBuilder::lines(H1936, end, "Balance", Format::Integer);
     b.min(Fixed::integer(-100)).max(Fixed::integer(100));
@@ -4050,6 +4061,18 @@ fn crowded_event_markers_never_overlap_their_tags_and_fold_into_one_that_names_t
     for k in std::iter::once(&crowded.key).chain(&crowded.folded).filter(|k| k.as_str() != "tick") {
         let i: usize = k.as_str()[1..].parse().unwrap();
         assert!(named.iter().any(|n| n.starts_with(tags[i])), "the folded marker's hover names {}: {named:?}", tags[i]);
+    }
+
+    let end = H1936 + 24 * 60;
+    let mut b = TimeChartBuilder::lines(H1936, end, "Stability", Format::Integer);
+    b.line("A", who("A", 0)).readings([(H1936, known(1)), (end, known(5))]);
+    for (i, tag) in tags.iter().enumerate() {
+        b.marker(&format!("e{i}"), end - i32::try_from(i).unwrap(), &format!("{tag} acts")).art(Art::missing(*tag, widget_core::flag::NOT_RECORDED));
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 560.0, 300.0);
+    let lane = d.layout.marker_lane;
+    for m in &d.layout.markers {
+        assert!(m.hit.x0 >= lane.x0 - 1e-3 && m.hit.x1 <= lane.x1 + 1e-3, "the events at the playhead draw whole, count and all, inside their strip: {:?} in {lane:?}", m.hit);
     }
 }
 
