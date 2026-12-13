@@ -44,6 +44,7 @@ pub struct Plan {
     pub entries: Vec<Entry>,
     pub links: Vec<Link>,
     pub unsure: Vec<(Side, Reason)>,
+    pub cut: Option<u32>,
 }
 
 impl Plan {
@@ -79,7 +80,7 @@ fn unread_edge(m: &FlowModel, cols: &Cols, ix: &Index, i: usize, side: Side) -> 
     })
 }
 
-fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>, opened: u16) -> (Vec<Entry>, Option<Reason>) {
+fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side, limit: usize, top: Option<u32>, opened: u16) -> (Vec<Entry>, Option<Reason>, Option<usize>) {
     let t = &m.nodes;
     let mut ranked: Vec<(usize, Fixed, Option<Reason>)> = Vec::new();
     let mut held: Vec<usize> = Vec::new();
@@ -136,24 +137,26 @@ fn lane(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], side: Side,
     let alone = |i: usize| Entry { end: End::Node(key(i).clone()), side, members: vec![key(i).clone()] };
     let (added, folded): (Vec<usize>, Vec<usize>) = ranked[keep..].iter().map(|(i, _, _)| *i).partition(|&i| pinned(i));
     let mut entries: Vec<Entry> = ranked[..keep].iter().map(|(i, _, _)| alone(*i)).chain(added.into_iter().map(alone)).collect();
+    let cut = (!folded.is_empty() && opened == 0).then_some(keep);
     if !folded.is_empty() {
         entries.push(Entry { end: End::Others(side), side, members: folded.into_iter().map(|i| key(i).clone()).collect() });
     }
     entries.extend(held.into_iter().map(alone));
-    (entries, unsure)
+    (entries, unsure, cut)
 }
 
 pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: usize, top: Option<u32>, opened: Option<(Side, u16)>) -> Plan {
     let mut unsure = Vec::new();
     let pages = |side: Side| opened.filter(|(open, _)| *open == side).map_or(0, |(_, pages)| pages);
-    let (mut entries, why) = lane(m, cols, ix, reads, Side::Left, limit, top, pages(Side::Left));
+    let (mut entries, why, left_cut) = lane(m, cols, ix, reads, Side::Left, limit, top, pages(Side::Left));
     unsure.extend(why.map(|r| (Side::Left, r)));
     if m.spec.0.form == Form::Centred {
         entries.extend(lane(m, cols, ix, reads, Side::Centre, usize::MAX, None, 0).0);
     }
-    let (right, why) = lane(m, cols, ix, reads, Side::Right, limit, top, pages(Side::Right));
+    let (right, why, right_cut) = lane(m, cols, ix, reads, Side::Right, limit, top, pages(Side::Right));
     entries.extend(right);
     unsure.extend(why.map(|r| (Side::Right, r)));
+    let cut = left_cut.max(right_cut).and_then(|n| u32::try_from(n).ok());
     let mut of: HashMap<&RowKey, usize> = HashMap::new();
     for (p, e) in entries.iter().enumerate() {
         for k in &e.members {
@@ -173,7 +176,7 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: 
         Some(c) => (x.at.1 != c).cmp(&(y.at.1 != c)).then_with(|| if x.at.1 == c { x.at.0.cmp(&y.at.0) } else { x.at.1.cmp(&y.at.1) }),
         None => x.at.1.cmp(&y.at.1).then_with(|| x.at.0.cmp(&y.at.0)),
     });
-    Plan { entries, links, unsure }
+    Plan { entries, links, unsure, cut }
 }
 
 #[derive(Clone, Debug, PartialEq)]

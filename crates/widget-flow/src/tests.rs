@@ -1957,3 +1957,20 @@ fn a_folded_legend_opens_from_its_more_key_and_keeps_it_hovered() {
     let shown = l.fixed.legend.as_ref().expect("a parts legend").1.iter().filter(|e| e.id.as_deref().is_some_and(|id| !widget_core::legend_toggle::is_more(id))).count();
     assert_eq!(shown, names.len(), "clicking +N More opens the legend to every key");
 }
+
+#[test]
+fn a_top_cut_by_the_room_says_how_many_are_drawn() {
+    let kit = Kit::new();
+    let mut topped = many(40, None);
+    topped.spec.0.top = Some(10);
+    let shown = |w: f32, h: f32| {
+        let d = draw(&kit, &topped, w, h);
+        let named = d.layout.plan.entries.iter().filter(|e| e.side == Side::Left && matches!(e.end, End::Node(_))).count();
+        (named, Flow::drawn_view(&topped, &d.layout).and_then(|v| v.shown))
+    };
+    let (named, said) = shown(640.0, 220.0);
+    assert!(named < 10, "the short frame folds before the Top: {named}");
+    assert_eq!(said, u32::try_from(named).ok(), "the chip says the count drawn, not the Top chosen");
+    let (named, said) = shown(846.0, 600.0);
+    assert_eq!((named, said), (10, None), "a frame that holds the whole Top leaves the chip as chosen");
+}

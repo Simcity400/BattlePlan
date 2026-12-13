@@ -108,6 +108,11 @@ impl Family for Flow {
         FlowState { others: None, ..state.clone() }
     }
 
+    fn drawn_view(model: &FlowModel, layout: &FlowLayout) -> Option<widget_core::ViewDrawn> {
+        let cut = layout.plan.cut.filter(|&n| model.spec.0.top.is_some_and(|chosen| n < chosen))?;
+        Some(widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(cut) })
+    }
+
     fn foot(model: &FlowModel, _: &FlowState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         widget_core::frame::Foot::total(model.spec.0.foot.clone())
     }

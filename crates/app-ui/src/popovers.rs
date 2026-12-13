@@ -1526,7 +1526,7 @@ fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, pla
                     acts.push(set(Change::Option(option.name.clone(), OptionValue::Count(next))));
                 }
             }
-            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more > chosen))) {
+            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more != chosen))) {
                 padded(m, |m| m.note(&widget_core::frame::shown_more(chosen, more)));
             }
         }
