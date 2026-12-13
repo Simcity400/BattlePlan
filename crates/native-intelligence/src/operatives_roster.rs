@@ -58,10 +58,10 @@ fn roster(options: &Options, state: &State, _: &Population, beside: &Beside<'_>,
 
 fn empty(tag: &str, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let name = views::series::Labels::of(beside).tag_name(tag).unwrap_or_else(|| tag.to_owned());
-    let scope = if agency_created(tag, beside) == Some(false) { NO_AGENCY.to_owned() } else { widget_data::date::format_day(hour) };
+    let said = if agency_created(tag, beside) == Some(false) { format!("{name} \u{b7} {NO_AGENCY}") } else { name };
     let mut b = TableBuilder::new(hour);
     b.who("item", TABLE_LOOK.who).pinned();
-    b.noun("Operative", "Operatives").empty(TABLE_LOOK.empty, Some(&format!("{name} \u{b7} {scope}")));
+    b.noun("Operative", "Operatives").empty(TABLE_LOOK.empty, Some(&said));
     b.build().map_err(views::not_built)
 }
 
