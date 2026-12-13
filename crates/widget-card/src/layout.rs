@@ -799,11 +799,7 @@ fn two_column_width(model: &CardModel, cols: &Cols, body: Rect, cx: &Ctx<'_>) ->
     let t = &model.rows;
     let inner = body.width() - st.pad_x - st.pad_x;
     let sections = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Section).count();
-    let plain = (0..t.len()).all(|i| match kind(t, cols, i) {
-        RowKind::Section => true,
-        RowKind::Item => look(t, cols, i) == ItemLook::Row,
-        RowKind::List | RowKind::Meter => false,
-    });
+    let plain = (0..t.len()).all(|i| matches!(kind(t, cols, i), RowKind::Section | RowKind::Item));
     (plain && sections > 1 && inner >= st.two_column_min + st.two_column_min + st.column_gap).then(|| f32::midpoint(inner - st.column_gap, 0.0).floor().min(st.row_max_width))
 }
 
