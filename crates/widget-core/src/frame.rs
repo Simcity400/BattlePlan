@@ -69,25 +69,32 @@ struct Fold {
 
 fn folds(scope: Option<&str>, total: Option<&Total>) -> Vec<Fold> {
     let keyed = scope.map(widget_data::frame::keyed);
-    let rekeyed = |own: &str| {
+    let rekeyed = |phrases: &[String]| {
         let k = keyed.expect("a fold of a scope");
         let keys = [(k.dash, NOT_RECORDED_KEY), (k.part, widget_data::frame::PART_NOT_RECORDED)].into_iter().filter_map(|(on, key)| on.then_some(key));
-        std::iter::once(own).filter(|o| !o.is_empty()).chain(keys).collect::<Vec<_>>().join(SAID)
+        phrases.iter().map(String::as_str).filter(|p| !p.is_empty()).chain(keys).collect::<Vec<_>>().join(SAID)
     };
-    let phrases: Vec<&str> = keyed.map(|k| k.own.split(SAID).filter(|p| !p.is_empty()).collect()).unwrap_or_default();
-    let (first, rest) = phrases.split_first().map_or(("", &[][..]), |(first, rest)| (*first, rest));
-    let counts: Vec<Option<String>> = match keyed {
-        None => vec![None],
-        Some(_) => count_folds(first).into_iter().map(|c| Some(rekeyed(&std::iter::once(c.as_str()).chain(rest.iter().copied()).collect::<Vec<_>>().join(SAID)))).collect(),
+    let phrases: Vec<String> = keyed.map(|k| k.own.split(SAID).filter(|p| !p.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
+    let at = phrases.iter().position(|p| count_folds(p).len() > 1);
+    let counts: Vec<Option<String>> = match (keyed, at) {
+        (None, _) => vec![None],
+        (Some(_), None) => vec![Some(rekeyed(&phrases))],
+        (Some(_), Some(at)) => count_folds(&phrases[at]).into_iter().map(|c| Some(rekeyed(&[&phrases[..at], &[c], &phrases[at + 1..]].concat()))).collect(),
     };
-    let last = counts.last().cloned().flatten();
-    let shortest = count_folds(first).pop().unwrap_or_default();
-    let trailing = (0..rest.len()).rev().map(|kept| Some(rekeyed(&std::iter::once(shortest.as_str()).chain(rest[..kept].iter().copied()).collect::<Vec<_>>().join(SAID))));
+    let shortest: Vec<String> = match at {
+        Some(at) => [&phrases[..at], &[count_folds(&phrases[at]).pop().unwrap_or_default()], &phrases[at + 1..]].concat(),
+        None => phrases,
+    };
+    let others: Vec<usize> = (0..shortest.len()).filter(|&i| Some(i) != at).collect();
+    let trailing = (0..others.len()).rev().map(|kept| {
+        let dropped = &others[kept..];
+        Some(rekeyed(&shortest.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, p)| p.clone()).collect::<Vec<_>>()))
+    });
     let (whole, cut) = (total.cloned(), total.map(untailed));
     let mut out = vec![Fold { scope: counts[0].clone(), total: whole, short: false }];
     out.extend(counts.iter().map(|scope| Fold { scope: scope.clone(), total: cut.clone(), short: false }));
-    out.push(Fold { scope: last, total: cut.clone(), short: true });
-    out.extend(trailing.map(|scope| Fold { scope, total: cut.clone(), short: true }));
+    out.push(Fold { scope: counts.last().cloned().flatten(), total: cut.clone(), short: true });
+    out.extend(trailing.filter(|scope| scope.as_deref().is_some_and(|s| !s.is_empty())).map(|scope| Fold { scope, total: cut.clone(), short: true }));
     out.dedup();
     out
 }
@@ -601,6 +608,17 @@ mod tests {
                 step("Top 10", Some("Factories"), true),
             ],
             "the Total drops its In All tail, the scope its noun and then its Of, the Total's figure shortens, and the scope's later phrases go last"
+        );
+        assert_eq!(
+            said(folds(Some("Number Of Ships \u{b7} Top 10 Of 74 Countries"), Some(&total(Some("Ships"))))),
+            [
+                step("Number Of Ships \u{b7} Top 10 Of 74 Countries", Some("Ships"), false),
+                step("Number Of Ships \u{b7} Top 10 Of 74", Some("Ships"), false),
+                step("Number Of Ships \u{b7} Top 10", Some("Ships"), false),
+                step("Number Of Ships \u{b7} Top 10", Some("Ships"), true),
+                step("Top 10", Some("Ships"), true),
+            ],
+            "a count after the family's own words folds in place, and the other phrases go before it"
         );
         let keyed = said(folds(Some("Top 10 Of 74 Countries \u{b7} Part Not Recorded"), Some(&total(Some("In All 74")))));
         assert!(keyed.iter().all(|(scope, ..)| scope.ends_with("Part Not Recorded")), "a key is never folded away: {keyed:?}");
