@@ -58,8 +58,8 @@ fn pictured(model: &TableModel, column: usize, placed: &[usize]) -> bool {
     model.look(column).kind == Kind::Who && placed.iter().any(|&i| matches!(model.rows.cell(i, column), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| !a.is_flag())))
 }
 
-pub(crate) fn flags_alone(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    natural_with(model, column, sorted, false, Measure::AtRest, 0.0, cx)
+pub(crate) fn flags_alone(model: &TableModel, column: usize, sorted: Option<usize>, lanes: f32, cx: &Ctx<'_>) -> f32 {
+    natural_with(model, column, sorted, false, Measure::AtRest, lanes, cx)
 }
 
 fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
@@ -565,9 +565,11 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let logged = model.spec().log.and_then(|_| candidates.iter().skip(1).copied().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)));
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, placed, st);
+    let acting = crate::layout::acts_in(model, candidates.iter().copied());
+    let acts = if acting.is_some() { crate::layout::actions_room(model, placed, cx) } else { 0.0 };
     let named = |c: usize| choices.names(model, c);
     let names = |c: usize| named(c) && model.look(c).kind != Kind::Flags;
-    let lane = |c: usize| if Some(c) == tree { lanes } else { 0.0 };
+    let lane = |c: usize| (if Some(c) == tree { lanes } else { 0.0 }) + if Some(c) == acting { acts } else { 0.0 };
     let set = |c: usize| choices.width(&model.columns()[c].key).map(|w| cx.tokens.scale.px(w));
     let pad2 = st.cell_pad_x + st.cell_pad_x;
     let widths: Vec<(usize, f32)> = candidates

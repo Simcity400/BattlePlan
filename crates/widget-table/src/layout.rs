@@ -1204,6 +1204,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         next_shown: next_shown.as_deref(),
         digits: order.lines.len().max(1).to_string().len(),
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
+        acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
         cx,
     };
     let mut placed = Vec::new();
@@ -1368,6 +1369,7 @@ pub fn view_width(cx: &Ctx<'_>) -> f32 {
 
 fn names_beside_flags(model: &TableModel, fit: Fit, order: &Ordered, (drawn, sorted): (&[usize], Option<usize>), cx: &Ctx<'_>) -> Fit {
     let mut out = named_beside_flags(model, fit, order, drawn, cx);
+    let acting = acts_in(model, out.cols.iter().map(|c| c.column));
     let mut shift = 0.0;
     for c in &mut out.cols {
         c.x -= shift;
@@ -1375,7 +1377,8 @@ fn names_beside_flags(model: &TableModel, fit: Fit, order: &Ordered, (drawn, sor
         if c.names || c.set || !matches!(kind, Kind::Who | Kind::Flags) || !flagged_column(model, c.column, drawn) {
             continue;
         }
-        let alone = fit::flags_alone(model, c.column, sorted, cx).ceil();
+        let acts = if acting == Some(c.column) { actions_room(model, drawn, cx) } else { 0.0 };
+        let alone = fit::flags_alone(model, c.column, sorted, acts, cx).ceil();
         let less = (c.width - alone).max(0.0);
         c.width -= less;
         shift += less;
@@ -1400,6 +1403,7 @@ fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
 fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
+    let acting = acts_in(model, fit.cols.iter().map(|c| c.column));
     for (ci, c) in fit.cols.iter_mut().enumerate() {
         let kind = model.look(c.column).kind;
         if !matches!(kind, Kind::Who | Kind::Flags) || !c.names {
@@ -1426,12 +1430,13 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: 
             let info = model.rows.info(row);
             let indent = if Some(ci) == tree && (l.level > 1 || info.branch) { st.tree_indent * l.level as f32 } else { 0.0 };
             let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
+            let acts = if acting == Some(c.column) { actions_width(model, row, cx) } else { 0.0 };
             let facts = crate::facts::compose(model, row, c.column, None);
             let Some(value) = facts.item(Field::Value) else { return false };
             let named = widget_core::format::name_or_tag(value.text().clone(), tag);
             let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
             let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-            cx.names_fit(&named.drawn, role, b - a - indent - art_w)
+            cx.names_fit(&named.drawn, role, b - a - indent - art_w - acts)
         });
         c.names = some || (flagged == 0 && cx.names);
     }
@@ -1441,34 +1446,32 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, order: &Ordered, drawn: 
 pub fn actions_width(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let count = usize::from(opens(model, row, cx)) + usize::from(model.rows.info(row).collect.is_some());
-    if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 + st.action_fade }
+    if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 }
 }
 
-fn who_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
+pub(crate) fn actions_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
+    rows.iter().map(|&row| actions_width(model, row, cx)).fold(0.0, f32::max)
+}
+
+pub(crate) fn acts_in(model: &TableModel, columns: impl IntoIterator<Item = usize>) -> Option<usize> {
+    columns.into_iter().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text))
+}
+
+fn actions_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
     let st = &g.cx.styles.table;
-    let c = g.fit.cols.iter().find(|c| g.model.look(c.column).kind == Kind::Who)?;
+    let c = g.fit.cols.get(g.acting?)?;
     let shift = if c.pinned { 0.0 } else { g.scroll_x };
     Some((x0 + c.inner(st.cell_pad_x).1 + st.cell_pad_x - shift, c.pinned))
 }
 
-fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Option<bool>), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> (Option<Rect>, Option<Rect>) {
+fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Option<bool>), hot: bool, cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> (Option<Rect>, Option<Rect>) {
     let st = &cx.styles.table;
     let w = view_width(cx);
     let s = st.glyph_size;
     let count = usize::from(view) + usize::from(collect.is_some());
     let span = w * count as f32 + st.action_gap * count.saturating_sub(1) as f32;
-    let fade = st.action_fade;
-    let plate = cx.ink(st.action_plate);
+    let quiet = cx.ink(if hot { st.primary_ink } else { st.tertiary_ink });
     let x0 = end - span;
-    let steps = st.action_fade_count.max(1) as f32;
-    for k in 0..st.action_fade_count {
-        let k = k as f32;
-        let from = x0 - fade + fade * k / steps;
-        let strength = (k + 1.0) / (steps + 1.0);
-        marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(from, 0.0, from + fade / steps, height)), colour: plate.with_alpha(f32::from(plate.a()) / f32::from(u8::MAX) * strength), radius: 0.0, is_bar: false }));
-    }
-    marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::new(x0, 0.0, end, height)), colour: plate, radius: 0.0, is_bar: false }));
-    marks.push((ROW, Mark::Band { rect: Rect::new(x0 - fade, 0.0, end, height), role: st.hover_band }));
     let mut x = x0;
     let mut button = |icon: widget_core::icons::Icon, ink: Color, target: TableTarget, marks: &mut Vec<(u16, Mark)>| {
         let room = Rect::new(x, 0.0, x + w, height);
@@ -1479,10 +1482,10 @@ fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Opt
         room
     };
     let collect_rect = collect.map(|on| {
-        let (icon, ink) = if on { (widget_core::icons::Icon::Check, cx.ink(st.accent_ink)) } else { (widget_core::icons::Icon::Plus, cx.ink(st.secondary_ink)) };
+        let (icon, ink) = if on { (widget_core::icons::Icon::Check, cx.ink(st.accent_ink)) } else { (widget_core::icons::Icon::Plus, quiet) };
         button(icon, ink, TableTarget::Collect(key.clone()), marks)
     });
-    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, cx.ink(st.secondary_ink), TableTarget::Row(key.clone()), marks));
+    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, quiet, TableTarget::Row(key.clone()), marks));
     (view_rect, collect_rect)
 }
 
@@ -1543,6 +1546,7 @@ struct Step<'a, 'b> {
     next_shown: Option<&'a [bool]>,
     digits: usize,
     tree: Option<usize>,
+    acting: Option<usize>,
     cx: &'a Ctx<'b>,
 }
 
@@ -1870,19 +1874,18 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     if let Some(names) = &info.band {
         band_marks(g, x0, height, names, p);
     }
-    if r.hovered || r.focused {
-        let collect = info.collect.as_ref().map(|c| cx.collects(&c.into, &c.option, l.key.as_str()));
-        let view = opens(model, row, cx);
-        match who_end(g, x0) {
-            Some((end, pinned)) if view || collect.is_some() => {
-                let own = if pinned { &mut p.marks } else { &mut p.scrolled };
-                let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), cx, own, &mut p.areas);
-                p.view = view_rect;
-                p.collect = collect_rect.zip(collect);
-            }
-            _ if view => p.view = Some(view_marks(&l.key, x1, (0.0, height), cx, &mut p.marks, &mut p.areas)),
-            _ => {}
+    let hot = r.hovered || r.focused;
+    let collect = info.collect.as_ref().map(|c| cx.collects(&c.into, &c.option, l.key.as_str()));
+    let view = opens(model, row, cx);
+    match actions_end(g, x0) {
+        Some((end, pinned)) if view || collect.is_some() => {
+            let own = if pinned { &mut p.marks } else { &mut p.scrolled };
+            let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), hot, cx, own, &mut p.areas);
+            p.view = view_rect;
+            p.collect = collect_rect.zip(collect);
         }
+        _ if view && hot => p.view = Some(view_marks(&l.key, x1, (0.0, height), cx, &mut p.marks, &mut p.areas)),
+        _ => {}
     }
     if r.unranked {
         let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);
@@ -1990,7 +1993,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     if kind == Kind::Who && info.total && !c.names {
         cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
-    if kind == Kind::Who && (r.hovered || r.focused) {
+    if Some(ci) == g.acting {
         cc.x1 = (cc.x1 - actions_width(model, row, cx)).max(cc.x0);
     }
     let placed = cells::place(&mut cc);

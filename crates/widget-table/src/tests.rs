@@ -2182,6 +2182,47 @@ fn marks_of(p: &Placed, column: usize) -> Vec<&Mark> {
 }
 
 #[test]
+fn a_row_keeps_its_actions_slot_at_rest_so_hovering_never_moves_its_name() {
+    let kit = Kit::new();
+    for log in [false, true] {
+        let mut t = TableBuilder::new(1);
+        let date = log.then(|| t.date("d", "Date").id());
+        let (text, who) = if log { (Some(t.text("t", "Battle").id()), None) } else { (None, Some(t.who("t", "Template").id())) };
+        let n = t.figure("n", "Fielded", Format::Integer).id();
+        for (key, title) in [("a", "Brigada de Montaña de Infantería"), ("b", "Army HQ")] {
+            let r = t.row(key).value(n, known(3));
+            let r = match date { Some(d) => r.date(d, known(60_759_360)), None => r };
+            let r = match (text, who) {
+                (Some(c), _) => r.label(c, title),
+                (_, Some(c)) => r.who(c, Who::named(title)),
+                _ => r,
+            };
+            if key == "a" {
+                r.detail("template", "a").collect("compare", "templates");
+            }
+        }
+        let name = text.map_or_else(|| who.map_or(0, |c| c.index()), |c| c.index());
+        let m = t.build().unwrap().into_model();
+        let at_rest = draw(&kit, &m, None, &TableState::default(), body(420.0, 200.0));
+        let mut hovered = TableState::default();
+        hovered.list.hover = Some(TableTarget::Row(RowKey::from("a")));
+        let hot = draw(&kit, &m, None, &hovered, body(420.0, 200.0));
+        let words = |d: &Drawn| marks_of(placed_row(d, "a"), name).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some((origin.x, glyphs(text))) } else { None }).collect::<Vec<_>>();
+        assert_eq!(words(&at_rest), words(&hot), "log {log}: the name keeps its place and words when the row is hovered");
+        let icons = |d: &Drawn| placed_row(d, "a").all_marks().filter_map(|(_, m)| if let Mark::Icon { rect, ink, .. } = m { Some((rect.x0, *ink)) } else { None }).collect::<Vec<_>>();
+        let (rest, lit) = (icons(&at_rest), icons(&hot));
+        assert_eq!(rest.len(), 2, "log {log}: both actions show at rest");
+        assert!(rest.iter().zip(&lit).all(|(a, b)| a.0 == b.0 && a.1 != b.1), "log {log}: in the same place, quiet at rest and strong on hover: {rest:?} {lit:?}");
+        assert!(icons(&at_rest).iter().all(|&(x, _)| words(&at_rest).iter().all(|(x0, _)| *x0 < x)), "log {log}: after the name");
+        assert!(!placed_row(&at_rest, "b").all_marks().any(|(_, m)| matches!(m, Mark::Icon { .. })), "log {log}: a row without actions draws none");
+    }
+}
+
+fn placed_row<'a>(d: &'a Drawn, key: &str) -> &'a Placed {
+    d.layout.placed(&RowKey::from(key)).unwrap()
+}
+
+#[test]
 fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_results() {
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Commander").id();
@@ -4358,7 +4399,7 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
     for (cx, w, why) in [(kit.cx(), 240.0, "too narrow for any name"), (kit.cx().naming(false), 900.0, "with country names off")] {
         let l = TableFamily::layout(&countries, None, &TableState::default(), body(w, 200.0), &cx);
         let col = l.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
-        assert!(!col.names && col.width <= crate::fit::flags_alone(&countries, who.index(), None, &cx) + 0.5, "{why}, a country column of flags alone keeps no empty room for names: {}", col.width);
+        assert!(!col.names && col.width <= crate::fit::flags_alone(&countries, who.index(), None, 0.0, &cx) + 0.5, "{why}, a country column of flags alone keeps no empty room for names: {}", col.width);
     }
 }
 

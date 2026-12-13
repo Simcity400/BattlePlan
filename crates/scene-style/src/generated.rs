@@ -3365,9 +3365,6 @@ pub struct TableStyle {
     pub subject_sub_font: TypeRole,
     pub subject_mark_font: TypeRole,
     pub subject_lines_count: u32,
-    pub action_plate: ColourRole,
-    pub action_fade: f32,
-    pub action_fade_count: u32,
     pub action_gap: f32,
     pub head_tool_size: f32,
     pub head_tool_band: ColourRole,
@@ -3509,9 +3506,6 @@ impl TableStyle {
         subject_sub_font: TypeRole::Label,
         subject_mark_font: TypeRole::Micro,
         subject_lines_count: 2,
-        action_plate: ColourRole::GlassPanelFlat,
-        action_fade: 16.0,
-        action_fade_count: 4,
         action_gap: 2.0,
         head_tool_size: 22.0,
         head_tool_band: ColourRole::FillControlHover,
@@ -3653,9 +3647,6 @@ impl TableStyle {
             subject_sub_font: d.subject_sub_font,
             subject_mark_font: d.subject_mark_font,
             subject_lines_count: d.subject_lines_count,
-            action_plate: d.action_plate,
-            action_fade: scale.px(d.action_fade),
-            action_fade_count: d.action_fade_count,
             action_gap: scale.px(d.action_gap),
             head_tool_size: scale.px(d.head_tool_size),
             head_tool_band: d.head_tool_band,
@@ -3787,7 +3778,7 @@ impl TableStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("table", &["rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionPlate", "actionFade", "actionFadeCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarOpacity", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "twoWayBarHeight", "trackWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarBand", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
+        let t = r.family("table", &["rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarOpacity", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "twoWayBarHeight", "trackWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarBand", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
         Ok(Self {
             row_height: t.density("rowHeight")?,
             column_head_height: t.real("columnHeadHeight")?,
@@ -3799,9 +3790,6 @@ impl TableStyle {
             subject_sub_font: t.role("subjectSubFont", &TypeRole::ALL, TypeRole::name)?,
             subject_mark_font: t.role("subjectMarkFont", &TypeRole::ALL, TypeRole::name)?,
             subject_lines_count: t.whole("subjectLinesCount")?,
-            action_plate: t.colour("actionPlate")?,
-            action_fade: t.real("actionFade")?,
-            action_fade_count: t.whole("actionFadeCount")?,
             action_gap: t.real("actionGap")?,
             head_tool_size: t.real("headToolSize")?,
             head_tool_band: t.colour("headToolBand")?,
