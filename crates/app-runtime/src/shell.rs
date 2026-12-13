@@ -922,7 +922,17 @@ struct LiveLaneState {
     clock_hour: i32,
     clock_speed: f64,
     ema_sec: f64,
+    reads: dashboard_engine::cadence::Reads,
     queue: Vec<LiveBatch>,
+}
+
+impl LiveLaneState {
+    fn follow(&mut self, hour: i32, speed: f64) {
+        (self.clock_hour, self.clock_speed) = (hour, speed);
+        if speed <= 0.0 {
+            self.reads.forget();
+        }
+    }
 }
 
 struct LiveBatch {
@@ -4314,8 +4324,7 @@ impl Shell {
         ] {
             if items.is_empty() {
                 let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.clock_hour = clock_hour;
-                state.clock_speed = clock_speed;
+                state.follow(clock_hour, clock_speed);
                 continue;
             }
             let mut by_hour: Vec<((u64, i32), Vec<(Instance, dashboard_engine::Request)>)> = Vec::new();
@@ -4329,8 +4338,7 @@ impl Shell {
             }
             let spawn = {
                 let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.clock_hour = clock_hour;
-                state.clock_speed = clock_speed;
+                state.follow(clock_hour, clock_speed);
                 let fast_enough = state.ema_sec < 0.008;
                 state.queue.retain(|entry| entry.items.iter().any(|(_, r)| entry.wanted.wants(r)));
                 for ((req_gen, hour), group) in by_hour {
@@ -4390,36 +4398,24 @@ impl Shell {
                     let guard = &mut guard;
                     loop {
                         let next = {
-                            let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            let mut held = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            let state = &mut *held;
+                            let playing = state.clock_speed > 0.0;
                             for entry in &mut state.queue {
-                                entry.items.retain(|(_, r)| entry.wanted.wants(r));
+                                entry.items.retain(|(_, r)| entry.wanted.wants(r) && !(playing && state.reads.behind(entry.page_gen, r)));
                             }
                             state.queue.retain(|entry| !entry.items.is_empty());
-                            let lead = if state.clock_speed > 0.0 && state.ema_sec >= 0.005 {
-                                (state.clock_speed * state.ema_sec).ceil() as i32
-                            } else {
-                                0
-                            };
-                            let reachable_hour = state.clock_hour.saturating_add(lead);
-                            let best = state
-                                .queue
-                                .iter()
-                                .enumerate()
-                                .max_by(|(_, a), (_, b)| {
-                                    let a_paused = a.req_gen == 0;
-                                    let b_paused = b.req_gen == 0;
-                                    let a_reach = a_paused || a.hour >= reachable_hour;
-                                    let b_reach = b_paused || b.hour >= reachable_hour;
-                                    a_paused
-                                        .cmp(&b_paused)
-                                        .then_with(|| a.page_gen.cmp(&b.page_gen))
-                                        .then_with(|| a.req_gen.cmp(&b.req_gen))
-                                        .then_with(|| a_reach.cmp(&b_reach))
-                                        .then_with(|| if a_reach { b.hour.cmp(&a.hour) } else { a.hour.cmp(&b.hour) })
-                                })
-                                .map(|(i, _)| i);
-                            match best {
-                                Some(i) => state.queue.swap_remove(i),
+                            let queued: Vec<dashboard_engine::cadence::Queued> = state.queue.iter().map(|e| dashboard_engine::cadence::Queued { paused: e.req_gen == 0, page: e.page_gen, generation: e.req_gen, hour: e.hour }).collect();
+                            match dashboard_engine::cadence::next_read(&queued, state.clock_hour, state.clock_speed, state.ema_sec) {
+                                Some(i) => {
+                                    let next = state.queue.swap_remove(i);
+                                    if playing {
+                                        for (_, request) in &next.items {
+                                            state.reads.read(next.page_gen, request);
+                                        }
+                                    }
+                                    next
+                                }
                                 None => {
                                     state.active = false;
                                     guard.0 = None;
@@ -4793,8 +4789,7 @@ impl Shell {
             } else if pass == 0 {
                 for lane in [&self.live_tables, &self.live_walked, &self.live_windows] {
                     let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    state.clock_hour = clock_hour;
-                    state.clock_speed = clock_speed;
+                    state.follow(clock_hour, clock_speed);
                 }
             }
             waits.extend(self.compared_asks(&clock));
