@@ -43,7 +43,7 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
     let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
     let dated = crate::natural::page(&cx.styles.frame, (body.width(), body.height())).then(|| crate::date::format_day(hour));
     let why = match (said.why, dated) {
-        (Some(why), Some(day)) => Some(format!("{why} \u{b7} {day}")),
+        (Some(why), Some(day)) if !why.contains(&day) => Some(format!("{why} \u{b7} {day}")),
         (why, day) => why.map(str::to_owned).or(day),
     };
     let actions: Vec<Action> = said.pick.cloned().map(Action::Pick).into_iter().collect();

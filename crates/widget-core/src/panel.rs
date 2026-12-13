@@ -537,7 +537,9 @@ impl<F: Family> Panel<F> {
 
     pub fn rows_in(&self) -> Option<u32> {
         let (model, layout) = self.shown()?;
-        F::rows_in(model, layout, self.whole?)
+        let whole = self.whole?;
+        let narrowed = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).map_or(0.0, |column| self.size.0 - column);
+        F::rows_in(model, layout, Rect::new(whole.x0, whole.y0, whole.x1 + narrowed, whole.y1))
     }
 
     fn under_content(&self, full: Rect, body: Rect, foot: f32) -> Rect {

@@ -900,6 +900,10 @@ mod tests {
             (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
         }
 
+        fn rows_in(_: &(), _: &f32, room: Rect) -> Option<u32> {
+            Some(room.width() as u32)
+        }
+
         fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
             (*state, Vec::new())
         }
@@ -959,6 +963,7 @@ mod tests {
         let body = expanded.body_rect().expect("a laid body");
         assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "the column sits centred on the plate with its header and foot, never at its top left: {body:?}");
         assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
+        assert_eq!(expanded.rows_in(), Some(1600), "a program that cuts its rows to the room is offered the plate's room, not its column's, so a matrix can still grow");
         expanded.set_state(0);
         expanded.rebuild(&cx, scene_marks::Fades::NONE);
         expanded.rebuild(&cx, scene_marks::Fades::NONE);

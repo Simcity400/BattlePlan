@@ -40,7 +40,6 @@ const SHORT: &[(&str, u16)] = &[
     ("espionage-log", 8),
     ("raid-log", 8),
     ("general-career", 8),
-    ("equipment-losses", 8),
     ("division-equipment", 8),
     ("division-service-record", 8),
     ("national-spirits", 11),

@@ -174,7 +174,7 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
     let lent = || room.lends.then(|| Reserve::for_companion(whole, natural, room.gap)).flatten().map(|reserve| Plate::Pane(reserve, Pane::Lent));
     let docked = || room.details?.room(whole, natural, room.gap).map(|reserve| Plate::Pane(reserve, Pane::Details));
-    let column = || natural.width.map(|need| (need + chrome.0).ceil().max(room.column_least)).filter(|&column| column < width).map(Plate::Column);
+    let column = || natural.width.map(|need| (need.max(room.column_least) + chrome.0).ceil()).filter(|&column| column < width).map(Plate::Column);
     lent().or_else(docked).or_else(column).unwrap_or(Plate::Whole)
 }
 
@@ -225,7 +225,7 @@ mod tests {
             assert_eq!(at(Some(natural), room), Plate::Whole, "{natural:?} runs across the width, so it keeps the whole area");
         }
         assert_eq!(at(Some(Natural::size(700.5, 400.0)), room), Plate::Column(725.0), "content with a width of its own and nothing beside it lies in a centred column with its header and foot");
-        assert_eq!(at(Some(Natural::size(300.0, 120.0)), room), Plate::Column(560.0), "never narrower than a tile, so the header keeps its controls");
+        assert_eq!(at(Some(Natural::size(300.0, 120.0)), room), Plate::Column(584.0), "its body never narrower than a tile, so it stays a page and the header keeps its controls");
         assert_eq!(at(Some(Natural::size(1590.0, 700.0)), room), Plate::Whole, "content as wide as the area keeps it");
         let lent = Room { lends: true, details: Some(details), ..room };
         assert_eq!(at(Some(Natural::size(700.0, 200.0)), lent), Plate::Pane(Reserve::Below(588.0), Pane::Lent), "content leaving a third of the area empty lends it to its companion");
