@@ -1412,6 +1412,15 @@ fn a_step_series_holds_its_value_until_the_change_hour() {
     assert_eq!(h.next.y, h.now.y, "the dot holds 10 until hour 101 arrives");
     let label = &d.layout.labels[0];
     assert_eq!(label.anchor.to, label.anchor.from);
+    let diagonals = |d: &Drawn| presented(d).into_iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s) && r.a[0] != r.a[2] && r.a[1] != r.a[3]).count();
+    assert_eq!(diagonals(&d), 0, "a sparse step series draws flat runs and upright rises, never a diagonal");
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 900, "Experience", Format::Integer);
+    b.step();
+    b.line("A", who("Army", 0)).readings((0..=900).map(|h| (H1936 + h, known(i64::from(h / 37 * 3 + h % 2)))));
+    let dense = b.build().unwrap().into_model();
+    let d = draw(&kit, &dense, None, &ChartState::default(), 600.0, 240.0);
+    assert!(!d.layout.lines[0].sparse, "the dense series takes the bucketed path");
+    assert_eq!(diagonals(&d), 0, "a bucketed step series draws flat runs and upright rises, never a diagonal");
 }
 
 #[test]

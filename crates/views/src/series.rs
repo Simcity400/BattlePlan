@@ -2258,7 +2258,7 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         Form::Stacked => TimeChartBuilder::stacked(origin, hour.max(origin), look.measure, look.format.clone()),
         Form::Share => TimeChartBuilder::share(origin, hour.max(origin), look.measure, look.format.clone()),
     };
-    if look.step && form != Form::Lines {
+    if look.step {
         b.step();
     }
     match axis {
