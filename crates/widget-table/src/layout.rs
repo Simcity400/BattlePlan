@@ -1097,7 +1097,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let base = if feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx) {
+    let base = if feed.is_none() && !spec.media && (!fit.stacked.is_empty() || names_cut(model, &fit, &fitted, cx)) {
         let two = widget_core::list::whole(st.media_row_height.get(state.choices.density(model)));
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
@@ -2071,6 +2071,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         marks: Vec::new(),
         areas: Vec::new(),
         partial: false,
+        under: (g.fit.anchor == Some(c.column) && !g.fit.stacked.is_empty()).then(|| cells::stacked_line(model, row, &g.fit.stacked)),
     };
     if tree_cell {
         let lane = st.tree_indent;

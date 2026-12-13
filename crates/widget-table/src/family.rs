@@ -538,7 +538,7 @@ pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
             }
         }
         let Some(row) = p.row else { continue };
-        let said_elsewhere = l.fit.folded.iter().chain(l.fit.hidden.iter().filter(|&&c| model.idle(c)));
+        let said_elsewhere = l.fit.folded.iter().chain(l.fit.hidden.iter().filter(|&&c| model.idle(c))).chain(&l.fit.stacked);
         for &column in said_elsewhere {
             let key = &model.columns()[column].key;
             for item in facts::compose(model, row, column, None).items() {

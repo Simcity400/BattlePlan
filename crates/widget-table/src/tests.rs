@@ -1851,6 +1851,35 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
 }
 
 #[test]
+fn at_its_least_width_a_table_folds_kept_columns_onto_the_second_line_before_it_scrolls() {
+    let kit = Kit::new();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 100, None);
+    let date = t.date("date", "Date").id();
+    let battle = t.who("battle", "Battle").id();
+    let province = t.text("province", "Province").id();
+    let result = t.status("result", "Result").keep().id();
+    let attackers = t.figure("attackers", "Attacker Losses", Format::Integer).keep().id();
+    for (i, (name, word)) in [("17th Battle of Cataluña", "Attacker Won"), ("16th Battle of Cataluña", "Defender Won"), ("Battle of Madrid", "Ongoing")].iter().enumerate() {
+        let status = Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        t.row(&format!("b{i}")).at(date, base + i as i32 * 24).who(battle, Who::named(name)).label(province, "Barcelona").status(result, status).value(attackers, known(12_400));
+    }
+    let m = t.build().unwrap().into_model();
+    let narrow = draw(&kit, &m, None, &TableState::default(), body(300.0, 300.0));
+    let l = &narrow.layout;
+    assert_eq!(l.max_scroll_x, 0.0, "nothing scrolls sideways at 300 pt");
+    assert!(l.fit.stacked.contains(&result.index()), "the result keeps its place on the row's second line: {:?}", l.fit);
+    assert!(l.fit.hidden.contains(&province.index()), "a column that may hide still hides first");
+    let row = l.placed(&RowKey::from("b0")).unwrap();
+    assert!(texts(row).iter().any(|t| t.contains("Attacker Won")), "{:?}", texts(row));
+    assert!(row.outs.iter().all(|o| o.column != result.index()), "the result draws no cell of its own");
+    let tip = tooltip(&m, l, &TableTarget::Row(RowKey::from("b0"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Attacker Losses" || r.label == "Result"), "the card still gives what the second line shortens");
+    let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    assert!(wide.layout.fit.stacked.is_empty(), "with room every column keeps its own cell");
+}
+
+#[test]
 fn each_lifecycle_state_draws_its_own_shape_whatever_its_tone() {
     let kit = Kit::new();
     let marks = [StatusMark::Outline, StatusMark::Half, StatusMark::Fill, StatusMark::Cross, StatusMark::Dash, StatusMark::Won, StatusMark::Lost];
