@@ -167,6 +167,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity });
     }
     let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
+    let sorted = |p: &Placed| l.sort.is_some() && !p.ghost && p.kind == PlacedKind::Row && p.level == 1;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let bars = &cx.styles.bars;
     if l.fit.rank_w > 0.0 {
@@ -176,13 +177,16 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     for i in paint {
         let p = &l.placed[i];
         let base = Key::of(("table", "line", &p.id));
-        let cue = ranked(p).then(|| {
+        let cue = sorted(p).then(|| {
             let (up, down) = (base.child("up"), base.child("down"));
             let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
             let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
-            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
+            let raced = ranked(p);
+            let place = if raced { p.rank } else { u32::try_from(p.line).unwrap_or(u32::MAX).saturating_add(1) };
+            let edge = below.filter(|_| raced);
+            let _ = out.ranked(Ranked { row: base, with: (None, None), place, enter: edge, leave: edge, up, down, tie });
             (up, down)
-        });
+        }).filter(|_| ranked(p));
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         if let Some(rect) = p.selected.filter(|_| !p.ghost) {

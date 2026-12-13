@@ -323,7 +323,8 @@ impl Pose {
         for s in &picture.stacks {
             let Some(&domain) = domains.get(&s.axis) else { continue };
             let wanted = s.wanted(clock.fraction, domain);
-            let placed = s.placed(&wanted);
+            let before: Vec<Option<f32>> = s.items.iter().map(|item| self.labels.get(&item.key).map(|f| f.position)).collect();
+            let placed = s.placed_after(&wanted, &before);
             let mut at = placed.clone();
             if s.glide {
                 let sprung: Vec<(Follower, Follower)> = s

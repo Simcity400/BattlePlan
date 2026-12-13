@@ -3115,6 +3115,35 @@ fn table_panel() -> widget_core::Panel<TableFamily> {
     p
 }
 
+#[test]
+fn rows_of_an_unranked_table_that_print_the_same_figure_keep_their_order_while_playing() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |hour: i32, a: i128, b: i128| {
+        let mut t = TableBuilder::new(hour);
+        let name = t.who("name", "Country").pinned().id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending);
+        t.row("A").who(name, Who::named("Alpha")).value(v, Value::known(Fixed::new(a, 1).unwrap()));
+        t.row("B").who(name, Who::named("Beta")).value(v, Value::known(Fixed::new(b, 1).unwrap()));
+        widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
+    };
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut p = table_panel();
+    let mut show = |hour: i32, a: i128, b: i128, clock: &Clock| {
+        p.set_model(model(hour, a, b), None);
+        p.rebuild(&cx, Fades::NONE);
+        for _ in 0..90 {
+            p.pose(&cx, clock);
+        }
+        let y = |name: &str| p.semantics().into_iter().find(|n| n.role == Role::Row && n.name == name).map_or(f32::NAN, |n| n.bounds.y0);
+        if y("Alpha") < y("Beta") { "Alpha" } else { "Beta" }
+    };
+    assert_eq!(show(10, 412, 410, &Clock::still(0.0)), "Alpha");
+    assert_eq!(show(11, 410, 412, &playing), "Alpha", "both still print 41, so the rows keep the order they had");
+    assert_eq!(show(12, 400, 412, &playing), "Beta", "once the figures part, the rows take their places");
+}
+
 fn line_keys(l: &TableLayout) -> Vec<String> {
     l.order.lines.iter().map(|x| x.key.as_str().to_owned()).collect()
 }
