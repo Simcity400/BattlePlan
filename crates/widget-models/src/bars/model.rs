@@ -621,8 +621,8 @@ impl BarsBuilder {
     }
 
     pub fn race(hour: i32, label: &str, format: Format) -> Self {
-        let mut extra = vec![Column::new(col::VALUE, label).format(format.clone()), Column::new(col::TARGET, "Need").format(format.clone())];
-        extra.extend([col::READOUT, col::READOUT_NOTE, col::SHORTFALL, col::OPP_ART].into_iter().map(|k| Column::new(k, k)));
+        let mut extra = vec![Column::new(col::VALUE, label).format(format.clone()), Column::new(col::TARGET, "Need").format(format.clone()), Column::new(col::READOUT, "")];
+        extra.extend([col::READOUT_NOTE, col::SHORTFALL, col::OPP_ART].into_iter().map(|k| Column::new(k, k)));
         let mut b = Self::with(Form::Race, hour, extra);
         b.spec.axis_format = format;
         b
@@ -633,7 +633,7 @@ impl BarsBuilder {
     }
 
     fn shares_like(form: Form, hour: i32, label: &str, format: Format, parts: &[PartSpec]) -> Self {
-        let extra = vec![Column::new(col::WHOLE, label).format(format.clone()), Column::new(col::READOUT, col::READOUT)];
+        let extra = vec![Column::new(col::WHOLE, label).format(format.clone()), Column::new(col::READOUT, "")];
         let b = Self::with(form, hour, extra);
         let at = b.table.columns().len() - 1;
         b.with_parts(parts, &format, at)
@@ -651,7 +651,7 @@ impl BarsBuilder {
         let extra = vec![
             Column::new(col::LEFT, left).format(format.clone()),
             Column::new(col::RIGHT, right).format(format.clone()),
-            Column::new(col::READOUT, col::READOUT),
+            Column::new(col::READOUT, ""),
         ];
         let mut b = Self::with(form, hour, extra);
         b.spec.left_header = Some(left.into());

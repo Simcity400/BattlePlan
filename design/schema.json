@@ -727,6 +727,7 @@
    "sectionHeight",
    "nameGap",
    "minPlot",
+   "plotMaxWidth",
    "minBar",
    "barRadiusCapRatio",
    "valueInsidePad",

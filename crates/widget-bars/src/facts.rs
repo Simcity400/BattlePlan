@@ -326,7 +326,7 @@ impl Facts<'_> {
             }
             Shape::Sides { left, right, ratio } => {
                 said.extend([spoken_as(left), spoken_as(right)]);
-                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::RATIO, r.text(*decimals))));
+                said.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", ratio::named(left.label, right.label), r.text(*decimals))));
             }
             Shape::Split { ours, theirs, .. } => {
                 said.extend(ours.iter().map(|f| f.text().spoken.clone()));
@@ -371,7 +371,7 @@ impl Facts<'_> {
                         Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
                         Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
                     };
-                    rows.push((About::Row, TipRow::new(ratio::RATIO, value)));
+                    rows.push((About::Row, TipRow::new(ratio::named(left.label, right.label), value)));
                 }
             }
             Shape::Split { ours, theirs, .. } => match (opponent, theirs) {
