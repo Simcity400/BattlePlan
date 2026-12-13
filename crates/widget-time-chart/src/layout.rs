@@ -190,6 +190,7 @@ pub enum Sample {
 pub struct EndLabel {
     pub key: RowKey,
     pub colour: Color,
+    pub also: Vec<Color>,
     pub value_only: bool,
     pub sample: Option<Sample>,
     pub art: Option<Art>,
@@ -215,7 +216,7 @@ fn named(before: Option<&EndLabel>, name: &str, room: f32) -> Option<ShapedText>
 }
 
 fn same_room(a: &EndLabel, b: &EndLabel) -> bool {
-    a.value_only == b.value_only && a.colour == b.colour && a.sample == b.sample && a.name_room == b.name_room && a.opacity == b.opacity && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
+    a.value_only == b.value_only && a.colour == b.colour && a.also == b.also && a.sample == b.sample && a.name_room == b.name_room && a.opacity == b.opacity && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
 }
 
 fn same_reading(a: &EndLabel, b: &EndLabel) -> bool {
@@ -875,7 +876,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let p = model.answer(k, model.hour());
             let v = match (valued(p.clone(), Scale::Linear), &p) {
                 (Some((_, v)), _) => v,
-                (None, Some(Answer::Listed { .. } | Answer::Absent { .. })) if form == Form::Lines => match last_drawn(model, k) {
+                (None, Some(Answer::Listed { .. })) if form == Form::Lines => match last_drawn(model, k) {
                     Some(v) => v,
                     None => continue,
                 },
@@ -905,10 +906,10 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 None => (cx.shape(&drawn, TypeRole::Data, None), cx.ink(if v < 0.0 { st.negative_value_ink } else { st.value_ink })),
             };
             let sample = paints.paired.then(|| paints.dash(k, st).map_or(Sample::Solid, Sample::Dashed));
-            let full_name = before.map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
+            let full_name = before.filter(|e| e.also.is_empty()).map_or_else(|| name_of(model.name(k)).drawn, |e| e.full_name.clone());
             let colour = paints.line(model, k).resolve(cx.tokens);
             let opacity = if lit(state).is_some_and(|lit| lit != k) { st.dim_opacity } else { 1.0 };
-            labels.push(EndLabel { key: k.clone(), colour, value_only: false, sample, art: None, unshown: None, full_name, name: None, width: value.width, value, value_ink, opacity, anchor: Tween::new(anchor_now, next_v), shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
+            labels.push(EndLabel { key: k.clone(), colour, also: Vec::new(), value_only: false, sample, art: None, unshown: None, full_name, name: None, width: value.width, value, value_ink, opacity, anchor: Tween::new(anchor_now, next_v), shown: spokens[i].shown.unwrap_or(Shown::Missing), name_room: f32::INFINITY, reading: p, printed, drawn, who: Stamp::fresh(), stamp: Stamp::fresh() });
         }
     }
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
@@ -1041,6 +1042,20 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         labels.retain(|_| k.next().copied().unwrap_or(false));
     }
     let keyed = stacked.shared_legend || shown_legend && legend_hidden.is_none();
+    if !keyed && form == Form::Lines {
+        let mut merged: Vec<EndLabel> = Vec::with_capacity(labels.len());
+        for label in std::mem::take(&mut labels) {
+            let alike = |m: &EndLabel| model.art(&m.key).is_none() && model.art(&label.key).is_none() && m.drawn == label.drawn && m.anchor == label.anchor && m.sample == label.sample && m.value_ink == label.value_ink;
+            match merged.iter_mut().find(|m| alike(m)) {
+                Some(m) => {
+                    m.full_name = format!("{} \u{b7} {}", m.full_name, label.full_name);
+                    m.also.push(label.colour);
+                }
+                None => merged.push(label),
+            }
+        }
+        labels = merged;
+    }
     for label in &mut labels {
         if keyed && (form != Form::Lines || model.art(&label.key).is_none()) {
             label.value_only = true;
@@ -1048,7 +1063,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
         label.art = model.art(&label.key).cloned();
         label.unshown = label.art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
-        label.width += if label.art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
+        label.width += if label.art.is_some() { st.end_label_art } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * (1 + label.also.len()) as f32 };
         if label.sample.is_some() {
             label.width += st.end_label_sample + st.end_label_inner_gap;
         }

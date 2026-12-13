@@ -278,11 +278,20 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
     let play = H1936 + 400 * 24;
     let mut b = TimeChartBuilder::lines(H1936, play, "Command power", Format::Integer);
     b.line("now", who("Command Power", 0)).readings([(H1936, known(0)), (play, known(180))]);
-    b.line("max", who("Maximum", 1)).readings([(H1936, known(80)), (play, known(180))]);
+    b.line("max", who("Maximum", 1)).readings([(H1936, known(80)), (play, known(200))]);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 380.0, 300.0);
     let label = d.layout.labels.iter().find(|e| e.key.as_str() == "now").expect("an end label");
     assert!(label.name.as_ref().is_some_and(|n| !n.truncated && glyphs(n) == "Command Power"), "a short name beside its value is whole while the plot keeps its room: {:?}", label.name.as_ref().map(glyphs));
+
+    let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
+    b.line("army", who("Army", 0)).readings([(H1936, known(0)), (play, known(222))]);
+    b.line("navy", who("Navy", 1)).readings([(H1936, known(0)), (play, known(0))]);
+    b.line("air", who("Air", 2)).readings([(H1936, known(0)), (play, known(0))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
+    let said: Vec<(String, usize)> = d.layout.labels.iter().map(|e| (e.full_name.clone(), e.also.len())).collect();
+    assert_eq!(said, [("Army".to_owned(), 0), ("Navy \u{b7} Air".to_owned(), 1)], "two series ending on one figure share one label that names both and keys both colours");
 }
 
 #[test]
@@ -1720,7 +1729,7 @@ fn a_flagged_line_names_its_country_and_measure_where_it_ends_when_the_frame_has
 }
 
 #[test]
-fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not_recorded_at_the_hour() {
+fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not_recorded_and_an_ended_one_has_none() {
     let kit = Kit::new();
     let play = H1936 + 400;
     let unread = || Value::NotRecorded(reason("Stockpile not read this hour"));
@@ -1735,8 +1744,7 @@ fn a_series_read_only_at_isolated_hours_keeps_its_end_label_with_its_reading_not
     assert!((trk.anchor.from - 380.0).abs() < 0.5, "the label sits at its last drawn mark: {}", trk.anchor.from);
     let tip = TimeChart::tooltip(&m, &d.layout, &ChartTarget::Label(trk.key.clone()), None).expect("its label has a hover");
     assert_eq!(tip.title, "Trucks", "the hover names the series");
-    let ftr = d.layout.labels.iter().find(|e| e.key.as_str() == "FTR").expect("a series with nothing listed at the hour still ends in its label");
-    assert!((ftr.anchor.from - 40.0).abs() < 0.5, "at its last drawn mark: {}", ftr.anchor.from);
+    assert!(!d.layout.labels.iter().any(|e| e.key.as_str() == "FTR"), "a series with nothing listed at the hour has no end value, so it has no end label rather than one saying None");
     let mut crowded = TimeChartBuilder::lines(H1936, play, "Autonomy", Format::Integer);
     for i in 0..12 {
         crowded.line(&format!("GONE{i:02}"), who(&format!("Ended {i}"), 3)).readings([(H1936 + 10, known(50)), (H1936 + 11, Value::NotApplicable(reason("No longer a subject")))]);
