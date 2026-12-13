@@ -1016,7 +1016,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
         Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
         None if shows_legend => {
-            let listed: Vec<RowKey> = model.listed().filter(|k| model.role(k) != Role::Part).cloned().collect();
+            let listed: Vec<RowKey> = model.listed().filter(|k| model.role(k) != Role::Part && (form == Form::Lines || model.role(k) == Role::Ceiling || model.hidden(k) || drawn_in(model, k, window))).cloned().collect();
             let (k, e, h, hidden) = legend_for(&listed);
             (k, e, h, hidden, None)
         }

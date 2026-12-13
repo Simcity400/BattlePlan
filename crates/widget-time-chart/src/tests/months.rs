@@ -64,6 +64,7 @@ fn month_bars_draw_each_calendar_months_closing_reading_on_a_month_axis_and_a_cl
 
     let tip = crate::tooltip(&m, l, &ChartTarget::Hour(at(1940, 2, 10, 1))).expect("a month has a hover");
     assert_eq!(tip.title, "February 1940");
+    assert!(tip.hour.is_none() && tip.rows.iter().all(|r| r.hour.is_none()), "the month names its card; no row or heading is dated to the hour it closes on: {tip:?}");
     let rows: Vec<(String, String)> = tip.rows.iter().map(|r| (r.label.clone(), format!("{:?}", r.value))).collect();
     assert!(rows.iter().any(|(label, v)| label == "Ground" && v.contains("500")) && rows.iter().any(|(label, v)| label == "Air" && v.contains('9')), "{rows:?}");
     assert!(rows.first().is_some_and(|(label, v)| label == crate::family::TOTAL && v.contains("509")), "the hover leads with the month's total: {rows:?}");
@@ -505,4 +506,16 @@ fn an_unread_month_run_is_a_hatched_band_named_in_the_key_a_lower_bound_keeps_it
     assert!(reading.iter().any(|x| x.fact == "lower bound" && x.shown == widget_core::Shown::Missing), "{reading:?}");
     let total = crate::months::total(&m, None, crate::layout::window_of(&m, None)).unwrap();
     assert!(matches!(total.value, Value::Partial { bound: Bound::AtLeast, .. }), "a partial month makes the total a lower bound: {:?}", total.value);
+}
+
+#[test]
+fn a_month_chart_keys_only_the_parts_it_draws() {
+    let kit = Kit::new();
+    let m = spring_1940(|b| {
+        b.line("R", who("Repairs", 2)).readings([(at(1940, 1, 10, 1), known(0)), (at(1940, 4, 1, 1), known(0))]);
+    });
+    let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
+    let (_, entries, _) = d.layout.legend.clone().expect("a month chart keys its parts");
+    let names: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
+    assert!(names.contains(&"Ground") && names.contains(&"Air") && !names.contains(&"Repairs"), "a part that stays at zero draws nothing, so the key does not list it: {names:?}");
 }
