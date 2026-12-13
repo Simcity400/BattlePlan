@@ -1251,7 +1251,7 @@ impl App {
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(event) => {
-                let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. });
+                let restores = matches!(event, PagesEvent::Edit | PagesEvent::Picker | PagesEvent::Add(_) | PagesEvent::AddPreset(_) | PagesEvent::AddRooted { .. } | PagesEvent::AddDrawn(_));
                 let page = self.pages.shown().clone();
                 let outcome = self.paged(event);
                 if restores && outcome.applied() {

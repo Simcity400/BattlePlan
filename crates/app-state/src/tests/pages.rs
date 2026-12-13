@@ -795,6 +795,14 @@ fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reload
     let written = serde_json::to_string(&Stored(pages.document().clone())).unwrap();
     let read = serde_json::from_str::<Stored<crate::layout::PagesDocument>>(&written).unwrap().0;
     assert_eq!(read.shown().layout().placements.iter().find(|p| p.id == added.id).map(|p| p.root.clone()), Some(root), "the root is saved by part ids and read back as it was");
+
+    let drawn = Placement { time: crate::layout::TimeMode::Pin(900), title: Some("Germany".into()), ..source.clone() };
+    let before = pages.placements().to_vec();
+    assert!(pages.step(PagesEvent::AddDrawn(Box::new(drawn.clone()))).applied());
+    let added = pages.placements().iter().find(|p| !before.iter().any(|was| was.id == p.id)).expect("the drawn view is added").clone();
+    assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.clone(), added.root.clone()), (drawn.view.clone(), drawn.options.clone(), drawn.time, drawn.title, drawn.root), "a drill drawn by another view is added as that view, with its options and hour");
+    assert_eq!(added.cell, layout::first_free(&before, size.w, size.h), "in the first free slot at the view's default size");
+    assert_eq!(pages.placements().iter().find(|p| p.id == source.id), Some(&source), "the source stays as it was");
 }
 
 #[test]

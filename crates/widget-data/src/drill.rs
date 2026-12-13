@@ -211,16 +211,14 @@ impl Drilling {
     }
 
     pub fn frame(&self, shown: Option<&Drillable>) -> Option<Drill> {
-        let below: Vec<&Into> = match shown {
-            Some(d) => {
-                let mut ids = 0;
-                d.trail.iter().filter(|s| {
-                    ids += s.ids.len();
-                    ids > self.root.len()
-                }).collect()
-            }
-            None => self.steps.iter().collect(),
-        };
+        let trail: Vec<&Into> = shown.map_or_else(Vec::new, |d| {
+            let mut ids = 0;
+            d.trail.iter().filter(|s| {
+                ids += s.ids.len();
+                ids > self.root.len()
+            }).collect()
+        });
+        let below: Vec<&Into> = if trail.is_empty() { self.steps.iter().collect() } else { trail };
         let last = below.last()?;
         let parent = below.iter().rev().nth(1).map(|s| s.title.to_string());
         Some(Drill { title: Some(last.title.to_string()), suffix: String::new(), parent, path: below.iter().map(|s| s.name.to_string()).collect() })
@@ -253,6 +251,16 @@ mod tests {
         drilling.drill(level(&["c:screen", "y:light", "p:new"], "New Ships"));
         let shown = Drillable { trail: vec![level(&["c:screen"], "Screen Ships"), level(&["y:light"], "Light Hull"), level(&["p:new"], "New Ships")], ..Drillable::default() };
         (drilling, shown)
+    }
+
+    #[test]
+    fn a_step_into_another_view_keeps_its_title_and_back_when_that_view_draws_no_trail() {
+        let mut drilling = Drilling::default();
+        drilling.drill(level(&["h:1200"], "1 Jan 1938"));
+        let drill = drilling.frame(Some(&Drillable::default())).expect("the carried step still frames the widget");
+        assert_eq!(drill.title.as_deref(), Some("1 Jan 1938 Produced"));
+        assert_eq!(drill.path, ["1 Jan 1938"]);
+        assert_eq!(Drilling::default().frame(Some(&Drillable::default())), None, "an undrilled widget has no drill frame");
     }
 
     #[test]

@@ -193,14 +193,16 @@ impl Seen {
                     });
                     let drilled = (open == Some(widget.placement)).then(|| dashboard.drilled(at)).flatten();
                     let mut kept = if open == Some(widget.placement) { dashboard.held(at) } else { Vec::new() };
+                    let mut drawn_sibling = None;
                     if open == Some(widget.placement)
                         && let Some(placed) = app.pages().placement(widget.placement)
                         && let Some(sibling) = dashboard.drawn_by_at(at).and_then(|step| step.view)
                     {
                         kept.extend(crate::catalogue::unused_below(&placed.view, &sibling.view).into_iter().map(|option| widget_core::HeldOption { option: option.into(), why: HELD_BELOW.into() }));
+                        drawn_sibling = crate::catalogue::drawn(app.pages().catalogue(), placed, &sibling);
                     }
                     let drawn_view = (open == Some(widget.placement)).then(|| dashboard.drawn_view(at)).flatten();
-                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view })
+                    Some(Spot { placement: widget.placement, title: widget.name.clone(), rect: points(held.rect, ppp), controls: held.controls.clone(), table, drilled, held: kept, drawn_view, sibling: drawn_sibling })
                 })
                 .collect();
         }

@@ -583,6 +583,8 @@ pub struct Framed {
 pub struct Drill {
     pub path: Vec<String>,
     pub title: String,
+    #[serde(default)]
+    pub drawn: Option<Placement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -888,6 +890,10 @@ pub fn page_widgets<'a>(placements: &'a [Placement], wanted: &[PlacementId], sha
 }
 
 impl Job {
+    pub fn widget<'a>(&'a self, placements: &'a [Placement], id: PlacementId) -> Option<&'a Placement> {
+        self.framed.drill.as_ref().and_then(|drill| drill.drawn.as_ref()).or_else(|| placements.iter().find(|placement| placement.id == id))
+    }
+
     pub fn source_role(&self, pages: &crate::pages::Pages, shown: Role) -> Result<Role, &'static str> {
         fn single(mut roles: impl Iterator<Item = Role>, shown: Role) -> Result<Role, &'static str> {
             let first = roles.next().unwrap_or(shown);

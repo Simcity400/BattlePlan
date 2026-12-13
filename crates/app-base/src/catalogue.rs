@@ -647,21 +647,29 @@ pub fn over_time(view: &ViewRef) -> Option<&'static views::View> {
 pub fn drawn(catalogue: &Catalogue, placement: &app_state::layout::Placement, sibling: &widget_data::drill::Sibling) -> Option<app_state::layout::Placement> {
     let view = ViewRef { kind: placement.view.kind.clone(), view: sibling.view.to_string() };
     let mut drawn = catalogue.placement(&view, placement.id, Some(placement.cell))?;
+    let schema = catalogue.view(&view)?;
     for (name, value) in &placement.options {
-        if let Some(kept) = drawn.options.get_mut(name) {
-            kept.clone_from(value);
+        if schema.options.iter().any(|option| option.name == *name) {
+            drawn.options.insert(name.clone(), value.clone());
         }
     }
+    let mut chosen = false;
     for (name, value) in &sibling.options {
         let value = value.to_string();
         match drawn.options.get_mut(&**name) {
-            Some(held @ (OptionValue::Country(_) | OptionValue::NoCountry)) => *held = OptionValue::Country(Some(value)),
-            Some(held @ OptionValue::Countries(_)) => *held = OptionValue::Countries(vec![value]),
+            Some(held @ (OptionValue::Country(_) | OptionValue::NoCountry)) => {
+                *held = OptionValue::Country(Some(value));
+                chosen = true;
+            }
+            Some(held @ OptionValue::Countries(_)) => {
+                *held = OptionValue::Countries(vec![value]);
+                chosen = true;
+            }
             Some(held @ OptionValue::Choice(_)) => *held = OptionValue::Choice(value),
             _ => {}
         }
     }
-    drawn.countries = placement.countries.clone();
+    drawn.countries = if chosen { app_state::layout::Countries::Follow } else { placement.countries.clone() };
     drawn.reads = placement.reads;
     drawn.zoom = placement.zoom;
     drawn.time = sibling.hour.map_or(placement.time, app_state::layout::TimeMode::Pin);
@@ -821,6 +829,13 @@ mod tests {
         assert_eq!((lines.view.view.as_str(), lines.id, lines.cell, lines.zoom), ("lines", PlacementId(7), cell, 125), "the sibling view is drawn in the widget's own place");
         assert_eq!(lines.options.get("mode"), Some(&OptionValue::Choice("built".to_owned())), "an option both views have keeps the widget's value");
         assert_eq!(lines.options.get("countries"), Some(&OptionValue::Countries(vec!["GER".to_owned()])), "and the step names the country it shows");
+        let names = views::common::NAMES.name.to_owned();
+        race.options.insert(names.clone(), OptionValue::Toggle(false));
+        race.countries = app_state::layout::Countries::Group(app_state::layout::Group::Humans);
+        let lines = super::drawn(&catalogue, &race, &Sibling::new("lines", &[("countries", "GER")])).unwrap();
+        assert_eq!(lines.options.get(&names), Some(&OptionValue::Toggle(false)), "a widget's own value for a setting its default binds goes with it");
+        assert_eq!(lines.countries, app_state::layout::Countries::Follow, "the country the step names is shown, not the widget's group");
+        assert_eq!(super::drawn(&catalogue, &race, &Sibling::new("country", &[]).at(900)).map(|day| day.countries), Some(race.countries.clone()), "a step that names no country keeps the widget's group");
         let sources = super::drawn(&catalogue, &race, &Sibling::new("sources", &[("country", "GER#3"), ("group", "naval"), ("side", "From")])).unwrap();
         assert_eq!((sources.options.get("country"), sources.options.get("group")), (Some(&OptionValue::Country(Some("GER#3".to_owned()))), Some(&OptionValue::Choice("naval".to_owned()))));
         assert!(super::drawn(&catalogue, &race, &Sibling::new("nowhere", &[])).is_none(), "a view the kind does not have draws nothing");

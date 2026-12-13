@@ -168,7 +168,7 @@ fn country_name(state: &State, row: usize) -> Arc<str> {
 }
 
 fn ranked(bind: Bind, o: &Options, state: &State, population: &crate::Population, beside: &crate::Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
-    if let Some(step) = o.drill().and_then(|drill| drill.below().first()) {
+    if let Some(step) = o.drill().and_then(|drill| drill.path.first()) {
         let key = step.strip_prefix(widget_data::drill::COUNTRY).unwrap_or(step);
         let row = state.table.position(&RowKey::from(key)).ok_or(ABSENT).map_err(crate::not_recorded)?;
         let name = country_name(state, row);

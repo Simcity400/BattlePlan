@@ -157,7 +157,11 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leader
     pen.hits.push((pin, Hit::Pin));
     right -= f.title_gap;
 
-    let day = format_day(held.hour);
+    let hour = match read {
+        Some(Read::Ready(dossier)) => dossier.hour,
+        _ => held.hour,
+    };
+    let day = format_day(hour);
     let used = pen.right(Key::of("leader dossier date"), &day, f.summary_font, f.summary_ink, right, 0.0, height);
     right -= used + f.title_gap;
 
@@ -186,7 +190,7 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leader
         let after = x + used + f.title_gap;
         pen.line(Key::of("leader dossier career"), career, f.summary_font, f.summary_ink, after, 0.0, height, Some((right - after).max(0.0)));
     }
-    pen.node(key(Hit::Title), egui::accesskit::Role::Label, false, &title, Some(format_date_time(held.hour)), Rect::new(0.0, 0.0, right, height));
+    pen.node(key(Hit::Title), egui::accesskit::Role::Label, false, &title, Some(format_date_time(hour)), Rect::new(0.0, 0.0, right, height));
     Header { height }
 }
 

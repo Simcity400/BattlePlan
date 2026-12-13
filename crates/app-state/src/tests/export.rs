@@ -61,7 +61,7 @@ fn the_export_job_runs_one_job_ignores_old_replies_and_never_sticks() {
                     3 => ExportEvent::ResetFraming,
                     _ => ExportEvent::Reframe(Gesture { from: Place { x: 1.0, z: 1.0, height: 300.0 }, drag: None, notches: (pick % 3) as i32 - 1, at: [0.0, 0.0], frame: [1920, 1080] }),
                 },
-                13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() })),
+                13 if pick % 4 == 1 => ExportEvent::Drilled((pick % 8 == 1).then(|| crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into(), drawn: None })),
                 13 if pick % 2 == 0 => ExportEvent::Moved { recording: RecordingId(format!("r{}", pick / 2 % 2)), branch: u64::from(pick / 4 % 2), extent: EXTENT, hour: (pick % 3) as i32 * 200, span: None, reader: None, map: Box::default() },
                 _ => ExportEvent::Closed(RecordingId(format!("r{}", pick % 2))),
             }
@@ -100,7 +100,7 @@ fn a_picture_is_first_set_to_the_playhead_and_a_video_to_the_whole_history() {
 
 #[test]
 fn a_widget_export_keeps_the_drill_it_was_opened_with_and_another_target_takes_none() {
-    let land = crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into() };
+    let land = crate::export::Drill { path: vec!["r:land".into()], title: "Land Spending".into(), drawn: None };
     let mut export = Export::default();
     export.step(ExportEvent::Configure { recording: RecordingId("r0".into()), branch: 0, extent: EXTENT, target: Target::Widget(PageId("overview".into()), PlacementId(3)), framed: crate::export::Framed::default() });
     assert_eq!(export.step(ExportEvent::Drilled(Some(land.clone()))), Outcome::none());

@@ -1893,18 +1893,33 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
     let first = recording.branches.iter().map(|other| other.extent.first).min().unwrap_or(branch.extent.first);
     let last = recording.branches.iter().map(|other| other.extent.last).max().unwrap_or(branch.extent.last);
     let config = kit_ui::PopoverConfig::new(id, anchor, HISTORY).align(kit_ui::PopoverAlign::Start).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let branch_ids: Vec<egui::Id> = recording.branches.iter().map(|other| id.with(("branch", other.id))).collect();
+    let choice_ids: Vec<egui::Id> = notes
+        .iter()
+        .enumerate()
+        .filter(|(_, join)| join.choices.len() > 1 || join.evidence == Evidence::Chosen)
+        .flat_map(|(at, join)| (0..join.choices.len()).map(move |k| id.with(("join", at, k))).chain((join.evidence == Evidence::Chosen).then(|| id.with(("as recorded", at)))))
+        .collect();
     let out = crate::menu::popover(ctx, kit, config, |m| {
         use crate::menu::build::{column, fixed, grow, pad, row};
         let c = m.kit.c;
         let track_width = c.history_track_width;
+        let list = id.with("branches");
+        let lines = (c.history_row_height, c.history_row_height * c.picker_shown_rows_count as f32);
+        if m.scope.just_opened
+            && let Some(at) = recording.branches.iter().position(|other| other.id == branch.id)
+        {
+            crate::menu::build::set_offset(ctx, list, (at as f32 * lines.0 - f32::midpoint(lines.1 - lines.0, 0.0)).max(0.0));
+        }
+        history_keys(ctx, list, &branch_ids, &choice_ids, lines);
         m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) }, |m| m.group(HISTORY));
-        let mut rows = Vec::new();
-        for other in &recording.branches {
+        m.list(list, recording.branches.len(), lines.0, lines.1, |m, at| {
+            let other = &recording.branches[at];
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) };
             let state = crate::menu::build::RowState { selected: current, check: true, ..Default::default() };
-            let (response, ()) = m.menu_row(id.with(("branch", other.id)), &state, style, |m, _| {
+            let (response, ()) = m.menu_row(branch_ids[at], &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
                     m.label(&name, TypeRole::BodyStrong, c.row_ink, false);
                     m.text(&history_span(other), TypeRole::Label, c.quiet_ink);
@@ -1916,7 +1931,6 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 info.selected = Some(current);
                 info
             });
-            rows.push(response.id);
             if current {
                 m.scope.autofocus(&response);
             }
@@ -1926,7 +1940,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
                 }
                 m.scope.close();
             }
-        }
+        });
         history_years(m, track_width, (first, last));
         for (at, join) in notes.iter().enumerate() {
             m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) }, |m| {
@@ -1940,7 +1954,6 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             }
             for (k, choice) in join.choices.iter().enumerate() {
                 let response = m.choice(id.with(("join", at, k)), &choice_row(choice.extent.first, choice.extent.last), join.parent == choice.segment);
-                rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: Some(choice.segment.clone()) }));
                     m.scope.close();
@@ -1948,18 +1961,33 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             }
             if join.evidence == Evidence::Chosen {
                 let response = m.choice(id.with(("as recorded", at)), AS_RECORDED, false);
-                rows.push(response.id);
                 if response.clicked() {
                     acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));
                     m.scope.close();
                 }
             }
         }
-        kit_ui::menu_keys(&m.ctx(), &rows);
     });
     if out.closed {
         kit_ui::popover_close(ctx, id, false);
     }
+}
+
+fn history_keys(ctx: &egui::Context, list: egui::Id, branches: &[egui::Id], choices: &[egui::Id], (row_height, view): (f32, f32)) {
+    use crate::components::picker::{move_index, reveal_scroll};
+    let walked: Vec<egui::Id> = branches.iter().chain(choices).copied().collect();
+    let focused = ctx.memory(|memory| memory.focused());
+    let current = focused.and_then(|held| walked.iter().position(|id| *id == held));
+    if let Some(at) = current {
+        ctx.memory_mut(|memory| memory.set_focus_lock_filter(walked[at], egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+    }
+    let page = (view / row_height).floor().max(1.0) as usize;
+    let key = ctx.input(|input| [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::Home, egui::Key::End, egui::Key::PageDown, egui::Key::PageUp].into_iter().find(|&key| input.key_pressed(key)));
+    let Some(next) = key.and_then(|key| move_index(key, current, walked.len(), page)) else { return };
+    if next < branches.len() {
+        crate::menu::build::set_offset(ctx, list, reveal_scroll(next, crate::menu::build::offset_of(ctx, list), view, row_height));
+    }
+    ctx.memory_mut(|memory| memory.request_focus(walked[next]));
 }
 
 fn history_span(branch: &Branch) -> String {
@@ -3249,7 +3277,7 @@ pub(crate) mod tests {
         let mut app = listed_app(&["alpha"], &["alpha"]);
         assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
         let placements: Vec<_> = app.pages().placements().iter().take(2).map(|placement| placement.id).collect();
-        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None };
+        let spot = |placement, x: f32| crate::arrange::Spot { placement, title: format!("Widget {}", placement.0), rect: egui::Rect::from_min_size(egui::pos2(x, 220.0), egui::vec2(380.0, 260.0)), controls: Default::default(), table: None, drilled: None, held: Vec::new(), drawn_view: None, sibling: None };
         let spots = [spot(placements[0], 320.0), spot(placements[1], 720.0)];
         let (unavailable, refused) = (BTreeMap::new(), crate::settings_page::DraftRefused::default());
         let (game, mods) = (crate::map_settings::GameSettings::default(), crate::map_mods::Mods::default());

@@ -602,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn picker_virtualizes_1500_countries_and_names_missing_art() {
+    fn picker_virtualizes_1500_countries_names_missing_art_and_cuts_a_long_name_instead_of_widening() {
         let (kit, ctx) = harness();
         let long = "United Provinces of Northbridge and the Eastern Isles";
         let named = |i: usize| match i {

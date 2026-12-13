@@ -391,6 +391,13 @@ fn a_dossier_takes_its_widgets_time_and_retains_no_colour_target(bench: &mut Ben
     let w2 = bench.leaders.follow(&bench.details, &mut bench.renderer);
     assert_eq!(w2.len(), 1);
     assert_eq!(w2[0].hour, 30, "a dossier from a live widget moves with the timeline");
+    bench.details.step(DetailsEvent::Playhead(31));
+    assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty(), "the hour moving on while a read is in flight asks nothing more");
+    assert!(bench.leaders.loaded(live, w2[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 30))), "the read in flight is never superseded");
+    assert_eq!(bench.leaders.dossier(live).map(|dossier| dossier.hour), Some(30), "the newest finished read shows while the next is asked");
+    let w3 = bench.leaders.follow(&bench.details, &mut bench.renderer);
+    assert_eq!(w3.iter().map(|wanted| wanted.hour).collect::<Vec<_>>(), [31], "once it lands the latest hour is asked");
+    assert_eq!(bench.leaders.dossier(live).map(|dossier| dossier.hour), Some(30), "and the last picture stays until that reply");
 
     bench.details.step(DetailsEvent::Close(live));
     let _ = bench.leaders.follow(&bench.details, &mut bench.renderer);

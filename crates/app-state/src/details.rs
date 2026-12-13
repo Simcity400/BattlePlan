@@ -550,6 +550,10 @@ impl<V> Reads<V> {
         self.entries.retain(|key, _| key.owner != *owner);
     }
 
+    pub fn forget(&mut self, key: &ReadKey) {
+        self.entries.remove(key);
+    }
+
     pub fn hover(&mut self, now: Option<&Owner>) {
         self.entries.retain(|key, _| !matches!(key.owner, Owner::Hover { .. }) || Some(&key.owner) == now);
     }
