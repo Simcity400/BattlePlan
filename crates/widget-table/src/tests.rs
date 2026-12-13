@@ -2634,6 +2634,14 @@ fn a_behind_bar_for_a_tiny_reading_keeps_a_least_length() {
     let bar = behind_bar(d.layout.placed(&RowKey::from("a")).unwrap(), 2);
     let least = kit.styles.table.behind_bar_min_width;
     assert!(least > 0.0 && bar.from.width() >= least && bar.to.width() >= least, "a non-zero reading never draws a sliver too thin to see: {bar:?}");
+    let ends: Vec<f32> = ["a", "b"].iter().map(|k| behind_bar(d.layout.placed(&RowKey::from(*k)).unwrap(), 2).to.x1).collect();
+    assert_eq!(ends[0], ends[1], "every band ends at one edge");
+    for key in ["a", "b"] {
+        let p = d.layout.placed(&RowKey::from(key)).unwrap();
+        let out = p.outs.iter().find(|o| o.column == 2).unwrap();
+        let figure = out.marks.iter().find_map(|m| if let Mark::Text { origin, .. } = m { Some(origin.x) } else { None }).unwrap();
+        assert!(ends[0] < figure, "a band never runs under a digit, so a figure reads on one ground: {} past {figure}", ends[0]);
+    }
 }
 
 #[test]

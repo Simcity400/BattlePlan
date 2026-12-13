@@ -25,6 +25,7 @@ pub struct Col {
     pub set: bool,
     pub compact: bool,
     pub form: Shared,
+    pub slot: f32,
 }
 
 impl Col {
@@ -296,6 +297,16 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
     forms[held.map_or(fits, |k| fitting(digit, k).unwrap_or(k))]
 }
 
+fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Shared, sorted: bool, cx: &Ctx<'_>) -> f32 {
+    let figure = cx.ty(if sorted { TypeRole::FigureStrong } else { cx.styles.table.figure_font });
+    let format = &model.columns()[column].format;
+    placed
+        .iter()
+        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&printed(item.text(), item.value(), format, form), &figure)))
+        .fold(0.0, f32::max)
+        .ceil()
+}
+
 fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let figure = cx.ty(st.figure_font);
@@ -419,7 +430,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     };
     let sample = (measure != Measure::AtRest).then(|| drawn_sample(model, column, st.figure_sample_count as usize)).flatten().unwrap_or_else(|| widest_sample(&col.format));
     let content = match look.kind {
-        Kind::Figure if progress(model, column) && measure == Measure::AtRest => widest(&sample) + st.track_width + st.bar_gap,
+        Kind::Figure if measure == Measure::AtRest && (progress(model, column) || look.bars && sorted == Some(column)) => widest(&sample) + st.track_width + st.bar_gap,
         Kind::Figure => widest(&sample),
         Kind::OutOf => {
             let w = widest(&sample).max(cx.text.width(crate::facts::inapplicable(look), &figure));
@@ -873,7 +884,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         let country_who = shown_who == Some(c);
         let was = held.get(&model.columns()[c].key).copied();
         let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), was, cx) } else { column_form(model, c, compacted.contains(&c)) };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars: draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form });
+        let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
+        let slot = if bars { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
+        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form, slot });
         x += width;
     }
     Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, folded, squeezed, terse: false, natural: wish, room: width, stacked: Vec::new(), anchor: None }
