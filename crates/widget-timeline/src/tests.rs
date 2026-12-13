@@ -316,7 +316,8 @@ fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_k
     let hatches = d.layout.placed(&RowKey::from("slot")).unwrap().runs.iter().filter(|mk| matches!(mk, Mark::Hatch { .. })).count();
     assert_eq!(hatches, 1, "only the unseen end carries a gap edge; the recording's first hour carries none");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == crate::facts::STARTED && !matches!(&r.value, TipValue::Partial { .. } | TipValue::NotRecorded(_))), "{:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == crate::facts::STARTED), "an exact start is said once, in the card's dates: {:?}", tip.rows);
+    assert_eq!(tip.sub, Some(widget_core::date::format_date_range(FIRST, FIRST + 200 * DAY)));
     assert!(tip.rows.iter().any(|r| r.label == crate::facts::ENDED && matches!(&r.value, TipValue::Partial { reason, .. } if reason == crate::facts::ENDED_UNSEEN)), "the unseen end keeps its typed reason: {:?}", tip.rows);
 }
 
@@ -940,9 +941,10 @@ fn a_runs_facts_follow_its_dates_in_the_hover_and_the_speech_with_one_column_per
     let tip = |id: &str| crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("side"), run_key("side", id))).unwrap();
     let a = tip("a");
     let labels: Vec<&str> = a.rows.iter().map(|r| r.label.as_str()).collect();
-    let range = format!("{} \u{2013} {}", widget_core::date::format_day(FIRST + 100 * DAY), widget_core::date::format_day(FIRST + 200 * DAY));
-    assert_eq!(labels, [crate::facts::LANE, range.as_str(), "Tag", "Annexed by", widget_core::missing::RECORDING_GAP], "one row gives the dates it ran with how long, and the facts follow before the gap: {:?}", a.rows);
+    assert_eq!((a.hour, a.sub.clone()), (None, Some(widget_core::date::format_date_range(FIRST + 100 * DAY, FIRST + 200 * DAY))), "the card heads with the dates the run held, never the replay hour");
+    assert_eq!(labels, [crate::facts::LANE, crate::facts::DURATION, "Tag", "Annexed by", widget_core::missing::RECORDING_GAP], "one row says how long it ran, and the facts follow before the gap: {:?}", a.rows);
     assert_eq!(a.rows[1].value, TipValue::Text("3 Months".to_owned()), "a hundred days and one hour read as months");
+    assert_eq!(tip("b").sub, Some(format!("{} {}", crate::facts::SINCE, widget_core::date::format_day(FIRST + 300 * DAY))), "an ongoing run heads with since when");
     assert_eq!(a.rows[2].value, TipValue::Text("ARV".to_owned()));
     let b_tip = tip("b");
     assert_eq!(b_tip.title, "Arvenia");
@@ -990,12 +992,11 @@ fn a_blank_stretch_answers_with_the_lanes_state_and_its_dates_and_a_gap_keeps_it
     blanks.sort_unstable();
     assert_eq!(blanks, [FIRST, FIRST + 50 * DAY, FIRST + 80 * DAY, FIRST + 120 * DAY], "every stretch with no run, cut where the recording gap begins and resumed after it");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Blank(RowKey::from("held"), FIRST + 50 * DAY)).unwrap();
-    let rows: Vec<(&str, &TipValue)> = tip.rows.iter().map(|r| (r.label.as_str(), &r.value)).collect();
-    assert_eq!(rows[0], (crate::facts::STATUS, &TipValue::Text("Not held".to_owned())), "{:?}", tip.rows);
-    assert_eq!(rows.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [crate::facts::STATUS, crate::facts::FROM, crate::facts::TO], "a closed stretch gives its first and last day: {:?}", tip.rows);
-    assert_eq!(rows[2].1, &TipValue::Figure(widget_core::date::format_day(FIRST + 70 * DAY - 1)), "it ends the hour before the gap: {:?}", tip.rows);
+    assert_eq!(tip.hour, None, "a blank stretch is dated by its own span, never by the replay hour");
+    assert!(tip.rows.is_empty(), "its state and span are its whole card: {:?}", tip.rows);
+    assert_eq!(tip.sub, Some(format!("Not held \u{b7} {}", widget_core::date::format_date_range(FIRST + 50 * DAY, FIRST + 70 * DAY - 1))), "a closed stretch gives its first and last day, ending the hour before the gap");
     let trailing = crate::tooltip(&m, &d.layout, &TimelineTarget::Blank(RowKey::from("held"), FIRST + 120 * DAY)).unwrap();
-    assert_eq!(trailing.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), [crate::facts::STATUS, crate::facts::SINCE], "the stretch that reaches the playhead says since when: {:?}", trailing.rows);
+    assert_eq!(trailing.sub, Some(format!("Not held \u{b7} {} {}", crate::facts::SINCE, widget_core::date::format_day(FIRST + 120 * DAY))), "the stretch that reaches the playhead says since when");
     let target = |p: Point| d.scene.hit(p).and_then(|k| d.picture.target(k));
     let lane = d.layout.lane_rect(d.layout.line_of(&RowKey::from("held"), &m).unwrap());
     let y = lane.centre().y;

@@ -240,12 +240,12 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let (from, to) = l.blank(model, key, *first)?;
             let status = lane.blank?;
             let anchor = Rect::new(l.x(from).max(l.geo.plot.0), band.y0, l.x(to).min(l.geo.plot.1).max(l.x(from)), band.y1);
-            Some(Tooltip::new(lane.title(), Some(model.hour), facts::blank_rows(status, (from, to), model.hour), anchor).pictures(art, lane.pair_flag))
+            Some(Tooltip::new(lane.title(), None, Vec::new(), anchor).sub(Some(facts::blank_said(status, (from, to), model.hour))).pictures(art, lane.pair_flag))
         }
         TimelineTarget::Gap(_, first) => {
             let g = model.spec.0.gaps.iter().find(|g| g.first == *first).map(|g| facts::gap(g, model.hour))?;
             let anchor = Rect::new(l.x(g.first).max(l.geo.plot.0), band.y0, l.x(g.last.saturating_add(1)).min(l.geo.plot.1).max(l.x(g.first)), band.y1);
-            Some(Tooltip::new(lane.title(), Some(model.hour), vec![g.tip()], anchor).pictures(art, lane.pair_flag))
+            Some(Tooltip::new(lane.title(), None, vec![g.tip()], anchor).pictures(art, lane.pair_flag))
         }
         TimelineTarget::Run(_, run) => {
             let row = model.runs.row(run)?;
@@ -261,7 +261,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             {
                 row.swatch = l.swatch(paint);
             }
-            let tip = Tooltip::new(title, Some(model.hour), rows, anchor);
+            let tip = Tooltip::new(title, None, rows, anchor).sub(Some(f.span()));
             Some(if named { tip.pictures(lane.flag.or(f.icon).or(lane.icon), lane.pair_flag) } else { tip.art(f.icon.cloned()) })
         }
         TimelineTarget::Lane(key) => {

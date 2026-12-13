@@ -630,7 +630,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     let (bare, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("iconsOnBars".to_owned(), OptionValue::Toggle(false))], 13);
     assert!(bare.runs.rows().all(|row| row.cells[R::Icon.at()] == Cell::Empty), "Icons On Bars switched off leaves the bars plain");
     assert_eq!(lane_cell(&bare, &rain, L::Icon), lane_cell(&model, &rain, L::Icon), "and keeps the lane's icon");
-    assert_eq!(words(lane_cell(&model, &rain, L::Blank)).as_deref(), Some(native_politics::idea_timelines::NOT_HELD), "an hour with no holding of the spirit answers Not held; an unrecorded one is a recording gap");
+    assert_eq!(words(lane_cell(&model, &rain, L::Blank)).as_deref(), Some(native_politics::idea_timelines::NOT_ACTIVE), "an hour with no holding of the spirit answers Not Active; an unrecorded one is a recording gap");
     let (resumed, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 11);
     let order: Vec<&str> = resumed.lanes.rows().iter().map(|r| r.key.as_str()).collect();
     let in_force = |key: &str| resumed.runs.rows().rfind(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from(key))).is_some_and(|row| row.cells[R::End.at()] == Cell::Empty);
