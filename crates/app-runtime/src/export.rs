@@ -381,6 +381,7 @@ pub(crate) fn presented<'a>(
                 pane: false,
                 over_time: None,
                 dated: false,
+                room: None,
             },
         );
     }

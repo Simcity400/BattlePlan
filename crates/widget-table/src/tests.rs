@@ -1559,7 +1559,7 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     let Some(room @ widget_core::natural::Reserve::Below(h)) = p.companion_room(gap) else { panic!("one row in a page lends the room under it: {:?}", p.companion_room(gap)) };
     assert!(h > 400.0, "most of the page: {h}");
     let before = p.layout().unwrap().placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>();
-    p.set_reserve(Some(room));
+    p.set_reserve(Some((room, widget_core::natural::Pane::Lent)));
     p.rebuild(&cx, Fades::NONE);
     let band = p.band().expect("the reserved room is a band");
     let l = p.layout().unwrap();

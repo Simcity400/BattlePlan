@@ -1242,6 +1242,12 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "upgrades.progressInk", ink: Ink::Role(ColourRole::AccentInk), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "upgrades.missingInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "upgrades.ringFill", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
+        Pairing { name: "details.titleInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
+        Pairing { name: "details.subInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
+        Pairing { name: "details.labelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
+        Pairing { name: "details.valueInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
+        Pairing { name: "details.positiveInk", ink: Ink::Role(ColourRole::TextPositive), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
+        Pairing { name: "details.negativeInk", ink: Ink::Role(ColourRole::TextNegative), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.buttonInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillPress, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::FillControlHover, 1.0)]), (Ground::Backdrop, &[(ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControlHover, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillControlHover, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillPress, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::MenuControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.primaryInk", ink: Ink::Role(ColourRole::TextOnAccent), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::Accent, 1.0)]), (Ground::Backdrop, &[(ColourRole::Accent, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::Accent, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::Accent, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::Accent, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.quietInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::RowSelected, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[]), (Ground::Backdrop, &[(ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0)]), (Ground::Backdrop, &[(ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::FillControl, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::MenuPlate, 1.0), (ColourRole::MenuControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)])], opacity: 1.0 },
@@ -7574,6 +7580,138 @@ impl UpgradesStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetailsStyle {
+    pub pane_width: f32,
+    pub pane_least_width: f32,
+    pub pane_least_height: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub head_gap: f32,
+    pub art_width: f32,
+    pub art_height: f32,
+    pub row_art_width: f32,
+    pub row_art_height: f32,
+    pub swatch_size: f32,
+    pub mark_gap: f32,
+    pub value_gap: f32,
+    pub row_gap: f32,
+    pub rule_gap: f32,
+    pub indent: f32,
+    pub title_font: TypeRole,
+    pub sub_font: TypeRole,
+    pub label_font: TypeRole,
+    pub value_font: TypeRole,
+    pub pane_plate: ColourRole,
+    pub head_rule: ColourRole,
+    pub title_ink: ColourRole,
+    pub sub_ink: ColourRole,
+    pub label_ink: ColourRole,
+    pub value_ink: ColourRole,
+    pub positive_ink: ColourRole,
+    pub negative_ink: ColourRole,
+}
+
+impl DetailsStyle {
+    pub(crate) const DESIGN: Self = Self {
+        pane_width: 360.0,
+        pane_least_width: 280.0,
+        pane_least_height: 140.0,
+        pad_x: 14.0,
+        pad_y: 12.0,
+        head_gap: 8.0,
+        art_width: 30.0,
+        art_height: 20.0,
+        row_art_width: 18.0,
+        row_art_height: 12.0,
+        swatch_size: 8.0,
+        mark_gap: 6.0,
+        value_gap: 16.0,
+        row_gap: 5.0,
+        rule_gap: 9.0,
+        indent: 14.0,
+        title_font: TypeRole::BodyStrong,
+        sub_font: TypeRole::Label,
+        label_font: TypeRole::Body,
+        value_font: TypeRole::DataStrong,
+        pane_plate: ColourRole::GlassPanelFlat,
+        head_rule: ColourRole::HairlineStrong,
+        title_ink: ColourRole::TextPrimary,
+        sub_ink: ColourRole::TextSecondary,
+        label_ink: ColourRole::TextSecondary,
+        value_ink: ColourRole::TextPrimary,
+        positive_ink: ColourRole::TextPositive,
+        negative_ink: ColourRole::TextNegative,
+    };
+
+    fn at(d: &Self, scale: Scale) -> Self {
+        Self {
+            pane_width: scale.px(d.pane_width),
+            pane_least_width: scale.px(d.pane_least_width),
+            pane_least_height: scale.px(d.pane_least_height),
+            pad_x: scale.px(d.pad_x),
+            pad_y: scale.px(d.pad_y),
+            head_gap: scale.px(d.head_gap),
+            art_width: scale.px(d.art_width),
+            art_height: scale.px(d.art_height),
+            row_art_width: scale.px(d.row_art_width),
+            row_art_height: scale.px(d.row_art_height),
+            swatch_size: scale.px(d.swatch_size),
+            mark_gap: scale.px(d.mark_gap),
+            value_gap: scale.px(d.value_gap),
+            row_gap: scale.px(d.row_gap),
+            rule_gap: scale.px(d.rule_gap),
+            indent: scale.px(d.indent),
+            title_font: d.title_font,
+            sub_font: d.sub_font,
+            label_font: d.label_font,
+            value_font: d.value_font,
+            pane_plate: d.pane_plate,
+            head_rule: d.head_rule,
+            title_ink: d.title_ink,
+            sub_ink: d.sub_ink,
+            label_ink: d.label_ink,
+            value_ink: d.value_ink,
+            positive_ink: d.positive_ink,
+            negative_ink: d.negative_ink,
+        }
+    }
+
+    pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
+        let t = r.family("details", &["paneWidth", "paneLeastWidth", "paneLeastHeight", "padX", "padY", "headGap", "artWidth", "artHeight", "rowArtWidth", "rowArtHeight", "swatchSize", "markGap", "valueGap", "rowGap", "ruleGap", "indent", "titleFont", "subFont", "labelFont", "valueFont", "panePlate", "headRule", "titleInk", "subInk", "labelInk", "valueInk", "positiveInk", "negativeInk"])?;
+        Ok(Self {
+            pane_width: t.real("paneWidth")?,
+            pane_least_width: t.real("paneLeastWidth")?,
+            pane_least_height: t.real("paneLeastHeight")?,
+            pad_x: t.real("padX")?,
+            pad_y: t.real("padY")?,
+            head_gap: t.real("headGap")?,
+            art_width: t.real("artWidth")?,
+            art_height: t.real("artHeight")?,
+            row_art_width: t.real("rowArtWidth")?,
+            row_art_height: t.real("rowArtHeight")?,
+            swatch_size: t.real("swatchSize")?,
+            mark_gap: t.real("markGap")?,
+            value_gap: t.real("valueGap")?,
+            row_gap: t.real("rowGap")?,
+            rule_gap: t.real("ruleGap")?,
+            indent: t.real("indent")?,
+            title_font: t.role("titleFont", &TypeRole::ALL, TypeRole::name)?,
+            sub_font: t.role("subFont", &TypeRole::ALL, TypeRole::name)?,
+            label_font: t.role("labelFont", &TypeRole::ALL, TypeRole::name)?,
+            value_font: t.role("valueFont", &TypeRole::ALL, TypeRole::name)?,
+            pane_plate: t.colour("panePlate")?,
+            head_rule: t.colour("headRule")?,
+            title_ink: t.colour("titleInk")?,
+            sub_ink: t.colour("subInk")?,
+            label_ink: t.colour("labelInk")?,
+            value_ink: t.colour("valueInk")?,
+            positive_ink: t.colour("positiveInk")?,
+            negative_ink: t.colour("negativeInk")?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChromeStyle {
     pub button_height: f32,
     pub button_small_height: f32,
@@ -11223,6 +11361,7 @@ pub struct FamilyStyles {
     pub flow: FlowStyle,
     pub card: CardStyle,
     pub upgrades: UpgradesStyle,
+    pub details: DetailsStyle,
     pub chrome: ChromeStyle,
 }
 
@@ -11245,6 +11384,7 @@ impl FamilyStyles {
         flow: FlowStyle::DESIGN,
         card: CardStyle::DESIGN,
         upgrades: UpgradesStyle::DESIGN,
+        details: DetailsStyle::DESIGN,
         chrome: ChromeStyle::DESIGN,
     };
 
@@ -11268,12 +11408,13 @@ impl FamilyStyles {
             flow: FlowStyle::at(&d.flow, scale),
             card: CardStyle::at(&d.card, scale),
             upgrades: UpgradesStyle::at(&d.upgrades, scale),
+            details: DetailsStyle::at(&d.details, scale),
             chrome: ChromeStyle::at(&d.chrome, scale),
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        r.families(&["frame", "dateAxis", "dateChip", "rankedRow", "legend", "missing", "table", "timeChart", "bars", "breakdown", "heatMatrix", "heatLanes", "meter", "timeline", "flow", "card", "upgrades", "chrome"])?;
+        r.families(&["frame", "dateAxis", "dateChip", "rankedRow", "legend", "missing", "table", "timeChart", "bars", "breakdown", "heatMatrix", "heatLanes", "meter", "timeline", "flow", "card", "upgrades", "details", "chrome"])?;
         Ok(Self {
             frame: FrameStyle::read(r)?,
             date_axis: DateAxisStyle::read(r)?,
@@ -11292,6 +11433,7 @@ impl FamilyStyles {
             flow: FlowStyle::read(r)?,
             card: CardStyle::read(r)?,
             upgrades: UpgradesStyle::read(r)?,
+            details: DetailsStyle::read(r)?,
             chrome: ChromeStyle::read(r)?,
         })
     }

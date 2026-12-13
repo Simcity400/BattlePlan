@@ -137,6 +137,10 @@ impl Family for Timeline {
         }
         Some(tip)
     }
+
+    fn resting(model: &TimelineModel, layout: &TimelineLayout, _: &TimelineState) -> Option<TimelineTarget> {
+        layout.placed.iter().map(|p| TimelineTarget::Lane(p.key.clone())).find(|target| tooltip(model, layout, target).is_some())
+    }
 }
 
 fn run_start(model: &TimelineModel, target: &TimelineTarget) -> Option<i32> {

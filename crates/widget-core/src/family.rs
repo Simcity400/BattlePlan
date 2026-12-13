@@ -91,6 +91,21 @@ pub trait Family {
 
     fn tooltip(model: &Self::Model, layout: &Self::Layout, target: &Self::Target, posed: Option<Rect>) -> Option<Tooltip>;
 
+    fn rows_in(model: &Self::Model, layout: &Self::Layout, room: Rect) -> Option<u32> {
+        let _ = (model, layout, room);
+        None
+    }
+
+    fn resting(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Option<Self::Target> {
+        let _ = (model, layout, state);
+        None
+    }
+
+    fn details(model: &Self::Model, layout: &Self::Layout, state: &Self::State, shown: Option<&Self::Target>) -> Option<Tooltip> {
+        let read = |target: &Self::Target| Self::tooltip(model, layout, target, None).filter(|tip| !tip.lines().is_empty() || tip.shown_note().is_some());
+        shown.and_then(read).or_else(|| Self::resting(model, layout, state).as_ref().and_then(read))
+    }
+
     fn back(model: Option<&Self::Model>, state: &Self::State) -> Option<crate::frame::Drill> {
         let _ = (model, state);
         None

@@ -186,6 +186,10 @@ impl Family for Breakdown {
         Some(Tooltip { anchor, ..tip })
     }
 
+    fn resting(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<Piece> {
+        Some(Piece::Whole).filter(|whole| tooltip(model, layout, whole).is_some())
+    }
+
     fn natural(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<widget_core::natural::Natural> {
         (!layout::says_nothing_in(model, layout)).then_some(layout.natural)
     }

@@ -157,6 +157,7 @@ struct Inputs {
     editing: bool,
     expanded: Option<PlacementId>,
     cut: Option<PlacementId>,
+    room: Option<(PlacementId, u32)>,
     lanes: Vec<Option<usize>>,
 }
 
@@ -174,6 +175,7 @@ pub(crate) struct Shown<'a> {
     pub editing: bool,
     pub expanded: Option<PlacementId>,
     pub cut: Option<PlacementId>,
+    pub room: Option<(PlacementId, u32)>,
     pub compared: &'a [Track],
 }
 
@@ -416,7 +418,7 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
             let following = matches!(placement.options.get(COUNTRY_OPTION), None | Some(OptionValue::Country(None))) && options.country(COUNTRY_OPTION).is_some();
             let options = if following { options.following_header() } else { options };
             let colours = part.flatten().map_or(&content.country_colours, |index| &content.compared[index].country_colours);
-            let options = options.with_country_colours(colours.clone());
+            let options = options.with_country_colours(colours.clone()).with_room(presentation.room);
             let built = dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect };
             let time = time_bind(placement.time, presentation.exported.map(|_| extent.last));
             (titled(&built), Resolved::Engine(Box::new((built, presentation, time))))
@@ -658,6 +660,10 @@ impl Dashboard {
 
     fn presentations_only(&self, content: &Content) -> bool {
         let Some(held) = self.content.as_ref() else { return false };
+        let rooms = |content: &Content| content.presentations.iter().filter_map(|(id, presentation)| Some((*id, presentation.room?))).collect::<Vec<_>>();
+        if rooms(held) != rooms(content) {
+            return false;
+        }
         let alone_unchanged = self.widgets.iter().filter(|widget| matches!(widget.drawn, Drawn::Alone(_))).all(|widget| held.presentations.get(&widget.placement) == content.presentations.get(&widget.placement));
         alone_unchanged
             && held.page == content.page
@@ -750,6 +756,7 @@ impl Dashboard {
             && inputs.editing == shown.editing
             && inputs.expanded == shown.expanded
             && inputs.cut == shown.cut
+            && inputs.room == shown.room
             && content.compared == shown.compared
             && inputs.sources.len() == shown.sources.len()
             && inputs.sources.iter().all(|(role, held)| shown.sources.get(role).is_some_and(|now| held.holds(now)))
@@ -784,6 +791,7 @@ impl Dashboard {
             editing: shown.editing,
             expanded: shown.expanded,
             cut: shown.cut,
+            room: shown.room,
             lanes: self.lane_counts(shown.placements),
         });
     }
@@ -1624,10 +1632,15 @@ impl Dashboard {
         self.hosted(at)?.plate(room)
     }
 
-    pub fn set_reserve(&mut self, placement: PlacementId, reserve: Option<widget_core::natural::Reserve>) {
+    pub fn set_reserve(&mut self, placement: PlacementId, reserve: Option<(widget_core::natural::Reserve, widget_core::natural::Pane)>) {
         if let Some(hosted) = self.hosted_of_mut(placement) {
             hosted.set_reserve(reserve);
         }
+    }
+
+    pub fn rows_in(&self, placement: PlacementId) -> Option<u32> {
+        let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
+        self.hosted(at)?.rows_in()
     }
 
     pub fn band(&self, placement: PlacementId) -> Option<Rect> {

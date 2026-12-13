@@ -328,6 +328,27 @@ impl Family for HeatMatrix {
         }
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
+
+    fn rows_in(model: &MatrixModel, layout: &MatrixLayout, room: Rect) -> Option<u32> {
+        let g = &layout.geo;
+        if marks::says_nothing(model, layout) || g.ch <= 0.0 || g.cw <= 0.0 {
+            return None;
+        }
+        let rows = (room.height() - (g.grid.y0 - g.body.y0)) / g.ch;
+        let columns = (room.width() - (g.grid.x0 - g.body.x0) - g.margin.map_or(0.0, |m| m.width())) / g.cw;
+        Some(rows.min(columns).floor().max(0.0) as u32)
+    }
+
+    fn drawn_view(model: &MatrixModel, _: &MatrixLayout) -> Option<widget_core::ViewDrawn> {
+        let chosen = model.spec.0.chosen?;
+        let rows = u32::try_from(model.rows.len()).ok()?;
+        (rows > chosen).then(|| widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(rows) })
+    }
+
+    fn resting(model: &MatrixModel, layout: &MatrixLayout, _: &MatrixState) -> Option<MatrixTarget> {
+        let rows = model.rows.rows().iter().map(|row| row.key.clone());
+        model.spec.0.followed.clone().into_iter().chain(rows).map(MatrixTarget::Row).find(|target| tooltip(model, layout, target).is_some())
+    }
 }
 
 fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {

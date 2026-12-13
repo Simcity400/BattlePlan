@@ -199,6 +199,7 @@ pub struct MatrixSpec {
     pub hidden: Vec<Arc<str>>,
     pub followed: Option<RowKey>,
     pub axes: Option<Axes>,
+    pub chosen: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -493,7 +494,7 @@ impl MatrixBuilder {
         let cols = |keys: &[&str]| keys.iter().map(|k| Column::new(*k, *k)).collect::<Vec<_>>();
         Self {
             hour,
-            spec: MatrixSpec { scale, margin: None, categories: Vec::new(), empty: None, legend: LegendAt::Top, drill: None, figure: None, hidden: Vec::new(), followed: None, axes: None },
+            spec: MatrixSpec { scale, margin: None, categories: Vec::new(), empty: None, legend: LegendAt::Top, drill: None, figure: None, hidden: Vec::new(), followed: None, axes: None, chosen: None },
             columns: Table::new(cols(HEAD_COLUMNS)),
             rows: Table::new(cols(ROW_COLUMNS)),
             pending: HashMap::new(),
@@ -539,6 +540,11 @@ impl MatrixBuilder {
 
     pub fn follow(&mut self, key: &str) -> &mut Self {
         self.spec.followed = Some(RowKey::from(key));
+        self
+    }
+
+    pub fn chosen(&mut self, top: u32) -> &mut Self {
+        self.spec.chosen = Some(top);
         self
     }
 
@@ -766,6 +772,7 @@ impl Codec for MatrixSpec {
             w.str(&a.rows);
             w.str(&a.columns);
         });
+        w.opt(&self.chosen, |w, top| w.u64(u64::from(*top)));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -780,6 +787,7 @@ impl Codec for MatrixSpec {
             hidden: r.list(Reader::str)?,
             followed: r.opt(RowKey::decode)?,
             axes: r.opt(|r| Ok(Axes { rows: r.str()?, columns: r.str()? }))?,
+            chosen: r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?,
         })
     }
 }

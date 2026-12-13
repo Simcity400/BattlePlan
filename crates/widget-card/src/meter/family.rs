@@ -104,6 +104,10 @@ impl Family for Meters {
     fn tooltip(model: &MeterModel, layout: &MeterLayout, target: &MeterTarget, posed: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
+
+    fn resting(model: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<MeterTarget> {
+        layout.visible.iter().filter(|p| !p.heading).map(|p| MeterTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some())
+    }
 }
 
 pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Option<Tooltip> {

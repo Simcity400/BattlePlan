@@ -104,6 +104,7 @@ pub struct Presentation {
     pub pane: bool,
     pub over_time: Option<&'static str>,
     pub dated: bool,
+    pub room: Option<u32>,
 }
 
 impl Presentation {
@@ -140,7 +141,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false }
+        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
     }
 }
 
@@ -167,7 +168,11 @@ pub trait Hosted: Send {
         None
     }
 
-    fn set_reserve(&mut self, _reserve: Option<widget_core::natural::Reserve>) {}
+    fn set_reserve(&mut self, _reserve: Option<(widget_core::natural::Reserve, widget_core::natural::Pane)>) {}
+
+    fn rows_in(&self) -> Option<u32> {
+        None
+    }
 
     fn band(&self) -> Option<Rect> {
         None

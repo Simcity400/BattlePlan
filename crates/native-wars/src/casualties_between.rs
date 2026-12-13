@@ -229,7 +229,8 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
             b.empty_because(NO_OPPONENT, NONE_YET);
             return b.build().map_err(views::not_built);
         }
-        let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), options.count(TOP.name));
+        let limit = options.count(TOP.name).map(|chosen| options.room().map_or(chosen, |rows| chosen.max(rows)));
+        let (kept, empty) = topped(everyone.iter().copied().collect(), &read.owners, (&dealt_totals, &taken_totals), limit);
         shown.extend(kept);
         nothing = empty;
     } else {
@@ -278,6 +279,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
 
     let manual = !options.rows(ORDER.name).is_empty();
     let mut b = MatrixBuilder::new(hour, scale());
+    views::matrix::grown(&mut b, options);
     if let Some(nothing) = nothing {
         b.empty_state(nothing);
     }

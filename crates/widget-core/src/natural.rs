@@ -81,30 +81,63 @@ impl Reserve {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Details {
+    pub width: f32,
+    pub least: (f32, f32),
+}
+
+impl Details {
+    pub fn of(details: &scene_style::DetailsStyle) -> Self {
+        Self { width: details.pane_width, least: (details.pane_least_width, details.pane_least_height) }
+    }
+
+    fn room(self, whole: scene_marks::Rect, natural: Natural, gap: f32) -> Option<Reserve> {
+        let (least_w, least_h) = self.least;
+        if natural.fills() {
+            return (whole.width() - self.width - gap >= self.width).then_some(Reserve::Beside(self.width));
+        }
+        let beside = natural.width.map(|need| (whole.width() - need - gap).floor()).filter(|&spare| spare >= least_w);
+        let below = natural.height.filter(|_| !natural.grows).map(|need| (whole.height() - need - gap).floor()).filter(|&spare| spare >= least_h);
+        beside.map(Reserve::Beside).or_else(|| below.map(Reserve::Below))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     pub area: (f32, f32),
     pub tile: (f32, f32),
-    pub companion: bool,
+    pub lends: bool,
+    pub details: Option<Details>,
     pub gap: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Lent,
+    Details,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Plate {
-    Lends(Reserve),
-    Fitted(f32, f32),
+    Whole(Option<(Reserve, Pane)>),
+    Tile(f32, f32),
+}
+
+impl Plate {
+    pub fn reserve(self) -> Option<(Reserve, Pane)> {
+        match self {
+            Plate::Whole(pane) => pane,
+            Plate::Tile(..) => None,
+        }
+    }
 }
 
 pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate {
     let (width, height) = room.area;
+    let Some(natural) = natural else { return Plate::Tile(room.tile.0.min(width), room.tile.1.min(height)) };
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
-    if let Some(reserve) = natural.filter(|_| room.companion).and_then(|natural| Reserve::for_companion(whole, natural, room.gap)) {
-        return Plate::Lends(reserve);
-    }
-    let fit = |wants: Option<f32>, chrome: f32, tile: f32, area: f32| wants.map_or(area, |wants| (wants + chrome).ceil().max(tile)).min(area);
-    match natural {
-        None => Plate::Fitted(room.tile.0.min(width), room.tile.1.min(height)),
-        Some(natural) => Plate::Fitted(fit(natural.width, chrome.0, room.tile.0, width), if natural.grows { height } else { fit(natural.height, chrome.1, room.tile.1, height) }),
-    }
+    let lent = room.lends.then(|| Reserve::for_companion(whole, natural, room.gap)).flatten().map(|reserve| (reserve, Pane::Lent));
+    Plate::Whole(lent.or_else(|| room.details?.room(whole, natural, room.gap).map(|reserve| (reserve, Pane::Details))))
 }
 
 #[cfg(test)]
@@ -127,21 +160,24 @@ mod tests {
     }
 
     #[test]
-    fn an_expanded_plate_fits_its_content_between_its_tile_and_the_area_unless_it_lends_room_to_a_companion() {
-        let room = Room { area: (1600.0, 880.0), tile: (520.0, 280.0), companion: false, gap: 12.0 };
+    fn an_expanded_plate_is_the_whole_area_and_the_room_its_content_leaves_goes_to_a_lent_pane_then_to_details() {
+        let details = Details { width: 360.0, least: (280.0, 140.0) };
+        let room = Room { area: (1600.0, 880.0), tile: (520.0, 280.0), lends: false, details: None, gap: 12.0 };
         let chrome = (24.0, 80.0);
         let at = |natural: Option<Natural>, room: Room| plate(natural, chrome, room);
-        assert_eq!(at(Some(Natural::size(700.5, 400.0)), room), Plate::Fitted(725.0, 480.0), "a table's plate is its columns and rows with the frame around them, whole pixels up");
-        assert_eq!(at(Some(Natural::size(300.0, 120.0)), room), Plate::Fitted(520.0, 280.0), "never smaller than its tile");
-        assert_eq!(at(Some(Natural::size(2400.0, 2000.0)), room), Plate::Fitted(1600.0, 880.0), "and never larger than the area, where it scrolls");
-        assert_eq!(at(Some(Natural::tall(300.0)), room), Plate::Fitted(1600.0, 380.0), "a race takes the width, its bars growing with it, and the height of its rows");
-        assert_eq!(at(Some(Natural::FILLS), room), Plate::Fitted(1600.0, 880.0), "a chart grows with its frame, so it keeps the whole area");
-        assert_eq!(at(Some(Natural::size(700.0, 300.0).growing(true)), room), Plate::Fitted(724.0, 880.0), "a table a page shows more rows of keeps the area's height");
-        assert_eq!(at(None, room), Plate::Fitted(520.0, 280.0), "a body that says nothing stays the size of its tile");
-        let lent = Room { companion: true, ..room };
-        assert_eq!(at(Some(Natural::size(700.0, 200.0)), lent), Plate::Lends(Reserve::Below(588.0)), "content leaving most of the area empty lends it to its companion, the plate keeping the area");
-        assert_eq!(at(Some(Natural::FILLS), lent), Plate::Lends(Reserve::Below(394.0)), "a chart shares the area with its companion");
-        assert_eq!(at(Some(Natural::size(1000.0, 700.0)), lent), Plate::Fitted(1024.0, 780.0), "content filling most of the area keeps its plate fitted");
-        assert_eq!(at(None, lent), Plate::Fitted(520.0, 280.0), "a body that says nothing lends nothing");
+        for natural in [Natural::size(700.5, 400.0), Natural::size(300.0, 120.0), Natural::size(2400.0, 2000.0), Natural::tall(300.0), Natural::FILLS, Natural::size(700.0, 300.0).growing(true)] {
+            assert_eq!(at(Some(natural), room), Plate::Whole(None), "{natural:?} lies at the top left of the whole area, never on a plate fitted to it and centred in an empty page");
+        }
+        assert_eq!(at(None, room), Plate::Tile(520.0, 280.0), "a body that says nothing stays the size of its tile");
+        let lent = Room { lends: true, details: Some(details), ..room };
+        assert_eq!(at(Some(Natural::size(700.0, 200.0)), lent), Plate::Whole(Some((Reserve::Below(588.0), Pane::Lent))), "content leaving most of the area empty lends it to its companion");
+        assert_eq!(at(Some(Natural::FILLS), lent), Plate::Whole(Some((Reserve::Below(394.0), Pane::Lent))), "a chart shares the area with its companion");
+        assert_eq!(at(Some(Natural::size(1000.0, 700.0)), lent), Plate::Whole(Some((Reserve::Beside(564.0), Pane::Details))), "content filling most of the area for a companion leaves the room beside it to its details");
+        let own = Room { details: Some(details), ..room };
+        assert_eq!(at(Some(Natural::size(700.0, 300.0).growing(true)), own), Plate::Whole(Some((Reserve::Beside(864.0), Pane::Details))), "a table that grows down the page docks its details in the room beside its columns");
+        assert_eq!(at(Some(Natural::tall(300.0)), own), Plate::Whole(Some((Reserve::Below(488.0), Pane::Details))), "a race across the width docks them below its rows");
+        assert_eq!(at(Some(Natural::FILLS), own), Plate::Whole(Some((Reserve::Beside(360.0), Pane::Details))), "a chart gives a reading column beside it");
+        assert_eq!(at(Some(Natural::size(1400.0, 700.0).growing(true)), own), Plate::Whole(None), "content that leaves no room for a reading keeps the area");
+        assert_eq!(at(None, own), Plate::Tile(520.0, 280.0), "a body that says nothing has no details");
     }
 }

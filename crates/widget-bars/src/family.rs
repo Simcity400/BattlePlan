@@ -153,6 +153,11 @@ impl Family for Bars {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 
+    fn resting(model: &BarsModel, layout: &BarsLayout, _: &BarsState) -> Option<BarTarget> {
+        let followed = model.spec.0.followed.clone().filter(|key| layout.visible.iter().any(|p| p.key == *key));
+        followed.into_iter().chain(layout.visible.iter().map(|p| p.key.clone())).map(BarTarget::Row).find(|target| tooltip(model, layout, target).is_some())
+    }
+
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
         let spec = &model.spec.0;
         let list = spec.caption.as_ref().filter(|_| layout.caption.is_some()).map(|c| Drawn { subject: Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
