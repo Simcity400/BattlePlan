@@ -72,7 +72,7 @@ When axis labels collide, try up to two decimal places and leave repeated labels
 
 ## A label gives up room before it is cut
 
-A row's state or readout takes bar length before it is shortened, down to the bars' least length. A chart's end label takes plot width, up to 42 per cent of the chart, before its name is cut. A table text cell that carries a figure as its note keeps the figure whole and drops its words first ("43.9%" for "Researching · 43.9%"). A ring's segment label stays inside the dial.
+A row's state or readout takes bar length before it is shortened, down to the bars' least length and never past `bars.readoutMaxRatio` of the row (at most `bars.readoutMax`), so a long state never leaves its bar a sliver. A chart's end label takes plot width, up to 42 per cent of the chart, before its name is cut. A table text cell that carries a figure as its note keeps the figure whole and drops its words first ("43.9%" for "Researching · 43.9%"). A ring's segment label stays inside the dial.
 
 ## A hover card or tooltip adds to what is on screen
 

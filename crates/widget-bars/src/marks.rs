@@ -219,6 +219,9 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         if let Some((x, d)) = head.arrow {
             sort_arrow(out, key, Point::new(x, mid), d == Direction::Descending, cx);
         }
+        if let Some((x, d)) = head.cue {
+            sort_cue(out, key.child("cue"), Point::new(x, mid), d == Direction::Descending, head.ink, cx);
+        }
         let mut node = Node::new(key.child("node"), Role::ColumnHeader, head.rect).name(head.name.clone());
         if let Some(which) = head.head {
             out.area(BarTarget::Head(which), head.rect);
@@ -232,6 +235,15 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         out.node(node);
     }
     out.b.rect(Key::of(("bars", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
+}
+
+fn sort_cue(out: &mut Out<BarTarget>, key: Key, at: Point, down: bool, ink: scene_marks::Color, cx: &Ctx<'_>) {
+    let s = cx.styles.table.chevron_size;
+    let half = f32::midpoint(s, 0.0);
+    let (tip, back) = if down { (at.y + half, at.y - half) } else { (at.y - half, at.y + half) };
+    let w = cx.hairline() + f32::midpoint(cx.hairline(), 0.0);
+    out.b.line(key.child("a"), (Point::new(at.x - s, back), Point::new(at.x, tip)), w, ink);
+    out.b.line(key.child("b"), (Point::new(at.x, tip), Point::new(at.x + s, back)), w, ink);
 }
 
 fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>) {

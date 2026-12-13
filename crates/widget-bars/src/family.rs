@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
 use widget_core::paint::{Pattern, Swatch};
-use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue};
 
 use crate::facts;
@@ -203,7 +203,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     facts.art = placed.and_then(|p| p.art.clone());
     facts.opp_art = placed.and_then(|p| p.opp_art.clone());
     let anchor = l.index_of(model, key).map_or(l.body, |r| l.row_rect(r));
-    let readout = c.readout.map_or("", |k| &*t.columns()[k].label);
+    let readout = model.spec.0.readout_header.as_deref().or_else(|| c.readout.map(|k| &*t.columns()[k].label)).unwrap_or_default();
     let active_part = match target {
         BarTarget::Row(_) => facts.leading_part(),
         BarTarget::Part(_, part) => Some(part),
@@ -242,14 +242,14 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
                 }
                 facts::About::Row => row,
             };
-            if lit(&about) { row.tone(Tone::Positive) } else { row }
+            if lit(&about) { row.strong() } else { row }
         })
         .collect();
     if let BarTarget::Part(_, part) = target
-        && !rows.iter().any(|r| r.tone == Tone::Positive)
+        && !rows.iter().any(|r| r.strong)
         && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
     {
-        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.into())).tone(Tone::Positive));
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.into())).strong());
     }
     rows.extend(facts::fact_rows(t, i));
     let name = match (&facts.shape, target) {
