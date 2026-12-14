@@ -285,15 +285,15 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
     assert!(label.name.as_ref().is_some_and(|n| !n.truncated && glyphs(n) == "Command Power"), "a short name beside its value is whole while the plot keeps its room: {:?}", label.name.as_ref().map(glyphs));
 
     let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
-    b.line("army", who("Army", 0)).readings([(H1936, known(0)), (play, known(222))]);
+    b.line("army", who("Land Forces", 0)).readings([(H1936, known(0)), (play, known(222))]);
     b.line("navy", who("Navy", 1)).readings([(H1936, known(0)), (play, known(0))]);
     b.line("air", who("Air", 2)).readings([(H1936, known(0)), (play, known(0))]);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
     let said: Vec<(String, usize)> = d.layout.labels.iter().map(|e| (e.full_name.clone(), e.also.len())).collect();
-    assert_eq!(said, [("Army".to_owned(), 0), ("Navy \u{b7} Air".to_owned(), 1)], "two series ending on one figure share one label that names both and keys both colours");
+    assert_eq!(said, [("Land Forces".to_owned(), 0), ("Navy \u{b7} Air".to_owned(), 1)], "two series ending on one figure share one label that names both and keys both colours, where it fits the column the labels hold");
     let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
-    for (k, name) in [("army", "Army"), ("navy", "Navy"), ("air", "Air")] {
+    for (k, name) in [("army", "Land Forces"), ("navy", "Navy"), ("air", "Air")] {
         let value = if k == "army" { 222 } else { 0 };
         b.line(k, who(name, 0).art(Art::new(format!("GFX_{k}_experience"), name))).readings([(H1936, known(0)), (play, known(value))]);
     }
@@ -324,11 +324,22 @@ fn tied_end_labels_merge_where_the_names_allow_and_otherwise_keep_their_order() 
     assert_eq!(named.len(), 4, "with room for names each tied country keeps its own named label: {named:?}");
     let tied: Vec<&str> = wide.layout.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect();
     let body = Rect::new(0.0, 0.0, 800.0, 320.0);
-    let next = TimeChart::relayout(&capped(["WIN", "BRA", "KAS"]), None, &ChartState::default(), body, &kit.cx(), widget_core::Previous { model: &capped(["BRA", "KAS", "WIN"]), next: None, state: &ChartState::default(), body, layout: wide.layout.clone() });
+    let settled = crate::family::settle(&capped(["BRA", "KAS", "WIN"]), &wide.layout, &ChartState::default());
+    let next = TimeChart::relayout(&capped(["WIN", "BRA", "KAS"]), None, &settled, body, &kit.cx(), widget_core::Previous { model: &capped(["BRA", "KAS", "WIN"]), next: None, state: &settled, body, layout: wide.layout.clone() });
+    let fresh = TimeChart::layout(&capped(["WIN", "BRA", "KAS"]), None, &settled, body, &kit.cx());
+    assert_eq!(fresh.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect::<Vec<_>>(), tied, "the held order lives in the settled state, so a full rebuild keeps it too");
     let held: Vec<&str> = next.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect();
     assert_eq!(held, tied, "ties keep the order they had when the series reorder");
     let anchors: Vec<f32> = next.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.anchor.from).collect();
     assert!(anchors.windows(2).all(|w| w[0] == w[1]), "tied labels share one anchor, so only their held order places them: {anchors:?}");
+    let plot_of = |tie: bool| {
+        let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
+        for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
+            b.line(tag, who(&format!("Country {tag}"), i as u8)).readings([(H1936, known(0)), (play, known(if tie { 2_000 } else { 2_000 + 300 * i as i64 }))]);
+        }
+        draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0).layout.plot.x1
+    };
+    assert_eq!(plot_of(true), plot_of(false), "a tie never widens the label column, so the plot keeps its width while lines print one figure");
     let narrow = draw(&kit, &capped(["BRA", "KAS", "WIN"]), None, &ChartState::default(), 300.0, 200.0);
     let merged = narrow.layout.labels.iter().find(|e| e.drawn == "2,000").expect("a tied label");
     assert!(merged.name.is_none() && merged.flags.len() == 2 && merged.with.len() == 2, "flags standing alone merge a tie into one label with every flag: {merged:?}");
@@ -507,7 +518,7 @@ fn parted_hiding(split: bool, hidden: &[&str]) -> TimeChartModel {
     for (tag, name, parts) in [("ITA", "Italy", [20, 5, 15]), ("GER", "German Reich", [60, 10, 30])] {
         let total: i64 = parts.iter().sum();
         let left = if tag == "GER" { total - parts[1] } else { total };
-        b.line(tag, who(name, 0).art(Art::new(format!("flag:{tag}"), tag))).readings([(H1936, known(total)), (PART_LEFT, known(left)), (end, known(left))]);
+        b.line(tag, who(name, 0).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag))).readings([(H1936, known(total)), (PART_LEFT, known(left)), (end, known(left))]);
         for (k, (part, v)) in ["Military", "Naval", "Civilian"].into_iter().zip(parts).enumerate() {
             let later = if tag == "GER" && k == 1 { Value::NotApplicable(reason("No row for this part at this hour")) } else { known(v) };
             b.line(&format!("{tag}~{k}"), who(part, k as u8).role(crate::Role::Part)).readings([(H1936, known(v)), (PART_LEFT, later)]);
@@ -2262,6 +2273,9 @@ fn summary(l: &ChartLayout) -> String {
     }
     if let Some(r) = &mut l.readout {
         r.stamp = one;
+    }
+    if let Some(more) = &mut l.label_more {
+        more.stamp = one;
     }
     format!("{l:?}")
 }
