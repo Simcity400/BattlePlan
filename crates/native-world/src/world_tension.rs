@@ -18,6 +18,8 @@ use widget_models::time_chart::{Form, TimeChartModel};
 pub const PART_CONTRIBUTION: u32 = 0;
 pub const PART_TOTAL: u32 = 1;
 pub const PART_SHARE: u32 = 2;
+pub const PART_SUM: u32 = 3;
+pub const SUM_SHOWN_FROM: i64 = 5_000;
 pub const WORLD_SLOT: u64 = 0;
 pub const WORLD_SCALE_FACTOR: i64 = 100;
 pub const FIXED5: u8 = 5;
@@ -51,10 +53,10 @@ pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The cou
 
 pub static TENSION: Descriptor = Descriptor {
     name: "world.tension",
-    version: 2,
+    version: 3,
     title: "World tension and country contributions",
     shape: Shape::Series,
-    key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0",
+    key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0; part 3 on slot 0 is the uncapped sum of every contribution (ThreatTotals.sum), held only while it differs from world tension by at least 0.05 percentage points",
     columns: &[CONTRIBUTION, TOTAL, SHARE],
     cadence: Cadence::Hourly,
     content: false,
@@ -178,6 +180,14 @@ impl WorldTensionStream {
         };
     }
 
+    fn set_uncapped(&mut self) {
+        let key = part_key(WORLD_SLOT, PART_SUM);
+        match (&self.sum, &self.total) {
+            (Ok(sum), Ok(total)) if sum.abs_diff(*total) >= SUM_SHOWN_FROM.unsigned_abs() => self.out.set(key, Reading::Value(*sum)),
+            _ => self.out.gone(key),
+        }
+    }
+
     fn set_shares(&mut self) {
         for (&slot, &contribution) in &self.contributions {
             self.out.set(part_key(slot, PART_SHARE), share(contribution, &self.total, &self.sum));
@@ -231,6 +241,7 @@ impl Stream for WorldTensionStream {
         }
         if changed {
             self.set_shares();
+            self.set_uncapped();
         }
     }
 
@@ -419,8 +430,10 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
     ).map_err(views::not_recorded)
 }
 
+const UNCAPPED: &[series::Fact] = &[series::Fact { part: PART_SUM, label: "Uncapped Sum", format: PERCENT, decimals: FIXED5 }];
+
 fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
-    Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT)
+    Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT).with_world_facts(WORLD_SLOT, UNCAPPED)
 }
 
 fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
@@ -652,6 +665,9 @@ mod tests {
         assert_eq!(series.at(2, part_key(4, PART_SHARE)), Held::Value(736_000), "1.6M of a 1.25M sum, scaled to 575k of world tension");
         assert_eq!(series.at(2, part_key(1, PART_SHARE)), Held::Value(-161_000));
         assert_eq!(series.at(2, part_key(2, PART_SHARE)), Held::Value(0));
+        assert_eq!(series.at(0, part_key(WORLD_SLOT, PART_SUM)), Held::Absent, "a sum equal to world tension adds nothing to the hover");
+        assert_eq!(series.at(2, part_key(WORLD_SLOT, PART_SUM)), Held::Value(1_250_000), "the uncapped sum of contributions where the game caps world tension below it");
+        assert_eq!(series.at(4, part_key(WORLD_SLOT, PART_SUM)), Held::Absent, "no sum is held while ThreatTotals holds none");
         assert!(matches!(series.at(3, part_key(4, PART_SHARE)), Held::Missing(why) if why.ends_with("not recorded at this hour")), "{:?}", series.at(3, part_key(4, PART_SHARE)));
         assert_eq!(series.at(3, part_key(4, PART_CONTRIBUTION)), Held::Value(1_650_000), "a missing sum withholds only the share");
         assert!(matches!(series.at(4, part_key(1, PART_SHARE)), Held::Missing(why) if why.as_ref() == SUM_UNKNOWN));
@@ -708,6 +724,9 @@ mod tests {
                 out.set(part_key(WORLD_SLOT, PART_TOTAL), Reading::Value(750_000 + i64::from(h) * 100_000));
                 out.set(part_key(0, PART_SHARE), Reading::Value(1_000_000 + i64::from(h) * 100_000));
                 out.set(part_key(1, PART_SHARE), Reading::Value(-250_000));
+                if h >= 2 {
+                    out.set(part_key(WORLD_SLOT, PART_SUM), Reading::Value(1_250_000));
+                }
                 let mut bytes = Vec::new();
                 if h == 0 {
                     out.take(&mut Vec::new());
@@ -797,6 +816,9 @@ mod tests {
             assert_eq!((stacked.hour(), stacked.looks.len()), (direct.hour(), direct.looks.len()));
         }
         let all = stack_project(&stack_options, &slice, &beside, 9).unwrap();
+        let uncapped = |hour: i32| all.fact_at("", hour).into_iter().find(|(spec, _)| &*spec.label == "Uncapped Sum").and_then(|(_, value)| value.measured());
+        assert_eq!(uncapped(2), Some(Fixed::from_i64(1_250_000, FIXED5).unwrap()), "the hover gives the uncapped sum where the game caps world tension below it");
+        assert_eq!(uncapped(0), None, "and says nothing more where the sum is world tension itself");
         assert!(!all.has_line(&RowKey::from("world-tension")) && !all.has_line(&RowKey::from(series::OTHER_KEY)), "shares already stack to world tension, and nothing is left for Other");
         let topped = stack_project(&one, &slice, &beside, 9).unwrap();
         assert!(topped.has_line(&RowKey::from("K03")) && !topped.has_line(&RowKey::from("K01")), "the top country keeps its own layer");

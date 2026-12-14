@@ -138,6 +138,7 @@ pub enum Tone {
     Full,
     Light,
     Lighter,
+    Outline,
 }
 
 pub const KINDS: &[Kind] = &[Kind::Lane, Kind::Group, Kind::Heading];
@@ -145,7 +146,7 @@ pub const SHAPES: &[Shape] = &[Shape::Bar, Shape::Event];
 pub const SINCES: &[Since] = &[Since::Seen, Since::HeldBefore, Since::By];
 pub const UNTILS: &[Until] = &[Until::Seen, Until::Unseen];
 pub const OPENINGS: &[Opens] = &[Opens::Closed, Opens::Open];
-pub const TONES: &[Tone] = &[Tone::Full, Tone::Light, Tone::Lighter];
+pub const TONES: &[Tone] = &[Tone::Full, Tone::Light, Tone::Lighter, Tone::Outline];
 
 pub fn tag<T: PartialEq>(all: &[T], v: &T) -> i64 {
     all.iter().position(|x| x == v).and_then(|i| i64::try_from(i).ok()).unwrap_or(i64::MAX)

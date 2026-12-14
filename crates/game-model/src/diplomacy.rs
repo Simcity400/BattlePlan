@@ -38,7 +38,7 @@ pub const RELATIONS: [FixedToken; 17] = [
     FixedToken::LicenceProductionAccessRelation,
 ];
 
-pub const PACT_TOKENS: [u32; 9] = [
+pub const PACT_TOKENS: [u32; 10] = [
     NON_AGGRESSION_PACT,
     GUARANTEE,
     MILITARY_ACCESS,
@@ -48,7 +48,14 @@ pub const PACT_TOKENS: [u32; 9] = [
     NAVAL_BLOCKADE,
     ATTACHE,
     LICENCE_PRODUCTION_ACCESS,
+    MARKET_ACCESS_RIGHTS,
 ];
+
+pub const MARKET_ACCESS_TITLE: &str = "INTERNATIONAL_MARKET_MARKET_ACCESS_OVERVIEW_TITLE";
+
+pub fn shown_title_key(token: u32) -> Option<&'static str> {
+    (token == MARKET_ACCESS_RIGHTS).then_some(MARKET_ACCESS_TITLE)
+}
 
 pub fn relation_title_key(token: u32, spelling: &str) -> Result<&'static str, String> {
     let key = match token {
@@ -83,6 +90,7 @@ pub fn pact_kind_words(token: u32) -> Option<&'static str> {
         MILITARY_ACCESS => "Military Access",
         DOCKING_RIGHTS => "Docking Rights",
         AIR_BASE_ACCESS => "Air Base Access",
+        MARKET_ACCESS_RIGHTS => "Market Access",
         EMBARGO => "Embargo",
         NAVAL_BLOCKADE => "Naval Blockade",
         ATTACHE => "Attaché",
@@ -92,11 +100,11 @@ pub fn pact_kind_words(token: u32) -> Option<&'static str> {
 }
 
 pub fn is_elsewhere_pact(token: u32) -> bool {
-    matches!(token, LEND_LEASE | MARKET_ACCESS_RIGHTS | EQUIPMENT_PURCHASE | IMPROVE_RELATIONS)
+    matches!(token, LEND_LEASE | EQUIPMENT_PURCHASE | IMPROVE_RELATIONS)
 }
 
 pub fn is_mutual_pact(token: u32) -> bool {
-    token == NON_AGGRESSION_PACT
+    matches!(token, NON_AGGRESSION_PACT | MARKET_ACCESS_RIGHTS)
 }
 
 pub fn incoming_first_pact(token: u32) -> bool {
@@ -123,7 +131,7 @@ pub fn normalize_pact(token: u32, first: u32, second: u32) -> Option<(u32, u32, 
         OFFER_MILITARY_ACCESS => Some((MILITARY_ACCESS, second, first)),
         OFFER_DOCKING_RIGHTS => Some((DOCKING_RIGHTS, second, first)),
         OFFER_AIR_BASE_ACCESS => Some((AIR_BASE_ACCESS, second, first)),
-        NON_AGGRESSION_PACT => Some((NON_AGGRESSION_PACT, first.min(second), first.max(second))),
+        NON_AGGRESSION_PACT | MARKET_ACCESS_RIGHTS => Some((token, first.min(second), first.max(second))),
         other => Some((other, first, second)),
     }
 }
@@ -145,12 +153,13 @@ mod tests {
         assert_eq!(normalize_pact(GUARANTEE, 7, 3), Some((GUARANTEE, 7, 3)));
         assert_eq!(normalize_pact(GUARANTEE, 3, 3), None);
         assert_eq!(normalize_pact(LEND_LEASE, 1, 2), None);
-        assert_eq!(normalize_pact(MARKET_ACCESS_RIGHTS, 1, 2), None);
+        assert_eq!(normalize_pact(MARKET_ACCESS_RIGHTS, 7, 3), Some((MARKET_ACCESS_RIGHTS, 3, 7)), "market access is shared by both countries, so it is one pact whichever side the game files it under");
         assert_eq!(normalize_pact(EQUIPMENT_PURCHASE, 1, 2), None);
         assert_eq!(normalize_pact(IMPROVE_RELATIONS, 1, 2), None);
         assert_eq!(normalize_pact(999_001, 4, 9), Some((999_001, 4, 9)));
 
-        assert!(is_mutual_pact(NON_AGGRESSION_PACT));
+        assert!(is_mutual_pact(NON_AGGRESSION_PACT) && is_mutual_pact(MARKET_ACCESS_RIGHTS));
+        assert_eq!(shown_title_key(MARKET_ACCESS_RIGHTS), Some(MARKET_ACCESS_TITLE), "the relation's own title key holds no text in the game, so its pacts take the game's Market Access title");
         assert!(!is_mutual_pact(GUARANTEE));
         assert!(incoming_first_pact(EMBARGO));
         assert!(incoming_first_pact(NAVAL_BLOCKADE));
