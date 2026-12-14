@@ -1931,6 +1931,7 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     for w in (300..=600).step_by(10).map(|w| w as f32) {
         let fit = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout.fit;
         let gone = |c: usize| fit.hidden.contains(&c);
+        assert!(!gone(result.index()) || gone(province.index()), "at {w} px a column that may hide never shows in the room a hidden kept column left: {:?}", fit.hidden);
         if gone(result.index()) != gone(attackers.index()) {
             one += 1;
             assert!(gone(attackers.index()), "at {w} px where one kept column fits, it is the result, not a figure: {:?}", fit.hidden);

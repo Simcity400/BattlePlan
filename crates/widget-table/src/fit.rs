@@ -601,7 +601,11 @@ pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, p
             .max_by(|(ia, a), (ib, b)| hides_before(model, (a.column, *ia), (b.column, *ib)))
             .map(|(_, c)| c.column);
         let Some(victim) = victim else { return fit };
-        hide.push(victim);
+        for c in fit.hidden.iter().copied().chain(std::iter::once(victim)) {
+            if !hide.contains(&c) {
+                hide.push(c);
+            }
+        }
     }
 }
 
@@ -623,11 +627,12 @@ fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorte
     }
     let st = &cx.styles.table;
     let beside_head = base.cols.last().filter(|c| !model.look(c.column).kind.numeric()).map_or(0.0, |c| {
-        let head = cx.text.width(&model.columns()[c.column].label, &cx.ty(st.head_font)) + st.sort_arrow_width + st.cell_pad_x;
-        c.width - c.lead - c.trail - st.cell_pad_x - head
+        let arrow = if sorted == Some(c.column) { st.sort_arrow_width } else { 0.0 };
+        let head = cx.text.width(&model.columns()[c.column].label, &cx.ty(st.head_font)) + arrow;
+        c.width - c.lead - c.trail - st.cell_pad_x - head - st.cell_pad_x
     });
     let free = beside_head.max(0.0) + (base.room - base.content).max(0.0);
-    if base.content <= base.room + 0.5 && free >= terse {
+    if base.content <= base.room + 0.5 && free + st.row_margin_x >= terse {
         return Fit { terse: free < full, ..base };
     }
     let named = fit_in((width - full).max(0.0));

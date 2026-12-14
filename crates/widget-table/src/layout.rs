@@ -140,6 +140,11 @@ fn more(fit: &Fit, row: Rect, terse: bool, pane: &PaneGeo, cx: &Ctx<'_>) -> More
     More { rect, count, text, chevron, terse }
 }
 
+fn cue_clear_of(head: Head, chip: Rect, cx: &Ctx<'_>) -> Head {
+    let half = f32::midpoint(cx.styles.table.sort_arrow_width, 0.0);
+    if head.cue.is_some() && head.arrow_x + half > chip.x0 && head.arrow_x - half < chip.x1 { Head { cue: None, ..head } } else { head }
+}
+
 fn pane_title(model: &TableModel, index: usize, room: f32, names: FlagSet, cx: &Ctx<'_>) -> Option<(ShapedText, Option<Art>, Color)> {
     let st = &cx.styles.table;
     model.spec().panes.get(index).map(|pane| {
@@ -1232,6 +1237,11 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
             (heads, Stamp::fresh(), terse)
         }
     };
+    let more = chip_row.zip(panes.last()).map(|(row, pane)| more(&fit, row, terse, pane, cx));
+    let heads = match more.as_ref().filter(|_| title_row.is_none()) {
+        Some(m) => heads.into_iter().map(|h| cue_clear_of(h, m.rect, cx)).collect(),
+        None => heads,
+    };
     let fresh = (spec.log.is_some() && scroll > 0.0)
         .then(|| state.anchor.as_ref().and_then(|a| a.newest))
         .flatten()
@@ -1354,7 +1364,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         }
     }
 
-    let more = chip_row.zip(panes.last()).map(|(row, pane)| more(&fit, row, terse, pane, cx));
     TableLayout {
         body,
         hour: model.hour,
