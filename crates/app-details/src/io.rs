@@ -552,13 +552,13 @@ pub fn write<T: Document>(published: &crate::publish::Published, path: &Path, do
         std::fs::create_dir_all(folder).map_err(|error| failed(chrome_controls::status::explained(&error)))?;
     }
     let lock = path.with_extension("lock");
-    crate::publish::publish(published, path, Some(&lock), stopped, |out| serde_json::to_writer_pretty(out, document).map_err(io::Error::from)).map_err(failed)
+    crate::publish::publish(published, path, Some(&lock), stopped, |out| T::write(document, out).map_err(io::Error::from)).map_err(failed)
 }
 
 pub fn read<T: Document>(path: &Path) -> Result<Option<T>, String> {
     off_frame();
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Stored<T>>(&bytes).map(|stored| Some(stored.0)).map_err(|error| format!("{}: {error}", path.display())),
+        Ok(bytes) => T::read(&bytes).map(|stored| Some(stored.0)).map_err(|error| format!("{}: {error}", path.display())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }

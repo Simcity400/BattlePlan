@@ -19,6 +19,12 @@ pub trait Document: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debu
     fn converted(document: serde_json::Value, _from: u32) -> serde_json::Value {
         document
     }
+
+    fn read(bytes: &[u8]) -> serde_json::Result<Stored<Self>>;
+
+    fn write(stored: &Stored<Self>, out: &mut dyn std::io::Write) -> serde_json::Result<()>;
+
+    fn json(&self) -> serde_json::Result<serde_json::Value>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

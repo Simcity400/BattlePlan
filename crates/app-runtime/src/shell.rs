@@ -1174,7 +1174,7 @@ pub const WIDGET_SETTINGS: &str = "Widget Settings";
 
 fn restored<T: Document>(path: &Path) -> Restored<T> {
     match std::fs::read(path) {
-        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || serde_json::from_slice::<Stored<T>>(&bytes).map_err(|error| error.to_string())),
+        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || T::read(&bytes).map_err(|error| error.to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Restored::Missing,
         Err(error) => Restored::Unreadable(app_state::notice::Unreadable::Damaged(error.to_string())),
     }
@@ -7385,6 +7385,13 @@ impl Shell {
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
                     }
                 }
+                IntentAction::ChooseColumns => {
+                    if let Some(placement) = placement {
+                        self.icon_menu = None;
+                        app_base::table_choices::reveal_columns(self.chrome.context(), placement);
+                        self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings)));
+                    }
+                }
                 IntentAction::Choose => {
                     if let Some((placement, entry)) = placement.and_then(|placement| Some((placement, self.app.pages().placement(placement)?))) {
                         self.icon_menu = None;
@@ -9402,6 +9409,7 @@ enum IntentAction {
     OpenDetail(widget_core::family::Open),
     Announce(String),
     OpenPopover(app_state::frame::Popover),
+    ChooseColumns,
     Choose,
     OpenIconMenu { at: (i32, i32) },
     Retry,
@@ -9443,6 +9451,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::Drill(_) => IntentAction::ChromeOnly,
         Intent::Rows { option, keys } => IntentAction::Rows(option, keys),
         Intent::Collect { into, option, key } => IntentAction::Collect { into, option, key },
+        Intent::ChooseColumns => IntentAction::ChooseColumns,
         Intent::IconMenu { at } => IntentAction::OpenIconMenu { at },
         Intent::Control(control) => match control {
             FrameControl::Menu => IntentAction::OpenPopover(Popover::Settings),
@@ -9916,6 +9925,7 @@ mod tests {
             (Intent::Announce("spoken".into()), IntentAction::Announce("spoken".into())),
             (Intent::IconMenu { at: (12, 18) }, IntentAction::OpenIconMenu { at: (12, 18) }),
             (Intent::Control(FrameControl::Menu), IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::ChooseColumns, IntentAction::ChooseColumns),
             (Intent::Control(FrameControl::Country), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
             (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),

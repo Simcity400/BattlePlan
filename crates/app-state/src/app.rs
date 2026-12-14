@@ -144,6 +144,12 @@ pub enum AppEvent {
     RetryArt,
 }
 
+impl AppEvent {
+    pub fn from_json(value: serde_json::Value) -> serde_json::Result<Self> {
+        serde_json::from_value(value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppEffect {
     Campaign(Role, CampaignEffect),

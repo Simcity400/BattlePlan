@@ -140,7 +140,11 @@ pub fn sort_arrow<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: 
     sort_arrow_inked(out, key, at, down, cx.ink(cx.styles.table.accent_mark), cx);
 }
 
-pub fn sort_arrow_inked<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: bool, ink: Color, cx: &Ctx<'_>) {
+pub fn sort_cue<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: bool, cx: &Ctx<'_>) {
+    sort_arrow_inked(out, key, at, down, cx.ink(cx.styles.table.tertiary_mark), cx);
+}
+
+fn sort_arrow_inked<T: Hash + Clone>(out: &mut Out<T>, key: Key, at: Point, down: bool, ink: Color, cx: &Ctx<'_>) {
     let st = &cx.styles.table;
     let s = st.chevron_size;
     let reach = s + f32::midpoint(s, 0.0);

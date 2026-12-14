@@ -5,7 +5,7 @@ use std::sync::Arc;
 use playback_clock::Extent;
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::document::{Document, Stored};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -697,6 +697,18 @@ pub const NAME_A_SET: &str = "Enter a name for the colour set.";
 impl Document for CampaignNotes {
     const NAME: &'static str = "campaign notes";
     const VERSION: u32 = 1;
+
+    fn read(bytes: &[u8]) -> serde_json::Result<Stored<Self>> {
+        serde_json::from_slice(bytes)
+    }
+
+    fn write(stored: &Stored<Self>, out: &mut dyn std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer_pretty(out, stored)
+    }
+
+    fn json(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         let mut ids = std::collections::BTreeSet::new();
