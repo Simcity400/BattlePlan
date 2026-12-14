@@ -252,6 +252,7 @@ pub struct Placed {
     pub folded: bool,
     pub ruled: bool,
     pub head: Option<Arc<str>>,
+    pub undated: bool,
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<(&'static str, Arc<str>)>,
@@ -429,7 +430,41 @@ fn plain_item(t: &Table, cols: &Cols, i: usize) -> bool {
     kind(t, cols, i) == RowKind::Item && look(t, cols, i) == ItemLook::Row
 }
 
-fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], has_figure: bool, cx: &Ctx<'_>) -> Measured {
+fn shared_dates(t: &Table, cols: &Cols, figure_heads: &[Option<Arc<str>>]) -> (Vec<Option<Arc<str>>>, Vec<bool>, Vec<bool>) {
+    let mut heads = vec![None; t.len()];
+    let (mut undated, mut unfigured) = (vec![false; t.len()], vec![false; t.len()]);
+    let shared = |said: &[Option<String>]| match said {
+        [Some(first), rest @ ..] if !rest.is_empty() && rest.iter().all(|other| other.as_ref() == Some(first)) => Some(first.clone()),
+        _ => None,
+    };
+    let mut start = 0;
+    while start < t.len() {
+        let end = (start + 1..t.len()).find(|&j| kind(t, cols, j) == RowKind::Section).unwrap_or(t.len());
+        if kind(t, cols, start) == RowKind::Section {
+            let items: Vec<usize> = (start + 1..end).filter(|&j| kind(t, cols, j) == RowKind::Item).collect();
+            let day = cols.date.and_then(|date| {
+                let days: Vec<Option<String>> = items.iter().map(|&j| t.cell(j, date).int().and_then(|h| i32::try_from(h).ok()).map(format_day)).collect();
+                shared(&days).map(|day| format!("{} {day}", t.columns()[date].label))
+            });
+            let figure = figure_heads.get(start).cloned().flatten().zip(cols.figure).and_then(|(_, figure)| {
+                let said: Vec<Option<String>> = items.iter().map(|&j| t.cell(j, figure).text().map(|f| text_of(f, "Figure").drawn)).collect();
+                shared(&said)
+            });
+            if let Some(day) = &day {
+                items.iter().for_each(|&j| undated[j] = true);
+                heads[start] = Some(Arc::from(day.as_str()));
+            }
+            if let Some(figure) = figure {
+                items.iter().for_each(|&j| unfigured[j] = true);
+                heads[start] = Some(Arc::from(figure.as_str()));
+            }
+        }
+        start = end;
+    }
+    (heads, undated, unfigured)
+}
+
+fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], undated: &[bool], has_figure: bool, cx: &Ctx<'_>) -> Measured {
     let t = &model.rows;
     let st = &cx.styles.card;
     let spec = &model.spec.0;
@@ -439,9 +474,10 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], h
         return Measured::default();
     }
     let date_style = cx.ty(st.date_font);
+    let dated: Vec<usize> = items.iter().copied().filter(|&i| !undated.get(i).copied().unwrap_or(false)).collect();
     let short = if spec.date {
         sample_widest_with(
-            &items,
+            &dated,
             sample,
             |&i| match cell(t, i, cols.date) {
                 Cell::Int(_) => 1,
@@ -462,7 +498,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], h
     };
     let date = if spec.date {
         sample_widest_with(
-            &items,
+            &dated,
             sample,
             |&i| match cell(t, i, cols.date) {
                 Cell::Int(_) => 1,
@@ -876,7 +912,8 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && !matches!(t.cell(i, c), Cell::Empty)));
     let has_figure = has_item(cols.figure);
     let heads = crate::facts::figure_heads(t, &cols);
-    let measured = measure_columns(model, &cols, &heads, has_figure, cx);
+    let (dated_heads, undated, unfigured) = shared_dates(t, &cols, &heads);
+    let measured = measure_columns(model, &cols, &heads, &undated, has_figure, cx);
     let column = two_column_width(model, &cols, body, cx);
     let geo_body = column.map_or(body, |w| Rect::new(body.x0, body.y0, body.x0 + st.pad_x + w + st.pad_x, body.y1));
     let acting = cols.detail.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && t.cell(i, c).text().and_then(|v| v.text()).is_some_and(|d| cx.offers(d.as_str()))));
@@ -886,7 +923,8 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));
     let viewport = body.height().max(0.0);
-    let natural = widget_core::natural::Natural::tall(end + st.pad_bottom);
+    let lanes = column.map_or(st.row_max_width, |w| w + st.column_gap + w);
+    let natural = widget_core::natural::Natural::size(st.pad_x + lanes + st.pad_x, end + st.pad_bottom);
     let extent = if column.is_some() {
         end + st.pad_bottom
     } else {
@@ -940,7 +978,7 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let was = at(&pm.rows, p.index, key)?;
             let pk = meter_key(&pm.rows, &cols, was.1);
             let meter_same = pk == mk && unchanged(meter_at(Some(model), mk), meter_at(Some(pm), pk), None) && unchanged(meter_at(next, mk), meter_at(pn, pk), None);
-            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded && p.ruled == ruled && p.head == heads[i];
+            let context = meter_same && p.slot.height == slot.height && p.slot.x0 == slot.x0 && p.slot.x1 == slot.x1 && p.kind == row_kind && p.focused == focused && p.hovered == hovered && p.folded == folded && p.ruled == ruled && p.head == dated_heads[i].clone().or_else(|| heads[i].clone()) && p.undated == (undated[i] || unfigured[i]);
             (row_stamp((t, i), Some((was, p.stamp)), None, context) == p.stamp).then_some(j)
         });
         if let Some(j) = reused {
@@ -955,12 +993,20 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
             let j = nm.model.rows.position(k)?;
             Some(crate::meter::compose(&nm.model.rows, nm.cols, &nm.model.spec.0, j))
         });
-        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled, heads[i].as_deref()), cx);
+        if let RowFacts::Item(item) = f {
+            if undated[i] {
+                item.date = None;
+            }
+            if unfigured[i] {
+                item.figure = None;
+            }
+        }
+        let row = draw::row(f, later.as_ref(), (&model.spec.0, &model.meters.spec.0), &geo, (slot, folded, ruled, heads[i].as_deref(), dated_heads[i].as_deref()), cx);
         let date = match f {
             RowFacts::Item(item) => item.date.and_then(|d| d.hour()),
             _ => None,
         };
-        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: heads[i].clone(), marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
+        visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: dated_heads[i].clone().or_else(|| heads[i].clone()), undated: undated[i] || unfigured[i], marks: row.marks, spoken: row.spoken, unshown: row.unshown, date, ids: Ids::row(key), stamp: Stamp::fresh() });
     }
     CardLayout { body, cols, meter_cols, geo, head, head_top, tops, bands, viewport, window, extent, scroll, visible, folding, natural }
 }

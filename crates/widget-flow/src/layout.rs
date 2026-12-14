@@ -158,6 +158,7 @@ pub struct FlowLayout {
     pub nodes: Vec<Placed>,
     pub present: Vec<Key>,
     pub size: Size,
+    pub max_aspect: f32,
 }
 
 impl FlowLayout {
@@ -1218,7 +1219,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, striped_parts, plan, natural, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, striped_parts, plan, natural, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size, max_aspect: cx.styles.flow.max_aspect }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

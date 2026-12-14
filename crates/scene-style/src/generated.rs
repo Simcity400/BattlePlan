@@ -3985,6 +3985,7 @@ pub struct TimeChartStyle {
     pub plot_right_pad: f32,
     pub end_label_min_column: f32,
     pub end_label_max_ratio: f32,
+    pub max_aspect: f32,
     pub end_label_offset: f32,
     pub end_label_overhang: f32,
     pub end_label_art: f32,
@@ -4121,6 +4122,7 @@ impl TimeChartStyle {
         plot_right_pad: 24.0,
         end_label_min_column: 56.0,
         end_label_max_ratio: 0.34,
+        max_aspect: 0.66,
         end_label_offset: 19.0,
         end_label_overhang: 4.0,
         end_label_art: 24.0,
@@ -4257,6 +4259,7 @@ impl TimeChartStyle {
             plot_right_pad: scale.px(d.plot_right_pad),
             end_label_min_column: scale.px(d.end_label_min_column),
             end_label_max_ratio: d.end_label_max_ratio,
+            max_aspect: d.max_aspect,
             end_label_offset: scale.px(d.end_label_offset),
             end_label_overhang: scale.px(d.end_label_overhang),
             end_label_art: scale.px(d.end_label_art),
@@ -4359,7 +4362,7 @@ impl TimeChartStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxRatio", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "followRestOpacity", "readoutPlotMin", "readoutFigureFont", "readoutNameFont", "stackFillOpacity", "stackEdge", "stackRule", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "endLabelFocusFont", "playheadRule", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
+        let t = r.family("timeChart", &["yAxisWidth", "xAxisHeight", "plotPadTop", "plotGap", "yTickCount", "tickFont", "tickInk", "grid", "baseline", "seriesStroke", "focusStroke", "endDotRadius", "endDotRing", "endLabelWidth", "endLabelHeight", "endLabelGap", "edgeFadePx", "focusAreaTopOpacity", "smallWidth", "smallHeight", "wideTickCount", "smallTickCount", "fixedTickCount", "fixedSmallTickCount", "yAxisMinWidth", "markerLane", "markerLaneSmall", "markerIcon", "markerTick", "markerTickSmall", "markerIconGap", "plotRightPad", "endLabelMinColumn", "endLabelMaxRatio", "maxAspect", "endLabelOffset", "endLabelOverhang", "endLabelArt", "endLabelInnerGap", "endLabelPad", "endLabelSample", "padTopRatio", "padBelowRatio", "minGapWidth", "gapLabelGap", "logStepRatios", "historyChunkCount", "sparsePointCount", "wheelZoomRatio", "minZoomCount", "dimOpacity", "followRestOpacity", "readoutPlotMin", "readoutFigureFont", "readoutNameFont", "stackFillOpacity", "stackEdge", "stackRule", "pairedDash", "pairedGap", "hoverHalo", "tickFade", "majorTickInk", "valueInk", "negativeValueInk", "nameInk", "missingInk", "tailMark", "markerMark", "markerLabelInk", "markRing", "crosshair", "endLabelFont", "endLabelFocusFont", "playheadRule", "bandOpacity", "bandAltOpacity", "bandTint", "bandRule", "thresholdRule", "thresholdStroke", "bandLabelFont", "bandLabelInk", "bandLabelPadX", "bandLabelPadY", "bandLabelMinHeight", "overlayStroke", "monthBarRatio", "monthBarMax", "monthBarMin", "monthPartialOpacity", "monthFoldCount", "monthFoldWidth", "monthFoldMin", "monthFoldRatio", "monthLabelGap", "monthHoverOpacity", "monthYearBarMax", "monthSoFarMin", "monthSoFarGap", "monthSoFarFont", "monthSoFarInk", "monthLegendNarrowCount", "monthYearFoldCount", "monthAxisRowCount", "leaderLine", "leaderMinGap", "leaderInset", "futureTint", "playbackRule", "playbackStroke", "otherPartMark", "partCount", "panelGap", "panelRowGap", "panelHeadHeight", "panelAxisHeight", "panelColumnCount", "panelNarrowCount", "panelNarrowWidth", "panelNameInk", "panelSampleGap", "leaderBendRatio", "leaderGap", "softTint", "softRatio", "ruleStroke", "ruleLabelGap", "fillInkDark", "fillInkLight", "showGrid", "showEndDots", "showEndLabels"])?;
         Ok(Self {
             y_axis_width: t.real("yAxisWidth")?,
             x_axis_height: t.real("xAxisHeight")?,
@@ -4395,6 +4398,7 @@ impl TimeChartStyle {
             plot_right_pad: t.real("plotRightPad")?,
             end_label_min_column: t.real("endLabelMinColumn")?,
             end_label_max_ratio: t.real("endLabelMaxRatio")?,
+            max_aspect: t.real("maxAspect")?,
             end_label_offset: t.real("endLabelOffset")?,
             end_label_overhang: t.real("endLabelOverhang")?,
             end_label_art: t.real("endLabelArt")?,
@@ -4529,7 +4533,7 @@ pub struct BarsStyle {
     pub section_height: f32,
     pub name_gap: f32,
     pub min_plot: f32,
-    pub plot_max_width: f32,
+    pub track_max_width: f32,
     pub min_bar: f32,
     pub bar_radius_cap_ratio: f32,
     pub value_inside_pad: f32,
@@ -4667,7 +4671,7 @@ impl BarsStyle {
         section_height: 20.0,
         name_gap: 10.0,
         min_plot: 40.0,
-        plot_max_width: 480.0,
+        track_max_width: 480.0,
         min_bar: 4.0,
         bar_radius_cap_ratio: 0.3333,
         value_inside_pad: 6.0,
@@ -4793,7 +4797,7 @@ impl BarsStyle {
             section_height: scale.px(d.section_height),
             name_gap: scale.px(d.name_gap),
             min_plot: scale.px(d.min_plot),
-            plot_max_width: scale.px(d.plot_max_width),
+            track_max_width: scale.px(d.track_max_width),
             min_bar: scale.px(d.min_bar),
             bar_radius_cap_ratio: d.bar_radius_cap_ratio,
             value_inside_pad: scale.px(d.value_inside_pad),
@@ -4889,7 +4893,7 @@ impl BarsStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankCueSize", "flagW", "flagH", "flagGap", "pairGap", "valueGap", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftRadius", "padBottom", "captionHeight", "axisHeight", "axisMinRowsCount", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "plotMaxWidth", "minBar", "barRadiusCapRatio", "valueInsidePad", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareBarHeight", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "otherPartMark", "stackedBarHeight", "stackedReadoutMinWidth", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "columnsBelow", "shortBelow", "pairedBarHeight", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedPlotLeast", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedOutline", "splitNarrowBelow", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitValueInset", "stackedPairNarrowBelow", "stackedPairBarHeight", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netBarHeight", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netGap", "artSize", "netArtSize", "nameSampleCount", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needTint", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "infoHeight", "infoFont", "valuePlacement", "showRankCues", "showRowRules", "showBaseline"])?;
+        let t = r.family("bars", &["padX", "padTop", "rowHeight", "barHeight", "barRadius", "rankCueSize", "flagW", "flagH", "flagGap", "pairGap", "valueGap", "baseline", "colour", "nameFont", "valueFont", "rankFont", "rankInk", "rankUpMark", "rankDownMark", "liftPlate", "liftShadow", "liftRadius", "padBottom", "captionHeight", "axisHeight", "axisMinRowsCount", "axisMinWidth", "sectionHeight", "nameGap", "minPlot", "trackMaxWidth", "minBar", "barRadiusCapRatio", "valueInsidePad", "orderedNamePad", "readoutNarrowBelow", "readoutMin", "readoutMax", "readoutMaxRatio", "readoutPartGap", "readoutShortfallGap", "readoutPad", "targetTick", "targetOverhang", "needFillOpacity", "shareNarrowBelow", "shareBarHeight", "shareReadout", "segmentGap", "segmentLabelMin", "segmentLabelPad", "segmentLabelFont", "shareTotalFont", "shareTotalMin", "otherPartMark", "stackedBarHeight", "stackedReadoutMinWidth", "stackedReadout", "headHeight", "headFont", "headInk", "sortedHeadInk", "headRule", "columnsBelow", "shortBelow", "pairedBarHeight", "pairedValue", "pairedValueNarrow", "pairedValueShort", "pairedRatio", "pairedPlotLeast", "pairedGap", "pairedGapShort", "swatch", "swatchShort", "swatchGap", "positiveInk", "pairedOutline", "splitNarrowBelow", "splitValueNarrow", "splitValue", "centreGap", "splitGap", "splitValueInset", "stackedPairNarrowBelow", "stackedPairBarHeight", "stackedPairReadoutNarrow", "stackedPairReadout", "stackedPairGap", "stackedPairOutline", "netBarHeight", "netColumn", "netColumnNarrow", "surplusMark", "shortageMark", "netGap", "artSize", "netArtSize", "nameSampleCount", "hoverBand", "selectedBand", "selectedEdge", "selectedEdgeMark", "primaryInk", "secondaryInk", "negativeInk", "missingInk", "measureMark", "negativeMark", "needTint", "missingMark", "trackGround", "rowRule", "grid", "netBaseline", "pairedDivider", "infoHeight", "infoFont", "valuePlacement", "showRankCues", "showRowRules", "showBaseline"])?;
         Ok(Self {
             pad_x: t.real("padX")?,
             pad_top: t.real("padTop")?,
@@ -4921,7 +4925,7 @@ impl BarsStyle {
             section_height: t.real("sectionHeight")?,
             name_gap: t.real("nameGap")?,
             min_plot: t.real("minPlot")?,
-            plot_max_width: t.real("plotMaxWidth")?,
+            track_max_width: t.real("trackMaxWidth")?,
             min_bar: t.real("minBar")?,
             bar_radius_cap_ratio: t.real("barRadiusCapRatio")?,
             value_inside_pad: t.real("valueInsidePad")?,
@@ -6439,6 +6443,7 @@ pub struct FlowStyle {
     pub label_min: f32,
     pub label_gap: f32,
     pub node_max_height: f32,
+    pub max_aspect: f32,
     pub flag_w: f32,
     pub flag_h: f32,
     pub flag_gap: f32,
@@ -6486,6 +6491,7 @@ impl FlowStyle {
         label_min: 14.0,
         label_gap: 6.0,
         node_max_height: 96.0,
+        max_aspect: 0.66,
         flag_w: 20.0,
         flag_h: 13.0,
         flag_gap: 6.0,
@@ -6533,6 +6539,7 @@ impl FlowStyle {
             label_min: scale.px(d.label_min),
             label_gap: scale.px(d.label_gap),
             node_max_height: scale.px(d.node_max_height),
+            max_aspect: d.max_aspect,
             flag_w: scale.px(d.flag_w),
             flag_h: scale.px(d.flag_h),
             flag_gap: scale.px(d.flag_gap),
@@ -6568,7 +6575,7 @@ impl FlowStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("flow", &["labelWidthMin", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "unfollowedOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark", "litEdgeMark"])?;
+        let t = r.family("flow", &["labelWidthMin", "nameMinWidth", "ribbonMinSpan", "ribbonCentredMinSpan", "ribbonMinRatio", "ribbonSpanRatio", "nodeBarWidth", "centreBarWidth", "nodeGap", "labelMin", "labelGap", "nodeMaxHeight", "maxAspect", "flagW", "flagH", "flagGap", "headerHeight", "bodyGap", "centreLabelHeight", "centreLabelGap", "ribbonMin", "missingRibbonHeight", "totalMarkWidth", "ribbonOpacity", "ribbonHoverOpacity", "othersOpacity", "unfollowedOpacity", "ribbonCurvature", "nameFont", "nameStrongFont", "tinyTopCount", "figureFont", "headerFont", "nameInk", "mutedInk", "figureInk", "headerInk", "missingInk", "nodeMark", "othersMark", "centreMark", "totalMark", "ribbonMark", "litEdgeMark"])?;
         Ok(Self {
             label_width_min: t.real("labelWidthMin")?,
             name_min_width: t.real("nameMinWidth")?,
@@ -6582,6 +6589,7 @@ impl FlowStyle {
             label_min: t.real("labelMin")?,
             label_gap: t.real("labelGap")?,
             node_max_height: t.real("nodeMaxHeight")?,
+            max_aspect: t.real("maxAspect")?,
             flag_w: t.real("flagW")?,
             flag_h: t.real("flagH")?,
             flag_gap: t.real("flagGap")?,
@@ -7638,6 +7646,7 @@ pub struct DetailsStyle {
     pub pane_width: f32,
     pub pane_least_width: f32,
     pub pane_least_height: f32,
+    pub pane_least_lines_count: u32,
     pub pad_x: f32,
     pub pad_y: f32,
     pub head_gap: f32,
@@ -7670,6 +7679,7 @@ impl DetailsStyle {
         pane_width: 360.0,
         pane_least_width: 280.0,
         pane_least_height: 140.0,
+        pane_least_lines_count: 3,
         pad_x: 14.0,
         pad_y: 12.0,
         head_gap: 8.0,
@@ -7702,6 +7712,7 @@ impl DetailsStyle {
             pane_width: scale.px(d.pane_width),
             pane_least_width: scale.px(d.pane_least_width),
             pane_least_height: scale.px(d.pane_least_height),
+            pane_least_lines_count: d.pane_least_lines_count,
             pad_x: scale.px(d.pad_x),
             pad_y: scale.px(d.pad_y),
             head_gap: scale.px(d.head_gap),
@@ -7731,11 +7742,12 @@ impl DetailsStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("details", &["paneWidth", "paneLeastWidth", "paneLeastHeight", "padX", "padY", "headGap", "artWidth", "artHeight", "rowArtWidth", "rowArtHeight", "swatchSize", "markGap", "valueGap", "rowGap", "ruleGap", "indent", "titleFont", "subFont", "labelFont", "valueFont", "panePlate", "headRule", "titleInk", "subInk", "labelInk", "valueInk", "positiveInk", "negativeInk"])?;
+        let t = r.family("details", &["paneWidth", "paneLeastWidth", "paneLeastHeight", "paneLeastLinesCount", "padX", "padY", "headGap", "artWidth", "artHeight", "rowArtWidth", "rowArtHeight", "swatchSize", "markGap", "valueGap", "rowGap", "ruleGap", "indent", "titleFont", "subFont", "labelFont", "valueFont", "panePlate", "headRule", "titleInk", "subInk", "labelInk", "valueInk", "positiveInk", "negativeInk"])?;
         Ok(Self {
             pane_width: t.real("paneWidth")?,
             pane_least_width: t.real("paneLeastWidth")?,
             pane_least_height: t.real("paneLeastHeight")?,
+            pane_least_lines_count: t.whole("paneLeastLinesCount")?,
             pad_x: t.real("padX")?,
             pad_y: t.real("padY")?,
             head_gap: t.real("headGap")?,

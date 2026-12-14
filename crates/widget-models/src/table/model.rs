@@ -1082,6 +1082,31 @@ impl TableModel {
         readings.peek().is_some() && readings.all(|cell| !cell.applies())
     }
 
+    pub fn constant(&self, column: usize) -> Option<usize> {
+        let look = self.look(column);
+        let worded = matches!(look.kind, Kind::Text | Kind::Who | Kind::Date | Kind::Status | Kind::Pair | Kind::Flags);
+        let counted = matches!(look.kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share);
+        if column == INFO + 1 || look.pinned || !(worded || counted) {
+            return None;
+        }
+        let zero = |cell: &TableCell| cell.value().is_some_and(Value::is_zero);
+        let mut rows = (0..self.rows.len()).filter(|&row| !self.rows.info(row).total && !self.heading(row));
+        let first = rows.next()?;
+        let cell = self.rows.cell(first, column);
+        if !cell.applies() || cell.unrecorded().is_some() || (counted && !zero(cell)) {
+            return None;
+        }
+        let mut others = 0;
+        for row in rows {
+            let other = self.rows.cell(row, column);
+            if if worded { other != cell } else { !zero(other) } {
+                return None;
+            }
+            others += 1;
+        }
+        (others > 0).then_some(first)
+    }
+
     pub fn unheld(&self, column: usize) -> Option<Vec<Reason>> {
         if let Some(reason) = &self.look(column).missing {
             return Some(vec![reason.clone()]);
