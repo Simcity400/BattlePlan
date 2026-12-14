@@ -881,7 +881,10 @@ fn the_host_learns_whether_a_widget_used_an_input_so_a_wheel_it_cannot_scroll_sc
     use dashboard_engine::page::Input;
     let kit = Kit::new();
     let (short, tall) = (Rect::new(0.0, 0.0, 640.0, 110.0), Rect::new(0.0, 400.0, 640.0, 900.0));
-    let mut page = Page::new(vec![placement("army-size", "table", short), placement("army-size", "race", tall)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let view = crate::tests::view("army-size", "table");
+    let every = view.options([("top".to_owned(), views::OptionValue::Count(None))]).unwrap();
+    let table = Placement { key: key(view, &every), view, options: every, rect: short };
+    let mut page = Page::new(vec![table, placement("army-size", "race", tall)], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let paused = clock(700.0, 0.0, false, 0);
     for request in page.requests(&paused) {
         page.deliver(Delivery { request, found: Found::Reading { shows: 700, quality: Quality::Exact, content: Content::Table(army_parts(700)) } });

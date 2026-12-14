@@ -719,7 +719,7 @@ fn equipment_and_ships_produced_drill_from_categories_to_designs_and_hold_what_h
     };
     let project_at = |options: &views::Options| project(options, &state, &Population::default(), &beside, BASE_HOUR);
     let labels = |m: &Valid<widget_models::bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
-    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
+    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().said();
 
     let top = project_at(&race.options([]).unwrap()).unwrap();
     assert_eq!(
@@ -932,7 +932,7 @@ fn equipment_produced_counts_rocket_site_output_as_its_lines_total_does_and_ship
         let sides = [models, Side::Read(countries_table()), Side::Without(Arc::from("no types"))];
         project(options, &empty, &Population::default(), &Beside::new(view.beside(), &sides), BASE_HOUR).unwrap()
     };
-    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
+    let total = |m: &Valid<widget_models::bars::BarsModel>| m.spec.0.total.as_ref().unwrap().said();
     let labels = |m: &Valid<widget_models::bars::BarsModel>| m.rows.columns().iter().filter(|c| c.key.starts_with("part:")).map(|c| c.label.to_string()).collect::<Vec<_>>();
 
     let delivered = "5:1:1200000";

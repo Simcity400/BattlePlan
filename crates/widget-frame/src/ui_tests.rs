@@ -1779,6 +1779,9 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         ("ranked", |out| {
             out.ranked(widget_core::out::Ranked { row: Key::of("m"), with: (None, None), place: 2, enter: Some(90.0), leave: Some(90.0), up: Key::of("up"), down: Key::of("down"), tie: None });
         }),
+        ("ordered", |out| {
+            out.ordered(widget_core::out::Ranked { row: Key::of("o"), with: (None, None), place: 3, enter: None, leave: None, up: Key::of("o-up"), down: Key::of("o-down"), tie: None });
+        }),
         ("length", |out| out.length(Key::of("m"), Tween::new(30.0, 40.0))),
         ("eased", |out| {
             out.eased(widget_core::out::Eased::rect(Key::of("eased"), Key::of("m"), Tween::new(Rect::new(0.0, 0.0, 10.0, 5.0), Rect::new(0.0, 0.0, 20.0, 5.0))));
