@@ -722,6 +722,25 @@ fn a_shared_rank_reads_as_a_tie_in_the_hover() {
     let l = layout_of(&Kit::new(), &m, None, 600.0, 300.0);
     let drawn = |key: &str| texts(&l, key).into_iter().find(|t| t.len() == 1 || (t.starts_with('=') && t[1..].chars().all(|c| c.is_ascii_digit())));
     assert_eq!([drawn("A"), drawn("B"), drawn("D")], [Some("1".to_owned()), Some("=2".to_owned()), Some("4".to_owned())], "and the row reads its rank as the card does");
+
+    let hour = |c: i64| {
+        let mut b = BarsBuilder::race(1, "States", Format::Integer);
+        b.sorted(Direction::Descending).ranked();
+        for (k, v) in [("A", 50), ("B", 44), ("C", c), ("D", 10)] {
+            b.row(k, who(k, 0), known(v));
+        }
+        b.build().unwrap()
+    };
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut p = panel(&kit, (600.0, 300.0));
+    p.set_model(hour(44), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.set_model(hour(40), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let drawn = |key: &str| texts(l, key).into_iter().find(|t| t.len() == 1 || (t.starts_with('=') && t[1..].chars().all(|c| c.is_ascii_digit())));
+    assert_eq!([drawn("B"), drawn("C")], [Some("2".to_owned()), Some("3".to_owned())], "a row whose tie ends with its neighbour's move reads its own rank again, though its own figures did not change");
 }
 
 #[test]

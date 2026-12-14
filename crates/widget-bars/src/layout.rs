@@ -848,7 +848,7 @@ impl Reuse<'_> {
         let p = &self.rows[j];
         let Some(before) = at(&self.model.rows, p.index, key) else { return Taken::Nothing };
         let now = (t, i);
-        let shaped = p.height == height && p.last == last;
+        let shaped = p.height == height && p.last == last && crate::facts::tied(&self.model.rows, cols, p.index) == crate::facts::tied(t, cols, i);
         if row_stamp(now, Some((before, p.head_stamp)), Some(&cols.head), shaped) != p.head_stamp {
             return Taken::Nothing;
         }

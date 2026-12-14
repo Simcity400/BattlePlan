@@ -371,7 +371,7 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
         let d = draw(&kit, &m, None, &ChartState::default(), width, 320.0);
         let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line");
         assert_eq!(label("ITA").value.width, cx.shape("2.96M", scene_style::TypeRole::Data, None).width, "at {width} px the end label prints 2.96M, not 2,961,060");
-        assert_eq!(label("ENG").value.width, cx.shape("0.90M", scene_style::TypeRole::Data, None).width, "and 0.90M for 905,120: the set of end labels reads at one scale");
+        assert_eq!(label("ENG").value.width, cx.shape("905K", scene_style::TypeRole::Data, None).width, "and 905K for 905,120: each label takes its own suffix");
         assert!(label("ITA").printed.contains("2,961,060"), "the spoken figure stays exact: {}", label("ITA").printed);
         for e in &d.layout.labels {
             if let Some(n) = &e.name {

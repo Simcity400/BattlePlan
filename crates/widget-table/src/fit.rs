@@ -279,6 +279,25 @@ pub(crate) fn printed(text: &widget_core::format::Formatted, value: Option<&widg
     }
 }
 
+pub(crate) fn compared(model: &TableModel, column: usize) -> std::ops::Range<usize> {
+    let (columns, look) = (model.columns(), |c: usize| model.look(c));
+    let unit = |c: usize| look(c).unit.clone().filter(|u| !u.trim().is_empty());
+    let alike = |a: usize, b: usize| look(a).kind == Kind::Figure && look(b).kind == Kind::Figure && columns[a].format == columns[b].format && unit(a).is_some() && unit(a) == unit(b);
+    let mut range = column..column + 1;
+    while range.start > 0 && alike(range.start - 1, column) {
+        range.start -= 1;
+    }
+    while range.end < columns.len() && alike(range.end, column) {
+        range.end += 1;
+    }
+    range
+}
+
+fn ladder(model: &TableModel, column: usize) -> Vec<Shared> {
+    let values: Vec<widget_core::Fixed> = compared(model, column).flat_map(|c| column_values(model, c)).collect();
+    set_forms(&values, &model.columns()[column].format)
+}
+
 fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compact, sorted): (f32, bool, bool), was: Option<Shared>, cx: &Ctx<'_>) -> Shared {
     let st = &cx.styles.table;
     let figure = cx.ty(if sorted { TypeRole::FigureStrong } else { st.figure_font });
@@ -288,14 +307,36 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| (item.text().clone(), item.value().cloned())))
         .collect();
     let widest = |form: &Shared| items.iter().map(|(text, value)| cx.text.width(&printed(text, value.as_ref(), format, form), &figure)).fold(0.0, f32::max);
-    let values: Vec<widget_core::Fixed> = column_values(model, column).collect();
-    let forms = set_forms(&values, format);
-    let first = if compact { forms.iter().position(Shared::compacted).unwrap_or(0) } else { 0 };
+    let forms = ladder(model, column);
+    let first = match forms.iter().position(Shared::compacted).filter(|_| compact) {
+        Some(short) if widest(&forms[0]) > widest(&forms[short]) + 0.5 => short,
+        _ => 0,
+    };
     let fitting = |margin: f32, upto: usize| (first..upto).find(|&k| widest(&forms[k]) + margin <= room);
     let fits = fitting(0.0, forms.len()).unwrap_or(forms.len() - 1);
     let held = was.and_then(|w| forms.iter().position(|f| *f == w)).filter(|&k| k > fits && k >= first);
     let digit = cx.text.width("0", &figure);
     forms[held.map_or(fits, |k| fitting(digit, k).unwrap_or(k))]
+}
+
+fn one_form_per_comparison(model: &TableModel, placed: &[usize], sorted: Option<usize>, cols: &mut [Col], cx: &Ctx<'_>) {
+    for at in 0..cols.len() {
+        let group = compared(model, cols[at].column);
+        if group.len() < 2 || model.look(cols[at].column).kind != Kind::Figure {
+            continue;
+        }
+        let forms = ladder(model, cols[at].column);
+        let place = |form: &Shared| forms.iter().position(|f| f == form).unwrap_or(0);
+        let Some(shared) = cols.iter().filter(|c| group.contains(&c.column)).map(|c| c.form).max_by_key(|f| place(f)) else { continue };
+        let col = &mut cols[at];
+        if col.form != shared {
+            col.form = shared;
+            col.compact |= shared.compacted();
+            if col.bars {
+                col.slot = figure_slot(model, col.column, placed, &shared, sorted == Some(col.column), cx);
+            }
+        }
+    }
 }
 
 fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Shared, sorted: bool, cx: &Ctx<'_>) -> f32 {
@@ -889,5 +930,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form, slot });
         x += width;
     }
+    one_form_per_comparison(model, placed, sorted, &mut cols, cx);
     Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, natural: wish, room: width, stacked: Vec::new(), anchor: None }
 }

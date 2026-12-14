@@ -580,7 +580,28 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
-    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8.0K".to_owned()]], "a compacted column shows one scale and one count of decimals for every row");
+    assert_eq!(compact, [vec!["24,659".to_owned()], vec!["16,984".to_owned()], vec!["8,000".to_owned()]], "where the short form is no narrower than the whole figures, the column stays whole");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("type", "Equipment").pinned().id();
+    let held = t.figure("held", "In Divisions", Format::Integer).unit("Items").id();
+    let needed = t.figure("needed", "Needed", Format::Integer).unit("Items").id();
+    t.sort(held, Direction::Descending);
+    for (key, h, n) in [("inf", 96_031, 96_200), ("sup", 2_073, 2_080), ("art", 2_177, 2_184), ("aa", 128, 140)] {
+        t.row(key).who(name, Who::named("Support Equipment")).value(held, known(h)).value(needed, known(n));
+    }
+    let stock = t.build().unwrap().into_model();
+    for width in [220.0, 260.0, 320.0, 600.0] {
+        let l = draw(&kit, &stock, None, &TableState::default(), body(width, 300.0)).layout;
+        let pair = |key: &str| shown(&l, key);
+        let sup = pair("sup");
+        if sup.len() == 2 {
+            assert_ne!(sup[0], sup[1], "at {width} px have and need never print alike while they differ: {sup:?}");
+            let decimals = |t: &str| t.split_once('.').map_or(0, |(_, f)| f.chars().take_while(char::is_ascii_digit).count());
+            assert_eq!(decimals(&sup[0]), decimals(&sup[1]), "at {width} px compared columns share one form: {sup:?}");
+        }
+        assert!(pair("aa").iter().all(|t| !t.contains('K')), "at {width} px a figure under a thousand stays whole: {:?}", pair("aa"));
+    }
 
     let mut t = TableBuilder::new(1);
     let name = t.who("giver", "Giver").pinned().id();

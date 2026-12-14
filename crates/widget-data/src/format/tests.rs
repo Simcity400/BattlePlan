@@ -965,7 +965,7 @@ fn a_set_of_figures_shown_together_shares_one_precision_and_one_compaction() {
 }
 
 #[test]
-fn a_set_shown_together_is_whole_while_it_fits_else_compact_at_one_scale_with_shared_decimals() {
+fn a_set_shown_together_is_whole_while_it_fits_else_each_figure_takes_its_own_suffix_with_shared_decimals() {
     let print = |values: &[f64], format: &Format, form: usize| -> Vec<String> {
         let values: Vec<Fixed> = values.iter().map(|x| f(*x)).collect();
         let forms = set_forms(&values, format);
@@ -985,19 +985,22 @@ fn a_set_shown_together_is_whole_while_it_fits_else_compact_at_one_scale_with_sh
     assert_eq!(print(&[12.0, 415.0], &Format::Amount, 0), ["12", "415"], "a set that needs no decimal shows none");
     assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), 0), ["60.3%", "43.0%"], "a percentage column reads at one precision");
     assert_eq!(compact(&[3_700.0, 3_520.0], &Format::Integer), ["3.70K", "3.52K"], "compact figures share their decimals, trailing zeros kept");
-    assert_eq!(compact(&[13_400.0, 181.0, 9_700.0], &Format::Integer), ["13.40K", "0.18K", "9.70K"], "every figure takes the largest's scale, and the smallest keeps two significant digits");
-    assert_eq!(compact(&[54_887.0, 4_870.0], &Format::Integer), ["54.8K", "4.8K"], "never 54,887 beside 4.87K");
+    assert_eq!(compact(&[13_400.0, 181.0, 9_700.0], &Format::Integer), ["13.4K", "181", "9.7K"], "a figure under a thousand stays whole, and the compacted ones share as many decimals as one needs");
+    assert_eq!(compact(&[1_963.0, 840.0], &Format::Integer), ["1.96K", "840"], "never 0.84K");
+    assert_eq!(compact(&[3_830_000.0, 506_000.0], &Format::Integer), ["3.83M", "506K"], "each figure takes its own suffix");
+    assert_eq!(compact(&[5_000.0, 2_000.0, 1_940.0, 372.0, 58.0, 3.0], &Format::Integer), ["5.00K", "2.00K", "1.94K", "372", "58", "3"], "no small figure is lost to <0.01M");
+    assert_eq!(compact(&[54_887.0, 4_870.0], &Format::Integer), ["54.88K", "4.87K"], "never 54,887 beside 4.87K");
     assert_eq!(compact(&[1_000.0, 1_000.0, 2_500.0], &Format::Integer), ["1.0K", "1.0K", "2.5K"], "a compact set shows only the decimals some figure needs");
     assert_eq!(compact(&[1_000.0, 3_000.0], &Format::Integer), ["1K", "3K"], "and none when every figure is round");
-    assert_eq!(compact(&[15_681.0, 11_677.0, 4_295.0, 840.0], &Format::Integer), ["15.68K", "11.67K", "4.29K", "0.84K"], "each figure is cut toward zero from its own value at the set's decimals, never padded from a shorter form (15.60K)");
+    assert_eq!(compact(&[15_681.0, 11_677.0, 4_295.0, 840.0], &Format::Integer), ["15.68K", "11.67K", "4.29K", "840"], "each figure is cut toward zero from its own value at the set's decimals, never padded from a shorter form (15.60K)");
     assert_eq!(compact(&[1_500.0, -2_250.0, 0.0], &Format::Number(number(0).signed())), ["+1.50K", "\u{2212}2.25K", "0"], "signs survive and a zero stays 0");
     let fixed: Vec<Fixed> = [13_400.0, 181.0].iter().map(|x| f(*x)).collect();
     let forms = set_forms(&fixed, &Format::Integer);
     let fewer: Vec<String> = fixed.iter().map(|v| format_shared(*v, &Format::Integer, forms.last().unwrap()).unwrap()).collect();
-    assert_eq!(fewer, ["13.4K", "0.1K"], "fewer decimals keep the one scale and stop before the smallest figure loses its last digit");
+    assert_eq!(fewer, ["13K", "181"], "a narrower form drops a decimal from every compacted figure at once and never touches a figure under a thousand");
     let wide: Vec<Fixed> = [194_632.0, 2_733.0, 762.0].iter().map(|x| f(*x)).collect();
     let forms = set_forms(&wide, &Format::Integer);
     let first = forms.iter().find(|form| form.compacted()).unwrap();
-    assert_eq!(wide.iter().map(|v| format_shared(*v, &Format::Integer, first).unwrap()).collect::<Vec<_>>(), ["194.6K", "2.7K", "0.7K"], "the largest figure keeps at most four significant digits, so the short form is shorter");
+    assert_eq!(wide.iter().map(|v| format_shared(*v, &Format::Integer, first).unwrap()).collect::<Vec<_>>(), ["194.6K", "2.7K", "762"], "the largest figure of a suffix keeps at most four significant digits, so the short form is shorter");
     assert!(set_forms(&[f(12.0), f(850.0)], &Format::Integer).iter().all(|form| !form.compacted()), "nothing reaches a thousand, so nothing is compacted");
 }
