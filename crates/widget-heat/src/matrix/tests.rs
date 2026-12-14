@@ -1692,3 +1692,24 @@ fn a_flag_that_stands_alone_names_its_country_when_its_picture_fails() {
     unnamed.rebuild(&kit.cx(), Fades::NONE);
     assert!(unnamed.scene().painted_bounds(row_tag).is_some(), "a row whose flag stands alone needs its tag too");
 }
+
+#[test]
+fn a_cells_card_flags_both_countries_of_the_reverse_direction() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer).unit("Casualties"));
+    let keys = ["GER#1", "SOV#3"];
+    for (i, k) in keys.iter().enumerate() {
+        b.column(k, head(k, i).short(&k[..3]));
+    }
+    for (i, k) in keys.iter().enumerate() {
+        let to = keys[1 - i];
+        let _ = b.row(k, head(k, i).short(&k[..3])).cell(to, Entry::value(known(10))).fact_value(to, &format!("{to} \u{2192} {k}"), known(7), Format::Integer);
+    }
+    let model = b.build().unwrap();
+    let p = panel_of(model.clone(), (900.0, 420.0), &cx);
+    let tip = crate::matrix::family::tooltip(&model, p.layout().unwrap(), &MatrixTarget::Cell(RowKey::from("GER#1"), "SOV#3".into())).unwrap();
+    let back = tip.rows.iter().find(|r| r.label == "SOV#3 \u{2192} GER#1").expect("the card says the reverse direction");
+    let short = |a: &Option<widget_core::Art>| a.as_ref().map(|a| a.short.to_string());
+    assert_eq!((short(&back.art), short(&back.pair_art)), (Some("SOV".to_owned()), Some("GER".to_owned())), "the reverse direction names its countries with their flags, as the title does");
+}

@@ -177,6 +177,8 @@ impl Seen {
 
 pub const CLICK: &str = "Click";
 
+pub const PAIR: &str = " \u{2192} ";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Click {
     OverTime,

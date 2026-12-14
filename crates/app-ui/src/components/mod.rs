@@ -1196,7 +1196,7 @@ fn hovered_column(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Re
     })
 }
 
-const PAIR: &str = " \u{2192} ";
+use widget_core::tooltip::PAIR;
 const LIST_ITEM_WORDS: usize = 6;
 
 fn fit_list(text: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
@@ -1363,7 +1363,21 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         (Some(_), Some(_), Some((a, b))) => natural(a, title_role) + natural(PAIR.trim(), title_role) + natural(b, title_role) + c.tooltip_row_flag_width * 2.0 + c.tooltip_head_gap * 4.0 + padding.x * 2.0,
         _ => 0.0,
     };
-    let outer = c.tooltip_max_width.max(pair_line).min(viewport.width() - c.popover_edge - c.popover_edge);
+    let row_pairs = lines
+        .iter()
+        .filter(|row| !matches!(&row.value, TipValue::Text(said) if said.contains(PAIR)))
+        .filter_map(|row| match (&row.art, &row.pair_art, row.label.split_once(PAIR)) {
+            (Some(_), Some(_), Some((a, b))) => {
+                let role = if row.strong { c.tooltip_value_font } else { c.tooltip_font };
+                let (text, value_role, _) = tip_value(c, &row.value, row.tone, shared_partial);
+                let indent = if row.indent { c.tooltip_swatch_size + c.tooltip_mark_gap } else { 0.0 };
+                let value = if text.is_empty() { 0.0 } else { c.tooltip_value_gap + natural(&text, value_role) };
+                Some(indent + natural(a, role) + natural(PAIR.trim(), role) + natural(b, role) + c.tooltip_row_flag_width * 2.0 + c.tooltip_mark_gap * 4.0 + value + padding.x * 2.0)
+            }
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    let outer = c.tooltip_max_width.max(pair_line).max(row_pairs).min(viewport.width() - c.popover_edge - c.popover_edge);
     let inner = (outer - padding.x - padding.x).max(0.0);
     let keyed = tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()).map_or(0.0, |chord| {
         let caps = chrome_controls::metrics::keycap(c, chrome_controls::Density::Menu);
@@ -1487,6 +1501,51 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                                 m.column(0.0, |m| {
                                     m.label(&row.label, role, ink, false);
                                     pair_line(m);
+                                });
+                            }
+                        });
+                        continue;
+                    }
+                    let pair_label = match (&row.art, &row.pair_art, row.label.split_once(PAIR)) {
+                        (Some(from), Some(to), Some((a, b))) => {
+                            let (fw, fh) = (c.tooltip_row_flag_width, c.tooltip_row_flag_height);
+                            let room = (inner - if row.indent { c.tooltip_swatch_size + c.tooltip_mark_gap } else { 0.0 }).max(0.0);
+                            let width = fw + fw + natural(a, role) + natural(PAIR.trim(), role) + natural(b, role) + c.tooltip_mark_gap * 4.0;
+                            (width <= room).then(|| (from.clone(), a.to_owned(), to.clone(), b.to_owned(), fw, fh, room, width))
+                        }
+                        _ => None,
+                    };
+                    if let Some((from, a, to, b, fw, fh, room, width)) = &pair_label {
+                        let hour = tip.row_hour(row).map(widget_core::date::format_date_time);
+                        let one_line = text.is_empty() || width + c.tooltip_value_gap + natural(&text, value_role) <= *room;
+                        let pair_line = |m: &mut crate::menu::build::Menu<'_>| {
+                            m.row(c.tooltip_mark_gap, |m| {
+                                m.flag(from.clone(), *fw, *fh);
+                                m.text(a, role, ink);
+                                m.text(PAIR.trim(), role, c.overlay_quiet_ink);
+                                m.flag(to.clone(), *fw, *fh);
+                                m.text(b, role, ink);
+                            });
+                        };
+                        let value = |m: &mut crate::menu::build::Menu<'_>| {
+                            if !text.is_empty() {
+                                m.lines(&text, value_role, value_ink, c.tooltip_value_lines_count as usize);
+                            }
+                            if let Some(hour) = &hour {
+                                m.text(hour, TypeRole::Label, c.overlay_quiet_ink);
+                            }
+                        };
+                        m.row(c.tooltip_mark_gap, |m| {
+                            if row.indent {
+                                m.space_x(c.tooltip_swatch_size);
+                            }
+                            if one_line {
+                                m.boxed(taffy::Style { flex_grow: 1.0, ..crate::menu::build::column(0.0) }, pair_line);
+                                m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_END, ..crate::menu::build::column(0.0) }, value);
+                            } else {
+                                m.column(0.0, |m| {
+                                    pair_line(m);
+                                    value(m);
                                 });
                             }
                         });
@@ -1846,6 +1905,20 @@ mod tests {
         assert_eq!(sheet.laid.items.iter().filter(|placed| matches!(placed.kind, crate::menu::Kind::Art { .. })).count(), 2, "with a flag before each name, and no heading flag");
         let list = texts.iter().find(|text| text.starts_with("Electrolux")).expect("the list is drawn");
         assert!(list.contains(" +") && !list.contains("Other designs"), "a list too long for one line names what fits and counts the rest: {list}");
+
+        let mut back = widget_core::TipRow::new("Protektorat B\u{f6}hmen-M\u{e4}hren \u{2192} United States", TipValue::Figure("17,351".into())).art(Some(flag("BOH")));
+        back.pair_art = Some(flag("USA"));
+        let reverse = Tooltip::new("United States \u{2192} Protektorat B\u{f6}hmen-M\u{e4}hren", Some(100), vec![widget_core::TipRow::new("Casualties", TipValue::Figure("73,653".into())), back], scene_marks::Rect::new(100.0, 300.0, 400.0, 322.0));
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("reverse card"), &reverse, anchor, within, Some(egui::pos2(200.0, 310.0))));
+            out.textures_delta.clear();
+        }
+        let sheet = crate::menu::sheets(&ctx).into_iter().find(|sheet| sheet.id == egui::Id::new("reverse card")).expect("the card is drawn");
+        let placed = |words: &str| sheet.laid.items.iter().find(|placed| matches!(&placed.kind, crate::menu::Kind::Text { text, .. } if text == words)).unwrap_or_else(|| panic!("{words} is laid out"));
+        let (from, to, value) = (placed("Protektorat B\u{f6}hmen-M\u{e4}hren"), placed("United States"), placed("17,351"));
+        assert!((from.rect.y0 - to.rect.y0).abs() < 1.0 && to.rect.x0 > from.rect.x1 && value.rect.x0 > to.rect.x1 && (value.rect.y0 - to.rect.y0).abs() < 2.0, "a pair that labels a row reads on one line before its value: {:?} {:?} {:?}", from.rect, to.rect, value.rect);
+        let flags: Vec<_> = sheet.laid.items.iter().filter(|placed| matches!(placed.kind, crate::menu::Kind::Art { .. })).collect();
+        assert!(flags.len() == 2 && flags[0].rect.x1 <= from.rect.x0 && flags[1].rect.x1 <= to.rect.x0 && flags[1].rect.x0 >= from.rect.x1, "with a flag before each name: {flags:?}");
     }
 
     #[test]

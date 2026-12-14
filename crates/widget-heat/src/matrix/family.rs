@@ -401,6 +401,13 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             } else {
                 std::iter::once(cell.tip(&label)).chain(facts::cell_tips(model, i, c)).collect()
             };
+            let mut rows = rows;
+            if let (Some(from), Some(back)) = (to.art, rf.head.art) {
+                let reverse = format!("{} \u{2192} {}", to.name.drawn, rf.head.name.drawn);
+                for r in rows.iter_mut().filter(|r| r.label == reverse) {
+                    (r.art, r.pair_art) = (Some(from.clone()), Some(back.clone()));
+                }
+            }
             let title = format!("{} \u{2192} {}", rf.head.name.drawn, to.name.drawn);
             (title, rows, layout.cell_rect(model, row, c)?, to.art.filter(|_| !cell.own))
         }
