@@ -606,17 +606,20 @@ fn line_look(model: &TimeChartModel, paints: &Paints, key: &RowKey, state: &Char
     let lit = lit(state);
     let fill = spec.followed.as_ref() == Some(key) || lit == Some(key);
     let top = lit.map_or_else(|| spec.emphasis && followed(model, key), |active| active == key);
+    let resting = lit.is_none() && !top && spec.emphasis && spec.form == Form::Lines && spec.followed.as_ref().is_some_and(|f| model.has_line(f));
     let width = cx.stroke(if top {
         st.focus_stroke
     } else if spec.form != Form::Lines && role == Role::Ceiling {
         st.overlay_stroke
+    } else if resting {
+        st.rest_stroke
     } else {
         st.series_stroke
     });
     let mut opacity = 1.0;
     if lit.is_some_and(|f| f != key) {
         opacity *= st.dim_opacity;
-    } else if lit.is_none() && !top && spec.emphasis && spec.form == Form::Lines && spec.followed.as_ref().is_some_and(|f| model.has_line(f)) {
+    } else if resting {
         opacity *= st.follow_rest_opacity;
     }
     let area = spec.area && !matches!(role, Role::Ceiling | Role::Comparison) && (spec.followed.is_none() || fill);

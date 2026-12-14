@@ -805,7 +805,9 @@ fn set_compact(values: &[Fixed], format: &Format) -> Option<(Shared, u8)> {
     let (exp, _, letter) = COMPACT_TIERS.into_iter().find(|(_, least, _)| largest >= *least)?;
     let tier = usize::try_from(exp).unwrap_or(0);
     let showing = |digits: usize, significant: usize| if digits > tier { significant.saturating_sub(digits - tier) } else { tier - digits + significant };
-    let decimals = showing(largest, SET_SIGNIFICANT).max(showing(smallest, SMALL_SIGNIFICANT)).min(showing(largest, MOST_SIGNIFICANT)).min(usize::from(MAX_DISPLAY_DECIMALS));
+    let wanted = showing(largest, SET_SIGNIFICANT).max(showing(smallest, SMALL_SIGNIFICANT)).min(showing(largest, MOST_SIGNIFICANT)).min(usize::from(MAX_DISPLAY_DECIMALS));
+    let needed = |decimals: usize| magnitudes.iter().any(|m| m.clone().shifted(-exp).cut(decimals).fraction.ends_with(|c: char| c != '0'));
+    let decimals = (0..=wanted).rev().find(|&d| d == 0 || needed(d)).unwrap_or(0);
     let least = showing(smallest, 1).min(decimals);
     let narrow = |n: usize| u8::try_from(n).unwrap_or(MAX_DISPLAY_DECIMALS);
     Some((Shared { decimals: Some(narrow(decimals)), compact: true, tier: Some((exp, letter)), padded: false }, narrow(least)))

@@ -987,6 +987,8 @@ fn a_set_shown_together_is_whole_while_it_fits_else_compact_at_one_scale_with_sh
     assert_eq!(compact(&[3_700.0, 3_520.0], &Format::Integer), ["3.70K", "3.52K"], "compact figures share their decimals, trailing zeros kept");
     assert_eq!(compact(&[13_400.0, 181.0, 9_700.0], &Format::Integer), ["13.40K", "0.18K", "9.70K"], "every figure takes the largest's scale, and the smallest keeps two significant digits");
     assert_eq!(compact(&[54_887.0, 4_870.0], &Format::Integer), ["54.8K", "4.8K"], "never 54,887 beside 4.87K");
+    assert_eq!(compact(&[1_000.0, 1_000.0, 2_500.0], &Format::Integer), ["1.0K", "1.0K", "2.5K"], "a compact set shows only the decimals some figure needs");
+    assert_eq!(compact(&[1_000.0, 3_000.0], &Format::Integer), ["1K", "3K"], "and none when every figure is round");
     assert_eq!(compact(&[1_500.0, -2_250.0, 0.0], &Format::Number(number(0).signed())), ["+1.50K", "\u{2212}2.25K", "0"], "signs survive and a zero stays 0");
     let fixed: Vec<Fixed> = [13_400.0, 181.0].iter().map(|x| f(*x)).collect();
     let forms = set_forms(&fixed, &Format::Integer);

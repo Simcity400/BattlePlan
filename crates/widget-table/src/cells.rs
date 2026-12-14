@@ -459,9 +459,8 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let later = cc.later(n, f.bar.is_some());
         let colour = match f.mark {
             None | Some(Tone::Accent) => cc.ink(st.behind_bar_mark),
-            Some(tone) => cc.fill_tone(tone),
-        }
-        .with_alpha(st.behind_bar_opacity);
+            Some(tone) => cc.fill_tone(tone).with_alpha(st.behind_bar_opacity),
+        };
         let end = (right_edge - cc.col.slot - st.bar_gap).floor();
         let span = (end - left).clamp(0.0, st.behind_bar_max_width);
         if span >= st.track_min_width {
