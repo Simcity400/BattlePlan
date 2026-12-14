@@ -2074,8 +2074,8 @@ fn an_event_is_a_diamond_the_axis_starts_just_before_the_first_bar_and_a_tone_li
     assert_eq!(war.points.len(), 1, "the capitulation is one diamond on the war's row");
     assert!(matches!(war.points[0].marks.as_slice(), [Mark::Own(Some(TimelineTarget::Run(..))), Mark::Diamond { .. }]), "the diamond is the event's own hit");
     let rule = war.live.iter().find_map(|mk| if let Mark::Rect { ink, rect, .. } = mk { Some((*ink, rect.from.height())) } else { None }).unwrap();
-    assert_ne!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's bar is a neutral rule, never its lead's colour");
-    assert!(rule.1 < kit.styles.timeline.bar_height);
+    assert_eq!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's painted run keeps its colour");
+    assert!(rule.1 < kit.styles.timeline.bar_height, "and draws as a rule thinner than a lane's bar");
     let member = d.layout.placed(&RowKey::from("member")).unwrap();
     let ink = member.live.iter().find_map(|mk| if let Mark::Rect { ink, .. } = mk { Some(*ink) } else { None }).unwrap();
     assert!(ink.a() < Paint::Series(0).resolve(&kit.tokens).a(), "a light tone draws an open run lighter");
