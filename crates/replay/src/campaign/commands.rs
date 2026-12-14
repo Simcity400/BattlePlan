@@ -276,8 +276,8 @@ fn index_pieces_clips_timelines_and_names_players_by_shared_rules() {
         },
     ];
     let pieces = vec![
-        LinePiece { segment: 10, first_hour: 100, last_hour: 102, declared: 100 },
-        LinePiece { segment: 11, first_hour: 102, last_hour: 102, declared: 102 },
+        LinePiece { segment: 10, first_hour: 100, last_hour: 102, declared: 100, shares_first: false },
+        LinePiece { segment: 11, first_hour: 102, last_hour: 102, declared: 102, shares_first: false },
     ];
     let idx = index_line(&[session()], &controls, &pieces, 11, || Ok(())).unwrap();
     assert!(idx.analysis.recorded);

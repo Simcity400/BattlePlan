@@ -1301,7 +1301,10 @@ fn resolve_tracks(
         }
         let mut stretches: Vec<Piece> = Vec::with_capacity(track.line.stretches.len());
         let mut previous: Option<&recording::Stretch> = None;
-        for stretch in track.line.stretches.iter() {
+        for (index, stretch) in track.line.stretches.iter().enumerate() {
+            if stretch.first > stretch.last && track.line.readings_from(index) == stretch.last {
+                continue;
+            }
             if stretch.first > stretch.last || previous.is_some_and(|before| stretch.first <= before.last) {
                 return Err(PlanError::InvalidStretch {
                     track: track.id,
@@ -1721,6 +1724,26 @@ mod tests {
             .map(|pair| Join { hour: pair[1].first, parent: pair[0].run, child: pair[1].run, carried: false, rereads: false })
             .collect();
         Line { id: LineId(id), stretches: stretches.into(), joins: joins.into() }
+    }
+
+    #[test]
+    fn a_session_holding_only_the_hour_it_read_again_leaves_the_history_exportable() {
+        let mut held = track(1, 0, &[(0, 0, 10), (2, 11, 20)]);
+        let stretch = |run: u32, first, last| Stretch { run: RunId(run), first, last };
+        held.line = Line {
+            id: LineId(1),
+            stretches: vec![stretch(0, 0, 10), stretch(1, 11, 10), stretch(2, 11, 20)].into(),
+            joins: vec![
+                Join { hour: 10, parent: RunId(0), child: RunId(1), carried: true, rereads: true },
+                Join { hour: 11, parent: RunId(1), child: RunId(2), carried: true, rereads: false },
+            ]
+            .into(),
+        };
+        let (resolved, _) = resolve_tracks(vec![held]).expect("the empty stretch of a session that held only the hour it read again is no invalid stretch");
+        assert_eq!(resolved[0].stretches.iter().map(|piece| (piece.first, piece.last, piece.joined)).collect::<Vec<_>>(), [(0, 10, false), (11, 20, true)]);
+        let mut broken = track(2, 0, &[(0, 0, 10)]);
+        broken.line = Line { id: LineId(2), stretches: vec![stretch(0, 0, 10), stretch(1, 12, 11)].into(), joins: Vec::new().into() };
+        assert!(matches!(resolve_tracks(vec![broken]), Err(PlanError::InvalidStretch { .. })), "an empty stretch no join explains is still refused");
     }
 
     fn track(id: u64, offset: i32, stretches: &[(u32, i32, i32)]) -> SourceTrack {

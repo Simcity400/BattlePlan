@@ -1064,7 +1064,7 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
     let (total, mut found) = match &ask.filter {
         Some(filter) => {
             let known = match filter.values() {
-                [_] => Some(counted(reader, line, generation, form, &births, &standings, hour, filter)?),
+                [_] if births.iter().all(|(stretch, _)| stretch.first <= stretch.last) => Some(counted(reader, line, generation, form, &births, &standings, hour, filter)?),
                 _ => None,
             };
             filtered(reader, line, generation, form, &births, hour, ask, filter, known, include_children)?
@@ -1146,7 +1146,10 @@ fn apply_children(reader: &Reader, line: &Line, generation: &Generation, form: &
             let end = (start + SCANNED).min(rows.end);
             let held: LogAt = {
                 let mut batch = reader.batch(generation);
-                let slot = batch.log(&at_hour, table, start..end);
+                let slot = match line.stretches.iter().position(|held| held == stretch).filter(|_| stretch.first > stretch.last) {
+                    Some(index) => batch.line_log(&at_of(reader, line, hour), table, index, start..end),
+                    None => batch.log(&at_hour, table, start..end),
+                };
                 batch.run(None).take(slot)?
             };
             for index in 0..held.rows.len() {

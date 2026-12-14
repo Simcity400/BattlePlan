@@ -115,6 +115,7 @@ pub struct LinePiece {
     pub first_hour: i32,
     pub last_hour: i32,
     pub declared: i32,
+    pub shares_first: bool,
 }
 
 pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
@@ -123,8 +124,8 @@ pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
         .enumerate()
         .map(|(at, piece)| {
             let last = pieces.get(at + 1).map_or(piece.last_hour, |next| {
-                if piece.last_hour >= next.first_hour {
-                    piece.last_hour
+                if next.shares_first {
+                    piece.last_hour.min(next.first_hour)
                 } else {
                     piece.last_hour.min(next.declared - 1)
                 }

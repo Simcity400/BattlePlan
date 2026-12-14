@@ -164,13 +164,11 @@ pub fn pieces(line: &Line, runs: &[recording::Run], branches: &[BranchStart]) ->
     for &segment in &segments {
         let Some((first, last)) = extent(segment) else { continue };
         let start = branches.iter().find(|start| start.id == segment).map_or(first, |start| start.first_hour);
+        let shares_first = pieces.last().is_some_and(|before| line.joins.iter().any(|join| join.rereads && join.hour == first && spool_branch(join.child) == Some(segment) && spool_branch(join.parent) == Some(before.segment)));
         if let Some(before) = pieces.last_mut() {
-            let shared = line.joins.iter().any(|join| join.rereads && join.hour == first && spool_branch(join.child) == Some(segment) && spool_branch(join.parent) == Some(before.segment));
-            if !shared {
-                before.last_hour = before.last_hour.min(first - 1);
-            }
+            before.last_hour = before.last_hour.min(if shares_first { first } else { first - 1 });
         }
-        pieces.push(LinePiece { segment, first_hour: first, last_hour: last, declared: start.min(first) });
+        pieces.push(LinePiece { segment, first_hour: first, last_hour: last, declared: start.min(first), shares_first });
     }
     pieces
 }

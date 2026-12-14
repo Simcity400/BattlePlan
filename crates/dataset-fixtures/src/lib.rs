@@ -536,6 +536,7 @@ pub fn with_command_pieces(
             first_hour,
             last_hour,
             declared: first_hour,
+            shares_first: false,
         })
         .collect();
     let index = replay_capture_spool::commands::index_line(sessions, controls, &pieces, branch, || Ok(())).unwrap();
