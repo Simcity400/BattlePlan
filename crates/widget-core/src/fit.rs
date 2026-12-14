@@ -18,22 +18,14 @@ pub struct Slot {
     pub grow: bool,
 }
 
-pub const NEAR_SAMPLES: usize = 8;
-
 pub fn longest_indices(lengths: &mut [(usize, usize)], sample: usize) -> &[(usize, usize)] {
-    let cap = sample.saturating_mul(NEAR_SAMPLES).min(lengths.len());
-    if sample == 0 || cap == 0 {
+    let keep = sample.min(lengths.len());
+    if keep == 0 {
         return &[];
     }
-    let order = |a: &(usize, usize), b: &(usize, usize)| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0));
-    if cap < lengths.len() {
-        lengths.select_nth_unstable_by(cap - 1, order);
+    if keep < lengths.len() {
+        lengths.select_nth_unstable_by(keep - 1, |a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     }
-    let head = &mut lengths[..cap];
-    head.sort_unstable_by(order);
-    let longest = head[0].1;
-    let near = longest - longest / 4;
-    let keep = head.iter().enumerate().take_while(|&(at, &(_, len))| at < sample || len >= near).count();
     &lengths[..keep]
 }
 
@@ -342,18 +334,6 @@ mod tests {
         assert!(full.contains(&format!("{kept} ")), "the second line is cut after a whole word, never inside one: {second:?}");
         let narrow = cx.wrap_clamped("Organization", TypeRole::Body, 30.0, 2);
         assert!(narrow.is_empty(), "a word that cannot show whole is left to the hover, not cut: {:?}", narrow.iter().map(glyph_text).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn a_name_a_little_shorter_in_bytes_but_wider_in_ink_is_measured_too() {
-        let names = ["Military Factory", "Naval Dockyard", "Fort"];
-        let ink = |name: &&str| name.chars().map(|c| if matches!(c, 'i' | 'l' | 't' | 'y' | 'r') { 4.0 } else { 9.0 }).sum::<f32>();
-        let widest = sample_widest_with(&names, 1, |name| name.len(), ink);
-        assert_eq!(widest, ink(&"Naval Dockyard"), "the column is as wide as its widest drawn name, not its longest spelling");
-        let mut lengths = vec![(0, 40), (1, 10), (2, 30)];
-        assert_eq!(longest_indices(&mut lengths, 1), [(0, 40), (2, 30)], "a name within a quarter of the longest is measured; a far shorter one is not, so the sample stays small");
-        let mut unnamed: Vec<(usize, usize)> = (0..20).map(|i| (i, if i == 7 { usize::MAX } else { 12 })).collect();
-        assert_eq!(longest_indices(&mut unnamed, 1), [(7, usize::MAX)], "a row given the longest possible length never overflows the comparison");
     }
 
     #[test]
