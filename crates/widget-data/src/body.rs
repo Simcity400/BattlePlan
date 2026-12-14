@@ -67,6 +67,10 @@ impl Why {
         self.end
     }
 
+    pub fn is(&self, words: &Arc<str>) -> bool {
+        Arc::ptr_eq(&self.said, words)
+    }
+
     fn words(&self) -> &str {
         match self.end {
             End::Stop => &self.said[..self.said.len() - STOP.len()],
