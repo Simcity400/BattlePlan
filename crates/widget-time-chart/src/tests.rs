@@ -341,7 +341,8 @@ fn tied_end_labels_merge_where_the_names_allow_and_otherwise_keep_their_order() 
     }
     let long = b.build().unwrap().into_model();
     let l = draw(&kit, &long, None, &ChartState::default(), 560.0, 300.0).layout;
-    assert!(l.labels.iter().all(|e| e.name.is_none()), "names that would take more than a third of the chart leave their flags alone, so the plot keeps two thirds");
+    assert!(l.labels.iter().all(|e| e.name.as_ref().is_none_or(|n| widget_core::testing::beside_flag(&n.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>(), &e.full_name))), "names that would take more than a third of the chart are cut after a word that tells them apart, or leave their flags alone, so the plot keeps two thirds");
+    assert_eq!(l.labels.iter().filter(|e| e.name.is_some()).count(), 3, "and here each keeps its unique prefix");
     assert!(l.body.x1 - l.plot.x1 <= l.body.width() * kit.styles.time_chart.end_label_max_ratio, "{:?} {:?}", l.plot, l.body);
     let l = draw(&kit, &long, None, &ChartState::default(), 1400.0, 600.0).layout;
     assert!(l.labels.iter().all(|e| e.name.is_some()), "a wide chart names them");
@@ -401,7 +402,9 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     for step in 15..90 {
         let d = draw(&kit, &flagged, None, &ChartState::default(), step as f32 * 20.0, 320.0);
         let shown: Vec<(String, Option<String>)> = d.layout.labels.iter().map(|e| (e.full_name.clone(), e.name.as_ref().map(glyphs))).collect();
-        assert!(shown.iter().all(|(full, said)| said.as_ref().is_none_or(|t| t == full)), "at {} px a name beside a flag is whole, never cut: {shown:?}", step * 20);
+        assert!(shown.iter().all(|(full, said)| said.as_ref().is_none_or(|t| widget_core::testing::beside_flag(t, full))), "at {} px a name beside a flag is whole or cut after a word that tells it apart: {shown:?}", step * 20);
+        let half = (d.layout.body.width() * kit.styles.frame.plot_least_ratio).floor().max(kit.styles.frame.time_plot_least);
+        assert!(d.layout.plot.x1 - d.layout.body.x0 >= kit.styles.time_chart.y_axis_min_width + half - 1.0, "at {} px the plot and its axis keep half the body beside flagged end labels: {:?} in {:?}", step * 20, d.layout.plot, d.layout.body);
         assert!(shown.iter().all(|(_, said)| said.is_some() == shown[0].1.is_some()), "at {} px the end labels are named together or show their flags alone together: {shown:?}", step * 20);
         if shown[0].1.is_some() { named_all += 1 } else { bare += 1 }
     }
@@ -1048,13 +1051,13 @@ fn a_marker_with_folded_events_shows_its_hour_without_a_click_action() {
 fn time_ticks_label_days_months_and_years_as_today() {
     let kit = Kit::new();
     let cx = kit.cx();
-    let days = time_ticks(hour(1936, 3, 1), hour(1936, 3, 20), 600.0, false, &cx, &Default::default()).0;
+    let days = time_ticks(hour(1936, 3, 1), hour(1936, 3, 20), 600.0, (false, None), &cx, &Default::default()).0;
     let labels: Vec<&str> = days.iter().filter_map(|t| t.label.as_deref()).collect();
     assert!(labels.len() >= 5 && labels.iter().all(|l| l.ends_with(" Mar")), "days are labelled by date, and a dated first label would crowd the next: {labels:?}");
-    let months = time_ticks(hour(1936, 3, 1), hour(1937, 2, 1), 600.0, false, &cx, &Default::default()).0;
+    let months = time_ticks(hour(1936, 3, 1), hour(1937, 2, 1), 600.0, (false, None), &cx, &Default::default()).0;
     let labels: Vec<&str> = months.iter().filter_map(|t| t.label.as_deref()).collect();
     assert_eq!(labels, ["Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "1937"], "every month is named from its tick, the year on January; Mar 1936 would crowd April");
-    let years = time_ticks(H1936, hour(1946, 1, 1), 600.0, false, &cx, &Default::default()).0;
+    let years = time_ticks(H1936, hour(1946, 1, 1), 600.0, (false, None), &cx, &Default::default()).0;
     assert_eq!(years.first().and_then(|t| t.label.as_deref()), Some("1936"));
     assert!(years.iter().filter(|t| t.label.is_some()).all(|t| t.major), "a ten-year span labels each year start");
     assert!(years.iter().any(|t| t.label.is_none() && !t.major), "half years are marked between the years");
@@ -4237,4 +4240,42 @@ fn a_chart_whose_plot_cannot_carry_a_scale_is_a_named_readout() {
     let readout = narrow.layout.readout.as_ref().unwrap();
     assert!(readout.said.truncated);
     assert_eq!(TimeChart::tooltip(&m, &narrow.layout, &ChartTarget::Readout, None).unwrap().title, readout.spoken);
+}
+
+#[test]
+fn the_pointers_date_chip_hides_no_year_but_its_own_and_leaves_the_end_chip_where_both_fit() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = power(hour(1942, 1, 4));
+    for (w, h) in [(300.0, 200.0), (560.0, 300.0), (900.0, 300.0)] {
+        for month in 1..=12u8 {
+            for year in [1938, 1939, 1940] {
+                let at = hour(year, month, 15);
+                let d = draw(&kit, &m, None, &ChartState { hover: Some(at), ..ChartState::default() }, w, h);
+                let l = &d.layout;
+                let Some(chip) = l.hover.as_ref().and_then(|h| h.chip.as_ref()) else { continue };
+                for (t, text) in l.time_ticks.iter().filter(|(t, _)| !l.tick_shown(t.hour)) {
+                    let Some(label) = t.label.as_deref() else { continue };
+                    let named = label.trim_start_matches('\'');
+                    let own = widget_core::date::game_date(at).is_some_and(|d| d.year.to_string().ends_with(named));
+                    assert!(own || !label.chars().all(|c| c.is_ascii_digit() || c == '\'') || text.is_none() || l.playhead_chip(&cx).is_some_and(|p| { let (a, b) = p.clearance(&cx); let x = l.to_px((t.hour - l.origin) as f32); x < b && x + text.as_ref().unwrap().width > a }), "at {w} px hovering {year}-{month} hides the {label} tick, a year the chip does not name: chip {:?}", chip.rect);
+                }
+                if let Some(end) = l.playhead.as_ref() {
+                    let apart = end.rect.x1 + cx.styles.date_chip.clear <= chip.rect.x0 || chip.rect.x1 + cx.styles.date_chip.clear <= end.rect.x0;
+                    assert_eq!(l.playhead_chip(&cx).is_some(), apart, "at {w} px hovering {year}-{month} shows the end chip exactly when the two chips do not overlap");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_compact_chart_names_two_years_beside_its_resting_date_chip() {
+    let kit = Kit::new();
+    let m = power(hour(1942, 1, 4));
+    for w in (220..=420).step_by(20).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &ChartState::default(), w, 200.0).layout;
+        let years: Vec<&str> = l.time_ticks.iter().filter(|(t, _)| l.tick_shown(t.hour)).filter_map(|(t, _)| t.label.as_deref()).filter(|label| label.chars().all(|c| c.is_ascii_digit() || c == '\'')).collect();
+        assert!(years.len() >= 2, "at {w} px the axis names two years beside its chip: {years:?}");
+    }
 }

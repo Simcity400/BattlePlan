@@ -205,7 +205,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
         }
         out.still();
         if let Some((x, unit)) = &l.axis_unit {
-            out.b.text(Key::of(("bars", "axis-unit")), Point::new(*x, baseline(ty, ticks.height, unit)), unit, muted);
+            out.b.text(Key::of(("bars", "axis-unit")), Point::new(*x, baseline(ty + ticks.height, cx.ty(scene_style::TypeRole::Label).line_height.ceil(), unit)), unit, muted);
         }
     }
 }

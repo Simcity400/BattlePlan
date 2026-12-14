@@ -146,6 +146,16 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
     assert_eq!((t.len(), drawn), (4, vec!["GER", "USA", "FRA"]), "the model keeps every row for a page to draw, and a tile draws the Top and the followed country");
     assert_eq!(crate::layout::foot(&kept).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 4 Countries \u{b7} By Factories"), "and the foot still counts it");
     assert_eq!(BarsModel::from_bytes(&kept.to_bytes()).unwrap(), *kept, "the count round-trips");
+    let parts = [PartSpec::new("dd", "Destroyer", Paint::Series(0)), PartSpec::new("ss", "Submarine", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(1, "Ships", Format::Integer, &parts);
+    b.counted().top(2);
+    for (slot, (tag, value)) in [("USA", 460), ("ENG", 145), ("CHL", 74)].into_iter().enumerate() {
+        let _ = b.share_row(tag, who(tag, u8::try_from(slot).unwrap()).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag)), known(value), [(Arc::from("dd"), known(value - 10)), (Arc::from("ss"), known(10))]);
+    }
+    let mut mix = (*b.build().unwrap()).clone();
+    mix.spec.0.total = Some(widget_core::frame::Total { value: known(679), format: Format::Integer, unit: Some("Ships".into()), out: None });
+    let foot = crate::layout::foot(&mix);
+    assert_eq!((foot.scope.map(|s| s.text).as_deref(), foot.total.map(|t| t.said()).as_deref()), (Some("Top 2 Of 3 Countries"), Some("Total 679 Ships In All 3")), "a mix of countries' ships counts its Top the same way, its rows known as countries by their flags where the view keys them by slot");
 }
 
 #[test]
@@ -3439,7 +3449,10 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     };
     let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 900.0));
     assert_eq!(seen(&tall).as_deref(), None, "where the value axis names the unit, the foot does not say it again");
-    assert!(tall.layout.axis_unit.is_some());
+    let (unit_x, _) = tall.layout.axis_unit.as_ref().expect("the race's value axis names its unit");
+    let ticks = tall.layout.ticks.as_ref().expect("a value axis");
+    assert!(*unit_x >= tall.layout.geo.plot_left && ticks.height == kit.styles.bars.axis_height, "the axis caption sits on its own line under the axis, never inline before its first tick");
+    assert!(ticks.top + ticks.height + kit.cx().ty(scene_style::TypeRole::Label).line_height <= tall.layout.body.y1 + 0.5, "and the body holds that line");
     let l = &tall.layout;
     let followed = RowKey::from("R40");
     assert_eq!(l.index_of(&m, &followed), Some(10), "Always Show adds a navigable row after the top ten");
@@ -3449,6 +3462,8 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     let short = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, l.rows_top + 3.0 * l.tops[0].1 + room));
     let placed = short.layout.visible.len();
     assert!((2..10).contains(&placed), "the short race is cut: {placed} rows placed");
+    assert!(short.layout.extent <= short.layout.viewport + 0.5, "a Top it cannot hold draws the rows that fit whole, so nothing scrolls: {} in {}", short.layout.extent, short.layout.viewport);
+    assert_eq!(Bars::drawn_view(&m, &short.layout).and_then(|d| d.shown), u32::try_from(placed - 1).ok(), "and its chip says the count drawn beside the followed row");
     assert_eq!(seen(&short).as_deref(), Some("Manpower"));
     let mut end = BarsState::default();
     end.list.scroll = widget_core::Scroll::new(1_000_000.0);
@@ -3456,6 +3471,28 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     assert_eq!(seen(&last).as_deref(), Some("Manpower"));
     assert!(last.layout.placed(&followed).is_some());
     assert!(short.layout.placed(&RowKey::from("R40")).is_some(), "the followed row keeps its place");
+}
+
+#[test]
+fn a_butterfly_whose_view_counted_its_top_draws_the_leaders_that_fit_and_says_that_count() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::butterfly(1, "Losses", "Kills", Format::Integer);
+    b.counted_of(10, 74).follow("R40").foot(&widget_models::bars::top_by(10, "Losses"));
+    for i in 0..10i64 {
+        b.sides_row(&format!("R{i}"), who(&format!("Country {i}"), u8::try_from(i).unwrap()), known(1000 - i), known(500)).country(&format!("C{i:02}"));
+    }
+    b.sides_row("R40", who("Country 40", 10), known(17), known(5)).country("C40");
+    let m = b.build().unwrap();
+    let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 900.0));
+    assert_eq!(Bars::drawn_view(&m, &tall.layout), None, "a tile that holds the view's Top draws it whole");
+    let short = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 150.0));
+    let l = &short.layout;
+    let leaders = l.visible.iter().filter(|p| p.key.as_str() != "R40").count();
+    assert!((1..10).contains(&leaders) && l.placed(&RowKey::from("R40")).is_some(), "a short tile draws fewer leaders and keeps the followed row: {leaders}");
+    assert!(l.extent <= l.viewport + 0.5, "so nothing scrolls: {} in {}", l.extent, l.viewport);
+    assert_eq!(Bars::drawn_view(&m, l).and_then(|d| d.shown), u32::try_from(leaders).ok(), "the chip counts the leaders drawn");
+    let foot = Bars::in_view(&m, &BarsState::default(), l).and_then(|f| f.scope).map(|s| s.text).unwrap_or_default();
+    assert_eq!(foot, format!("Top {leaders} By Losses"), "and so does the foot the view words");
 }
 
 #[test]
@@ -4006,13 +4043,14 @@ fn a_race_of_pairs_shows_both_flags_so_flags_alone_still_say_who_and_whom() {
         }
     }
     let narrow = layout_of(&kit, &m, None, 420.0, 200.0);
-    assert!(!narrow.geo.names.named() || narrow.geo.name_w <= 0.5, "a narrow race of long pair names shows the two flags alone");
+    let said: Vec<String> = ["ENG>ITA", "PHI>GER"].iter().map(|k| texts(&narrow, k).into_iter().filter(|t| t.chars().any(char::is_alphabetic)).collect::<Vec<_>>().join(" ")).collect();
+    assert!(said.iter().all(|t| t.is_empty() || t.ends_with('\u{2026}') || ["United Kingdom \u{2192} Italy", "Commonwealth of the Philippines \u{2192} German Reich"].contains(&t.as_str())), "a narrow race of long pair names shows each whole, cut after a word that tells it apart, or the two flags alone: {said:?}");
     let tip = crate::tooltip(&m, &narrow, &BarTarget::Row(RowKey::from("ENG>ITA"))).unwrap();
     assert_eq!((tip.art, tip.pair_art), (Some(flag("ENG")), Some(flag("ITA"))));
 }
 
 #[test]
-fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_their_room_to_the_bars() {
+fn country_names_beside_flags_keep_a_unique_prefix_or_stand_alone_and_flags_alone_give_their_room_to_the_bars() {
     let kit = Kit::new();
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let long = "Grand Duchy of the Western Marches and the Northern Coastal Isles";
@@ -4033,7 +4071,12 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         for w in [900.0, 760.0, 560.0, 420.0, 330.0, 260.0] {
             let l = layout_of(&kit, m, None, w, 260.0);
             let shown: Vec<String> = keys.iter().map(|k| said(&l, k)).collect();
-            assert!(shown.iter().all(|t| !t.contains('\u{2026}')), "at {w} px no name beside a flag is cut: {shown:?}");
+            for (k, t) in keys.iter().zip(&shown) {
+                let whole = [("VES", "Vessin"), ("KOR", "Korrland of the Upper Valleys"), ("GDW", long)].into_iter().find(|(tag, _)| tag == k).map_or("", |(_, name)| name);
+                if let Some(kept) = t.strip_suffix('\u{2026}') {
+                    assert!(!kept.is_empty() && whole.strip_prefix(kept).is_some_and(|rest| rest.starts_with(' ')), "at {w} px a name beside a flag is cut only after a whole word: {t:?}");
+                }
+            }
             assert!(shown.iter().all(String::is_empty) || shown.iter().all(|t| !t.is_empty()), "at {w} px the names show together or not at all: {shown:?}");
             if shown.iter().all(String::is_empty) {
                 assert!(l.geo.name_w <= 0.5, "at {w} px flags alone keep no empty name column, heading included: {}", l.geo.name_w);
@@ -4041,8 +4084,13 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
         }
     }
     let crowded = layout_of(&kit, &with_long, None, 760.0, 260.0);
-    assert!(said(&crowded, "VES").is_empty() && said(&crowded, "GDW").is_empty(), "a name too long to fit whole sends the whole column to flags rather than being cut");
-    assert!(crowded.geo.plot_right - crowded.geo.plot_left > wide.geo.plot_right - wide.geo.plot_left, "and the bars take the room the names gave up");
+    assert_eq!(said(&crowded, "VES"), "Vessin", "a name that fits stays whole beside one that does not");
+    assert!(said(&crowded, "GDW").starts_with("Grand") && said(&crowded, "GDW").ends_with('\u{2026}'), "a name too long to fit whole keeps the words that tell it apart rather than sending the column to flags: {}", said(&crowded, "GDW"));
+    assert!(crowded.geo.plot_right - crowded.geo.plot_left >= kit.styles.frame.named_plot_least, "and the bars keep their least beside the names");
+    let tight = layout_of(&kit, &with_long, None, 260.0, 260.0);
+    if said(&tight, "VES").is_empty() {
+        assert!(tight.geo.name_w <= 0.5, "flags alone give their room to the bars");
+    }
     let unnamed = Bars::layout(&middling, None, &BarsState::default(), canvas(&kit, 700.0, 260.0), &kit.cx().naming(false));
     assert!(said(&unnamed, "VES").is_empty() && said(&unnamed, "KOR").is_empty(), "with country names off the flags stand alone however wide the widget");
 
@@ -4067,7 +4115,7 @@ fn country_names_beside_flags_show_whole_or_not_at_all_and_flags_alone_give_thei
     let mut stacked = BarsBuilder::stacked(1, "Losses", Format::Integer, &parts);
     stacked.share_row("VES", who(long, 1).art(flag("VES")), known(10), [(Arc::from("air"), known(10))]);
     let stacked = stacked.build().unwrap();
-    let l = layout_of(&kit, &stacked, None, 300.0, 220.0);
+    let l = Bars::layout(&stacked, None, &BarsState::default(), canvas(&kit, 300.0, 220.0), &kit.cx().naming(false));
     assert!(said(&l, "VES").is_empty());
     assert_eq!(l.geo.plot_left, l.geo.media_x + kit.styles.bars.flag_w + kit.styles.bars.flag_gap, "the stacked bar follows its flag when the country name is hidden");
 }

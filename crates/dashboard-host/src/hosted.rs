@@ -354,6 +354,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
     let exported = presentation.exported;
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
+        short: presentation.short.clone().filter(|_| presentation.title.is_none()),
         icon: presentation.icon.clone(),
         summary: None,
         country: presentation.country.clone(),
@@ -653,6 +654,7 @@ where
             && let Some(title) = self.panel.root_title()
         {
             content.title = title;
+            content.short = None;
         }
         content
     }

@@ -359,6 +359,7 @@ pub(crate) fn presented<'a>(
             placement.id,
             dashboard_engine::Presentation {
                 title: placement.title.clone(),
+                short: crate::catalogue::short_title(display_title).map(str::to_owned).filter(|_| placement.title.is_none()),
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
                 country,
                 views: crate::catalogue::switch(&placement.view, display_title),
@@ -1748,6 +1749,34 @@ mod layout_tests {
         let catalogue = crate::catalogue::build();
         let view = catalogue.views.iter().find(|entry| !entry.map).map(|entry| entry.view.clone()).unwrap_or(ViewRef { kind: "bars".into(), view: "default".into() });
         catalogue.placement(&view, PlacementId(id), Some(Cell { x: Share::new(x, 3), y, w: Share::new(1, 3), h: 4 })).expect("a catalogue view places")
+    }
+
+    #[test]
+    fn every_widget_title_or_its_short_title_fits_a_compact_header_whole_and_tells_it_apart() {
+        widget_frame::install();
+        let text = scene_text::TextSystem::bundled_only();
+        let (tokens, styles) = (scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE), scene_style::FamilyStyles::at(scene_style::Scale::ONE));
+        let cx = widget_core::Ctx::new(&tokens, &styles, &text, 0);
+        let catalogue = crate::catalogue::build();
+        let titles: std::collections::BTreeSet<&str> = catalogue.views.iter().map(|entry| entry.title.as_str()).collect();
+        let width = |title: &str| scene_marks::TextMeasure::width(&text, title, &cx.ty(styles.frame.title_font));
+        let drawn = |content: &widget_core::FrameContent| widget_core::frame::layout(content, 300.0, 300.0, true, &cx).title.expect("a title").1;
+        let mut uncut = Vec::new();
+        for &title in &titles {
+            let short = crate::catalogue::short_title(title);
+            let t = drawn(&widget_core::FrameContent { title: title.to_owned(), short: short.map(str::to_owned), icon: Some(widget_core::Icon::Grid.art()), expand: Some(widget_core::Expand::Expand), ..Default::default() });
+            let whole = !t.truncated;
+            let shortened = short.is_some_and(|short| t.truncated && (t.width - width(short)).abs() < 0.5);
+            if !whole && !shortened {
+                uncut.push(format!("{title} ({:.0} of {:.0} pt)", t.width, width(title)));
+            }
+            if let Some(short) = short {
+                let alone = drawn(&widget_core::FrameContent { title: title.to_owned(), expand: Some(widget_core::Expand::Expand), ..Default::default() });
+                assert!(alone.truncated, "{title} fits a 300 pt header whole, so it needs no short title");
+                assert!(!titles.contains(short) && titles.iter().all(|other| *other == title || crate::catalogue::short_title(other) != Some(short)), "{short} tells {title} apart from every other widget");
+            }
+        }
+        assert!(uncut.is_empty(), "these titles are cut in a 300 pt header with every chip folded, so each needs a catalogue short title: {uncut:#?}");
     }
 
     #[test]
