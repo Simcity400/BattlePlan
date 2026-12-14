@@ -2000,6 +2000,51 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     assert_eq!(uncarried.iter().map(|occurrence| occurrence.id).collect::<Vec<_>>(), vec![8], "an uncarried join reads nothing of the parent's log");
 }
 
+#[test]
+fn a_log_cursor_patches_amendments_in_place_and_matches_fresh_pages() {
+    use dataset::log::{Amendment, Birth, Entry, Filter, IndexAdd};
+    use dataset::log_read::Ask;
+    let mut lab = Lab::new();
+    let indexed = lab.indexed();
+    let born1 = Birth { id: 1, index: vec![(indexed, 3)], cells: lab.cells(10), children: Vec::new() };
+    let born2 = Birth { id: 2, index: vec![(indexed, 4)], cells: lab.cells(20), children: Vec::new() };
+    let amend_same_index = Amendment { born: 100, id: 1, index: Vec::new(), cells: lab.cells(11), children: Vec::new() };
+    let amend_new_index = Amendment { born: 100, id: 2, index: vec![IndexAdd { column: indexed, prior: vec![4], added: vec![3] }], cells: lab.cells(21), children: Vec::new() };
+    let born3 = Birth { id: 3, index: vec![(indexed, 3)], cells: lab.cells(30), children: Vec::new() };
+    lab.run(
+        0,
+        100,
+        None,
+        &[
+            vec![Entry::Seed, Entry::Sight, Entry::Born(born1), Entry::Born(born2)],
+            vec![Entry::Amend(amend_same_index)],
+            vec![Entry::Amend(amend_new_index), Entry::Born(born3)],
+        ],
+    )
+    .expect("the run records births and amendments");
+    let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens");
+    let line = reader.line(0, &recording::Choices::default()).expect("line 0");
+    let registration = registration(SERVICE_RECORD).expect("registered");
+    let decl = crate::decl::decl_of(SERVICE_RECORD).expect("declared");
+    let instance = crate::instances(registration.descriptor()).remove(0);
+    let form = crate::windows::log_form(&reader, decl, registration, &instance, &Facts::default()).expect("log form");
+    let generation = recording::Generation::default();
+
+    for filter in [None, Some(Filter::one(indexed, 3))] {
+        let ask = Ask { filter, offset: 0, limit: 10 };
+        let c100 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 100, &ask, None, true).expect("h100");
+        let c101 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 101, &ask, Some(&c100), true).expect("h101");
+        let c102 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 102, &ask, Some(&c101), true).expect("h102");
+        let back = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 100, &ask, Some(&c102), true).expect("back to h100");
+
+        for (hour, page) in [(100, &c100.page), (101, &c101.page), (102, &c102.page), (100, &back.page)] {
+            let fresh = crate::windows::page(&reader, &line, &generation, &form, hour, &ask).expect("fresh");
+            assert_eq!(page.total, fresh.total, "total matches fresh at hour {hour}");
+            assert_eq!(page.rows, fresh.rows, "rows match fresh at hour {hour}");
+        }
+    }
+}
+
 fn declared_again(bytes: &[u8], open: bool, change: impl Fn(&mut recording_format::FormDecl)) -> Vec<u8> {
     let file = RecordingFile::open(Arc::new(bytes.to_vec())).expect("the recording opens");
     let mut root = file.root().clone();
@@ -3420,4 +3465,729 @@ fn frozen_writer_spill_round_trips_save_and_thaw() {
         panic!("expected thawed SeriesWriter");
     }
     assert_eq!(after.bytes, before.bytes, "thawed writer matches original");
+}
+
+#[test]
+fn a_log_cursor_drops_rows_pushed_below_window_by_hidden_births_matching_fresh_pages() {
+    use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use native_politics::feed_logs::SCRIPT_EVENT;
+    use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCoverage, EventFeedHistoryRow};
+    use replay_data::rows::{FeedEventRow, Recorded as Held, TableId as Raw, TagNameRow};
+
+    struct HiddenDefs;
+    impl DefinitionSource for HiddenDefs {
+        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> { Ok(None) }
+        fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
+            match token {
+                "shown_ev" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
+                "hidden_ev" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: true })),
+                _ => Ok(None),
+            }
+        }
+        fn digest(&self, hash: &mut Hasher) { hash.update(b"hidden-defs"); }
+    }
+
+    let source = recording_runs(&[(0, 4)], |synthetic, _, ordinal| {
+        let hour = ordinal as i32;
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        let mut feed = Vec::new();
+        let ev = |seq: u64, inst: u32, actor: u32, token: &[u8]| FeedEventRow {
+            generation: 1,
+            sequence: seq,
+            hour,
+            read_hour: hour,
+            kind: SCRIPT_EVENT,
+            instance: Some(inst),
+            actor_id: Held::Value(actor),
+            target_id: Held::Value(actor),
+            token: Held::Value(token.to_vec()),
+            ..Default::default()
+        };
+        match hour {
+            0 => {
+                feed.push(ev(1, 10, 100, b"shown_ev"));
+                feed.push(ev(2, 11, 101, b"shown_ev"));
+            }
+            1 => {
+                feed.push(ev(3, 12, 100, b"shown_ev"));
+            }
+            2 => {
+                feed.push(ev(4, 13, 100, b"hidden_ev"));
+                feed.push(ev(5, 14, 101, b"hidden_ev"));
+            }
+            3 => {
+                feed.push(ev(6, 15, 100, b"hidden_ev"));
+                feed.push(ev(7, 16, 100, b"shown_ev"));
+            }
+            _ => {}
+        }
+        snapshot(synthetic, Raw::EventFeedHistory, &[EventFeedHistoryRow {
+            generation: 1,
+            read_hour: hour,
+            coverage: EventFeedCoverage::Complete,
+            counts: Some(EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }),
+            outstanding: 0,
+            failure: None,
+            script_refusals: 0,
+            events: Vec::new(),
+            script_tokens: Vec::new(),
+            script_scopes: Vec::new(),
+            windows: Default::default(),
+        }]);
+        snapshot(synthetic, Raw::FeedEvents, &feed);
+    });
+
+    let mut facts = taken_up_facts();
+    facts.definitions = Arc::new(Definitions::with_source(Arc::new(HiddenDefs)));
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+    let mut cursor = source.cursor(0, &[]);
+    for hour in 0..4 {
+        cursor.at(hour, hour == 0);
+        writing.seen(cursor.store(), 0, hour, true);
+    }
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader opens");
+    let line = reader.line(0, &recording::Choices::default()).expect("line");
+    let name = "politics.event-choices";
+    let reg = registration(name).expect("registered");
+    let decl = crate::decl::written_of(name).expect("written");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let form = crate::windows::log_form(&reader, decl, reg, &instance, &facts).expect("log form");
+    let generation = recording::Generation::new(0);
+    let country_col = reg.descriptor().columns.iter().position(|c| c.key == "country").expect("country col") as u8;
+
+    for filter in [None, Some(dataset::log::Filter::one(country_col, 0))] {
+        let ask = dataset::log_read::Ask { offset: 0, limit: 2, filter: filter.clone() };
+        let next_ask = dataset::log_read::Ask { offset: 2, limit: 2, filter: filter.clone() };
+        let mut held: Option<crate::windows::LogCursor> = None;
+        for hour in 0..4 {
+            let next = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hour, &ask, held.as_ref()).expect("cursor page");
+            let fresh = crate::windows::page(&reader, &line, &generation, &form, hour, &ask).expect("fresh page");
+            assert_eq!(next.page, fresh, "filter={filter:?} hour={hour}: cursor page must match fresh page");
+            let page2 = crate::windows::page(&reader, &line, &generation, &form, hour, &next_ask).expect("page 2");
+            let p1_pos: BTreeSet<u64> = next.page.rows.iter().map(|r| r.position).collect();
+            let p2_pos: BTreeSet<u64> = page2.rows.iter().map(|r| r.position).collect();
+            assert!(p1_pos.is_disjoint(&p2_pos), "filter={filter:?} hour={hour}: page 1 {p1_pos:?} and page 2 {p2_pos:?} must not repeat positions");
+            held = Some(next);
+        }
+    }
+}
+
+#[test]
+fn a_carried_log_amendment_invalidates_tally_and_never_numbers_zero() {
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use replay_data::rows::{CountryLinkRow, LandBattleEndRow, LandBattleRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, ProvinceRow, StateRow, TableId as Raw, TagNameRow, VariantStatsRow};
+
+    let source = recording_runs(&[(0, 2), (2, 2)], |synthetic, run, _ordinal| {
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, Raw::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        if run == 0 {
+            synthetic.unavailable_unwritten(&[Raw::Provinces], b"provinces unavailable").expect("unavailable");
+        } else {
+            snapshot(synthetic, Raw::Provinces, &[ProvinceRow { id: 10, state: 1, ..ProvinceRow::default() }]);
+        }
+        snapshot(synthetic, Raw::ProvinceNames, &[] as &[replay_data::rows::ProvinceNameRow]);
+        snapshot(synthetic, Raw::States, &[StateRow { id: 1, ..StateRow::default() }]);
+        snapshot(synthetic, Raw::VariantStats, &[] as &[VariantStatsRow]);
+        snapshot(synthetic, Raw::LandBattles, &[LandBattleRow { combat: 1, start_hour: 0, ..LandBattleRow::default() }]);
+        snapshot(synthetic, Raw::LandCombats, &[LandCombatRow { id: 1, province: 10, attackers: vec![1], defenders: vec![2], ..LandCombatRow::default() }]);
+        snapshot(synthetic, Raw::LandCombatSides, &[LandCombatSideRow { combat: 1, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() }]);
+        snapshot(synthetic, Raw::LandCombatProgress, &[] as &[LandCombatProgressRow]);
+        snapshot(synthetic, Raw::LandBattleEnds, &[] as &[LandBattleEndRow]);
+    });
+
+    let mut names = dataset::Names::default();
+    names.insert("VICTORY_POINTS_10", "Vorn Crossing");
+    let facts = Facts { names: Arc::new(names), ..Facts::default() };
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writer = FileWriter::create(Vec::new()).expect("writer").with_codec(recording_format::Codec::Packed);
+    writer.set_parallel_compression(false);
+    let mut writing = Writing::with_writer(&facts, &raw, None, (Some(true), RecordedForms::new(facts.clone())), writer);
+    for (run, first, count) in [(0u32, 0i32, 2i32), (1, 2, 2)] {
+        let mut cursor = source.cursor(run, &[]);
+        for ord in 0..count {
+            let hour = first + ord;
+            cursor.at(hour, ord == 0);
+            writing.seen(cursor.store(), run, hour, true);
+        }
+    }
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(1, &recording::Choices::default()).expect("line");
+    let name = native_land::battles_log::BATTLES_LOG.name;
+    let reg = registration(name).expect("reg");
+    let decl = crate::decl::written_of(name).expect("decl");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let form = crate::windows::log_form(&reader, decl, reg, &instance, &facts).expect("form");
+    let generation = recording::Generation::new(0);
+    let ask = dataset::log_read::Ask { offset: 0, limit: 10, filter: None };
+
+    let c1 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 1, &ask, None).expect("hour 1");
+    let c2 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 2, &ask, Some(&c1)).expect("hour 2");
+    let fresh2 = crate::windows::page(&reader, &line, &generation, &form, 2, &ask).expect("fresh hour 2");
+    assert_eq!(c2.page, fresh2, "carried companion amendment at run boundary must match fresh page");
+    assert_eq!(
+        c2.page.rows[0].occurrence.cells[native_land::battles_log::NUMBER],
+        Cell::Value(widget_data::Value::known(widget_data::Fixed::integer(1))),
+        "carried battle whose place is amended in child run must be numbered 1, never 0"
+    );
+}
+
+#[test]
+fn scripted_active_idea_is_never_frozen_as_static_across_cache_rollover() {
+    use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use replay_data::rows::{ActiveIdeaRow, CharacterRow, CountryAppearanceRow, HiredAdvisorRow, LexicalTokenRow, TableId as Raw, TagNameRow};
+
+    struct IdeaDefs;
+    impl DefinitionSource for IdeaDefs {
+        fn idea(&self, token: &str) -> Result<Option<definitions::Idea>, String> {
+            if token == "idea_dyn" {
+                Ok(Some(definitions::Idea {
+                    name_key: Some("IDEA_DYN_NAME".to_owned()),
+                    law: false,
+                    slot: "laws".to_owned(),
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> { Ok(None) }
+        fn event(&self, _: &str) -> Result<Option<definitions::Event>, String> { Ok(None) }
+        fn digest(&self, hash: &mut Hasher) { hash.update(b"idea-dyn"); }
+    }
+
+    struct HourScripted;
+    impl dataset::ScriptedSource for HourScripted {
+        fn expand(&self, _scope: dataset::Scope<'_>, hour: i32, _key: &str, text: &str) -> Result<String, String> {
+            let rep = if hour == 0 { "Early Idea" } else { "Late Idea" };
+            Ok(text.replace("[GetDyn]", rep))
+        }
+    }
+
+    let source = recording_runs(&[(0, 2)], |synthetic, _, _ordinal| {
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(synthetic, Raw::ActiveIdeas, &[ActiveIdeaRow { country: 100, ordinal: 0, token: b"idea_dyn".to_vec() }]);
+        snapshot::<HiredAdvisorRow>(synthetic, Raw::HiredAdvisors, &[]);
+        snapshot(synthetic, Raw::CountryAppearance, &[CountryAppearanceRow { country: 100, ..Default::default() }]);
+        snapshot::<CharacterRow>(synthetic, Raw::Characters, &[]);
+        snapshot::<LexicalTokenRow>(synthetic, Raw::LexicalTokens, &[]);
+    });
+
+    struct DynIdeaNames;
+    impl dataset::NameSource for DynIdeaNames {
+        fn lookup(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+            (key == "IDEA_DYN_NAME").then(|| "[GetDyn]".to_owned())
+        }
+        fn digest(&self, hash: &mut blake3::Hasher) { hash.update(b"dyn-idea-names"); }
+    }
+
+    let mut facts = taken_up_facts();
+    facts.names = Arc::new(dataset::Names::with_source(Arc::new(DynIdeaNames)));
+    facts.definitions = Arc::new(Definitions::with_source(Arc::new(IdeaDefs)));
+    facts.scripted = Arc::new(dataset::Scripted::with_source(Arc::new(HourScripted)));
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+    let mut cursor = source.cursor(0, &[]);
+    for hour in 0..2 {
+        cursor.at(hour, hour == 0);
+        writing.seen(cursor.store(), 0, hour, true);
+    }
+
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(0, &recording::Choices::default()).expect("line");
+    let name = "politics.active-ideas";
+    let reg = registration(name).expect("reg");
+    let decl = crate::decl::written_of(name).expect("decl");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let generation = recording::Generation::new(0);
+
+    let read_form = |hour: i32| {
+        let at = reader_at(&reader, &line, hour);
+        let mut batch = reader.batch(&generation);
+        let ask = crate::back::plan_form(&mut batch, &reader, &line, &at, decl, reg, &instance).expect("plan_form");
+        let mut answers = batch.run(None);
+        ask.take(&mut answers).expect("take")
+    };
+
+    let (state0, cache0, _) = read_form(0).assemble_with_cache(&reader, RunId(0), None, &facts).expect("hour 0");
+    let name_col = state0.table.column("name").expect("name col");
+    assert_eq!(state0.table.rows()[0].cells[name_col], Cell::Text(widget_data::TextValue::Known(widget_data::Text::new("Early Idea").unwrap())));
+
+    for i in 0..8_200u64 {
+        let _ = facts.resolved.cells(native_politics::ideas::ACTIVE_IDEAS_STATIC_CACHE, &dataset::keyed::NameKey::Id(i), || Some(Vec::new()));
+    }
+    let (state0_again, _, _) = read_form(0).assemble_with_cache(&reader, RunId(0), None, &facts).expect("hour 0 after rollover");
+    assert_eq!(state0_again.table.rows()[0].cells[name_col], Cell::Text(widget_data::TextValue::Known(widget_data::Text::new("Early Idea").unwrap())));
+
+    let (state1, _, _) = read_form(1).assemble_incremental(&state0, cache0, 0, &reader, RunId(0), None, &facts).expect("hour 1 inc");
+    let (fresh1, _) = read_form(1).assemble(&reader, RunId(0), None, &facts).expect("hour 1 fresh");
+    assert_eq!(state1.table.rows()[0].cells[name_col], Cell::Text(widget_data::TextValue::Known(widget_data::Text::new("Late Idea").unwrap())));
+    assert_eq!(*state1, *fresh1, "incremental active-ideas assembly must match fresh read across hour change and bucket rollover");
+}
+
+#[test]
+fn leader_career_sparse_experience_update_decodes_only_changed_leader_and_flag_change_rebuilds() {
+    use dataset::Identity;
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use replay_data::rows::{
+        CharacterPortraitRow, CharacterRow, CountryAppearanceRow, CountryLinkRow, LeaderBattleTotalRow,
+        LeaderTraitDateRow, LexicalTokenRow, TableId as Raw, TagNameRow, UnitLeaderRow,
+        UnitLeaderTraitExperienceRow, UnitLeaderTraitRow,
+    };
+
+    const LEADERS: usize = 64;
+    let source = recording_runs(&[(0, 3)], |synthetic, _, hour| {
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(synthetic, Raw::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+        snapshot(synthetic, Raw::CountryAppearance, &[CountryAppearanceRow { country: 100, ..Default::default() }]);
+        let mut leaders = Vec::with_capacity(LEADERS);
+        let mut traits = Vec::with_capacity(LEADERS * 2);
+        let mut chars = Vec::with_capacity(LEADERS);
+        for i in 0..LEADERS {
+            let cid = 1_000 + i as u32;
+            let lid = 10_000 + i as u32;
+            let lref = (u64::from(lid) << 32) | 1;
+            let exp = if i == 0 && hour >= 1 { 250_000 } else { 100_000 };
+            leaders.push(UnitLeaderRow {
+                reference_type: 1,
+                id: lid,
+                character_id: cid,
+                owner: 100,
+                kind: 1,
+                category: 1,
+                skill_valid: 1,
+                skill_level: 3,
+                components: [2, 2, 2, 2],
+                experience: exp,
+                ..Default::default()
+            });
+            traits.push(UnitLeaderTraitRow { leader_reference: lref, ordinal: 0, token_id: 1, token: b"trait_one".to_vec(), ..Default::default() });
+            traits.push(UnitLeaderTraitRow { leader_reference: lref, ordinal: 1, token_id: 2, token: b"trait_two".to_vec(), ..Default::default() });
+            chars.push(CharacterRow {
+                id: cid,
+                country: 100,
+                token: format!("char_{i}").into_bytes(),
+                name: format!("Commander {i}").into_bytes(),
+                ..Default::default()
+            });
+        }
+        snapshot(synthetic, Raw::UnitLeaders, &leaders);
+        snapshot(synthetic, Raw::UnitLeaderTraits, &traits);
+        snapshot::<LeaderTraitDateRow>(synthetic, Raw::LeaderTraitDates, &[]);
+        snapshot::<UnitLeaderTraitExperienceRow>(synthetic, Raw::UnitLeaderTraitExperience, &[]);
+        snapshot::<LeaderBattleTotalRow>(synthetic, Raw::LeaderBattleTotals, &[]);
+        snapshot(synthetic, Raw::Characters, &chars);
+        snapshot::<CharacterPortraitRow>(synthetic, Raw::CharacterPortraits, &[]);
+        snapshot(
+            synthetic,
+            Raw::LexicalTokens,
+            &[
+                LexicalTokenRow { token: 1, literal: b"trait_one".to_vec() },
+                LexicalTokenRow { token: 2, literal: b"trait_two".to_vec() },
+            ],
+        );
+    });
+
+    let mut facts = taken_up_facts();
+    let mut ids = dataset::Identities::default();
+    ids.known(0, 2);
+    ids.push_slot(
+        "KRR",
+        0,
+        0,
+        Identity {
+            name: widget_data::TextValue::Known(widget_data::Text::new("Karra Early").unwrap()),
+            paint: widget_data::model::Paint::rgb([10, 20, 30]),
+            art: Some(widget_data::Art::new("flag-chain/1/KRR_early", "KRR")),
+        },
+    );
+    ids.push_slot(
+        "KRR",
+        0,
+        2,
+        Identity {
+            name: widget_data::TextValue::Known(widget_data::Text::new("Karra Late").unwrap()),
+            paint: widget_data::model::Paint::rgb([40, 50, 60]),
+            art: Some(widget_data::Art::new("flag-chain/1/KRR_late", "KRR")),
+        },
+    );
+    facts.identities = Arc::new(ids);
+
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+    let mut cursor = source.cursor(0, &[]);
+    for hour in 0..3 {
+        cursor.at(hour, hour == 0);
+        writing.seen(cursor.store(), 0, hour, true);
+    }
+
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(0, &recording::Choices::default()).expect("line");
+    let name = "land.leader-career";
+    let reg = registration(name).expect("reg");
+    let decl = crate::decl::written_of(name).expect("decl");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let generation = recording::Generation::new(0);
+
+    let read_form = |hour: i32| {
+        let at = reader_at(&reader, &line, hour);
+        let mut batch = reader.batch(&generation);
+        let ask = crate::back::plan_form(&mut batch, &reader, &line, &at, decl, reg, &instance).expect("plan_form");
+        let mut answers = batch.run(None);
+        ask.take(&mut answers).expect("take")
+    };
+
+    let _ = crate::back::take_resolve_one_calls();
+    let (state0, cache0, _) = read_form(0).assemble_with_cache(&reader, RunId(0), None, &facts).expect("hour 0");
+    assert_eq!(state0.table.len(), LEADERS * 3);
+    assert!(!cache0.has_varying(), "leader rows rely on identity-edge guard and must not be marked varying");
+
+    let _ = crate::back::take_resolve_one_calls();
+    let (state1, cache1, _) = read_form(1).assemble_incremental(&state0, cache0, 0, &reader, RunId(0), None, &facts).expect("hour 1 inc");
+    let sparse_resolves = crate::back::take_resolve_one_calls();
+    assert_eq!(sparse_resolves, 1, "single leader experience update must resolve only 1 row, not whole roster (got {sparse_resolves})");
+    let (fresh1, _) = read_form(1).assemble(&reader, RunId(0), None, &facts).expect("hour 1 fresh");
+    assert_eq!(*state1, *fresh1, "incremental sparse leader update must match cold read");
+
+    let (state2, _, _) = read_form(2).assemble_incremental(&state1, cache1, 1, &reader, RunId(0), None, &facts).expect("hour 2 inc");
+    let (fresh2, _) = read_form(2).assemble(&reader, RunId(0), None, &facts).expect("hour 2 fresh");
+    assert_eq!(*state2, *fresh2, "flag identity change must rebuild and match cold read");
+    let flag_col = state2.table.column("flag").expect("flag col");
+    let kind_col = state2.table.column("row-kind").expect("kind col");
+    let mut updated_flags = 0usize;
+    for row in state2.table.rows() {
+        if row.cells[kind_col] == Cell::Text(widget_data::TextValue::Known(widget_data::Text::new("leader").unwrap())) {
+            match &row.cells[flag_col] {
+                Cell::Art(art) => {
+                    assert_eq!(&*art.handle, "flag-chain/1/KRR_late", "every leader row must get the updated flag");
+                    updated_flags += 1;
+                }
+                other => panic!("expected flag art, got {other:?}"),
+            }
+        }
+    }
+    assert_eq!(updated_flags, LEADERS);
+}
+
+#[test]
+fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
+    use crate::chain::{PACKED_RANK, PACKED_ROW};
+
+    let name = "production.type-names";
+    let decl = crate::decl::written_of(name).expect("decl");
+    let reg = registration(name).expect("reg");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let specs = reg.descriptor().columns;
+    let kept_at: Vec<usize> = (0..specs.len()).filter(|&at| kept(decl, &specs[at])).collect();
+    let stored_cols: Vec<Column> = kept_at.iter().map(|&at| Column::new(specs[at].key, specs[at].key)).collect();
+    let cols_bytes = crate::cells::columns(&stored_cols);
+    let pop_bytes = crate::cells::population(&dataset::rows::Population::default());
+
+    let mut forms = RecordedForms::keeping(Facts::default(), |d, _| d.name == name);
+    let ds = forms.datasets.first_mut().expect("type-names dataset");
+    let mut writer = packed_writer();
+    let run = RunId(0);
+    writer.begin_run(run, start(0)).unwrap();
+    let (t_form, t_attr) = {
+        let (registry, run_w) = writer.run_with_forms(run).unwrap();
+        let mut ft = recording_writer::forms::FormTables::new(registry, run_w);
+        RecordedForms::declare(ds, &mut ft);
+        (ds.tables[0].0, ds.tables[1].0)
+    };
+
+    let cells_a: Vec<Cell> = kept_at.iter().map(|_| Cell::Empty).collect();
+    let p1 = packed_row("KRR:1", None, &cells_a);
+    let p2 = packed_row("KRR:2", None, &cells_a);
+    let k1 = crate::chain::row_id("KRR:1");
+    let k2 = crate::chain::row_id("KRR:2");
+
+    {
+        let r = writer.run(run).unwrap();
+        let a = r.state(t_attr).unwrap();
+        a.standing(Standing::Complete);
+        let ar = a.born(ATTR_KEY);
+        a.set(ar, ATTR_COLUMNS, recording_format::Cell::bytes(&cols_bytes));
+        a.set(ar, ATTR_MISSING, recording_format::Cell::Absent);
+        a.set(ar, ATTR_POPULATION, recording_format::Cell::bytes(&pop_bytes));
+        a.set(ar, ATTR_LABELS, recording_format::Cell::bytes(&crate::named::labels_bytes(&[])));
+
+        let f = r.state(t_form).unwrap();
+        f.standing(Standing::Complete);
+        let r1 = f.born(k1);
+        f.set(r1, PACKED_RANK, recording_format::Cell::number(1));
+        f.set(r1, PACKED_ROW, recording_format::Cell::bytes(&p1));
+        let r2 = f.born(k2);
+        f.set(r2, PACKED_RANK, recording_format::Cell::number(2));
+        f.set(r2, PACKED_ROW, recording_format::Cell::bytes(&p2));
+    }
+    writer.end_hour(run, 0).unwrap();
+
+    {
+        let r = writer.run(run).unwrap();
+        r.state(t_attr).unwrap().standing(Standing::Complete);
+        let f = r.state(t_form).unwrap();
+        f.standing(Standing::Complete);
+        let r1 = f.ordinal(k1).unwrap();
+        f.set(r1, PACKED_RANK, recording_format::Cell::Absent);
+        let r2 = f.ordinal(k2).unwrap();
+        f.set(r2, PACKED_RANK, recording_format::Cell::number(3));
+    }
+    writer.end_hour(run, 1).unwrap();
+    writer.finish_run(run).unwrap();
+
+    let run1 = RunId(1);
+    writer.begin_run(run1, RunStart {
+        first: 1,
+        reason: StartReason::Load,
+        join: Some(Join { parent: run, hour: 0, evidence: Evidence::Only, carried: true }),
+        candidates: Vec::new(),
+        branch: Some(1),
+        loaded: None,
+    }).unwrap();
+    let (t_form1, t_attr1) = {
+        let (registry, run_w) = writer.run_with_forms(run1).unwrap();
+        let mut ft = recording_writer::forms::FormTables::new(registry, run_w);
+        RecordedForms::declare(ds, &mut ft);
+        (ds.tables[0].0, ds.tables[1].0)
+    };
+    {
+        let r = writer.run(run1).unwrap();
+        let a = r.state(t_attr1).unwrap();
+        a.standing(Standing::Complete);
+        let ar = a.born(ATTR_KEY);
+        a.set(ar, ATTR_COLUMNS, recording_format::Cell::bytes(&cols_bytes));
+        a.set(ar, ATTR_MISSING, recording_format::Cell::Absent);
+        a.set(ar, ATTR_POPULATION, recording_format::Cell::bytes(&pop_bytes));
+        a.set(ar, ATTR_LABELS, recording_format::Cell::bytes(&crate::named::labels_bytes(&[])));
+        let f = r.state(t_form1).unwrap();
+        f.standing(Standing::Complete);
+        let r1 = f.born(k1);
+        f.set(r1, PACKED_RANK, recording_format::Cell::number(1));
+        f.set(r1, PACKED_ROW, recording_format::Cell::bytes(&p1));
+    }
+    writer.end_hour(run1, 1).unwrap();
+    {
+        let r = writer.run(run1).unwrap();
+        r.state(t_attr1).unwrap().standing(Standing::Complete);
+        let f = r.state(t_form1).unwrap();
+        f.standing(Standing::Complete);
+        let r1 = f.ordinal(k1).unwrap();
+        f.set(r1, PACKED_RANK, recording_format::Cell::Absent);
+    }
+    writer.end_hour(run1, 2).unwrap();
+    writer.finish_run(run1).unwrap();
+
+    let reader = recording::Reader::open_with(Arc::new(writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let facts = taken_up_facts();
+    let generation = recording::Generation::new(0);
+
+    let line0 = reader.line(0, &recording::Choices::default()).expect("line0");
+    let read_on = |line: &recording::Line, hour: i32| {
+        let at = reader_at(&reader, line, hour);
+        let mut batch = reader.batch(&generation);
+        let ask = crate::back::plan_form(&mut batch, &reader, line, &at, decl, reg, &instance).expect("plan_form");
+        let mut answers = batch.run(None);
+        ask.take(&mut answers).expect("take")
+    };
+    let (state0, cache0, _) = read_on(&line0, 0).assemble_with_cache(&reader, run, None, &facts).expect("hour 0 valid");
+    let fresh1 = read_on(&line0, 1).assemble(&reader, run, None, &facts);
+    let inc1 = read_on(&line0, 1).assemble_incremental(&state0, cache0, 0, &reader, run, None, &facts);
+    assert!(fresh1.is_err(), "fresh read must refuse missing packed rank");
+    assert!(inc1.is_err(), "incremental read must also refuse missing packed rank instead of reusing old rank");
+
+    let line1 = reader.line(1, &recording::Choices::default()).expect("line1");
+    let (jstate1, jcache1, _) = read_on(&line1, 1).assemble_with_cache(&reader, run1, None, &facts).expect("joined hour 1 valid");
+    let jfresh2 = read_on(&line1, 2).assemble(&reader, run1, None, &facts);
+    let jinc2 = read_on(&line1, 2).assemble_incremental(&jstate1, jcache1, 1, &reader, run1, None, &facts);
+    assert!(jfresh2.is_err(), "fresh joined read must refuse missing packed rank");
+    assert!(jinc2.is_err(), "incremental joined (by_key) read must refuse missing packed rank instead of borrowing parent or skipping");
+
+    {
+        use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
+
+        struct HiddenIdeaDefs;
+        impl DefinitionSource for HiddenIdeaDefs {
+            fn idea(&self, token: &str) -> Result<Option<definitions::Idea>, String> {
+                match token {
+                    "idea_vis" => Ok(Some(definitions::Idea { name_key: Some("Vis".to_owned()), law: false, slot: "visible_slot".to_owned() })),
+                    "idea_hid" => Ok(Some(definitions::Idea { name_key: Some("Hid".to_owned()), law: false, slot: "hidden_slot".to_owned() })),
+                    _ => Ok(None),
+                }
+            }
+            fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+            fn idea_category_info(&self, slot: &str) -> Result<Option<definitions::IdeaCategory>, String> {
+                Ok(Some(definitions::IdeaCategory {
+                    token: slot.to_owned(),
+                    kind: None,
+                    hidden: slot == "hidden_slot",
+                    politics_tab: true,
+                    slots: Vec::new(),
+                }))
+            }
+            fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> { Ok(None) }
+            fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> { Ok(None) }
+            fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+            fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> { Ok(None) }
+            fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> { Ok(None) }
+            fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> { Ok(None) }
+            fn event(&self, _: &str) -> Result<Option<definitions::Event>, String> { Ok(None) }
+            fn digest(&self, hash: &mut Hasher) { hash.update(b"hidden-idea-rank"); }
+        }
+
+        let iname = "politics.active-ideas";
+        let idecl = crate::decl::written_of(iname).expect("decl");
+        let ireg = registration(iname).expect("reg");
+        let iinst = ireg.descriptor().instance(ireg.descriptor().defaults());
+        let ispecs = ireg.descriptor().columns;
+        let ikept: Vec<usize> = (0..ispecs.len()).filter(|&at| kept(idecl, &ispecs[at])).collect();
+        let icols: Vec<Column> = ikept.iter().map(|&at| Column::new(ispecs[at].key, ispecs[at].key)).collect();
+        let icols_bytes = crate::cells::columns(&icols);
+        let mut iforms = RecordedForms::keeping(Facts::default(), |d, _| d.name == iname);
+        let ids = iforms.datasets.first_mut().expect("active-ideas dataset");
+        let mut iwriter = packed_writer();
+        iwriter.begin_run(RunId(0), start(0)).unwrap();
+        let (tf, ta) = {
+            let (registry, run_w) = iwriter.run_with_forms(RunId(0)).unwrap();
+            let mut ft = recording_writer::forms::FormTables::new(registry, run_w);
+            RecordedForms::declare(ids, &mut ft);
+            (ids.tables[0].0, ids.tables[1].0)
+        };
+        let icells: Vec<Cell> = ikept.iter().map(|_| Cell::Empty).collect();
+        let vis_nk = dataset::keyed::NameKey::List(vec![
+            dataset::keyed::NameKey::Code(1),
+            dataset::keyed::NameKey::Spelling(Arc::from("idea_vis")),
+            dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Spelling(Arc::from("visible_slot"))]),
+            dataset::keyed::NameKey::Code(0),
+            dataset::keyed::NameKey::Code(0),
+        ]);
+        let hid_nk = dataset::keyed::NameKey::List(vec![
+            dataset::keyed::NameKey::Code(1),
+            dataset::keyed::NameKey::Spelling(Arc::from("idea_hid")),
+            dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Spelling(Arc::from("hidden_slot"))]),
+            dataset::keyed::NameKey::Code(0),
+            dataset::keyed::NameKey::Code(0),
+        ]);
+        let pv = packed_row("KRR#0/idea_vis", Some(&vis_nk), &icells);
+        let ph = packed_row("KRR#0/idea_hid", Some(&hid_nk), &icells);
+        let kv = crate::chain::row_id("KRR#0/idea_vis");
+        let kh = crate::chain::row_id("KRR#0/idea_hid");
+
+        {
+            let r = iwriter.run(RunId(0)).unwrap();
+            let a = r.state(ta).unwrap();
+            a.standing(Standing::Complete);
+            let ar = a.born(ATTR_KEY);
+            a.set(ar, ATTR_COLUMNS, recording_format::Cell::bytes(&icols_bytes));
+            a.set(ar, ATTR_MISSING, recording_format::Cell::Absent);
+            a.set(ar, ATTR_POPULATION, recording_format::Cell::bytes(&pop_bytes));
+            a.set(ar, ATTR_LABELS, recording_format::Cell::bytes(&crate::named::labels_bytes(&[])));
+            let f = r.state(tf).unwrap();
+            f.standing(Standing::Complete);
+            let rv = f.born(kv);
+            f.set(rv, PACKED_RANK, recording_format::Cell::number(1));
+            f.set(rv, PACKED_ROW, recording_format::Cell::bytes(&pv));
+            let rh = f.born(kh);
+            f.set(rh, PACKED_RANK, recording_format::Cell::number(2));
+            f.set(rh, PACKED_ROW, recording_format::Cell::bytes(&ph));
+        }
+        iwriter.end_hour(RunId(0), 0).unwrap();
+        {
+            let r = iwriter.run(RunId(0)).unwrap();
+            r.state(ta).unwrap().standing(Standing::Complete);
+            let f = r.state(tf).unwrap();
+            f.standing(Standing::Complete);
+            let rh = f.ordinal(kh).unwrap();
+            f.set(rh, PACKED_RANK, recording_format::Cell::Absent);
+        }
+        iwriter.end_hour(RunId(0), 1).unwrap();
+        iwriter.finish_run(RunId(0)).unwrap();
+
+        let ireader = recording::Reader::open_with(Arc::new(iwriter.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("ireader");
+        let iline = ireader.line(0, &recording::Choices::default()).expect("iline");
+        let mut ifacts = taken_up_facts();
+        ifacts.definitions = Arc::new(Definitions::with_source(Arc::new(HiddenIdeaDefs)));
+        let iread = |hour: i32| {
+            let at = reader_at(&ireader, &iline, hour);
+            let mut batch = ireader.batch(&generation);
+            let ask = crate::back::plan_form(&mut batch, &ireader, &iline, &at, idecl, ireg, &iinst).expect("plan_form");
+            let mut answers = batch.run(None);
+            ask.take(&mut answers).expect("take")
+        };
+        let (is0, ic0, _) = iread(0).assemble_with_cache(&ireader, RunId(0), None, &ifacts).expect("hour 0 valid");
+        assert_eq!(is0.table.len(), 1, "hidden idea is omitted from visible table");
+        let ifresh1 = iread(1).assemble(&ireader, RunId(0), None, &ifacts);
+        let iinc1 = iread(1).assemble_incremental(&is0, ic0, 0, &ireader, RunId(0), None, &ifacts);
+        assert!(ifresh1.is_err(), "fresh read refuses missing rank on hidden live row");
+        assert!(iinc1.is_err(), "incremental read must also refuse missing rank on hidden live row");
+    }
+}
+
+#[test]
+fn backward_seek_steps_hour_only_datasets_and_rebuilds_forward_only_datasets() {
+    let plan = Plan::new(vec![RunPlan::new(recorded_hours(6))]);
+    let recorded = record(&plan, &covering(11), None, None);
+    let reader = recording::Reader::open_with(Arc::new(recorded.bytes), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(u64::from(recorded.stretches[0].campaign), &recording::Choices::default()).expect("line");
+    let first = recorded.stretches[0].first;
+    let run = recorded.stretches[0].run;
+    let facts = Facts::default();
+    let generation = recording::Generation::new(1);
+
+    let hour_only = Registration::Chain(&dataset::countries::DATASET);
+    let hour_before = Registration::Chain(&dataset::holders::DATASET);
+    let series_stream = registration("diplomacy.autonomy").expect("diplomacy.autonomy is registered");
+
+    let read = |reg: Registration, kept: Option<crate::back::Followed>, hour: i32| -> (crate::back::Followed, crate::back::Work) {
+        let instance = reg.descriptor().instance(reg.descriptor().defaults());
+        let at = reader_at(&reader, &line, hour);
+        let before = (hour > first).then(|| reader_at(&reader, &line, hour - 1));
+        let mut pre = reader.batch(&generation);
+        let mut batch = reader.batch(&generation);
+        let mut rows = crate::back::Rows::plan(&mut pre, &mut batch, vec![crate::back::Asked { registration: reg, instance, kept }], &facts, run, before.as_ref(), &at);
+        let mut work = crate::back::Work::default();
+        if rows.has_seeds() {
+            let mut pre_answers = pre.run(None);
+            rows.seed(&mut pre_answers, &reader, &facts, &mut work).expect("seed");
+        }
+        let mut answers = batch.run(None);
+        let followed = rows.assemble(&mut answers, &reader, &generation, None, &facts, &mut work).map_err(|(why, _)| why).expect("assemble").pop().expect("one followed");
+        (followed, work)
+    };
+
+    let (kept, _) = read(hour_only, None, first + 3);
+    let (kept, fwd) = read(hour_only, Some(kept), first + 4);
+    assert_eq!((fwd.stepped, fwd.built), (1, 0), "Seed::Hour steps forward");
+    let (_, back) = read(hour_only, Some(kept), first + 2);
+    assert_eq!((back.stepped, back.built), (1, 0), "Seed::Hour steps backward without rebuilding");
+
+    let (kept, _) = read(hour_before, None, first + 3);
+    let (kept, fwd) = read(hour_before, Some(kept), first + 4);
+    assert_eq!((fwd.stepped, fwd.built), (1, 0), "Seed::HourBefore steps forward");
+    let (_, back) = read(hour_before, Some(kept), first + 2);
+    assert_eq!((back.stepped, back.built), (0, 1), "Seed::HourBefore rebuilds fresh on a backward seek");
+
+    let (kept, _) = read(series_stream, None, first + 3);
+    let (kept, fwd) = read(series_stream, Some(kept), first + 4);
+    assert_eq!((fwd.stepped, fwd.built), (1, 0), "Series stream steps forward");
+    let (_, back) = read(series_stream, Some(kept), first + 2);
+    assert_eq!((back.stepped, back.built), (0, 1), "Series stream rebuilds fresh on a backward seek");
 }

@@ -47,7 +47,7 @@ const fn value(key: &'static str, label: &'static str, about: &'static str) -> C
 
 pub static FUEL_DAY: Descriptor = Descriptor {
     name: "economy.fuel-day",
-    version: 2,
+    version: 3,
     title: "A country's fuel day: what it gained and what it burned",
     shape: Shape::Table,
     key: "<slot>: one row for every held country with a CountryFuel row",
@@ -55,7 +55,7 @@ pub static FUEL_DAY: Descriptor = Descriptor {
         ColumnSpec::new(READ_HOUR, CellKind::Value, "The hour the day was read: its 24 hourly updates end there").label("Day Read"),
         value(GAINED, "Gained", "Own fuel gain of the day: FuelDays.gained over 100,000"),
         value(BURNED, "Burned", "Everything the day took out: FuelDays.burned over 32,768"),
-        value(NET, "Net", "Own gain less burn: (own gain quantity - burned) over 32,768 where the applied updates are known, else gained over 100,000 less burned over 32,768"),
+        value(NET, "Net", "The day's change: own gain and lend-lease received, as the game's Daily Gain counts them, less everything burned, lend-lease sent included: (own gain quantity + incoming - burned) over 32,768 where the applied updates are known; not recorded, naming why, where they are not, since the lend-lease received is then unknown"),
         value(GAINS[0], "Base", "Base gain over 100,000"),
         value(GAINS[1], "States", "Gain from states over 100,000"),
         value(GAINS[2], "Oil", "Gain from oil over 100,000"),
@@ -126,7 +126,7 @@ pub fn accounting(day: &[Option<i64>; 15], awards_reason: &str) -> Result<Accoun
         Some((quantity, gains, incoming, outgoing)) => Accounting {
             gained: exact(wide(gained), GAIN),
             burned: exact(wide(burned), QUANTITY),
-            net: exact(wide(quantity) - wide(burned), QUANTITY),
+            net: exact(wide(quantity) + wide(incoming) - wide(burned), QUANTITY),
             gains: gains.map(|raw| exact(wide(raw), GAIN)),
             unidentified: Value::NotApplicable(reason(NAMED)),
             incoming: exact(wide(incoming), QUANTITY),
@@ -137,7 +137,7 @@ pub fn accounting(day: &[Option<i64>; 15], awards_reason: &str) -> Result<Accoun
         None => Accounting {
             gained: exact(wide(gained), GAIN),
             burned: exact(wide(burned), QUANTITY),
-            net: exact(wide(gained) * QUANTITY - wide(burned) * GAIN, parts),
+            net: unknown(),
             gains: [unknown(), unknown(), unknown(), unknown()],
             unidentified: exact(wide(gained), GAIN),
             incoming: unknown(),
@@ -296,14 +296,14 @@ mod tests {
     #[test]
     fn a_fuel_day_is_accounted_exactly_with_and_without_its_applied_updates() {
         let known = accounting(&day(Some(65_536)), "").unwrap();
-        assert_eq!(known.net, exact(65_536 - 98_304, QUANTITY), "own gain quantity less burned");
+        assert_eq!(known.net, exact(65_536 + 8_192 - 98_304, QUANTITY), "the day's change: own gain and lend-lease received less everything burned, lend-lease sent included, all on the 32,768 scale the stock moves in");
         assert_eq!(known.gains[0], exact(100_000, GAIN));
         assert_eq!((known.received[0].clone(), known.outgoing.clone()), (exact(150_000, GAIN), exact(4_096, QUANTITY)), "each figure keeps its own recorded scale");
         assert_eq!(known.rest, exact(98_304 * GAIN - 200_000 * QUANTITY - 4_096 * GAIN, GAIN * QUANTITY), "what was burned beyond the branches and lend-lease, to the last recorded fraction");
         assert!(matches!(known.unidentified, Value::NotApplicable(_)));
 
         let unknown = accounting(&day(None), "the day crossed a load").unwrap();
-        assert_eq!(unknown.net, exact(200_000 * QUANTITY - 98_304 * GAIN, GAIN * QUANTITY), "gained over 100,000 less burned over 32,768");
+        assert!(matches!(&unknown.net, Value::NotRecorded(why) if why.as_str() == "the day crossed a load"), "without the applied updates the lend-lease received is not known, so the day's change is not recorded, never a partial sum: {:?}", unknown.net);
         assert_eq!(unknown.unidentified, exact(200_000, GAIN), "the whole own gain is one part");
         assert_eq!(unknown.rest, exact(98_304 * GAIN - 200_000 * QUANTITY, GAIN * QUANTITY), "lend-lease sent stays inside the rest when it is not known");
         assert!(unknown.gains.iter().chain([&unknown.incoming, &unknown.outgoing]).all(|value| matches!(value, Value::NotRecorded(why) if why.as_str() == "the day crossed a load")), "each unknown source keeps the recorded reason");

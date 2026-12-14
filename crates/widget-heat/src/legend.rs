@@ -9,7 +9,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
 use widget_core::model::Paint;
 use widget_core::series::{Dealt, SeriesColours};
-use widget_core::missing::{NOT_RECORDED, READ_IN_PART, RECORDING_GAP};
+use widget_core::missing::{NOT_RECORDED, PART_NOT_RECORDED, RECORDING_GAP};
 use widget_core::paint::{Pattern, Swatch, draw_swatch, missing_cell_hatch, ramp_id};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
@@ -17,7 +17,7 @@ use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
 pub const NOT_ACCOUNTED: &str = "Not accounted for";
-pub const NO_ACTIVITY: &str = "No Activity";
+pub const IDLE: &str = widget_core::format::NOT_APPLICABLE_LABEL;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
@@ -28,7 +28,6 @@ pub enum Sample {
     Unaccounted,
     Outline(Color),
     Own,
-    Blank,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,7 +128,7 @@ pub fn ramp_key(span: &Span, format: &Format, ends: Option<(&str, &str)>) -> Ram
 pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
     let mut entries = Vec::new();
     if idle {
-        entries.push(Entry::key(NO_ACTIVITY, Sample::Outline(Color::TRANSPARENT)));
+        entries.push(Entry::key(IDLE, Sample::Outline(Color::TRANSPARENT)));
     }
     if seen.missing {
         entries.push(Entry::key(NOT_RECORDED, Sample::Missing));
@@ -141,7 +140,7 @@ pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
         entries.push(Entry::key(RECORDING_GAP, Sample::Hatch));
     }
     if seen.read_in_part {
-        entries.push(Entry::key(READ_IN_PART, Sample::Hatch));
+        entries.push(Entry::key(PART_NOT_RECORDED, Sample::Hatch));
     }
     entries
 }
@@ -278,6 +277,15 @@ pub struct Placed {
 }
 
 impl Placed {
+    pub fn tip(&self, id: &str) -> Option<widget_core::Tooltip> {
+        if widget_core::legend_toggle::is_more(id) {
+            return self.more_tip();
+        }
+        let (rect, ..) = self.hits.iter().find(|(_, hit, _)| &**hit == id)?;
+        let entries: Vec<widget_core::paint::LegendEntry> = self.hits.iter().map(|(_, hit, hidden)| widget_core::paint::LegendEntry { id: Some(hit.clone()), hidden: *hidden, ..widget_core::paint::LegendEntry::default() }).collect();
+        widget_core::paint::legend_tip(&entries, id, *rect)
+    }
+
     pub fn more_tip(&self) -> Option<widget_core::Tooltip> {
         let rect = self.hits.iter().find(|(_, id, hidden)| *hidden && widget_core::legend_toggle::is_more(id)).map(|(r, ..)| *r)?;
         widget_core::paint::more_tip(self.more.as_slice(), rect)
@@ -291,7 +299,7 @@ impl Placed {
     }
 }
 
-fn sample(look: Sample, cx: &Ctx<'_>) -> Option<Swatch> {
+fn sample(look: Sample, cx: &Ctx<'_>) -> Swatch {
     let (colour, pattern) = match look {
         Sample::Fill(colour) => (colour, Pattern::Solid),
         Sample::Shade(Ramp::Status, t) => (status_colour(t, cx), Pattern::Solid),
@@ -304,9 +312,8 @@ fn sample(look: Sample, cx: &Ctx<'_>) -> Option<Swatch> {
             (ink, Pattern::Outlined)
         }
         Sample::Own => (cx.ink(cx.styles.heat_matrix.own_mark), Pattern::Dot),
-        Sample::Blank => return None,
     };
-    Some(Swatch::Legend(colour, pattern))
+    Swatch::Legend(colour, pattern)
 }
 
 fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core::paint::LegendEntry> {
@@ -315,7 +322,7 @@ fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core:
     let rows = folded.iter().map(|item| match item {
         Item::Entry(e) => {
             let look = if e.hidden { Sample::Outline(cx.ink(cx.styles.legend.hidden_ink)) } else { e.look };
-            widget_core::paint::legend_row(&e.label, sample(look, cx), None)
+            widget_core::paint::legend_row(&e.label, Some(sample(look, cx)), None)
         }
         Item::Ramp(ramp) => widget_core::paint::legend_row(format!("{} – {}", ramp.low.0, ramp.high.0), None, None),
     });
@@ -488,14 +495,15 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                     let style = GradientStyle::new(steps[j].into(), steps[j + 1].into(), true).radius(seg_r).corners(corners);
                     out.b.gradient(k.child(j), Rect::new(x0, rect.y0, x1, rect.y1), &style);
                 }
+                if *ramp == Ramp::Diverging {
+                    let w = cx.styles.heat_matrix.ramp_mid_width;
+                    let x = (rect.centre().x - f32::midpoint(w, 0.0)).round();
+                    out.b.rect(k.child("mid"), Rect::new(x, rect.y0, x + w, rect.y1), &RectStyle::fill(cx.ink(l.ink)));
+                }
             }
             Mark::Swatch { rect, look } => match look {
                 Sample::Shade(ramp, t) => out.b.rect(k, *rect, &shade(*ramp, *t, cx).radius(radius)),
-                _ => {
-                    if let Some(mark) = sample(*look, cx) {
-                        draw_swatch(&mut out.b, k, *rect, mark, radius, cx);
-                    }
-                }
+                _ => draw_swatch(&mut out.b, k, *rect, sample(*look, cx), radius, cx),
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Strike { from: (x0, x1), y, ink } => out.b.line(k, (Point::new(*x0, *y), Point::new(*x1, *y)), cx.hairline(), *ink),

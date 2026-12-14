@@ -1214,7 +1214,10 @@ impl<P: PlaybackProducts> MapSide<P> {
             return failed(error);
         }
         let (was, blocked) = (self.strict(true), self.feed.set_blocking(true));
-        let stepped = self.frame_step(ask.hour, Settling::step(), false, true, false);
+        let mut stepped = self.frame_step(ask.hour, Settling::step(), false, true, false);
+        if stepped.is_ok() && self.composing {
+            stepped = self.frame_step(ask.hour, Settling::step(), false, true, false);
+        }
         self.feed.set_blocking(blocked);
         self.strict(was);
         if let Err(error) = stepped {

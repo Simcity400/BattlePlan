@@ -4,8 +4,8 @@ use dataset::{COMPOSITION, State};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_data::model::{Cell, Table, Valid};
-use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Who};
+use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, TextValue, Value};
+use widget_models::table::{Kind, TableBuilder, TableModel, Who};
 
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 
@@ -16,7 +16,6 @@ const NOT_PARTS: &str = "The dataset is not a power spending table";
 const NO_SHARE_WHOLE: &str = "No share where the whole is not known";
 const NOTHING_SPENT: &str = "Nothing was spent, so there is no share to take";
 const SHARE_OF_COUNTED: &str = "A share of the spending counted, not of all spending";
-const CHILD_SHARE: &str = "A share is shown for each category";
 const DATE_NOT_RECORDED: &str = "Date not recorded";
 
 #[derive(Clone, Copy)]
@@ -26,6 +25,7 @@ struct TableSpec {
     choose: &'static str,
     none: &'static str,
     spent: &'static str,
+    decimals: u8,
 }
 
 const POLITICAL_SPEC: TableSpec = TableSpec {
@@ -34,6 +34,7 @@ const POLITICAL_SPEC: TableSpec = TableSpec {
     choose: "Choose a country to see its political power spending.",
     none: "The recording holds no political power spending for",
     spent: "political power",
+    decimals: 0,
 };
 
 const COMMAND_SPEC: TableSpec = TableSpec {
@@ -42,6 +43,7 @@ const COMMAND_SPEC: TableSpec = TableSpec {
     choose: "Choose a country to see its command power spending.",
     none: "The recording holds no command power spending for",
     spent: "command power",
+    decimals: 1,
 };
 
 fn text<'t>(t: &'t Table, row: usize, column: usize) -> Option<&'t str> {
@@ -126,8 +128,8 @@ fn share_of(part: &Value, whole: &Value) -> Value {
     let (Some(pu), Some(wu)) = (rescale(p, scale), rescale(w, scale)) else {
         return Value::NotRecorded(reason(NO_SHARE_WHOLE));
     };
-    let tenths = (pu.saturating_mul(1_000).saturating_add(wu / 2)) / wu;
-    let Ok(share) = Fixed::new(tenths, 1) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
+    let millionths = (pu.saturating_mul(1_000_000).saturating_add(wu / 2)) / wu;
+    let Ok(share) = Fixed::new(millionths, 6) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
     if whole.reason().or_else(|| part.reason()).is_some() {
         Value::partial(share, reason(SHARE_OF_COUNTED), Bound::Partial)
     } else {
@@ -179,10 +181,9 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     let lost_val = whole_idx.and_then(|i| lost_col.and_then(|c| t.cell(i, c).value()));
 
     let mut b = TableBuilder::new(hour);
-    let picture_col = b.icons("art", "Artwork").pinned().unsortable().fixed().id();
     let item_col = b.who("item", "Spent On").pinned().id();
-    let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(0))).unit(spec.unit).bars().id();
-    let share_col = b.figure_as("share", "Share", Format::Number(NumberFormat::new(1).percent(Percent::Points)), Kind::Share).id();
+    let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(spec.decimals))).bars().id();
+    let share_col = b.figure_as("share", "Share", Format::Share, Kind::Share).id();
     let date_col = b.date("last", "Last").id();
     b.sort(spent_col, Direction::Descending);
     b.title(&summary(&whole_val, gained_val, lost_val, spec));
@@ -200,15 +201,10 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         if let Some(Cell::Paint(paint)) = paint_col.map(|c| t.cell(i, c)) {
             who = who.paint(*paint);
         }
+        if let Some(Cell::Art(art)) = art_source.map(|c| t.cell(i, c)) {
+            who = who.art(art.clone());
+        }
         who
-    };
-    let art_of = |i: usize| -> Vec<Icon> {
-        let Some(Cell::Art(art)) = art_source.map(|c| t.cell(i, c)) else { return Vec::new() };
-        let name = match t.cell(i, name_col) {
-            Cell::Text(text) => text.text().cloned(),
-            _ => None,
-        };
-        name.or_else(|| Text::new(art.short.as_ref()).ok()).map(|name| Icon { art: art.clone(), name, count: None }).into_iter().collect()
     };
     let val_of = |i: usize| t.cell(i, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Spending was not recorded")));
     let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::label(DATE_NOT_RECORDED)));
@@ -256,7 +252,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     for &(i, key) in &tops {
         let spent = val_of(i);
         let share = share_of(&spent, &whole_val);
-        let row = b.row(key).icons(picture_col, art_of(i)).who(item_col, who_of(i)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(i));
+        let row = b.row(key).who(item_col, who_of(i)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(i));
         if let Some(note) = note_of(i) {
             row.tip_note(note);
         }
@@ -265,14 +261,9 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
             for &c in rows.iter().filter(|&&c| text(t, c, parent_col) == Some(part)) {
                 let Some(child_part) = text(t, c, part_col).filter(|&child| child != part) else { continue };
                 let child_key = format!("{row_key}/{child_part}");
-                let child = b
-                    .row(&child_key)
-                    .parent(&row_key)
-                    .icons(picture_col, art_of(c))
-                    .who(item_col, who_of(c))
-                    .value(spent_col, val_of(c))
-                    .value(share_col, Value::NotApplicable(reason(CHILD_SHARE)))
-                    .date(date_col, last_of(c));
+                let spent = val_of(c);
+                let share = share_of(&spent, &whole_val);
+                let child = b.row(&child_key).parent(&row_key).who(item_col, who_of(c)).value(spent_col, spent).value(share_col, share).date(date_col, last_of(c));
                 if let Some(note) = note_of(c) {
                     child.tip_note(note);
                 }
@@ -281,7 +272,9 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         }
     }
 
-    b.build().map_err(views::not_built)
+    let mut model = b.build().map_err(views::not_built)?.into_model();
+    model.spec.0.total = Some(widget_data::frame::Total { value: whole_val, format: Format::Number(NumberFormat::new(spec.decimals)), unit: Some(std::sync::Arc::from(spec.unit)), out: None });
+    Valid::new(model).map_err(views::not_built)
 }
 
 fn political_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
@@ -320,7 +313,44 @@ pub static COMMAND: View = View {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use widget_data::model::{Column, RowKey};
+    use widget_data::{Art, Text};
+
     use super::*;
+
+    #[test]
+    fn a_category_draws_its_art_in_its_name_and_a_split_takes_its_share_of_the_whole() {
+        let columns = crate::power_spending::POWER_SPENDING.columns;
+        let mut table = Table::new(columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+        let points = |n: i128| Cell::Value(Value::known(Fixed::integer(n)));
+        for (key, part, parent, name, value, art) in [("KQA#1", None, None, "Qarn", 200, false), ("KQA#1/laws", Some("laws"), None, "Laws", 80, true), ("KQA#1/laws/army", Some("army"), Some("laws"), "Army Law", 80, false)] {
+            let cells: Vec<Cell> = columns
+                .iter()
+                .map(|c| match c.key {
+                    "owner" => text("KQA#1"),
+                    "part" => part.map_or(Cell::Empty, text),
+                    "parent" => parent.map_or(Cell::Empty, text),
+                    "name" => text(name),
+                    "value" => points(value),
+                    "art" if art => Cell::Art(Art::new("GFX_laws", "Laws")),
+                    _ => Cell::Empty,
+                })
+                .collect();
+            table.push(RowKey::from(key), cells).unwrap();
+        }
+        let options = POLITICAL.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
+        let model = political_table(&options, &State::new(table), &Population::default(), &Beside::NONE, 9).unwrap();
+        assert!(model.column("art").is_none(), "no Artwork column: the art sits in the name cell");
+        let laws = model.rows().position(&RowKey::from("laws")).unwrap();
+        let who = model.rows().cell(laws, model.column("item").unwrap());
+        assert!(matches!(who, widget_models::table::TableCell::Who(w) if w.art.as_ref().is_some_and(|a| &*a.handle == "GFX_laws")), "the category's art beside its name: {who:?}");
+        let share = model.column("share").unwrap();
+        let army = model.rows().position(&RowKey::from("laws/army")).unwrap();
+        assert_eq!(model.rows().cell(army, share).value().and_then(Value::exact), Some(Fixed::new(400_000, 6).unwrap()), "a split's share is its share of the whole, as its category's is");
+    }
 
     #[test]
     fn a_share_of_a_whole_known_to_be_nothing_does_not_apply() {

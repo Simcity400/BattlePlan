@@ -17,6 +17,8 @@ use views::common::chosen_slot;
 
 pub const PROMPT: &str = "Choose a country to see its fuel by branch.";
 pub const NONE_REQUESTED: &str = "No fuel requested";
+pub const NO_FUEL_REQUESTED: &str = "No Fuel Requested";
+const EVERY_BRANCH: &str = "Every Branch";
 pub const NEED: &str = "Need";
 const NO_NAME: &str = "Branch name not recorded";
 const NOT_A_VALUE: &str = "economy.fuel-consumers holds no figure here";
@@ -47,25 +49,34 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }
-    let mut shown = 0;
     let mut over_time = Vec::new();
+    let mut branches = Vec::new();
     for (at, row) in t.rows().iter().enumerate() {
         let Some(index) = row.key.as_str().strip_prefix("branch#").and_then(|index| index.parse::<u32>().ok()) else { continue };
         let Some(consumer) = t.position(&consumer_key(slot, index)) else { continue };
         let named = t.cell(at, name).text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason(NO_NAME)));
-        if let (Some(branch), Some(tag)) = (named.text(), options.country(COUNTRY.name)) {
-            let branch: Arc<str> = Arc::from(branch.as_str());
+        if let Some(tag) = options.country(COUNTRY.name) {
             let key = consumer_key(slot, index).0;
-            over_time.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&branch), title: branch, view: Some(Sibling::new(TIME_VIEW.view, &[(COUNTRY.name, tag)])) }));
+            let every: Arc<str> = Arc::from(TIME_VIEW.label);
+            over_time.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&every), title: every, view: Some(Sibling::new(TIME_VIEW.view, &[(COUNTRY.name, tag)])) }));
         }
         let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
-        let (need, used) = (figure(state, consumer, requested), figure(state, consumer, received));
+        branches.push((consumer_key(slot, index), who, figure(state, consumer, requested), figure(state, consumer, received)));
+    }
+    let zero = |v: &Value| v.exact().is_some_and(|n| n.is_zero());
+    if !branches.is_empty() && branches.iter().all(|(_, _, need, used)| zero(need) && zero(used)) {
+        let scope = country.text().map_or_else(|| EVERY_BRANCH.to_owned(), |name| format!("{} \u{b7} {EVERY_BRANCH}", name.as_str()));
+        b.empty_because(NO_FUEL_REQUESTED, &scope);
+        branches.clear();
+        over_time.clear();
+    }
+    let shown = branches.len();
+    for (key, who, need, used) in branches {
         let readout = Readout { note: Some(need_words(&need, &format)), ..Readout::of(words(&used, &format)) };
-        let bar = b.row(consumer_key(slot, index).as_str(), who, used).readout(readout);
+        let bar = b.row(key.as_str(), who, used).readout(readout);
         if need.measured().is_none_or(|need| !need.is_zero()) {
             bar.target(need);
         }
-        shown += 1;
     }
     b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
     let mut model = b.finish().map_err(|e| e.to_string()).map_err(views::not_recorded)?;

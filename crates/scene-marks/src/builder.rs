@@ -344,6 +344,31 @@ pub fn pack_hatch(pitch: f32, width: f32) -> f32 {
     q(pitch) * 256.0 + q(width)
 }
 
+const JOINT_STYLES: usize = 32;
+const JOINT_SLOP: f32 = 1.0 / 64.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct JointStyle {
+    color: u32,
+    stroke: [u32; 3],
+    flags: u8,
+    clip: u16,
+    slot: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Joint {
+    style: JointStyle,
+    end: Point,
+    at: usize,
+    dir: (f32, f32),
+}
+
+fn joint_code((dx, dy): (f32, f32)) -> u32 {
+    let turn = (dy.atan2(dx) + std::f32::consts::PI) / std::f32::consts::TAU;
+    1 + (turn.clamp(0.0, 1.0) * 65534.0).round() as u32
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Hatch {
     pub pitch: f32,
@@ -653,6 +678,7 @@ pub struct SceneBuilder {
     committed_uses: Vec<Key>,
     verified: usize,
     broken: bool,
+    joints: Vec<Joint>,
 }
 
 impl SceneBuilder {
@@ -1035,6 +1061,7 @@ impl SceneBuilder {
         assert!(self.open.is_none(), "scene groups do not nest");
         assert!(self.join.is_none(), "a scene group cannot open inside an open joined mark");
         self.loose = false;
+        self.joints.clear();
         let duplicate = self.pending.contains_key(&key);
         let clips = self.build.clips.len();
         let context = self.context();
@@ -1107,6 +1134,7 @@ impl SceneBuilder {
         assert!(self.join.is_none(), "a scene group cannot close with a joined mark open inside it");
         let open = self.open.take().expect("end_group without an open group");
         self.pick = open.entry;
+        self.joints.clear();
         if open.fault {
             self.discard(&open);
         } else {
@@ -1143,6 +1171,7 @@ impl SceneBuilder {
             self.mark_keys.remove(&m.key);
         }
         b.records.truncate(at.records as usize);
+        self.joints.retain(|j| j.at < at.records as usize);
         b.hits.truncate(at.hits as usize);
         for n in b.nodes.drain(at.nodes as usize..) {
             self.node_keys.remove(&n.node.key);
@@ -1273,6 +1302,7 @@ impl SceneBuilder {
         self.bodies = 0;
         self.verified = 0;
         self.broken = false;
+        self.joints.clear();
         self.epoch = self.epoch.wrapping_add(1);
         self.build_epoch = self.epoch;
     }
@@ -1476,7 +1506,7 @@ impl SceneBuilder {
         self.begin(key);
         let (a, f, two) =
             Self::two([t.to.0.x, t.to.0.y, t.to.1.x, t.to.1.y], [t.from.0.x, t.from.0.y, t.from.1.x, t.from.1.y]);
-        self.push(Record { a, f, b: [width * 0.5, 0.0, 0.0, 0.0], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
+        self.push_capsule(Record { a, f, b: [width * 0.5, 0.0, 0.0, 0.0], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
     }
 
     pub fn dashed(&mut self, key: Key, ends: impl Into<Tween<(Point, Point)>>, width: f32, color: Color, dash: (f32, f32), phase: f32) {
@@ -1484,7 +1514,35 @@ impl SceneBuilder {
         self.begin(key);
         let (a, f, two) =
             Self::two([t.to.0.x, t.to.0.y, t.to.1.x, t.to.1.y], [t.from.0.x, t.from.0.y, t.from.1.x, t.from.1.y]);
-        self.push(Record { a, f, b: [width * 0.5, dash.0.max(0.0), dash.1.max(0.0), phase], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
+        self.push_capsule(Record { a, f, b: [width * 0.5, dash.0.max(0.0), dash.1.max(0.0), phase], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
+    }
+
+    fn push_capsule(&mut self, mut r: Record) {
+        let at = self.build.records.len();
+        let (dx, dy) = (r.a[2] - r.a[0], r.a[3] - r.a[1]);
+        if self.skipping || (dx == 0.0 && dy == 0.0) {
+            self.push(r);
+            return;
+        }
+        let style = JointStyle { color: r.color, stroke: [r.b[0].to_bits(), r.b[1].to_bits(), r.b[2].to_bits()], flags: r.flags, clip: self.pick.clip.id as u16, slot: self.pick.slot.id as u16 };
+        let (from, to, out) = (Point::new(r.a[0], r.a[1]), Point::new(r.a[2], r.a[3]), (dx, dy));
+        let held = self.joints.iter().position(|j| j.style == style);
+        if let Some(j) = held.map(|i| self.joints[i]).filter(|j| (j.end.x - from.x).abs() < JOINT_SLOP && (j.end.y - from.y).abs() < JOINT_SLOP)
+            && let Some(p) = self.build.records.get_mut(j.at).filter(|p| p.kind == kind::CAPSULE && p.color == r.color)
+        {
+            r.color2 = joint_code(j.dir);
+            p.color2 = (p.color2 & 0xffff) | joint_code(out) << 16;
+        }
+        self.push(r);
+        let joint = Joint { style, end: to, at, dir: out };
+        match held {
+            Some(i) => self.joints[i] = joint,
+            None if self.joints.len() < JOINT_STYLES => self.joints.push(joint),
+            None => {
+                self.joints.remove(0);
+                self.joints.push(joint);
+            }
+        }
     }
 
     pub fn area(&mut self, key: Key, area: impl Into<Tween<Area>>, paint: &AreaPaint) {

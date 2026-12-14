@@ -69,7 +69,7 @@ pub static DATASET: Dataset = Dataset {
     },
 };
 
-pub const MISSED_HOURS: &str = "Bombing in hours the recording missed or read only in part is not counted";
+pub const MISSED_HOURS: &str = "Bombing in hours not recorded or only partly recorded is not counted";
 pub const UNSUPPORTED_CAUSE: &str = "Some of this country's building damage has an unsupported cause; whether it was aircraft bombing is not known";
 pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage had no resolved victim";
 pub const UNATTRIBUTED_DEALT: &str = "Some bombing damage had no recorded attacker";

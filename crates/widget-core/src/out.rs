@@ -115,6 +115,7 @@ pub struct Ranked {
     pub leave: Option<f32>,
     pub up: Key,
     pub down: Key,
+    pub tie: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -740,6 +741,10 @@ impl<T: Hash + Clone> Out<T> {
         self.record(Declaration::Ranked(ranked));
         let hidden = Transform::IDENTITY.with_opacity(0.0);
         RankedSlots { up: self.b.slot(ranked.up, hidden), down: self.b.slot(ranked.down, hidden) }
+    }
+
+    pub fn ordered(&mut self, ranked: Ranked) {
+        self.record(Declaration::Ranked(ranked));
     }
 
     pub fn length(&mut self, key: Key, length: Tween<f32>) {

@@ -1196,15 +1196,30 @@ pub fn hidden(facts: &Facts, key: &NameKey) -> bool {
     category_hidden(&facts.definitions, token, seat)
 }
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
-    let (name, look) = keyed_look(facts, key?, asked)?;
-    Some(Named::Cells(vec![
+pub const ACTIVE_IDEAS_STATIC_CACHE: &str = "politics.active-ideas.static";
+
+pub fn resolve_active_idea(facts: &Facts, key: &NameKey, asked: i32) -> Option<(Vec<Cell>, bool)> {
+    let (name, look) = keyed_look(facts, key, asked)?;
+    let cells = vec![
         Cell::Text(name),
         look.art.map_or(Cell::Empty, Cell::Art),
         Cell::Text(look.category),
         Cell::Text(look.slot),
         look.description.map_or(Cell::Empty, Cell::Text),
-    ]))
+    ];
+    Some((cells, look.scripted))
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
+    let key = key?;
+    if let Some(cached) = facts.resolved.cells(ACTIVE_IDEAS_STATIC_CACHE, key, || {
+        let (cells, scripted) = resolve_active_idea(facts, key, asked)?;
+        (!scripted).then_some(cells)
+    }) {
+        return Some(Named::Cells(cached.to_vec()));
+    }
+    let (cells, _) = resolve_active_idea(facts, key, asked)?;
+    Some(Named::Cells(cells))
 }
 
 fn name_cells(name: TextValue, look: &Look) -> Vec<Cell> {

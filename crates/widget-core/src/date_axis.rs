@@ -154,6 +154,17 @@ pub fn label(step: Step, date: GameDate, with_year: bool, short: bool) -> String
     }
 }
 
+fn names(step: Step, date: GameDate, with_year: bool) -> (Unit, bool) {
+    match step.unit {
+        Unit::Year => (Unit::Year, true),
+        Unit::Month if date.month == 1 => (Unit::Year, true),
+        Unit::Month => (Unit::Month, with_year),
+        Unit::Day if date.month == 1 && date.day == 1 => (Unit::Year, true),
+        Unit::Day => (Unit::Day, with_year),
+        Unit::Hour => (Unit::Hour, false),
+    }
+}
+
 pub fn widest(step: Step, short: bool, measure: impl Fn(&str) -> f32) -> f32 {
     let sample = GameDate { year: 1940, month: 9, day: 28, hour: 19 };
     let new_year = GameDate { month: 1, day: 1, hour: 1, ..sample };
@@ -165,6 +176,8 @@ pub struct DateTick {
     pub hour: i32,
     pub label: Option<String>,
     pub major: bool,
+    pub names: Option<Unit>,
+    pub year: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -175,6 +188,40 @@ pub struct Axis<'a> {
     pub finest: Unit,
     pub short: bool,
     pub clear: &'a [(f32, f32)],
+    pub chip: Option<Chip>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chip {
+    pub span: (f32, f32),
+    pub hour: i32,
+}
+
+pub fn hidden_by(chip: i32, tick: &DateTick) -> bool {
+    tick.year.is_some() && !replaced(chip, tick)
+}
+
+fn replaced(chip: i32, tick: &DateTick) -> bool {
+    let (Some(c), Some(d), Some(unit)) = (game_date(chip), game_date(tick.hour), tick.names) else { return false };
+    match unit {
+        Unit::Year => d.year == c.year,
+        Unit::Month => d.year == c.year && d.month == c.month,
+        Unit::Day | Unit::Hour => (d.year, d.month, d.day) == (c.year, c.month, c.day),
+    }
+}
+
+fn named_years(ticks: &[DateTick]) -> usize {
+    let mut years: Vec<i32> = ticks.iter().filter_map(|t| t.year).collect();
+    years.sort();
+    years.dedup();
+    years.len()
+}
+
+fn spanned_years(axis: Axis<'_>) -> usize {
+    match (game_date(axis.from), game_date(axis.to)) {
+        (Some(a), Some(b)) => usize::try_from(b.year - a.year + 1).unwrap_or(1),
+        _ => 1,
+    }
 }
 
 pub fn label_step_for(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Step {
@@ -183,19 +230,36 @@ pub fn label_step_for(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateA
 }
 
 pub fn ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    placed(axis, step, measure, st, false)
+}
+
+pub fn sliding_ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    placed(axis, step, measure, st, true)
+}
+
+pub fn sliding_ticks(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
+    sliding_ticks_at(axis, label_step_for(axis, measure, st), measure, st)
+}
+
+fn placed(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle, sliding: bool) -> Vec<DateTick> {
     if axis.width <= 0.0 || axis.to <= axis.from {
         return Vec::new();
     }
     let per_hour = f64::from(axis.width) / f64::from(axis.to - axis.from);
     let all = ladder(st);
     let (from, to) = (f64::from(axis.from), f64::from(axis.to));
-    let labelled = boundaries(step, from, to);
+    let edge = from - 1.0 / per_hour;
+    let mut labelled = boundaries(step, edge, to);
+    let opening = game_date(from.ceil() as i32).and_then(|d| first_hour_of_month(d.year, 1)).map(f64::from).filter(|&h| h >= edge && h <= to);
+    if let Some(h) = opening.filter(|h| step.unit == Unit::Year && !labelled.contains(h)) {
+        labelled.insert(0, h);
+    }
     let marks = mark_step(step, per_hour, &all, st.min_mark_spacing).map_or_else(Vec::new, |m| boundaries(m, from, to));
     let mut hours: Vec<i32> = labelled.iter().chain(&marks).map(|h| h.round() as i32).collect();
     hours.sort_unstable();
     hours.dedup();
     let labelled: Vec<i32> = labelled.iter().map(|h| h.round() as i32).collect();
-    let x_of = |hour: i32| ((f64::from(hour) - from) * per_hour) as f32;
+    let x_of = |hour: i32| ((f64::from(hour) - from) * per_hour).max(0.0) as f32;
     let mut right = f32::NEG_INFINITY;
     let mut shown_year = None;
     hours
@@ -209,19 +273,38 @@ pub fn ticks_at(axis: Axis<'_>, step: Step, measure: &impl Fn(&str) -> f32, st: 
                     x >= right + st.tick_gap && end <= limit && !axis.clear.iter().any(|&(a, b)| end > a && x < b)
                 };
                 let next = labelled.iter().find(|&&h| h > hour).map_or(axis.width, |&h| (x_of(h) - st.tick_gap).min(axis.width));
-                let dated = (shown_year != Some(d.year)).then(|| label(step, d, true, axis.short)).filter(|text| fits(text, next));
-                let text = dated.or_else(|| Some(label(step, d, false, axis.short)).filter(|text| fits(text, axis.width)))?;
+                let dated = (!sliding && shown_year != Some(d.year)).then(|| (label(step, d, true, axis.short), true)).filter(|(text, _)| fits(text, next));
+                let (text, with_year) = dated.or_else(|| Some((label(step, d, false, axis.short), false)).filter(|(text, _)| fits(text, axis.width)))?;
                 right = x + measure(&text);
                 shown_year = Some(d.year);
-                Some(text)
+                Some((text, names(step, d, with_year), d.year))
             });
-            DateTick { hour, label: text, major }
+            let (unit, year) = (text.as_ref().map(|(_, (unit, _), _)| *unit), text.as_ref().and_then(|&(_, (_, named), year)| named.then_some(year)));
+            DateTick { hour, label: text.map(|(text, ..)| text), major, names: unit, year }
         })
         .collect()
 }
 
 pub fn ticks(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle) -> Vec<DateTick> {
-    ticks_at(axis, label_step_for(axis, measure, st), measure, st)
+    let first = label_step_for(axis, measure, st);
+    let Some(chip) = axis.chip else { return ticks_at(axis, first, measure, st) };
+    let all = ladder(st);
+    let finest = |short: bool| all.iter().position(|&s| s == label_step_for(Axis { short, ..axis }, measure, st)).unwrap_or(0);
+    let wanted = spanned_years(axis).min(2);
+    let shorts: &[bool] = if axis.short { &[true] } else { &[false, true] };
+    let tried: Vec<(Axis<'_>, Step, bool, usize)> = shorts
+        .iter()
+        .flat_map(|&short| all[..=finest(short)].iter().rev().map(move |&step| (short, step)))
+        .map(|(short, step)| {
+            let shown = Axis { short, ..axis };
+            let open = ticks_at(Axis { clear: &[], ..shown }, step, measure, st);
+            let under = ticks_at(Axis { clear: std::slice::from_ref(&chip.span), ..shown }, step, measure, st);
+            let hides = open.iter().filter(|t| t.year.is_some()).any(|t| under.iter().any(|u| u.hour == t.hour && u.label.is_none()) && !replaced(chip.hour, t));
+            (shown, step, hides, named_years(&under))
+        })
+        .collect();
+    let best = tried.iter().find(|&&(_, _, hides, years)| !hides && years >= wanted).or_else(|| tried.iter().find(|&&(_, _, _, years)| years >= wanted)).or_else(|| tried.iter().find(|&&(_, _, hides, _)| !hides));
+    best.map_or_else(|| ticks_at(axis, first, measure, st), |&(shown, step, ..)| ticks_at(shown, step, measure, st))
 }
 
 #[cfg(test)]
@@ -240,24 +323,58 @@ mod tests {
     fn equal_spans_at_equal_widths_get_the_same_width_aware_ticks_and_labels_start_at_their_tick() {
         let st = style();
         let measure = |s: &str| s.chars().count() as f32 * 6.5;
-        let axis = |width: f32| Axis { from: hour(1939, 1, 1), to: hour(1939, 7, 1), width, finest: Unit::Day, short: false, clear: &[] };
+        let axis = |width: f32| Axis { from: hour(1939, 1, 1), to: hour(1939, 7, 1), width, finest: Unit::Day, short: false, clear: &[], chip: None };
         let wide: Vec<String> = ticks(axis(520.0), &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert_eq!(wide, ["1939", "Feb", "Mar", "Apr", "May", "Jun"], "six months at 520 px label every month, the year on January");
         let narrow: Vec<String> = ticks(axis(200.0), &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert_eq!(narrow, ["1939", "Apr"], "a narrow plot steps to quarters");
-        let crowded = Axis { from: hour(1936, 3, 1), to: hour(1940, 12, 1), width: 340.0, finest: Unit::Day, short: false, clear: &[] };
+        let crowded = Axis { from: hour(1936, 3, 1), to: hour(1940, 12, 1), width: 340.0, finest: Unit::Day, short: false, clear: &[], chip: None };
         let labels: Vec<String> = ticks(crowded, &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert!(["1937", "1938", "1939", "1940"].iter().all(|y| labels.iter().any(|l| l == y)), "a first label's year never crowds out the next January: {labels:?}");
+        for width in [120.0, 240.0, 520.0] {
+            let campaign = Axis { from: hour(1936, 1, 1) + 11, to: hour(1942, 1, 4), width, finest: Unit::Day, short: false, clear: &[], chip: None };
+            let first = ticks(campaign, &measure, &st).into_iter().find(|t| t.label.is_some()).map(|t| (t.hour, t.label));
+            assert_eq!(first, Some((hour(1936, 1, 1), Some("1936".to_owned()))), "at {width} px a window opening hours after a year boundary, less than a pixel, still names its first year");
+        }
+        let window = |from: i32| Axis { from, to: from + 30 * HOURS_PER_DAY, width: 300.0, finest: Unit::Day, short: false, clear: &[], chip: None };
+        let slid = |from: i32| -> Vec<(i32, String)> { sliding_ticks(window(from), &measure, &st).into_iter().filter_map(|t| Some((t.hour, t.label?))).collect() };
+        let (a, b) = (slid(hour(1941, 12, 5)), slid(hour(1941, 12, 8)));
+        let shared: Vec<&(i32, String)> = a.iter().filter(|x| b.iter().any(|y| y.0 == x.0)).collect();
+        assert!(!shared.is_empty() && shared.iter().all(|x| b.contains(x)), "a sliding window keeps every tick it still holds, with the same words, as it moves: {a:?} then {b:?}");
+        assert!(a.iter().all(|(h, l)| !l.contains("1941") || year_start(*h)), "and names a year only at its first day, not on whichever tick slid in first: {a:?}");
         let late = Axis { from: hour(1939, 2, 10), ..axis(520.0) };
         let first = ticks_at(late, Step::new(Unit::Month, 1), &measure, &st).into_iter().find_map(|t| t.label);
         assert_eq!(first.as_deref(), Some("Mar 1939"), "the first label of a year that is not January carries the year");
-        let years = Axis { from: hour(1936, 1, 1), to: hour(1940, 6, 1), width: 520.0, finest: Unit::Day, short: false, clear: &[] };
+        let years = Axis { from: hour(1936, 1, 1), to: hour(1940, 6, 1), width: 520.0, finest: Unit::Day, short: false, clear: &[], chip: None };
         let t = ticks(years, &measure, &st);
         assert_eq!(t.iter().filter_map(|t| t.label.clone()).collect::<Vec<_>>(), ["1936", "Jul", "1937", "Jul", "1938", "Jul", "1939", "Jul", "1940"], "half years fit at 520 px");
         assert!(t.iter().any(|t| t.label.is_none() && !t.major), "finer marks sit between the labels");
-        let month = Axis { from: hour(1940, 12, 3), to: hour(1941, 1, 2), width: 195.0, finest: Unit::Day, short: false, clear: &[] };
+        let month = Axis { from: hour(1940, 12, 3), to: hour(1941, 1, 2), width: 195.0, finest: Unit::Day, short: false, clear: &[], chip: None };
         let days: Vec<String> = ticks(month, &measure, &st).into_iter().filter_map(|t| t.label).collect();
         assert!(days.iter().any(|d| d.contains("Dec")), "a month at 195 px keeps its day labels: {days:?}");
+    }
+
+    #[test]
+    fn a_time_axis_names_two_years_at_every_width_and_its_date_chip_hides_no_year_but_its_own() {
+        let st = style();
+        let measure = |s: &str| s.chars().count() as f32 * 6.5;
+        let (from, to) = (hour(1936, 1, 1) + 11, hour(1942, 1, 4));
+        for width in (90..=640).step_by(10).map(|w| w as f32) {
+            let chip = Chip { span: (width - 40.0, width + 40.0), hour: to };
+            let axis = Axis { from, to, width, finest: Unit::Day, short: false, clear: &[], chip: Some(chip) };
+            let per_hour = f64::from(width) / f64::from(to - from);
+            let x = |hour: i32| ((f64::from(hour) - f64::from(from)) * per_hour) as f32;
+            let labelled: Vec<(i32, String, Option<i32>)> = ticks(axis, &measure, &st).into_iter().filter_map(|t| Some((t.hour, t.label?, t.year))).collect();
+            let under = |(hour, label, _): &(i32, String, Option<i32>)| x(*hour) < chip.span.1 && x(*hour) + measure(label) > chip.span.0;
+            let shown: Vec<&(i32, String, Option<i32>)> = labelled.iter().filter(|t| !under(t)).collect();
+            let years = shown.iter().filter(|(.., year)| year.is_some()).count();
+            assert!(years >= 2, "at {width} px the axis names at least two years beside its chip: {shown:?}");
+            if width >= 200.0 {
+                for t in labelled.iter().filter(|t| under(t)) {
+                    assert!(t.2.is_none_or(|y| y == 1942), "at {width} px the chip hides {:?}, a year it does not name", t.1);
+                }
+            }
+        }
     }
 
     #[test]

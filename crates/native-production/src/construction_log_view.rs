@@ -60,10 +60,10 @@ fn owner(labels: &Labels, cell: &Cell) -> Vec<Who> {
 fn status(cell: &Cell) -> (Status, bool) {
     let word = text(cell);
     let (mark, tone, muted) = match word.text().map(|t| t.as_str()) {
-        Some(log::BUILDING_NOW | log::REPAIRING) => (StatusMark::Dot, Tone::Positive, false),
+        Some(log::BUILDING_NOW | log::REPAIRING) => (StatusMark::Half, Tone::Positive, false),
         Some(log::WAITING | log::OBSERVED) => (StatusMark::Outline, Tone::Accent, false),
         Some(log::BUILT | log::REPAIRED | log::REPAIRED_AND_BUILT | log::COMPLETED) => (StatusMark::Fill, Tone::Plain, false),
-        Some(log::REMOVED | log::LEFT) => (StatusMark::Outline, Tone::Grey, true),
+        Some(log::REMOVED | log::LEFT) => (StatusMark::Dash, Tone::Grey, true),
         _ => (StatusMark::Outline, Tone::Grey, true),
     };
     (Status { word, mark, tone }, muted)
@@ -72,13 +72,14 @@ fn status(cell: &Cell) -> (Status, bool) {
 pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
-    let date = t.date("date", "Date").id();
-    let building = t.who("building", "Building").id();
-    let country = t.flags("country", "Country").id();
+    let date = t.date("date", "Date").keep().id();
+    let building = t.who("building", "Building").keep().id();
+    let country = t.flags("country", "Country");
+    let country = if options.country(CHOSEN.name).is_some() { country.optional() } else { country }.id();
+    let state = t.status("status", "Status").keep().id();
     let place = t.text("place", "Place").id();
     let levels = t.text("levels", "Levels").id();
     let factories = t.figure("factories", "Factories", Format::Integer).id();
-    let state = t.status("status", "Status").id();
     t.title(LOG.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {

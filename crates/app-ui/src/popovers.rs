@@ -436,32 +436,46 @@ pub fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot]
     {
         return;
     }
-    let arrived = Id::new("focus reading arrived");
-    let keyed = match app.input().focus() {
-        app_state::input::Surface::Widget(focused) if kit_ui::keyboard_led(ctx) => spots.iter().find(|spot| spot.placement == focused),
-        _ => None,
-    };
-    let Some(spot) = keyed else {
-        ctx.data_mut(|data| data.remove::<(u32, f64)>(arrived));
-        return;
-    };
-    let focused = spot.placement;
-    let now = ctx.input(|input| input.time);
-    let since = ctx.data_mut(|data| match data.get_temp::<(u32, f64)>(arrived) {
-        Some((held, at)) if held == focused.0 => at,
-        _ => {
-            data.insert_temp(arrived, (focused.0, now));
-            now
-        }
-    });
-    let left = std::time::Duration::from_millis(u64::from(kit.c.toast_ms)).as_secs_f64() - (now - since);
-    if left <= 0.0 {
-        return;
+    let Some(spot) = keyed_reading(ctx, kit.c.toast_ms, app.input().focus()).and_then(|placement| spots.iter().find(|spot| spot.placement == placement)) else { return };
+    if let Some(chip) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
+        kit_ui::header_reading(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), chip);
     }
+}
+
+#[derive(Clone, Copy)]
+struct Arrival {
+    placement: PlacementId,
+    at: f64,
+    frame: u64,
+    landed: bool,
+}
+
+fn arrival_key() -> Id {
+    Id::new("keys arrived at widget")
+}
+
+pub(crate) fn keys_arrived(ctx: &egui::Context, into: app_state::input::Surface) {
+    let app_state::input::Surface::Widget(placement) = into else { return };
+    let (at, frame) = (ctx.input(|input| input.time), ctx.cumulative_frame_nr());
+    ctx.data_mut(|data| data.insert_temp(arrival_key(), Arrival { placement, at, frame, landed: false }));
+}
+
+fn keyed_reading(ctx: &egui::Context, toast_ms: u32, focus: app_state::input::Surface) -> Option<PlacementId> {
+    let mut arrival = ctx.data(|data| data.get_temp::<Arrival>(arrival_key()))?;
+    let (now, frame) = (ctx.input(|input| input.time), ctx.cumulative_frame_nr());
+    let moved = ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_))));
+    let focused = focus == app_state::input::Surface::Widget(arrival.placement);
+    let left = std::time::Duration::from_millis(u64::from(toast_ms)).as_secs_f64() - (now - arrival.at);
+    let interrupted = arrival.frame.saturating_add(1) < frame;
+    if moved || left <= 0.0 || interrupted || (arrival.landed && !focused) || !kit_ui::keyboard_led(ctx) {
+        ctx.data_mut(|data| data.remove::<Arrival>(arrival_key()));
+        return None;
+    }
+    arrival.landed |= focused;
+    arrival.frame = frame;
+    ctx.data_mut(|data| data.insert_temp(arrival_key(), arrival));
     ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-    if let Some(rect) = spot.controls.time.or(spot.controls.menu.filter(|_| timed(app, spot))) {
-        kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "time")), &time_reading(kit, app, spot, chooser), rect, false);
-    }
+    focused.then_some(arrival.placement)
 }
 
 fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], chooser: &CountryChooser<'_>, pointer: egui::Pos2) -> bool {
@@ -937,11 +951,18 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     match table {
         Some(menu) => {
             let (highlight, chart): (Vec<&OptionEntry>, Vec<&OptionEntry>) = chart.into_iter().partition(|option| option.name == views::common::HIGHLIGHT.name);
+            let ctx = m.ctx();
+            let reveal = menu.heads && crate::table_choices::revealing(&ctx, id);
+            let group = option_group_id(id, crate::table_menu::COLUMNS);
+            let was_open = open_group(&ctx, id) == Some(group);
             if menu.heads {
                 let on = menu.columns.iter().filter(|column| column.shown).count();
-                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len()) {
+                if option_group(m, id, crate::table_menu::COLUMNS, on, menu.columns.len(), reveal) {
                     crate::table_menu::columns(m, menu, acts, set);
                 }
+            }
+            if !reveal || (was_open && m.reveal_top(group)) {
+                crate::table_choices::revealed(&ctx, id);
             }
             crate::table_menu::table(
                 m,
@@ -965,6 +986,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             );
         }
         None => {
+            crate::table_choices::revealed(&m.ctx(), id);
             for option in legend_first(chart) {
                 if let Some(value) = control(m, option) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
@@ -1280,15 +1302,30 @@ fn thousands(n: u64) -> String {
     widget_core::fact::printed(&value, &widget_core::Format::Integer).drawn
 }
 
-fn option_group(m: &mut Menu<'_>, placement: PlacementId, caption: &str, on: usize, total: usize) -> bool {
+fn option_group_id(placement: PlacementId, caption: &str) -> Id {
+    Id::new(("option group", placement.0, caption))
+}
+
+fn option_groups_key(placement: PlacementId) -> Id {
+    Id::new(("widget option groups", placement.0))
+}
+
+fn open_group(ctx: &egui::Context, placement: PlacementId) -> Option<Id> {
+    ctx.data(|data| data.get_temp::<Id>(option_groups_key(placement)))
+}
+
+fn option_group(m: &mut Menu<'_>, placement: PlacementId, caption: &str, on: usize, total: usize, reveal: bool) -> bool {
     let ctx = m.ctx();
-    let key = Id::new(("widget option groups", placement.0));
+    let key = option_groups_key(placement);
+    let id = option_group_id(placement, caption);
     if m.scope.just_opened {
         ctx.data_mut(|data| data.remove::<Id>(key));
     }
-    let open = ctx.data(|data| data.get_temp::<Id>(key));
+    if reveal {
+        ctx.data_mut(|data| data.insert_temp(key, id));
+    }
+    let open = open_group(&ctx, placement);
     let c = m.kit.c;
-    let id = Id::new(("option group", placement.0, caption));
     let expanded = open == Some(id);
     let count = format!("{on} / {total}");
     let (group, ()) = m.disclosure(id, caption, expanded, Height::Row, |m| m.text(&count, TypeRole::Label, c.overlay_quiet_ink));
@@ -1317,7 +1354,7 @@ fn toggle_group<'a>(m: &mut Menu<'_>, placement: PlacementId, caption: &str, opt
         shown.push((option, on));
     }
     let on = shown.iter().filter(|(_, enabled)| *enabled).count();
-    if shown.is_empty() || !option_group(m, placement, caption, on, shown.len()) {
+    if shown.is_empty() || !option_group(m, placement, caption, on, shown.len(), false) {
         return None;
     }
     let c = m.kit.c;
@@ -1511,7 +1548,7 @@ fn top_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, pla
                     acts.push(set(Change::Option(option.name.clone(), OptionValue::Count(next))));
                 }
             }
-            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more > chosen))) {
+            if let (Some(chosen), Some(more)) = (current, drawn.and_then(|drawn| drawn.shown).filter(|&more| current.is_some_and(|chosen| more != chosen))) {
                 padded(m, |m| m.note(&widget_core::frame::shown_more(chosen, more)));
             }
         }
@@ -2204,6 +2241,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_time_reading_opens_only_when_keys_move_into_a_widget_and_goes_with_the_pointer() {
+        use app_state::input::Surface;
+        let ctx = egui::Context::default();
+        let widget = PlacementId(3);
+        let into = Surface::Widget(widget);
+        let mut time = 0.0;
+        let mut step = |seconds: f64, events: Vec<egui::Event>, focus: Option<Surface>, arrive: bool| {
+            time += seconds;
+            kit_ui::note_input(&ctx, &events);
+            let mut shown = None;
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
+                if arrive {
+                    keys_arrived(ui.ctx(), into);
+                }
+                shown = focus.and_then(|focus| keyed_reading(ui.ctx(), 5_000, focus));
+            });
+            out.textures_delta.clear();
+            shown
+        };
+        let (chrome, held) = (Some(Surface::Chrome), Some(into));
+        assert_eq!(step(0.0, vec![key(egui::Key::Tab)], chrome, true), None, "Tab moves the keys into the widget, which holds them from the next frame");
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget), "the reading opens once the widget holds the keys");
+        assert_eq!(step(1.0, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(0.1, vec![egui::Event::PointerMoved(egui::pos2(40.0, 40.0))], held, false), None, "moving the pointer dismisses it");
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "and it stays dismissed");
+        assert_eq!(step(0.1, vec![key(egui::Key::Escape)], held, false), None, "Expand, Restore and Escape hand the widget the keys without moving them into it, so nothing opens");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(5.0, Vec::new(), held, false), None, "it closes after its time");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        assert_eq!(step(0.1, Vec::new(), chrome, false), None);
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "once the keys leave, coming back by Escape opens nothing");
+
+        step(1.0, vec![key(egui::Key::Tab)], chrome, true);
+        assert_eq!(step(0.1, Vec::new(), held, false), Some(widget));
+        step(0.1, Vec::new(), None, false);
+        assert_eq!(step(0.1, Vec::new(), held, false), None, "a frame without the reading, as when a menu or Expand comes between, ends it");
+    }
+
+    #[test]
     fn feed_filters_expand_by_group_and_change_in_place_from_the_keyboard() {
         check_group("event-feed", "Events", "Air Ace Events", "World News", Some("War Declared"));
     }
@@ -2267,6 +2347,50 @@ pub(crate) mod tests {
         let (acts, _) = frame(vec![key(egui::Key::Enter)]);
         assert_eq!(acts, [frames(FramesEvent::Set(placement.id, Change::Option(option.name.clone(), OptionValue::Toggle(true))))]);
         assert!(frame(Vec::new()).1.iter().any(|label| label == on), "another option can be changed immediately");
+    }
+
+    #[test]
+    fn choosing_a_tables_columns_opens_its_settings_scrolled_to_columns() {
+        let app = crate::chrome::tests::listed_app(&[], &[]);
+        let board = &native_wars::scoreboard_table::TABLE;
+        let placement = app.pages().catalogue().placement(&ViewRef { kind: board.kind.into(), view: "default".into() }, PlacementId(1), None).unwrap();
+        let mut t = widget_models::table::TableBuilder::new(1);
+        t.text("name", "Country");
+        for i in 0..12 {
+            t.figure(&format!("c{i}"), &format!("Column {i}"), widget_core::Format::Integer);
+        }
+        let model = t.build().unwrap().into_model();
+        let chooser = CountryChooser { list: &[], rows: None, shown: None, name: &|_, _| None };
+        let spot = Spot {
+            placement: placement.id,
+            title: board.title.to_owned(),
+            rect: egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(500.0, 250.0)),
+            controls: SpotControls::default(),
+            drilled: None,
+            held: Vec::new(),
+            drawn_view: None,
+            table: Some(widget_models::table::Menu::from_saved(&model, widget_models::table::Saved::default())),
+            sibling: None,
+        };
+        let (styled, ctx) = kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let scroll = Id::new(("widget popover", placement.id.0, Popover::Settings as u8)).with("menu scroll");
+        let frame = || {
+            let mut acts = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 360.0))), ..Default::default() };
+            let mut output = ctx.run_ui(input, |_| widget_popover(&ctx, &kit, &app, &spot, &placement, Popover::Settings, &chooser, &mut acts));
+            output.textures_delta.clear();
+            crate::menu::build::offset_of(&ctx, scroll)
+        };
+        frame();
+        assert_eq!(frame(), 0.0, "the gear opens Widget Settings at its top");
+        crate::table_choices::reveal_columns(&ctx, placement.id);
+        frame();
+        let at = frame();
+        assert!(at > 0.0, "choosing columns scrolls the settings down to Columns");
+        assert_eq!(open_group(&ctx, placement.id), Some(option_group_id(placement.id, crate::table_menu::COLUMNS)), "and opens the Columns group");
+        assert!(!crate::table_choices::revealing(&ctx, placement.id), "and does so once");
+        assert_eq!(frame(), at, "after which the reader scrolls it");
     }
 
     #[test]

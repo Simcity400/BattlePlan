@@ -264,8 +264,22 @@ pub type Unshown<'u> = Option<&'u dyn Fn(&Art) -> Option<Arc<str>>>;
 
 pub const DIFFERENCE: &str = "Difference";
 
-fn note_label(label: &str) -> String {
-    if label.is_empty() { "Note".to_owned() } else { format!("{label} note") }
+fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
+    match (TipValue::of(value.text()), TipValue::of(of.text())) {
+        (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(format!("{a} of {b}"))),
+        (TipValue::Partial { figure, reason, bound }, TipValue::Figure(b)) => Some(TipValue::Partial { figure: format!("{figure} of {b}"), reason, bound }),
+        (none @ TipValue::NotApplicable(_), TipValue::Figure(b)) => none.said().map(|said| TipValue::Text(format!("{said} of {b}"))),
+        _ => None,
+    }
+}
+
+fn under(row: TipRow) -> TipRow {
+    let value = match row.value {
+        TipValue::Figure(b) => TipValue::Figure(format!("of {b}")),
+        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("of {figure}"), reason, bound },
+        other => other,
+    };
+    TipRow { label: String::new(), value, indent: true, ..row }
 }
 
 fn list_text(items: &[Item<'_>], partial: Option<&Reason>, word: Option<&str>) -> Formatted {
@@ -318,9 +332,9 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             art.extend(skill.and_then(unseen).map(|n| (Field::Art(0), n)));
             Shape::Figure(Box::new(Figured {
                 value,
-                of: f.of.as_ref().map(|o| Item::figure(Field::Of, format!("{label} (of)"), o, format).worded(word)),
+                of: f.of.as_ref().map(|o| Item::figure(Field::Of, label, o, format).worded(word)),
                 prefix: f.prefix.as_ref().map(|p| Item::word(Field::Prefix, format!("{label} prefix"), p.as_str())),
-                note: f.note.as_ref().map(|n| Item::word(Field::Note, if f.note_tone == CellTone::Plain { note_label(label) } else { format!("{label} {DIFFERENCE}") }, n.as_str())),
+                note: f.note.as_ref().map(|n| Item::word(Field::Note, if f.note_tone == CellTone::Plain { String::new() } else { format!("{label} {DIFFERENCE}") }, n.as_str())),
                 bar: f.bar.as_ref(),
                 paint: f.paint,
                 split: &f.split,
@@ -332,10 +346,10 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
                 band: f.band,
             }))
         }
-        TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)).worded(word), note: note.as_ref().map(|n| Item::word(Field::Note, note_label(label), n.as_str())), who: None, status: None },
+        TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)).worded(word), note: note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: None, status: None },
         TableCell::Who(w) => {
             art.extend(w.art.as_ref().and_then(unseen).map(|n| (Field::Art(0), n)));
-            Shape::Text { value: Item::ready(Field::Value, label, name_of(&w.name)), note: w.note.as_ref().map(|n| Item::word(Field::Note, note_label(label), n.as_str())), who: Some(w), status: None }
+            Shape::Text { value: Item::ready(Field::Value, label, name_of(&w.name)), note: w.note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: Some(w), status: None }
         }
         TableCell::Status(s) => Shape::Text { value: Item::ready(Field::Value, label, text_of(&s.word)).worded(word), note: None, who: None, status: Some(s) },
         TableCell::Flags(FlagList::Listed(list, partial)) => {
@@ -501,25 +515,34 @@ impl CellFacts<'_> {
     }
 
     pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
-        let tone = |r: TipRow| if focus { r.tone(Tone::Positive) } else { r };
+        let tone = |r: TipRow| if focus { r.strong() } else { r };
         let said = |i: &Item<'_>| !whole || i.text().reason.is_some() || i.text().look.is_missing();
         let row = |i: &Item<'_>| said(i).then(|| i.row());
+        let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row() });
         let mut rows = Vec::new();
         match &self.shape {
             Shape::Blank | Shape::Mark(_) | Shape::Action(_) => {}
             Shape::Figure(f) => {
                 rows.extend(f.prefix.as_ref().and_then(row));
-                rows.extend(row(&f.value).map(tone));
-                rows.extend(f.of.as_ref().and_then(row));
-                rows.extend(f.note.as_ref().and_then(row));
+                match f.of.as_ref().filter(|of| said(&f.value) || said(of)) {
+                    Some(of) => match out_of(&f.value, of) {
+                        Some(both) => rows.push(tone(TipRow::new(f.value.label.to_string(), both))),
+                        None => {
+                            rows.extend(row(&f.value).map(tone));
+                            rows.extend(row(of).map(under));
+                        }
+                    },
+                    None => rows.extend(row(&f.value).map(tone)),
+                }
+                rows.extend(f.note.as_ref().and_then(note));
                 rows.extend(self.tips.iter().map(tip_line));
             }
-            Shape::Text { value, note, .. } => {
+            Shape::Text { value, note: n, .. } => {
                 let t = value.text();
                 if said(value) && (!exact(t) || t.drawn != title) {
                     rows.push(tone(value.row()));
                 }
-                rows.extend(note.as_ref().and_then(row));
+                rows.extend(n.as_ref().and_then(note));
             }
             Shape::List(l) => {
                 for i in l.items.iter().filter(|i| said(i)) {

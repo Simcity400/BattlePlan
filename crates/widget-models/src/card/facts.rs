@@ -275,6 +275,16 @@ impl DateFact<'_> {
         }
     }
 
+    pub fn short(&self) -> Formatted {
+        match self {
+            DateFact::Hour(h) => match widget_data::date::clock(*h) {
+                Some(d) => Formatted { drawn: format!("{} {}", widget_data::date::short_month(d.month), widget_data::date::short_year(d.year)), ..self.text() },
+                None => self.text(),
+            },
+            DateFact::Missing(_) => self.text(),
+        }
+    }
+
     pub fn hour(&self) -> Option<i32> {
         match self {
             DateFact::Hour(h) => Some(*h),
@@ -378,6 +388,41 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, i: usize, meters: &Meters<'a>) -> 
     }
 }
 
+fn figure_label<'a>(t: &'a Table, cols: &Cols, i: usize) -> Option<(&'a str, &'a TextValue)> {
+    let f = text_at(t, i, cols.figure)?;
+    Some((text_at(t, i, cols.figure_label).and_then(words).unwrap_or("Figure"), f))
+}
+
+pub fn figure_heads(t: &Table, cols: &Cols) -> Vec<Option<Arc<str>>> {
+    let mut heads = vec![None; t.len()];
+    let mut start = 0;
+    while start < t.len() {
+        let end = (start + 1..t.len()).find(|&j| kind(t, cols, j) == RowKind::Section).unwrap_or(t.len());
+        if kind(t, cols, start) == RowKind::Section {
+            let figures: Vec<(usize, &str, &TextValue)> = (start + 1..end).filter(|&j| kind(t, cols, j) == RowKind::Item && look(t, cols, j) == ItemLook::Row).filter_map(|j| figure_label(t, cols, j).map(|(l, f)| (j, l, f))).collect();
+            let label = figures.first().map(|(_, l, _)| *l);
+            let led = |l: &str, f: &TextValue| f.text().is_none_or(|text| text.as_str().strip_prefix(l).is_some_and(|rest| rest.starts_with(' ')));
+            if let Some(label) = label.filter(|l| figures.iter().all(|(_, other, f)| other == l && led(l, f)) && figures.iter().any(|(_, _, f)| f.text().is_some())) {
+                let head: Arc<str> = Arc::from(label);
+                heads[start] = Some(head.clone());
+                for (j, ..) in figures {
+                    heads[j] = Some(head.clone());
+                }
+            }
+        }
+        start = end;
+    }
+    heads
+}
+
+pub fn under_head(f: Formatted, head: Option<&str>) -> Formatted {
+    let cut = |s: &str| head.and_then(|h| s.strip_prefix(h)).and_then(|rest| rest.strip_prefix(' ')).map(str::to_owned);
+    match cut(&f.drawn) {
+        Some(drawn) => Formatted { unabbreviated: cut(&f.unabbreviated).unwrap_or_else(|| drawn.clone()), exact: cut(&f.exact).unwrap_or_else(|| drawn.clone()), drawn, ..f },
+        None => f,
+    }
+}
+
 pub fn detail_of<'a>(f: &RowFacts<'a>) -> Option<&'a Text> {
     match f {
         RowFacts::Item(i) => i.detail,
@@ -444,7 +489,11 @@ impl ItemFacts<'_> {
         }
         if let Some((label, f)) = self.figure {
             let label = words(label).unwrap_or("Figure");
-            rows.push(TipRow::new(label, shown_text(f, label)));
+            let value = match shown_text(f, label) {
+                TipValue::Text(text) => TipValue::Text(text.strip_prefix(label).and_then(|rest| rest.strip_prefix(' ')).map_or_else(|| text.clone(), str::to_owned)),
+                other => other,
+            };
+            rows.push(TipRow::new(label, value));
         }
         if let Some((_, s)) = self.state {
             rows.push(TipRow::new("State", shown_text(s, "State")));

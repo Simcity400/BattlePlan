@@ -4,7 +4,7 @@ use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Format, Reason, TextValue, Value};
-use widget_models::table::{Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{Kind, TableBuilder, TableModel, Who};
 use widget_models::time_chart::TimeChartModel;
 
 use crate::organisations::filter_country_rows;
@@ -31,10 +31,11 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
     let mut b = TableBuilder::new(hour);
     b.noun("Equipment Type", "Equipment Types");
     let first = b.who("item", "Equipment").pinned().id();
+    let held = b.figure(STORED.key, STORED.label, format(stored)).unit("Units").priority(1).keep().absent(absent.clone()).id();
     let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(3).absent(absent.clone()).id();
     let needed = b.figure(NEED.key, NEED.label, format(need)).unit("Units").priority(2).absent(absent.clone()).id();
     let left = b.figure_as(BALANCE.key, BALANCE.label, format(balance), Kind::TwoWay).unit("Units").priority(1).keep().absent(absent.clone()).id();
-    b.sort(first, Direction::Ascending);
+    b.sort(left, Direction::Ascending);
     let read = |row: usize, at: usize| t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
     for row in 0..t.len() {
         let named = match name.map(|c| t.cell(row, c)) {
@@ -45,12 +46,7 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<
             Some(Cell::Art(a)) => Who::new(named).art(a.clone()),
             _ => Who::new(named),
         };
-        b.row(t.rows()[row].key.as_str())
-            .who(first, who)
-            .value(made, read(row, produced))
-            .value(needed, read(row, need))
-            .value(left, read(row, balance))
-            .tips(vec![TipLine::value(t.columns()[stored].label.clone(), read(row, stored), format(stored))]);
+        b.row(t.rows()[row].key.as_str()).who(first, who).value(held, read(row, stored)).value(made, read(row, produced)).value(needed, read(row, need)).value(left, read(row, balance));
     }
     if t.is_empty() {
         b.empty(EMPTY, None);
@@ -71,7 +67,7 @@ pub static BARS: View = View {
     program: Program::Stamped(views::Stamped::Table(stockpile_table)),
 };
 
-const TIME_LOOK: Look = Look { measure: "In Stock", format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
+const TIME_LOOK: Look = Look { measure: STORED.label, format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
 const PARTS: Parts = Parts::lines(Names::LabelsOr(&STOCKPILE, &TYPE_NAMES));
 
 fn project_time(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {

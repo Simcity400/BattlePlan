@@ -106,6 +106,7 @@ fn market_contracts_view_leads_with_the_seller_and_sorts_by_payment_collected() 
     let keys: Vec<&str> = model.columns().iter().map(|column| &*column.key).collect();
     assert_eq!(keys[1..], ["item", "buyer", "equipment", "price", "convoys", "collected", "deliveries"]);
     assert_eq!(model.columns()[1].label.as_ref(), "Seller");
+    assert_eq!(["price", "collected"].map(|key| model.look(model.column(key).unwrap()).unit.as_deref()), [Some("CIC"), Some("CIC")], "price and payment collected say their unit");
     let convoys = model.column("convoys").unwrap();
     assert_eq!(model.look(convoys).kind, widget_models::table::Kind::OutOf, "convoys used read against the convoys needed, as one figure");
     let one = model.rows().position(&widget_data::model::RowKey::new(terms_key(KRR, 0x20, 1))).unwrap();

@@ -761,19 +761,22 @@ fn omens(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { window: Recorded::NotRecorded, instance: Some(92), ..edge(3, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
             FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::ExistingInstance), instance: Some(93), ..edge(4, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
         ],
-        2 => vec![FeedEventRow {
-            generation: FeedEventRow::DERIVED,
-            sequence: 7,
-            kind: FeedEventRow::WINDOW_PRESENTED,
-            instance: Some(91),
-            presentation: Recorded::Value(Some(replay_data::event_feed_rows::EventPresentation {
-                instance: 91,
-                token: Recorded::Value(b"synth_event_omen".to_vec()),
-                description: Recorded::Value(b"The omen is read aloud in the Korran court.".to_vec()),
-                ..Default::default()
-            })),
-            ..edge(7, h, FeedEventRow::WINDOW_PRESENTED, KRR, 0, "synth_event_omen")
-        }],
+        2 => vec![
+            FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::AiControlled), instance: Some(90), ..edge(5, h, feed_logs::SCRIPT_EVENT, MNN, MNN, "synth_event_omen") },
+            FeedEventRow {
+                generation: FeedEventRow::DERIVED,
+                sequence: 7,
+                kind: FeedEventRow::WINDOW_PRESENTED,
+                instance: Some(91),
+                presentation: Recorded::Value(Some(replay_data::event_feed_rows::EventPresentation {
+                    instance: 91,
+                    token: Recorded::Value(b"synth_event_omen".to_vec()),
+                    description: Recorded::Value(b"The omen is read aloud in the Korran court.".to_vec()),
+                    ..Default::default()
+                })),
+                ..edge(7, h, FeedEventRow::WINDOW_PRESENTED, KRR, 0, "synth_event_omen")
+            },
+        ],
         _ => Vec::new(),
     }
 }
@@ -804,6 +807,10 @@ fn a_description_the_game_picks_by_triggers_is_the_shown_window_or_was_never_wri
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let row = (0..model.rows().len()).find(|&row| widget_models::table::exact_text(&model, row, model.column("description").unwrap()) == feed_logs::NOT_WRITTEN_WORD);
     assert!(row.is_some(), "the table says the column's word for a description never written");
+    let child = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).expect(key), model.column("event").unwrap());
+    assert_eq!(child("1-1/0"), "Country event fired", "a firing the game made a new pending event for reads as fired");
+    assert_eq!(child("1-3/0"), feed_logs::FIRED_AGAIN, "a firing whose window gate found the pending event the country already held reads as fired again");
+    assert_eq!((page.total, child("1-0/0"), child("1-0/1")), (4, "Country event fired".to_owned(), feed_logs::FIRED_AGAIN.to_owned()), "a second firing on the event its country still holds joins that occurrence and reads as fired again, whatever its window verdict");
 }
 
 #[test]
@@ -909,7 +916,8 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let bridge = model.rows().position(&RowKey::from("1-0")).expect("the decision's row, keyed by its birth hour and id");
     assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its events are child rows");
     assert_eq!(widget_models::table::exact_text(&model, bridge, model.column("decision").unwrap()), "Solar Cosmetic Bridge");
-    assert!(["date", "decision"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each decision's name beside its date");
+    assert!(["date", "decision", "status"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each decision's name and status beside its date");
+    assert!(model.column("kind").is_none(), "no Kind column whose card would name the decision as its kind: the picture sits beside the name");
     let countries = widget_models::table::exact_text(&model, bridge, model.column("countries").unwrap());
     assert!(countries.contains("Korr Republic"), "the deciding country named through world.countries: {countries}");
     let left = widget_models::table::exact_text(&model, bridge, model.column("left").unwrap());
@@ -929,7 +937,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         })
     };
     assert_eq!(tip(&model, bridge, "Lifecycle").as_deref(), Some("30-day timer \u{b7} 30 days left"), "a running decision's lifecycle line");
-    assert_eq!(tip(&model, bridge, "Content Identity").as_deref(), Some("synth_dec_bridge"));
+    assert_eq!(tip(&model, bridge, "Content Identity"), None, "a card names no developer identity");
     assert_eq!(tip(&model, bridge, "Failure Observed"), None);
     assert!(model.column("view").is_none() && model.rows().info(bridge).detail.is_none(), "a decision row opens no popup: the row and its hover already show the decision");
     assert!(model.rows().info(model.rows().position(&RowKey::from("1-0/0")).unwrap()).detail.is_none(), "an event of a decision opens nothing");
@@ -951,7 +959,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let flood = model.rows().position(&RowKey::from("1-0")).expect("the event's row");
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
-    assert!(["date", "event"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each event's name beside its date");
+    assert!(["date", "event", "choice"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact log keeps each event's name and its choice beside its date");
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("choice").unwrap()), "B \u{b7} Build levees", "the chosen option's letter with its text");
     assert_eq!(widget_models::table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
     let choice_countries = widget_models::table::exact_text(&model, flood, model.column("country").unwrap());
@@ -963,11 +971,12 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
         (native_politics::feed_view::DETAIL, false, false, Ok("Spring Floods"), Ok("Waters rise across the basin."), vec![(Ok("Build levees".to_owned()), true)], true),
         "the row opens the game's event window, as the Event Feed does, with the chosen option and no claim about the options offered"
     );
-    assert_eq!(tip(&model, flood, "Content Identity").as_deref(), Some("synth_event_flood"), "the event's token in its hover");
-    let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == "Timing").map(|tip| tip.figure.clone());
+    assert_eq!(tip(&model, flood, "Content Identity"), None, "a card names no developer identity");
+    assert_eq!(info(&model, flood).hour, Some(1), "the event's card is dated when it fired, the row's own date, never when it was resolved");
+    let timing = info(&model, flood).tips.iter().find(|tip| &*tip.label == native_politics::feed_log_views::CHOSEN_AFTER).map(|tip| tip.figure.clone());
     assert!(
-        matches!(&timing, Some(widget_models::table::TipFigure::Text(TextValue::Known(t))) if t.as_str().contains("\u{2192} chosen") && t.as_str().ends_with("same day")),
-        "a chosen event's hover gives when it fired and when it was chosen: {timing:?}"
+        matches!(&timing, Some(widget_models::table::TipFigure::Text(TextValue::Known(t))) if t.as_str() == "The day it fired"),
+        "a chosen event's hover gives how long after it fired it was chosen, never the dates its row and Resolved column give: {timing:?}"
     );
     let comet = |model: &widget_models::table::TableModel| (0..model.len()).find(|&row| widget_models::table::exact_text(model, row, model.column("event").unwrap()) == "Comet Sighted").expect("the news event's row");
     let waiting = choices.page(5, all());
@@ -982,8 +991,17 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let ended = shown(&CHOICES_VIEW, &page, labels(&campaign, 3), 13);
     let row = comet(&ended);
     assert_eq!(widget_models::table::exact_text(&ended, row, ended.column("choice").unwrap()), feed_logs::EXPIRED);
-    assert!(tip(&ended, row, "Timing").is_some_and(|timing| timing.contains("\u{2192} expired")), "an expired event's hover gives when it fired and when it expired");
+    assert!(tip(&ended, row, native_politics::feed_log_views::EXPIRED_AFTER).is_some_and(|timing| timing.ends_with("after it fired") || timing == "The day it fired"), "an expired event's hover gives how long it waited, not the dates its row gives");
     assert_eq!(tip(&ended, row, native_politics::feed_log_views::SINCE_FIRED), None, "it is no longer aged");
+    let fired = match ended.rows().cell(row, ended.column("date").unwrap()) {
+        widget_models::table::TableCell::Hour(at) => at.measured().and_then(|at| i32::try_from(at.trunc()).ok()),
+        other => panic!("the date is an hour: {other:?}"),
+    };
+    let resolved = match ended.rows().cell(row, ended.column("resolved").unwrap()) {
+        widget_models::table::TableCell::Hour(at) => at.measured().and_then(|at| i32::try_from(at.trunc()).ok()),
+        other => panic!("the resolution is an hour: {other:?}"),
+    };
+    assert!(fired != resolved && info(&ended, row).hour == fired, "an event resolved on a later day keeps its card dated when it fired: fired {fired:?}, resolved {resolved:?}, card {:?}", info(&ended, row).hour);
     assert!(matches!(model.rows().cell(flood, model.column("kind").unwrap()), widget_models::table::TableCell::Who(_)), "the event's picture sits in its Kind cell");
     assert!(matches!(model.rows().cell(flood, model.column("event").unwrap()), widget_models::table::TableCell::Who(who) if who.art.is_none()), "and not beside its title");
 
@@ -992,8 +1010,8 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let beside = Beside::new(DECISIONS_VIEW.beside(), &sides);
     let plain = DECISIONS_VIEW.options([("art".to_owned(), OptionValue::Toggle(false))]).unwrap();
     let bare = decisions_table(&plain, &page, &beside, page.hour).unwrap();
-    let kind = bare.column("kind").unwrap();
-    assert!((0..bare.len()).all(|row| matches!(bare.rows().cell(row, kind), widget_models::table::TableCell::Icons(widget_models::table::Icons::Listed(icons, _)) if icons.is_empty())), "Game artwork switched off leaves the Kind cells empty");
+    let named = bare.column("decision").unwrap();
+    assert!((0..bare.len()).all(|row| matches!(bare.rows().cell(row, named), widget_models::table::TableCell::Who(who) if who.art.is_none())), "Game artwork switched off leaves the names bare");
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     let left = model.column("left").unwrap();
     assert_eq!(model.look(left).kind, widget_models::table::Kind::Track, "a running timer is drawn as a track");

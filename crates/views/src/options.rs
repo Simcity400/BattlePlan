@@ -329,11 +329,12 @@ pub struct Look {
     pub names: bool,
     pub following_header: bool,
     pub country_colours: Option<CountryColours>,
+    pub room: Option<u32>,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { emphasis: true, cues: true, names: true, following_header: false, country_colours: None }
+        Look { emphasis: true, cues: true, names: true, following_header: false, country_colours: None, room: None }
     }
 }
 
@@ -388,6 +389,15 @@ impl Options {
 
     pub fn country_colours(&self) -> Option<&CountryColours> {
         self.4.country_colours.as_ref()
+    }
+
+    pub fn with_room(mut self, rows: Option<u32>) -> Self {
+        self.4.room = rows;
+        self
+    }
+
+    pub fn room(&self) -> Option<u32> {
+        self.4.room
     }
 
     pub fn emphasis(&self) -> bool {

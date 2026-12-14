@@ -19,7 +19,6 @@ use crate::score_multipliers::{self, SCORE_MULTIPLIERS};
 const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
 const EVERY_COUNTRY: &str = "Every Country Scores 0";
 const BY_PARTS: [&str; 3] = ["army", "navy", "air"];
-const TIMES_ZERO: &str = "\u{d7}0";
 const RANKED_BY: &str = "Ranked By";
 
 struct Measure {
@@ -68,6 +67,38 @@ fn zeroed(beside: &Beside<'_>, by: &str) -> Option<Zeroed> {
     Some(Zeroed { empty: Empty::because(shown.zero, &why).offering(pick), live: live.map(|m| m.key) })
 }
 
+struct Ranking {
+    by: &'static str,
+    zero: Option<Zeroed>,
+}
+
+impl Ranking {
+    fn of(options: &Options, beside: &Beside<'_>) -> Ranking {
+        let chosen = measure(options.choice(RANK_BY.name)).key;
+        let zero = zeroed(beside, chosen);
+        Ranking { by: zero.as_ref().and_then(|z| z.live).unwrap_or(chosen), zero }
+    }
+
+    fn nothing(&self) -> Option<&Empty> {
+        self.zero.as_ref().filter(|z| z.live.is_none()).map(|z| &z.empty)
+    }
+}
+
+fn factor(beside: &Beside<'_>, key: &str) -> Option<String> {
+    let Some(views::Side::Read(state)) = beside.of(&SCORE_MULTIPLIERS) else { return None };
+    if state.missing.is_some() {
+        return None;
+    }
+    let at = state.table.column(key)?;
+    let exact = state.table.rows().first()?.cells.get(at)?.value()?.exact()?;
+    if exact == Fixed::integer(1) {
+        return None;
+    }
+    let text = exact.to_string();
+    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+    Some(format!("\u{d7}{text}"))
+}
+
 pub const RANK_BY: OptionSpec = OptionSpec {
     name: "rankBy",
     label: "Rank By",
@@ -84,12 +115,12 @@ const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES];
 const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 
-pub const LOOK: Look = Look { measure: "Total Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const ARMY_LOOK: Look = Look { measure: "Army Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const NAVY_LOOK: Look = Look { measure: "Navy Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const AIR_LOOK: Look = Look { measure: "Air Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const INDUSTRY_LOOK: Look = Look { measure: "Industry Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
-const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Decimal1, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+pub const LOOK: Look = Look { measure: "Total Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const ARMY_LOOK: Look = Look { measure: "Army Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const NAVY_LOOK: Look = Look { measure: "Navy Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const AIR_LOOK: Look = Look { measure: "Air Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const INDUSTRY_LOOK: Look = Look { measure: "Industry Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
+const LAND_LOOK: Look = Look { measure: "Land Score", format: Format::Integer, decimals: TOTAL.decimals, step: true, absent: ABSENT };
 
 const TABLE_ABSENT: &str = "The recording holds no score for this country at this hour.";
 const TABLE_MISSING: &str = "Game scores were not recorded";
@@ -103,8 +134,8 @@ const COLUMNS: [(&str, &str, &str); 6] = [
     ("land", "Land", "The game's land count times the land multiplier."),
 ];
 
-fn line_measure(options: &Options) -> (&'static Look, u32) {
-    match options.choice(RANK_BY.name) {
+fn line_measure(by: &str) -> (&'static Look, u32) {
+    match by {
         "army" => (&ARMY_LOOK, PART_ARMY),
         "navy" => (&NAVY_LOOK, PART_NAVY),
         "air" => (&AIR_LOOK, PART_AIR),
@@ -114,30 +145,26 @@ fn line_measure(options: &Options) -> (&'static Look, u32) {
     }
 }
 
-fn score_key(options: &Options) -> (&'static str, &'static str) {
-    let shown = measure(options.choice(RANK_BY.name));
-    (shown.key, shown.label)
-}
-
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    let (look, part) = line_measure(options);
-    match zeroed(beside, score_key(options).0) {
-        Some(zeroed) => series::empty_chart(look, slice, hour, &zeroed.empty),
+    let ranking = Ranking::of(options, beside);
+    let (look, part) = line_measure(ranking.by);
+    match ranking.nothing() {
+        Some(empty) => series::empty_chart(look, slice, hour, empty),
         None => series::chart(look, &Lines::part(options, beside, part), slice, hour),
     }
 }
 
-fn unscored(model: &TimeChartModel, by: &str) -> bool {
-    model.keys().len() == 0 && model.spec().empty.as_ref().map(Empty::label) == Some(measure(by).zero)
+fn drawn_measure(model: &TimeChartModel) -> Option<&str> {
+    model.spec().empty.as_ref().filter(|_| model.keys().len() == 0).map(Empty::label)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    let by = score_key(options).0;
-    if unscored(model, by) || zeroed(beside, by).is_some() {
+    let ranking = Ranking::of(options, beside);
+    let (look, part) = line_measure(ranking.by);
+    if ranking.nothing().is_some() || MEASURES.iter().any(|m| drawn_measure(model) == Some(m.zero)) || *model.spec().measure != *look.measure {
         *model = project(options, slice, beside, hour)?;
         return Ok(());
     }
-    let (look, part) = line_measure(options);
     series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
 }
 
@@ -162,7 +189,8 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
     }
-    let (by, label) = score_key(options);
+    let ranking = Ranking::of(options, beside);
+    let (by, label) = (ranking.by, measure(ranking.by).label);
     let t = &state.table;
     let value_col = t.column(by).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
     let chosen = options.countries(COUNTRIES.name);
@@ -192,7 +220,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         label: Some(Arc::from(label)),
         unit: Some(Arc::from("Points")),
         format: Some(Format::Integer),
-        nothing: zeroed(beside, by).map(|z| z.empty),
+        nothing: ranking.nothing().cloned(),
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
@@ -293,21 +321,18 @@ fn multiplier_tips(beside: &Beside<'_>) -> Vec<TipLine> {
         None => Err(MULTIPLIERS_UNREAD.to_owned()),
     };
     let format = Format::Number(NumberFormat::new(5));
+    let state = match read {
+        Err(why) => return vec![TipLine { divider: true, ..TipLine::value("Multipliers", Value::NotRecorded(reason(&why)), format) }],
+        Ok(state) => state,
+    };
     COLUMNS
         .iter()
-        .enumerate()
-        .map(|(at, &(key, label, _))| {
-            let value = match &read {
-                Err(why) => Value::NotRecorded(reason(why)),
-                Ok(state) => state
-                    .table
-                    .column(key)
-                    .filter(|_| !state.table.rows().is_empty())
-                    .and_then(|column| state.table.cell(0, column).value().cloned())
-                    .unwrap_or_else(|| Value::NotRecorded(reason(MULTIPLIER_ABSENT))),
-            };
-            TipLine { divider: at == 0, ..TipLine::value(format!("{label} multiplier"), value, format.clone()) }
+        .filter_map(|&(key, label, _)| {
+            let value = state.table.column(key).filter(|_| !state.table.rows().is_empty()).and_then(|column| state.table.cell(0, column).value().cloned()).unwrap_or_else(|| Value::NotRecorded(reason(MULTIPLIER_ABSENT)));
+            value.exact().is_none().then(|| TipLine::value(format!("{label} multiplier"), value, format.clone()))
         })
+        .enumerate()
+        .map(|(at, line)| TipLine { divider: at == 0, ..line })
         .collect()
 }
 
@@ -322,10 +347,11 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     let absent = reason(TABLE_ABSENT);
     let mut b = TableBuilder::new(hour);
     let first = b.who("country", "Country").pinned().id();
-    let (sort_key, _) = score_key(options);
-    let zero = zeroed(beside, sort_key);
-    let live = zero.as_ref().and_then(|z| z.live);
-    let shown_by = live.unwrap_or(sort_key);
+    let ranking = Ranking::of(options, beside);
+    let zero = ranking.zero.as_ref();
+    let live = zero.and_then(|z| z.live);
+    let shown_by = ranking.by;
+    let scored = zero_cause(beside, shown_by).is_none();
     let mut cols: Vec<(usize, &str, Col<kind::Figure>)> = Vec::with_capacity(COLUMNS.len());
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
@@ -335,9 +361,11 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
             Some(why) => format!("{hint} {why}."),
             None => hint.to_owned(),
         };
-        let marked = |label: &str| if times_zero.is_some() { format!("{label} {TIMES_ZERO}") } else { label.to_owned() };
+        let times = times_zero.as_ref().map(|_| "\u{d7}0".to_owned()).or_else(|| factor(beside, key));
+        let marked = |label: &str| times.as_ref().map_or_else(|| label.to_owned(), |times| format!("{label} {times}"));
         let column = b.figure(key, &marked(label), format).hint(&hint).bars().absent(absent.clone());
         let column = match key {
+            _ if times_zero.is_some() && key != shown_by && scored => column.hidden(),
             _ if times_zero.is_some() && key != shown_by => column.optional(),
             "total" => column.short(&marked("Score")),
             "army" => column.priority(2),
@@ -350,7 +378,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     }
     let sort_col = cols.iter().find(|(_, k, _)| *k == shown_by).map(|(_, _, id)| *id).ok_or_else(|| TABLE_MISSING.to_owned()).map_err(views::not_recorded)?;
     b.sort(sort_col, Direction::Descending);
-    if let Some(zero) = &zero {
+    if let Some(zero) = zero {
         let ranked = live.map(|key| format!("{RANKED_BY} {}", measure(key).label));
         b.end_note(ranked.as_deref().unwrap_or(zero.empty.label())).empty(zero.empty.label(), zero.empty.why());
         if let Some(why) = zero.empty.why() {
@@ -363,7 +391,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         Some(why) => {
             b.warn(&why);
         }
-        None if zero.is_none() => {
+        None if ranking.nothing().is_none() => {
             b.ranked();
         }
         None => {}
@@ -374,7 +402,10 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
         b.top(top);
     }
     if let Some(follow) = options.country(FOLLOW.name) {
-        b.follow(follow);
+        b.follow(match dataset::rows::holder(t, follow) {
+            Ok(Some(at)) => t.rows()[at].key.as_str(),
+            _ => follow,
+        });
     }
     b.emphasis(options.emphasis());
     let found = contenders(options, t);

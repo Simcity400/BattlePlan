@@ -83,31 +83,41 @@ fn name_of(spec: &MonthTable<'_>, key: &str) -> TextValue {
     TextValue::from_option(Some(label), dataset::rows::reason(spec.absent))
 }
 
-fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, first: i32, last: i32) -> (Vec<Part>, Vec<i32>, Option<String>) {
-    let t = &state.table;
-    let col = |key: &str| t.column(key);
-    let name_col = col(NAME);
-    let (Some(slot_col), Some(month_col), Some(part_col), Some(amount_col)) = (col(SLOT), col(MONTH), col(PART), col(AMOUNT)) else {
-        return (Vec::new(), Vec::new(), None);
-    };
+fn added(a: &Value, b: &Value) -> Value {
+    Value::sum([a, b]).unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason("The month's spending is too large to hold")))
+}
+
+fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32, last: i32) -> (Vec<Part>, Vec<i32>, Option<String>) {
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     let mut months: Vec<i32> = Vec::new();
     let mut unread: BTreeMap<i32, Value> = BTreeMap::new();
-    for row in 0..t.len() {
-        if whole(t.cell(row, slot_col)).and_then(|s| u64::try_from(s).ok()) != Some(slot) {
-            continue;
-        }
-        let Some(month) = whole(t.cell(row, month_col)).and_then(|m| i32::try_from(m).ok()).filter(|&m| m <= last && month_last_hour(m) >= first) else { continue };
-        let amount = t.cell(row, amount_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(spec.absent)));
-        months.push(month);
-        let Some(key) = t.cell(row, part_col).text().and_then(TextValue::text).map(|k| k.as_str().to_owned()) else {
-            if amount.measured().is_none() {
-                unread.insert(month, amount);
+    for state in states {
+        let t = &state.table;
+        let col = |key: &str| t.column(key);
+        let name_col = col(NAME);
+        let (Some(slot_col), Some(month_col), Some(part_col), Some(amount_col)) = (col(SLOT), col(MONTH), col(PART), col(AMOUNT)) else { continue };
+        for row in 0..t.len() {
+            if whole(t.cell(row, slot_col)).and_then(|s| u64::try_from(s).ok()) != Some(slot) {
+                continue;
             }
-            continue;
-        };
-        let name = name_col.and_then(|at| t.cell(row, at).text().cloned()).unwrap_or_else(|| name_of(spec, &key));
-        parts.entry(key.clone()).or_insert_with(|| Part { key, name, months: BTreeMap::new() }).months.insert(month, amount);
+            let Some(month) = whole(t.cell(row, month_col)).and_then(|m| i32::try_from(m).ok()).filter(|&m| m <= last && month_last_hour(m) >= first) else { continue };
+            let amount = t.cell(row, amount_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(spec.absent)));
+            months.push(month);
+            let Some(key) = t.cell(row, part_col).text().and_then(TextValue::text).map(|k| k.as_str().to_owned()) else {
+                if amount.measured().is_none() {
+                    unread.entry(month).or_insert(amount);
+                }
+                continue;
+            };
+            let name = name_col.and_then(|at| t.cell(row, at).text().cloned()).unwrap_or_else(|| name_of(spec, &key));
+            let part = parts.entry(key.clone()).or_insert_with(|| Part { key, name, months: BTreeMap::new() });
+            match part.months.get_mut(&month) {
+                Some(held) => *held = added(held, &amount),
+                None => {
+                    part.months.insert(month, amount);
+                }
+            }
+        }
     }
     months.sort_unstable();
     months.dedup();
@@ -133,20 +143,41 @@ fn parts_of(spec: &MonthTable<'_>, state: &State, slot: u64, first: i32, last: i
     (ordered, months, why)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tables {
+    First,
+    Summed,
+}
+
+fn tables<'a>(spec: &MonthTable<'_>, beside: &Beside<'a>, which: Tables) -> Result<Vec<&'a State>, crate::Blocked> {
+    let sides = beside.every(spec.table);
+    let sides = match which {
+        Tables::First => &sides[..sides.len().min(1)],
+        Tables::Summed => &sides[..],
+    };
+    if sides.is_empty() {
+        return Err(crate::not_recorded(format!("{} is not read beside this chart.", spec.table.name)));
+    }
+    sides
+        .iter()
+        .map(|side| match side {
+            Side::Read(state) => state.missing.as_ref().map_or(Ok(&**state), |why| Err(crate::not_recorded(why))),
+            Side::Without(why) => Err(crate::not_recorded(why)),
+        })
+        .collect()
+}
+
 pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, crate::Blocked> {
+    month_bars_of(spec, options, slice, beside, hour, Tables::First)
+}
+
+pub fn month_bars_of(spec: &MonthTable<'_>, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, which: Tables) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     let read = read_of(slice).map_err(crate::not_recorded)?;
     let origin = series::origin(read);
     let hour = hour.min(slice.through).max(origin);
     let first = slice.window.first.max(origin);
     let slot = slot_at(options, beside, hour)?;
-    let state = match beside.of(spec.table) {
-        Some(Side::Read(state)) => state,
-        Some(Side::Without(why)) => return Err(crate::not_recorded(why)),
-        None => return Err(crate::not_recorded(format!("{} is not read beside this chart.", spec.table.name))),
-    };
-    if let Some(why) = &state.missing {
-        return Err(crate::not_recorded(why));
-    }
+    let states = tables(spec, beside, which)?;
     let bands = slice.window.gains(None, hour, |g| series::gaps(read, first, g));
     let mut b = TimeChartBuilder::stacked(origin, hour, spec.measure, spec.format.clone());
     b.unit(spec.unit);
@@ -161,7 +192,7 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
         b.empty(spec.absent);
         return b.build().map_err(crate::not_built);
     };
-    let (parts, months, unread) = parts_of(spec, state, slot, first, month_index(hour));
+    let (parts, months, unread) = parts_of(spec, &states, slot, first, month_index(hour));
     let mut read_whole = false;
     if let (true, None, Some(&a), Some(&z)) = (parts.is_empty(), &unread, months.first(), months.last())
         && usize::try_from(z - a).is_ok_and(|span| span + 1 == months.len())
@@ -179,10 +210,9 @@ pub fn month_bars(spec: &MonthTable<'_>, options: &Options, slice: &Slice, besid
     if months.is_empty() {
         return b.build().map_err(crate::not_built);
     }
-    let keys: Vec<u64> = (0..parts.len() as u64).collect();
-    for (part, key) in parts.iter().zip(keys) {
+    for part in &parts {
         let readings: Vec<(i32, Value)> = months.iter().filter_map(|m| Some((month_last_hour(*m).min(hour), part.months.get(m)?.clone()))).collect();
-        b.line(&part.key, Who::new(part.name.clone(), widget_data::series::slot_of(key))).readings(readings);
+        b.line(&part.key, Who::new(part.name.clone(), widget_data::model::Paint::Series(widget_data::series::slot_named(&part.key)))).readings(readings);
     }
     b.build().map_err(crate::not_built)
 }
@@ -220,7 +250,7 @@ mod tests {
             let part = format!("zq_part_{at}");
             table.push(RowKey::new(part.clone()), vec![whole(0), whole(i64::from(month)), Cell::Text(TextValue::Known(Text::new(part.as_str()).unwrap())), whole(100 - i64::from(at))]).unwrap();
         }
-        let (parts, ..) = parts_of(&spec, &State::new(table), 0, 0, month_last_hour(month));
+        let (parts, ..) = parts_of(&spec, &[&State::new(table)], 0, 0, month_last_hour(month));
         assert_eq!(parts.len(), 12, "every part is handed; the time chart folds what it has no colour or room for");
     }
 }

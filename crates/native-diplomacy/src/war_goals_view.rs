@@ -23,6 +23,16 @@ pub const NO_COMPLETION_DATE: &str = "No completion date";
 
 pub const HELD_SECTION: &str = "held";
 pub const JUSTIFYING_SECTION: &str = "justifying";
+pub const USED_SECTION: &str = "used";
+pub const EXPIRED_SECTION: &str = "expired";
+
+fn section_of(shown: GoalState) -> (u8, &'static str, &'static str) {
+    match shown {
+        GoalState::InUse => (1, USED_SECTION, "Used"),
+        GoalState::Expired => (2, EXPIRED_SECTION, "Expired"),
+        GoalState::AtWar | GoalState::Ready | GoalState::Unknown => (0, HELD_SECTION, "Held"),
+    }
+}
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY];
 const READS: &[Read] = &[Read { dataset: &WAR_GOALS, params: &[] }, LABELS];
@@ -126,13 +136,18 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
             goals.push((shown, why, key, row));
         }
     }
-    goals.sort_by_key(|(shown, ..)| *shown);
+    goals.sort_by_key(|(shown, ..)| (section_of(*shown).0, *shown));
     let mut builder = CardBuilder::new(hour, "Justified", Format::Integer);
     builder.strong_titles().meter_figure(widget_models::meter::Figure::OfMax);
-    if !goals.is_empty() {
-        builder.section(HELD_SECTION, known("Held")).tally(known(&goals.len().to_string()));
-    }
+    let counts: Vec<u8> = goals.iter().map(|(shown, ..)| section_of(*shown).0).collect();
+    let mut opened = None;
     for (shown, why, key, row) in goals {
+        let (rank, section, label) = section_of(shown);
+        if opened != Some(rank) {
+            opened = Some(rank);
+            let count = counts.iter().filter(|&&other| other == rank).count();
+            builder.section(section, known(label)).tally(known(&count.to_string()));
+        }
         let item = decorate(builder.item(key, title(row, &c)), row, &c);
         let expires = value(&row[c.expires]);
         let expiry = whole(&expires).ok().and_then(|hour| i32::try_from(hour).ok());
@@ -147,7 +162,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         match shown {
             GoalState::AtWar => item.state(StateMark::Running, known("At War")),
             GoalState::Ready => item.state(StateMark::Waiting, known("Ready")),
-            GoalState::InUse => item.state(StateMark::Running, known("In Use")),
+            GoalState::InUse => item.state(StateMark::Ended, known("Used")),
             GoalState::Expired => item.state(StateMark::Ended, known("Expired")),
             GoalState::Unknown => item,
         };
@@ -175,7 +190,10 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         };
     }
     if rows.is_empty() {
-        builder.list("none", None, Vec::new(), known(NONE));
+        match views::series::Labels::of(beside).tag_name(tag) {
+            Some(name) => builder.empty_because(NONE, &format!("{name} holds none")),
+            None => builder.empty(NONE),
+        };
     }
     builder.build().map_err(views::not_built)
 }
@@ -284,8 +302,8 @@ mod tests {
 
         let owner = baked.card(Some("KQA"), 0).unwrap();
         let keys: Vec<&str> = owner.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys, [HELD_SECTION, "KQA#0/goal/1", "KQA#0/goal/0", "KQA#0/goal/2"], "held goals sit under their section, a goal at war before a ready one");
-        assert_eq!(words(&owner, HELD_SECTION, col::COUNT).as_deref(), Some("3"));
+        assert_eq!(keys, [HELD_SECTION, "KQA#0/goal/1", "KQA#0/goal/0", USED_SECTION, "KQA#0/goal/2"], "goals sit under their state's section, a goal at war before a ready one, a used goal under Used");
+        assert_eq!((words(&owner, HELD_SECTION, col::COUNT).as_deref(), words(&owner, USED_SECTION, col::COUNT).as_deref()), (Some("2"), Some("1")), "each section counts its own goals, so a used goal is never counted as held");
         assert_eq!(mark(&owner, "KQA#0/goal/1"), Some(StateMark::Running));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At War"));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::TITLE).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
@@ -324,8 +342,9 @@ mod tests {
         assert!(reason_of(&unread, "KQA#0/goal/1", col::FIGURE).is_some_and(|why| why.starts_with("Whether the two countries are at war is")), "war not read is said, not guessed");
         assert_eq!(at(&unread, "KQA#0/goal/1", col::STATE_MARK), &Cell::Empty);
 
+        assert_eq!(words(&owner, "KQA#0/goal/2", col::STATE).as_deref(), Some("Used"), "a goal spent and not at war with its target reads Used, never In Use beside a war long over");
         let none = baked.card(Some("KQD"), 0).unwrap();
-        assert_eq!(words(&none, "none", col::NONE).as_deref(), Some(NONE));
+        assert_eq!(none.spec.0.empty.as_ref().map(|e| e.label().to_owned()).as_deref(), Some(NONE), "a country holding no war goals says so as the body's state");
         assert_eq!(baked.card(Some("KZZ"), 0).err(), Some(views::common::country_absent()));
         assert!(baked.card(Some("KQA"), 2).err().is_some_and(|why| why.to_string().starts_with("War goals are")));
     }

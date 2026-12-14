@@ -984,7 +984,7 @@ fn state_leaves_refuse_unavailable_and_partial_rosters_before_invalid_state_logi
                 missing: 1,
             },
             [
-                "states: read only in part (1 rows missing)",
+                "states: only partly recorded (1 rows not recorded)",
                 "hour 1 States is truncated (1 missing rows)",
             ],
         ),

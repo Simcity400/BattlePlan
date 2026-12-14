@@ -35,7 +35,7 @@ impl Darkness {
 
     pub fn label(self) -> &'static str {
         match self {
-            Darkness::Blind => crate::missing::READ_IN_PART,
+            Darkness::Blind => crate::missing::PART_NOT_RECORDED,
             Darkness::Load => crate::missing::SAVE_LOADED,
             Darkness::Gap | Darkness::Varies => crate::missing::RECORDING_GAP,
         }

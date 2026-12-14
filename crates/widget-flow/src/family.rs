@@ -36,7 +36,7 @@ impl Family for Flow {
     }
 
     fn natural(_: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<widget_core::natural::Natural> {
-        layout.fixed.none.is_none().then_some(widget_core::natural::Natural::FILLS)
+        layout.fixed.none.is_none().then_some(widget_core::natural::Natural::chart(layout.max_aspect))
     }
 
     fn reduce(model: &FlowModel, layout: &FlowLayout, state: &FlowState, input: &Input<FlowTarget>, cx: &Ctx<'_>) -> (FlowState, Vec<Intent>) {
@@ -45,6 +45,9 @@ impl Family for Flow {
         }
         let (mut list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         list.scroll = widget_core::Scroll::default();
+        if matches!(list.focus, Some(FlowTarget::Legend(_))) {
+            list.focus.clone_from(&state.list.focus);
+        }
         let mut legend_open = state.legend_open;
         let mut others = state.others;
         let mut intents = Vec::new();
@@ -67,7 +70,7 @@ impl Family for Flow {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (FlowState { list, legend_open, others }, intents)
+        (FlowState { list, legend_open, others, ..state.clone() }, intents)
     }
 
     fn hover(state: &FlowState) -> Option<FlowTarget> {
@@ -88,8 +91,13 @@ impl Family for Flow {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn running(state: &mut FlowState, on: bool) -> bool {
+        std::mem::replace(&mut state.playing, on) != on
+    }
+
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {
-        FlowState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
+        let order = crate::plan::settled_order(state.order.as_ref(), &layout.natural, state.playing);
+        FlowState { list: state.list.settled(&layout.rows(model)), order: Some(order), ..state.clone() }
     }
 
     fn drillable(model: &FlowModel) -> Option<&widget_core::Drillable> {
@@ -103,6 +111,11 @@ impl Family for Flow {
 
     fn leave(state: &FlowState) -> FlowState {
         FlowState { others: None, ..state.clone() }
+    }
+
+    fn drawn_view(model: &FlowModel, layout: &FlowLayout) -> Option<widget_core::ViewDrawn> {
+        let cut = layout.plan.cut.filter(|&n| model.spec.0.top.is_some_and(|chosen| n < chosen))?;
+        Some(widget_core::ViewDrawn { view: None, refused: Vec::new(), shown: Some(cut) })
     }
 
     fn foot(model: &FlowModel, _: &FlowState, _: &Ctx<'_>) -> widget_core::frame::Foot {
@@ -124,6 +137,10 @@ impl Family for Flow {
     fn tooltip(model: &FlowModel, layout: &FlowLayout, target: &FlowTarget, posed: Option<Rect>) -> Option<Tooltip> {
         tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
+
+    fn resting(model: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<FlowTarget> {
+        layout.nodes.iter().map(|node| node.target.clone()).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
+    }
 }
 
 fn anchor(l: &FlowLayout, target: &FlowTarget) -> Rect {
@@ -140,7 +157,8 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
     let plan = &l.plan;
     let format = format_of(model, cols);
     let unshown = |t: &FlowTarget| l.placed(t).map(|p| p.unshown.clone()).unwrap_or_default();
-    let card = |title: String, rows| Tooltip::new(title, Some(model.hour), rows, anchor(l, target));
+    let seen = widget_core::tooltip::Seen::of(l.placed(target).map_or(&[][..], |p| &p.said));
+    let card = |title: String, rows| Tooltip::new(title, Some(model.hour), rows, anchor(l, target)).shown_at(model.hour).beyond(&seen);
     match target {
         FlowTarget::Node(End::Node(k)) => {
             let i = model.nodes.position(k)?;
@@ -161,7 +179,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
             rows.insert(0, tip(&model.nodes.columns()[cols.total].label, &widget_core::fact::printed_to_magnitude(&total, &format)).strong());
             Some(card(others_label(model, e.members.len()), rows))
         }
-        FlowTarget::Legend(id) => l.fixed.legend.as_ref().filter(|_| widget_core::legend_toggle::is_more(id)).and_then(|(rect, entries, _, _)| widget_core::paint::more_tip(entries, *rect)),
+        FlowTarget::Legend(id) => l.fixed.legend.as_ref().and_then(|(rect, entries, _, _)| widget_core::paint::legend_tip(entries, id, l.fixed.legend_stops.iter().find(|(t, _)| t == target).map_or(*rect, |(_, r)| *r))),
         FlowTarget::Ribbon(a, b) => {
             let link = plan.links.iter().find(|x| &x.from == a && &x.to == b)?;
             let others = matches!(a, End::Others(_)) || matches!(b, End::Others(_));

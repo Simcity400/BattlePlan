@@ -6,18 +6,20 @@ use widget_data::model::Valid;
 use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::occupation_trend_race::{DIGITS, RANK, format};
-use crate::occupiers::{ABSENT, COMPLIANCE, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
+use crate::occupiers::{ABSENT, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
 
 pub const FACTS: &[series::Fact] = &[series::Fact { part: HELD, label: STATES.label, format: Format::Integer, decimals: 0 }];
 
-pub const LOOK: Look = Look { measure: "Average Resistance", format: Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
+pub const AVERAGE_RESISTANCE: &str = "Average Resistance";
+pub const AVERAGE_COMPLIANCE: &str = "Average Compliance";
+pub const LOOK: Look = Look { measure: AVERAGE_RESISTANCE, format: Format::RecordedPercent(widget_data::format::DEFAULT_PERCENT_DECIMALS), decimals: RESISTANCE.decimals, step: true, absent: ABSENT };
 pub const MIX_LOOK: Look = Look { measure: "Average Resistance and Compliance", ..LOOK };
 
 fn line_look(options: &Options) -> Look {
     let measure = match crate::occupation_trend_race::measures(options) {
         (_, Some(_)) => MIX_LOOK.measure,
-        (COMPLIED, None) => COMPLIANCE.label,
-        _ => RESISTANCE.label,
+        (COMPLIED, None) => AVERAGE_COMPLIANCE,
+        _ => AVERAGE_RESISTANCE,
     };
     Look { measure, format: format(options), ..LOOK }
 }

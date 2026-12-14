@@ -303,7 +303,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
-    assert_eq!((model.spec().form, model.spec().area), (Form::Share, true));
+    assert_eq!((model.spec().form, model.spec().area, model.spec().axis.full), (Form::Stacked, true, Some(widget_data::Fixed::integer(100))), "popularity is already a share of 100, so it stacks to 100 and draws no second plot of its values");
     let ordered: Vec<&str> = model.looks.rows().iter().map(|row| row.key.as_str()).collect();
     assert_eq!(ordered, [line(0, kral), line(0, velor)], "ideologies follow authored order");
     let look_paint = widget_models::time_chart::LOOK_COLS.paint;

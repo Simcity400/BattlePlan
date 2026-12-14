@@ -214,9 +214,10 @@ impl<F: Family> Measure<F> {
         };
         let laid_frame = frame::layout_in(&self.frame, self.size, true, crate::natural::column(&cx.styles.frame, self.size.0, self.natural), cx);
         let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&self.frame, &laid_frame).as_ref());
+        let header = frame::header_words(&self.frame, &laid_frame);
         let full = laid_frame.body;
         let part = (F::part_not_recorded(model), F::not_recorded(model));
-        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), &part, counted.as_ref());
+        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), &part, counted.as_ref(), &header);
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = if self.footers { frame::foot_height(&content, cx) } else { 0.0 };
@@ -228,7 +229,7 @@ impl<F: Family> Measure<F> {
         if !self.footers {
             return;
         }
-        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, &part, counted.as_ref())).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
+        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, &part, counted.as_ref(), &header)).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
         let content = seen.as_ref().map_or(content, |seen| foot_content(&self.frame, seen, share, true, cx));
         if !F::empty(model, &layout) {
             frame::foot(&mut out, &content, full, None, cx);
@@ -331,6 +332,7 @@ pub struct Panel<F: Family> {
     foot: frame::Foot,
     part: (Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>),
     counted: Option<frame::Scope>,
+    header: Vec<String>,
     placed: frame::FootPlaced,
     foot_height: f32,
     drawn_view: Option<frame::ViewDrawn>,
@@ -338,10 +340,14 @@ pub struct Panel<F: Family> {
     scroll_due: Option<f32>,
     scrolled: bool,
     rail_drag: Option<crate::list::RailDrag>,
-    reserve: Option<crate::natural::Reserve>,
+    plate: Option<crate::natural::Plate>,
+    shown_hour: Option<i32>,
     whole: Option<Rect>,
     band: Option<Rect>,
     click: Option<crate::tooltip::Click>,
+    detailed: Option<F::Target>,
+    hushed: Option<(Point, Option<Target<F::Target>>)>,
+    dock_least: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -401,6 +407,7 @@ impl<F: Family> Panel<F> {
             foot: frame::Foot::default(),
             part: (None, None),
             counted: None,
+            header: Vec::new(),
             placed: frame::FootPlaced::default(),
             foot_height: 0.0,
             drawn_view: None,
@@ -408,10 +415,14 @@ impl<F: Family> Panel<F> {
             scroll_due: None,
             scrolled: false,
             rail_drag: None,
-            reserve: None,
+            plate: None,
+            shown_hour: None,
             whole: None,
             band: None,
             click: None,
+            detailed: None,
+            hushed: None,
+            dock_least: usize::MAX,
         }
     }
 
@@ -504,22 +515,83 @@ impl<F: Family> Panel<F> {
         }
     }
 
-    pub fn companion_room(&self, gap: f32) -> Option<crate::natural::Reserve> {
-        let model = self.model.as_deref()?;
-        let layout = self.laid.as_ref().map(|laid| &laid.layout)?;
-        let natural = self.natural.filter(|_| !F::empty(model, layout))?;
-        crate::natural::Reserve::for_companion(self.whole?, natural, gap)
+    pub fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate> {
+        let whole = self.whole.filter(|_| !self.loading())?;
+        let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some());
+        let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
+        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len() + reading.shown_note().map_or(0, |note| note.lines().count()));
+        let details = room.details.filter(|details| details.holds(lines));
+        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
     }
 
-    pub fn set_reserve(&mut self, reserve: Option<crate::natural::Reserve>) {
-        if self.reserve != reserve {
-            self.reserve = reserve;
+    pub fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
+        if self.plate != plate {
+            self.plate = plate;
+            self.detailed = None;
             self.dirty = true;
         }
     }
 
+    pub fn set_hour(&mut self, hour: Option<i32>) {
+        if self.shown_hour != hour {
+            let day = |hour: Option<i32>| hour.map(crate::date::format_day);
+            self.dirty |= !self.body().shows_picture() && day(self.shown_hour) != day(hour);
+            self.shown_hour = hour;
+        }
+    }
+
+    fn expanded(&self) -> bool {
+        self.plate.is_some() || self.frame.pane
+    }
+
+    fn held_body(&self, body: Rect) -> Rect {
+        self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
+    }
+
+    fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
+        self.plate.and_then(crate::natural::Plate::reserve)
+    }
+
+    fn column(&self, cx: &Ctx<'_>) -> Option<f32> {
+        self.plate.and_then(crate::natural::Plate::column).filter(|&column| column < self.size.0).or_else(|| crate::natural::column(&cx.styles.frame, self.size.0, self.natural))
+    }
+
     pub fn band(&self) -> Option<Rect> {
-        self.band
+        self.band.filter(|_| self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Lent))
+    }
+
+    pub fn rows_in(&self) -> Option<u32> {
+        let (model, layout) = self.shown()?;
+        let whole = self.whole?;
+        let narrowed = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).map_or(0.0, |column| self.size.0 - column);
+        F::rows_in(model, layout, Rect::new(whole.x0, whole.y0, whole.x1 + narrowed, whole.y1))
+    }
+
+    fn under_content(&self, full: Rect, body: Rect, foot: f32) -> Rect {
+        let below = matches!(self.reserve(), Some((crate::natural::Reserve::Below(_), _)));
+        let height = match self.natural.filter(|natural| !natural.grows && !below) {
+            Some(natural) if natural.aspect.is_some() && self.expanded() => Some(body.height()),
+            natural => natural.and_then(|natural| natural.height),
+        };
+        match height {
+            Some(height) if body.y0 + height + foot < full.y1 => Rect::new(full.x0, full.y0, if self.reserve().is_some() { body.x1 } else { full.x1 }, (body.y0 + height + foot).ceil()),
+            _ => full,
+        }
+    }
+
+    fn docks_details(&self) -> bool {
+        self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Details)
+    }
+
+    fn hold_details(&mut self) {
+        if !self.docks_details() {
+            return;
+        }
+        let pointed = self.shown().and_then(|(model, layout)| F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some_and(|tip| crate::details::docks(&tip, self.dock_least))));
+        if pointed.is_some() && pointed != self.detailed {
+            self.detailed = pointed;
+            self.dirty = true;
+        }
     }
 
     fn relaid(&mut self) {
@@ -581,6 +653,9 @@ impl<F: Family> Panel<F> {
     pub fn set_frame(&mut self, frame: FrameContent) {
         if let Some(chip) = frame.time.filter(|chip| !matches!(chip.unwrapped(), TimeChip::Held { .. })) {
             self.steady = Some(chip.unwrapped());
+        }
+        if F::expanded(&mut self.state, frame.expand == Some(crate::Expand::Restore)) {
+            self.dirty = true;
         }
         if self.frame != frame {
             self.frame = frame;
@@ -704,6 +779,10 @@ impl<F: Family> Panel<F> {
         self.dirty || self.env_stale(Self::env_of(cx))
     }
 
+    pub fn style_stale(&self, cx: &Ctx<'_>) -> bool {
+        self.scene.mark_count() > 0 && self.env.is_none_or(|held| held.revision != cx.revision || held.art_reset != cx.art.invalidation_revision())
+    }
+
     pub fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted> {
         let (held, pending, env, scrolled) = (self.scene.clone(), self.dirty, self.env, self.scrolled);
         self.rebuild(probe, Fades::NONE);
@@ -723,6 +802,7 @@ impl<F: Family> Panel<F> {
         }
         self.dirty = false;
         self.rested = None;
+        self.dock_least = cx.styles.details.pane_least_lines_count as usize;
         if self.pointer.is_some() && self.laid.as_ref().is_none_or(|laid| laid.inputs.is_some()) {
             self.picked = None;
             self.click = None;
@@ -751,16 +831,17 @@ impl<F: Family> Panel<F> {
             said.as_ref().unwrap_or(state_body).shows_picture()
         };
         let held = self.held(cx);
-        let column = crate::natural::column(&cx.styles.frame, self.size.0, self.natural);
+        let column = self.column(cx);
         let (full, measured) = {
             let presented = backed(presented(&self.frame, self.steady, self.playing, held, self.drawn_view.as_ref()), self.drill());
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
             let full = fl.body;
             self.counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
+            self.header = frame::header_words(&presented, fl);
             let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
             self.foot = match (&self.model, shows) {
-                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), &self.part, self.counted.as_ref()),
+                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), &self.part, self.counted.as_ref(), &self.header),
                 (None, _) if self.body == Body::Picture => frame::Foot { scope: self.counted.clone(), ..frame::Foot::default() },
                 _ => frame::Foot::default(),
             };
@@ -771,13 +852,14 @@ impl<F: Family> Panel<F> {
         let foot_h = if self.frame.pane || !self.footers { 0.0 } else { measured.min(full.height()) };
         self.foot_height = foot_h;
         let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
-        let (body, band) = match self.reserve {
+        let (split, band) = match self.reserve().map(|(reserve, _)| reserve) {
             Some(reserve) => {
                 let (body, band) = reserve.split(whole);
                 (body, Some(band))
             }
             None => (whole, None),
         };
+        let body = self.held_body(split);
         self.whole = Some(whole);
         self.band = band;
         let laid = self.fitted(shows, body, cx);
@@ -799,7 +881,9 @@ impl<F: Family> Panel<F> {
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
             let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
-            if counted != self.counted {
+            let header = frame::header_words(&presented, fl);
+            if counted != self.counted || header != self.header {
+                self.header = header;
                 self.counted = counted;
                 self.dirty = true;
             }
@@ -820,17 +904,18 @@ impl<F: Family> Panel<F> {
         };
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
         if let (Some(layout), Some(model)) = (&laid, self.model.as_deref())
-            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, &self.part, self.counted.as_ref())).filter(|seen| !self.footers || frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
+            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, &self.part, self.counted.as_ref(), &self.header)).filter(|seen| !self.footers || frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
         {
             self.foot = seen;
         }
         let on_title = !self.footers && !self.frame.pane;
         if (on_title || foot_h > 0.0) && !empty {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
-            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(full), hover, on_title.then_some(self.frame_stamp)));
+            let under = self.under_content(full, body, foot_h);
+            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(under), hover, on_title.then_some(self.frame_stamp)));
             let mut drawn = None;
             self.out.group(Key::of("crumbs"), stamp, |out| {
-                drawn = Some(if on_title { frame::foot_on_title(out, &content, fl, cx) } else { frame::foot(out, &content, full, hover, cx).1 });
+                drawn = Some(if on_title { frame::foot_on_title(out, &content, fl, cx) } else { frame::foot(out, &content, under, hover, cx).1 });
             });
             if let Some(placed) = drawn {
                 self.placed = placed;
@@ -846,7 +931,23 @@ impl<F: Family> Panel<F> {
         match (laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
+                let docked = band.filter(|_| self.docks_details()).and_then(|band| {
+                    let keyed_target = match keyed {
+                        Some(KeyStop::Body(at)) => F::stops(model, &layout).into_iter().nth(usize::from(at)).map(|(target, _)| target),
+                        _ => None,
+                    };
+                    let shown = keyed_target.as_ref().or(self.detailed.as_ref());
+                    let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
+                    let tip = F::details(model, &layout, &self.state, shown, self.dock_least)?;
+                    Some((band, Tooltip { click: if pointed { self.click } else { None }, ..tip }))
+                });
+                if let Some((_, tip)) = &docked {
+                    crate::details::selected(tip.anchor, &body_cx, &mut self.out);
+                }
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
+                if let Some((band, tip)) = docked {
+                    crate::details::marks(&tip, band, &body_cx, &mut self.out);
+                }
                 if let (Some(stop @ KeyStop::Body(at)), Some(fl)) = (keyed, self.frame_layout.as_ref())
                     && let Some(&(_, rect)) = F::stops(model, &layout).get(usize::from(at))
                 {
@@ -855,7 +956,8 @@ impl<F: Family> Panel<F> {
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
             _ => {
-                let text = state_body.text(&self.subject);
+                let page = crate::natural::page(&cx.styles.frame, (body.width(), body.height()));
+                let text = states::dated(state_body, state_body.text(&self.subject), self.shown_hour, page);
                 states::marks(state_body, &text, body, &body_cx, &mut self.out);
                 if let Some(laid) = self.laid.take() {
                     self.retired.extend(laid.inputs.map(|(m, _)| m));
@@ -900,8 +1002,8 @@ impl<F: Family> Panel<F> {
             let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
             self.out.retain_targets(|k| live.contains(k));
         }
-        let column = crate::natural::column(&cx.styles.frame, self.size.0, self.natural);
-        if self.fault.is_none() && self.frame_inputs.as_ref().is_some_and(|f| f.column != column) {
+        let column = self.column(cx);
+        if self.fault.is_none() && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.held_body(split) != body) {
             self.dirty = true;
             return self.rebuild(cx, fades);
         }
@@ -958,6 +1060,7 @@ impl<F: Family> Panel<F> {
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
         self.playing = clock.playing;
+        self.dirty |= F::running(&mut self.state, clock.playing);
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
         let frame = &cx.styles.frame;
@@ -978,6 +1081,7 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.scene.advance(clock.dt);
+        self.pose.pass_text(cx.styles.ranked_row.pass_text_opacity);
         let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
         self.dirty |= self.pose.take_reordered();
         self.rested = (clock.dt > 0.0 && !moved && self.scene.is_settled()).then_some(rest);
@@ -1143,7 +1247,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
-        if self.rail_drag.is_some() {
+        if self.rail_drag.is_some() || self.hushed.is_some() {
             return None;
         }
         if matches!(self.hover, Some(FrameControl::Title | FrameControl::Scope))
@@ -1155,12 +1259,12 @@ impl<F: Family> Panel<F> {
         if self.hover == Some(FrameControl::Total)
             && let (Some(total), Some(anchor)) = (self.foot.total.as_ref(), self.placed.total)
         {
-            return Some(frame::total_tooltip(total, anchor));
+            return Some(frame::total_tooltip(&total.of_all(self.foot.all), anchor));
         }
         if self.hover == Some(FrameControl::Scope)
             && let (Some(scope), Some(anchor)) = (frame::said_scope(self.foot.scope.as_ref(), self.foot.dash.as_deref(), self.foot.part.as_deref(), self.foot.total.as_ref()), self.placed.scope)
         {
-            return Some(Tooltip::new(scope.text, None, Vec::new(), anchor).note(scope.note));
+            return Some(Tooltip::new(scope.text(), None, Vec::new(), anchor).note(scope.note));
         }
         if let Some(FrameControl::Crumb(n)) = self.hover
             && self.placed.collapsed == Some(n)
@@ -1188,18 +1292,25 @@ impl<F: Family> Panel<F> {
         if let Some(Hit { target: Target::Note(note), rect, .. }) = self.pointer.and_then(|at| self.pick(at)) {
             return Some(Tooltip::new(note.to_string(), None, Vec::new(), rect));
         }
+        if self.docks_details() {
+            return None;
+        }
         let (model, layout) = self.shown()?;
+        if F::empty(model, layout) {
+            return None;
+        }
+        let inside = self.frame.expand == Some(crate::Expand::Restore);
         if let Some(KeyStop::Body(at)) = self.keyed
             && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
         {
-            return F::tooltip(model, layout, &target, Some(rect));
+            return F::tooltip(model, layout, &target, Some(rect)).map(|tip| Tooltip { inside, ..tip });
         }
         if self.scroll_due.is_some() {
             return None;
         }
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
-        Some(Tooltip { click: self.click, ..tip })
+        Some(Tooltip { click: self.click, inside, ..tip })
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
@@ -1364,14 +1475,20 @@ impl<F: Family> Panel<F> {
         }
         self.dirty |= self.pointer.is_none();
         let over = self.pick(at);
+        if self.hushed.as_ref().is_some_and(|(from, on)| *from != at && *on != over.as_ref().map(|hit| hit.target.clone())) {
+            self.hushed = None;
+        }
         self.pointer = Some(at);
         let refresh = self.point_at(over.as_ref());
         let over = over.and_then(body);
         if !refresh {
-            return self.body_input(cx, Input::Move { at, over });
+            let intents = self.body_input(cx, Input::Move { at, over });
+            self.hold_details();
+            return intents;
         }
         let intents = self.body_input(cx, Input::Move { at, over: over.clone() });
         self.click = self.click_does(cx, at, over);
+        self.hold_details();
         intents
     }
 
@@ -1392,6 +1509,10 @@ impl<F: Family> Panel<F> {
         self.pointer = None;
         self.under = None;
         self.click = None;
+        self.hushed = None;
+        if self.detailed.take().is_some() {
+            self.dirty = true;
+        }
         self.relight();
         self.body_input(cx, Input::Leave)
     }
@@ -1410,6 +1531,9 @@ impl<F: Family> Panel<F> {
         }
         let over = self.pick(at);
         *self.pressed.of(button) = Some(Press { target: over.as_ref().map(|h| h.target.clone()), lost: false });
+        if button == Button::Primary {
+            self.hushed = Some((at, over.as_ref().map(|h| h.target.clone())));
+        }
         self.relight();
         match over {
             Some(Hit { target: Target::Body(_), .. }) | None => self.body_input(cx, Input::Press { at, over: over.and_then(body), button }),
@@ -1606,7 +1730,7 @@ fn lay_frame<'a>(
 
 fn presented<'a>(frame: &'a FrameContent, steady: Option<TimeChip>, playing: bool, held: HeldLook, drawn: Option<&frame::ViewDrawn>) -> std::borrow::Cow<'a, FrameContent> {
     let views = frame.views.as_ref().zip(drawn).map(|(views, drawn)| views.drawing(drawn)).filter(|views| Some(views) != frame.views.as_ref());
-    let country = frame.country.as_ref().zip(drawn.and_then(|drawn| drawn.shown)).filter(|(chip, shown)| chip.count.is_some_and(|chosen| chosen < *shown)).map(|(chip, shown)| chip.drawing(shown));
+    let country = frame.country.as_ref().zip(drawn.and_then(|drawn| drawn.shown)).filter(|(chip, shown)| chip.count.is_some_and(|chosen| chosen != *shown)).map(|(chip, shown)| chip.drawing(shown));
     let time = frame.time.filter(|chip| matches!(chip.unwrapped(), TimeChip::Held { .. })).map(|chip| {
         let steady = steady.unwrap_or(TimeChip::Live { playing });
         if chip.is_static() { steady.as_static() } else { steady }
@@ -1625,14 +1749,15 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
         share,
         scope: foot.scope.as_ref(),
         total: foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
+        all: foot.all,
         part: foot.part.as_deref(),
         dash: foot.dash.as_deref(),
     }
 }
 
-fn parted(foot: frame::Foot, (part, dash): &(Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>), counted: Option<&frame::Scope>) -> frame::Foot {
+fn parted(foot: frame::Foot, (part, dash): &(Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>), counted: Option<&frame::Scope>, header: &[String]) -> frame::Foot {
     frame::Foot {
-        scope: frame::counted_scope(foot.scope.as_ref(), counted),
+        scope: frame::said_once(frame::counted_scope(foot.scope.as_ref(), counted), header),
         part: foot.part.or_else(|| part.clone()),
         dash: foot.dash.or_else(|| dash.clone()),
         ..foot
