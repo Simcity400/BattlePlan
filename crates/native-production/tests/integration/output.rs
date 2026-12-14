@@ -165,7 +165,7 @@ fn output_campaign() -> Campaign {
     let variants = [
         VariantDefinitionRow { id: rifle_a, equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk1".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_mk1".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: rifle_b, equipment_token: 41, archetype_token: 41, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Keqqa Mk2".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_mk2".to_vec(), ..Default::default() },
-        VariantDefinitionRow { id: cannon_v, equipment_token: 42, archetype_token: 42, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: b"Boomer".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_boomer".to_vec(), ..Default::default() },
+        VariantDefinitionRow { id: cannon_v, equipment_token: 42, archetype_token: 42, creator_link: KQA, classifier_flags: EquipmentDomain::Land.flags(), display_name: Vec::new(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_boomer".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: ship_v, equipment_token: 43, archetype_token: 43, creator_link: KQA, classifier_flags: dataset::variant_icons::CAPITAL_FLAG, display_name: b"Wave Runner".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_skiff".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: air_v, equipment_token: 44, archetype_token: 44, creator_link: KQA, classifier_flags: EquipmentDomain::Air.flags(), display_name: b"Sky Dart".to_vec(), icon_active: 1, icon_kind: 0, icon: b"GFX_zq_dart".to_vec(), ..Default::default() },
         VariantDefinitionRow { id: untyped_v, equipment_token: 0, archetype_token: 0, creator_link: KQB, display_name: b"Mystery Box".to_vec(), ..Default::default() },
@@ -990,6 +990,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::BALANCE.key), &Cell::Value(Value::known(Fixed::new(-120_000, 5).unwrap())));
     let (mk1, mk2) = (format!("KQA#0/t#41/v#{}", variant_handle(11)), format!("KQA#0/t#41/v#{}", variant_handle(12)));
     assert_eq!(cell(h0, &mk1, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa Mk1").unwrap())), "each design the country stores or makes sits under its type");
+    let cannon = format!("KQA#0/t#42/v#{}", variant_handle(13));
+    assert_eq!(cell(h0, &cannon, NAME.key), cell(h0, "KQA#0/t#42", NAME.key), "a design with no name of its own takes the name the game gives it, its equipment's, even where that is its type's, and is still listed");
     assert_eq!((cell(h0, &mk1, stockpile::STORED.key), cell(h0, &mk2, stockpile::STORED.key)), (&Cell::Value(Value::known(Fixed::new(50_000_000, 5).unwrap())), &Cell::Value(Value::known(Fixed::new(25_000_000, 5).unwrap()))), "the type's stock split by design");
     assert_eq!((cell(h0, &mk1, stockpile::PRODUCED.key), cell(h0, &mk2, stockpile::PRODUCED.key)), (&Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())), &Cell::Value(Value::known(Fixed::ZERO))), "a design no line makes makes none");
     assert_eq!(cell(h0, &mk1, stockpile::ORIGIN.key), &Cell::Value(Value::known(Fixed::integer(0))), "the design's own country, by its slot");
