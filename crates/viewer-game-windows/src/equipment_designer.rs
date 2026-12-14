@@ -16,7 +16,7 @@ use content_reader_key_names::{
 use content_reader_layers::{ResolveOptions, ResolvedLayers, content::ResolvedContent};
 use content_reader_localisation::localisation::Localisation;
 use content_reader_parser::parser::c_string;
-use content_reader_script::equipment_stats::{category_names, stat_index, stat_metadata};
+use content_reader_script::equipment_stats::{category_mask, category_names, stat_index, stat_metadata};
 use dashboard_base::{
     products::{
         artwork::resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
@@ -239,10 +239,11 @@ pub enum RecordedMio {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SubunitFigures {
     pub max_strength: Option<i64>,
     pub supply_consumption: i64,
+    pub composed: BTreeMap<usize, i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -453,12 +454,13 @@ fn recorded_stat(
 
 fn residual_stat(
     stats: &RecordedStats,
+    composed: Option<&BTreeMap<usize, i64>>,
     label_key: &'static str,
     keyword: Option<&'static str>,
     format_value: impl FnOnce(i64) -> String,
 ) -> StatLine {
     if let Some(kw) = keyword
-        && let Some(raw) = stats.residual(kw)
+        && let Some(raw) = stat_index(kw.as_bytes()).and_then(|index| composed?.get(&index).copied()).or_else(|| stats.residual(kw))
     {
         return StatLine {
             label_key,
@@ -488,8 +490,9 @@ pub fn build_stat_columns(
     manpower: Option<i32>,
     design_state_reason: Option<&str>,
 ) -> StatColumns {
-    let max_strength = figures.and_then(|figures| figures.max_strength);
-    let supply_consumption = figures.map(|figures| figures.supply_consumption);
+    let max_strength = figures.as_ref().and_then(|figures| figures.max_strength);
+    let supply_consumption = figures.as_ref().map(|figures| figures.supply_consumption);
+    let composed = figures.as_ref().map(|figures| &figures.composed);
     let fixed1 = |raw: i64| format_fixed5(raw, 1);
     let fixed2 = |raw: i64| format_fixed5(raw, 2);
     let pct1 = |raw: i64| format_percent_fixed5(raw, 1);
@@ -504,16 +507,16 @@ pub fn build_stat_columns(
                 recorded_stat(stats, VariantStatsRow::FUEL_CONSUMPTION, fixed2);
             StatColumns {
                 base: vec![
-                    residual_stat(stats, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
-                    residual_stat(stats, "STAT_NAVY_RANGE", Some("naval_range"), km),
-                    residual_stat(stats, "STAT_COMMON_MAX_ORG", Some("max_organisation"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_MAXIMUM_SPEED", Some("naval_speed"), kn),
+                    residual_stat(stats, composed, "STAT_NAVY_RANGE", Some("naval_range"), km),
+                    residual_stat(stats, composed, "STAT_COMMON_MAX_ORG", Some("max_organisation"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_MAX_STRENGTH", Some("max_strength"), fixed1),
                     StatLine {
                         label_key: "STAT_COMMON_RELIABILITY",
                         value: reliability,
                         detail: reliability_detail,
                     },
-                    residual_stat(stats, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
+                    residual_stat(stats, composed, "STAT_ARMY_SUPPLY_CONSUMPTION", Some("supply_consumption"), fixed2),
                     StatLine {
                         label_key: "MANPOWER",
                         value: manpower.map(|value| value.to_string()),
@@ -525,14 +528,14 @@ pub fn build_stat_columns(
                     },
                 ],
                 combat: vec![
-                    residual_stat(stats, "STAT_NAVY_LG_ATTACK", Some("lg_attack"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_LG_ARMOR_PIERCING", Some("lg_armor_piercing"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_HG_ATTACK", Some("hg_attack"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_HG_ARMOR_PIERCING", Some("hg_armor_piercing"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_TORPEDO_ATTACK", Some("torpedo_attack"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_ATTACK", Some("sub_attack"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_ANTI_AIR_ATTACK", Some("anti_air_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_LG_ATTACK", Some("lg_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_LG_ARMOR_PIERCING", Some("lg_armor_piercing"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_HG_ATTACK", Some("hg_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_HG_ARMOR_PIERCING", Some("hg_armor_piercing"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_TORPEDO_ATTACK", Some("torpedo_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_ATTACK", Some("sub_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_ANTI_AIR_ATTACK", Some("anti_air_attack"), fixed1),
                 ],
                 misc: vec![
                     StatLine {
@@ -540,14 +543,14 @@ pub fn build_stat_columns(
                         value: fuel,
                         detail: fuel_detail,
                     },
-                    residual_stat(stats, "STAT_NAVY_SURFACE_VISIBILITY", Some("surface_visibility"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_VISIBILITY", Some("sub_visibility"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
-                    residual_stat(stats, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
-                    residual_stat(stats, "STAT_NAVY_WEATHER_PENALTY", Some("weather_penalty"), pct1),
-                    residual_stat(stats, "STAT_NAVY_HIT_PROFILE", None, fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_VISIBILITY", Some("surface_visibility"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_VISIBILITY", Some("sub_visibility"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_WEATHER_PENALTY", Some("weather_penalty"), pct1),
+                    residual_stat(stats, composed, "STAT_NAVY_HIT_PROFILE", None, fixed1),
                 ],
             }
         }
@@ -576,13 +579,13 @@ pub fn build_stat_columns(
                     figure("STAT_ARMY_SUPPLY_CONSUMPTION", supply_consumption, fixed2),
                 ],
                 combat: vec![
-                    residual_stat(stats, "STAT_ARMY_SOFT_ATTACK", Some("soft_attack"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_HARD_ATTACK", Some("hard_attack"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_PIERCING", Some("ap_attack"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_HARDNESS", Some("hardness"), pct1),
-                    residual_stat(stats, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_BREAKTHROUGH", Some("breakthrough"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_DEFENSE", Some("defense"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_SOFT_ATTACK", Some("soft_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_HARD_ATTACK", Some("hard_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_PIERCING", Some("ap_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_HARDNESS", Some("hardness"), pct1),
+                    residual_stat(stats, composed, "STAT_COMMON_ARMOR", Some("armor_value"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_BREAKTHROUGH", Some("breakthrough"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_DEFENSE", Some("defense"), fixed1),
                     StatLine {
                         label_key: "STAT_AIR_ATTACK",
                         value: air_attack,
@@ -590,15 +593,15 @@ pub fn build_stat_columns(
                     },
                 ],
                 misc: vec![
-                    residual_stat(stats, "STAT_ARMY_FUEL_CAPACITY", Some("fuel_capacity"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_FUEL_CAPACITY", Some("fuel_capacity"), fixed1),
                     StatLine {
                         label_key: "STAT_COMMON_FUEL_CONSUMPTION",
                         value: fuel,
                         detail: fuel_detail,
                     },
-                    residual_stat(stats, "STAT_ARMY_SUPRESSION", Some("suppression"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_RECON", Some("recon"), fixed1),
-                    residual_stat(stats, "STAT_ARMY_ENTRENCHMENT", Some("entrenchment"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_SUPRESSION", Some("suppression"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_RECON", Some("recon"), fixed1),
+                    residual_stat(stats, composed, "STAT_ARMY_ENTRENCHMENT", Some("entrenchment"), fixed1),
                 ],
             }
         }
@@ -660,11 +663,11 @@ pub fn build_stat_columns(
                         value: agility,
                         detail: agility_detail,
                     },
-                    residual_stat(stats, "STAT_AIR_SUPERIORITY", Some("air_superiority"), fixed1),
-                    residual_stat(stats, "STAT_AIR_NAVAL_STRIKE_ATTACK", Some("naval_strike_attack"), fixed1),
-                    residual_stat(stats, "STAT_AIR_NAVAL_STRIKE_TARGETTING", Some("naval_strike_targetting"), fixed1),
-                    residual_stat(stats, "STAT_AIR_GROUND_ATTACK", Some("air_ground_attack"), fixed1),
-                    residual_stat(stats, "STAT_AIR_BOMBING", Some("air_bombing"), fixed1),
+                    residual_stat(stats, composed, "STAT_AIR_SUPERIORITY", Some("air_superiority"), fixed2),
+                    residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_ATTACK", Some("naval_strike_attack"), fixed2),
+                    residual_stat(stats, composed, "STAT_AIR_NAVAL_STRIKE_TARGETTING", Some("naval_strike_targetting"), fixed2),
+                    residual_stat(stats, composed, "STAT_AIR_GROUND_ATTACK", Some("air_ground_attack"), fixed1),
+                    residual_stat(stats, composed, "STAT_AIR_BOMBING", Some("air_bombing"), fixed1),
                 ],
                 misc: vec![
                     StatLine {
@@ -677,11 +680,11 @@ pub fn build_stat_columns(
                         value: fuel,
                         detail: fuel_detail,
                     },
-                    residual_stat(stats, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
-                    residual_stat(stats, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
-                    residual_stat(stats, "STAT_COMMON_NIGHT_PENALTY", Some("night_penalty"), pct1),
-                    residual_stat(stats, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
-                    residual_stat(stats, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_SURFACE_DETECTION", Some("surface_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
+                    residual_stat(stats, composed, "STAT_COMMON_NIGHT_PENALTY", Some("night_penalty"), pct1),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
+                    residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
                 ],
             }
         }
@@ -691,6 +694,7 @@ pub fn build_stat_columns(
                 UpgradeDomain::Naval => {
                     rows.push(residual_stat(
                         stats,
+                        composed,
                         "STAT_NAVY_MAXIMUM_SPEED",
                         Some("naval_speed"),
                         kn,
@@ -1514,6 +1518,23 @@ struct SubunitInputs<'a> {
 fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &ResolvedLayers) -> Option<SubunitFigures> {
     let chosen = designer_subunit(&inputs)?;
     let SubunitInputs { design_state, lexical, equipment_db, .. } = inputs;
+    let support = category_mask("support").unwrap_or(0);
+    let subunit = chosen.map_or(designer_rules::Subunit { stats: &[], support: false, fuel_factor: designer_rules::SCALE }, |row| designer_rules::Subunit {
+        stats: &row.design.stats,
+        support: row.design.types & support != 0,
+        fuel_factor: row.design.fuel_factor,
+    });
+    let state = design_state.filter(|state| !state.stat_cache.is_empty());
+    let equipment = |state: &VariantDesignState, index: usize| {
+        state
+            .mission_stats
+            .iter()
+            .find(|mission| mission.mask == 0)
+            .and_then(|mission| mission.stats.iter().find(|entry| entry.index as usize == index))
+            .or_else(|| state.stat_cache.iter().find(|entry| entry.index as usize == index))
+            .map_or(0, |entry| entry.value)
+    };
+    let composed: BTreeMap<usize, i64> = state.map_or_else(BTreeMap::new, |state| (0..stat_metadata().len()).map(|index| (index, designer_rules::designer_stat(subunit, index, equipment(state, index)))).collect());
     if kind == DesignerKind::Plane {
         let need_factor = defines::for_layers(layers).ok()?.fixed5("NAir", "SUPPLY_NEED_FACTOR").ok()?;
         let wing_size = match chosen {
@@ -1526,22 +1547,13 @@ fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &Resol
                 units.air_wing_sizes(name.as_bytes(), equipment_db).ok()?[usize::from(carrier)]
             }
         };
-        return Some(SubunitFigures { max_strength: None, supply_consumption: designer_rules::plane_supply_use(wing_size, need_factor) });
+        return Some(SubunitFigures { max_strength: None, supply_consumption: designer_rules::plane_supply_use(wing_size, need_factor), composed });
     }
-    let state = design_state.filter(|state| !state.stat_cache.is_empty())?;
-    let own = chosen.map_or(&[][..], |row| row.design.stats.as_slice());
-    let equipment = |index: usize| {
-        state
-            .mission_stats
-            .iter()
-            .find(|mission| mission.mask == 0)
-            .and_then(|mission| mission.stats.iter().find(|entry| entry.index as usize == index))
-            .or_else(|| state.stat_cache.iter().find(|entry| entry.index as usize == index))
-            .map_or(0, |entry| entry.value)
-    };
+    let state = state?;
     Some(SubunitFigures {
-        max_strength: Some(designer_rules::shown_stat(own, designer_rules::MAX_STRENGTH, equipment(designer_rules::MAX_STRENGTH))),
-        supply_consumption: designer_rules::shown_stat(own, designer_rules::SUPPLY_CONSUMPTION, equipment(designer_rules::SUPPLY_CONSUMPTION)),
+        max_strength: Some(designer_rules::designer_stat(subunit, designer_rules::MAX_STRENGTH, equipment(state, designer_rules::MAX_STRENGTH))),
+        supply_consumption: designer_rules::designer_stat(subunit, designer_rules::SUPPLY_CONSUMPTION, equipment(state, designer_rules::SUPPLY_CONSUMPTION)),
+        composed,
     })
 }
 
@@ -2865,7 +2877,7 @@ fn compose_sub_windows(
         let columns = build_stat_columns(
             data.kind,
             &data.stats,
-            data.figures,
+            data.figures.clone(),
             data.manpower,
             data.design_state_reason.as_deref(),
         );
@@ -2961,7 +2973,7 @@ fn compose_sub_windows(
         let columns = build_stat_columns(
             data.kind,
             &data.stats,
-            data.figures,
+            data.figures.clone(),
             data.manpower,
             data.design_state_reason.as_deref(),
         );

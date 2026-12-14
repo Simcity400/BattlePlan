@@ -1,4 +1,4 @@
-const SCALE: i64 = 100_000;
+pub const SCALE: i64 = 100_000;
 
 pub const SUPPLY_CONSUMPTION: usize = 0x0b;
 pub const MAX_STRENGTH: usize = 0x3d;
@@ -63,11 +63,33 @@ fn scaled(value: i64, factor: i64) -> i64 {
     value.wrapping_mul(factor).wrapping_div(SCALE)
 }
 
+const HARDNESS: usize = 3;
+const FUEL_CONSUMPTION: usize = 69;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Subunit<'a> {
+    pub stats: &'a [i64],
+    pub support: bool,
+    pub fuel_factor: i64,
+}
+
+fn adds_own(index: usize) -> bool {
+    matches!(index, 0 | 6..=16 | 35..=43 | 56..=61 | 65..=67 | 69 | 70 | 74 | 75)
+}
+
 pub fn shown_stat(subunit: &[i64], index: usize, equipment: i64) -> i64 {
-    let own = subunit.get(index).copied().unwrap_or(0);
-    let factor = subunit.get(MAX_STRENGTH_FACTOR).filter(|_| index == MAX_STRENGTH).map_or(SCALE, |bonus| bonus.wrapping_add(SCALE));
-    let multiplier = scaled(scaled(own.wrapping_add(SCALE), SCALE), factor);
-    let value = scaled(multiplier, equipment).wrapping_add(scaled(own, factor));
+    designer_stat(Subunit { stats: subunit, support: false, fuel_factor: SCALE }, index, equipment)
+}
+
+pub fn designer_stat(subunit: Subunit<'_>, index: usize, equipment: i64) -> i64 {
+    let own = subunit.stats.get(index).copied().unwrap_or(0);
+    let factor = subunit.stats.get(MAX_STRENGTH_FACTOR).filter(|_| index == MAX_STRENGTH).map_or(SCALE, |bonus| bonus.wrapping_add(SCALE));
+    let mut multiplier = scaled(own.wrapping_add(SCALE), SCALE);
+    if index == FUEL_CONSUMPTION {
+        multiplier = scaled(multiplier, subunit.fuel_factor);
+    }
+    let carried = if index == HARDNESS && subunit.support { 0 } else { scaled(scaled(multiplier, factor), equipment) };
+    let value = carried.wrapping_add(if adds_own(index) { scaled(own, factor) } else { 0 });
     if index == SUPPLY_CONSUMPTION { value.max(0) } else { value }
 }
 

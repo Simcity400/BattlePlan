@@ -54,3 +54,15 @@ fn a_planes_supply_use_is_its_wing_size_times_the_air_supply_need_factor() {
     assert_eq!(plane_supply_use(3, 1), 0, "fixed5 truncation");
     assert_eq!(plane_supply_use(0, 28_000), 0);
 }
+
+#[test]
+fn the_designer_adds_a_subunits_own_figure_only_to_the_stats_the_game_adds_it_to() {
+    const SOFT_ATTACK: usize = 4;
+    const SUPPRESSION: usize = 12;
+    let light = stats(&[(SOFT_ATTACK, 15_000), (SUPPRESSION, 250_000), (HARDNESS, 10_000), (FUEL_CONSUMPTION, 0)]);
+    let tank = Subunit { stats: &light, support: false, fuel_factor: SCALE };
+    assert_eq!(designer_stat(tank, SOFT_ATTACK, 1_800_000), 2_070_000, "18.0 x 1.15 with nothing added: the game's .v4 shows 20.7");
+    assert_eq!(designer_stat(tank, SUPPRESSION, 0), 250_000, "suppression adds the sub-unit's own 2.5");
+    assert_eq!(designer_stat(Subunit { support: true, ..tank }, HARDNESS, 80_000), 0, "a support company carries no hardness");
+    assert_eq!(designer_stat(Subunit { fuel_factor: 50_000, ..tank }, FUEL_CONSUMPTION, 200_000), 100_000, "fuel use scales by the sub-unit's fuel factor");
+}
