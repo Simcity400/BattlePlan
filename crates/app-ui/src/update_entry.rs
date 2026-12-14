@@ -136,11 +136,16 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
     let ctx = &button.ctx;
     let c = &kit.c;
     let id = button.id.with("update release notes");
+    let card_id = id.with("card");
     let mut hover = ctx.data(|data| data.get_temp::<ReleaseHover>(id)).unwrap_or_default();
     let over_button = button.hovered() || ctx.pointer_hover_pos().is_some_and(|at| button.rect.contains(at));
     let over_panel = hover.panel.is_some_and(|rect| ctx.pointer_hover_pos().is_some_and(|at| rect.expand(c.popover_gap).contains(at)));
     let focused = button.has_focus() && chrome_controls::focus::keyboard_led(ctx);
     if !over_button && !over_panel && !focused && !hover.link_focus {
+        if hover.panel.is_some() {
+            crate::menu::host::clear_hover_backdrop(ctx, card_id);
+            kit_ui::record_active_popover(ctx, card_id, false);
+        }
         ctx.data_mut(|data| data.remove::<ReleaseHover>(id));
         return;
     }
@@ -148,6 +153,8 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
         if hover.link_focus {
             button.request_focus();
         }
+        crate::menu::host::clear_hover_backdrop(ctx, card_id);
+        kit_ui::record_active_popover(ctx, card_id, false);
         hover.suppressed = true;
         hover.panel = None;
         hover.link_focus = false;
@@ -155,20 +162,24 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
     if !hover.suppressed {
         let viewport = ctx.content_rect();
         let width = (viewport.width() - c.popover_edge - c.popover_edge).clamp(1.0, c.tooltip_max_width);
-        let list_height = (viewport.height() - c.modal_pad_y - c.modal_pad_y).clamp(1.0, c.tooltip_max_width);
+        let fallback_rows = c.tooltip_rows_count as usize;
         if let Some(shown) = egui::Popup::from_response(button)
-            .id(id.with("card"))
+            .id(card_id)
             .open(true)
             .align(egui::RectAlign::RIGHT_START)
             .gap(0.0)
             .width(width)
+            .frame(egui::Frame::new().inner_margin(Kit::margin(c.tooltip_pad_x, c.tooltip_pad_y)))
             .show(|ui| {
-                ui.set_max_width(width);
+                ui.set_max_width((width - c.tooltip_pad_x - c.tooltip_pad_x).max(1.0));
+                let top = ui.cursor().top();
                 ui.heading(title);
                 if let Some(latest) = notes.first() {
                     ui.label(egui::RichText::new(release_caption(latest)).small().weak());
                 }
                 ui.add_space(c.tooltip_head_gap);
+                let room = viewport.height() - (ui.cursor().top() - top) - c.tooltip_pad_y - c.tooltip_pad_y - c.popover_edge - c.popover_edge;
+                let list_height = room.clamp(1.0, c.tooltip_max_width);
                 let mut link_focus = false;
                 egui::ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
                     for (index, note) in notes.iter().enumerate() {
@@ -189,11 +200,11 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
                             for highlight in highlights {
                                 release_bullet(ui, kit, Some(&highlight.label), &highlight.detail);
                             }
-                            if highlights.is_empty() && release_more(note) == 0 {
+                            if highlights.is_empty() && release_more(note, fallback_rows) == 0 {
                                 ui.label("No user-facing highlights listed.");
                             }
                         } else if !note.pulls.is_empty() {
-                            for (_, title) in note.pulls.iter().take(FALLBACK_HIGHLIGHTS) {
+                            for (_, title) in note.pulls.iter().take(fallback_rows) {
                                 release_bullet(ui, kit, None, title);
                             }
                         } else if note.changes > 0 {
@@ -204,13 +215,15 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
                         let version = note.version.trim_start_matches('v');
                         if !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')) {
                             ui.add_space(c.tooltip_head_gap);
-                            link_focus |= ui.hyperlink_to(release_link_label(release_more(note)), format!("https://github.com/Simcity400/BattlePlan/releases/tag/v{version}")).has_focus();
+                            link_focus |= ui.hyperlink_to(release_link_label(release_more(note, fallback_rows)), format!("https://github.com/Simcity400/BattlePlan/releases/tag/v{version}")).has_focus();
                         }
                     }
                 });
                 link_focus
             })
         {
+            crate::menu::host::hover_backdrop(ctx, kit, &shown.response);
+            kit_ui::record_active_popover(ctx, card_id, true);
             hover.panel = Some(shown.response.rect);
             hover.link_focus = shown.inner;
         }
@@ -218,13 +231,11 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
     ctx.data_mut(|data| data.insert_temp(id, hover));
 }
 
-const FALLBACK_HIGHLIGHTS: usize = 5;
-
-fn release_more(note: &app_state::update::ReleaseNote) -> u32 {
+fn release_more(note: &app_state::update::ReleaseNote, fallback_rows: usize) -> u32 {
     if note.highlights.is_some() {
         note.more.unwrap_or(0)
     } else {
-        note.changes.saturating_sub(note.pulls.len().min(FALLBACK_HIGHLIGHTS) as u32)
+        note.changes.saturating_sub(note.pulls.len().min(fallback_rows) as u32)
     }
 }
 
@@ -273,14 +284,14 @@ mod tests {
             highlights: Some(Vec::new()),
             pulls: (1..=62).map(|number| (number, format!("Change {number}"))).collect(),
         };
-        assert_eq!(release_link_label(release_more(&note)), "59 more changes on GitHub ↗");
+        assert_eq!(release_link_label(release_more(&note, 5)), "59 more changes on GitHub ↗");
         note.highlights = None;
-        assert_eq!(release_more(&note), 57);
+        assert_eq!(release_more(&note, 5), 57);
         note.changes = 1;
         note.pulls.clear();
-        assert_eq!(release_link_label(release_more(&note)), "1 more change on GitHub ↗");
+        assert_eq!(release_link_label(release_more(&note, 5)), "1 more change on GitHub ↗");
         note.changes = 0;
-        assert_eq!(release_link_label(release_more(&note)), "View release on GitHub ↗");
+        assert_eq!(release_link_label(release_more(&note, 5)), "View release on GitHub ↗");
     }
 
     #[test]
