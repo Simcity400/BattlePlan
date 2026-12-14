@@ -44,5 +44,5 @@ unify-once_cell = { workspace = true }
 unify-parking_lot = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-thiserror = { workspace = true }
-unify-uuid = { package = "uuid", version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
+unify-uuid = { package = "uuid", version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 unify-zerocopy = { workspace = true }

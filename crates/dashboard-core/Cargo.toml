@@ -67,4 +67,4 @@ test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-smallvec = { workspace = true }
-uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
+uuid = { version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }

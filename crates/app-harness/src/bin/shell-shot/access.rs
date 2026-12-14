@@ -147,13 +147,12 @@ pub fn report(update: TreeUpdate) -> String {
     let tree = accesskit_consumer::Tree::new(update, true);
     let state = tree.state();
     let mut out = format!("nodes\t{count}\nfocus\t{:?}\n", state.focus().map(|n| (n.role(), n.label())));
-    fn walk(n: accesskit_consumer::Node<'_>, depth: usize, out: &mut String) {
+    let mut pending = vec![(state.root(), 0)];
+    while let Some((n, depth)) = pending.pop() {
         let b = n.bounding_box().map_or(String::from("-"), |r| format!("{:.0},{:.0} {:.0}x{:.0}", r.x0, r.y0, r.width(), r.height()));
         out.push_str(&format!("{}{:?}\t{}\t{}\t{}\n", "  ".repeat(depth), n.role(), n.label().unwrap_or_default(), n.value().unwrap_or_default(), b));
-        for c in n.children() {
-            walk(c, depth + 1, out);
-        }
+        let children = n.children().collect::<Vec<_>>();
+        pending.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
     }
-    walk(state.root(), 0, &mut out);
     out
 }

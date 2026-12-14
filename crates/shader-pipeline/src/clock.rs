@@ -1430,11 +1430,7 @@ impl<'m> Analysis<'m> {
                     _ => vec![opaque(args.iter().flatten()); count],
                 }
             }
-            Expression::As {
-                expr,
-                kind,
-                convert,
-            } => {
+            Expression::As { expr, target } => {
                 let values = self.value(frame, *expr);
                 let float = |shape: Shape| match shape.normal() {
                     Shape::Scalar(scalar) | Shape::Vector(_, scalar) => {
@@ -1442,8 +1438,8 @@ impl<'m> Analysis<'m> {
                     }
                     Shape::Of(_) => false,
                 };
-                if *kind == naga::ScalarKind::Float
-                    && convert.is_none_or(|width| width >= 4)
+                if target.kind == naga::ScalarKind::Float
+                    && target.width >= 4
                     && float(self.shape(frame, *expr))
                 {
                     values

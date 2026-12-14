@@ -11,6 +11,14 @@ use std::{
 #[cfg(test)]
 use viewer_runtime::debug_fields::sorted_set;
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(text, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    text
+}
+
 const OWNED: &str = ".mod-corpus-owned";
 const OWNED_HEADER: &str = "mod-corpus values";
 const NONE_COLLECTED: &str = "mod-corpus values: none collected";
@@ -322,7 +330,7 @@ fn delete_held(file: &fs::File, _path: &Path) -> io::Result<()> {
     if !matches!(error.raw_os_error(), Some(1 | 50 | 87)) {
         return Err(error);
     }
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true as _ };
     let size = size_of::<FILE_DISPOSITION_INFO>() as u32;
     if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo, (&raw const info).cast(), size) } == 0 {
         return Err(io::Error::last_os_error());
@@ -514,8 +522,8 @@ impl Writer {
             for (reader, digest) in self.digests.lock().unwrap().iter() {
                 writeln!(
                     file,
-                    "{reader} {:x} {}",
-                    digest.hash.clone().finalize(),
+                    "{reader} {} {}",
+                    sha256_hex(&digest.hash.clone().finalize()),
                     digest.bytes
                 )?;
             }
@@ -820,7 +828,7 @@ mod tests {
             let bytes = fs::read(dir.join(format!("text/values/stack.mod/{reader}.txt")))?;
             assert_eq!(
                 actual,
-                format!("{:x} {}", Sha256::digest(&bytes), bytes.len())
+                format!("{} {}", sha256_hex(&Sha256::digest(&bytes)), bytes.len())
             );
         }
         drop((digest, text, hashed, texts));

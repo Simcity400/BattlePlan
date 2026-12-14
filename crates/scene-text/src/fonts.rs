@@ -104,7 +104,7 @@ pub fn tabular_primary_font() -> Option<Vec<u8>> {
 
 fn build_tabular_primary_font() -> Option<Vec<u8>> {
     let bytes = BUNDLED[0].bytes;
-    let font = FontRef::new(bytes).ok()?;
+    let font = harfrust::FontRef::new(bytes).ok()?;
     let shaper_data = harfrust::ShaperData::new(&font);
     let shaper = shaper_data.shaper(&font).build();
     let mut buffer = harfrust::UnicodeBuffer::new();
@@ -238,7 +238,8 @@ impl Face {
     fn load(data: FontData, index: u32, name: String) -> Option<Face> {
         let font = FontRef::from_index((*data).as_ref(), index).ok()?;
         let m = font.metrics(Size::unscaled(), &Location::default());
-        let shaper = harfrust::ShaperData::new(&font);
+        let shaping_font = harfrust::FontRef::from_index((*data).as_ref(), index).ok()?;
+        let shaper = harfrust::ShaperData::new(&shaping_font);
         let has_weight_axis = font.axes().iter().any(|a| a.tag() == Tag::new(b"wght"));
         Some(Face {
             upem: f32::from(m.units_per_em),
@@ -250,6 +251,10 @@ impl Face {
             data,
             index,
         })
+    }
+
+    pub fn shaping_font(&self) -> harfrust::FontRef<'_> {
+        harfrust::FontRef::from_index((*self.data).as_ref(), self.index).expect("shaping face parsed at load")
     }
 
     pub fn font(&self) -> FontRef<'_> {

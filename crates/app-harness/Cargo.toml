@@ -72,11 +72,9 @@ test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-log = { workspace = true }
-unify-naga = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-parking_lot = { workspace = true }
 unify-rustc-hash = { workspace = true }
-unify-skrifa = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-uuid = { workspace = true }
 unify-windows = { workspace = true }
@@ -99,13 +97,10 @@ test-unify = { workspace = true }
 unify-either = { workspace = true }
 unify-lock_api = { workspace = true }
 unify-log = { workspace = true }
-unify-naga = { workspace = true }
 unify-parking_lot = { workspace = true }
 unify-rustc-hash = { workspace = true }
-unify-skrifa = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-tracing = { workspace = true }
-unify-uuid = { package = "uuid", version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
-unify-x11rb = { workspace = true }
+unify-uuid = { package = "uuid", version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }
 widget-models = { workspace = true, features = ["test-support"] }

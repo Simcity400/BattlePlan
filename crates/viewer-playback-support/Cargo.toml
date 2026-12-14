@@ -151,7 +151,7 @@ unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
-uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
+uuid = { version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 viewer-unit-history = { workspace = true, features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }
