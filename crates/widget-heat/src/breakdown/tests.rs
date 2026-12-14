@@ -852,7 +852,7 @@ fn a_widget_rooted_at_a_drilled_part_starts_there_never_steps_above_it_and_says_
     click(&mut source, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
     let (root, title) = source.drilled_root().expect("a drilled widget can become its own widget");
     assert_eq!(title, "Heavy Tank Spending");
-    assert_eq!(root.last().map(String::as_str), Some("n:Heavy Tank"), "the part's name rides along for an honest message; the keys are ids");
+    assert_eq!(root.iter().filter(|step| step.starts_with("n:")).map(String::as_str).collect::<Vec<_>>(), ["n:Land", "n:Heavy Tank"], "each level's name rides along, as the breadcrumb shows them, for the title and an honest message; the keys are ids");
     let mut p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
     p.set_root(&root);
     p.rebuild(&cx, Fades::NONE);

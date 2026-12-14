@@ -1,5 +1,5 @@
 use dataset::fold::{self, Dataset, Input, Seed, Stored};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use replay_data::rows::{MarketPool, SharedMarketPool, TableId};
 use widget_data::model::{Cell, Column, RowKey};
@@ -9,7 +9,7 @@ use crate::market::{self, BASE, Built, Cx, FIXED5, Market, Rows};
 
 pub static LEND_LEASE: Descriptor = Descriptor {
     name: "economy.lend-lease",
-    version: 3,
+    version: 4,
     title: "Lend-lease agreements",
     shape: Shape::Table,
     key: "The agreement's recorded key (giver id and handle packed as one number) and what it sends: key:variant for a design, key:fuel for fuel, key:terms for an agreement that lists neither; one row for every design and fuel of every lend-lease agreement at the hour",
@@ -82,7 +82,7 @@ pub fn last_delivery(last_delivery: i32, equipment_moved: bool, fuel: Fuel) -> V
     if fuel.sent.is_none() || fuel.sunk.is_none() {
         return Value::NotRecorded(reason("The last delivery date is not known because the fuel sent or lost was not recorded at this hour"));
     }
-    Value::NotApplicable(reason(NO_DELIVERY))
+    Value::NotApplicable(label(NO_DELIVERY))
 }
 
 fn summed(pool: &MarketPool) -> Vec<(u64, i64)> {
@@ -167,8 +167,8 @@ impl Rows for LendLease {
             let design = cx.design(variant);
             let month = match amount(monthly, variant) {
                 Some(raw) => market::fixed(raw, FIXED5),
-                None => Value::NotApplicable(reason(&match (amount(percentage, variant), amount(once, variant)) {
-                    (Some(share), _) => format!("{}% Of Production", grouped(Fixed::from_i64(share, SHARE_SCALE).ok(), share, SHARE_SCALE)),
+                None => Value::NotApplicable(label(&match (amount(percentage, variant), amount(once, variant)) {
+                    (Some(share), _) => format!("{} Of Production", widget_data::format::percent_text(grouped(Fixed::from_i64(share, SHARE_SCALE).ok(), share, SHARE_SCALE))),
                     (None, Some(0)) => ONE_DELIVERY.to_owned(),
                     (None, Some(single)) => format!("{ONE_DELIVERY} Of {}", grouped(Fixed::from_i64(single, FIXED5).ok(), single, FIXED5)),
                     (None, None) => "No Schedule".to_owned(),
@@ -185,16 +185,16 @@ impl Rows for LendLease {
                 schedule.push(format!("{}/Day", grouped(market::fuel_fixed(daily), daily, market::FUEL_SCALE)));
             }
             if fuel_share != 0 {
-                schedule.push(format!("{}% Of Production", grouped(Fixed::from_i64(fuel_share, SHARE_SCALE).ok(), fuel_share, SHARE_SCALE)));
+                schedule.push(format!("{} Of Production", widget_data::format::percent_text(grouped(Fixed::from_i64(fuel_share, SHARE_SCALE).ok(), fuel_share, SHARE_SCALE))));
             }
             let schedule = if schedule.is_empty() { "No Schedule".to_owned() } else { schedule.join(" \u{b7} ") };
-            let cells = [Cell::Text(market::text("Fuel")), Cell::Empty, Cell::Value(Value::NotApplicable(reason(&schedule))), Cell::Value(fuel_value(fuel.sent, FUEL_SENT_NOT_RECORDED)), Cell::Value(fuel_value(fuel.sunk, FUEL_LOST_NOT_RECORDED))];
+            let cells = [Cell::Text(market::text("Fuel")), Cell::Empty, Cell::Value(Value::NotApplicable(label(&schedule))), Cell::Value(fuel_value(fuel.sent, FUEL_SENT_NOT_RECORDED)), Cell::Value(fuel_value(fuel.sunk, FUEL_LOST_NOT_RECORDED))];
             row((key, 1, 0), format!("{key}:fuel"), cells);
         }
         if sent.is_empty() && !fuelled {
             let nothing = |why: &str| Cell::Value(Value::NotApplicable(reason(why)));
             let unread = |raw: Option<i64>, why: &str| if raw.is_none() { Cell::Value(Value::NotRecorded(reason(why))) } else { nothing("Nothing is listed to deliver") };
-            let cells = [Cell::Text(TextValue::NotApplicable(reason(NO_TERMS))), Cell::Empty, nothing("No schedule"), unread(fuel.sent, FUEL_SENT_NOT_RECORDED), unread(fuel.sunk, FUEL_LOST_NOT_RECORDED)];
+            let cells = [Cell::Text(TextValue::NotApplicable(reason(NO_TERMS))), Cell::Empty, Cell::Value(Value::NotApplicable(label("No schedule"))), unread(fuel.sent, FUEL_SENT_NOT_RECORDED), unread(fuel.sunk, FUEL_LOST_NOT_RECORDED)];
             row((key, 2, 0), format!("{key}:terms"), cells);
         }
         variants.extend(sent);

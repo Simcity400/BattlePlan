@@ -6,7 +6,7 @@ Tasks:
   app           build and run the desktop app with live styles, rebuilding and relaunching it where it was on a source change
   bench         time a warm headless shot and a one-line visual edit against ADR 1416
   memory-bench  measure desktop Private WS, Commit and GPU-dedicated memory against ADR 1431
-  perf-gate     run the timed desktop release performance gate against ADR 1443 ratcheting baselines
+  perf-gate     run the timed desktop release performance gate against ADR 1444 ratcheting baselines
   recordings  copy recordings into scratch once, hashed (--add FILE [--name N] [--expect SHA256]); --verify rehashes
   run         any local tool once under the same preflight and record (-- command ...); --game takes the game lock
   runs        the ledger of every run as a Markdown table
@@ -588,7 +588,7 @@ def parse(argv):
     one.add_argument("--user", help="Paradox user directory")
     one.add_argument("--out", help="directory for captures and summary.json (default temporary folder in scratch)")
     one.add_argument("--scratch", help="scratch folder (default BATTLEPLAN_DEV_SCRATCH)")
-    one = tasks.add_parser("perf-gate", help="run the timed desktop release performance gate against ADR 1443 ratcheting baselines")
+    one = tasks.add_parser("perf-gate", help="run the timed desktop release performance gate against ADR 1444 ratcheting baselines")
     one.add_argument("--against", metavar="REF", help="verify committed baseline did not loosen compared to REF")
     one.add_argument("--exe", help="path to release battleplan.exe (default BATTLEPLAN_RELEASE_EXE or target/release/battleplan.exe)")
     one.add_argument("--recording", help="scratch recording name or .battleplan path (default BATTLEPLAN_PERF_RECORDING)")

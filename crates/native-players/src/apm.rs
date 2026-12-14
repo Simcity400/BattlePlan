@@ -211,8 +211,7 @@ fn covers(minutes: Minutes) -> bool {
 }
 
 pub fn unattributed(count: u64) -> String {
-    let orders = if count == 1 { "order" } else { "orders" };
-    format!("{count} unconfirmed player {orders} excluded.")
+    format!("{count} unconfirmed player {} excluded.", widget_data::format::plural(count, "order", "orders"))
 }
 
 fn rate(orders: u64, unclear: u64, minutes: Minutes) -> Reading {

@@ -3,6 +3,7 @@ use recording::{At, Choices, Generation, Limits, Line, Reader, Refusal, RunId};
 pub use recording::Threads;
 use recording_format::ReadAt;
 use recording_format::Revision;
+use widget_data::format::grouped;
 use replay_data::{
     BranchId, Hour,
     codec::invalid_static,
@@ -77,7 +78,17 @@ pub fn is_not_saved(error: &io::Error) -> bool {
 pub const UPDATING_RECORDING: &str = "Updating Recording";
 #[cfg(feature = "recording")]
 const DAMAGED_SAVE: &str = "The recording has a damaged revision. Its saved analytics were left in place.";
-const CANCELLED_MESSAGE: &str = "recording update cancelled";
+
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("recording update cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateProgress {
@@ -87,20 +98,6 @@ pub struct UpdateProgress {
     pub hours_total: usize,
     pub elapsed: Duration,
     pub stale_names: Vec<String>,
-}
-
-fn grouped_count(mut n: usize) -> String {
-    if n < 1_000 {
-        return n.to_string();
-    }
-    let mut parts = Vec::new();
-    while n >= 1_000 {
-        parts.push(format!("{:03}", n % 1_000));
-        n /= 1_000;
-    }
-    parts.push(n.to_string());
-    parts.reverse();
-    parts.join(",")
 }
 
 fn format_eta(remaining: Duration) -> String {
@@ -138,9 +135,9 @@ impl UpdateProgress {
 
     pub fn quantity(&self) -> String {
         let base = if self.hours_total > 0 {
-            format!("{} Of {} Hours", grouped_count(self.hours_done.min(self.hours_total)), grouped_count(self.hours_total))
+            format!("{} Of {} Hours", grouped(self.hours_done.min(self.hours_total) as u128), grouped(self.hours_total as u128))
         } else {
-            format!("{} Of {} Forms", grouped_count(self.forms_done.min(self.forms_total)), grouped_count(self.forms_total))
+            format!("{} Of {} Forms", grouped(self.forms_done.min(self.forms_total) as u128), grouped(self.forms_total as u128))
         };
         match self.estimate_remaining() {
             Some(rem) => format!("{base} · {}", format_eta(rem)),
@@ -171,12 +168,16 @@ pub struct OpenControl {
 }
 
 pub fn is_cancelled(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::Interrupted && error.to_string().contains(CANCELLED_MESSAGE)
+    #[cfg(feature = "recording")]
+    if recorder_forms::rebuild::is_cancelled(error) {
+        return true;
+    }
+    error.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
 }
 
 fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE));
+        return Err(io::Error::new(io::ErrorKind::Interrupted, Cancelled));
     }
     Ok(())
 }

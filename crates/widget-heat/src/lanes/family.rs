@@ -230,7 +230,7 @@ fn scored(value: TipValue, score: Option<&Score>) -> TipValue {
     match value {
         TipValue::Figure(f) => TipValue::Text(format!("{f}{sep}{pair}")),
         TipValue::Text(t) => TipValue::Text(format!("{t}{sep}{pair}")),
-        TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason },
+        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason, bound },
         other => other,
     }
 }

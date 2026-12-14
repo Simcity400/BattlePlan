@@ -267,7 +267,7 @@ pub const DIFFERENCE: &str = "Difference";
 fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
     match (TipValue::of(value.text()), TipValue::of(of.text())) {
         (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(format!("{a} of {b}"))),
-        (TipValue::Partial { figure, reason }, TipValue::Figure(b)) => Some(TipValue::Partial { figure: format!("{figure} of {b}"), reason }),
+        (TipValue::Partial { figure, reason, bound }, TipValue::Figure(b)) => Some(TipValue::Partial { figure: format!("{figure} of {b}"), reason, bound }),
         (none @ TipValue::NotApplicable(_), TipValue::Figure(b)) => none.said().map(|said| TipValue::Text(format!("{said} of {b}"))),
         _ => None,
     }
@@ -276,7 +276,7 @@ fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
 fn under(row: TipRow) -> TipRow {
     let value = match row.value {
         TipValue::Figure(b) => TipValue::Figure(format!("of {b}")),
-        TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("of {figure}"), reason },
+        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("of {figure}"), reason, bound },
         other => other,
     };
     TipRow { label: String::new(), value, indent: true, ..row }

@@ -8,7 +8,7 @@ use video_export::loops::{Encoder, Encoding};
 use video_export::size_plan::{self, MB};
 use video_export::{mp4_boxes, EncodeRequest, Rate, VideoConfig, VideoSink};
 
-use super::{freeze, loop_encoding, plan, poll, rgba, wake, Media, Painter, Recipe, Run, Stopped, Watch, POLL};
+use super::{freeze, loop_encoding, plan, poll, rgba, wake, Fault, Media, Painter, Recipe, Run, Stopped, Watch, POLL};
 use crate::export_nv12::{nv12_frame, Nv12Converter};
 use crate::publish::MediaStage;
 use app_capture::capture::{PollMode, ReadbackSlot};
@@ -76,7 +76,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
         None
     } else {
         let check = video_export::stage_sidecar(stage.path(), ".probe.mp4");
-        Some(video_export::probe_encoders(&request, &check, &run.control.encoder).map_err(|refusal| run.control.stopped(format!("{}: {refusal}", video_export::NO_CONSTANT_QUALITY)))?)
+        Some(video_export::probe_encoders(&request, &check, &run.control.encoder).map_err(|refusal| run.control.faulted(Fault::Encoder, format!("{}: {refusal}", video_export::NO_CONSTANT_QUALITY)))?)
     };
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let mut slot = ReadbackSlot::for_nv12(&run.device.device, size, wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
@@ -90,6 +90,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     let mut drawn = 0u64;
     let mut at = 0u64;
     let fail = |error: std::io::Error| run.control.stopped(error.to_string());
+    let encoder = |error: std::io::Error| run.control.faulted(Fault::Encoder, error.to_string());
     while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
         let index = at;
         at += 1;
@@ -116,10 +117,10 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
             poll(&mut slot, &run.device.device, run.control, |slot, device| slot.poll_bytes_into(device, PollMode::Finite(POLL), &mut planes).map_err(|error| format!("{error:?}")))?;
             if sink.is_none() {
                 let selected = selection.as_ref().ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
-                sink = Some(video_export::open_selected(&request, selected, &sample_path, &run.control.encoder).map_err(fail)?);
+                sink = Some(video_export::open_selected(&request, selected, &sample_path, &run.control.encoder).map_err(encoder)?);
             }
             if let Some(sink) = sink.as_mut() {
-                sink.push_video_nv12(&nv12_frame(&planes, converter.layout())).map_err(fail)?;
+                sink.push_video_nv12(&nv12_frame(&planes, converter.layout())).map_err(encoder)?;
             }
         }
         drawn += 1;
@@ -128,7 +129,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
             let frames = (window.end - window.start) as f64;
             pixel_frames += pixels * frames;
             if let Some(open) = sink.take() {
-                let finished = open.finish_cancellable(&run.control.stop).map_err(fail)?;
+                let finished = open.finish_cancellable(&run.control.stop).map_err(encoder)?;
                 h264_bits += stream_bytes(&finished.path).map_err(fail)? as f64 * 8.0;
                 video_export::remove_stage(&finished.path);
             }

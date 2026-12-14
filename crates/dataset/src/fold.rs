@@ -391,7 +391,7 @@ impl<'a> In<'a> {
         self.src.status() == Status::NotRecorded
     }
 
-    pub fn truncated(&self) -> bool {
+    pub fn in_part(&self) -> bool {
         matches!(self.src.status(), Status::Truncated { .. })
     }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scope, Scripted, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey, Table};
@@ -25,7 +25,7 @@ const COLUMNS: [ColumnSpec; 8] = [NAME, ART, SIZE, FUNDS, TRAITS, POLICY, POINTS
 
 pub static ORGANISATIONS: Descriptor = Descriptor {
     name: "production.organisations",
-    version: 2,
+    version: 3,
     title: "Industrial organisations",
     shape: Shape::Table,
     key: "Owner tag, holder slot and organisation id (TAG#slot/id); one row for every industrial organisation held by a country at the hour",
@@ -499,10 +499,10 @@ impl Organisations {
                         if days > 0 {
                             Value::known(Fixed::from(i64::from(days)))
                         } else {
-                            Value::NotApplicable(reason(NO_COOLDOWN))
+                            Value::NotApplicable(label(NO_COOLDOWN))
                         }
                     }
-                    None => Value::NotApplicable(reason(NO_COOLDOWN)),
+                    None => Value::NotApplicable(label(NO_COOLDOWN)),
                 };
                 (Cell::Value(size), Cell::Value(funds), Cell::Value(traits), Cell::Text(policy), Cell::Value(points), Cell::Value(cooldown))
             } else {

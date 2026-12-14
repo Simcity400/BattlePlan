@@ -116,11 +116,7 @@ fn sum_mines_i128(sum: i128) -> Value {
 }
 
 fn unknown_owners_reason(unknown: u32) -> String {
-    if unknown == 1 {
-        "1 country had unrecorded minefields here".to_owned()
-    } else {
-        format!("{unknown} countries had unrecorded minefields here")
-    }
+    format!("{} had unrecorded minefields here", widget_data::format::counted(unknown, "country", "countries"))
 }
 
 struct CountryVector {

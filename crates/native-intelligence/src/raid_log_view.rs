@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
@@ -31,7 +31,7 @@ fn text_of(cell: &Cell) -> TextValue {
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
-        _ => TextValue::NotRecorded(reason(NOT_TEXT)),
+        _ => TextValue::NotRecorded(label(NOT_TEXT)),
     }
 }
 
@@ -79,11 +79,9 @@ fn preparation_text(cells: &[Cell]) -> TextValue {
                 let h = hours.trunc();
                 let formatted = if h >= 24 {
                     let days = h / 24;
-                    let unit = if days == 1 { "day" } else { "days" };
-                    format!("{days} {unit} {suffix}")
+                    format!("{} {suffix}", widget_data::format::counted(days, "day", "days"))
                 } else {
-                    let unit = if h == 1 { "hour" } else { "hours" };
-                    format!("{h} {unit} {suffix}")
+                    format!("{} {suffix}", widget_data::format::counted(h, "hour", "hours"))
                 };
                 Text::new(formatted).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known)
             }

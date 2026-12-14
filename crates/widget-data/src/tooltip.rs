@@ -3,7 +3,7 @@ use scene_marks::{Part, Rect, Unrecorded};
 use crate::art::Art;
 use crate::format::{Formatted, Look};
 use crate::model::Paint;
-use crate::value::{NO_VALUE, Reason};
+use crate::value::{Bound, NO_VALUE, Reason};
 
 pub fn more(count: usize) -> String {
     format!("+{count} More")
@@ -225,7 +225,7 @@ pub enum Tone {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipValue {
     Figure(String),
-    Partial { figure: String, reason: Reason },
+    Partial { figure: String, reason: Reason, bound: Bound },
     NotRecorded(Reason),
     NotApplicable(Reason),
     Pending(Reason),
@@ -234,11 +234,12 @@ pub enum TipValue {
 
 impl TipValue {
     pub fn of(formatted: &Formatted) -> TipValue {
-        let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::from(NO_VALUE));
+        let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::label(NO_VALUE).expect("a fixed label"));
         let shown = || formatted.unabbreviated.clone();
         match (formatted.look, &formatted.reason) {
             (Look::Figure | Look::Zero, None) => TipValue::Figure(shown()),
-            (Look::Figure | Look::Zero, Some(reason)) => TipValue::Partial { figure: if formatted.at_least { format!("{} {}", crate::format::AT_LEAST, shown()) } else { shown() }, reason: reason.clone() },
+            (Look::Figure | Look::Zero, Some(reason)) if formatted.at_least => TipValue::Partial { figure: format!("{} {}", crate::format::AT_LEAST, shown()), reason: reason.clone(), bound: Bound::AtLeast },
+            (Look::Figure | Look::Zero, Some(reason)) => TipValue::Partial { figure: shown(), reason: reason.clone(), bound: Bound::Partial },
             (Look::NotRecorded, _) => TipValue::NotRecorded(reason()),
             (Look::NotApplicable, _) => TipValue::NotApplicable(reason()),
             (Look::Pending, _) => TipValue::Pending(reason()),
@@ -266,7 +267,7 @@ impl TipValue {
     pub fn said(&self) -> Option<&str> {
         match self {
             TipValue::Figure(_) | TipValue::Text(_) => None,
-            TipValue::Partial { figure, .. } if figure.strip_prefix(crate::format::AT_LEAST).is_some_and(|rest| rest.starts_with(' ')) => self.short(),
+            TipValue::Partial { bound: Bound::AtLeast, .. } => self.short(),
             TipValue::NotApplicable(_) => Some(self.short().unwrap_or(crate::format::NOT_APPLICABLE_LABEL)),
             TipValue::Partial { .. } | TipValue::NotRecorded(_) | TipValue::Pending(_) => Some(self.short().unwrap_or_else(|| self.why().map_or("", |why| why.state.words()))),
         }
@@ -631,7 +632,7 @@ mod tests {
         let eighth = Share::of(&Value::known(Fixed::integer(1)), &Value::known(Fixed::integer(8)));
         let share = TipRow::of("Share", eighth.text());
         let percent = TipRow::of("Resistance", &crate::fact::printed(&Value::known(Fixed::new(2_233_012, 5).unwrap()), &crate::Format::RecordedPercent(1))).unit(Some("%"));
-        let partial = TipValue::Partial { figure: "40%".into(), reason: "Gaps".into() };
+        let partial = TipValue::Partial { figure: "40%".into(), reason: "Gaps".into(), bound: crate::Bound::Partial };
         assert_eq!(partial.clone().unit(Some("%")), partial);
         let tip = Tooltip::new("t", None, vec![short, gap, share, percent], Rect::new(0.0, 0.0, 1.0, 1.0));
         let values: Vec<_> = tip.lines().into_iter().map(|row| row.value).collect();
@@ -673,7 +674,7 @@ mod tests {
         let seen = super::Seen::of(["United States", "172,321"]).at(100);
         let dated = TipRow::new("Since", TipValue::Text(crate::date::format_day(100)));
         assert!(seen.dated(&dated) && seen.shows(&dated), "the widget's own date is shown");
-        let bound = TipRow::new("Losses", TipValue::Partial { figure: format!("{} 172,321", crate::format::AT_LEAST), reason: Reason::from("Some losses were not recorded in these hours, so the count is low") });
+        let bound = TipRow::new("Losses", TipValue::Partial { figure: format!("{} 172,321", crate::format::AT_LEAST), reason: Reason::from("Some losses were not recorded in these hours, so the count is low"), bound: crate::value::Bound::AtLeast });
         assert!(seen.shows(&bound), "a lower bound whose figure the row prints with its cue is shown; its state is said once");
         let other = TipRow::new("Kills", TipValue::Figure("172,321".into()));
         assert!(!seen.dated(&other), "a figure is not a date");
@@ -684,7 +685,7 @@ mod tests {
         use crate::value::Reason;
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
         let figure = |label: &str, value: &str| TipRow::new(label, TipValue::Figure(value.into()));
-        let part = |label: &str, value: &str| TipRow::new(label, TipValue::Partial { figure: value.into(), reason: Reason::from("Part of this period was not recorded; its orders are left out.") });
+        let part = |label: &str, value: &str| TipRow::new(label, TipValue::Partial { figure: value.into(), reason: Reason::from("Part of this period was not recorded; its orders are left out."), bound: crate::value::Bound::Partial });
         let rows = vec![figure("Rank", "7"), figure("Factories", "1,081"), figure("Share", "12%"), part("Actions", "171"), part("Played", "0:08:26"), figure("Joined", "1 Jan 1936")];
         let drawn = super::Seen::of(["Nationalist Spain", "7", "1,081 \u{b7} 12%", "171", "0:08:26"]);
         let tip = Tooltip::new("Nationalist Spain", Some(100), rows.clone(), at).beyond(&drawn);
@@ -714,23 +715,28 @@ mod tests {
     #[test]
     fn a_card_never_adds_a_reason_paragraph_and_says_a_missing_value_in_a_few_words_on_its_row() {
         use super::State;
-        use crate::value::Reason;
+        use crate::value::{Bound, Reason};
         let why = "Political power spending is not available at this hour";
-        let partial = |label: &str, figure: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: Reason::from(why) });
+        let partial = |label: &str, figure: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: Reason::from(why), bound: Bound::Partial });
+        let at_least = |figure: &str| TipValue::Partial { figure: figure.into(), reason: Reason::from(why), bound: Bound::AtLeast };
         let tip = Tooltip::new("Advisors", Some(100), vec![partial("PP Spent", "550"), TipRow::new("Share Of Total", TipValue::Figure("13%".into())), partial("Political Advisor", "450"), partial("Chief of Army", "100")], Rect::new(0.0, 0.0, 1.0, 1.0))
             .note(Some(format!("{why}\nLast Paid 14 Jan 1938\n{why}")));
         assert_eq!(tip.lines().len(), tip.rows.len(), "no reason paragraph is added under the rows, so the card keeps its height as the pointer moves");
         assert_eq!(TipValue::NotRecorded(Reason::from(why)).said(), Some(State::NotRecorded.words()), "a long reason is said as the state on the value's own line");
-        assert_eq!(TipValue::NotRecorded(Reason::from("Before recording")).said(), Some("Before recording"), "a reason of a few words is said as it is");
-        assert_eq!(TipValue::NotRecorded(Reason::from("fleet.ships[3]")).said(), Some(State::NotRecorded.words()), "a reason not written for a reader is said as the state");
+        assert_eq!(TipValue::NotRecorded(Reason::label("Before recording").unwrap()).said(), Some("Before recording"), "a reason written as a short label is said as it is");
+        assert_eq!(TipValue::NotRecorded(Reason::from("Not at war")).said(), Some(State::NotRecorded.words()), "a reason written as an explanation is said as the state, however few its words");
         assert_eq!(TipValue::NotApplicable(Reason::from(why)).said(), Some(crate::format::NOT_APPLICABLE_LABEL), "a reading that does not apply says the word its row draws, never a second word for the same state");
-        assert_eq!(TipValue::NotApplicable(Reason::from("Not at war")).said(), Some("Not at war"));
+        assert_eq!(TipValue::NotApplicable(Reason::label("Not at war").unwrap()).said(), Some("Not at war"));
         assert_eq!(TipValue::Figure("5".into()).said(), None);
         assert_eq!(partial("PP Spent", "550").value.said(), Some(State::Partial.words()), "a figure known in part says so in the state's words");
-        let bound = partial("PP Spent", "At least 550").value;
+        let bound = at_least("At least 550");
         assert_eq!(bound.printed().0, "At least 550", "a lower bound already conveys that the figure is incomplete");
+        for shown in ["Spain At least 40%", "30% \u{b7} At least 10", "\u{2265} 400"] {
+            assert_eq!(at_least(shown).printed().0, shown, "a lower bound says it is one however its figure is worded");
+        }
         assert_eq!(bound.why().unwrap().reason.as_str(), why);
-        assert_eq!(TipValue::Partial { figure: "300".into(), reason: Reason::from("2 days unread") }.said(), Some("2 days unread"));
+        assert_eq!(TipValue::Partial { figure: "300".into(), reason: Reason::label("2 days unread").unwrap(), bound: Bound::Partial }.said(), Some("2 days unread"));
+        assert_eq!(TipValue::Partial { figure: "At least 300".into(), reason: Reason::label("2 days unread").unwrap(), bound: Bound::AtLeast }.said(), Some("2 days unread"), "a lower bound still says a short reason");
         assert_eq!(tip.shown_note().as_deref(), Some("Last Paid 14 Jan 1938"), "the note keeps only the fact the card has not said, on its own line");
         let repeated = Tooltip { note: Some(why.to_owned()), ..tip.clone() };
         assert_eq!(repeated.shown_note(), None, "a note that only repeats a stated reason is left out");

@@ -380,7 +380,7 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     let extent = part.flatten().map_or(content.extent, |index| content.compared[index].extent);
     let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &crate::catalogue::while_following(effective, placement.time, extent.last))));
     let elsewhere = matches!(part, Some(None));
-    let titled = |view: &dashboard_engine::Placement| placement.title.clone().unwrap_or_else(|| view.view.title.to_owned());
+    let titled = |view: &dashboard_engine::Placement| presentation.title.clone().unwrap_or_else(|| view.view.title.to_owned());
     let lone = |title: String, why: String| {
         let unsupported = why == app_state::layout::UNSUPPORTED_TIME;
         let mut panel = alone(&title, &presentation, why, rect);
@@ -391,7 +391,7 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
     };
     match (built, content.unavailable.get(&placement.id)) {
         _ if crate::catalogue::is_map(&placement.view) => {
-            let title = placement.title.clone().unwrap_or_else(|| crate::catalogue::MAP_TITLE.to_owned());
+            let title = presentation.title.clone().unwrap_or_else(|| crate::catalogue::MAP_TITLE.to_owned());
             if !map_tile(content, placement) {
                 return lone(title, ASSIGNED.to_owned());
             }
@@ -406,10 +406,10 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
             }
             (title, Resolved::Alone(Box::new(panel)))
         }
-        (Some((view, _)), _) if elsewhere => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
-        (Some((view, _)), Some(why)) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why.clone()),
+        (Some((view, _)), _) if elsewhere => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
+        (Some((view, _)), Some(why)) => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), why.clone()),
         (Some((view, _)), None) if content.waiting.contains(&placement.id) => {
-            let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+            let title = presentation.title.clone().unwrap_or_else(|| view.title.to_owned());
             let panel = held(&title, &presentation, Body::Loading { label: widget_core::body::LoadingLabel::Reading, label_shown: false }, rect);
             (title, Resolved::Alone(Box::new(panel)))
         }
@@ -423,8 +423,8 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
             let time = time_bind(placement.time, presentation.exported.map(|_| extent.last));
             (titled(&built), Resolved::Engine(Box::new((built, presentation, time))))
         }
-        (Some((view, Err(why))), None) => lone(placement.title.clone().unwrap_or_else(|| view.title.to_owned()), why),
-        (None, _) => lone(placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), NOT_BUILT.to_owned()),
+        (Some((view, Err(why))), None) => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), why),
+        (None, _) => lone(presentation.title.clone().unwrap_or_else(|| placement.view.kind.clone()), NOT_BUILT.to_owned()),
     }
 }
 

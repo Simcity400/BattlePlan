@@ -4,6 +4,7 @@ use std::sync::Arc;
 use playback_clock::Extent;
 
 use serde::{Deserialize, Serialize};
+use widget_data::format::{grouped, percent_text};
 
 use crate::layout::{PageId, Placement, PlacementId, Reads};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Mint, Outcome, Refusal, Token, Transition};
@@ -188,7 +189,7 @@ impl InterfaceScale {
     pub fn label(self) -> String {
         match self {
             InterfaceScale::Auto => "Auto".to_owned(),
-            InterfaceScale::Percent(percent) => format!("{percent}%"),
+            InterfaceScale::Percent(percent) => percent_text(percent),
         }
     }
 }
@@ -233,18 +234,6 @@ pub fn megabytes_estimate(megabytes: f64) -> String {
     if megabytes >= 10.0 { format!("{} MB", grouped(megabytes.round() as u64)) } else { format!("{megabytes:.1} MB") }
 }
 
-pub fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (at, ch) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 pub fn clock(seconds: f64) -> String {
     let whole = seconds.max(0.0).round() as u64;
     format!("{}:{:02}", whole / 60, whole % 60)
@@ -264,7 +253,7 @@ pub fn time_left(seconds: f64) -> String {
 }
 
 pub fn scale_percent(scale: f32) -> String {
-    format!("{}%", (scale * 100.0).round())
+    percent_text((scale * 100.0).round())
 }
 
 pub fn done_percent(done: u32, of: u32) -> f64 {

@@ -14,6 +14,7 @@ playback-clock.workspace = true
 scene-style.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+widget-data.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -7,7 +7,7 @@ use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seam, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::uncounted::Uncounted;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{ConversionSource, OutputPurpose, TableId};
@@ -32,7 +32,7 @@ pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, categories::FACTORY, categories:
 
 pub static CONVERSIONS: Descriptor = Descriptor {
     name: "production.conversions",
-    version: 5,
+    version: 6,
     title: "Equipment conversions",
     shape: Shape::Table,
     key: "TAG#slot/t<archetype token>/v<design converted to>/l<line handle>/<source> for each design a line of the country converted from since the branch began, where <source> is v<design converted from>, none when the line had no equipment in stock to convert from, or unread when the recording does not name it; the type and design parts match production.spending's keys",
@@ -463,7 +463,7 @@ impl Conversions {
             let spent = sum.spent.map_or_else(|| Value::NotRecorded(reason(NO_SPENDING)), |raw| partial(ic(raw)));
             let units = match sum.units {
                 Some(units) if sum.exact => Fixed::new(units, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), |units| partial(Value::known(units))),
-                _ => Value::NotRecorded(reason(INEXACT)),
+                _ => Value::NotRecorded(label(INEXACT)),
             };
             let factories = if sum.ended {
                 Value::NotApplicable(reason(ENDED))

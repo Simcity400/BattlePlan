@@ -402,7 +402,7 @@ impl RowMut<'_> {
 }
 
 pub fn incomplete(n: usize, why: &str) -> String {
-    if n == 1 { format!("The ranking is incomplete: 1 contender is {why}.") } else { format!("The ranking is incomplete: {n} contenders are {why}.") }
+    format!("The ranking is incomplete: {} {why}.", widget_data::format::counted(n, "contender is", "contenders are"))
 }
 
 fn own_columns(form: Form) -> &'static [&'static str] {

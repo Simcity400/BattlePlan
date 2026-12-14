@@ -6,7 +6,7 @@ usage:
       [--game DIR] [--user DIR] [--baseline FILE]
       [--tighten] [--init] [--tree-only] [--json FILE]
 
-Enforces ADR 1443 on every push:
+Enforces ADR 1444 on every push:
 1. Validates `perf/desktop-baseline.toml` and, with `--against REF`, verifies that no committed
    baseline increased compared to REF (ratchet-down only, unless `--allow-increase` is given).
 2. When a desktop GPU, a release `battleplan` binary, and a scratch recording are available, runs a
@@ -692,7 +692,7 @@ def _median(values):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Timed desktop release performance gate (ADR 1443).")
+    parser = argparse.ArgumentParser(description="Timed desktop release performance gate (ADR 1444).")
     parser.add_argument("--against", metavar="REF", help="verify baseline did not loosen compared to REF")
     parser.add_argument("--allow-increase", action="store_true", help="accept a reviewed baseline increase against REF")
     parser.add_argument("--exe", help="path to release battleplan binary (default BATTLEPLAN_RELEASE_EXE or target/release/battleplan.exe)")

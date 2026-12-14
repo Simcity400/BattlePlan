@@ -1461,7 +1461,7 @@ fn list_tooltip_keeps_the_item_reason_typed_and_speech_plain() {
     let said = &placed(&d.layout, "l").spoken.spoken;
     assert!(!said.contains("Western front unread"), "{said}");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, reason } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the typed reason: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, reason, .. } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the typed reason: {:?}", tip.rows);
 }
 
 fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (crate::meter::MeterModel, crate::meter::MeterLayout) {

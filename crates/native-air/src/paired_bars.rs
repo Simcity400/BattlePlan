@@ -11,6 +11,7 @@ use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::body::{Empty, NOTHING_RANKED};
 use widget_data::value::{Direction, Place, compare_shown, keep_places, ranks_zero};
 use widget_data::{Fixed, Format, TextValue, Value, ValueKind};
+use widget_models::bars::model::incomplete;
 
 const NOT_A_VALUE: &str = "This figure was not recorded";
 const NO_NAME: &str = "This recording does not hold this name";
@@ -38,14 +39,6 @@ enum Pick {
 struct Chosen {
     picks: Vec<Pick>,
     followed: Option<RowKey>,
-}
-
-fn incomplete(n: usize, why: &str) -> String {
-    if n == 1 {
-        format!("The ranking is incomplete: 1 contender is {why}.")
-    } else {
-        format!("The ranking is incomplete: {n} contenders are {why}.")
-    }
 }
 
 fn holders(table: &Table, key: &RowKey, qualified: &mut Option<HashMap<Arc<str>, Vec<usize>>>) -> Vec<usize> {

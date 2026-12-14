@@ -48,8 +48,7 @@ pub fn text(key: &str) -> Cell {
 pub fn unplaced(count: usize) -> Population {
     let refused = match count {
         0 => None,
-        1 => Some(reason("1 faction member is not shown: the recording gives no country link or holder for it at this hour")),
-        n => Some(reason(&format!("{n} faction members are not shown: the recording gives no country link or holder for them at this hour"))),
+        n => Some(reason(&format!("{} not shown: the recording gives no country link or holder for {} at this hour", widget_data::format::counted(n, "faction member is", "faction members are"), widget_data::format::plural(n, "it", "them")))),
     };
     Population { refused, unplaced: 0, breakdown: None }
 }

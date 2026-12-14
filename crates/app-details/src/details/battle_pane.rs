@@ -74,12 +74,12 @@ const FIXED5: i64 = 100_000;
 const PER_MILLE: f64 = 1_000.0;
 
 pub fn share_percent(share: f32) -> String {
-    format!("{}%", (f64::from(share) * PERCENT).round() as i64)
+    widget_data::format::percent_text((f64::from(share) * PERCENT).round() as i64)
 }
 
 pub fn split_percents(share: f64) -> Sides<String> {
     let first = (share * PERCENT).round() as i64;
-    [format!("{first}%"), format!("{}%", PERCENT as i64 - first)]
+    [widget_data::format::percent_text(first), widget_data::format::percent_text(PERCENT as i64 - first)]
 }
 
 pub fn fixed5_value(raw: i64) -> f64 {
@@ -155,7 +155,7 @@ pub fn compact(value: f64) -> String {
 }
 
 pub fn percent(share: i64) -> String {
-    format!("{}%", (share + 500) / 1_000)
+    widget_data::format::percent_text((share + 500) / 1_000)
 }
 
 pub fn value_labels(min: f64, max: f64, percent: bool, only: Option<f64>) -> Vec<(f32, String)> {

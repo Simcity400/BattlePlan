@@ -141,8 +141,7 @@ fn withheld(population: &Population) -> Option<String> {
     match (&population.refused, population.unplaced) {
         (Some(why), _) => Some(why.as_str().to_owned()),
         (None, 0) => None,
-        (None, 1) => Some("1 country's power spending is not placed.".to_owned()),
-        (None, n) => Some(format!("{n} countries' power spending is not placed.")),
+        (None, n) => Some(format!("{} power spending is not placed.", widget_data::format::counted(n, "country's", "countries'"))),
     }
 }
 
@@ -208,7 +207,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         who
     };
     let val_of = |i: usize| t.cell(i, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Spending was not recorded")));
-    let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DATE_NOT_RECORDED)));
+    let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::label(DATE_NOT_RECORDED)));
     let note_of = |i: usize| text(t, i, comp_col).filter(|s| !s.is_empty());
 
     let tops: Vec<(usize, &str)> = rows

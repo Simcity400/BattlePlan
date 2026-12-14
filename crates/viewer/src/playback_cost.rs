@@ -253,7 +253,16 @@ fn hash(path: &Path) -> io::Result<String> {
             path.display()
         )));
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(sha256_hex(&hash.finalize()))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 
 fn labels(snapshot: &Value) -> BTreeMap<(String, String, String), u64> {

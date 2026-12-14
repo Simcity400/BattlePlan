@@ -595,8 +595,8 @@ fn both_sides_of_a_two_sided_tooltip_keep_partial_values_and_reasons_and_no_extr
     assert_eq!(
         got,
         vec![
-            TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into() },
-            TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into() },
+            TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into(), bound: Bound::Partial },
+            TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into(), bound: Bound::Partial },
         ],
         "each side prints as the widget does, at the measure's own decimals, and adds no further digits"
     );
@@ -2238,7 +2238,7 @@ fn share_tooltips_give_each_count_and_each_share_its_own_state() {
     assert_eq!(alpha.value, TipValue::Figure("40".into()), "a known count beside an unread whole stays exact");
     let m = shares_of(known(100), partial(40), known(60));
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
-    assert!(tip.rows.iter().any(|r| r.label == "Alpha" && matches!(&r.value, TipValue::Partial { figure, reason } if figure == "40" && reason == "2 days unread")), "a partial count keeps its qualification, and the share the row prints leaves the card: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Alpha" && matches!(&r.value, TipValue::Partial { figure, reason, .. } if figure == "40" && reason == "2 days unread")), "a partial count keeps its qualification, and the share the row prints leaves the card: {:?}", tip.rows);
     let m = shares_of(Value::partial(Fixed::ZERO, reason("3 days unread"), Bound::Partial), Value::Zero, Value::Zero);
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
     let said: String = tip.rows.iter().map(|r| format!("{:?}", r.value)).collect();

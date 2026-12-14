@@ -21,10 +21,8 @@ fn withheld(population: &Population) -> Option<String> {
     let why = population.refused.as_ref().map(|r| r.as_str().to_owned());
     match (why, population.unplaced) {
         (_, 0) => None,
-        (Some(why), 1) => Some(format!("{why} (1 ace).")),
-        (Some(why), n) => Some(format!("{why} ({n} aces).")),
-        (None, 1) => Some("1 ace is not placed.".to_owned()),
-        (None, n) => Some(format!("{n} aces are not placed.")),
+        (Some(why), n) => Some(format!("{why} ({}).", widget_data::format::counted(n, "ace", "aces"))),
+        (None, n) => Some(format!("{} not placed.", widget_data::format::counted(n, "ace is", "aces are"))),
     }
 }
 

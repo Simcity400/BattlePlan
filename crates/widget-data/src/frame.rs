@@ -7,6 +7,7 @@ pub struct Drill {
 }
 
 pub const BACK_TO: &str = "Back To";
+pub const PATH_STEP: &str = " \u{203a} ";
 
 impl Drill {
     pub fn title(&self, frame: &str) -> String {
@@ -18,7 +19,7 @@ impl Drill {
     }
 
     pub fn path(&self, frame: &str) -> String {
-        std::iter::once(frame).chain(self.path.iter().map(String::as_str)).collect::<Vec<_>>().join(" \u{203a} ")
+        std::iter::once(frame).chain(self.path.iter().map(String::as_str)).collect::<Vec<_>>().join(PATH_STEP)
     }
 }
 

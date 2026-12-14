@@ -353,16 +353,16 @@ pub(crate) fn presented<'a>(
         } else {
             None
         };
-        let display_title = placement.title.as_deref().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title)).unwrap_or(&placement.view.kind);
+        let display_title = catalogue.title(placement);
         let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
         presentations.insert(
             placement.id,
             dashboard_engine::Presentation {
-                title: placement.title.clone(),
-                short: crate::catalogue::short_title(display_title).map(str::to_owned).filter(|_| placement.title.is_none()),
+                title: catalogue.named_title(placement).map(std::borrow::Cow::into_owned),
+                short: crate::catalogue::short_title(&display_title).map(str::to_owned).filter(|_| placement.title.is_none()),
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
                 country,
-                views: crate::catalogue::switch(&placement.view, display_title),
+                views: crate::catalogue::switch(&placement.view, &display_title),
                 measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)),
                 window: crate::catalogue::window_label(&placement.view, &placement.options, placement.time),
                 zoom: placement.zoom,
@@ -559,9 +559,9 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: recipe.inputs.job.recording.0.clone(), offset: 0 }];
     let bound = |placement: PlacementKey, label: String, time: ParticipantTime| ParticipantBinding { placement, label, tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time };
     let participants: Vec<ParticipantBinding> = match &recipe.drawing {
-        Drawing::Page { content, .. } => content.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time))).collect(),
+        Drawing::Page { content, .. } => content.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).into_owned(), time(placement.time))).collect(),
         Drawing::Map(composed) => std::iter::once(bound(MAP, "Map".to_owned(), ParticipantTime::Follow))
-            .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), placement.title.clone().unwrap_or_else(|| placement.view.kind.clone()), time(placement.time)))))
+            .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).into_owned(), time(placement.time)))))
             .collect(),
     };
     let coverage = match &recipe.inputs.job.target {
@@ -675,7 +675,11 @@ impl Control {
     }
 
     fn stopped(&self, why: impl Into<String>) -> Stopped {
-        if self.cancelled() { Stopped::Cancelled } else { Stopped::failed(why) }
+        self.faulted(Fault::Export, why)
+    }
+
+    fn faulted(&self, fault: Fault, why: impl Into<String>) -> Stopped {
+        if self.cancelled() { Stopped::Cancelled } else { Stopped::Failed { why: why.into(), fault, partial: None } }
     }
 }
 
@@ -712,14 +716,56 @@ impl Held {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fault {
+    #[default]
+    Export,
+    Gpu,
+    Encoder,
+    HourOutside,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub fault: Fault,
+    pub why: String,
+}
+
+impl Unfinished {
+    fn new(fault: Fault, why: impl Into<String>) -> Self {
+        Unfinished { fault, why: why.into() }
+    }
+}
+
+impl From<String> for Unfinished {
+    fn from(why: String) -> Self {
+        Unfinished::new(Fault::Export, why)
+    }
+}
+
+impl From<&str> for Unfinished {
+    fn from(why: &str) -> Self {
+        Unfinished::new(Fault::Export, why)
+    }
+}
+
+impl From<Stopped> for Unfinished {
+    fn from(stopped: Stopped) -> Self {
+        match stopped {
+            Stopped::Cancelled => Unfinished::new(Fault::Export, CANCELLED),
+            Stopped::Failed { why, fault, .. } => Unfinished { fault, why },
+        }
+    }
+}
+
 pub enum Stopped {
     Cancelled,
-    Failed { why: String, partial: Option<Box<Held>> },
+    Failed { why: String, fault: Fault, partial: Option<Box<Held>> },
 }
 
 impl Stopped {
     fn failed(why: impl Into<String>) -> Self {
-        Stopped::Failed { why: why.into(), partial: None }
+        Stopped::Failed { why: why.into(), fault: Fault::Export, partial: None }
     }
 
     pub fn why(&self) -> String {
@@ -1522,9 +1568,9 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: 
     let fps = config.fps;
     let request = EncodeRequest { video: config, audio: None, worker: run.worker.clone() };
     let probe = video_export::stage_sidecar(stage.path(), ".probe.mp4");
-    let selection = video_export::probe_encoders(&request, &probe, &run.control.encoder).map_err(|refusal| run.control.stopped(refusal.to_string()))?;
+    let selection = video_export::probe_encoders(&request, &probe, &run.control.encoder).map_err(|refusal| run.control.faulted(Fault::Encoder, refusal.to_string()))?;
     run.control.check()?;
-    let mut sink = video_export::open_selected(&request, &selection, stage.path(), &run.control.encoder).map_err(|error| run.control.stopped(error.to_string()))?;
+    let mut sink = video_export::open_selected(&request, &selection, stage.path(), &run.control.encoder).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let mut slot = ReadbackSlot::for_nv12(&run.device.device, size, wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let mut planes = Vec::new();
@@ -1545,7 +1591,7 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: 
             watch.accepted(&frame.key, &planes);
             watch.at(Stage::Encode, frame.key.frame_index);
             run.control.check()?;
-            sink.push_video_nv12(&nv12_frame(&planes, converter.layout())).map_err(|error| run.control.stopped(error.to_string()))?;
+            sink.push_video_nv12(&nv12_frame(&planes, converter.layout())).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
             accepted += 1;
             through = hour_of(&frame);
             watch.progress(Progress { frame: u32::try_from(accepted).unwrap_or(u32::MAX), frames, hour: through, phase: Phase::Rendering });
@@ -1558,18 +1604,18 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, config: 
             sink.abort();
             return Err(Stopped::Cancelled);
         }
-        Err(Stopped::Failed { why, .. }) => {
+        Err(Stopped::Failed { why, fault, .. }) => {
             if accepted == 0 || run.control.cancelled() {
                 sink.abort();
-                return Err(run.control.stopped(why));
+                return Err(run.control.faulted(fault, why));
             }
             let expect = expectation(size, fps, accepted);
             let partial = sink.finish_cancellable(&run.control.stop).ok().filter(|_| mp4_boxes::verify_media(stage.path(), &expect).is_ok()).map(|_| Box::new(Held { stage, through, expect }));
-            return Err(Stopped::Failed { why, partial });
+            return Err(Stopped::Failed { why, fault, partial });
         }
     }
     watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
-    let finished = sink.finish_cancellable(&run.control.stop).map_err(|error| run.control.stopped(error.to_string()))?;
+    let finished = sink.finish_cancellable(&run.control.stop).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
     Ok(Encoded { stage, accepted, backend: finished.backend, selection })
 }
 
@@ -1695,7 +1741,7 @@ impl Setup for Machine {
     }
 }
 
-pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Recording) -> Result<Job, String> {
+pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Recording) -> Result<Job, Unfinished> {
     let branch = match args.branch {
         Some(id) => recording.branch(id).ok_or_else(|| format!("The recording holds no history {id}"))?,
         None => app_state::session::default_branch(&recording.branches).ok_or("The recording holds no history")?,
@@ -1743,7 +1789,11 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
             }
         }
     }
-    config.check(extent).map_err(|refusal| refusal.0)?;
+    let outside = match args.media {
+        crate::args::Media::Picture { hour } => !(f64::from(extent.first)..=f64::from(extent.last)).contains(&hour),
+        crate::args::Media::Video { from, to, .. } => from < extent.first || to > extent.last,
+    };
+    config.check(extent).map_err(|refusal| Unfinished::new(if outside { Fault::HourOutside } else { Fault::Export }, refusal.0))?;
     let destination = app_state::export::destination_for(&args.out, config.output).map_err(|refusal| refusal.0)?;
     let mut camera = app_state::export::CameraSpec { zoom: args.follow_zoom, country: args.country.clone(), ..app_state::export::CameraSpec::default() };
     if !args.framings.is_empty() {
@@ -1757,7 +1807,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
         (camera.mode, camera.follow, camera.unit) = (app_state::export::CameraMode::Follow, target, unit);
     }
     if matches!(args.target, Target::Map) && let Some(why) = app_state::export::interface_held([config.width, config.height], config.interface, true) {
-        return Err(why.to_owned());
+        return Err(why.into());
     }
     let widgets = match &args.target {
         Target::Page(page) => args.slots.iter().filter(|(held, ..)| held == page).map(|(_, id, _)| *id).collect(),
@@ -1768,7 +1818,7 @@ pub fn job_of(args: &crate::args::Export, recording: &app_state::session::Record
     let placed = if map { args.slots.iter().map(|(.., placed)| *placed).collect() } else { Vec::new() };
     let layout = app_state::export::LayoutSpec { template: args.layout, slots, corner: args.corner, widgets, placed };
     if matches!(args.target, Target::Map) && layout.slots.len() < layout.template.slots() {
-        return Err(format!("--layout {} takes {} --slot PAGE/N", layout.template.label(config.shape).to_lowercase(), layout.template.slots()));
+        return Err(format!("--layout {} takes {} --slot PAGE/N", layout.template.label(config.shape).to_lowercase(), layout.template.slots()).into());
     }
     let framed = app_state::export::Framed { hour: extent.first, place: args.camera, viewport: args.viewport, camera: Box::new(camera), layout: Box::new(layout), ..app_state::export::Framed::default() };
     Ok(Job { recording: recording.id.clone(), branch: branch.id, extent, target: args.target.clone(), config, destination: Some(destination), framed })
@@ -1811,14 +1861,14 @@ impl SessionProfile {
 }
 
 pub fn command(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch) -> Result<Finished, String> {
-    command_with_control(args, setup, watch, &Control::default(), None, Vec::new(), None)
+    command_with_control(args, setup, watch, &Control::default(), None, Vec::new(), None).map_err(|unfinished| unfinished.why)
 }
 
 pub fn command_with_cancel(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>) -> Result<Finished, String> {
-    command_for_profile(args, setup, watch, cancel, None, Vec::new(), None)
+    command_for_profile(args, setup, watch, cancel, None, Vec::new(), None).map_err(|unfinished| unfinished.why)
 }
 
-pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, String> {
+pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, Unfinished> {
     let control = Control { stop: cancel, ..Control::default() };
     std::thread::scope(|scope| {
         let (_done, finished) = std::sync::mpsc::channel::<()>();
@@ -1831,15 +1881,15 @@ pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Se
                 }
             }
         });
-        command_with_control(args, setup, watch, control, profile, caller_folders, replaced_in_place).map_err(|why| control.stopped(why).why())
+        command_with_control(args, setup, watch, control, profile, caller_folders, replaced_in_place).map_err(|unfinished| control.faulted(unfinished.fault, unfinished.why).into())
     })
 }
 
-fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, control: &Control, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, String> {
+fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, control: &Control, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, Unfinished> {
     let active = || control.check().map_err(|stopped| stopped.why());
     active()?;
     if let Some(why) = app_state::export::size_refusal(args.size[0], args.size[1]) {
-        return Err(why.to_owned());
+        return Err(why.into());
     }
     let standalone = profile.is_none();
     let SessionProfile { pages, notes, header, settings, mode, grid, map, backdrop, cache, mut protection } = match profile {
@@ -1883,7 +1933,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
         crate::args::Media::Picture { .. } => None,
     };
     if !args.overwrite && inputs.destination.exists() {
-        return Err(format!("{} already exists, so nothing was exported; pass --overwrite to replace it", inputs.destination.display()));
+        return Err(format!("{} already exists, so nothing was exported; pass --overwrite to replace it", inputs.destination.display()).into());
     }
     let mut recipe = freeze(inputs, &reader)?;
     if let (Some(fps), Media::Video { schedule, .. }) = (recipe_fps, &mut recipe.media) {
@@ -1893,7 +1943,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     protection.open.push(args.recording.clone());
     published.set(protection);
     active()?;
-    let device = setup.device()?;
+    let device = setup.device().map_err(|why| Unfinished::new(Fault::Gpu, why))?;
     let theme = app_state::look::chosen(&settings);
     let unshown = match &theme.style.backdrop {
         app_state::settings::Backdrop::Image(name) if recipe.inputs.backdrop.is_none() => match crate::theme_file::backdrop_image(&cache, name, device.device.limits().max_texture_dimension_2d) {
@@ -1912,7 +1962,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     let text = setup.text();
     let art = setup.art(&reader, &settings, &cache);
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control, work: Work { job: 1, generation: 1 } };
-    let mut finished = run(&job_run, watch).map_err(|stopped| stopped.why())?;
+    let mut finished = run(&job_run, watch)?;
     finished.warnings.extend(unshown);
     finished.warnings.extend(recording.notices.into_iter().filter_map(|notice| match notice {
         app_state::session::Notice::Damaged { detail, .. } => Some(detail),
@@ -2144,5 +2194,41 @@ mod layout_tests {
         assert_eq!(stamp_scale(&config, [3840, 2160]), 2.0);
         let larger = app_state::export::ExportConfig { interface: app_state::export::InterfaceScale::Percent(150), ..config };
         assert_eq!(stamp_scale(&larger, [1920, 1080]), 1.5);
+    }
+
+    #[test]
+    fn a_command_line_export_names_the_stage_that_stopped_it_whatever_its_words_or_paths_say() {
+        struct NoDevice;
+        impl Setup for NoDevice {
+            fn device(&mut self) -> Result<Device, String> {
+                Err("Couldn’t use the graphics device: lost".to_owned())
+            }
+            fn worker(&mut self) -> Option<WorkerCommand> {
+                None
+            }
+            fn text(&mut self) -> Arc<TextSystem> {
+                Arc::new(TextSystem::bundled_only())
+            }
+            fn art(&mut self, _: &crate::io::Reader, _: &Settings, _: &Path) -> Option<Arc<dyn Loader>> {
+                None
+            }
+        }
+        let root = std::env::temp_dir().join(format!("battleplan-export-faults-{}", std::process::id()));
+        let (data, outside) = (root.join("data"), root.join("outside the adapter's encoder"));
+        std::fs::create_dir_all(&outside).unwrap();
+        let recording = root.join("campaign.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&recording, b"export-faults", 4);
+        let fault = |hour: &str, out: &Path| {
+            let words = [std::ffi::OsString::from("--recording"), recording.clone().into(), "--target".into(), "map".into(), "--hour".into(), hour.into(), "--data".into(), data.clone().into(), "--out".into(), out.into()];
+            let args = crate::args::parse_export(crate::args::RENDER, words).unwrap();
+            command_for_profile(&args, &mut NoDevice, &mut Quiet, Arc::default(), None, Vec::new(), None).map(drop).map_err(|unfinished| unfinished.fault)
+        };
+        let fresh = outside.join("fresh.png");
+        assert_eq!(fault("1", &fresh), Err(Fault::Gpu), "a device that can't be had is the GPU's, though its words never say adapter");
+        assert_eq!(fault("99", &fresh), Err(Fault::HourOutside), "an hour past the history is outside it, though the refusal asks for one inside");
+        let kept = outside.join("kept.png");
+        std::fs::write(&kept, b"kept").unwrap();
+        assert_eq!(fault("1", &kept), Err(Fault::Export), "a refusal that names a path is the export's, whatever words the path holds");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

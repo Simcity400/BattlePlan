@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::matrix::{ORDER, arranged};
 use views::series::{LABELS, Labels};
@@ -240,7 +240,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         row = match (&from.axis, capacity(&agencies, &from.key)) {
             (Axis::Unheld(_), _) => row.margin(Value::NotRecorded(reason(UNHELD))),
             (Axis::Held(_), Capacity::Known(active, maximum)) => row.margin(active).cap(maximum),
-            (Axis::Held(_), Capacity::None) => row.trailing(TextValue::NotApplicable(reason(NO_AGENCY))),
+            (Axis::Held(_), Capacity::None) => row.trailing(TextValue::NotApplicable(label(NO_AGENCY))),
             (Axis::Held(_), Capacity::Missing(why)) => row.margin(Value::NotRecorded(reason(&why))),
         };
         for to in ends.iter().filter(|to| to.key != from.key) {

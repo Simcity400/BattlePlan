@@ -2558,7 +2558,7 @@ fn place(
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
                     let px = a.px(x1) - a.px(x0) - st.segment_gap;
                     let label = p.share.as_ref().filter(|_| spec.segment_labels && px >= st.segment_label_min).and_then(|share| {
-                        let said = percents.as_ref().and_then(|whole| s.index.and_then(|k| whole.get(k))).map_or_else(|| share.text().drawn.clone(), |n| format!("{n}%"));
+                        let said = percents.as_ref().and_then(|whole| s.index.and_then(|k| whole.get(k))).map_or_else(|| share.text().drawn.clone(), widget_core::format::percent_text);
                         let shaped = cx.shape(&said, st.segment_label_font, None);
                         (shaped.width <= px - st.segment_label_pad - st.segment_label_pad).then_some(shaped)
                     });

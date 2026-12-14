@@ -8,7 +8,7 @@ use crate::art::Art;
 use crate::fixed::Fixed;
 use crate::format::{Format, NumberFormat, Percent};
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
-use crate::value::{Bound, Reason, Text, TextValue, Value, ValueKind};
+use crate::value::{Bound, Reason, Text, TextValue, Value, ValueKind, Wording};
 
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowKey(pub Arc<str>);
@@ -212,11 +212,16 @@ impl Codec for Fixed {
 
 impl Codec for Reason {
     fn encode(&self, w: &mut Writer) {
+        if self.wording() == Wording::Label {
+            w.str("");
+        }
         w.str(self.as_str());
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Reason::new(r.str()?).map_err(|_| CodecError::BadText)
+        let text = r.str()?;
+        let made = if text.is_empty() { Reason::label(r.str()?) } else { Reason::new(text) };
+        made.map_err(|_| CodecError::BadText)
     }
 }
 

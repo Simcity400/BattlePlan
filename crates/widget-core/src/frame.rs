@@ -20,8 +20,7 @@ pub fn counted(rows: usize, top: Option<u32>, nouns: (&str, &str)) -> String {
 pub fn counted_by(rows: usize, top: Option<u32>, (one, many): (&str, &str), lowest: bool) -> String {
     match top.map(|t| t as usize).filter(|&t| t < rows) {
         Some(t) => format!("{} {} Of {} {many}", if lowest { LOWEST } else { TOP }, count_words(t), count_words(rows)),
-        None if rows == 1 => format!("1 {one}"),
-        None => format!("{} {many}", count_words(rows)),
+        None => format!("{} {}", count_words(rows), widget_data::format::plural(rows, one, many)),
     }
 }
 

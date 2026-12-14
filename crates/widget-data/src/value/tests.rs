@@ -48,6 +48,17 @@ fn constructors_keep_zero_apart_and_refuse_blank_reasons_and_non_finite_numbers(
 }
 
 #[test]
+fn a_reason_is_shown_as_a_short_label_only_when_it_was_written_as_one() {
+    let label = Reason::label("Before recording").unwrap();
+    assert_eq!(label.short(), Some("Before recording"));
+    assert_eq!(label.wording(), Wording::Label);
+    assert_eq!(reason("Not at war").short(), None, "a reason written as an explanation is never taken for a label, however few its words");
+    assert_eq!(Reason::label("Pas encore lu, faute de lecture complète").unwrap().short(), Some("Pas encore lu, faute de lecture complète"), "a label is shown as written, whatever its words");
+    assert_ne!(label, reason("Before recording"), "a label and an explanation of the same words are different reasons");
+    assert_eq!(Reason::label(" "), Err(ValueError::BlankReason));
+}
+
+#[test]
 fn nullable_and_integer_text_readings_map_to_their_meaning() {
     let omitted = || Missing::NotRecorded(reason("Omitted"));
     assert_eq!(

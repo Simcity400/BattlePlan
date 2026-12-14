@@ -204,7 +204,7 @@ fn known_text(text: &str) -> Cell {
 }
 
 fn prior_of(leaders: &In<'_>) -> PriorLeaders {
-    if leaders.truncated() {
+    if leaders.in_part() {
         PriorLeaders::Truncated
     } else if leaders.unavailable() {
         PriorLeaders::Unavailable

@@ -176,11 +176,35 @@ pub fn view_ref(view: &views::View) -> ViewRef {
     ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
 }
 
-const CATEGORIES: &[(&str, &[&str])] = &[
-    ("Overview", &["map", "event-feed", "scoreboard", "world-tension", "faction-strength", "game-score", "eapm", "campaign-clock", "clock-changes"]),
-    (
-        "Politics",
-        &[
+struct Category {
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    kinds: &'static [&'static str],
+}
+
+const CATEGORIES: &[Category] = &[
+    Category {
+        id: "overview",
+        label: "Overview",
+        icon: Icon::Grid,
+        kinds: &[
+            "map",
+            "event-feed",
+            "scoreboard",
+            "world-tension",
+            "faction-strength",
+            "game-score",
+            "eapm",
+            "campaign-clock",
+            "clock-changes",
+        ],
+    },
+    Category {
+        id: "politics",
+        label: "Politics",
+        icon: Icon::Parliament,
+        kinds: &[
             "national-focus",
             "ruling-party",
             "stability",
@@ -199,10 +223,12 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "governments-in-exile",
             "civil-wars",
         ],
-    ),
-    (
-        "Diplomacy",
-        &[
+    },
+    Category {
+        id: "diplomacy",
+        label: "Diplomacy",
+        icon: Icon::Handshake,
+        kinds: &[
             "factions",
             "subjects",
             "wars",
@@ -218,10 +244,12 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "volunteers",
             "diplomatic-pacts",
         ],
-    ),
-    (
-        "Economy",
-        &[
+    },
+    Category {
+        id: "economy",
+        label: "Economy",
+        icon: Icon::Factory,
+        kinds: &[
             "factories",
             "production-lines",
             "equipment-stockpile",
@@ -245,11 +273,13 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "dockyard-spending",
             "military-factory-spending",
         ],
-    ),
-    ("Research", &["active-research", "research", "doctrine-mastery", "special-projects", "nuclear-arsenal"]),
-    (
-        "Army",
-        &[
+    },
+    Category { id: "research", label: "Research", icon: Icon::Flask, kinds: &["active-research", "research", "doctrine-mastery", "special-projects", "nuclear-arsenal"] },
+    Category {
+        id: "army",
+        label: "Army",
+        icon: Icon::Helmet,
+        kinds: &[
             "army-size",
             "casualties",
             "land-battles",
@@ -269,11 +299,55 @@ const CATEGORIES: &[(&str, &[&str])] = &[
             "most-decorated-divisions",
             "division-service-record",
         ],
-    ),
-    ("Air", &["air-force-size", "air-kills-losses", "air-superiority", "bombing-damage", "bombing-damage-breakdown", "aces", "air-missions", "air-statistics", "weather-by-region"]),
-    ("Navy", &["navy-size", "naval-losses", "naval-battles", "ships-sunk", "naval-supremacy", "minefields", "dockyards-and-repairs", "refits"]),
-    ("Occupation", &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"]),
-    ("Intelligence", &["agency-comparison", "agency-upgrades", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
+    },
+    Category {
+        id: "air",
+        label: "Air",
+        icon: Icon::Plane,
+        kinds: &[
+            "air-force-size",
+            "air-kills-losses",
+            "air-superiority",
+            "bombing-damage",
+            "bombing-damage-breakdown",
+            "aces",
+            "air-missions",
+            "air-statistics",
+            "weather-by-region",
+        ],
+    },
+    Category {
+        id: "navy",
+        label: "Navy",
+        icon: Icon::Anchor,
+        kinds: &[
+            "navy-size",
+            "naval-losses",
+            "naval-battles",
+            "ships-sunk",
+            "naval-supremacy",
+            "minefields",
+            "dockyards-and-repairs",
+            "refits",
+        ],
+    },
+    Category { id: "occupation", label: "Occupation", icon: Icon::Flag, kinds: &["territory", "occupied-states", "occupation-trend", "occupation-reserve-manpower"] },
+    Category {
+        id: "intelligence",
+        label: "Intelligence",
+        icon: Icon::Eye,
+        kinds: &[
+            "agency-comparison",
+            "agency-upgrades",
+            "decryption",
+            "who-spies-on-whom",
+            "operatives-roster",
+            "espionage-log",
+            "raid-tally",
+            "raid-log",
+            "intel-network-coverage",
+        ],
+    },
 ];
 
 const VIEW_ORDER: &[(&str, &[&str])] = &[
@@ -322,19 +396,6 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("wars", &["gantt", "countries"]),
     ("who-spies-on-whom", &["matrix", "pairs"]),
     ("world-tension", &["tension", "race", "lines", "events"]),
-];
-
-const CATEGORY_ICONS: &[(&str, Icon)] = &[
-    ("Overview", Icon::Grid),
-    ("Politics", Icon::Parliament),
-    ("Diplomacy", Icon::Handshake),
-    ("Economy", Icon::Factory),
-    ("Research", Icon::Flask),
-    ("Army", Icon::Helmet),
-    ("Air", Icon::Plane),
-    ("Navy", Icon::Anchor),
-    ("Occupation", Icon::Flag),
-    ("Intelligence", Icon::Eye),
 ];
 
 const KIND_ICONS: &[(&str, Icon)] = &[
@@ -456,11 +517,11 @@ const KIND_ICONS: &[(&str, Icon)] = &[
 ];
 
 pub fn category_icon(category: &str) -> Icon {
-    CATEGORY_ICONS.iter().find(|(name, _)| *name == category).map_or(Icon::Layout, |(_, icon)| *icon)
+    CATEGORIES.iter().find(|named| named.label == category).map_or(Icon::Layout, |named| named.icon)
 }
 
 pub fn page_icon(page: &PageId) -> Icon {
-    CATEGORY_ICONS.iter().find(|(name, _)| page_id(name) == *page).map_or(Icon::Layout, |(_, icon)| *icon)
+    CATEGORIES.iter().find(|named| named.id == page.0).map_or(Icon::Layout, |named| named.icon)
 }
 
 pub fn kind_icon(kind: &str) -> Icon {
@@ -475,15 +536,15 @@ pub fn icon(view: &ViewRef) -> Icon {
 }
 
 fn category<'a>(kind: &str, group: &'a str) -> &'a str {
-    CATEGORIES.iter().find(|(_, kinds)| kinds.contains(&kind)).map_or(group, |(name, _)| *name)
+    CATEGORIES.iter().find(|named| named.kinds.contains(&kind)).map_or(group, |named| named.label)
 }
 
 type Place<'a> = (usize, &'a str, usize, &'a str, usize, &'a str, &'a str, &'a str);
 
 fn place<'a>(kind: &'a str, group: &'a str, title: &'a str, label: &'a str, view: &'a str) -> Place<'a> {
     let group = category(kind, group);
-    let named = CATEGORIES.iter().position(|(name, _)| *name == group);
-    let rank = named.and_then(|at| CATEGORIES[at].1.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
+    let named = CATEGORIES.iter().position(|named| named.label == group);
+    let rank = named.and_then(|at| CATEGORIES[at].kinds.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
     let order = VIEW_ORDER.iter().find(|(known, _)| *known == kind).and_then(|(_, views)| views.iter().position(|known| *known == view)).unwrap_or(usize::MAX);
     (named.unwrap_or(CATEGORIES.len()), group, rank, title, order, label, kind, view)
 }
@@ -558,6 +619,8 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_data::ViewSwitch> {
     })
 }
 
+const LONE_BUTTERFLIES: &[(&str, &str)] = &[("bombing-damage", "default"), ("air-statistics", "default"), ("lend-lease-balance", "default")];
+
 pub fn view_icon(view: &views::View) -> Icon {
     use views::Family;
     match view.family {
@@ -565,7 +628,7 @@ pub fn view_icon(view: &views::View) -> Icon {
         Family::Table if view.kind == "event-feed" => Icon::List,
         Family::Table => Icon::Table,
         Family::Bars if view.view == "mix" => Icon::Layers,
-        Family::Bars if view.view == "butterfly" || view.label == "Butterfly" => Icon::ChartButterfly,
+        Family::Bars if view.view == "butterfly" || LONE_BUTTERFLIES.contains(&(view.kind, view.view)) => Icon::ChartButterfly,
         Family::Bars => Icon::ChartBars,
         Family::TimeChart if matches!(view.view, "mix" | "breakdown" | "tension") => Icon::ChartArea,
         Family::TimeChart if view.view == "months" => Icon::ChartBars,
@@ -772,6 +835,7 @@ pub fn drawn(catalogue: &Catalogue, placement: &app_state::layout::Placement, si
     drawn.zoom = placement.zoom;
     drawn.time = sibling.hour.map_or(placement.time, app_state::layout::TimeMode::Pin);
     drawn.title.clone_from(&placement.title);
+    drawn.preset.clone_from(&placement.preset);
     Some(drawn)
 }
 
@@ -800,8 +864,11 @@ pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
     kinds
 }
 
-fn page_id(group: &str) -> PageId {
-    PageId(group.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-"))
+fn page_id(category: &str) -> PageId {
+    match CATEGORIES.iter().find(|named| named.label == category) {
+        Some(named) => PageId(named.id.to_owned()),
+        None => PageId(category.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-")),
+    }
 }
 
 pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {
@@ -1098,10 +1165,18 @@ mod tests {
     #[test]
     fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
         let built = super::build();
-        let mut groups: Vec<&str> = CATEGORIES.iter().map(|(name, _)| *name).filter(|name| built.views.iter().any(|entry| entry.category == *name)).collect();
-        let others: std::collections::BTreeSet<&str> = built.views.iter().map(|entry| entry.category.as_str()).filter(|group| !CATEGORIES.iter().any(|(name, _)| name == group)).collect();
+        let mut groups: Vec<&str> = CATEGORIES.iter().map(|named| named.label).filter(|name| built.views.iter().any(|entry| entry.category == *name)).collect();
+        let others: std::collections::BTreeSet<&str> = built.views.iter().map(|entry| entry.category.as_str()).filter(|group| !CATEGORIES.iter().any(|named| named.label == *group)).collect();
         groups.extend(others);
         assert_eq!(built.pages.iter().map(|page| page.label.as_str()).collect::<Vec<_>>(), groups, "the old app's categories in its order, then every other group by name");
+        assert_eq!(
+            built.pages.iter().map(|page| page.id.0.as_str()).collect::<Vec<_>>(),
+            ["overview", "politics", "diplomacy", "economy", "research", "army", "air", "navy", "occupation", "intelligence"],
+            "each page keeps the id layouts were saved under, whatever its label reads"
+        );
+        for named in CATEGORIES {
+            assert_eq!(super::page_icon(&super::page_id(named.label)), named.icon, "{} finds its icon by its id", named.id);
+        }
         for page in &built.pages {
             let places: Vec<_> = page
                 .views
@@ -1184,9 +1259,9 @@ mod tests {
 
     #[test]
     fn every_catalogue_kind_and_category_has_an_assigned_icon() {
-        for (group, kinds) in CATEGORIES {
-            assert!(super::CATEGORY_ICONS.iter().any(|(name, _)| name == group), "{group} has a category icon");
-            for kind in *kinds {
+        for named in CATEGORIES {
+            assert_eq!(super::category_icon(named.label), named.icon, "{} has its own category icon", named.id);
+            for kind in named.kinds {
                 assert!(super::KIND_ICONS.iter().any(|(name, _)| name == kind), "{kind} has a widget icon");
             }
         }
@@ -1198,6 +1273,10 @@ mod tests {
                 entry.view.kind
             );
             let _ = super::icon(&entry.view);
+        }
+        for view in catalogue::views() {
+            let butterfly = view.family == views::Family::Bars && (view.view == "butterfly" || view.label == "Butterfly");
+            assert_eq!(super::view_icon(view) == super::Icon::ChartButterfly, butterfly, "{}: a butterfly view, and only one, draws the butterfly icon", view.id());
         }
     }
 

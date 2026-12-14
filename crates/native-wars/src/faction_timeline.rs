@@ -404,7 +404,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let former = entry.members.iter().filter(|member| !member.ongoing).count();
         let status = match (entry.ongoing, former) {
             (false, _) => "Dissolved".to_owned(),
-            (true, 0) => format!("{active_count} {}", if active_count == 1 { "Member" } else { "Members" }),
+            (true, 0) => widget_data::format::counted(active_count, "Member", "Members"),
             (true, _) => format!("{active_count} Current \u{b7} {former} Former"),
         };
         let sub = match apart.get(&entry.id).and_then(TextValue::text) {

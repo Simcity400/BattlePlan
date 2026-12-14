@@ -85,7 +85,7 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
         kit_ui::popover_close(ctx, id, false);
         return;
     };
-    let label = document.pages[index].label.clone();
+    let label = app.pages().label(&document.pages[index]).to_owned();
     let delete_title = format!("Delete “{label}”?");
     let entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
     let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
@@ -253,7 +253,7 @@ pub fn page_task_overlay(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut V
         PageTask::Renaming { .. } if ctx.read_response(crate::frame::input::page_name_id()).is_some() => {}
         PageTask::Renaming { label, .. } => rename_page_modal(ctx, kit, label, acts),
         PageTask::Deleting { page } => {
-            let label = app.pages().document().page(page).map(|page| page.label.clone()).unwrap_or_default();
+            let label = app.pages().document().page(page).map(|page| app.pages().label(page).to_owned()).unwrap_or_default();
             let at = app.pages().document().pages.iter().position(|shown| shown.id == *page).unwrap_or(0);
             let title = format!("Delete “{label}”?");
             confirm_menu(ctx, kit, crate::frame::Ctl::Page(at), Confirmation { title: &title, action: CONFIRM_DELETE }, acts);
@@ -721,7 +721,7 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
     kit_ui::menu_keys(&m.ctx(), &enabled_ids);
 }
 
-pub const PERCENT: &str = "%";
+pub const PERCENT: &str = widget_core::format::PERCENT_SIGN;
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
     let measured = crate::catalogue::measure(view).is_some_and(|spec| spec.name == option.name) || crate::catalogue::header_rows(view).is_some_and(|(spec, _)| spec.name == option.name);
@@ -875,7 +875,7 @@ fn folded_rows(m: &mut Menu<'_>, placement: &Placement, (folded, measured, expan
 #[expect(clippy::too_many_arguments, reason = "settings popover writes a placement's data options and its widget options")]
 fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, table: Option<&widget_models::table::Menu>, (drilled, held, sibling): (Option<&(Vec<String>, String)>, &[widget_core::HeldOption], Option<&Placement>), folded: Folded<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let id = placement.id;
-    let title = placement.title.as_ref().unwrap_or(&entry.title);
+    let title = app.pages().title(placement);
     let catalogue = app.pages().catalogue();
     let reset = catalogue.reset_target(placement).is_some_and(|target| target != *placement).then_some(RESET_WIDGET);
     let editing = editing(app).is_some();
@@ -886,11 +886,11 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         delete: editing.then_some(REMOVE),
         close: CLOSE,
     };
-    let head = m.heading(title, actions);
-    if head.add && let Some((root, title)) = drilled {
+    let head = m.heading(&title, actions);
+    if head.add && let Some((root, _)) = drilled {
         acts.push(pages(match sibling {
             Some(drawn) => PagesEvent::AddDrawn(Box::new(drawn.clone())),
-            None => PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() },
+            None => PagesEvent::AddRooted { source: id, root: root.clone() },
         }));
         m.scope.close();
     }
@@ -998,7 +998,8 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let ctx = m.ctx();
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
-    let field = m.setting_row_filled(TITLE, |m| m.field(field_id, &mut named, TITLE, &entry.title, None));
+    let built_in = app.pages().catalogue().built_in_title(placement);
+    let field = m.setting_row_filled(TITLE, |m| m.field(field_id, &mut named, TITLE, &built_in, None));
     keep(&ctx, field_id, &named);
     let given = (!named.trim().is_empty()).then(|| named.trim().to_owned());
     if field.lost_focus() && given != placement.title {

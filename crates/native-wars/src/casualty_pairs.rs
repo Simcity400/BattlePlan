@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Scalars, StateKey};
-use dataset::rows::{Population, count, reason};
+use dataset::rows::{Population, count, label, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::casualties::{Identity, fold_pairs};
 use replay_data::rows::TableId;
@@ -26,7 +26,7 @@ pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an own
 
 pub static CASUALTY_PAIRS: Descriptor = Descriptor {
     name: "wars.casualty-pairs",
-    version: 2,
+    version: 3,
     title: "Casualties between countries",
     shape: Shape::Table,
     key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)",
@@ -183,7 +183,7 @@ impl CasualtyPairs {
             let mut cells = Vec::with_capacity(9);
             cells.push(count(i64::try_from(entity).ok(), None, None));
             cells.push(Cell::Empty);
-            cells.push(Cell::Value(Value::NotApplicable(reason(NOT_AT_WAR))));
+            cells.push(Cell::Value(Value::NotApplicable(label(NOT_AT_WAR))));
             cells.extend(id_cells);
             cells.push(last_hour);
             cells.push(count(Some(i64::from(rec.slot)), None, None));
@@ -231,7 +231,7 @@ impl CasualtyPairs {
         let mut cells = Vec::with_capacity(9);
         cells.push(count(i64::try_from(entity).ok(), None, None));
         cells.push(Cell::Empty);
-        cells.push(Cell::Value(Value::NotApplicable(reason(NOT_AT_WAR))));
+        cells.push(Cell::Value(Value::NotApplicable(label(NOT_AT_WAR))));
         cells.extend(id_cells);
         cells.push(last_hour);
         cells.push(count(Some(i64::from(rec.slot)), None, None));

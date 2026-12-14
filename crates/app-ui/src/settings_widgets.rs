@@ -72,7 +72,7 @@ pub fn reaches(key: Key) -> &'static str {
 }
 
 pub fn widgets_count(count: usize) -> String {
-    if count == 1 { "1 Widget".to_owned() } else { format!("{count} Widgets") }
+    widget_core::format::counted(count, "Widget", "Widgets")
 }
 
 pub fn overridden_head(count: usize) -> String {
@@ -95,10 +95,6 @@ fn placement_of<'a>(app: &'a App, at: &Overriding) -> Option<&'a Placement> {
     let page = pages.document().page(&at.page)?;
     let placements = if page.current == at.layout { pages.placements_of(&at.page)? } else { page.layouts.iter().find(|layout| layout.id == at.layout)?.placements.as_slice() };
     placements.iter().find(|placement| placement.id == at.placement)
-}
-
-fn widget_title(placement: &Placement) -> String {
-    placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone())
 }
 
 fn held_value(app: &App, key: Key, at: &Overriding, placement: &Placement) -> String {
@@ -136,9 +132,9 @@ pub fn held(app: &App, key: Key) -> Vec<Held> {
     found
         .iter()
         .map(|(at, placement)| {
-            let page = pages.document().page(&at.page).map_or_else(String::new, |page| page.label.clone());
-            let title = widget_title(placement);
-            let shared = found.iter().filter(|(other, held)| other.page == at.page && widget_title(held) == title).count() > 1;
+            let page = pages.document().page(&at.page).map_or_else(String::new, |page| pages.label(page).to_owned());
+            let title = pages.title(placement).into_owned();
+            let shared = found.iter().filter(|(other, held)| other.page == at.page && pages.title(held) == title).count() > 1;
             let title = match crate::catalogue::find(&placement.view) {
                 Some(view) if shared => format!("{title} · {}", view.label),
                 _ => title,

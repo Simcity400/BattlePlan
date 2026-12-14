@@ -1,5 +1,6 @@
 use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
 use dataset::rows::Population;
+use widget_data::value::Wording;
 use widget_data::{Bound, Codec, Fixed, Reason, Value};
 
 pub const NUMBER: u8 = 0;
@@ -8,6 +9,7 @@ pub const WORD: u8 = 1;
 const KNOWN: u8 = 0;
 const INT: u8 = 1;
 const PARTIAL: u8 = 2;
+const LABEL: u8 = 2;
 
 pub fn bytes(cell: &Cell) -> Vec<u8> {
     let mut w = Writer::default();
@@ -34,7 +36,7 @@ pub fn split(cell: &Cell) -> Option<(i64, std::borrow::Cow<'static, [u8]>)> {
         Cell::Value(Value::Zero) => Some((0, Cow::Borrowed(&KNOWN_STATUS[..]))),
         Cell::Value(Value::Known(n)) => integer(n.get()).map(|n| (n, Cow::Borrowed(&KNOWN_STATUS[..]))),
         Cell::Value(Value::Partial { value, reason, bound }) => integer(*value).map(|n| {
-            let mut w = Writer { bytes: vec![NUMBER, PARTIAL, u8::from(*bound == Bound::AtLeast)] };
+            let mut w = Writer { bytes: vec![NUMBER, PARTIAL, u8::from(*bound == Bound::AtLeast) | if reason.wording() == Wording::Label { LABEL } else { 0 }] };
             w.str(reason.as_str());
             (n, Cow::Owned(w.bytes))
         }),
@@ -56,8 +58,9 @@ pub fn joined(number: Option<i64>, status: &[u8]) -> Result<Cell, CodecError> {
         [NUMBER, INT] => Ok(Cell::Int(number.ok_or(CodecError::BadNumber)?)),
         [NUMBER, PARTIAL, bound, rest @ ..] => {
             let mut r = Reader::new(rest);
-            let reason = Reason::new(r.str()?).map_err(|_| CodecError::BadNumber)?;
-            let bound = if *bound == 1 { Bound::AtLeast } else { Bound::Partial };
+            let wording = if bound & LABEL == 0 { Wording::Explanation } else { Wording::Label };
+            let reason = Reason::worded(r.str()?, wording).map_err(|_| CodecError::BadNumber)?;
+            let bound = if bound & !LABEL == 1 { Bound::AtLeast } else { Bound::Partial };
             Ok(Cell::Value(Value::Partial { value: Fixed::from(number.ok_or(CodecError::BadNumber)?), reason, bound }))
         }
         _ => Err(CodecError::BadNumber),

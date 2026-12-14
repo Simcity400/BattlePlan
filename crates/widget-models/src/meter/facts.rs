@@ -355,7 +355,7 @@ impl Facts<'_> {
             let of = |figure: String| format!("{figure} / {}", max.unabbreviated);
             let joined = match value.value {
                 TipValue::Figure(f) => TipValue::Figure(of(f)),
-                TipValue::Partial { figure, reason } => TipValue::Partial { figure: of(figure), reason },
+                TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: of(figure), reason, bound },
                 other => other,
             };
             return vec![TipRow { value: joined, ..value }];
@@ -380,7 +380,7 @@ impl Facts<'_> {
             let value = match (&t.reached, row.value.clone()) {
                 (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
                 (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone() },
+                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone(), bound: Bound::Partial },
                 (_, other) => other,
             };
             rows.push(TipRow { value, ..row });

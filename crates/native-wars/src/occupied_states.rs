@@ -87,8 +87,7 @@ pub fn percent_cell(raw: Option<i64>, missing: &str) -> Cell {
 pub fn unplaced(count: usize) -> Population {
     let refused = match count {
         0 => None,
-        1 => Some(reason("1 occupied state is not shown: States holds no row for it at this hour")),
-        n => Some(reason(&format!("{n} occupied states are not shown: States holds no row for them at this hour"))),
+        n => Some(reason(&format!("{} not shown: States holds no row for {} at this hour", widget_data::format::counted(n, "occupied state is", "occupied states are"), widget_data::format::plural(n, "it", "them")))),
     };
     Population { refused, unplaced: 0, breakdown: None }
 }

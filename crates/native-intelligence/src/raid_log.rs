@@ -6,7 +6,7 @@ use dataset::fold::{self, Facts, HOLDER_TABLES, Holder, Holding, Hour, In, Input
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::log::{Amendment, Birth, IndexAdd, LogOut};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
 use game_model::raids::{OUTCOME_CRITICAL_SUCCESS, OUTCOME_SUCCESS, PHASE_ENDED, PHASE_IN_PROGRESS};
@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static RAID_LOG: Descriptor = Descriptor {
     name: "intelligence.raid-log",
-    version: 5,
+    version: 6,
     title: "Raid log",
     shape: Shape::Log,
     key: "One occurrence for every raid episode observed in Raids, across a load too by the game's raid id, which the save keeps; a change of raider or backwards phase starts a new episode",
@@ -665,7 +665,7 @@ impl Stream for RaidLog {
                 if !old.ended {
                     old.date = at.hour;
                     old.status = Cell::Text(TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED)));
-                    old.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
+                    old.preparation = Cell::Value(Value::NotApplicable(label(NOT_PREPARING)));
                     Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut old, Vec::new(), false);
                 }
             }
@@ -678,7 +678,7 @@ impl Stream for RaidLog {
                     _ => Cell::Value(Value::NotRecorded(reason("Preparation hours were not recorded"))),
                 }
             } else {
-                Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)))
+                Cell::Value(Value::NotApplicable(label(NOT_PREPARING)))
             };
             let (raid_type_cell, (victim_cell, victim_slot), (place_cell, place_known), [raid_type_key, place_key]) = self.resolve_target(key, &raw, holding, &tokens, &targets, &provinces, &states, &province_names);
 
@@ -780,7 +780,7 @@ impl Stream for RaidLog {
                 continue;
             }
             ep.date = at.hour;
-            ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
+            ep.preparation = Cell::Value(Value::NotApplicable(label(NOT_PREPARING)));
             ep.status = Cell::Text(TextValue::NotRecorded(reason(if ep.went_blind { BLIND_ENDED } else { OUTCOME_NOT_RECORDED })));
             Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep, Vec::new(), false);
         }

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use game_model::air_superiority::{SuperiorityState, sides_lead_and_total, superiority_state, view_lead_and_total};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
@@ -103,7 +103,7 @@ fn readout(state: TextValue, beside: &Beside<'_>, region: u32) -> Readout {
 }
 
 fn no_activity() -> TextValue {
-    TextValue::NotApplicable(reason("No air activity"))
+    TextValue::NotApplicable(label("No air activity"))
 }
 
 pub const OUTSIDE_THEATRES: &str = "Outside selected air theatres";
@@ -127,7 +127,7 @@ pub const SUPERIORITY_HEAD: &str = "Superiority";
 pub const EVERY_THEATRE: &str = "Every Theatre";
 
 fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> String {
-    let counted = if regions == 1 { "1 Region".to_owned() } else { format!("{regions} Regions") };
+    let counted = widget_data::format::counted(regions, "Region", "Regions");
     let within = match views::choices::any(options, beside, &THEATRES_OPTION) {
         Ok(picks) if !picks.every => {
             let name = picks.state.table.column("name");
@@ -268,7 +268,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
                     Some(SuperiorityState::Friendly) => known_text(&viewer.label),
                     Some(SuperiorityState::Enemy) => known_text(ENEMIES),
                     Some(st) => known_text(st.label()),
-                    None => TextValue::NotApplicable(reason("No air activity")),
+                    None => TextValue::NotApplicable(label("No air activity")),
                 };
                 (true, lead, total_raw, Value::known(total_fixed), friendly, enemy, label)
             }
@@ -524,7 +524,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
                     known_text(SuperiorityState::Contested.label())
                 }
             }
-            _ => TextValue::NotApplicable(reason("No air activity")),
+            _ => TextValue::NotApplicable(label("No air activity")),
         };
         entries.push(SideRegion {
             region,

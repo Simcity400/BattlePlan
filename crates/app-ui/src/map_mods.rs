@@ -14,8 +14,26 @@ pub const NONE_MATCH: &str = "No Matching Installed Mods.";
 pub const GONE: &str = "No Longer Installed";
 pub const MOD_UNREADABLE: &str = "Mod Unreadable";
 
-pub fn problem_status(problem: &str) -> crate::components::Status<'_> {
-    if problem == GONE { crate::components::Status::new(crate::components::StatusTone::Warning, GONE) } else { crate::components::Status::new(crate::components::StatusTone::Warning, MOD_UNREADABLE).details(problem) }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Gone,
+    Unreadable(String),
+}
+
+impl Problem {
+    pub fn text(&self) -> &str {
+        match self {
+            Problem::Gone => GONE,
+            Problem::Unreadable(why) => why,
+        }
+    }
+}
+
+pub fn problem_status(problem: &Problem) -> crate::components::Status<'_> {
+    match problem {
+        Problem::Gone => crate::components::Status::new(crate::components::StatusTone::Warning, GONE),
+        Problem::Unreadable(why) => crate::components::Status::new(crate::components::StatusTone::Warning, MOD_UNREADABLE).details(why),
+    }
 }
 pub const SHOW_NONE: &str = "Show No Visual Mods";
 pub const SHOW_NONE_TITLE: &str = "Show No Visual Mods?";
@@ -27,15 +45,15 @@ pub use app_base::ui_types::{ModFolders as Folders, Mods};
 pub struct Row {
     pub id: String,
     pub name: String,
-    pub problem: Option<String>,
+    pub problem: Option<Problem>,
     pub chosen: bool,
 }
 
 pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str) -> Vec<Row> {
     let query = query.trim().to_lowercase();
     let is_chosen = |id: &str| chosen.iter().any(|held| held.id == id);
-    let present = installed.iter().map(|found| Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone(), chosen: is_chosen(&found.id) });
-    let gone = chosen.iter().filter(|held| !installed.iter().any(|found| found.id == held.id)).map(|held| Row { id: held.id.clone(), name: held.name.clone(), problem: Some(GONE.to_owned()), chosen: true });
+    let present = installed.iter().map(|found| Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen: is_chosen(&found.id) });
+    let gone = chosen.iter().filter(|held| !installed.iter().any(|found| found.id == held.id)).map(|held| Row { id: held.id.clone(), name: held.name.clone(), problem: Some(Problem::Gone), chosen: true });
     present.chain(gone).filter(|row| row.name.to_lowercase().contains(&query)).collect()
 }
 
@@ -68,7 +86,7 @@ mod tests {
         let installed = [found("mod/a.mod", "Alpha Flags", None), found("mod/b.mod", "Better Portraits", Some("Its folder is missing"))];
         let chosen = [VisualMod { id: "mod/b.mod".into(), name: "Better Portraits".into() }, VisualMod { id: "mod/gone.mod".into(), name: "Gone Fonts".into() }];
         let all = rows(&installed, &chosen, "");
-        assert_eq!(all.iter().map(|row| (row.name.as_str(), row.chosen, row.problem.as_deref())).collect::<Vec<_>>(), [
+        assert_eq!(all.iter().map(|row| (row.name.as_str(), row.chosen, row.problem.as_ref().map(Problem::text))).collect::<Vec<_>>(), [
             ("Alpha Flags", false, None),
             ("Better Portraits", true, Some("Its folder is missing")),
             ("Gone Fonts", true, Some(GONE)),

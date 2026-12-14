@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{COMBAT_LOG_VARIANT_TYPE, DivisionEquipmentCountRow, TableId};
 use widget_data::model::{Cell, Column, RowKey};
@@ -31,7 +31,7 @@ pub const COLUMNS: [ColumnSpec; 13] = [COUNTRY, PARENT, NAME, ART, DESIGNS, HELD
 
 pub static DIVISION_EQUIPMENT: Descriptor = Descriptor {
     name: "land.division-equipment",
-    version: 3,
+    version: 4,
     title: "Division equipment by type",
     shape: Shape::Table,
     key: "s<slot>/t<type token> for an equipment type the country's divisions hold or need (s<slot>/unclassified for designs whose type is not resolved), and s<slot>/t<type>/v<design> for each design of it they hold; counted for the owner, expeditionary divisions for the country that sent them",
@@ -95,8 +95,7 @@ pub fn coverage(unknown: Option<i64>) -> Option<String> {
     match unknown {
         None => Some("Divisions not recorded".to_owned()),
         Some(0) => None,
-        Some(1) => Some("1 division not recorded".to_owned()),
-        Some(n) => Some(format!("{n} divisions not recorded")),
+        Some(n) => Some(format!("{} not recorded", widget_data::format::counted(n, "division", "divisions"))),
     }
 }
 
@@ -251,7 +250,7 @@ impl Equipment {
         let unknown = count_row.map_or(Some(0), |row| counts.number(self.counts[0], row));
         let unresolved = count_row.and_then(|row| counts.number(self.counts[1], row)).unwrap_or(0) != 0;
         let why = coverage(unknown).or_else(|| unresolved.then(|| UNRESOLVED.to_owned()));
-        let unread = Cell::Value(count(unknown, NO_UNKNOWN));
+        let unread = Cell::Value(count(unknown, reason(NO_UNKNOWN)));
         let stock_hour = Cell::Value(count_row.and_then(|row| counts.number(self.counts[2], row)).map_or_else(|| Value::NotRecorded(reason(NO_STOCK_HOUR)), |hour| Value::known(Fixed::integer(i128::from(hour)))));
         let designs_missing = (!design_rows.complete()).then(|| design_rows.refused("Designs held were"));
         let mut by_type: BTreeMap<Option<u32>, Vec<u128>> = BTreeMap::new();
@@ -268,9 +267,9 @@ impl Equipment {
             let needed = number(1);
             let fill = match (number(2), needed) {
                 (Some(_), Some(0)) => Value::NotApplicable(reason(NONE_NEEDED)),
-                (filled, needed) => share(filled, needed, NO_FILL),
+                (filled, needed) => share(filled, needed, label(NO_FILL)),
             };
-            let short = if needed.is_some() { count(number(4), NO_SHORT) } else { Value::NotRecorded(reason(NOT_NEEDED)) };
+            let short = if needed.is_some() { count(number(4), reason(NO_SHORT)) } else { Value::NotRecorded(label(NOT_NEEDED)) };
             let parent = type_key(slot, archetype);
             let designs = designs_missing.as_deref().map_or_else(|| Cell::Text(TextValue::NotApplicable(reason("The type's designs are the rows beneath it"))), |why| Cell::Text(TextValue::NotRecorded(reason(why))));
             let (name, art) = self.type_look(&lexical, archetype, template::tag(held, slot));
@@ -280,13 +279,13 @@ impl Equipment {
                 Cell::Text(name),
                 art,
                 designs,
-                Cell::Value(items(number(0), NOT_HELD)),
-                Cell::Value(partial(items(needed, NOT_NEEDED), why.as_deref())),
-                Cell::Value(partial(items_short(number(3), NO_SHORTFALL), why.as_deref())),
+                Cell::Value(items(number(0), reason(NOT_HELD))),
+                Cell::Value(partial(items(needed, label(NOT_NEEDED)), why.as_deref())),
+                Cell::Value(partial(items_short(number(3), label(NO_SHORTFALL)), why.as_deref())),
                 Cell::Value(partial(fill, why.as_deref())),
                 Cell::Value(partial(short, why.as_deref())),
                 unread.clone(),
-                Cell::Value(items(number(5), NO_STOCK)),
+                Cell::Value(items(number(5), reason(NO_STOCK))),
                 stock_hour.clone(),
             ];
             out.insert((slot, type_code(archetype), 0), (RowKey::new(parent.clone()), cells));
@@ -305,7 +304,7 @@ impl Equipment {
                     Some(id) => format!("{parent}/v{id}"),
                     None => format!("{parent}/vnone"),
                 };
-                let cells = vec![tag.clone(), Cell::Text(template::known(&parent)), name, art, Cell::Empty, Cell::Value(items(design_rows.number(self.design_held, found), NOT_HELD)), na(), na(), na(), na(), na(), na(), na()];
+                let cells = vec![tag.clone(), Cell::Text(template::known(&parent)), name, art, Cell::Empty, Cell::Value(items(design_rows.number(self.design_held, found), reason(NOT_HELD))), na(), na(), na(), na(), na(), na(), na()];
                 out.insert((slot, type_code(archetype), variant.map_or(1, |id| u64::from(id) + 2)), (RowKey::new(key), cells));
             }
         }

@@ -6,7 +6,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed}
 use dataset::handover::{self, Kept, KeptSet, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, LogOut};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scripted, Shape, Stream, StreamDataset};
 use game_model::decisions::{
@@ -20,7 +20,7 @@ use replay_data::event_feed_rows::{
 use replay_data::rows::{FeedEventRow, Recorded, TableId, TagHolderRow};
 use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_data::{Bound, Fixed, Text, TextValue, Value};
+use widget_data::{Bound, Fixed, Reason, Text, TextValue, Value};
 
 use crate::occurrence::{self, Aim, DecisionScope, Naming};
 
@@ -129,7 +129,7 @@ const CHOICE_INPUTS: [Input; 4] = [
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
-    version: 8,
+    version: 9,
     title: "Decisions",
     shape: Shape::Log,
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
@@ -159,7 +159,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 15,
+    version: 16,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -365,19 +365,19 @@ enum Unanswered {
 impl Unanswered {
     const ALL: [Self; 4] = [Self::Awaiting, Self::Expired, Self::NoOptions, Self::Unseen];
 
-    fn why(self) -> &'static str {
+    fn why(self) -> Reason {
         match self {
-            Self::Awaiting => AWAITING,
-            Self::Expired => EXPIRED,
-            Self::NoOptions => NO_OPTIONS,
-            Self::Unseen => UNSEEN,
+            Self::Awaiting => label(AWAITING),
+            Self::Expired => reason(EXPIRED),
+            Self::NoOptions => reason(NO_OPTIONS),
+            Self::Unseen => reason(UNSEEN),
         }
     }
 
     fn value(self) -> TextValue {
         match self {
-            Self::Unseen => TextValue::NotRecorded(reason(self.why())),
-            _ => TextValue::NotApplicable(reason(self.why())),
+            Self::Unseen => TextValue::NotRecorded(self.why()),
+            _ => TextValue::NotApplicable(self.why()),
         }
     }
 
@@ -387,8 +387,8 @@ impl Unanswered {
 
     fn hour(self) -> Cell {
         Cell::Value(match self {
-            Self::Unseen => Value::NotRecorded(reason(self.why())),
-            _ => Value::NotApplicable(reason(self.why())),
+            Self::Unseen => Value::NotRecorded(self.why()),
+            _ => Value::NotApplicable(self.why()),
         })
     }
 }
@@ -402,7 +402,7 @@ fn unanswered_cells(occurrence: &mut Occurrence) {
     let lost = occurrence.unread.as_deref().filter(|why| *why != OPENED_BEFORE && state == Unanswered::Awaiting);
     let key = lost.map_or_else(|| state.key(), unread_key);
     if state == Unanswered::Awaiting {
-        occurrence.cells[choice::RESOLVED] = Cell::Value(lost.map_or_else(|| Value::NotApplicable(reason(AWAITING)), |why| Value::NotRecorded(reason(why))));
+        occurrence.cells[choice::RESOLVED] = Cell::Value(lost.map_or_else(|| Value::NotApplicable(label(AWAITING)), |why| Value::NotRecorded(reason(why))));
     }
     occurrence.cells[choice::OPTION] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
     occurrence.cells[choice::LETTER] = Cell::Text(unanswered_value(&key).expect("a state key reads"));
@@ -522,7 +522,7 @@ fn place_key(edge: &Edge) -> NameKey {
 
 fn place_cell(definitions: &Definitions, names: &Names, key: &NameKey) -> Option<Cell> {
     Some(Cell::Text(match key {
-        NameKey::Code(KEY_NONE) => TextValue::NotApplicable(reason(NO_PLACE)),
+        NameKey::Code(KEY_NONE) => TextValue::NotApplicable(label(NO_PLACE)),
         NameKey::Code(KEY_PLACE_UNRECORDED) => TextValue::NotRecorded(reason(PLACE_NOT_RECORDED)),
         NameKey::Id(state) => dataset::definitions::state_template_name(u32::try_from(*state).ok()?, names, definitions),
         _ => return None,
@@ -753,11 +753,12 @@ impl HistoryReader {
         history.find(0).and_then(|row| history.text(self.script_tokens, row)).unwrap_or_default()
     }
 
+    pub(crate) fn unread(history: &In<'_>) -> bool {
+        !history.complete() || history.find(0).is_none()
+    }
+
     fn decode_pack(&self, history: &In<'_>) -> Result<DecodedHistory, &'static str> {
-        if !history.complete() {
-            return Err(decisions::EVENT_FEED_HISTORY_NOT_RECORDED);
-        }
-        let Some(row) = history.find(0) else {
+        let Some(row) = history.find(0).filter(|_| !Self::unread(history)) else {
             return Err(decisions::EVENT_FEED_HISTORY_NOT_RECORDED);
         };
         let generation = history.number(self.generation, row).map(|n| n as u64).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
@@ -971,6 +972,7 @@ pub(crate) fn read_optional_i64(rows: &In<'_>, column: usize, slot: u32) -> Opti
 
 pub(crate) fn cost_cell(cost: CurrencyCost) -> Cell {
     match cost {
+        CurrencyCost::NoSelectionCost => Cell::Value(Value::NotApplicable(label(decisions::NO_SELECTION_COST))),
         CurrencyCost::NotApplicable(why) => Cell::Value(Value::NotApplicable(reason(why))),
         CurrencyCost::NotRecorded(why) => Cell::Value(Value::NotRecorded(reason(why))),
         CurrencyCost::Known(raw) => Fixed::new(raw, 5).map_or_else(
@@ -1526,8 +1528,8 @@ impl FeedLog {
                         absent("The decision has no timer"),
                         Cell::Empty,
                         Cell::Empty,
-                        absent(decisions::NO_SELECTION_COST),
-                        absent(decisions::NO_SELECTION_COST),
+                        cost_cell(CurrencyCost::NoSelectionCost),
+                        cost_cell(CurrencyCost::NoSelectionCost),
                         art,
                         place,
                         token,

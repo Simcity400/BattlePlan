@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
-use widget_data::{Fixed, Value};
+use widget_data::{Fixed, Reason, Value};
 
 use crate::fuel::FUEL_SCALE_BITS;
 use crate::fuel_consumers::DECIMALS as GAIN_DECIMALS;
@@ -47,7 +47,7 @@ const fn value(key: &'static str, label: &'static str, about: &'static str) -> C
 
 pub static FUEL_DAY: Descriptor = Descriptor {
     name: "economy.fuel-day",
-    version: 2,
+    version: 3,
     title: "A country's fuel day: what it gained and what it burned",
     shape: Shape::Table,
     key: "<slot>: one row for every held country with a CountryFuel row",
@@ -116,7 +116,7 @@ pub fn accounting(day: &[Option<i64>; 15], awards_reason: &str) -> Result<Accoun
     let (Some(gained), Some(burned), Some(army), Some(air), Some(navy)) = (gained, burned, army, air, navy) else { return Err(DAY_UNREAD) };
     let wide = |raw: i64| i128::from(raw);
     let awards = quantity.and_then(|quantity| Some((quantity, [base?, states?, oil?, negative?], incoming?, outgoing?)));
-    let unknown = || Value::NotRecorded(reason(if awards_reason.is_empty() { AWARDS_UNREAD } else { awards_reason }));
+    let unknown = || Value::NotRecorded(if awards_reason.is_empty() { label(AWARDS_UNREAD) } else { reason(awards_reason) });
     let received = [army, air, navy];
     let parts = GAIN * QUANTITY;
     let total = wide(burned) * GAIN;
@@ -174,24 +174,24 @@ impl FuelDay {
     }
 
     fn cells(&self, days: &In<'_>, id: u32) -> Vec<Cell> {
-        let without = |why: &str| {
-            let mut cells = vec![Cell::Value(Value::NotRecorded(reason(why))); FUEL_DAY.columns.len()];
+        let without = |why: Reason| {
+            let mut cells = vec![Cell::Value(Value::NotRecorded(why)); FUEL_DAY.columns.len()];
             cells[at(READ_HOUR)] = Cell::Empty;
             cells
         };
         if !days.complete() {
-            return without(&days.refusal());
+            return without(reason(&days.refusal()));
         }
-        let Some(day) = days.find(u128::from(id)) else { return without(NO_DAY) };
+        let Some(day) = days.find(u128::from(id)) else { return without(reason(NO_DAY)) };
         let read = days.number(self.day[0], day).map_or(Cell::Empty, |hour| Cell::Value(Value::known(Fixed::integer(i128::from(hour)))));
         let left = days.number(self.day[15], day).map_or(KEPT, |code| code.clamp(KEPT, OWNERSHIP_NOT_RECORDED));
         let raw: [Option<i64>; 15] = std::array::from_fn(|i| days.number(self.day[i], day));
         let why = days.text(self.day[16], day).map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
         let mut cells = match (left, accounting(&raw, &why)) {
-            (OVERLAPS, _) => without(COUNTED_ELSEWHERE),
-            (NOT_UPDATED, _) => without(NO_STATES),
-            (OWNERSHIP_NOT_RECORDED, _) => without(OWNERSHIP_UNREAD),
-            (_, Err(why)) => without(why),
+            (OVERLAPS, _) => without(reason(COUNTED_ELSEWHERE)),
+            (NOT_UPDATED, _) => without(label(NO_STATES)),
+            (OWNERSHIP_NOT_RECORDED, _) => without(label(OWNERSHIP_UNREAD)),
+            (_, Err(why)) => without(reason(why)),
             (_, Ok(day)) => {
                 let mut cells = vec![Cell::Empty; FUEL_DAY.columns.len()];
                 let figures = [(GAINED, day.gained), (BURNED, day.burned), (NET, day.net), (UNIDENTIFIED, day.unidentified), (INCOMING, day.incoming), (OUTGOING, day.outgoing), (REST, day.rest)];

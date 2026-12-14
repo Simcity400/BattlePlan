@@ -363,14 +363,14 @@ fn failed_middle_expanded_readback_restores_before_playing_phase() {
     let econ = document.pages.iter().find(|p| p.id.0 == "economy").expect("economy page");
     let page_info = PageInfo {
         id: econ.id.0.clone(),
-        title: econ.label.clone(),
+        title: catalogue.page_label(econ).to_owned(),
         widgets: econ
             .layout()
             .placements
             .iter()
             .map(|p| WidgetInfo {
                 placement: p.id.0,
-                title: p.title.clone().or_else(|| crate::catalogue::find(&p.view).map(|view| view.title.to_owned())).unwrap_or_else(|| p.view.view.clone()),
+                title: catalogue.title(p).into_owned(),
                 kind: p.view.kind.clone(),
                 view: p.view.view.clone(),
             })

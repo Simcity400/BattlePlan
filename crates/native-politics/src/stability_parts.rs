@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
@@ -32,7 +32,7 @@ const UNHELD: &str = "Some stability parts belong to a country that holds no tag
 
 pub static STABILITY_PARTS: Descriptor = Descriptor {
     name: "politics.stability-parts",
-    version: 1,
+    version: 2,
     title: "What makes up a country's stability and war support at the hour",
     shape: Shape::Table,
     key: "<slot>/<measure>/<part>: measure 0 stability, 1 war support; part the source's id (term:<term>, line:<kind>:<identity>:<id>:<secondary>[:<script>:<saved>], unpaired:<text>, unpaired-refused:<bytes>, remainder, clamp, total); parts of one source are summed",
@@ -97,7 +97,7 @@ fn whole(n: i64) -> Cell {
 fn effect(raw: Option<i64>, why: &str) -> Value {
     match raw {
         Some(raw) => Fixed::from_ratio(i128::from(raw), SCALE).map_or_else(|| Value::NotRecorded(reason(OUT_OF_RANGE)), Value::known),
-        None => Value::NotRecorded(reason(why)),
+        None => Value::NotRecorded(label(why)),
     }
 }
 

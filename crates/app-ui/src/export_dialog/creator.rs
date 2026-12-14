@@ -195,7 +195,7 @@ pub(super) fn widgets_row(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) {
     let placements = f.app.pages().placements_of(page).unwrap_or_default();
     let order: Vec<PlacementId> = crate_order(placements);
     let chosen: Vec<PlacementId> = if job.framed.layout.widgets.is_empty() { order.iter().copied().take(app_state::export::DEFAULT_WIDGETS).collect() } else { job.framed.layout.widgets.clone() };
-    let names: Vec<(PlacementId, String)> = order.iter().filter_map(|id| placements.iter().find(|placement| placement.id == *id).map(|placement| (*id, title(placement)))).collect();
+    let names: Vec<(PlacementId, String)> = order.iter().filter_map(|id| placements.iter().find(|placement| placement.id == *id).map(|placement| (*id, f.app.pages().title(placement).into_owned()))).collect();
     let text = names.iter().filter(|(id, _)| chosen.contains(id)).map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
     row(m, WIDGETS, None, |m| {
         chip(m, Id::new("export widgets"), &text, WIDGETS, None, false, |pm, _| {
@@ -218,17 +218,27 @@ fn crate_order(placements: &[app_state::layout::Placement]) -> Vec<PlacementId> 
     app_state::export::page_widgets(placements, &[], Shape::Wide).into_iter().map(|placement| placement.id).collect()
 }
 
-fn title(placement: &app_state::layout::Placement) -> String {
-    placement.title.clone().or_else(|| app_base::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone())
+pub(super) enum Unsized {
+    Estimating,
+    Refused(String),
 }
 
-pub(super) fn estimate_of(f: &Form<'_>) -> Option<Result<Estimate, String>> {
+impl Unsized {
+    fn why(&self) -> &str {
+        match self {
+            Unsized::Estimating => export_plan::ESTIMATING,
+            Unsized::Refused(why) => why,
+        }
+    }
+}
+
+pub(super) fn estimate_of(f: &Form<'_>) -> Option<Result<Estimate, Unsized>> {
     let config = f.job.config;
     config.size_limit?;
     let summary = f.shown.summary?;
     let need = f.shown.need?;
     let frames = u32::try_from(summary.total_frames).unwrap_or(u32::MAX);
-    Some(need.as_ref().map_err(Clone::clone).and_then(|need| export_plan::estimate(&config, summary.output_seconds, frames, need).ok_or_else(|| export_plan::ESTIMATING.to_owned())))
+    Some(need.as_ref().map_err(|why| Unsized::Refused(why.clone())).and_then(|need| export_plan::estimate(&config, summary.output_seconds, frames, need).ok_or(Unsized::Estimating)))
 }
 
 pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit: &mut dyn FnMut(ExportConfig)) {
@@ -311,7 +321,7 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
         None => m.text(export_plan::ESTIMATING, TypeRole::Label, c.shell_faint_ink),
         Some(Err(why)) => {
             let (response, ()) = m.hit(Id::new("export estimate refused"), Look::Bare, Sense::hover(), build::row(0.0), |m, _| m.text(super::MISSING, TypeRole::Label, c.negative_ink));
-            crate::components::on_hover_tooltip(response, &m.kit, why, false);
+            crate::components::on_hover_tooltip(response, &m.kit, why.why(), false);
         }
         Some(Ok(estimate)) => {
             let ink = match (estimate.too_long(), estimate.level()) {
@@ -360,8 +370,8 @@ pub(super) fn held_reason(f: &Form<'_>) -> Option<String> {
     match estimate_of(f)? {
         Ok(estimate) if estimate.too_long() => Some(estimate.too_long_reason()),
         Ok(_) => None,
-        Err(why) if why == export_plan::ESTIMATING => None,
-        Err(why) => Some(why),
+        Err(Unsized::Estimating) => None,
+        Err(Unsized::Refused(why)) => Some(why),
     }
 }
 
@@ -618,7 +628,7 @@ pub(super) fn layout_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
         for slot in 0..layout.template.slots() {
             hair(m, true);
             let held = layout.slots.get(slot).cloned().flatten();
-            let name = held.as_ref().and_then(|(page, id)| f.app.pages().placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == *id)).map(title)).unwrap_or_else(|| CHOOSE_WIDGET.to_owned());
+            let name = held.as_ref().and_then(|(page, id)| f.app.pages().placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == *id)).map(|placement| f.app.pages().title(placement).into_owned())).unwrap_or_else(|| CHOOSE_WIDGET.to_owned());
             let label = if layout.template.slots() > 1 { format!("{WIDGET} {}", slot + 1) } else { WIDGET.to_owned() };
             row(m, &label, None, |m| {
                 chip(m, Id::new(format!("export slot {slot}")), &name, &label, None, false, |pm, close| {
@@ -628,10 +638,10 @@ pub(super) fn layout_group(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>) 
                         if placements.is_empty() {
                             continue;
                         }
-                        pm.caption(&page.label);
+                        pm.caption(f.app.pages().label(page));
                         for placement in placements {
                             let on = held.as_ref() == Some(&(page.id.clone(), placement.id));
-                            if pm.choice(Id::new(("export slot pick", slot, page.id.0.as_str(), placement.id.0)), &title(placement), on).clicked() {
+                            if pm.choice(Id::new(("export slot pick", slot, page.id.0.as_str(), placement.id.0)), &f.app.pages().title(placement), on).clicked() {
                                 let mut next = layout.clone();
                                 if next.slots.len() <= slot {
                                     next.slots.resize(slot + 1, None);

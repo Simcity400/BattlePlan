@@ -126,9 +126,9 @@ test-unify = { workspace = true }
 unify-egui-winit = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-slotmap = { workspace = true }
+unify-syn = { workspace = true }
 unify-tracing = { workspace = true }
 unify-uuid-linux = { workspace = true }
-unify-x11rb = { workspace = true }
 viewer-playback = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }

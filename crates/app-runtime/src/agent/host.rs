@@ -16,6 +16,7 @@ use crate::headless::{Driver, Woken};
 use crate::shell::{Gpu, Shell};
 
 pub const COMMAND: &str = "session-host";
+pub const NO_GPU: u8 = 3;
 pub const DEFAULT_SIZE: [u32; 2] = [1500, 950];
 
 struct Options {
@@ -96,12 +97,18 @@ pub fn main(args: Vec<OsString>) -> u8 {
     let run = options.run;
     let keep = Arc::new(AtomicBool::new(options.keep));
     let kept = Arc::clone(&keep);
-    let hosted = std::thread::Builder::new().name("battleplan session".into()).stack_size(crate::window::FRAME_STACK).spawn(move || host(&options, &kept)).map_err(|error| error.to_string()).and_then(|thread| thread.join().map_err(|_| "the session stopped unexpectedly".to_owned())).and_then(|done| done);
+    let hosted = std::thread::Builder::new()
+        .name("battleplan session".into())
+        .stack_size(crate::window::FRAME_STACK)
+        .spawn(move || host(&options, &kept))
+        .map_err(|error| Unhosted::from(error.to_string()))
+        .and_then(|thread| thread.join().map_err(|_| Unhosted::from("the session stopped unexpectedly".to_owned())))
+        .and_then(|done| done);
     let code = match hosted {
         Ok(()) => 0,
-        Err(why) => {
+        Err(Unhosted { why, exit }) => {
             eprintln!("battleplan-cli session-host: {why}");
-            1
+            exit
         }
     };
     if code == 0 && !keep.load(Ordering::Acquire) {
@@ -156,8 +163,11 @@ impl Frames for Headless {
         self.driver.shot_region(&self.shell, clip)
     }
 
-    fn popout_shot(&mut self) -> Result<app_capture::Shot, String> {
-        self.driver.popout_shot(&self.shell)
+    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String> {
+        if self.driver.popout.is_none() {
+            return Ok(None);
+        }
+        self.driver.popout_shot(&self.shell).map(Some)
     }
 
     fn set_drawing(&mut self, on: bool) {
@@ -295,7 +305,18 @@ fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<
     }
 }
 
-fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
+struct Unhosted {
+    why: String,
+    exit: u8,
+}
+
+impl From<String> for Unhosted {
+    fn from(why: String) -> Self {
+        Unhosted { why, exit: 1 }
+    }
+}
+
+fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let folder = sessions::run_folder(&sessions::folder(&options.agent, &options.id), options.run);
     let data = folder.join("data");
     let out = folder.join("out");
@@ -315,7 +336,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
     let overrides = crate::entry::overrides(&args, set_aside);
     viewer_runtime::parallel::name_shared_pool();
     let instance = viewer::embed::instance();
-    let gpu = Gpu::new(&instance, None, None)?;
+    let gpu = Gpu::new(&instance, None, None).map_err(|why| Unhosted { why, exit: NO_GPU })?;
     let info = gpu.map.adapter.get_info();
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
     let woken = Woken::default();
@@ -331,9 +352,9 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
         let mut app = vec![event];
         let mut held = driver;
         held.turn(&mut shell, 0.0, &mut app, &mut events)?;
-        return run(options, keep, Headless { shell, driver: held, scale: options.scale, out, id: options.id.clone() }, gpu_json);
+        return Ok(run(options, keep, Headless { shell, driver: held, scale: options.scale, out, id: options.id.clone() }, gpu_json)?);
     }
-    run(options, keep, Headless { shell, driver, scale: options.scale, out, id: options.id.clone() }, gpu_json)
+    Ok(run(options, keep, Headless { shell, driver, scale: options.scale, out, id: options.id.clone() }, gpu_json)?)
 }
 
 fn run(options: &Options, keep: &Arc<AtomicBool>, mut frames: Headless, gpu: Value) -> Result<(), String> {

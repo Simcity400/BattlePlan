@@ -650,12 +650,6 @@ where
             content.country = None;
             content.views = None;
         }
-        if self.presentation.title.is_none()
-            && let Some(title) = self.panel.root_title()
-        {
-            content.title = title;
-            content.short = None;
-        }
         content
     }
 

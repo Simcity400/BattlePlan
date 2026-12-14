@@ -23,7 +23,7 @@ pub trait Frames {
     fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
         self.shot()?.crop(clip[0], clip[1], clip[2], clip[3])
     }
-    fn popout_shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String>;
     fn set_drawing(&mut self, _on: bool) {}
     fn draw_once(&mut self) -> Result<(), String> {
         self.turn(0.0, Vec::new(), Vec::new())
@@ -674,7 +674,8 @@ impl Operator<'_> {
 
     fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
         self.turn(0.0, Vec::new(), Vec::new())?;
-        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot() }.map_err(|why| if why == crate::headless::NO_POPOUT_TO_SHOOT { Failure::usage("popout.none", why) } else { Failure::failed("gpu.lost", why) })?;
+        let shot = if popout { self.frames.popout_shot() } else { self.frames.shot().map(Some) }.map_err(|why| Failure::failed("gpu.lost", why))?;
+        let shot = shot.ok_or_else(|| Failure::usage("popout.none", crate::headless::NO_POPOUT_TO_SHOOT))?;
         let ppp = self.frames.view().pixels_per_point;
         let shot = match region {
             Some(region) => crop(&shot, region, ppp)?,
@@ -801,7 +802,7 @@ impl Operator<'_> {
             .map(|row| {
                 let value = match &row.value {
                     widget_core::tooltip::TipValue::Figure(text) | widget_core::tooltip::TipValue::Text(text) => json!(text),
-                    widget_core::tooltip::TipValue::Partial { figure, reason } => envelope::cell(CellState::Partial, Some(json!(figure)), reasons.index(reason.as_str())),
+                    widget_core::tooltip::TipValue::Partial { figure, reason, bound } => envelope::cell(data::bound(*bound), Some(json!(figure)), reasons.index(reason.as_str())),
                     widget_core::tooltip::TipValue::NotRecorded(reason) => envelope::cell(CellState::NotRecorded, None, reasons.index(reason.as_str())),
                     widget_core::tooltip::TipValue::NotApplicable(reason) => envelope::cell(CellState::NotApplicable, None, reasons.index(reason.as_str())),
                     widget_core::tooltip::TipValue::Pending(reason) => envelope::cell(CellState::Pending, None, reasons.index(reason.as_str())),
@@ -821,7 +822,7 @@ impl Operator<'_> {
             let campaigns = app.campaigns();
             let slot = campaigns.slot(role).filter(|slot| slot.path() == Some(path)).ok_or_else(interrupted)?;
             match slot.state() {
-                Campaign::Failed { why, .. } => return Err(data::open_failure(path, why)),
+                Campaign::Failed { why, .. } => return Err(data::open_failure(path, why, data::Unopened::of_file(path))),
                 Campaign::Open { .. } if campaigns.shown_role() == Some(role) && app.sample().is_some() => return Ok(role),
                 Campaign::Opening { .. } => {}
                 _ => return Err(interrupted()),

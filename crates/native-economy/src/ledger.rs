@@ -6,7 +6,7 @@ use dataset::fold::{self, Holders, Hour, In, Input, Seam, Seed};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use replay_data::rows::{SharedMarketPool, TableId};
@@ -17,7 +17,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 5,
+    version: 6,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events",
@@ -186,11 +186,11 @@ impl Contract {
             why = why.or_else(|| held.refused.as_deref().map(str::to_owned));
         }
         if !self.request && self.status != Status::Ended && self.designs.is_empty() && self.refused.is_none() && self.uncovered.is_none() && self.unread.is_none() && self.contracted.is_none() && self.events <= 1 {
-            return Value::NotApplicable(reason(NO_DELIVERIES));
+            return Value::NotApplicable(label(NO_DELIVERIES));
         }
         match why.or_else(|| self.uncovered.clone()).or_else(|| self.unread.clone()) {
             Some(why) => lower(sum, &why),
-            None if sum == 0 => Value::NotApplicable(reason(NO_DELIVERIES)),
+            None if sum == 0 => Value::NotApplicable(label(NO_DELIVERIES)),
             None => known(sum),
         }
     }
@@ -199,7 +199,7 @@ impl Contract {
         let why = if self.paid_unknown { Some(NO_PAYMENT_AMOUNT.to_owned()) } else { self.uncovered.clone().or_else(|| self.unread.clone()) };
         match why {
             Some(why) => lower(self.paid, &why),
-            None if self.paid == 0 => Value::NotApplicable(reason(NO_PAYMENTS)),
+            None if self.paid == 0 => Value::NotApplicable(label(NO_PAYMENTS)),
             None => known(self.paid),
         }
     }

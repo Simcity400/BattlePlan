@@ -10,9 +10,9 @@ fn value() -> impl Strategy<Value = Value> {
     prop_oneof![
         (-100_000i64..100_000, 0u8..3).prop_map(|(u, s)| Value::known(Fixed::new(i128::from(u), s).unwrap())),
         Just(Value::Zero),
-        (0i64..1000).prop_map(|u| Value::partial(Fixed::integer(i128::from(u)), Reason::new("2 days unread").unwrap(), Bound::AtLeast)),
+        (0i64..1000).prop_map(|u| Value::partial(Fixed::integer(i128::from(u)), Reason::label("2 days unread").unwrap(), Bound::AtLeast)),
         Just(Value::NotRecorded(Reason::new("Not in this recording").unwrap())),
-        Just(Value::NotApplicable(Reason::new("No navy").unwrap())),
+        Just(Value::NotApplicable(Reason::label("No navy").unwrap())),
     ]
 }
 
@@ -110,6 +110,20 @@ proptest! {
 
 fn design_before(added: scene_style::ColourRole) -> Vec<scene_style::ColourRole> {
     scene_style::ColourRole::ALL.into_iter().filter(|role| *role != added).collect()
+}
+
+#[test]
+fn a_reason_keeps_its_wording_through_the_codec_and_older_bytes_read_as_an_explanation() {
+    let label = Cell::Value(Value::NotApplicable(Reason::label("Not at war").unwrap()));
+    let explanation = Cell::Value(Value::NotApplicable(Reason::new("Not at war").unwrap()));
+    assert_eq!(Cell::from_bytes(&label.to_bytes()), Ok(label.clone()));
+    assert_eq!(Cell::from_bytes(&explanation.to_bytes()), Ok(explanation.clone()));
+    let mut older = Writer { bytes: vec![5] };
+    older.str("Not at war");
+    let read = Value::<Fixed>::from_bytes(&older.bytes).unwrap();
+    assert_eq!(read, Value::NotApplicable(Reason::new("Not at war").unwrap()), "bytes written before reasons carried their wording read as an explanation");
+    assert_eq!(read.to_bytes(), older.bytes, "and an explanation is stored as it always was");
+    assert_ne!(label.to_bytes(), explanation.to_bytes());
 }
 
 #[test]

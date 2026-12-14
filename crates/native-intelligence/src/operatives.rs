@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use game_model::operatives::{
@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static OPERATIVES: Descriptor = Descriptor {
     name: "intelligence.operatives",
-    version: 1,
+    version: 2,
     title: "Operatives",
     shape: Shape::Table,
     key: "The roster country's TAG#slot and the operative's recorded id (TAG#slot/id); one row for every operative on a country's active roster at the hour that is neither disbanded nor killed",
@@ -360,7 +360,7 @@ impl Operatives {
         let character = *characters.iter().next().expect("single linked character");
         let ordinals = match self.character_traits.get(&character) {
             Some(Ok(list)) if !list.is_empty() => list,
-            Some(Ok(_)) | None => return Cell::Text(TextValue::NotApplicable(reason(NO_TRAITS))),
+            Some(Ok(_)) | None => return Cell::Text(TextValue::NotApplicable(label(NO_TRAITS))),
             Some(Err(why)) => return Cell::Text(TextValue::NotRecorded(reason(why))),
         };
         let mut shown = Vec::with_capacity(ordinals.len());
@@ -390,7 +390,7 @@ impl Operatives {
             (Ok(text), None) => Cell::Text(TextValue::Known(text)),
             (Ok(text), Some(why)) => Cell::Text(TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial }),
             (Err(_), Some(why)) => Cell::Text(TextValue::NotRecorded(reason(&why))),
-            (Err(_), None) => Cell::Text(TextValue::NotApplicable(reason(NO_TRAITS))),
+            (Err(_), None) => Cell::Text(TextValue::NotApplicable(label(NO_TRAITS))),
         }
     }
 

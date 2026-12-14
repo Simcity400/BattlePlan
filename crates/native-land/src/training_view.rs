@@ -106,7 +106,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
 }
 
 fn order_note(divisions: i128, trained: impl Iterator<Item = Value>) -> String {
-    let count = format!("{divisions} {}", if divisions == 1 { "Division" } else { "Divisions" });
+    let count = widget_data::format::counted(divisions, "Division", "Divisions");
     let measured: Vec<Fixed> = trained.filter_map(|v| v.measured()).collect();
     let shown = |v: Fixed| format_shown(v, &Format::Progress).ok();
     let range = match (measured.iter().min().copied().and_then(shown), measured.iter().max().copied().and_then(shown)) {

@@ -305,7 +305,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
         b.column(&key, flag.clone());
         let row = b.row(&key, flag).absent(Entry::value(known(1)));
         if i == 0 {
-            row.trailing(widget_core::TextValue::NotApplicable(reason("No Agency")));
+            row.trailing(widget_core::TextValue::NotApplicable(Reason::label("No Agency").unwrap()));
         } else {
             row.margin(known(3)).cap(known(4));
         }
@@ -1286,7 +1286,7 @@ fn a_cell_with_parts_drills_into_its_parts_and_escape_comes_back() {
     let drill = p.drill().expect("the pair drills");
     assert_eq!(drill.title("Trade Flows"), "GER#1 \u{2192} ITA#2 Trade");
     assert_eq!(drill.path("Trade Flows"), "Trade Flows \u{203a} GER#1 \u{2192} ITA#2");
-    assert_eq!(p.drilled_root().map(|r| r.0), Some(vec!["r:GER#1".to_owned(), "c:ITA#2".to_owned()]), "the added widget's root is the pair, by ids");
+    assert_eq!(p.drilled_root().map(|r| r.0), Some(vec!["r:GER#1".to_owned(), "c:ITA#2".to_owned(), "n:GER#1 \u{2192} ITA#2".to_owned()]), "the added widget's root is the pair, by ids, and names it for its title");
     let d = p.layout().unwrap().drilled.as_ref().expect("the parts");
     let names: Vec<String> = d.layout.entries.iter().map(|e| e.name.clone()).collect();
     assert!(names.first().is_some_and(|n| n.starts_with("Coal")) && names.iter().any(|n| n.starts_with("Steel")), "largest part first: {names:?}");

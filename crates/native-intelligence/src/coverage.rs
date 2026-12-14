@@ -235,7 +235,7 @@ impl CoverageFold {
             ReadKind::Complete
         } else {
             let why = input.refusal();
-            if input.truncated() {
+            if input.in_part() {
                 ReadKind::Truncated(why)
             } else {
                 ReadKind::Missing(why)

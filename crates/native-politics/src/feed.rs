@@ -10,7 +10,7 @@ use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::tenures::{Tenures, unique};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Scripted, Shape, Stream, StreamDataset};
-use game_model::decisions::{self, CostAccumulator, CostReading, CurrencyCost, Lifecycle};
+use game_model::decisions::{CostAccumulator, CostReading, CurrencyCost, Lifecycle};
 use game_model::factions as faction_rules;
 use game_model::guarantees;
 use game_model::nuclear_strikes;
@@ -1689,10 +1689,11 @@ impl Feed {
             let state = self.history.resolve(history, history_cache, generation, sequence, read, kind, actor_id, instance, lifecycle_raw);
             let report_lifecycle = match state {
                 Lifecycle::NotApplicable { .. } => false,
-                Lifecycle::NotRecorded { reason: why } => {
+                Lifecycle::NotRecorded { .. } => {
                     matches!(kind, code::DECISION_TIMED_OUT | code::DECISION_COMPLETED | code::MISSION_ACTIVATED)
                         || lifecycle_raw.is_some()
-                        || why != decisions::EVENT_FEED_HISTORY_NOT_RECORDED
+                        || actor_id.is_none()
+                        || !feed_logs::HistoryReader::unread(history)
                 }
                 _ => true,
             };
@@ -1710,7 +1711,7 @@ impl Feed {
             let mut cost = CostAccumulator::default();
             cost.push(reading);
             for (what, currency) in [("Political power cost", cost.political()), ("Command power cost", cost.command())] {
-                if !matches!(currency, CurrencyCost::NotApplicable(_)) {
+                if !matches!(currency, CurrencyCost::NoSelectionCost | CurrencyCost::NotApplicable(_)) {
                     details.push(Detail::amount(date, what, feed_logs::cost_cell(currency)));
                 }
             }

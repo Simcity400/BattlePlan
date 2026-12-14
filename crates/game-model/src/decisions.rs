@@ -164,6 +164,7 @@ pub struct CostReading {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CurrencyCost {
+    NoSelectionCost,
     NotApplicable(&'static str),
     NotRecorded(&'static str),
     Known(i128),
@@ -199,7 +200,7 @@ impl CurrencyAcc {
 
     fn resolve(self, any_chargeable: bool, any_proven: bool, no_cost: &'static str, missing: &'static str, partial: &'static str) -> CurrencyCost {
         if !any_chargeable && !any_proven {
-            return CurrencyCost::NotApplicable(NO_SELECTION_COST);
+            return CurrencyCost::NoSelectionCost;
         }
         if self.seen_value && (self.nonzero || self.unread) {
             let spent_raw = self.sum.saturating_neg();
@@ -321,8 +322,8 @@ mod tests {
     fn cost_accumulator_sums_spent_power_and_reports_unread_or_partial_currencies() {
         let mut mission_only = CostAccumulator::default();
         mission_only.push(CostReading { chargeable: false, partial_read: false, political: None, command: None });
-        assert_eq!(mission_only.political(), CurrencyCost::NotApplicable(NO_SELECTION_COST));
-        assert_eq!(mission_only.command(), CurrencyCost::NotApplicable(NO_SELECTION_COST));
+        assert_eq!(mission_only.political(), CurrencyCost::NoSelectionCost);
+        assert_eq!(mission_only.command(), CurrencyCost::NoSelectionCost);
 
         let mut pp_only = CostAccumulator::default();
         pp_only.push(CostReading { chargeable: true, partial_read: false, political: Some(Some(-5_000_000)), command: Some(Some(0)) });

@@ -6,7 +6,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed}
 use dataset::handover::{self, Kept};
 use dataset::log::{Amendment, Birth, Filter, IndexAdd, LogOut, Occurrence};
 use dataset::log_read::{self, Ask, Page};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use game_model::battle_link::{
@@ -40,7 +40,7 @@ const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's plac
 
 pub static BATTLE_LINKS: Descriptor = Descriptor {
     name: "naval.battle-links",
-    version: 3,
+    version: 4,
     title: "Naval battle links",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation (combat:<combat>:<first_hour>) or standalone naval result (result:<id>) per stretch, indexed by combat handle and result id",
@@ -191,7 +191,7 @@ impl TrackedNavalLink {
     fn cells(&self) -> Vec<Cell> {
         let province = match self.province {
             Some(p) => Cell::Int(i64::from(p)),
-            None => Cell::Text(TextValue::NotRecorded(reason(PLACE_NOT_RECORDED))),
+            None => Cell::Text(TextValue::NotRecorded(label(PLACE_NOT_RECORDED))),
         };
         let lead_slot = match self.lead_slot {
             Some(slot) => Cell::Int(i64::from(slot)),

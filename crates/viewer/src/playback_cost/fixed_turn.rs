@@ -1034,7 +1034,7 @@ impl FixedTurnReport {
     pub fn digest(&self) -> String {
         let mut hasher = Sha256::new();
         hasher.update(self.to_jsonl().as_bytes());
-        format!("{:x}", hasher.finalize())
+        super::sha256_hex(&hasher.finalize())
     }
 }
 
@@ -1109,7 +1109,7 @@ pub fn fixture_hash(config: &RunConfig) -> String {
     });
     let mut hasher = Sha256::new();
     hasher.update(canonical.to_string().as_bytes());
-    format!("{:x}", hasher.finalize())
+    super::sha256_hex(&hasher.finalize())
 }
 
 pub fn run_fixed_turn_scenario(config: &RunConfig) -> io::Result<FixedTurnReport> {

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use dataset::rows::reason;
+use dataset::rows::label;
 use dataset::stream_replay::HistoryReplay;
 use views::common::COUNTRY;
 use views::series::Labels;
@@ -39,7 +39,7 @@ fn whole(n: i32) -> Value {
 }
 
 fn said(words: String) -> TextValue {
-    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NO_OUTCOME)), TextValue::Known)
+    Text::new(words).map_or_else(|_| TextValue::NotRecorded(label(NO_OUTCOME)), TextValue::Known)
 }
 
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
@@ -92,12 +92,12 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 let span = day(by) - day(started);
                 let days = match journal.took(run.id) {
                     Some(took) => whole(took),
-                    None if before => Value::partial(Fixed::integer(i128::from(span)), reason(BEFORE_RECORDING), Bound::AtLeast),
-                    None => Value::partial(Fixed::integer(i128::from(span)), reason(BETWEEN_READS), Bound::Partial),
+                    None if before => Value::partial(Fixed::integer(i128::from(span)), label(BEFORE_RECORDING), Bound::AtLeast),
+                    None => Value::partial(Fixed::integer(i128::from(span)), label(BETWEEN_READS), Bound::Partial),
                 };
                 (Some(by), days)
             }
-            _ if before => (None, Value::partial(Fixed::integer(i128::from(day(hour) - day(started))), reason(BEFORE_RECORDING), Bound::AtLeast)),
+            _ if before => (None, Value::partial(Fixed::integer(i128::from(day(hour) - day(started))), label(BEFORE_RECORDING), Bound::AtLeast)),
             _ => (None, whole(day(hour) - day(started))),
         };
         researched.push(Researched { key: format!("{}#{}", run.key, run.id), tech, slot: lane_slot_index(run.lane), started, before, completed, days });
