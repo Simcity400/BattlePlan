@@ -91,14 +91,14 @@ impl KeyNameProducts {
             let aliases = spawn(scope, || crate::tag_aliases::names(layers));
             let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
             let columns = spawn(scope, || template_columns(layers));
-            let scripted = crate::scripted_triggers::names(layers);
-            let effects = crate::scripted_effects::names(layers);
+            let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
+            let effects = spawn(scope, || crate::scripted_effects::names(layers));
             let characters = crate::characters::tokens(layers);
             (
                 join(ideologies),
                 join(resources),
-                scripted,
-                effects,
+                join(scripted),
+                join(effects),
                 join(countries),
                 join(aliases),
                 characters,

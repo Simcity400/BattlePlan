@@ -1,11 +1,12 @@
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -34,12 +35,22 @@ const MAX_MANIFEST: usize = 1 << 30;
 
 static FACTS_ZSTD: engine_allocation::zstd::Holder = engine_allocation::zstd::Holder::new("fact-pack");
 
+thread_local! {
+    static FACT_DECOMPRESSOR: RefCell<Option<engine_allocation::zstd::Decompressor>> = const { RefCell::new(None) };
+}
+
 fn decompress_fact(compressed: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
-    let mut decompressor = engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?;
-    let mut out = vec![0u8; raw_len];
-    let len = decompressor.decompress(&mut out, compressed)?;
-    out.truncate(len);
-    Ok(out)
+    FACT_DECOMPRESSOR.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let decompressor = match guard.as_mut() {
+            Some(existing) => existing,
+            None => guard.insert(engine_allocation::zstd::Decompressor::new(&FACTS_ZSTD)?),
+        };
+        let mut out = vec![0u8; raw_len];
+        let len = decompressor.decompress(&mut out, compressed)?;
+        out.truncate(len);
+        Ok(out)
+    })
 }
 
 pub fn is_art(path: &[u8]) -> bool {
@@ -306,6 +317,7 @@ pub struct Pack {
     pub bytes: u64,
     art_policy: u32,
     files: Vec<FileEntry>,
+    verified_files: Box<[AtomicU64]>,
     chunks: Vec<Chunk>,
     source: Arc<dyn PackSource>,
     kept: Mutex<Vec<(usize, Arc<Vec<u8>>)>>,
@@ -584,6 +596,7 @@ impl Pack {
             equipment,
             bytes: length,
             art_policy,
+            verified_files: (0..files.len().div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             files,
             chunk_locks: (0..chunks.len()).map(|_| Mutex::new(())).collect(),
             chunks,
@@ -644,6 +657,7 @@ impl Pack {
             equipment,
             bytes: 0,
             art_policy: ART_POLICY,
+            verified_files: Box::new([]),
             files: Vec::new(),
             chunks: Vec::new(),
             chunk_locks: Vec::new(),
@@ -744,6 +758,20 @@ impl Pack {
         self.language.strip_prefix("l_").unwrap_or(&self.language)
     }
 
+    fn file_verified(&self, file: u32) -> bool {
+        let idx = file as usize;
+        self.verified_files
+            .get(idx / 64)
+            .is_some_and(|word| (word.load(Ordering::Acquire) & (1u64 << (idx % 64))) != 0)
+    }
+
+    fn mark_file_verified(&self, file: u32) {
+        let idx = file as usize;
+        if let Some(word) = self.verified_files.get(idx / 64) {
+            word.fetch_or(1u64 << (idx % 64), Ordering::Release);
+        }
+    }
+
     pub(super) fn read_payload(&self, file: u32) -> io::Result<(Vec<u8>, super::ReadPayload)> {
         let entry = *self
             .files
@@ -771,10 +799,16 @@ impl Pack {
             self.kept.lock().unwrap_or_else(|error| error.into_inner())
                 .retain(|(index, _)| !whole_chunks.contains(index));
         }
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        if digest != entry.digest {
-            return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
-        }
+        let digest = if self.file_verified(file) {
+            entry.digest
+        } else {
+            let computed: [u8; 32] = Sha256::digest(&bytes).into();
+            if computed != entry.digest {
+                return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+            }
+            self.mark_file_verified(file);
+            computed
+        };
         Ok((bytes, super::ReadPayload { length: entry.length, digest }))
     }
 
@@ -785,7 +819,8 @@ impl Pack {
             .ok_or_else(|| invalid("fact pack file is absent"))?;
         let end = entry.offset + entry.length;
         let mut at = entry.offset;
-        let mut digest = Sha256::new();
+        let verify = !self.file_verified(file);
+        let mut digest = verify.then(Sha256::new);
         let mut index = self.chunks.partition_point(|chunk| chunk.start + u64::from(chunk.raw) <= entry.offset);
         while at < end {
             let chunk = *self
@@ -795,14 +830,19 @@ impl Pack {
             let raw = self.decompressed(index, chunk, false)?;
             let from = (at - chunk.start) as usize;
             let to = (end.min(chunk.start + u64::from(chunk.raw)) - chunk.start) as usize;
-            digest.update(&raw[from..to]);
+            if let Some(hasher) = digest.as_mut() {
+                hasher.update(&raw[from..to]);
+            }
             piece(&raw[from..to])?;
             at += (to - from) as u64;
             index += 1;
         }
-        let digest: [u8; 32] = digest.finalize().into();
-        if digest != entry.digest {
-            return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+        if let Some(hasher) = digest {
+            let computed: [u8; 32] = hasher.finalize().into();
+            if computed != entry.digest {
+                return Err(invalid("a recorded game fact does not match its digest; the recording is damaged"));
+            }
+            self.mark_file_verified(file);
         }
         Ok(())
     }

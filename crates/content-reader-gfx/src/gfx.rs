@@ -1,6 +1,6 @@
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, OnceLock},
 };
 
@@ -29,45 +29,6 @@ pub struct SpriteType {
     pub frames: u32,
     pub source_file: Arc<str>,
     pub facts: SpriteFacts,
-}
-
-impl SpriteType {
-    fn new(source_file: &Arc<str>, facts: &SpriteFacts) -> Result<Self, String> {
-        let name = std::str::from_utf8(&facts.name)
-            .map_err(|_| "its name is not UTF-8".to_owned())?
-            .to_owned();
-        let (texture, frames) = match &facts.kind {
-            SpriteKind::Plain(plain)
-            | SpriteKind::FrameAnimated { plain, .. }
-            | SpriteKind::Tile { plain, .. }
-            | SpriteKind::MaskedShield { plain, .. } => (
-                Some(&plain.texture),
-                u32::try_from(plain.frames)
-                    .map_err(|_| format!("its noOfFrames is {}", plain.frames))?,
-            ),
-            SpriteKind::CorneredTile(tile) => (Some(&tile.texture), tile.frames),
-            SpriteKind::Text(text) => (Some(&text.texture), text.frames),
-            SpriteKind::Resizeable(resizeable) => (Some(&resizeable.texture), resizeable.frames),
-            SpriteKind::Progress(_)
-            | SpriteKind::CircularProgress(_)
-            | SpriteKind::PieChart(_)
-            | SpriteKind::LineChart(_) => (None, 1),
-        };
-        let texture = match texture.filter(|texture| !texture.is_empty()) {
-            Some(texture) => Some(content_path(
-                std::str::from_utf8(texture)
-                    .map_err(|_| "its textureFile is not UTF-8".to_owned())?,
-            )),
-            None => None,
-        };
-        Ok(Self {
-            name,
-            texture,
-            frames,
-            source_file: Arc::clone(source_file),
-            facts: facts.clone(),
-        })
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -122,12 +83,12 @@ const FLAG_CAN_BE_LOWRES: u8 = 1 << 4;
 const FLAG_GENERATE_MIP_MAPS: u8 = 1 << 5;
 const FLAG_DEFAULT_EFFECT: u8 = 1 << 6;
 
-fn is_compact_plain(sprite: &SpriteType) -> Option<u8> {
-    let SpriteKind::Plain(plain) = &sprite.facts.kind else {
+fn is_compact_plain_facts(facts: &SpriteFacts, name: &str, texture: Option<&str>, frames: u32) -> Option<u8> {
+    let SpriteKind::Plain(plain) = &facts.kind else {
         return None;
     };
-    if !sprite.facts.refusals.is_empty()
-        || sprite.facts.name != sprite.name.as_bytes()
+    if !facts.refusals.is_empty()
+        || facts.name != name.as_bytes()
         || !plain.animations.is_empty()
         || plain.default_animation_time.to_bits() != 1.0f32.to_bits()
         || !plain.click_sound.is_empty()
@@ -153,8 +114,8 @@ fn is_compact_plain(sprite: &SpriteType) -> Option<u8> {
     } else {
         return None;
     };
-    let expected_raw_tex: &[u8] = sprite.texture.as_deref().map_or(b"", str::as_bytes);
-    if plain.texture != expected_raw_tex || u32::try_from(plain.frames).ok() != Some(sprite.frames) {
+    let expected_raw_tex: &[u8] = texture.map_or(b"", str::as_bytes);
+    if plain.texture != expected_raw_tex || u32::try_from(plain.frames).ok() != Some(frames) {
         return None;
     }
     let mut flags = 0u8;
@@ -182,30 +143,86 @@ fn is_compact_plain(sprite: &SpriteType) -> Option<u8> {
     Some(flags)
 }
 
+fn validate_sprite_facts(facts: &SpriteFacts) -> Result<(&str, Option<std::borrow::Cow<'_, str>>, u32), String> {
+    if !facts.refusals.is_empty() {
+        return Err(facts
+            .refusals
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    let name = std::str::from_utf8(&facts.name)
+        .map_err(|_| "its name is not UTF-8".to_owned())?;
+    let (texture, frames) = match &facts.kind {
+        SpriteKind::Plain(plain)
+        | SpriteKind::FrameAnimated { plain, .. }
+        | SpriteKind::Tile { plain, .. }
+        | SpriteKind::MaskedShield { plain, .. } => (
+            Some(&plain.texture),
+            u32::try_from(plain.frames)
+                .map_err(|_| format!("its noOfFrames is {}", plain.frames))?,
+        ),
+        SpriteKind::CorneredTile(tile) => (Some(&tile.texture), tile.frames),
+        SpriteKind::Text(text) => (Some(&text.texture), text.frames),
+        SpriteKind::Resizeable(resizeable) => (Some(&resizeable.texture), resizeable.frames),
+        SpriteKind::Progress(_)
+        | SpriteKind::CircularProgress(_)
+        | SpriteKind::PieChart(_)
+        | SpriteKind::LineChart(_) => (None, 1),
+    };
+    let texture = match texture.filter(|texture| !texture.is_empty()) {
+        Some(texture) => {
+            let raw = std::str::from_utf8(texture)
+                .map_err(|_| "its textureFile is not UTF-8".to_owned())?;
+            if !raw.contains('\\') && !raw.starts_with('/') && !raw.ends_with('/') && !raw.contains("//") {
+                Some(std::borrow::Cow::Borrowed(raw))
+            } else {
+                Some(std::borrow::Cow::Owned(content_path(raw)))
+            }
+        }
+        None => None,
+    };
+    Ok((name, texture, frames))
+}
+
 impl Compact {
-    fn from_sorted(sprites: BTreeMap<String, SpriteType>) -> Declared {
-        let mut text = Vec::new();
+    fn from_winners<'a>(
+        files: &'a [(String, impl std::borrow::Borrow<Sprites>)],
+        mut winners: Vec<(&'a str, usize, usize, Option<std::borrow::Cow<'a, str>>, u32)>,
+    ) -> Declared {
+        winners.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let mut text = Vec::with_capacity(winners.len() * 48);
         let mut sources: Vec<Arc<str>> = Vec::new();
-        let mut source_index: BTreeMap<Arc<str>, u16> = BTreeMap::new();
-        let mut entries = Vec::with_capacity(sprites.len());
+        let mut file_source: Vec<Option<u16>> = vec![None; files.len()];
+        let mut entries = Vec::with_capacity(winners.len());
         let mut special = Vec::new();
-        for (_, sprite) in sprites {
+        for (name, file_idx, sprite_idx, texture, frames) in winners {
             let Some(name_off) = u32::try_from(text.len()).ok() else {
                 return Declared::Read(Arc::default());
             };
-            let Some(name_len) = u32::try_from(sprite.name.len()).ok() else {
+            let Some(name_len) = u32::try_from(name.len()).ok() else {
                 return Declared::Read(Arc::default());
             };
-            text.extend_from_slice(sprite.name.as_bytes());
-            let source = match source_index.get(&sprite.source_file) {
-                Some(&idx) => idx,
+            text.extend_from_slice(name.as_bytes());
+            let facts = &files[file_idx].1.borrow().sprites[sprite_idx];
+            let source = match file_source[file_idx] {
+                Some(idx) => idx,
                 None => match u16::try_from(sources.len()) {
                     Ok(idx) => {
-                        sources.push(Arc::clone(&sprite.source_file));
-                        source_index.insert(Arc::clone(&sprite.source_file), idx);
+                        sources.push(Arc::from(files[file_idx].0.as_str()));
+                        file_source[file_idx] = Some(idx);
                         idx
                     }
                     Err(_) => {
+                        let source_file = Arc::from(files[file_idx].0.as_str());
+                        let sprite = SpriteType {
+                            name: name.to_owned(),
+                            texture: texture.map(std::borrow::Cow::into_owned),
+                            frames,
+                            source_file,
+                            facts: facts.clone(),
+                        };
                         let special_idx = special.len() as u32;
                         special.push(sprite);
                         entries.push(CompactEntry {
@@ -223,10 +240,10 @@ impl Compact {
                     }
                 },
             };
-            if let Some(flags) = is_compact_plain(&sprite)
+            if let Some(flags) = is_compact_plain_facts(facts, name, texture.as_deref(), frames)
                 && let Ok(tex_off) = u32::try_from(text.len())
             {
-                let tex_len = match &sprite.texture {
+                let tex_len = match &texture {
                     Some(tex) => {
                         text.extend_from_slice(tex.as_bytes());
                         tex.len() as u32
@@ -238,13 +255,20 @@ impl Compact {
                     name_len,
                     tex_off,
                     tex_len,
-                    frames: sprite.frames,
+                    frames,
                     source,
-                    load_type: sprite.facts.load_type,
+                    load_type: facts.load_type,
                     flags,
                     special: u32::MAX,
                 });
             } else {
+                let sprite = SpriteType {
+                    name: name.to_owned(),
+                    texture: texture.map(std::borrow::Cow::into_owned),
+                    frames,
+                    source_file: Arc::clone(&sources[source as usize]),
+                    facts: facts.clone(),
+                };
                 let special_idx = special.len() as u32;
                 special.push(sprite);
                 entries.push(CompactEntry {
@@ -476,46 +500,43 @@ impl Declared {
 
 impl SpriteSet {
     pub fn new(files: &[(String, impl std::borrow::Borrow<Sprites>)]) -> Self {
-        let mut sprites = BTreeMap::new();
+        let total_hint: usize = files.iter().map(|(_, f)| f.borrow().sprites.len()).sum();
+        let mut winners: HashMap<&str, (usize, usize, Option<std::borrow::Cow<'_, str>>, u32)> =
+            HashMap::with_capacity(total_hint);
         let mut refused_names = BTreeMap::new();
         let mut refused = Vec::new();
-        for (path, file) in files {
-            let source_file = Arc::<str>::from(path.as_str());
+        for (file_idx, (path, file)) in files.iter().enumerate() {
             let file = file.borrow();
             refused.extend(
                 file.refusals
                     .iter()
                     .map(|refusal| format!("{path}: {refusal}")),
             );
-            for facts in &file.sprites {
-                let read = if facts.refusals.is_empty() {
-                    SpriteType::new(&source_file, facts)
-                } else {
-                    Err(facts
-                        .refusals
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("; "))
-                };
-                match read {
-                    Ok(sprite) => {
-                        refused_names.remove(&sprite.name);
-                        sprites.insert(sprite.name.clone(), sprite);
+            for (sprite_idx, facts) in file.sprites.iter().enumerate() {
+                match validate_sprite_facts(facts) {
+                    Ok((name, texture, frames)) => {
+                        if !refused_names.is_empty() {
+                            refused_names.remove(name);
+                        }
+                        winners.insert(name, (file_idx, sprite_idx, texture, frames));
                     }
                     Err(reason) => {
                         let name = String::from_utf8_lossy(&facts.name);
                         refused.push(format!("{path}: sprite {name:?} is refused: {reason}"));
                         if let Ok(name) = std::str::from_utf8(&facts.name) {
-                            sprites.remove(name);
+                            winners.remove(name);
                             refused_names.insert(name.to_owned(), format!("{path}: {reason}"));
                         }
                     }
                 }
             }
         }
+        let winner_list: Vec<_> = winners
+            .into_iter()
+            .map(|(name, (fi, si, tex, frames))| (name, fi, si, tex, frames))
+            .collect();
         Self {
-            sprites: Compact::from_sorted(sprites),
+            sprites: Compact::from_winners(files, winner_list),
             refused_names,
             refused,
         }

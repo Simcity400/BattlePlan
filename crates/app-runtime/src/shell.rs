@@ -3039,13 +3039,9 @@ impl Shell {
                         self.caches_releasing.insert(ptr);
                         let branch_id = branch.id;
                         let reader_bg = Arc::clone(&reader);
-                        let keep_caches = self.keep_shared_caches;
                         self.pool.run(
                             move || {
                                 let presets = reader_bg.idea_presets(branch_id);
-                                if !keep_caches {
-                                    reader_bg.release_content_caches();
-                                }
                                 Done::IdeaPresets { key, presets }
                             },
                             move |_| Done::IdeaPresets { key, presets: Vec::new() },

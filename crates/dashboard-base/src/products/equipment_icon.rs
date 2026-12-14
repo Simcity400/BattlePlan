@@ -282,6 +282,7 @@ type Files = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
 pub struct IconContent {
     pub catalogue: Option<Arc<Catalogue>>,
+    base_definitions: Option<Arc<dataset::definitions::Definitions>>,
     units: Arc<Database>,
     enablers: Enablers,
     load_warnings: Vec<String>,
@@ -316,11 +317,12 @@ pub fn inputs_stamped(layers: &content_reader_layers::ResolvedLayers) -> io::Res
 
 impl IconContent {
     pub fn native(
-        layers: Arc<content_reader_layers::ResolvedLayers>,
+        content: Arc<content_reader_layers::content::ResolvedContent>,
+        language: String,
         units: Arc<Database>,
-        scripted: &Result<dashboard_text::scripted_text::ScriptedContent, String>,
-        registry: &content_reader_gui::gui::native::resources::Registry,
+        base_definitions: Arc<dataset::definitions::Definitions>,
     ) -> io::Result<Self> {
+        let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
         let provinces = content_reader_map::map::load_definitions(&layers)?;
         let defines = crate::catalogue::defines_for_layers(&layers)?;
@@ -337,11 +339,18 @@ impl IconContent {
                     &defines,
                 )
             });
+            let world = std::cell::OnceCell::new();
             let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
-                scripted
+                world
+                    .get_or_init(|| {
+                        dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+                            Arc::clone(&content),
+                            language.clone(),
+                        )
+                        .and_then(|scripted| scripted.unrecorded_trigger_world())
+                    })
                     .as_ref()
                     .map_err(Clone::clone)?
-                    .unrecorded_trigger_world()?
                     .evaluate(limit, crate::triggers::Scopes::empty())
                     .decided()
             });
@@ -351,18 +360,15 @@ impl IconContent {
         let pools = pools?;
         let geography = geography?;
         let dlc = layers.dlc_names()?;
-        let sprites = registry.visible_sprites()
-            .keys()
-            .filter_map(|name| std::str::from_utf8(name).ok().map(str::to_owned))
-            .collect();
         Ok(Self {
             catalogue: None,
+            base_definitions: Some(base_definitions),
             units,
             enablers,
             pools,
             geography,
             dlc,
-            sprites,
+            sprites: BTreeSet::new(),
             refused_sprites: BTreeMap::new(),
             files: Box::new(move |path| art_file_present(layers.presentation(), path)),
             stamped: false,
@@ -461,6 +467,7 @@ impl IconContent {
             }),
             stamped: inputs_stamped(layers).unwrap_or(false),
             catalogue: Some(catalogue),
+            base_definitions: None,
             load_warnings: warnings,
         })
     }
@@ -483,6 +490,7 @@ impl IconContent {
     ) -> Self {
         Self {
             catalogue: None,
+            base_definitions: None,
             units: Arc::new(units),
             enablers,
             load_warnings: Vec::new(),
@@ -625,6 +633,11 @@ impl IconContent {
             }
             return Ok(matches!(catalogue.sprites.find(name), Ok(Some(_)))
                 .then(|| Icon::Sprite(name.to_owned())));
+        }
+        if let Some(base) = &self.base_definitions {
+            return base
+                .sprite(name)
+                .map(|found| found.map(|_| Icon::Sprite(name.to_owned())));
         }
         if let Some(reason) = self.refused_sprites.get(name) {
             return Err(format!("sprite {name} is refused: {reason}"));
@@ -1239,45 +1252,129 @@ impl From<Icon> for dataset::definitions::Picture {
     }
 }
 
-const MAX_CHOSEN_PICTURES: usize = 1_024;
+const MAX_CHOSEN_PICTURES: usize = 16_384;
 
-fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
-    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
-    recording_facts::definitions::registries()?;
-    let layers = &stack.content.layers;
-    let _loading = layers.loading();
-    let (units, scripted, registry) = std::thread::scope(|scope| {
-        use content_reader_layers::parallel::{join, spawn};
-        let t_units = spawn(scope, || {
-            Database::shared_complete(layers)
-                .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))
-        });
-        let t_registry = spawn(scope, || {
-            content_reader_gui::gui::native::resources::Registry::load_layers_kept(layers.presentation())
-                .map_err(|error| format!("The recording's interface sprites are unreadable: {error}"))
-        });
-        let scripted = dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
-            Arc::clone(&stack.content),
-            stack.language.clone(),
-        );
-        (join(t_units), scripted, join(t_registry))
-    });
-    let units = units?;
-    let registry = registry?;
-    let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
-    drop(scripted);
-    drop(registry);
-    drop(_loading);
-    if !layers.is_loading() {
-        layers.release_caches();
+struct RecordedIcons {
+    stack: Arc<recording_facts::RecordedStack>,
+    base: Arc<dataset::definitions::Definitions>,
+    units: std::sync::OnceLock<Result<Arc<Database>, String>>,
+    full: std::sync::OnceLock<Result<IconContent, String>>,
+}
+
+impl RecordedIcons {
+    fn units(&self) -> Result<&Arc<Database>, String> {
+        self.units
+            .get_or_init(|| {
+                engine_executable::executable_tables::scope(self.stack.tables, || {
+                    recording_facts::definitions::registries()?;
+                    let layers = &self.stack.content.layers;
+                    let _loading = layers.loading();
+                    let units = Database::shared_complete(layers)
+                        .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"));
+                    drop(_loading);
+                    if !layers.is_loading() {
+                        layers.release_caches();
+                    }
+                    units
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
-    if let Some(t0) = prof_t0 {
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if ms >= 5.0 {
-            eprintln!("[PROF def] {:.1}ms type=equipment_icon::recorded_content", ms);
+
+    fn sprite(&self, name: &str) -> Result<Option<Icon>, String> {
+        self.base
+            .sprite(name)
+            .map(|found| found.map(|_| Icon::Sprite(name.to_owned())))
+    }
+
+    fn full(&self) -> Result<&IconContent, String> {
+        self.full
+            .get_or_init(|| {
+                let units = Arc::clone(self.units()?);
+                engine_executable::executable_tables::scope(self.stack.tables, || {
+                    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+                    recording_facts::definitions::registries()?;
+                    let layers = &self.stack.content.layers;
+                    let _loading = layers.loading();
+                    let built = IconContent::native(
+                        Arc::clone(&self.stack.content),
+                        self.stack.language.clone(),
+                        units,
+                        Arc::clone(&self.base),
+                    )
+                    .map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
+                    drop(_loading);
+                    if !layers.is_loading() {
+                        layers.release_caches();
+                    }
+                    if let Some(t0) = prof_t0 {
+                        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        if ms >= 5.0 {
+                            eprintln!("[PROF def] {:.1}ms type=equipment_icon::recorded_content", ms);
+                        }
+                    }
+                    built
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn choose(&self, query: &VariantIconQuery) -> Result<Option<dataset::definitions::Picture>, String> {
+        use dataset::definitions::Picture;
+        let units = self.units()?;
+        let key = units
+            .named(&query.equipment)
+            .ok_or_else(|| missing_type(units, &query.equipment))?
+            .name_str()
+            .map_err(|error| error.to_string())?;
+        let layers = &self.stack.content.layers;
+        match &query.entry {
+            RecordedIcon::Sprite(name) => {
+                if let Some(icon) = self.sprite(name)? {
+                    return Ok(Some(Picture::from(icon)));
+                }
+            }
+            RecordedIcon::Path(path) => {
+                if art_file_present(layers.presentation(), path)? {
+                    return Ok(Some(Picture::Path(path.clone())));
+                }
+            }
+            RecordedIcon::Inactive => {}
+            RecordedIcon::Pool | RecordedIcon::Refused(_) => {
+                let content = self.full()?;
+                return engine_executable::executable_tables::scope(self.stack.tables, || {
+                    query_icon(content, query).map(|icon| icon.map(Picture::from))
+                });
+            }
         }
+        if let Ok(owner) = &query.owner {
+            let tag = match owner {
+                Some(owner) => owner.tag.as_deref().map(Some),
+                None => Ok(None),
+            };
+            if let Ok(tag) = tag {
+                let model = type_model(units, key)?;
+                for suffix in icon_suffixes(query.capital) {
+                    for name in [Some(key), model.archetype].into_iter().flatten() {
+                        if let Some(tag) = tag
+                            && let Some(icon) = self.sprite(&format!("GFX_{tag}_{name}{suffix}"))?
+                        {
+                            return Ok(Some(Picture::from(icon)));
+                        }
+                        if let Some(icon) = self.sprite(&format!("GFX_{name}{suffix}"))? {
+                            return Ok(Some(Picture::from(icon)));
+                        }
+                    }
+                }
+            }
+        }
+        let content = self.full()?;
+        engine_executable::executable_tables::scope(self.stack.tables, || {
+            query_icon(content, query).map(|icon| icon.map(Picture::from))
+        })
     }
-    built
 }
 
 pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
@@ -1285,7 +1382,7 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
     if !facts.definitions.has_source() {
         return facts;
     }
-    type HeldIcons = Option<Result<(Arc<recording_facts::RecordedStack>, IconContent), String>>;
+    type HeldIcons = Option<Arc<RecordedIcons>>;
     let base = Arc::clone(&facts.definitions);
     let icons = Arc::new(std::sync::RwLock::new(Arc::new(std::sync::OnceLock::<HeldIcons>::new())));
     let chosen = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new()));
@@ -1298,17 +1395,16 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
         let slot = Arc::clone(&icons_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         let resolved = slot.get_or_init(|| {
             let stack = recording_facts::RecordedStack::of(&base)?;
-            Some(
-                engine_executable::executable_tables::scope(stack.tables, || recorded_content(&stack))
-                    .map(|content| (stack, content)),
-            )
+            Some(Arc::new(RecordedIcons {
+                stack,
+                base: Arc::clone(&base),
+                units: std::sync::OnceLock::new(),
+                full: std::sync::OnceLock::new(),
+            }))
         });
         let shown = match resolved {
             None => base.variant_icon(query),
-            Some(Err(why)) => Err(why.clone()),
-            Some(Ok((stack, content))) => engine_executable::executable_tables::scope(stack.tables, || {
-                query_icon(content, query).map(|icon| icon.map(Picture::from))
-            }),
+            Some(recorded) => recorded.choose(query),
         };
         let mut cache = chosen_for_choose.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if cache.len() >= MAX_CHOSEN_PICTURES {
