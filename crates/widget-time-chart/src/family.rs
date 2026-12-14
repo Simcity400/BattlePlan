@@ -6,7 +6,7 @@ use widget_core::model::RowKey;
 use widget_core::fixed::Ratio;
 use widget_core::format::format_share_ratio;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, TextValue, Value};
+use widget_core::{Bound, Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, TextValue, Value};
 
 use crate::facts::{Said, formatted, said_at, said_hovered, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Exactly, Zoom};
@@ -563,7 +563,7 @@ fn read_sum(model: &TimeChartModel, read: &TimeChartModel, said: &[(&RowKey, Sai
 fn with_share(row: TipRow, share: &str) -> TipRow {
     let value = match row.value {
         TipValue::Figure(figure) => TipValue::Figure(format!("{share} \u{b7} {figure}")),
-        TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{share} \u{b7} {figure}"), reason },
+        TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("{share} \u{b7} {figure}"), reason, bound },
         other => other,
     };
     TipRow { value, ..row }
@@ -618,7 +618,7 @@ fn month_row(model: &TimeChartModel, label: impl Into<String>, value: &Value, sh
         && (value.exact().is_some() || text.at_least)
     {
         let reason = text.reason.unwrap_or_else(|| widget_core::Reason::from(why));
-        row.value = TipValue::Partial { figure: format!("\u{2265} {}", text.drawn), reason };
+        row.value = TipValue::Partial { figure: format!("\u{2265} {}", text.drawn), reason, bound: Bound::AtLeast };
     }
     row
 }

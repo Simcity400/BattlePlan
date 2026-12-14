@@ -332,7 +332,7 @@ impl Facts<'_> {
             let value = match (&t.reached, row.value.clone()) {
                 (Reached::Yes, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {REACHED}")),
                 (Reached::No, TipValue::Figure(e)) => TipValue::Figure(format!("{e}, {NOT_REACHED}")),
-                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone() },
+                (Reached::Unknown(r), TipValue::Figure(e)) => TipValue::Partial { figure: e, reason: r.clone(), bound: Bound::Partial },
                 (_, other) => other,
             };
             rows.push(TipRow { value, ..row });

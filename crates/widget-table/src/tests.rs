@@ -2263,7 +2263,7 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
-    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into(), bound: Bound::Partial }), "{:?}", tip.rows);
     assert!(!reading.iter().any(|x| x.fact.starts_with("head")), "a column header carries no qualification mark");
 }
 

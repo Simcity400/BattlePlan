@@ -420,7 +420,7 @@ fn partial_months_keep_their_bounds_and_reasons_in_tooltip_totals_and_annual_par
             assert_eq!(total.value, Value::partial(Fixed::integer(80), why.clone(), bound));
             crate::tooltip(&model, &l, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().map(|r| r.value).collect::<Vec<_>>()
         };
-        let part = |n| TipValue::Partial { figure: if bound == Bound::AtLeast { format!("At least {n}") } else { format!("{n}") }, reason: why.clone() };
+        let part = |n| TipValue::Partial { figure: if bound == Bound::AtLeast { format!("At least {n}") } else { format!("{n}") }, reason: why.clone(), bound };
         let exact = |n: i32| TipValue::Figure(n.to_string());
         assert_eq!(rows(false, jan), [part(60), part(50), exact(10)]);
         assert_eq!(rows(false, feb), [exact(20), exact(20), exact(0)]);
@@ -447,9 +447,11 @@ fn a_year_missing_months_is_at_least_its_sum_and_months_before_a_country_existed
     };
     assert_eq!(year_tip(&build(true, false)), TipValue::Figure("600".to_owned()), "the months before the country existed are no gap, so its year is whole");
     assert!(
-        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason } if figure.starts_with('\u{2265}') && figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
+        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason, bound: Bound::AtLeast } if figure.starts_with('\u{2265}') && figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
         "a year whose September and October were not read is at least the months it holds, never a plain total"
     );
+    let year = year_tip(&build(true, true));
+    assert!(!year.printed().0.contains('\u{b7}'), "a year shown as at least its months adds no mark that part is missing: {:?}", year.printed());
 
     let monthly = build(false, false);
     let l = draw(&kit, &monthly, None, &ChartState::default(), 900.0, 300.0).layout;

@@ -777,7 +777,7 @@ impl<F: Frames> Operator<F> {
             .map(|row| {
                 let value = match &row.value {
                     widget_core::tooltip::TipValue::Figure(text) | widget_core::tooltip::TipValue::Text(text) => json!(text),
-                    widget_core::tooltip::TipValue::Partial { figure, reason } => envelope::cell(CellState::Partial, Some(json!(figure)), reasons.index(reason.as_str())),
+                    widget_core::tooltip::TipValue::Partial { figure, reason, bound } => envelope::cell(data::bound(*bound), Some(json!(figure)), reasons.index(reason.as_str())),
                     widget_core::tooltip::TipValue::NotRecorded(reason) => envelope::cell(CellState::NotRecorded, None, reasons.index(reason.as_str())),
                     widget_core::tooltip::TipValue::NotApplicable(reason) => envelope::cell(CellState::NotApplicable, None, reasons.index(reason.as_str())),
                     widget_core::tooltip::TipValue::Pending(reason) => envelope::cell(CellState::Pending, None, reasons.index(reason.as_str())),
