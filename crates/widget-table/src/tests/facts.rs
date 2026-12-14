@@ -398,7 +398,7 @@ fn what_is_only_painted_is_also_said() {
     assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
     let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
     assert!(parts.value.as_ref().is_some_and(|v| v.spoken.starts_with("Short, Not recorded; Over") && !v.spoken.contains("Shortages unread")), "a header part that was not recorded is said as missing data, never by its reason: {:?}", parts.value);
-    let scope = crate::layout::foot(&now, &TableState::default()).scope.map(|s| (s.text, s.note));
+    let scope = crate::layout::foot(&now, &TableState::default()).scope.map(|s| (s.text(), s.note));
     assert_eq!(scope, Some(("Counted at noon \u{b7} per day".to_owned(), Some("The game counts factories once a day, at noon.".to_owned()))), "the end note goes to the frame's foot, which speaks it, with the sorted column's unit, and its reason is the foot's note");
     let cx = kit.cx();
     let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
@@ -538,6 +538,7 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
             (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
         }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
+        (TipValue::List(list), Look::Figure | Look::Zero) if f.reason.is_none() => list.more > 0 || list.items.iter().any(|(item, _)| *item == f.unabbreviated || *item == f.drawn),
         (TipValue::Text(list), Look::Figure | Look::Zero) if f.reason.is_none() => {
             let counted = list.rsplit_once(" +").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
             list.split(", ").any(|item| {

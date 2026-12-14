@@ -273,7 +273,7 @@ fn country_chip(
     if crate::catalogue::header_replaces_country(&placement.view) {
         return None;
     }
-    let chip = |label: String, art| Some(widget_core::CountryChip { label, art, count: None, shown: None });
+    let chip = |label: String, art| Some(widget_core::CountryChip { label, art, count: None, shown: None, pinned: false });
     match catalogue.resolve_country(placement, followed, player).map(|resolved| resolved.bound) {
         Some(app_state::layout::BoundCountry::Following(tag)) => {
             let (name, art, present) = lookup(&tag);
@@ -281,7 +281,7 @@ fn country_chip(
         }
         Some(app_state::layout::BoundCountry::Pinned(tag)) => {
             let (name, art, present) = lookup(&tag);
-            if present { chip(format!("{name} · Pinned"), art) } else { chip(format!("{name} · Not at this date"), None) }
+            if present { Some(widget_core::CountryChip { pinned: true, ..chip(format!("{name} · Pinned"), art)? }) } else { chip(format!("{name} · Not at this date"), None) }
         }
         Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{tag} · Not at this date"), None),
         Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
@@ -312,7 +312,7 @@ impl Source {
             return None;
         }
         let (text, note) = dataset::counted::since_words(&widget_core::date::format_day(first));
-        Some(widget_core::frame::Scope { text, note: Some(note) })
+        Some(widget_core::frame::Scope::said(text).noted(Some(note)))
     }
 }
 

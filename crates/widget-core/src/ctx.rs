@@ -35,7 +35,7 @@ pub fn first_end(text: &str) -> Option<usize> {
 pub fn unique_ends<'t>(names: impl IntoIterator<Item = &'t str>) -> Vec<usize> {
     let names: Vec<&str> = names.into_iter().collect();
     let cuts = |name: &'t str| word_ends(name).into_iter().filter(move |&end| end < name.len()).chain(std::iter::once(name.len()));
-    let mut held: std::collections::HashMap<&str, u32> = std::collections::HashMap::with_capacity(names.len() * 2);
+    let mut held: std::collections::HashMap<&str, u32> = std::collections::HashMap::with_capacity(names.len());
     let mut seen = std::collections::HashSet::with_capacity(names.len());
     for &name in names.iter().filter(|&&name| seen.insert(name)) {
         for end in cuts(name) {

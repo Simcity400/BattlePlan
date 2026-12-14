@@ -266,7 +266,7 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
             }
             None => widget_models::bars::chosen_by(label),
         };
-        builder.foot(&format!("{foot} \u{b7} {}", spec.unit));
+        builder.foot([foot, widget_data::frame::Phrase::said(spec.unit)]);
     }
     builder.unit(spec.unit);
     if let Some(why) = &unranked {

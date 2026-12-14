@@ -1235,7 +1235,7 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     assert!(tip.rows.iter().any(|r| r.label == crate::facts::DURATION), "and how long it lasted: {:?}", tip.rows);
 
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
-    b.group("cw", text("Spanish Civil War")).sub(text("Won by Nationalist Spain \u{b7} 3 sides")).outcome(text("Won by Nationalist Spain"));
+    b.group("cw", text("Spanish Civil War")).sub(text("3 sides")).outcome(text("Won by Nationalist Spain"));
     b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY)).paint(Paint::Series(2));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 840.0, 200.0);
@@ -1249,16 +1249,23 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     }).collect();
     assert_eq!(texts.iter().filter(|t| t.contains("Won by")).count(), 1, "the row says its outcome once, in its outcome column, and its detail keeps the rest: {texts:?}");
     assert!(texts.iter().any(|t| t == "3 sides"), "{texts:?}");
-    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
-    let said: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
-    assert!(!said.contains(&crate::facts::OUTCOME), "an outcome its detail already says is said once: {said:?}");
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.group("cw", text("Spanish Civil War")).sub(text("Won by Nationalist Spain")).outcome(text("Won by Nationalist Spain"));
+    b.run("cw", "r", FIRST + 100 * DAY, Some(FIRST + 200 * DAY));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 840.0, 200.0);
+    let texts: Vec<String> = d.layout.placed(&RowKey::from("cw")).unwrap().head.iter().filter_map(|mk| match mk {
+        crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+        _ => None,
+    }).collect();
+    assert_eq!(texts.iter().filter(|t| t.contains("Won by")).count(), 1, "a detail that is the outcome itself is said once, in the outcome column: {texts:?}");
 }
 
 #[test]
 fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
     let kit = Kit::new();
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
-    b.lane("gold", text("Expand the Axis Gold Trade")).sub(text("Active since 22 May 1940"));
+    b.lane("gold", text("Widen the Coastal Salt Trade")).sub(text("Active since 22 May 1940"));
     b.run("gold", "r", FIRST + 100 * DAY, None).paint(Paint::Series(1));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 840.0, 300.0);
@@ -2180,7 +2187,7 @@ fn a_run_label_that_repeats_its_title_is_left_out_and_one_inside_a_bar_is_whole_
     assert!(said(d.layout.placed(&RowKey::from("spirit")).unwrap()).is_empty(), "a bar beside its lane's own name does not repeat it");
     assert_eq!(said(d.layout.placed(&RowKey::from("law")).unwrap()), ["Civilian Economy"], "a label that adds a name stays");
 
-    let label = "Expand the Axis Gold Trade";
+    let label = "Widen the Coastal Salt Trade";
     let mut b = TimelineBuilder::new(FIRST + 6 * YEAR, FIRST);
     b.lane("x", text("Spirit"));
     b.run("x", "long", FIRST, Some(FIRST + 5 * YEAR)).label(text("Long Spirit"));

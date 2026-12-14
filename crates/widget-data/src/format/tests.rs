@@ -570,6 +570,17 @@ fn thousands_separators_and_the_decimal_mark_stay_fixed_on_every_machine() {
     assert_eq!((grouped(999_u32), grouped(1_000_u32), grouped(u128::MAX).len()), ("999".to_owned(), "1,000".to_owned(), 51));
     assert_eq!((grouped_signed(-1_234_567_i64), grouped_signed(i128::MIN).chars().next()), ("\u{2212}1,234,567".to_owned(), Some(MINUS)));
     assert_eq!((counted(1_usize, "Day", "Days"), counted(0_usize, "Day", "Days"), counted(1.5, "Day", "Days")), ("1 Day".to_owned(), "0 Days".to_owned(), "1.5 Days".to_owned()));
+    let padded = format_shared(f(0.4), &Format::Amount, &set_forms(&[f(0.4), f(0.25)], &Format::Amount)[0]).unwrap();
+    assert_eq!(padded, "0.40");
+    assert!(same_figure(&padded, &shown(f(0.4), &Format::Amount)) && same_figure("40.0%", "40%") && same_figure("\u{2212}1,234.50", "\u{2212}1234.5"), "two figures this module printed for one value are the same figure: {padded}");
+    assert!(!same_figure("73.6K", "73,653") && !same_figure("12%", "12") && !same_figure("1.5K", "1.5M") && !same_figure("+3", "3"), "a shortened figure, another unit or another sign is not");
+    assert_eq!((format_padded(f(1.5), 2).unwrap(), format_padded(f(2.0), 2).unwrap()), ("1.50".to_owned(), "2.00".to_owned()), "a padded figure keeps every decimal it is asked for");
+    assert_eq!((format_ratio_padded(3, 2, 2).unwrap(), format_ratio_padded(1, 1_000_000, 2).unwrap().chars().next()), ("1.50".to_owned(), Some('<')), "a ratio is padded unless it is below its smallest step");
+    assert_eq!(format_points(f(12.5), &Format::RecordedPercent(1)).unwrap(), "12.5 pp", "a difference of percentages is in points");
+    assert_eq!(format_points(f(12.5), &Format::Decimal1).unwrap(), shown(f(12.5), &Format::Decimal1), "and any other figure is printed as it is");
+    assert!(prints_whole_share(1, 3) && prints_whole_share(0, 5) && prints_whole_share(5, 5) && !prints_whole_share(1, 1_000) && !prints_whole_share(999, 1_000), "a share prints whole unless it reads below 1% or above 99%");
+    assert_eq!(whole_percents(&[1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]), Some(vec![34, 33, 33]), "whole percents of a whole sum to 100, the largest remainder rounding up first");
+    assert_eq!(whole_percents(&[0.5, 0.25]), None, "parts that are not the whole are not rounded to it");
 }
 
 #[test]

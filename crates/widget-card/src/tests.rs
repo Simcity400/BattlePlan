@@ -577,7 +577,7 @@ fn a_list_of_one_leading_section_draws_no_head_and_its_count_goes_to_the_foot_an
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 400.0);
     assert!(d.layout.placed(&RowKey::from("spirits")).is_none(), "a sole leading section draws no head");
-    assert_eq!(Card::foot(&m, &CardState::default(), &kit.cx()).scope.map(|s| s.text).as_deref(), Some("2 National Spirits"), "its count goes to the foot");
+    assert_eq!(Card::foot(&m, &CardState::default(), &kit.cx()).scope.map(|s| s.text()).as_deref(), Some("2 National Spirits"), "its count goes to the foot");
     let folded = draw_with(&kit, &kit.cx(), &m, None, &CardState::default().toggled(&RowKey::from("spirits")), Rect::new(0.0, 0.0, 640.0, 400.0));
     assert!(folded.layout.placed(&RowKey::from("a")).is_some(), "with no head it cannot be folded away");
     let narrow = (150..=320).step_by(2).map(|w| draw(&kit, &m, w as f32, 400.0)).find(|n| n.layout.geo.date_short).expect("some width keeps only the short date");

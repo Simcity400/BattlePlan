@@ -502,7 +502,7 @@ fn a_log_scale_leaves_a_gap_at_zero_or_below_and_stays_logarithmic() {
     assert!(!at(H1936 + 30 * 24).has_value(), "and so does a negative value");
     assert!(at(H1936 + 35 * 24).has_value() && at(H1936 + 10 * 24).has_value());
     assert_eq!((crate::Scale::Log.point(0.0), crate::Scale::Log.point(100.0)), (None, Some(2.0)));
-    assert_eq!(crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text).as_deref(), Some(crate::layout::LOG_SCALE), "with no unit the foot still says the scale is logarithmic");
+    assert_eq!(crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text()).as_deref(), Some(crate::layout::LOG_SCALE), "with no unit the foot still says the scale is logarithmic");
 }
 
 const PART_LEFT: i32 = H1936 + 20 * 24;
@@ -2815,7 +2815,7 @@ fn share_end_labels_follow_the_column_they_label() {
     let printed: Vec<&str> = d.layout.labels.iter().map(|e| e.printed.as_str()).collect();
     assert_eq!(printed, ["75%", "25%"], "a share chart's end labels read each band's share");
     let foot = |m: &TimeChartModel| crate::layout::foot(m, &ChartState::default());
-    assert_eq!(foot(&share).scope.map(|s| s.text).as_deref(), Some("Share Of Factories"), "a share chart says what it is a share of in the foot");
+    assert_eq!(foot(&share).scope.map(|s| s.text()).as_deref(), Some("Share Of Factories"), "a share chart says what it is a share of in the foot");
     assert!(d.layout.legend.is_none(), "end labels name the bands, so no legend");
 
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Factories", Format::Integer);
@@ -4206,7 +4206,7 @@ fn a_share_names_every_state_it_drew_in_view_and_says_since_when_one_state_has_h
     for state in ["No Supply", "Strained", "In Supply"] {
         assert!(named.iter().any(|(n, _)| *n == state), "{state} drew in view and is named where the stack ends, at 0% if it holds none now: {named:?}");
     }
-    let scope = crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
+    let scope = crate::layout::foot(&m, &ChartState::default()).scope.map(|s| s.text()).unwrap_or_default();
     let since = widget_core::date::format_date(widget_core::date::clock(calm).unwrap());
     assert!(scope.ends_with(&format!("In Supply Since {since}")), "the foot says since when the whole has been in one state: {scope}");
     let mut b = TimeChartBuilder::share(H1936, end, "Supply health", Format::Integer);
@@ -4214,14 +4214,14 @@ fn a_share_names_every_state_it_drew_in_view_and_says_since_when_one_state_has_h
     b.line("strained", who("Strained", 1)).readings((0..2_000).map(|d| (H1936 + d * 24, known(if d < 400 { 3 + i64::from(d % 2) } else { 0 }))));
     b.line("in", who("In Supply", 2)).readings((0..2_000).map(|d| (H1936 + d * 24, known(if d < 400 { 6 + i64::from(d % 3) } else { 10 }))));
     let long = b.build().unwrap().into_model();
-    let scope = crate::layout::foot(&long, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
+    let scope = crate::layout::foot(&long, &ChartState::default()).scope.map(|s| s.text()).unwrap_or_default();
     assert!(scope.contains("In Supply Since"), "a long history whose early hours are folded into its prefix still says since when: {scope}");
     let mut b = TimeChartBuilder::share(H1936, end, "Supply health", Format::Integer);
     b.step().unit("Divisions");
     b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (end, known(1))]);
     b.line("in", who("In Supply", 2)).readings([(H1936, known(6)), (end, known(9))]);
     let mixed = b.build().unwrap().into_model();
-    let scope = crate::layout::foot(&mixed, &ChartState::default()).scope.map(|s| s.text).unwrap_or_default();
+    let scope = crate::layout::foot(&mixed, &ChartState::default()).scope.map(|s| s.text()).unwrap_or_default();
     assert!(!scope.contains("Since"), "a share that is not whole says no since: {scope}");
 
     let mut b = TimeChartBuilder::stacked(H1936, end, "Party Popularity", Format::Integer);

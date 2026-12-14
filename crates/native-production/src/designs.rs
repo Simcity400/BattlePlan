@@ -627,7 +627,6 @@ mod tests {
         let key = (u128::from(variant) << 32) | 1;
         let mut map = HashMap::from([(variant, BTreeSet::from([key]))]);
         let mut dirty = BTreeSet::new();
-        // When a module row moves to a new physical slot, the same key appears in both deleted and touched.
         apply_customisable_keys([key], [key], &mut map, &mut dirty);
         assert!(map.contains_key(&variant), "deleting before touching keeps the moved module key and Customisable = 1");
         assert!(map[&variant].contains(&key));

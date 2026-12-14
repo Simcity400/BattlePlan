@@ -1124,9 +1124,8 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         x += st.swatch_size + st.media_gap;
     }
     let heading = lane.kind == Kind::Heading;
-    let outcome_said = lane.outcome.filter(|_| geo.outcome.is_some()).and_then(TextValue::text).map(|t| t.as_str());
-    let beside: Option<TextValue> = lane.sub.and_then(TextValue::text).zip(outcome_said).and_then(|(s, o)| s.as_str().strip_prefix(o)?.strip_prefix(" \u{b7} ").and_then(|tail| widget_core::Text::new(tail).ok())).map(TextValue::Known);
-    let sub = beside.as_ref().or(lane.sub).filter(|s| outcome_said.is_none_or(|o| s.text().is_none_or(|t| t.as_str() != o)));
+    let outcome_said = lane.outcome.filter(|_| geo.outcome.is_some());
+    let sub = lane.sub.filter(|s| outcome_said.is_none_or(|o| o != *s));
     let two = !heading && !line.inline && sub.is_some() && !geo.compact && h > st.lane_height_compact;
     let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
     let sub_said = sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());

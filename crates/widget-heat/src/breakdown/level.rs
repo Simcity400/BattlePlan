@@ -266,7 +266,7 @@ pub fn spread(named: usize, steps: usize) -> Vec<u8> {
         _ if steps == 0 => None,
         0 | 1 => Some(i),
         _ if named >= steps => Some(i % steps),
-        _ => Some((i * (steps - 1) * 2 + (named - 1)) / ((named - 1) * 2)),
+        _ => Some(((i * (steps - 1)) as f64 / (named - 1) as f64).round() as usize),
     };
     (0..named).map_while(|i| pick(i).and_then(|s| u8::try_from(s).ok())).collect()
 }

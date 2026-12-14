@@ -3731,7 +3731,6 @@ fn scripted_active_idea_is_never_frozen_as_static_across_cache_rollover() {
     let name_col = state0.table.column("name").expect("name col");
     assert_eq!(state0.table.rows()[0].cells[name_col], Cell::Text(widget_data::TextValue::Known(widget_data::Text::new("Early Idea").unwrap())));
 
-    // Force independent rollover of the 8,192-entry static bucket in Resolved before hour 1.
     for i in 0..8_200u64 {
         let _ = facts.resolved.cells(native_politics::ideas::ACTIVE_IDEAS_STATIC_CACHE, &dataset::keyed::NameKey::Id(i), || Some(Vec::new()));
     }
@@ -3808,7 +3807,6 @@ fn leader_career_sparse_experience_update_decodes_only_changed_leader_and_flag_c
         );
     });
 
-    // Hour 2 changes KRR's country identity (flag/name) while UnitLeaders stays quiet.
     let mut facts = taken_up_facts();
     let mut ids = dataset::Identities::default();
     ids.known(0, 2);
@@ -3858,13 +3856,11 @@ fn leader_career_sparse_experience_update_decodes_only_changed_leader_and_flag_c
         ask.take(&mut answers).expect("take")
     };
 
-    // Hour 0 cold build.
     let _ = crate::back::take_resolve_one_calls();
     let (state0, cache0, _) = read_form(0).assemble_with_cache(&reader, RunId(0), None, &facts).expect("hour 0");
     assert_eq!(state0.table.len(), LEADERS * 3);
     assert!(!cache0.has_varying(), "leader rows rely on identity-edge guard and must not be marked varying");
 
-    // Hour 1: only 1 leader's experience changed. Must decode ONLY that 1 row, NOT all 64 leaders!
     let _ = crate::back::take_resolve_one_calls();
     let (state1, cache1, _) = read_form(1).assemble_incremental(&state0, cache0, 0, &reader, RunId(0), None, &facts).expect("hour 1 inc");
     let sparse_resolves = crate::back::take_resolve_one_calls();
@@ -3872,7 +3868,6 @@ fn leader_career_sparse_experience_update_decodes_only_changed_leader_and_flag_c
     let (fresh1, _) = read_form(1).assemble(&reader, RunId(0), None, &facts).expect("hour 1 fresh");
     assert_eq!(*state1, *fresh1, "incremental sparse leader update must match cold read");
 
-    // Hour 2: country flag changed in identities. Must rebuild and update every leader's flag!
     let (state2, _, _) = read_form(2).assemble_incremental(&state1, cache1, 1, &reader, RunId(0), None, &facts).expect("hour 2 inc");
     let (fresh2, _) = read_form(2).assemble(&reader, RunId(0), None, &facts).expect("hour 2 fresh");
     assert_eq!(*state2, *fresh2, "flag identity change must rebuild and match cold read");
@@ -3925,7 +3920,6 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
     let k1 = crate::chain::row_id("KRR:1");
     let k2 = crate::chain::row_id("KRR:2");
 
-    // Hour 0: both rows have valid ranks 1 and 2
     {
         let r = writer.run(run).unwrap();
         let a = r.state(t_attr).unwrap();
@@ -3947,7 +3941,6 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
     }
     writer.end_hour(run, 0).unwrap();
 
-    // Hour 1: row 1's rank becomes Absent (corrupt/missing) while row 1's payload stays unchanged, and row 2's rank moves to 3
     {
         let r = writer.run(run).unwrap();
         r.state(t_attr).unwrap().standing(Standing::Complete);
@@ -3961,8 +3954,6 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
     writer.end_hour(run, 1).unwrap();
     writer.finish_run(run).unwrap();
 
-    // Case 1b (N3 joined child): Run 1 joins from Run 0 at hour 0 (making by_key == true and Merged/Union view),
-    // with hour 0 valid and hour 1 setting k1's rank to Absent (rank-only change, local overriding parent's numeric rank).
     let run1 = RunId(1);
     writer.begin_run(run1, RunStart {
         first: 1,
@@ -4009,7 +4000,6 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
     let facts = taken_up_facts();
     let generation = recording::Generation::new(0);
 
-    // Case 1a: single run
     let line0 = reader.line(0, &recording::Choices::default()).expect("line0");
     let read_on = |line: &recording::Line, hour: i32| {
         let at = reader_at(&reader, line, hour);
@@ -4024,7 +4014,6 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
     assert!(fresh1.is_err(), "fresh read must refuse missing packed rank");
     assert!(inc1.is_err(), "incremental read must also refuse missing packed rank instead of reusing old rank");
 
-    // Case 1b (N3 joined child, by_key == true + Merged view): rank-only change to Absent must refuse like fresh read.
     let line1 = reader.line(1, &recording::Choices::default()).expect("line1");
     let (jstate1, jcache1, _) = read_on(&line1, 1).assemble_with_cache(&reader, run1, None, &facts).expect("joined hour 1 valid");
     let jfresh2 = read_on(&line1, 2).assemble(&reader, run1, None, &facts);
@@ -4032,7 +4021,6 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
     assert!(jfresh2.is_err(), "fresh joined read must refuse missing packed rank");
     assert!(jinc2.is_err(), "incremental joined (by_key) read must refuse missing packed rank instead of borrowing parent or skipping");
 
-    // Case 2 (N3 hidden live row): politics.active-ideas with a hidden idea whose rank turns Absent on hour 1.
     {
         use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
 
@@ -4084,7 +4072,6 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
             (ids.tables[0].0, ids.tables[1].0)
         };
         let icells: Vec<Cell> = ikept.iter().map(|_| Cell::Empty).collect();
-        // Look key: [Code(LOOK_ROW=1), Spelling(token), List([Spelling(slot)]), ...]
         let vis_nk = dataset::keyed::NameKey::List(vec![
             dataset::keyed::NameKey::Code(1),
             dataset::keyed::NameKey::Spelling(Arc::from("idea_vis")),

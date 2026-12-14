@@ -928,8 +928,6 @@ fn a_hidden_widget_asks_and_builds_nothing_and_shown_again_presents_what_it_kept
     page.update(&kit.cx(), &later, 1.0 / 60.0, Fades::NONE, |_, _| {});
     assert_eq!((page.panel(1).body(), page.panel(1).model().map(|m| m.hour)), (&Body::Picture, Some(701)), "shown again it presents what its source holds");
 
-    // Hidden across a theme revision change, then revealed while deferred under a zero budget:
-    // widget 1 keeps its held hour until its data turn, yet immediately repaints in the new style.
     let light_tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
     let light_cx = Ctx::new(&light_tokens, &kit.styles, &kit.text, 1);
     page.show(1, false);
@@ -1217,7 +1215,7 @@ fn presentation_sets_custom_title_measure_country_chip_and_zoom_without_dropping
     let presentation = dashboard_engine::Presentation {
         title: Some("Frontline Force".into()),
         icon: None,
-        country: Some(CountryChip { label: "Following".into(), art: None, count: None, shown: None }),
+        country: Some(CountryChip { label: "Following".into(), art: None, count: None, shown: None, pinned: false }),
         folded: Vec::new(),
         views: Some(ViewSwitch { icon: widget_core::Icon::ChartBars, label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], ids: Vec::new(), current: 0 }),
         measure: None,
@@ -1637,7 +1635,7 @@ fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_bo
     widget_frame::install();
     let kit = Kit::new();
     let cx = kit.cx();
-    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None, shown: None };
+    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None, count: None, shown: None, pinned: true };
     let mut drawn: std::collections::BTreeMap<(u32, Vec<u32>), Vec<String>> = std::collections::BTreeMap::new();
     for view in ::catalogue::views() {
         for country in [None, Some(chip.clone())] {
@@ -1888,7 +1886,6 @@ fn second_revision_install(rebound: bool) -> Vec<String> {
     for request in page.requests(&second) {
         page.deliver(Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_parts(800)) } });
     }
-    // Drive enough zero-budget frames to queue detached projections for all 3 widgets.
     for _ in 0..3 {
         page.update(&cx1, &second, 1.0 / 60.0, Fades::NONE, |_, _| {});
     }
@@ -2166,8 +2163,6 @@ fn deferred_widgets_restore_their_retained_picture_after_gpu_reset_during_playba
     assert!(patched.iter().all(|&bytes| bytes > 0), "every previously visible widget restores its scene on GPU replacement: {patched:?}");
     assert!((0..20).all(|i| !page.hosted(i).scene().is_unsent()), "every restored widget clears its unsent flag");
 
-    // Theme revision change during busy playback with zero budget (no GPU reset):
-    // finite budget still defers heavy data updates, while every deferred widget rebuilds and patches its held model.
     let light_tokens = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
     let light_cx = Ctx::new(&light_tokens, &kit.styles, &kit.text, 1);
     let restyle = clock(102.0, 24.0, true, 1);
@@ -2183,7 +2178,6 @@ fn deferred_widgets_restore_their_retained_picture_after_gpu_reset_during_playba
     assert_eq!(stats.deferred, 19, "remaining heavy widgets stay deferred for their data turn");
     assert!(restyle_patched.iter().all(|&bytes| bytes > 0), "every deferred widget repaints its held model in the new style: {restyle_patched:?}");
 
-    // On the very next frame at the same revision and zero budget, already-restyled deferred widgets do not rebuild again.
     let mut follow_patched = vec![0usize; 20];
     let follow = page.update_on(&light_cx, pool, &restyle, 1.0 / 60.0, Fades::NONE, |_| true, |i, patch| {
         follow_patched[i] += patch.bytes();

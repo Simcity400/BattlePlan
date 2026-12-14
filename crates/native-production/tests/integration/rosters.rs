@@ -794,7 +794,6 @@ fn a_lines_output_handed_the_parents_reading_of_the_load_hour_counts_it() {
 
 #[test]
 fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move() {
-    // 1) Finding 3: DesignStats creator link remap while holders stay fixed and another design's stats change.
     {
         let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
         let holders = [holder("KQA", 0, 0, KQA), holder("KQB", 1, 1, KQB)];
@@ -858,7 +857,6 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
         assert!(!h1.table.rows().iter().any(|r| r.key.as_str().starts_with(&format!("KQA#0/{CANNON}/"))), "old slot 0 rows for Cannon are gone");
     }
 
-    // 2) Finding 5: EquipmentDesigns & Organisations scripted organisation name updates at a new hour when inputs are quiet or another design changes.
     {
         struct YearScript;
         impl dataset::ScriptedSource for YearScript {
@@ -935,7 +933,6 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
         assert_eq!(cell(&stepped_orgs[&1], &format!("KQA#0/{FOUNDRY}"), NAME.key), &Cell::Text(TextValue::Known(Text::new("Foundry 1937").unwrap())), "scripted org name on organisations updates on quiet hour 1");
     }
 
-    // 3) Finding 6: Seeking back before expiry restores a policy cooldown on Organisations.
     {
         let day2 = 48;
         let day3 = 72;
@@ -968,7 +965,6 @@ fn review_regressions_creator_remap_scripted_org_cooldown_seek_and_module_move()
         let at_day3 = fold.state();
         assert!(matches!(cell(&at_day3, &format!("KQA#0/{FOUNDRY}"), organisations::COOLDOWN.key), Cell::Value(Value::NotApplicable(_))), "expired on day 3");
 
-        // Prepare a quiet, non-fresh hour at day2 (as Followed::step produces when seeking backward).
         let mut cursor2 = rec.cursor(0, organisations::DATASET.inputs);
         let _ = cursor2.at(day2 - 1, true);
         fold.hour(&cursor2.at(day2, false));

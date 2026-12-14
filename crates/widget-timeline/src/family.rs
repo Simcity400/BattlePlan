@@ -298,8 +298,8 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
         TimelineTarget::Lane(key) => {
             let title = lane.title();
             let detail = lane.sub.and_then(|sub| sub.text()).map(|text| text.as_str()).unwrap_or_default();
-            let says = |v: &TipValue, within: &str| matches!(v, TipValue::Text(s) | TipValue::Figure(s) if !s.is_empty() && within.contains(s.as_str()));
-            let mut rows: Vec<TipRow> = lane.tip_rows().into_iter().filter(|r| !(r.label == facts::DETAIL && says(&r.value, &title)) && !(r.label == facts::OUTCOME && says(&r.value, detail))).collect();
+            let titled = |v: &TipValue| matches!(v, TipValue::Text(s) | TipValue::Figure(s) if *s == title);
+            let mut rows: Vec<TipRow> = lane.tip_rows().into_iter().filter(|r| !(r.label == facts::DETAIL && titled(&r.value))).collect();
             let runs: Vec<facts::RunFacts<'_>> = l.index.runs(key).iter().filter_map(|k| model.runs.row(k).and_then(|r| facts::run(model, r))).collect();
             let first = runs.iter().map(|f| f.start).min();
             let last = if runs.iter().any(facts::RunFacts::ongoing) { None } else { runs.iter().filter_map(|f| f.end).max() };

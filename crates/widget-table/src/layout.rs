@@ -453,7 +453,7 @@ pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot 
 }
 
 fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> widget_core::frame::Foot {
-    use widget_core::frame::{Foot, Scope};
+    use widget_core::frame::{Foot, Phrase, Scope};
     let spec = model.spec();
     if model.is_empty() || crate::feed::of(model).is_some() {
         return Foot::total(spec.total.clone());
@@ -463,18 +463,11 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
     let sorted = effective.map(|(c, _)| usize::from(c));
     let lowest = effective.is_some_and(|(c, direction)| direction == Direction::Ascending && !model.look(usize::from(c)).kind.text_like());
     let (words, unit) = foot_words(model, rows, sorted, top, lowest);
-    let words = match &spec.end_note {
-        Some(_) if top != state.top.or(spec.top) => format!("{} \u{b7} {words}", counted_words(model, rows, top, lowest)),
-        _ => words,
-    };
-    let text = match unit.filter(|_| spec.total.is_none()) {
-        Some(unit) => format!("{words} \u{b7} {unit}"),
-        None => words,
-    };
-    let text = constant_facts(model, state).into_iter().fold(text, |text, fact| format!("{text} \u{b7} {fact}"));
+    let counted = spec.end_note.as_ref().filter(|_| top != state.top.or(spec.top)).map(|_| counted_words(model, rows, top, lowest));
+    let unit = unit.filter(|_| spec.total.is_none()).map(Phrase::said);
+    let phrases = counted.into_iter().chain([words]).chain(unit).chain(constant_facts(model, state).into_iter().map(Phrase::said));
     let note = spec.end_why.as_deref().filter(|_| spec.end_note.is_some()).map(str::to_owned);
-    let scope = Scope { text, note };
-    Foot { scope: Some(scope), total: spec.total.clone(), share: None, part: None, dash: None }
+    Foot { scope: Some(Scope::of(phrases).noted(note)), total: spec.total.clone(), all: None, share: None, part: None, dash: None }
 }
 
 fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
@@ -561,24 +554,24 @@ fn counted(model: &TableModel, row: usize) -> bool {
     true
 }
 
-pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>, lowest: bool) -> (String, Option<String>) {
+pub fn foot_words(model: &TableModel, rows: usize, sorted: Option<usize>, top: Option<u32>, lowest: bool) -> (widget_core::frame::Phrase, Option<String>) {
     let spec = model.spec();
     let unit = spec.foot_unit.clone().or_else(|| sorted.and_then(|c| model.look(c).unit.clone())).map(|u| u.to_string());
     if let Some(note) = &spec.end_note {
-        return (note.to_string(), unit);
+        return (widget_core::frame::Phrase::said(note.to_string()), unit);
     }
     (counted_words(model, rows, top, lowest), unit)
 }
 
-fn counted_words(model: &TableModel, rows: usize, top: Option<u32>, lowest: bool) -> String {
+fn counted_words(model: &TableModel, rows: usize, top: Option<u32>, lowest: bool) -> widget_core::frame::Phrase {
     let spec = model.spec();
     let country = crate::choices::country_column(model).is_some();
-    let (one, many) = match &spec.noun {
-        Some((one, many)) => (one.to_string(), many.to_string()),
-        None if country => (widget_core::frame::COUNTRIES.0.to_owned(), widget_core::frame::COUNTRIES.1.to_owned()),
-        None => ("Row".to_owned(), "Rows".to_owned()),
+    let nouns = match &spec.noun {
+        Some((one, many)) => (&**one, &**many),
+        None if country => widget_core::frame::COUNTRIES,
+        None => widget_core::frame::ROWS,
     };
-    widget_core::frame::counted_by(rows, top, (&one, &many), lowest)
+    widget_core::frame::Phrase::Count(widget_core::frame::Count::new(rows, top, nouns, lowest))
 }
 
 #[derive(Clone, Debug)]
@@ -2038,7 +2031,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         height,
         ghost,
         rank: l.rank,
-        tied: ranked(&g.order, line).starts_with('='),
+        tied: tied(&g.order, line),
         unranked: g.fit.rank_w > 0.0 && g.order.unranked.is_some() && l.level == 1 && !info.total,
         digits: g.digits,
         next_rank,
@@ -2060,10 +2053,15 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     }
 }
 
+fn tied(order: &Ordered, line: usize) -> bool {
+    let rank = order.lines[line].rank;
+    let shares = |at: Option<usize>| at.and_then(|k| order.lines.get(k)).is_some_and(|n| n.is_row() && n.level == 1 && n.rank == rank);
+    shares(line.checked_sub(1)) || shares(Some(line + 1))
+}
+
 pub(crate) fn ranked(order: &Ordered, line: usize) -> String {
     let rank = order.lines[line].rank;
-    let tied = |at: Option<usize>| at.and_then(|k| order.lines.get(k)).is_some_and(|n| n.is_row() && n.level == 1 && n.rank == rank);
-    if tied(line.checked_sub(1)) || tied(Some(line + 1)) { format!("={rank}") } else { rank.to_string() }
+    if tied(order, line) { format!("={rank}") } else { rank.to_string() }
 }
 
 fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
@@ -2231,7 +2229,7 @@ impl Families {
         let mut adds = vec![false; model.len()];
         for (row, p) in self.parent.iter().enumerate() {
             let Some(p) = *p else { continue };
-            if !adds[p] && self.shown[row] && (crate::model::INFO + 2..model.columns().len()).any(|column| telling(model, column) && !self.repeats(model, row, column)) {
+            if !adds[p] && self.shown[row] && (crate::model::INFO + 1 + 1..model.columns().len()).any(|column| telling(model, column) && !self.repeats(model, row, column)) {
                 adds[p] = true;
             }
         }

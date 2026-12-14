@@ -259,8 +259,8 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         }
         b.ordered_by(Head::Right);
         match options.count(TOP.name).filter(|_| chosen.is_empty()) {
-            Some(n) => b.counted_of(n, n).foot(&widget_models::bars::top_by(n, DEALT.label)),
-            None => b.foot(&widget_models::bars::chosen_by(DEALT.label)),
+            Some(n) => b.counted_of(n, n).foot([widget_models::bars::top_by(n, DEALT.label)]),
+            None => b.foot([widget_models::bars::chosen_by(DEALT.label)]),
         };
         b
     } else {

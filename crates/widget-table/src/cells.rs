@@ -72,7 +72,7 @@ fn fraction(bar: Option<&Value>, value: Option<&Value>, kind: Kind, scale: Optio
 fn progress_fill(bar: Option<&Value>, value: Option<&Value>) -> Option<f32> {
     match bar {
         Some(bar) => bar.measured().map(|x| (x.approx_f64() as f32).clamp(0.0, 1.0)),
-        None => value?.measured().map(|points| ((points.approx_f64() / 100.0) as f32).clamp(0.0, 1.0)),
+        None => value?.measured().map(|points| ((points.approx_f64() / widget_core::format::PERCENT_POINTS) as f32).clamp(0.0, 1.0)),
     }
 }
 
@@ -127,7 +127,7 @@ impl CellCx<'_, '_> {
             let forms = value.and_then(Value::measured).map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
             forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()).cloned().unwrap_or(column)
         };
-        self.partial |= !same_figure(&shown, &f.unabbreviated) && !same_figure(&shown, &f.exact);
+        self.partial |= !widget_core::format::same_figure(&shown, &f.unabbreviated) && !widget_core::format::same_figure(&shown, &f.exact);
         self.drawn_value = Some(shown.clone());
         let t = self.shape(&shown, role, None);
         let x = right - t.width;
@@ -302,18 +302,6 @@ impl CellCx<'_, '_> {
         let Shape::Figure(nf) = &next.shape else { return now };
         progress_fill(nf.bar, nf.value.value()).unwrap_or(now)
     }
-}
-
-fn same_figure(a: &str, b: &str) -> bool {
-    let bare = |s: &str| match s.split_once('.') {
-        Some((whole, fraction)) => {
-            let digits = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
-            let kept = fraction[..fraction.len() - digits.len()].trim_end_matches('0');
-            if kept.is_empty() { format!("{whole}{digits}") } else { format!("{whole}.{kept}{digits}") }
-        }
-        None => s.to_owned(),
-    };
-    a == b || bare(a) == bare(b)
 }
 
 fn spoken(cc: &CellCx<'_, '_>, printed: String, facts: &CellFacts<'_>) -> Spoken {
@@ -562,7 +550,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         let colour = cc.fill_tone(s.tone);
         let d = st.status_dot;
         let r = Rect::from_size(x, (cc.mid() - f32::midpoint(d, 0.0)).round(), d, d);
-        status_mark(&mut cc.marks, s.mark, r, colour, cc.cx.hairline() + cc.cx.hairline());
+        status_mark(&mut cc.marks, s.mark, r, colour, (cc.cx.hairline() + cc.cx.hairline(), cc.cx.styles.table.status_reach_ratio));
         x += d + st.status_gap;
     }
     let ink = match (who, status) {
@@ -619,7 +607,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     printed
 }
 
-pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colour: Color, stroke: f32) {
+pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colour: Color, (stroke, reach): (f32, f32)) {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
     let radius = f32::midpoint(r.width(), 0.0);
     let centre = r.centre();
@@ -645,7 +633,7 @@ pub(crate) fn status_mark(marks: &mut Vec<Mark>, mark: StatusMark, r: Rect, colo
         }
         StatusMark::Won | StatusMark::Lost => {
             let up = mark == StatusMark::Won;
-            let reach = r.height() * 0.9;
+            let reach = r.height() * reach;
             let apex = Point::new(centre.x, if up { centre.y - f32::midpoint(reach, 0.0) } else { centre.y + f32::midpoint(reach, 0.0) });
             let towards = if up { FRAC_PI_2 } else { -FRAC_PI_2 };
             marks.push(Mark::Sector { centre: apex, radius: reach, angles: (towards - FRAC_PI_6, towards + FRAC_PI_6), colour });
@@ -686,8 +674,9 @@ fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, wh
             }
         }
         None => {
-            let lines = cc.cx.wrap_clamped(&f.drawn, role, room, 2);
-            cc.partial |= noted || lines.iter().any(|l| l.truncated) || cc.cx.wrap_clamped(&f.drawn, role, room, 3).len() > 2;
+            let most = st.name_lines_count as usize;
+            let lines = cc.cx.wrap_clamped(&f.drawn, role, room, most);
+            cc.partial |= noted || lines.iter().any(|l| l.truncated) || cc.cx.wrap_clamped(&f.drawn, role, room, most + 1).len() > most;
             for (k, line) in lines.into_iter().enumerate() {
                 cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h * k as f32, name_h, &line)), text: line, ink });
             }

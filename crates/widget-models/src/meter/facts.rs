@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_data::format::{FormatOptions, Percent, format_share_value, format_text};
+use widget_data::format::{FormatOptions, format_share_value, format_text};
 use widget_data::model::{Cell, Table};
 use widget_data::tooltip::{TipRow, TipValue};
 use widget_data::value::{Bound, Reason};
@@ -338,13 +338,7 @@ impl Facts<'_> {
     }
 
     fn full_track(&self) -> bool {
-        let whole = match self.value.format() {
-            Format::Share => Fixed::integer(1),
-            Format::Progress | Format::RecordedPercent(_) | Format::WholePercent | Format::Percent2 => Fixed::integer(100),
-            Format::Number(n) if n.percent == Percent::Fraction => Fixed::integer(1),
-            Format::Number(n) if n.percent == Percent::Points => Fixed::integer(100),
-            _ => return false,
-        };
+        let Some(whole) = self.value.format().full() else { return false };
         self.max.value().exact() == Some(whole)
     }
 

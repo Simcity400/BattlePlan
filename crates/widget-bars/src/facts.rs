@@ -253,7 +253,7 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
     match &p.share {
         Some(s) if matches!(count.look, Look::Figure | Look::Zero) && matches!(s.text().look, Look::Figure | Look::Zero) => {
             let share = s.text();
-            let figure = if count.unabbreviated.ends_with('%') { share.unabbreviated.clone() } else { format!("{} ({})", count.unabbreviated, share.unabbreviated) };
+            let figure = if p.count.format().is_percent() { share.unabbreviated.clone() } else { format!("{} ({})", count.unabbreviated, share.unabbreviated) };
             let value = match count.reason.as_ref().or(share.reason.as_ref()) {
                 Some(reason) => TipValue::Partial { figure, reason: reason.clone(), bound: Bound::Partial },
                 None => TipValue::Figure(figure),

@@ -1474,7 +1474,7 @@ fn the_largest_part_leads_and_when_its_open_parts_fill_the_room_the_other_parts_
     let cx = kit.cx();
     let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
     b.title("Military Factory Spending").unit("IC").whole(known(1_000));
-    b.part("inf", plain("Infantry & Artillery Equipment"), known(260));
+    b.part("inf", plain("Rifle & Light Cannon Supplies"), known(260));
     for (i, v) in [86, 75, 29, 25, 22, 16, 7].into_iter().enumerate() {
         b.child("inf", &format!("i{i}"), plain(&format!("Infantry Kind {i}")), known(v));
     }

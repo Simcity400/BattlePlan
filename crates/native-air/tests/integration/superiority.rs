@@ -331,7 +331,7 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     assert_eq!(keys, ["8", "7"], "default mode is Per side and default order is Most contested first (region 8 310/290 before region 7 850/150)");
     let readout = per_side.rows.column(col::READOUT).unwrap();
     assert_eq!(per_side.spec.0.readout_header.as_deref(), Some("Superiority"));
-    assert_eq!(per_side.spec.0.foot.as_deref(), Some(format!("{} Regions \u{b7} Every Theatre", per_side.rows.len()).as_str()), "the foot says how many regions it lists and over which theatres");
+    assert_eq!(widget_data::frame::said(&per_side.spec.0.foot), format!("{} Regions \u{b7} Every Theatre", per_side.rows.len()), "the foot says how many regions it lists and over which theatres");
     assert_eq!(per_side.rows.cell(0, readout), &known("Contested"));
     assert_eq!(per_side.rows.cell(1, readout), &known("North Pact"), "a region held reads as the side that holds it");
     let f7_col = per_side.rows.column("part:f:7").expect("North Pact faction side part");

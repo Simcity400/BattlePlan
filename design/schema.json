@@ -222,6 +222,7 @@
  },
  "families": {
   "frame": [
+   "companionRatio",
    "headerHeight",
    "headerPadLeft",
    "headerPadRight",
@@ -435,6 +436,8 @@
    "tagInk"
   ],
   "table": [
+   "nameLinesCount",
+   "statusReachRatio",
    "rowHeight",
    "columnHeadHeight",
    "subjectHeadHeight",
@@ -1214,6 +1217,8 @@
    "litEdgeMark"
   ],
   "card": [
+   "heroRowsCount",
+   "heroSplitLeastCount",
    "padX",
    "padTop",
    "padBottom",
@@ -1382,6 +1387,8 @@
    "foldMotion"
   ],
   "upgrades": [
+   "ownedBadgeOverhangRatio",
+   "ownedCheckInsetRatio",
    "padX",
    "wideMin",
    "standardMin",
@@ -1462,6 +1469,12 @@
    "ringFill"
   ],
   "details": [
+   "titleLinesCount",
+   "subLinesCount",
+   "labelLinesCount",
+   "labelAboveLinesCount",
+   "valueLinesCount",
+   "noteLinesCount",
    "paneWidth",
    "paneLeastWidth",
    "paneLeastHeight",

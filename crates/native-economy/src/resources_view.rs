@@ -35,12 +35,13 @@ fn scaled(value: &Value) -> Option<i128> {
     }
 }
 
-fn summary(short: usize, unrecorded: usize) -> String {
+fn summary(short: usize, unrecorded: usize) -> Vec<widget_data::frame::Phrase> {
+    use widget_data::frame::Phrase;
     match (short, unrecorded) {
-        (0, 0) => "No Shortages".to_owned(),
-        (s, 0) => format!("{s} Short"),
-        (0, n) => format!("{n} Not Recorded"),
-        (s, n) => format!("{s} Short \u{b7} {n} Not Recorded"),
+        (0, 0) => vec![Phrase::said("No Shortages")],
+        (s, 0) => vec![Phrase::said(format!("{s} Short"))],
+        (0, n) => vec![Phrase::said(format!("{n} Not Recorded"))],
+        (s, n) => vec![Phrase::said(format!("{s} Short")), Phrase::said(format!("{n} Not Recorded"))],
     }
 }
 
@@ -103,7 +104,7 @@ fn resource_bars(options: &Options, state: &State, population: &Population, besi
     let net_fmt = Format::Number(NumberFormat::new(0).signed());
     let flow_fmt = Format::Number(NumberFormat::new(0));
     let mut b = BarsBuilder::net(hour, NET_HEAD, net_fmt.clone(), ("In/Day", "Out/Day"), flow_fmt);
-    b.unit(UNIT).name_header(RESOURCE_HEAD).bar_header(BALANCE_HEAD.0, BALANCE_HEAD.1).balance().foot(&summary(short, unrecorded));
+    b.unit(UNIT).name_header(RESOURCE_HEAD).bar_header(BALANCE_HEAD.0, BALANCE_HEAD.1).balance().foot(summary(short, unrecorded));
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }

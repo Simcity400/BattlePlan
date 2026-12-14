@@ -796,7 +796,7 @@ fn a_tree_aligns_its_rows_indents_children_past_their_parents_name_and_counts_wh
     assert_eq!(start("lone"), start("order"), "a row with no children keeps the chevron's slot, so it lines up with its expandable siblings");
     assert!(name("order/a") > name("order"), "a child starts right of its parent's name, past the parent's picture: {} vs {}", name("order/a"), name("order"));
     assert_eq!(name("old/a") - name("old"), name("order/a") - name("order"), "by the same step under every parent");
-    let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap().text;
+    let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap().text();
     assert!(foot.starts_with("4 Rows"), "the foot counts the order, the two rows the Obsolete heading holds and the lone row, not the heading: {foot}");
 }
 
@@ -944,7 +944,7 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     assert!(chooser.columns.iter().any(|c| &*c.label == "Soft Attack" && c.unrecorded), "Widget Settings says once that a column holding nothing is not recorded");
     assert!(!laid.contains(&column("Soft Attack")) && !d.layout.fit.hidden.contains(&column("Soft Attack")), "a column the recording holds for no row is not drawn as dashes");
     let foot = TableFamily::foot(&m, &state, &kit.cx()).scope.unwrap();
-    assert!(!foot.text.contains("Not Recorded"), "the foot carries no caveat for a column it does not draw: {foot:?}");
+    assert!(!foot.text().contains("Not Recorded"), "the foot carries no caveat for a column it does not draw: {foot:?}");
     let _ = unheld;
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).expect("a row with hidden columns has a card");
     assert!(!tip.rows.iter().any(|r| r.label == "Soft Attack"), "a row's hover leaves a folded column to Widget Settings, which already says it: {:?}", tip.rows);
@@ -1424,7 +1424,7 @@ fn a_cut_ranked_table_keeps_its_scope_and_followed_row_while_scrolling() {
     let st = &kit.styles.table;
     let three = st.column_head_height + 3.0 * crate::layout::row_height(&build(None), &Choices::default(), st);
     let seen = |m: &TableModel, d: &Drawn, s: &TableState| {
-        TableFamily::in_view(m, s, &d.layout).unwrap_or_else(|| TableFamily::foot(m, s, &kit.cx())).scope.map(|s| s.text)
+        TableFamily::in_view(m, s, &d.layout).unwrap_or_else(|| TableFamily::foot(m, s, &kit.cx())).scope.map(|s| s.text())
     };
     let state = TableState::default();
 
@@ -1612,7 +1612,7 @@ fn a_table_in_a_page_keeps_its_columns_at_their_content_and_a_top_n_shows_the_ro
     };
     let top = |n: u32| noted(n, None);
     let shown = |p: &widget_core::Panel<TableFamily>| p.layout().unwrap().placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count();
-    let said = |p: &widget_core::Panel<TableFamily>| p.foot().scope.as_ref().map(|scope| scope.text.clone());
+    let said = |p: &widget_core::Panel<TableFamily>| p.foot().scope.as_ref().map(widget_core::frame::Scope::text);
     let tile = laid(top(3), (560.0, 280.0));
     assert_eq!(shown(&tile), 3, "a tile shows the player's three");
     assert_eq!(said(&tile).as_deref(), Some("Top 3 Of 40 Countries"), "and its foot says the player's Top 3");
@@ -1665,7 +1665,7 @@ fn a_top_n_chip_says_the_count_the_table_draws_and_the_players_choice_stays_save
     };
     let chip = |size: (f32, f32)| {
         let mut p = table_panel();
-        p.set_frame(widget_core::FrameContent { title: "Ranking".into(), country: Some(widget_core::CountryChip { label: "Top 3".into(), art: None, count: Some(3), shown: None }), ..widget_core::FrameContent::default() });
+        p.set_frame(widget_core::FrameContent { title: "Ranking".into(), country: Some(widget_core::CountryChip { label: "Top 3".into(), art: None, count: Some(3), shown: None, pinned: false }), ..widget_core::FrameContent::default() });
         p.resize(size);
         p.set_model(widget_core::model::Valid::new(ranked.clone()).unwrap(), None);
         p.rebuild(&cx, Fades::NONE);
@@ -1698,7 +1698,7 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     };
     let mut p = laid(scoreboard(1, &[("AAA", "Arvenia", known(3), known(4))]));
     use widget_core::natural::{Pane, Plate, Reserve, Room};
-    let room = Room { area: (1600.0, 860.0), column_least: kit.styles.frame.tile_width, aspect: kit.styles.time_chart.max_aspect, lends: true, details: None, gap: kit.styles.frame.body_pad_top };
+    let room = Room { details: None, ..Room::of((1600.0, 860.0), true, kit.styles.frame.body_pad_top, &kit.styles) };
     let Some(plate @ Plate::Pane(reserve, Pane::Lent)) = p.plate(room) else { panic!("one row in a page lends the room it leaves: {:?}", p.plate(room)) };
     let (Reserve::Below(h) | Reserve::Beside(h)) = reserve;
     assert!(h > 400.0, "most of the page: {reserve:?}");
@@ -2150,7 +2150,7 @@ fn a_column_holding_one_value_on_every_row_is_not_drawn_and_its_fact_is_said_onc
     let drawn: Vec<usize> = d.layout.fit.cols.iter().map(|c| c.column).collect();
     assert!(!drawn.contains(&host.index()) && !drawn.contains(&crews.index()) && drawn.contains(&legitimacy.index()), "a column holding one value on every row is not drawn: {drawn:?}");
     assert!(d.layout.fit.hidden.is_empty(), "nor counted as waiting for room");
-    let said = crate::layout::foot(&m, &TableState::default()).scope.map(|s| s.text).unwrap_or_default();
+    let said = crate::layout::foot(&m, &TableState::default()).scope.map(|s| s.text()).unwrap_or_default();
     assert!(said.contains("\u{b7} Host United Kingdom"), "the foot says the value once: {said}");
     assert!(said.contains("\u{b7} Air Crews 0"), "a column of zeros is said once too, never dropped silently: {said}");
     assert!(said.contains("\u{b7} State Completed") && !drawn.contains(&state.index()), "a column the view keeps folds too when every row holds one value: {said}");
@@ -2786,7 +2786,7 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
     let unit = t.who("u", "Unit").keep().id();
     let event = t.status("e", "Result").keep().id();
     let places: Vec<_> = ["Province", "Front", "Army"].iter().enumerate().map(|(i, label)| t.text(&format!("p{i}"), label).id()).collect();
-    let rows = [("a", "62a División de Infantería", "Defender Won"), ("b", "Comandancia General de Baleares", "Attacker Won"), ("c", "1a División de Caballería", "Lost")];
+    let rows = [("a", "62a Columna de Arvenia Sur", "Defender Won"), ("b", "Comandancia General de Borvia", "Attacker Won"), ("c", "1a Columna de Jinetes", "Lost")];
     for (k, (key, name, word)) in rows.iter().enumerate() {
         let mut r = t.row(key).hour(60_823_000 - k as i32 * 400).at(date, 60_823_000 - k as i32 * 400).who(unit, Who::named(name).art(Art::new("unit:inf", "INF"))).status(event, Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain });
         for (i, &p) in places.iter().enumerate() {
@@ -2941,7 +2941,7 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and the reading still shows it as missing");
     assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
-    assert_eq!(foot.text.as_str(), "1 Row", "the foot carries no caveat for a column it does not draw");
+    assert_eq!(foot.text(), "1 Row", "the foot carries no caveat for a column it does not draw");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a partial figure has a card");
     assert!(!tip.rows.iter().any(|r| r.label == "Army"), "the row's card leaves to the foot what the foot already says");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
@@ -2979,7 +2979,7 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
-    assert_eq!(foot.text.as_str(), "1 Row", "a list the recording holds for no row leaves the foot without a caveat");
+    assert_eq!(foot.text(), "1 Row", "a list the recording holds for no row leaves the foot without a caveat");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r")));
@@ -5535,19 +5535,19 @@ fn a_name_cut_for_room_drops_its_note_first() {
 }
 
 #[test]
-fn a_pair_of_countries_under_an_arrow_head_reads_as_one_line_with_both_flags() {
+fn a_pair_of_countries_in_a_led_column_reads_as_one_line_with_both_flags() {
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
     let mut t = TableBuilder::new(1);
     let ship = t.text("ship", "Ship").id();
-    let pair = t.flags("pair", "Sunk By \u{2192} Owner").id();
+    let pair = t.flags("pair", "Sunk By \u{2192} Owner").led().id();
     let crowd = t.flags("crowd", "Countries").id();
     t.row("s").label(ship, "RSmg Serpente").flags(pair, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]).flags(crowd, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]);
     let m = t.build().unwrap().into_model();
-    let row = crate::family::pair_row(&crate::facts::compose(&m, 0, pair.index(), None)).expect("a two-country cell under an arrow head is a pair");
+    let row = crate::family::pair_row(&crate::facts::compose(&m, 0, pair.index(), None), m.look(pair.index()).led).expect("a two-country cell in a column its first flag leads is a pair");
     assert_eq!(row.value.printed().0, "United Kingdom \u{2192} Greater Italy");
     assert!(row.label.is_empty(), "the pair is its own line, with no label to push it onto a second one: {:?}", row.label);
     assert_eq!((row.art.map(|a| a.short.to_string()), row.pair_art.map(|a| a.short.to_string())), (Some("ENG".to_owned()), Some("ITA".to_owned())), "with each country's flag");
-    assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None)).is_none(), "a list under a plain head stays a list");
+    assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None), m.look(crowd.index()).led).is_none(), "a list in a plain flags column stays a list, whatever its head says");
 
     let mut t = TableBuilder::new(1);
     let giver = t.who("giver", "Giver").id();
@@ -5571,7 +5571,7 @@ fn a_feed_card_leaves_out_the_title_answer_and_hour_its_row_draws_whole() {
     let title = t.who(widget_models::table::feed::TITLE, "Event").id();
     let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
     let chosen = t.text(widget_models::table::feed::CHOSEN, "Chosen").id();
-    t.row("strike").hour(hour).who(title, Who::named("The Naval Faction Demands we Strike South")).who(actor, Who::named("Imperial Japan")).label(chosen, "Preparations must be made with haste!");
+    t.row("strike").hour(hour).who(title, Who::named("The Fleet Council Calls for a Southern Push")).who(actor, Who::named("Imperial Japan")).label(chosen, "Ready the fleet without any delay now!");
     let m = t.build().unwrap().into_model();
     let wide = draw(&kit, &m, None, &TableState::default(), body(1100.0, 300.0));
     let tip = tooltip(&m, &wide.layout, &TableTarget::Row(RowKey::from("strike"))).unwrap();
@@ -5773,7 +5773,7 @@ fn a_column_of_one_flag_a_row_names_each_country_whose_prefix_fits_row_by_row() 
     let side = t.flags("defender", "Defender").id();
     let score = t.figure("lost", "Lost", Format::Integer).keep().id();
     let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
-    t.row("a").label(date, "Teruel").flags(side, vec![flag("RDC", "Regional Defense Council of Aragon")]).value(score, known(10));
+    t.row("a").label(date, "Teruel").flags(side, vec![flag("RDC", "Provisional Council of North Arvenia")]).value(score, known(10));
     t.row("b").label(date, "Belchite").flags(side, vec![flag("KRR", "Korrlandmarchesvalleyunion")]).value(score, known(20));
     let m = t.build().unwrap().into_model();
     let named = |l: &TableLayout, key: &str| -> Vec<String> {
@@ -5787,7 +5787,7 @@ fn a_column_of_one_flag_a_row_names_each_country_whose_prefix_fits_row_by_row() 
     for w in (240..=900).step_by(20).map(|w| w as f32) {
         let l = draw(&kit, &m, None, &TableState::default(), body(w, 200.0)).layout;
         let (a, b) = (named(&l, "a"), named(&l, "b"));
-        assert!(a.iter().all(|t| widget_core::testing::beside_flag(t, "Regional Defense Council of Aragon")), "at {w} px a name beside its flag is whole or cut after a word: {a:?}");
+        assert!(a.iter().all(|t| widget_core::testing::beside_flag(t, "Provisional Council of North Arvenia")), "at {w} px a name beside its flag is whole or cut after a word: {a:?}");
         if a.iter().any(|t| t.ends_with('\u{2026}')) && b.is_empty() {
             cut += 1;
         }
@@ -5848,7 +5848,7 @@ fn a_ranked_foot_names_the_sort_it_shows() {
         t.row(&k).who(who, Who::named(&format!("Country {i}"))).value(s, known((40 - i) as i64)).country(&k);
     }
     let m = t.build().unwrap().into_model();
-    let said = |state: &TableState| TableFamily::foot(&m, state, &kit.cx()).scope.map(|s| s.text);
+    let said = |state: &TableState| TableFamily::foot(&m, state, &kit.cx()).scope.map(|s| s.text());
     assert_eq!(said(&TableState::default()).as_deref(), Some("Top 3 Of 40 Rows"));
     let lowest = TableState { sort: Some(("s".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(said(&lowest).as_deref(), Some("Lowest 3 Of 40 Rows"), "the smallest lead, so the foot never says Top (DC39)");

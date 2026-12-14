@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dataset::stat_panels::{HIGHER, NAME, ORDER, PANEL, PERCENT, STAT_PANELS};
-use widget_data::format::{NumberFormat, Percent, format_shown};
+use widget_data::format::{NumberFormat, Percent, format_points, format_shown};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Art, Fixed, Format, TextValue, Value};
 use widget_models::table::{Band, BarsMode, Figure, Subject, TableBuilder, TableModel, Tone, Who};
@@ -116,12 +116,10 @@ pub fn difference(value: &Value, baseline: &Value) -> Option<Fixed> {
 }
 
 pub fn signed(difference: Fixed, format: &Format) -> Option<String> {
-    let shown = format_shown(difference.abs().ok()?, format).ok()?;
-    let magnitude = shown.strip_suffix('%').map_or_else(|| shown.clone(), |points| format!("{points} {POINTS}"));
+    let magnitude = format_points(difference.abs().ok()?, format).ok()?;
     Some(if difference.is_negative() { format!("{MINUS}{magnitude}") } else { format!("+{magnitude}") })
 }
 
-const POINTS: &str = "pp";
 const NOTHING_TO_COMPARE: &str = "There is no other value to compare";
 
 pub fn tone(difference: Fixed, higher: Option<bool>) -> Tone {

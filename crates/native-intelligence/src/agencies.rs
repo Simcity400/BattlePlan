@@ -187,12 +187,7 @@ const LEVEL_DECIMALS: u8 = 2;
 pub(crate) fn displayed_level(cell: &Cell) -> Option<Cell> {
     let Cell::Text(TextValue::Known(text)) = cell else { return None };
     let value = Fixed::parse(text.as_str()).ok()?;
-    let cut = widget_data::format::format_shown(value, &Format::Number(widget_data::NumberFormat::new(LEVEL_DECIMALS))).ok()?;
-    let places = cut.split_once('.').map_or(0, |(_, decimals)| decimals.len());
-    let shown = match places {
-        0 => format!("{cut}.{}", "0".repeat(usize::from(LEVEL_DECIMALS))),
-        n => format!("{cut}{}", "0".repeat(usize::from(LEVEL_DECIMALS).saturating_sub(n))),
-    };
+    let shown = widget_data::format::format_padded(value, LEVEL_DECIMALS).ok()?;
     if shown == text.as_str() {
         return None;
     }

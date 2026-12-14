@@ -1,5 +1,6 @@
 {
  "frame": {
+  "companionRatio": 0.33333334,
   "headerHeight": 44,
   "headerPadLeft": 14,
   "headerPadRight": 8,
@@ -305,6 +306,8 @@
   "tagInk": "text-primary"
  },
  "table": {
+  "nameLinesCount": 2,
+  "statusReachRatio": 0.9,
   "rowHeight": {
    "compact": 22,
    "normal": 24,
@@ -1548,6 +1551,8 @@
   }
  },
  "card": {
+  "heroRowsCount": 2,
+  "heroSplitLeastCount": 4,
   "padX": 2,
   "padTop": 3,
   "padBottom": 8,
@@ -1863,6 +1868,8 @@
   "itemDivider": "hairline"
  },
  "upgrades": {
+  "ownedBadgeOverhangRatio": 0.2,
+  "ownedCheckInsetRatio": 0.2,
   "padX": 4,
   "wideMin": 600,
   "standardMin": 330,
@@ -1943,6 +1950,12 @@
   "ringFill": {"role": "accent", "on": ["panel", "hoverBand"]}
  },
  "details": {
+  "titleLinesCount": 3,
+  "subLinesCount": 2,
+  "labelLinesCount": 3,
+  "labelAboveLinesCount": 2,
+  "valueLinesCount": 4,
+  "noteLinesCount": 3,
   "paneWidth": 360,
   "paneLeastWidth": 280,
   "paneLeastHeight": 140,

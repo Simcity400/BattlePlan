@@ -327,12 +327,11 @@ fn drawn_texts(layout: &BreakdownLayout, s: &Shown) -> Vec<String> {
     let piece = &s.piece;
     let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return Vec::new() };
     let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
-    let value = row.marks.iter().find_map(|m| match m {
-        Mark::Said { value, .. } => Some(value.as_str()),
+    let amount = row.marks.iter().find_map(|m| match m {
+        Mark::Said { amount, .. } => Some(amount.clone()),
         _ => None,
     });
     let share = layout::share_drawn(s);
-    let amount = value.map(|said| share.as_deref().and_then(|share| said.strip_suffix(share)).map_or(said, str::trim_end).to_owned());
     [drew("name").then(|| s.name.clone()), amount.filter(|_| drew("amount")), share.filter(|_| drew("share"))].into_iter().flatten().collect()
 }
 
@@ -408,7 +407,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 rows.push(row);
             }
             if !rest.is_empty() {
-                rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::Text(rest.join(", "))) });
+                rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::List(widget_core::tooltip::Listed::of(rest))) });
             }
             let said = notes(model, s);
             let art = layout::art_of_row(model, s);

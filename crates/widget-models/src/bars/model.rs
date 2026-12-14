@@ -83,7 +83,7 @@ pub struct BarsSpec {
     pub bar_header: Option<(Arc<str>, Arc<str>)>,
     pub ratio: Option<(RatioTone, u8)>,
     pub order: Option<Head>,
-    pub foot: Option<Arc<str>>,
+    pub foot: Vec<widget_data::frame::Phrase>,
     pub balance: bool,
     pub tracks: bool,
     pub drill: Option<widget_data::Drillable>,
@@ -534,7 +534,7 @@ impl BarsBuilder {
                 bar_header: None,
                 ratio: None,
                 order: None,
-                foot: None,
+                foot: Vec::new(),
                 balance: false,
                 tracks: false,
                 drill: None,
@@ -831,8 +831,8 @@ impl BarsBuilder {
         self
     }
 
-    pub fn foot(&mut self, text: &str) -> &mut Self {
-        self.spec.foot = Some(text.into());
+    pub fn foot(&mut self, phrases: impl IntoIterator<Item = widget_data::frame::Phrase>) -> &mut Self {
+        self.spec.foot = phrases.into_iter().collect();
         self
     }
 
@@ -1108,7 +1108,7 @@ impl Codec for BarsSpec {
             w.u8(*decimals);
         });
         w.opt(&self.order, |w, h| w.u8(tag_of(HEADS, h)));
-        w.opt(&self.foot, |w, s| w.str(s));
+        w.list(&self.foot, |w, phrase| phrase.encode(w));
         w.bool(self.balance);
         w.bool(self.tracks);
         w.opt(&self.drill, |w, d| d.encode(w));
@@ -1164,7 +1164,7 @@ impl Codec for BarsSpec {
         let bar_header = r.opt(|r| Ok((r.str()?, r.str()?)))?;
         let ratio = r.opt(|r| Ok((of_tag(TONES, r.u8()?)?, r.u8()?)))?;
         let order = r.opt(|r| of_tag(HEADS, r.u8()?))?;
-        let foot = r.opt(Reader::str)?;
+        let foot = r.list(widget_data::frame::Phrase::decode)?;
         let balance = r.bool()?;
         let tracks = r.bool()?;
         let drill = r.opt(widget_data::Drillable::decode)?;
