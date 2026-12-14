@@ -945,8 +945,7 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
     assert!(chooser.columns.iter().any(|c| &*c.label == "Soft Attack" && c.unrecorded), "Widget Settings says once that a column holding nothing is not recorded");
     assert!(!laid.contains(&column("Soft Attack")) && !d.layout.fit.hidden.contains(&column("Soft Attack")), "a column the recording holds for no row is not drawn as dashes");
     let foot = TableFamily::foot(&m, &state, &kit.cx()).scope.unwrap();
-    assert!(!foot.text().contains("Not Recorded"), "the foot carries no caveat for a column it does not draw: {foot:?}");
-    let _ = unheld;
+    assert!(!foot.text().contains("Not Recorded") && !foot.text().contains(unheld), "the foot never says a column is missing: {foot:?}");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).expect("a row with hidden columns has a card");
     assert!(!tip.rows.iter().any(|r| r.label == "Soft Attack"), "a row's hover leaves a folded column to Widget Settings, which already says it: {:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == "Cooldown" && matches!(&r.value, TipValue::NotApplicable(why) if why.as_str() == "Not on cooldown")), "and a hidden column's that does not apply: {:?}", tip.rows);
@@ -957,64 +956,36 @@ fn a_reading_that_does_not_apply_says_its_columns_word_and_a_column_holding_noth
 }
 
 #[test]
-fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_gaps_and_hours_read_in_part() {
+fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_gaps() {
     let kit = Kit::new();
     let day = cells::hours_per_day();
     let base = 60_759_360;
     let events = [("e1", base, "GER", "War declared", false), ("e2", base + 2, "ITA", "Joins", false), ("e3", base + day * 3, "FRA", "Falls", false), ("e4", base + day * 3 + 1, "GER", "Live", true)];
     let mut m = event_feed(base + day * 4, &events);
     let mut spec = m.spec().clone();
-    let blind = "Division events were read in part at this hour";
-    spec.gaps = vec![
-        model::Gap { first: base + day, last: base + day + 5, kind: widget_core::model::Darkness::Gap, reason: reason("Collector stopped") },
-        model::Gap { first: base + day * 2, last: base + day * 2, kind: widget_core::model::Darkness::Blind, reason: reason(blind) },
-    ]
-    .into();
+    spec.gaps = vec![model::Gap { first: base + day, last: base + day + 5, kind: widget_core::model::Darkness::Gap, reason: reason("Collector stopped") }].into();
     m.spec.0 = spec;
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 600.0));
     let order: Vec<LineId> = d.layout.placed.iter().map(|p| p.id.clone()).collect();
     let row = |k: &str| LineId::Row(RowKey::from(k));
-    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap { pane: 0, first: base + day * 2 }, LineId::Gap { pane: 0, first: base + day }, row("e2"), row("e1")]);
+    assert_eq!(order, [row("e4"), row("e3"), LineId::Gap { pane: 0, first: base + day }, row("e2"), row("e1")]);
     let date = |k: &str| d.layout.placed(&RowKey::from(k)).unwrap().cells().find(|c| c.column == 1).cloned().unwrap();
     let reading = TableFamily::drawn(&m, &d.layout);
     let drew_date = |k: &str| reading.iter().any(|x| &*x.subject == k && x.fact == "date");
     assert!(drew_date("e2") && drew_date("e1"), "a repeated day is printed again, in quieter ink, so no date cell is blank");
     assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
-    let gap = &d.layout.placed[3];
-    assert!(gap.name.starts_with("Recording Gap · ") && !gap.name.contains("Collector stopped"), "{}", gap.name);
+    let gap = &d.layout.placed[2];
+    assert!(gap.name.starts_with(&format!("{} \u{b7} ", widget_core::body::STATE_NOT_RECORDED)) && !gap.name.contains("Collector stopped"), "a genuine gap says Not Recorded and its span, never why: {}", gap.name);
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
-    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording Gap", None));
-    let part = &d.layout.placed[2];
-    assert_eq!(part.name, format!("Part Not Recorded · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 2 }).unwrap();
-    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Part Not Recorded", Some(blind)), "its hover gives the reason");
-    assert!(part.height < d.layout.panes[0].geo.base && part.height < gap.height, "an hour read in part is a thin marker between rows, never a row of its own: {} against {}", part.height, d.layout.panes[0].geo.base);
+    assert_eq!(tip.title.as_str(), widget_core::body::STATE_NOT_RECORDED);
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
 
-    let mut loads = m;
-    let mut spec = loads.spec().clone();
-    spec.gaps = (1..=4).map(|k| model::Gap { first: base + day * 3 + 2 + k * 2, last: base + day * 3 + 2 + k * 2, kind: widget_core::model::Darkness::Load, reason: reason(blind) }).collect::<Vec<_>>().into();
-    loads.spec.0 = spec;
-    let d = draw(&kit, &loads, None, &TableState::default(), body(700.0, 600.0));
-    let kinds: Vec<&LineId> = d.layout.placed.iter().map(|p| &p.id).collect();
-    assert_eq!(kinds, [&row("e4"), &LineId::Gap { pane: 0, first: base + day * 3 + 10 }, &row("e3"), &row("e2"), &row("e1")], "save loads with no event between them are one marker, in date order");
-    let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Save Loaded \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
-    let tip = tooltip(&loads, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 3 + 10 }).unwrap();
-    assert_eq!((tip.title.as_str(), tip.rows.len(), tip.note.as_deref()), ("Save Loaded", 4, Some(blind)), "its hover lists each load and says the reason once");
-    assert!(marker.height < d.layout.panes[0].geo.base, "a save load is a thin marker between rows");
-
-    let mut mixed = loads;
-    let mut spec = mixed.spec().clone();
-    let mut gaps = spec.gaps.to_vec();
-    gaps[0].kind = widget_core::model::Darkness::Blind;
-    spec.gaps = gaps.into();
-    mixed.spec.0 = spec;
-    let d = draw(&kit, &mixed, None, &TableState::default(), body(700.0, 600.0));
-    let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Part Not Recorded \u{b7} "), "a marker that is not every time a save load says part not recorded, once, with its span: {}", marker.name);
+    let mut b = TableBuilder::log(base + day * 4, None);
+    b.gap(base + day * 2, base + day * 2, widget_core::model::Darkness::Blind, reason("Division events were read in part at this hour"));
+    b.gap(base + day * 3, base + day * 3, widget_core::model::Darkness::Load, reason("A save was loaded"));
+    assert!(b.build().unwrap().spec().gaps.is_empty(), "an hour read in part and a save load are no gap and draw no marker");
 }
 
 #[test]
@@ -1140,46 +1111,20 @@ fn the_mirror_is_a_real_table_with_headers_rows_and_cells_that_speak_their_hour(
 }
 
 #[test]
-fn a_table_says_part_not_recorded_for_the_rows_it_shows_and_not_for_those_its_top_leaves_out() {
+fn a_table_foot_never_says_a_figure_is_partial_or_missing() {
     let kit = Kit::new();
     let gaps = "Losses in hours the recording missed are not counted";
     let bound = |v: i64| Value::partial(Fixed::integer(i128::from(v)), reason(gaps), Bound::AtLeast);
-    let table = |sov: Value, ger: Value, top: Option<u32>| {
-        let mut m = scoreboard(1, &[("SOV", "Soviet Union", known(30), sov), ("GER", "German Reich", known(20), ger)]);
-        m.spec.0.top = top;
-        m
-    };
-    let status = |m: &TableModel, state: &TableState| {
-        let d = draw(&kit, m, None, state, body(500.0, 300.0));
-        let foot = TableFamily::in_view(m, state, &d.layout).unwrap_or_default();
-        (foot.part.or_else(|| TableFamily::part_not_recorded(m)), foot.dash.or_else(|| TableFamily::not_recorded(m)))
-    };
-    let decided = |model: &TableModel| status(model, &TableState::default());
-    assert_eq!(decided(&table(known(1), known(2), None)), (None, None), "whole figures say nothing");
-    assert_eq!(decided(&table(known(1), bound(2), None)).0.as_deref(), Some(gaps));
     let unread = "This country's losses were not recorded at this hour";
     let dash = || Value::NotRecorded(reason(unread));
-    assert_eq!(decided(&table(known(1), dash(), None)).1.as_deref(), Some(unread), "a dash in a row is keyed in the foot with its reason");
-    assert_eq!(decided(&table(dash(), dash(), None)).1, None, "a column of dashes is said by its own foot words, never keyed again");
-    assert_eq!(decided(&table(known(1), bound(2), None)).1, None, "a lower bound is no dash");
-    let hidden = TableState { choices: std::sync::Arc::new(Choices::default().shown_as(&"divisions".into(), false, false)), ..Default::default() };
-    let missing = table(bound(1), dash(), None);
-    assert_eq!(status(&missing, &hidden), (None, None), "a hidden column adds no warnings to the picture");
-    let (part, missing) = decided(&missing);
-    assert_eq!((part.as_deref(), missing.as_deref()), (Some(gaps), Some(unread)), "revealing that column brings back both reasons");
-    let unread_part = "The country this decision names was not recorded";
-    let mut t = TableBuilder::log(1, None);
-    let decision = t.text("decision", "Decision").id();
-    t.row("d1").text(decision, TextValue::Partial { text: Text::new("Eliminate \u{2039}adjective\u{203a} Guerrillas").unwrap(), reason: reason(unread_part), bound: Bound::Partial });
-    let decisions = t.build().unwrap().into_model();
-    assert_eq!(decided(&decisions).0.as_deref(), Some(unread_part), "a text read in part is said in the foot like a figure read in part");
-    let mut t = TableBuilder::log(1, None);
-    let named = t.who("decision", "Decision").id();
-    t.row("d1").who(named, Who::new(TextValue::Partial { text: Text::new("Eliminate \u{2039}name\u{203a} Guerrillas").unwrap(), reason: reason(unread_part), bound: Bound::Partial }));
-    assert_eq!(decided(&t.build().unwrap().into_model()).0.as_deref(), Some(unread_part), "and so is a name read in part");
-    let left_out = table(known(1), bound(2), Some(1));
-    assert_eq!(decided(&left_out).0, None, "the rows the top keeps decide, so a lower bound it leaves out is omitted");
-    assert_eq!(decided(&table(bound(1), known(2), Some(1))).0.as_deref(), Some(gaps), "and one it keeps is said");
+    for (sov, ger) in [(known(1), known(2)), (known(1), bound(2)), (known(1), dash()), (dash(), dash()), (bound(1), dash())] {
+        let mut m = scoreboard(1, &[("SOV", "Soviet Union", known(30), sov), ("GER", "German Reich", known(20), ger)]);
+        m.spec.0.top = None;
+        let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 300.0));
+        let foot = TableFamily::in_view(&m, &TableState::default(), &d.layout).unwrap_or_else(|| TableFamily::foot(&m, &TableState::default(), &kit.cx()));
+        let said = foot.scope.map(|s| s.text()).unwrap_or_default();
+        assert!(!said.contains("Not Recorded") && !said.contains(gaps) && !said.contains(unread), "{said}");
+    }
 }
 
 #[test]
@@ -1310,8 +1255,8 @@ fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
     let p = &d.layout.placed[0];
     assert!(texts(p).iter().any(|t| t.starts_with('\u{2026}')), "{:?}", texts(p));
     assert_eq!(p.name, "Loading");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).expect("the card gives the reason the row cannot show");
-    assert_eq!(tip.rows.iter().map(|r| &r.value).collect::<Vec<_>>(), [&TipValue::Pending(label("Identity loading"))], "the name is listed as loading, and the value the row shows whole is not repeated");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X")));
+    assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| !r.value.printed().0.contains("Identity loading"))), "the card never gives the loading reason");
 }
 
 #[test]
@@ -1479,7 +1424,7 @@ fn a_cut_ranked_table_keeps_its_scope_and_followed_row_while_scrolling() {
     assert!(cut.picture_rect().unwrap().height() > with_footer);
     let scope = cut.semantics().into_iter().find(|n| n.name == "1,500 Countries").expect("the title still exposes the count");
     cut.pointer_move(&cx, scope.bounds.centre());
-    assert_eq!(cut.tooltip().and_then(|tip| tip.note).as_deref(), Some("1,500 Countries"));
+    assert_eq!(cut.tooltip().and_then(|tip| tip.sub).as_deref(), Some("1,500 Countries"));
     cut.set_footers(true);
     cut.rebuild(&cx, Fades::NONE);
     assert_eq!(cut.picture_rect().unwrap().height(), with_footer);
@@ -1772,14 +1717,14 @@ fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
         let row = d.layout.placed.iter().find(|p| p.key.as_str() == "rest").expect("the band row shows");
         let said = row.scrolled.iter().find_map(|(_, mark)| if let Mark::Text { text, .. } = mark { Some(glyphs(text)) } else { None }).expect("the band says something");
         let shown: Vec<&str> = said.split(" \u{b7} ").collect();
-        assert_eq!(shown[0], "Not recorded", "{width}: {said}");
+        assert_eq!(shown[0], widget_core::missing::DASH, "{width}: {said}");
         let listed = &shown[1..];
         let (named, more) = match listed.last() {
             Some(last) if last.ends_with(" More") => (&listed[..listed.len() - 1], Some(*last)),
             _ => (listed, None),
         };
         assert!(named.iter().all(|n| names.contains(n)), "{width}: every stat it names is whole: {said}");
-        if said == widget_core::missing::NOT_RECORDED {
+        if said == widget_core::missing::DASH {
             continue;
         }
         assert_eq!(more.map(String::from), (named.len() < names.len()).then(|| format!("{} More", names.len() - named.len())), "{width}: the stats it leaves out are counted, or the band too narrow for a count says Not recorded alone: {said}");
@@ -2953,15 +2898,15 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
     assert!(p.cells().all(|c| c.column != army.index()) && !texts(p).iter().any(|t| t.contains("42")), "a column declared not recorded never draws a supplied figure, nor a column of dashes");
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and the reading still shows it as missing");
-    assert_eq!(exact_text(&m, 0, army.index()), "Not recorded");
+    assert_eq!(exact_text(&m, 0, army.index()), widget_core::missing::DASH);
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
-    assert_eq!(foot.text(), "1 Row", "the foot carries no caveat for a column it does not draw");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a partial figure has a card");
-    assert!(!tip.rows.iter().any(|r| r.label == "Army"), "the row's card leaves to the foot what the foot already says");
+    assert_eq!(foot.text(), "1 Row", "the foot says nothing about the missing column");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
+    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
-    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into(), bound: Bound::Partial }), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Figure("7".into())), "a partial figure is its plain number in the hover: {:?}", tip.rows);
     assert!(!reading.iter().any(|x| x.fact.starts_with("head")), "a column header carries no qualification mark");
 }
 
@@ -2993,11 +2938,11 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
-    assert_eq!(foot.text(), "1 Row", "a list the recording holds for no row leaves the foot without a caveat");
+    assert_eq!(foot.text(), "1 Row", "a list the recording holds for no row is not said in the foot");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
-    assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded");
-    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r")));
-    assert!(tip.is_none_or(|tip| !tip.rows.iter().any(|r| r.label == "Allies")), "and the row's card leaves it to the foot");
+    assert_eq!(exact_text(&m, 0, allies.index()), widget_core::missing::DASH);
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).expect("a row with a missing list has a card");
+    assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let v = t.figure("v", "Value", Format::Integer).id();
@@ -3259,7 +3204,7 @@ fn a_grouped_table_with_a_recording_gap_says_so_above_its_groups() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
     assert!(!d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap), "groups are not one time order, so no gap line goes among them");
-    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.starts_with("Recording Gap · ") && !n.2.contains("Collector stopped")), "the table marks the gap with its dates and no reason");
+    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.starts_with(&format!("{} \u{b7} ", widget_core::body::STATE_NOT_RECORDED)) && !n.2.contains("Collector stopped")), "the table marks the gap with its dates and no reason");
     assert!(d.layout.placed.iter().any(|p| p.kind == PlacedKind::Group));
 }
 
@@ -3313,14 +3258,14 @@ fn a_keyed_table_without_an_initial_sort_sorts_on_a_header_click() {
     let mut t = TableBuilder::new(1);
     let name = t.who("c", "Country").id();
     let v = t.figure("v", "Value", Format::Integer).id();
-    let defined = t.figure("d", "Factories", Format::Integer).hint("Factories available after damage and other commitments").id();
+    let defined = t.figure("d", "Factories", Format::Integer).id();
     t.row("a").who(name, Who::named("A")).value(v, known(1)).value(defined, known(2));
     t.row("b").who(name, Who::named("B")).value(v, known(5)).value(defined, known(3));
     let m = t.build().unwrap().into_model();
     assert_eq!(sorted_names(&m, &TableState::default()), ["a", "b"], "insertion order until the first click");
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 300.0));
     assert!(tooltip(&m, &d.layout, &TableTarget::Head("c".into())).is_none() && tooltip(&m, &d.layout, &TableTarget::Head("v".into())).is_none(), "a head shown whole with no definition has no tooltip repeating it");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Head("d".into())).is_some_and(|tip| tip.note.is_some()), "a head's tooltip gives its definition");
+    assert!(tooltip(&m, &d.layout, &TableTarget::Head("d".into())).is_none(), "a head shown whole has no definition to explain");
     let head = d.layout.heads.iter().find(|h| h.column == v.index()).unwrap();
     assert!(head.sortable);
     let target = TableTarget::Head("v".into());
@@ -4815,7 +4760,7 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
     let d = draw(&kit, &m, None, &by_score, body(700.0, 400.0));
     assert_eq!(kinds(&d), ["e2", "e3", "e1"], "a gap is not placed among rows that are not in time order");
     assert_eq!(d.layout.order.unplaced, [0], "the missing span is said once for the table");
-    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.starts_with("Recording Gap · ")), "and spoken");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.starts_with(&format!("{} \u{b7} ", widget_core::body::STATE_NOT_RECORDED))), "and spoken");
 
     let m = dated(base + day * 3, &[("e1", base, 1), ("e2", base, 3), ("e3", base + day * 2, 2), ("e4", base + day * 2, 2)], true);
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
@@ -5060,30 +5005,6 @@ fn reusing_placed_lines_from_a_disjoint_window_costs_linear_probes() {
     assert_eq!(pool.probes, n, "a window that did not move is one probe a line");
 }
 
-
-#[test]
-fn a_repeated_column_heading_anchors_in_the_hovered_pane() {
-    let kit = Kit::new();
-    let cx = kit.cx();
-    let mut t = TableBuilder::new(1);
-    let name = t.who("c", "Country").id();
-    let score = t.figure("s", "Contribution", Format::Integer).hint("What each country adds to world tension").id();
-    let left = t.pane("allies", TextValue::Known(Text::new("Allies").unwrap()), None);
-    let right = t.pane("axis", TextValue::Known(Text::new("Axis").unwrap()), None);
-    t.row("ENG").who(name, Who::named("United Kingdom")).value(score, known(5)).pane(left);
-    t.row("GER").who(name, Who::named("German Reich")).value(score, known(12)).pane(right);
-    let mut p = table_panel();
-    p.set_model(widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap(), None);
-    p.rebuild(&cx, Fades::NONE);
-    let l = p.layout().unwrap();
-    let column = l.heads.iter().find(|h| l.head_keys.get(h.column).is_some_and(|k| &**k == "s")).unwrap().column;
-    let copies: Vec<Rect> = l.heads.iter().filter(|h| h.column == column).map(|h| h.rect).collect();
-    assert_eq!(copies.len(), 2, "each pane repeats the heading");
-    p.pointer_move(&cx, copies[1].centre());
-    p.rebuild(&cx, Fades::NONE);
-    let tip = p.tooltip().expect("the heading's tooltip");
-    assert_eq!(tip.anchor, copies[1], "the tooltip points at the heading under the pointer, in the second pane");
-}
 
 #[test]
 fn a_table_tooltip_follows_its_gliding_row() {
@@ -5653,10 +5574,10 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
         t.row("war").hour(hour).who(title, Who::new(name)).who(actor, failed("GER")).flags(targets, vec![failed("POL")]).label(kind, "War Declared");
         let m = t.build().unwrap().into_model();
         let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
-        assert!(TableFamily::in_view(&m, &TableState::default(), &d.layout).is_none_or(|foot| foot.part.is_none()), "a partial title is local to one event");
+        assert!(TableFamily::in_view(&m, &TableState::default(), &d.layout).is_none_or(|foot| foot.scope.as_ref().is_none_or(|s| !s.text().contains("Not Recorded"))), "a partial title is local to one event");
         let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("war"))).unwrap();
         assert_eq!(tip.hour, Some(hour));
-        assert!(tip.rows.iter().any(|row| row.value == TipValue::Text(missing.to_owned())));
+        assert!(tip.rows.iter().all(|row| row.value != TipValue::Text(missing.to_owned())), "the hover never says why the title is partial");
         assert!(tip.rows.iter().all(|row| row.label != "Chosen"), "events without a choice have no response");
         let flags: Vec<bool> = d.layout.placed.iter().flat_map(|p| &p.marks).filter_map(|(_, mk)| if let crate::layout::Mark::Art { art, alone, .. } = mk { (art.short.as_ref() != "War Declared").then_some(*alone) } else { None }).collect();
         assert!(!flags.is_empty() && flags.iter().all(|a| *a), "{look:?}: a feed's flags stand without their country's name, so each failed one carries its tag: {flags:?}");

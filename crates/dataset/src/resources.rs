@@ -9,8 +9,6 @@ use crate::fold::{self, In};
 use crate::names::Names;
 use crate::rows::reason;
 
-pub const RESOURCE_NAME_NOT_RECORDED: &str = "Resource Name Not Recorded";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedResource {
     pub id: u32,
@@ -29,10 +27,11 @@ impl ResolvedResource {
     }
 
     pub fn column_label(&self) -> String {
+        let key = || self.token.clone().unwrap_or_else(|| self.id.to_string());
         match self.name.text() {
             Some(text) => text.as_str().to_owned(),
-            None if self.ordinal > 1 => format!("{RESOURCE_NAME_NOT_RECORDED} ({})", self.ordinal),
-            None => RESOURCE_NAME_NOT_RECORDED.to_owned(),
+            None if self.ordinal > 1 => format!("{} ({})", key(), self.ordinal),
+            None => key(),
         }
     }
 
@@ -232,7 +231,7 @@ mod tests {
 
         let missing = unresolved_resource(7, "not recorded");
         assert_eq!(missing.column_key("r:"), "r:resource:7");
-        assert_eq!(missing.column_label(), RESOURCE_NAME_NOT_RECORDED, "a resource with no recorded spelling is named as such, never by its internal id");
+        assert_eq!(missing.column_label(), "7", "a resource with no recorded spelling is named by its internal id, as the game does");
         assert_eq!(missing.art(), None);
         assert_eq!(ResourceDefs::new().missing_reason(), "This resource was not recorded at this hour", "a resource the recording does not define is said in the game's terms");
 
@@ -244,6 +243,6 @@ mod tests {
         };
         assert_eq!(elided.column_label(), "PRODUCTION_MATERIALS_ZZ_ORE", "a name the localisation could not fully format keeps its own text, never the bare token");
         let unnamed = ResolvedResource { id: 4, token: Some("zz_ore".to_owned()), ordinal: 2, name: TextValue::NotRecorded(reason("not recorded")) };
-        assert_eq!(unnamed.column_label(), format!("{RESOURCE_NAME_NOT_RECORDED} (2)"), "an unrecorded name never falls back to the token");
+        assert_eq!(unnamed.column_label(), "zz_ore (2)", "an unrecorded name falls back to the token");
     }
 }

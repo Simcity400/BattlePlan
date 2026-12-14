@@ -157,7 +157,8 @@ pub fn read(source: &dyn Source, endpoint: &str, subject: &str, hour: i32) -> To
 }
 
 pub fn missing(title: &str, hour: i32, reason: &str) -> Tooltip {
-    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::NOT_RECORDED, TipValue::NotRecorded(why(reason)))], NOWHERE)
+    let _ = reason;
+    Tooltip::new(title, Some(hour), vec![TipRow::new(crate::missing::DASH, TipValue::Text(String::new()))], NOWHERE)
 }
 
 const OPTIONS_SHOWN: FormatOptions<'static> = FormatOptions { figure: None, compact: false };
@@ -481,13 +482,13 @@ mod tests {
         missing_shows_a_dash(&facts);
         assert_eq!(facts.title, "Iron Pact", "the faction's latest name");
         assert_eq!(row_of(&facts, war_windows::STATUS).as_deref(), Some(war_windows::ACTIVE));
-        let unrecorded = widget_data::tooltip::State::NotRecorded.words().to_owned();
-        assert_eq!(row_of(&facts, war_windows::FOUNDED), Some(unrecorded.clone()), "a faction held from before the recorded hours has no founding date");
+        let unrecorded = crate::missing::DASH.to_owned();
+        assert_eq!(row_of(&facts, war_windows::FOUNDED), Some(unrecorded.clone()), "a faction held from before the recorded hours has no founding date to show, so it is a dash, never the first recorded hour");
         assert_eq!(row_of(&facts, war_windows::LEADER).as_deref(), Some("Zedland"), "the member with the leader's run, named at the hour");
         let members: Vec<(String, String)> = facts.rows.iter().skip_while(|row| row.label != war_windows::MEMBERS).skip(1).take_while(|row| row.indent).map(|row| (row.label.clone(), crate::details::layout::value_text(&row.value).0)).collect();
         assert_eq!(
             members,
-            [("Zedland".to_owned(), format!("Joined · {unrecorded}")), ("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
+            [("Zedland".to_owned(), format!("Since {}", widget_data::date::format_date_time(0))),("Bexmark".to_owned(), format!("{} – {}", widget_data::date::format_date_time(5), widget_data::date::format_date_time(9)))],
             "every member of this faction and no other, with the hours it joined and left"
         );
         assert_eq!(row_of(&facts, "Old Pact"), Some(widget_data::date::format_date_time(3)), "each name the faction held, from the hour it was first seen");

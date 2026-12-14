@@ -21,7 +21,7 @@ use scene_style::{FamilyStyles, Tokens};
 use widget_data::art::ArtAtlas;
 use widget_data::date::format_day;
 use widget_data::format::format_shown;
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, DASH};
 use widget_data::{Fixed, Format, TextValue, Value};
 
 use super::host::pixels;
@@ -998,7 +998,7 @@ pub fn service_start(start: &ServiceStartRead) -> (String, bool) {
         ServiceStartRead::Before(hour) => (format!("Before {}", format_day(*hour)), false),
         ServiceStartRead::Unknown(why) => {
             crate::missing::met(IN_SERVICE, why.as_str(), None);
-            (NOT_RECORDED.to_owned(), true)
+            (DASH.to_owned(), true)
         }
     }
 }
@@ -1012,7 +1012,7 @@ pub fn experience_figure(label: &str, exp: &ExperienceRead) -> (String, bool) {
             if let Some(why) = exp.raw.reason() {
                 crate::missing::met(label, why.as_str(), None);
             }
-            (NOT_RECORDED.to_owned(), true)
+            (DASH.to_owned(), true)
         }
     }
 }

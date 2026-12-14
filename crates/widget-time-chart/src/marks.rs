@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::paint::{LegendEntry, hatch, hatch_in, legend};
+use widget_core::paint::{LegendEntry, hatch, legend};
 use widget_core::out::Eased;
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
@@ -287,24 +287,6 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
     for s in &m.slots {
         out.group(Key::of((l.stacked.ns, "g", "month", s.months.0, s.months.1)), s.stamp, |out| month_slot(m, s, l, bars, cx, out));
     }
-    let short: Vec<(i32, Rect)> = m
-        .slots
-        .iter()
-        .filter(|s| m.short(s))
-        .map(|s| {
-            let (lo, hi) = m.cols[s.cols.0].extent();
-            let (top, foot) = (l.y_px(hi).clamp(plot.y0, plot.y1), l.y_px(lo).clamp(plot.y0, plot.y1));
-            (s.months.0, Rect::new(s.bar.0, top, s.bar.1, foot))
-        })
-        .filter(|(_, r)| r.height() > 0.0)
-        .collect();
-    out.group(Key::of((l.stacked.ns, "g", "month-short")), widget_core::paint::drawn_stamp(short.iter().map(|(at, r)| (*at, widget_core::paint::rect_bits(*r))).collect::<Vec<_>>()), |out| {
-        out.still();
-        let lines = hatch_in(cx, crate::months::unread_ink(cx), 0.0);
-        for (at, r) in &short {
-            out.b.hatch(Key::of((l.stacked.ns, "month-short", *at)), *r, &lines);
-        }
-    });
     out.still();
     if let Some(words) = &l.unread {
         out.group(Key::of((l.stacked.ns, "g", "unread")), l.stamps.unread, |out| unread(l, words, cx, out));
@@ -325,7 +307,7 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
             }
         }
     });
-    let notes = [("month-so-far", 0, m.so_far.as_ref()), ("month-from", 0, m.from_note.as_ref())].into_iter().chain(m.totals.iter().enumerate().map(|(i, t)| ("month-total", i, Some(t))));
+    let notes = [("month-so-far", 0, m.so_far.as_ref())].into_iter().chain(m.totals.iter().enumerate().map(|(i, t)| ("month-total", i, Some(t))));
     for (key, i, note) in notes {
         if let Some(note) = note {
             let y = (l.y_px(note.value) - st.month_so_far_gap).max(l.plot.y0 - st.plot_pad_top + note.shaped.ascent).round();
@@ -356,7 +338,6 @@ fn month_slot(m: &MonthsPlace, s: &MonthSlot, l: &ChartLayout, bars: Key, cx: &C
     }
     if m.unread(s) {
         out.still();
-        out.b.hatch(key.child("unread"), band, &hatch_in(cx, crate::months::unread_ink(cx), 0.0));
         return;
     }
     let col = &cols[0];
@@ -383,7 +364,7 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
         out.node(node);
     }
     for s in m.slots.iter().filter(|s| m.unread(s)) {
-        let said = widget_core::body::STATE_NOT_RECORDED;
+        let said = widget_core::missing::DASH;
         out.node(Node::new(Key::of((l.stacked.ns, "unread-node", s.months.0)), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart).name(m.slot_title(s)).value(said.to_owned(), said.to_owned()));
     }
     let Some(h) = &l.hover else { return };
@@ -492,9 +473,6 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
     }
     if let Some(words) = &l.unread {
         out.group(Key::of((l.stacked.ns, "g", "unread")), stamps.unread, |out| unread(l, words, cx, out));
-    }
-    if let Some(words) = &l.log_refused {
-        out.group(Key::of((l.stacked.ns, "g", "log-refused")), stamps.note, |out| refused(l, words, cx, out));
     }
     let mut scratch = Scratch::default();
     let last_bucket = l.covered.saturating_sub(1) >> l.shift;
@@ -684,14 +662,6 @@ fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<Chart
     out.b.rect(k, plot, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
     if plot.width() >= words.width + st.gap_label_gap {
         out.b.text(k.child("words"), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.missing_ink));
-    }
-}
-
-fn refused(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    let st = &cx.styles.time_chart;
-    let plot = l.plot;
-    if plot.width() >= words.width + st.gap_label_gap {
-        out.b.text(Key::of((l.stacked.ns, "log-refused")), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.tick_ink));
     }
 }
 

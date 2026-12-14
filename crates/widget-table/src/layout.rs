@@ -212,7 +212,6 @@ pub enum Mark {
     Band { rect: Rect, role: ColourRole },
     Fill { rect: Tween<Rect>, colour: Color, radius: f32, is_bar: bool },
     Ring { rect: Rect, colour: Color, width: f32, radius: f32 },
-    Partial { rect: Rect, colour: Color },
     Focus { rect: Rect },
     Rule { rect: Rect, role: ColourRole },
     Hatch { rect: Rect },
@@ -416,36 +415,12 @@ impl PaneGeo {
     }
 }
 
-fn partial_reasons(cell: &TableCell) -> Vec<&widget_core::Reason> {
-    match cell {
-        TableCell::Text(widget_core::TextValue::Partial { reason, .. }, _) => vec![reason],
-        TableCell::Who(who) => match &who.name {
-            widget_core::TextValue::Partial { reason, .. } => vec![reason],
-            _ => Vec::new(),
-        },
-        _ => cell
-            .shown_values()
-            .filter_map(|v| match v {
-                widget_core::Value::Partial { reason, .. } => Some(reason),
-                _ => None,
-            })
-            .collect(),
-    }
-}
-
 fn fitted_foot(model: &TableModel, state: &TableState, top: Option<u32>, fit: &Fit, rows: &[usize]) -> Option<widget_core::frame::Foot> {
     if crate::feed::of(model).is_some() {
         return None;
     }
-    let store = &model.rows;
-    let cells = rows.iter().flat_map(|&row| fit.cols.iter().map(move |col| store.cell(row, col.column)));
-    let part = widget_core::frame::part_reasons(cells.flat_map(partial_reasons));
-    let keyed: Vec<_> = fit.cols.iter().filter(|col| {
-        (0..store.len()).any(|row| store.cell(row, col.column).shown_values().any(|v| !matches!(v, widget_core::Value::NotRecorded(_))))
-    }).collect();
-    let figures = rows.iter().flat_map(|&row| keyed.iter().flat_map(move |col| store.cell(row, col.column).shown_values()));
-    let dash = widget_core::frame::not_recorded(figures);
-    (part.is_some() || dash.is_some() || top != state.top.or(model.spec().top)).then(|| widget_core::frame::Foot { part, dash, ..foot_with_top(model, state, top) })
+    let _ = (fit, rows);
+    (top != state.top.or(model.spec().top)).then(|| foot_with_top(model, state, top))
 }
 
 pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot {
@@ -466,8 +441,7 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
     let counted = spec.end_note.as_ref().filter(|_| top != state.top.or(spec.top)).map(|_| counted_words(model, rows, top, lowest));
     let unit = unit.filter(|_| spec.total.is_none()).map(Phrase::said);
     let phrases = counted.into_iter().chain([words]).chain(unit).chain(constant_facts(model, state).into_iter().map(Phrase::said));
-    let note = spec.end_why.as_deref().filter(|_| spec.end_note.is_some()).map(str::to_owned);
-    Foot { scope: Some(Scope::of(phrases).noted(note)), total: spec.total.clone(), all: None, share: None, part: None, dash: None }
+    Foot { scope: Some(Scope::of(phrases)), total: spec.total.clone(), all: None, share: None }
 }
 
 fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
@@ -874,13 +848,7 @@ pub(crate) fn gap_said(model: &TableModel, from: u16, through: u16) -> Option<(D
     let span = format_date_range(first.first, last.last.min(model.hour));
     let kind = if run.iter().all(|g| g.kind == Darkness::Load) { Darkness::Load } else { first.kind.min_marker() };
     let words = format!("{} \u{b7} {span}", kind.label());
-    let mut reasons: Vec<&str> = Vec::new();
-    for g in run.iter().filter(|g| g.kind.gives_reason()) {
-        if !reasons.contains(&g.reason.as_str()) {
-            reasons.push(g.reason.as_str());
-        }
-    }
-    let spoken = if reasons.is_empty() { words.clone() } else { format!("{words}. {}", reasons.join(". ")) };
+    let spoken = words.clone();
     Some((kind, words, spoken))
 }
 
@@ -1695,12 +1663,12 @@ fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Place
     let listed: Vec<&str> = names.split(" \u{b7} ").filter(|n| !n.is_empty()).collect();
     let said = |k: usize| {
         let more = (k < listed.len()).then(|| format!("{} More", widget_core::frame::count_words(listed.len() - k)));
-        std::iter::once(widget_core::missing::NOT_RECORDED).chain(listed[..k].iter().copied()).chain(more.as_deref()).collect::<Vec<_>>().join(" \u{b7} ")
+        std::iter::once(widget_core::missing::DASH).chain(listed[..k].iter().copied()).chain(more.as_deref()).collect::<Vec<_>>().join(" \u{b7} ")
     };
     let style = cx.ty(st.missing_font);
     let fits = |k: usize| cx.text.width(&said(k), &style) <= room;
     let k = if fits(listed.len()) { listed.len() } else { (0..listed.len()).collect::<Vec<_>>().partition_point(|&k| fits(k)).saturating_sub(1) };
-    let text = cx.fit_entire(&said(k), st.missing_font, room).unwrap_or_else(|| cx.fit_whole(widget_core::missing::NOT_RECORDED, st.missing_font, room));
+    let text = cx.fit_entire(&said(k), st.missing_font, room).unwrap_or_else(|| cx.fit_whole(widget_core::missing::DASH, st.missing_font, room));
     p.scrolled.push((ROW, Mark::Text { origin: Point::new((band.x0 + st.cell_pad_x).round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.missing_ink) }));
 }
 

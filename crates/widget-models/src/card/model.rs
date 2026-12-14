@@ -981,10 +981,6 @@ impl CardBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, sentence: &str, why: &str) -> &mut Self {
-        self.spec.empty = Some(widget_data::body::Empty::because(sentence, why));
-        self
-    }
 
     pub fn meter_figure(&mut self, figure: Figure) -> &mut Self {
         self.meters.figure(figure);

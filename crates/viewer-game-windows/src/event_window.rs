@@ -168,7 +168,7 @@ fn configure(root: &Element, instance: &mut Instance, tooltips: &mut BTreeMap<St
 
 fn text_tip(value: &Result<String, String>) -> Option<GameWindowTooltip> {
     match value {
-        Ok(words) => super::unrecorded_tooltip(words),
+        Ok(_) => None,
         Err(why) => Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![why.clone()] }),
     }
 }

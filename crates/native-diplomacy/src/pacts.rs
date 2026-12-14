@@ -63,7 +63,6 @@ pub static KINDS_DATASET: Dataset = Dataset {
 };
 
 pub const UNREADABLE: &str = "An agreement's countries or dates were not recorded at this hour";
-const KIND_OF_AGREEMENT: &str = "kind of agreement";
 const NO_NAME_TO_NOTE: &str = "This kind's name was not recorded, so there is no name to note";
 pub const SLOT_OVERFLOW: &str = "This country cannot be shown on the pacts timeline";
 
@@ -450,7 +449,7 @@ impl PactKinds {
         let spelling = if PACT_TOKENS.contains(&kind) { Ok(None) } else { self.lexicon.spelling(tokens, kind) };
         match spelling.map(|spelling| relation_title_key(kind, spelling.unwrap_or(""))) {
             Ok(Ok(key)) => match pact_kind_words(kind) {
-                Some(own) => self.names.grouping(key, own, KIND_OF_AGREEMENT),
+                Some(_) => self.names.grouping(key),
                 None => Grouping { name: self.names.text(key), note: TextValue::NotApplicable(reason(NO_NAME_TO_NOTE)) },
             },
             Ok(Err(why)) | Err(why) => refused(&why),

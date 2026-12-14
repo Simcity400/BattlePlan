@@ -51,7 +51,7 @@ fn who(state: &State, row: usize) -> Who {
 fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));
@@ -107,7 +107,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let faction = match pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
-        Followed::Absent(why) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        Followed::Absent(_) => return Err(views::choices::not_here(&crate::faction_goals_table::FACTION_OPTION)),
     };
     if let Some(why) = &state.missing {
         return Err(views::not_recorded(why));

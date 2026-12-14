@@ -138,10 +138,6 @@ fn shown(values: &[Value], shows: Shows) -> bool {
     shows == Shows::Every || values.iter().any(|v| v.measured().is_some_and(|v| !v.is_zero()))
 }
 
-fn unrecorded(values: &[Value]) -> bool {
-    values.iter().any(|v| matches!(v, Value::NotRecorded(_) | Value::Pending(_)))
-}
-
 fn text(value: &TextValue) -> String {
     value.text().map_or_else(String::new, |t| t.as_str().to_owned())
 }
@@ -221,15 +217,11 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     b.bars(BarsMode::All);
     b.scroll_when_narrow();
     let present: Vec<usize> = (0..sheet.items.len()).filter(|&i| sheet.items[i].present).collect();
-    let mut unshown: Vec<&Stat> = Vec::new();
     let mut panels: Vec<(TextValue, Vec<(&Stat, Vec<Value>)>)> = Vec::new();
     for stat in &sheet.stats {
         let values: Vec<Value> = (0..sheet.items.len()).map(|i| if sheet.items[i].present { (sheet.value)(i, stat) } else { Value::NotApplicable(widget_data::Reason::new(NOT_AT_THIS_DATE).expect("fixed reason")) }).collect();
         let live: Vec<Value> = present.iter().map(|&i| values[i].clone()).collect();
         if !shown(&live, sheet.shows) {
-            if unrecorded(&live) {
-                unshown.push(stat);
-            }
             continue;
         }
         match panels.last_mut() {
@@ -239,13 +231,11 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     }
     let none = |values: &[Value]| !present.is_empty() && present.iter().all(|&i| values[i].measured().is_none());
     let mut lines: Vec<(usize, Line<'_>)> = Vec::new();
-    let mut folded: Vec<(&Stat, Vec<Value>)> = Vec::new();
     for (p, (_, rows)) in panels.iter().enumerate() {
         let mut at = 0;
         while at < rows.len() {
             if none(&rows[at].1) {
                 let end = (at..rows.len()).find(|&k| !none(&rows[k].1)).unwrap_or(rows.len());
-                folded.extend(rows[at..end].iter().cloned());
                 at = end;
                 continue;
             }
@@ -259,9 +249,6 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
             at = end;
         }
     }
-    folded.extend(unshown.iter().map(|stat| (*stat, Vec::new())));
-    let named: std::collections::BTreeSet<String> = lines.iter().map(|(_, line)| text(&line.stat.name)).collect();
-    folded.retain(|(stat, _)| !named.contains(&text(&stat.name)));
     let who = b.who("stat", STAT).pinned().unsortable().fixed().id();
     let baseline = present.first().copied();
     let mut columns = Vec::with_capacity(sheet.items.len());
@@ -272,7 +259,7 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
         columns.push(b.figure(&item.key, &label, Format::Amount).subject(subject).unsortable().bars().grow().widest(&[&widest, &label]).id());
     }
     if sheet.items.is_empty() {
-        b.empty(sheet.choose, None);
+        b.empty(sheet.choose);
         return b.build().map_err(crate::not_built);
     }
     let counted = lines.len();
@@ -294,13 +281,8 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     if absent > 0 {
         foot.push_str(&format!(" \u{b7} {absent} {NOT_AT_THIS_DATE}"));
     }
-    match folded.len() {
-        0 => {}
-        1 => foot.push_str(&format!(" \u{b7} {} {}", text(&folded[0].0.name), widget_data::body::STATE_NOT_RECORDED)),
-        n => foot.push_str(&format!(" \u{b7} {n} {STATS} {}", widget_data::body::STATE_NOT_RECORDED)),
-    }
     if counted == 0 {
-        b.empty(NO_STATS, None);
+        b.empty(NO_STATS);
     }
     b.end_note(&foot);
     b.build().map_err(crate::not_built)
@@ -309,8 +291,8 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
 pub const SAME: &str = "same";
 const SAME_IN_BOTH: &str = "Same In Both";
 const SAME_IN_ALL: &str = "Same In All";
-const NO_STATS: &str = "No Stats Recorded";
-const STATS: &str = "Stats";
+const NO_STATS: &str = "No Stats";
+
 
 type Columns<'c> = (widget_models::table::Col<widget_models::table::kind::Who>, &'c [widget_models::table::Col<widget_models::table::kind::Figure>]);
 
@@ -355,9 +337,6 @@ mod tests {
         assert_eq!(row_facts(&row, Some(false)).best, [false, true, false], "a recorded zero can be the best; a missing value is not a zero");
         assert!(!row_facts(&[nr(), nr()], Some(true)).equal, "two missing values do not agree");
         assert_eq!(row_facts(&[nr(), v(5)], Some(true)).best, [false, false], "one recorded value has nothing to beat");
-        let unlisted = Value::NotApplicable(widget_data::Reason::new("not listed").unwrap());
-        assert!(!unrecorded(&[unlisted.clone(), Value::Zero]), "a stat no item lists is left out, never banded as not recorded");
-        assert!(unrecorded(&[unlisted, nr()]), "but a missing value among them still is");
     }
 
     #[test]

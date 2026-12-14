@@ -54,7 +54,7 @@ pub fn choose_country() -> crate::Blocked {
 
 pub fn shared_tag() -> crate::Blocked {
     use widget_data::body::{Action, Ask, Blocked};
-    Blocked::Choose(Ask::control(Action::ChooseCountry).because(SHARED_TAG))
+    Blocked::Choose(Ask::control(Action::ChooseCountry))
 }
 
 pub const LEVEL_GONE: &str = "Level Not Found";
@@ -65,8 +65,7 @@ pub fn leave(label: &str) -> widget_data::body::Action {
 
 pub fn drill_gone(label: &str) -> crate::Blocked {
     use widget_data::body::{Ask, Blocked};
-    let why = if label.is_empty() { "This level is not in this recording.".to_owned() } else { format!("{label} is not in this recording.") };
-    Blocked::Gone(Ask::titled(LEVEL_GONE).because(&why).offering(leave(label)))
+    Blocked::Gone(Ask::titled(LEVEL_GONE).offering(leave(label)))
 }
 
 pub fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64, widget_data::TextValue), crate::Blocked> {
@@ -88,8 +87,8 @@ pub fn chosen_slot(options: &Options, beside: &Beside<'_>) -> Result<(u64, widge
 }
 
 pub fn country_absent() -> crate::Blocked {
-    use widget_data::body::{ABSENT_MESSAGE, Action, Ask, Blocked};
-    Blocked::NotHere(Ask::titled(COUNTRY_ABSENT).because(ABSENT_MESSAGE).offering(Action::ChooseCountry))
+    use widget_data::body::{Action, Ask, Blocked};
+    Blocked::NotHere(Ask::titled(COUNTRY_ABSENT).offering(Action::ChooseCountry))
 }
 
 pub fn scope<'o>(options: &'o Options, choose: &'static str) -> Result<CountryScope<'o>, crate::Blocked> {

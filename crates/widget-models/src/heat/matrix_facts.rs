@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use widget_data::format::{FormatOptions, format_text};
 use widget_data::model::{Cell, RowKey, Table};
-use widget_data::tooltip::{NOT_APPLICABLE_COMPACT, TipRow, TipValue};
+use widget_data::tooltip::{TipRow, TipValue};
 use widget_data::{Art, Fact, Formatted, Look, Shown, TextValue, Value};
 
 use super::matrix_model::{Entry, MCell, MatrixModel, Part, TipFact, col};
@@ -192,9 +192,9 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
     let base = |name: &str| at(&m.rows, i, name, MCell::base);
     let trailing = base(col::TRAILING).text().map(|text| {
         let mut formatted = name_of(text);
-        if let TextValue::NotApplicable(reason) = text {
-            formatted.drawn = NOT_APPLICABLE_COMPACT.to_owned();
-            formatted.spoken = reason.as_str().to_owned();
+        if let TextValue::NotApplicable(_) = text {
+            formatted.drawn = widget_data::missing::DASH.to_owned();
+            formatted.spoken = widget_data::missing::DASH.to_owned();
         }
         formatted
     });

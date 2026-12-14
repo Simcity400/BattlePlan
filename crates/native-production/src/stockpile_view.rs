@@ -86,7 +86,7 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, beside: &Be
         }
     }
     if t.is_empty() {
-        b.empty(EMPTY, None);
+        b.empty(EMPTY);
     }
     b.build().map_err(views::not_built)
 }

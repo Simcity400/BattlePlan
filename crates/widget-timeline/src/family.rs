@@ -322,7 +322,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let placed = l.placed(key);
             let dated = |start: i32| placed.and_then(|p| drawn_whole(p).1).is_some_and(|sub| sub.contains(&widget_core::date::format_day(start)) && last.is_none_or(|last| sub.contains(&widget_core::date::format_day(last))));
             let span = first.filter(|&start| (runs.len() > 1 || last.is_some()) && !dated(start)).map(|start| facts::span_said(start, last));
-            let tip = Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned));
+            let tip = Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag);
             Some(match l.placed(key) {
                 Some(p) => tip.beyond(&lane_seen(p)),
                 None => tip,

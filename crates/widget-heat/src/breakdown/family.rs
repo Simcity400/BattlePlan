@@ -261,10 +261,6 @@ impl Family for Breakdown {
         Some(BreakdownState { held: steps.len(), path: steps, list: widget_core::ListState::default(), ..state.clone() })
     }
 
-    fn part_not_recorded(model: &BreakdownModel) -> Option<std::sync::Arc<str>> {
-        widget_core::frame::part_not_recorded(std::iter::once(&model.spec.0.whole).chain(model.rows.values()))
-    }
-
     fn drawn(_model: &BreakdownModel, layout: &BreakdownLayout) -> Vec<Drawn> {
         layout
             .picture
@@ -293,24 +289,6 @@ fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
 
 fn share_row(label: String, share: Option<f64>) -> Option<TipRow> {
     share.map(|s| TipRow::new(label, TipValue::Figure(facts::share_text(s))))
-}
-
-fn notes(model: &BreakdownModel, s: &Shown) -> Vec<String> {
-    let t = &model.rows;
-    let mut out = Vec::new();
-    if let Some(i) = s.row {
-        if let Some(r) = level::name_of(t, i).and_then(|n| facts::partial_name(n).or_else(|| facts::unnamed(n))) {
-            out.push(r.to_owned());
-        }
-        if let Some(n) = level::text_of(t, i, col::NOTE) {
-            out.push(n.to_owned());
-        }
-    }
-    if matches!(s.piece, Piece::Unaccounted(_)) {
-        out.push(level::UNACCOUNTED_REASON.to_owned());
-    }
-    out.dedup();
-    out
 }
 
 fn whole_share(model: &BreakdownModel, s: &Shown) -> Option<f64> {
@@ -370,7 +348,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 if let Some(per) = spec.per_unit.as_deref() {
                     let avg = match facts::ratio(&s.value, units, spec.unit.as_deref()) {
                         Some(text) => TipValue::Figure(text),
-                        None => TipValue::Text(facts::NOT_RECORDED.to_owned()),
+                        None => TipValue::Text(facts::MISSING.to_owned()),
                     };
                     rows.push(TipRow::new(per, avg));
                 }
@@ -409,10 +387,8 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             if !rest.is_empty() {
                 rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::List(widget_core::tooltip::Listed::of(rest))) });
             }
-            let said = notes(model, s);
             let art = layout::art_of_row(model, s);
-            let note = (!said.is_empty()).then(|| said.join("\n"));
-            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note).beyond(&row_seen(layout, target, s)))
+            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).beyond(&row_seen(layout, target, s)))
         }
     }
 }

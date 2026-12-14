@@ -642,7 +642,7 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
         _ if spec.tracks => unit.map(|unit| vec![Phrase::said(unit)]),
         _ => None,
     };
-    widget_core::frame::Foot { scope: scope.map(widget_core::frame::Scope::of), total: spec.total.clone(), all, share: None, part: None, dash: None }
+    widget_core::frame::Foot { scope: scope.map(widget_core::frame::Scope::of), total: spec.total.clone(), all, share: None }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -836,19 +836,6 @@ fn shown_rows(t: &Table, cols: &Cols, top: Option<u32>) -> usize {
         }
     }
     n
-}
-
-fn shown_values(model: &BarsModel) -> impl Iterator<Item = &widget_core::Value> {
-    let t = &model.rows;
-    drawn_rows(t, &Cols::of(t), model.spec.0.top, model.spec.0.followed.as_ref()).into_iter().flat_map(|i| t.rows()[i].cells.iter().filter_map(Cell::value))
-}
-
-pub fn part_not_recorded(model: &BarsModel) -> Option<Arc<str>> {
-    widget_core::frame::part_not_recorded(shown_values(model))
-}
-
-pub fn not_recorded(model: &BarsModel) -> Option<Arc<str>> {
-    widget_core::frame::not_recorded(shown_values(model))
 }
 
 fn is_section(t: &Table, cols: &Cols, row: usize) -> bool {
@@ -1213,7 +1200,6 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
                     .sized(Some(part_total(t, &drawn, c)))
             })
             .chain(other)
-            .chain(unread_parts(t, &cols, &drawn).then(|| LegendEntry { hatched: true, ..LegendEntry::new(NOT_RECORDED, scene_marks::Color::TRANSPARENT) }))
             .collect()
     } else {
         Vec::new()
@@ -2956,13 +2942,8 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> Vec<String> {
 
 
 
-pub const NOT_RECORDED: &str = "Not Recorded";
 
-fn unread_parts(t: &Table, cols: &Cols, rows: &[usize]) -> bool {
-    rows.iter().any(|&i| cols.every.iter().any(|&c| t.cell(i, c).value().is_some_and(|v| matches!(v, Value::NotRecorded(_) | Value::Pending(_)))))
-}
 
-pub const ENTERING: &str = "This part has no reading at this hour; it first appears in the next reading.";
 
 pub const UNDRAWABLE: &str = "This row's figures are too large or too small to draw.";
 

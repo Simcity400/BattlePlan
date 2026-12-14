@@ -145,7 +145,7 @@ impl<'a> Item<'a> {
     }
 
     fn word(field: Field, label: impl Into<Cow<'a, str>>, word: &str) -> Self {
-        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None, at_least: false })
+        Self::ready(field, label, Formatted { look: Look::Figure, drawn: word.to_owned(), unabbreviated: word.to_owned(), exact: word.to_owned(), spoken: word.to_owned(), reason: None })
     }
 
     pub fn value(&self) -> Option<&Value> {
@@ -268,7 +268,7 @@ fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
     match (TipValue::of(value.text()), TipValue::of(of.text())) {
         (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(format!("{a} of {b}"))),
         (TipValue::Partial { figure, reason, bound }, TipValue::Figure(b)) => Some(TipValue::Partial { figure: format!("{figure} of {b}"), reason, bound }),
-        (none @ TipValue::NotApplicable(_), TipValue::Figure(b)) => none.said().map(|said| TipValue::Text(format!("{said} of {b}"))),
+        (none @ TipValue::NotApplicable(_), TipValue::Figure(b)) => Some(TipValue::Text(format!("{} of {b}", none.printed().0))),
         _ => None,
     }
 }
@@ -290,7 +290,7 @@ fn list_text(items: &[Item<'_>], partial: Option<&Reason>, word: Option<&str>) -
     if let Some(r) = partial {
         widget_data::missing::met_reason(r, None);
     }
-    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None, at_least: false }
+    Formatted { look: Look::Figure, unabbreviated: drawn.clone(), drawn, exact, spoken, reason: None }
 }
 
 pub fn inapplicable(look: &super::model::Look) -> &str {
@@ -318,7 +318,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
     let shape = match cell {
         _ if heading => Shape::Blank,
         TableCell::Blank if look.kind == Kind::Mark => {
-            let none = Formatted { look: Look::NotApplicable, drawn: String::new(), unabbreviated: String::new(), exact: String::new(), spoken: String::new(), reason: Some(Reason::new(NO_MARK).expect("a fixed reason")), at_least: false };
+            let none = Formatted { look: Look::NotApplicable, drawn: String::new(), unabbreviated: String::new(), exact: String::new(), spoken: String::new(), reason: Some(Reason::new(NO_MARK).expect("a fixed reason")) };
             Shape::Text { value: Item::ready(Field::Value, label, widget_data::fact::said_as(&none, inapplicable(look))), note: None, who: None, status: None }
         }
         TableCell::Blank | TableCell::Info(_) => Shape::Blank,

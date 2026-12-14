@@ -160,8 +160,7 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     t.counted(page.total, "Construction Project", "Construction Projects");
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
-        let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has queued no construction"), "No construction has been queued");
-        t.empty(EMPTY, why.as_deref());
+        t.empty(EMPTY);
     }
     t.build().map_err(views::not_built)
 }

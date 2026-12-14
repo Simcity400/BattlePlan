@@ -48,7 +48,8 @@ impl Stamp {
                     Some(cut) => Some(format!("{SKIPPED} · {}", format_hour_span(cut.from_hour, cut.to_hour))),
                     None => (gap_first != gap_last).then(|| format_hour_span(gap_first, gap_last)),
                 };
-                let said = StateText { title: Some(title.to_owned()), detail: Some(format_date_time(hour)), why, ..StateText::default() };
+                let detail = why.map_or_else(|| format_date_time(hour), |why| format!("{} \u{b7} {why}", format_date_time(hour)));
+                let said = StateText { title: Some(title.to_owned()), detail: Some(detail), ..StateText::default() };
                 widget_core::states::marks(&body, &said, self.frame, &cx, &mut out);
             }
             FrameKind::SkipCutCard(cut) => {

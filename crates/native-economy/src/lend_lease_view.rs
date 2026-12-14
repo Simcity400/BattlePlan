@@ -53,10 +53,8 @@ const LOOK: TableLook = TableLook {
     absent: "This lend-lease agreement was not recorded at this hour",
     missing: "The dataset holds no lend-lease agreements",
     empty: "No Active Lend-Lease Agreements",
-    hints: &[],
     noun: Some(("Agreement", "Agreements")),
     words: &[],
-    why: Some("No country gives lend-lease to another at this date"),
 };
 
 const SCHEDULE: &str = "schedule";

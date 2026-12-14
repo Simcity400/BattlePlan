@@ -48,13 +48,14 @@ const NO_RUNS: &str = "no membership of this faction is recorded up to this hour
 const NO_MANIFEST_ROW: &str = "no manifest of this faction is recorded at this hour";
 const BEFORE: &str = "it began before the recorded hours";
 const UNSEEN: &str = "it ended inside a recording gap";
+const FOUNDED_BEFORE: &str = "it was founded before the recording began, on a date the game does not keep";
 
 fn date(hour: i32) -> TipValue {
     TipValue::Text(format_date_time(hour))
 }
 
 fn begun(run: &Run) -> TipValue {
-    if run.held_before { TipValue::NotRecorded(why(BEFORE)) } else { date(run.start) }
+    date(run.start)
 }
 
 fn ended(run: &Run) -> TipValue {
@@ -127,7 +128,8 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
             let active = runs.iter().any(|run| run.end.is_none());
             rows.push(TipRow::new(STATUS, TipValue::Text(if active { ACTIVE } else { DISSOLVED }.to_owned())));
             if let Some(first) = runs.iter().min_by_key(|run| (run.start, !run.held_before)) {
-                rows.push(TipRow::new(FOUNDED, begun(first)));
+                let founded = if first.held_before { TipValue::NotRecorded(why(FOUNDED_BEFORE)) } else { begun(first) };
+                rows.push(TipRow::new(FOUNDED, founded));
             }
             if !active && let Some(last) = runs.iter().max_by_key(|run| run.end) {
                 rows.push(TipRow::new(DISSOLVED, ended(last)));
@@ -195,7 +197,7 @@ pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip,
                     None => cell_of(table, row, STATE.key).map_or_else(|| TipValue::NotRecorded(why(NO_ROW)), |cell| shown(cell, &Format::Integer, None)),
                 };
                 let art = cell_of(table, row, dataset::ART.key).and_then(Cell::art).cloned();
-                let term = text_at(table, row, TERM.key).unwrap_or_else(|| format!("{} · {}", TERM.label, widget_data::tooltip::State::NotRecorded.words()));
+                let term = text_at(table, row, TERM.key).unwrap_or_else(|| format!("{} · {}", TERM.label, DASH));
                 terms.entry(term).or_default().push(indented(TipRow::new(name, value).art(art)));
             }
             rows.push(heading(GOALS));

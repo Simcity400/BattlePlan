@@ -123,7 +123,7 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert_eq!(shown_text(&facts.rows[earliest].value), "Lens Choice · Wide Lens");
     let output = &facts.rows[current + 1..earlier];
     assert!(
-        output.iter().any(|row| row.label == "Political power +1.0") && output.iter().all(|row| row.label != projects::WITHHELD && row.label != projects::OUTPUT),
+        output.iter().any(|row| row.label == "Political power +1.0") && output.iter().all(|row| row.label != projects::OUTPUT),
         "the iteration's output is its chosen option's recorded effect, read at the iteration's own hour, where the project's slice read proves the choice: {output:?}"
     );
     let refused = &facts.rows[earliest + 1];

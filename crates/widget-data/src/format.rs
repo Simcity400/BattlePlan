@@ -2,14 +2,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, DASH};
 use crate::value::{Reason, TextValue, Value};
 
 pub const NOT_APPLICABLE_LABEL: &str = "None";
 pub const LOADING_LABEL: &str = "Loading…";
 pub const PENDING_SPOKEN: &str = "Loading";
 pub const NOT_APPLICABLE_SPOKEN: &str = NOT_APPLICABLE_LABEL;
-pub const AT_LEAST: &str = "At least";
+pub const AT_LEAST: &str = "+";
 pub const MINUS: char = '\u{2212}';
 pub const DEFAULT_PERCENT_DECIMALS: u8 = 1;
 pub const MAX_DISPLAY_DECIMALS: u8 = 2;
@@ -175,7 +175,6 @@ pub struct Formatted {
     pub exact: String,
     pub spoken: String,
     pub reason: Option<Reason>,
-    pub at_least: bool,
 }
 
 impl Formatted {
@@ -1019,13 +1018,12 @@ fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted 
         exact: drawn.to_owned(),
         spoken: spoken.to_owned(),
         reason: Some(reason.clone()),
-        at_least: false,
     }
 }
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
     met(reason, options);
-    missing(Look::NotRecorded, DASH, NOT_RECORDED, reason)
+    missing(Look::NotRecorded, DASH, DASH, reason)
 }
 
 fn not_applicable(reason: &Reason) -> Formatted {
@@ -1047,7 +1045,6 @@ fn figure(look: Look, (drawn, unabbreviated): (String, String), exact: String, p
         spoken: exact.clone(),
         exact,
         reason: partial.map(|(reason, _)| reason.clone()),
-        at_least: false,
     }
 }
 
@@ -1075,14 +1072,27 @@ pub fn format_value(
             let text = format_shown(Fixed::ZERO, format)?;
             figure(Look::Zero, (text.clone(), text.clone()), text, None)
         }
-        Value::Partial { value, reason, bound } => Formatted {
-            at_least: *bound == crate::Bound::AtLeast && !matches!(format, Format::Date),
-            ..figure(Look::Figure, drawn(*value)?, format_exact(*value, format)?, Some((reason, options)))
-        },
+        Value::Partial { value, reason, bound } => {
+            let formatted = figure(Look::Figure, drawn(*value)?, format_exact(*value, format)?, Some((reason, options)));
+            match bound {
+                crate::Bound::AtLeast if !matches!(format, Format::Date) => at_least(formatted),
+                _ => formatted,
+            }
+        }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
         Value::Pending(reason) => pending(reason),
     })
+}
+
+fn at_least(formatted: Formatted) -> Formatted {
+    Formatted {
+        drawn: format!("{}{AT_LEAST}", formatted.drawn),
+        unabbreviated: format!("{}{AT_LEAST}", formatted.unabbreviated),
+        exact: format!("{}{AT_LEAST}", formatted.exact),
+        spoken: format!("{} or more", formatted.spoken),
+        ..formatted
+    }
 }
 
 fn said_share(formatted: Formatted) -> Formatted {
@@ -1145,7 +1155,7 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
 
 pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
     match tag.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason, at_least: false },
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), unabbreviated: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
         _ => name,
     }
 }

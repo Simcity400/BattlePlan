@@ -4,7 +4,7 @@ use app_state::details::Read;
 use game_model::battle_link::{HourSpan, NavalBattleKey};
 use game_model::naval_battle::{NO_FLEETS, NO_NAMED_SHIPS, NavalBattleDetail, NavalBattleStatus, SinkingSummary};
 use scene_marks::Rect;
-use crate::missing::{BUSY, DASH, NOT_RECORDED};
+use crate::missing::{BUSY, DASH};
 use widget_data::tooltip::{TipRow, TipValue, Tone};
 
 pub const DETAIL_UNREAD: &str = "The naval battle’s details couldn’t be read.";
@@ -157,7 +157,7 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
     match read {
         Read::Loading => vec![divider_row(BUSY, TipValue::Text(String::new()), false, Tone::Muted)],
         Read::Failed(_) => vec![divider_row("Couldn’t load battle details.", TipValue::Text(String::new()), false, Tone::Muted)],
-        Read::Missing(_) | Read::Unsupported(_) | Read::Empty => vec![divider_row(NOT_RECORDED, TipValue::Text(String::new()), false, Tone::Muted)],
+        Read::Missing(_) | Read::Unsupported(_) | Read::Empty => vec![divider_row(DASH, TipValue::Text(String::new()), false, Tone::Muted)],
         Read::Ready(detail) => {
             let mut rows = Vec::new();
             let (_, fleets) = detail.fleets_at(as_of, true, as_of);

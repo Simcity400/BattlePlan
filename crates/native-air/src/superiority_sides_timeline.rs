@@ -319,7 +319,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale());
     b.legend(views::chart::legend_at(options)).hidden(&views::chart::hidden(options));
     if bands.is_empty() {
-        b.empty_because(NO_AIR_ACTIVITY, "No region has seen air combat between these sides up to this date");
+        b.empty(NO_AIR_ACTIVITY);
     } else {
         b.empty(NO_AIR_ACTIVITY);
     }

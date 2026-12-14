@@ -2039,9 +2039,9 @@ fn compose_funds_progressbar(
                     plan.text(
                         "funds_progressbar/threshold",
                         "Size-up threshold",
-                        Err(missing.clone()),
+                        Err(missing),
                     );
-                    format!("{:.0} / {NOT_RECORDED_VALUE}\n{missing}", progress.funds.max(0.0))
+                    format!("{:.0} / {NOT_RECORDED_VALUE}", progress.funds.max(0.0))
                 }
             };
             (
@@ -3444,13 +3444,8 @@ fn compose_history_list(
             let layout = layout_window(item_tpl, resources, viewport, |instance| {
                 hide_by_name(instance, item_tpl, "equipment_icon");
                 set_text_by_name(instance, item_tpl, "equipment_name", NOT_RECORDED_VALUE.to_owned());
-                set_text_by_name(
-                    instance,
-                    item_tpl,
-                    "equipment_archetype_name",
-                    "Not recorded".to_owned(),
-                );
-                set_text_by_name(instance, item_tpl, "flavor_fact", reason.clone());
+                set_text_by_name(instance, item_tpl, "equipment_archetype_name", String::new());
+                set_text_by_name(instance, item_tpl, "flavor_fact", String::new());
                 disable_by_name(instance, item_tpl, "upgrade_variant_button");
             })?;
             let mut overrides = BTreeMap::new();

@@ -569,7 +569,7 @@ fn land(pen: &mut Pen<'_, '_>, input: &Input<'_>) {
     let course = match &held.land_course {
         CourseState::Ready(course) => course,
         CourseState::Wanted | CourseState::Loading => return waiting(pen, None, false),
-        CourseState::Missing(_) => return waiting(pen, Some(app_details::missing::NOT_RECORDED), false),
+        CourseState::Missing(_) => return waiting(pen, Some(app_details::missing::DASH), false),
         CourseState::Failed(why) => return waiting(pen, Some(&format!("{COURSE_UNREAD} {why}")), true),
     };
     let hour = input.hour;
@@ -1063,7 +1063,10 @@ fn weather(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
         if pen.hovered(r) {
             let label = match &day.condition {
                 Ok(code) => codes.iter().find(|known| known.value == *code).map_or(DASH, |known| known.label).to_owned(),
-                Err(why) => why.clone(),
+                Err(why) => {
+                    app_details::missing::met("Battle Weather", why, None);
+                    DASH.to_owned()
+                }
             };
             pen.card = Some(Card { anchor: r, icon: None, title: day_label(day.day), subtitle: None, lines: vec![Line::Pair(label, String::new())] });
         }
@@ -1088,10 +1091,7 @@ fn weather(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
         pen.put(Key::of(("battle weather label", at as u8)), &label, TypeRole::Body, ColourRole::TextSecondary, x + mark + pen.c.battle_dot_size, top, line, Align::Start, None);
         x += w;
     }
-    if missing > 0 {
-        let label = format!("{} {}", app_details::missing::NOT_RECORDED, missing);
-        pen.put(Key::of("battle weather missing"), &label, TypeRole::Body, ColourRole::TextTertiary, x, pen.y, line, Align::Start, None);
-    }
+    let _ = (missing, x);
     pen.y += line;
     pen.node(Key::of("battle weather"), egui::accesskit::Role::Group, WEATHER, Some(codes.iter().enumerate().filter(|(at, _)| counts[*at] > 0).map(|(at, code)| format!("{} {}", code.label, counts[at])).collect::<Vec<_>>().join(", ")), Rect::new(pen.x0, top, pen.x1, pen.y));
     pen.gap();
@@ -1103,7 +1103,7 @@ fn naval(pen: &mut Pen<'_, '_>, input: &Input<'_>) {
     let detail = match &held.naval_detail {
         DetailState::Ready(detail) => detail,
         DetailState::Wanted | DetailState::Loading => return waiting(pen, None, false),
-        DetailState::Missing(_) => return waiting(pen, Some(app_details::missing::NOT_RECORDED), false),
+        DetailState::Missing(_) => return waiting(pen, Some(app_details::missing::DASH), false),
         DetailState::Failed(why) => return waiting(pen, Some(&format!("{} {why}", app_details::details::naval_battle::DETAIL_UNREAD)), true),
     };
     let hour = input.hour;

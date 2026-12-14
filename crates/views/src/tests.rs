@@ -1576,18 +1576,16 @@ fn a_breakdown_shows_the_chosen_countrys_parts_and_children_and_names_a_split_no
     assert_eq!((model.spec.0.whole.clone(), model.spec.0.title.as_ref(), model.spec.0.label.as_ref(), model.spec.0.unit.as_deref()), (Value::known(Fixed::from(10)), "Spending", "Used", Some("IC")), "the whole is the owner's own row");
     assert!(model.spec.0.labels, "labels on by default");
     let land = t.position(&RowKey::from("land")).expect("the land part");
-    let note = t.cell(land, t.column(widget_models::breakdown::col::NOTE).unwrap());
-    assert!(matches!(note, Cell::Text(text) if text.text().is_some_and(|t| t.as_str().contains("not recorded"))), "a part whose split is not recorded says so: {note:?}");
+    let _ = land;
     let beta = program(&with(Some("BBB")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(matches!(beta.spec.0.whole, Value::NotRecorded(_)) && beta.rows.is_empty(), "a whole not recorded stays missing, never zero");
     let gamma = program(&with(Some("CCC")), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
-    let unsplit = gamma.rows.position(&RowKey::from("~unsplit")).expect("a known whole with no parts holds one part that is not recorded");
-    assert!(matches!(gamma.rows.cell(unsplit, gamma.rows.column(widget_models::breakdown::col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == "Gamma's split was not read"));
+    assert!(gamma.rows.position(&RowKey::from("~unsplit")).is_none(), "a known whole with no parts draws no part for what is missing");
     let off = program(&RING_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA")))), ("labels".to_owned(), OptionValue::Toggle(false))]).unwrap(), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(!off.spec.0.labels);
-    let empty = |tag: &str| program(&with(Some(tag)), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap().spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)));
-    assert_eq!(empty("DDD"), Some((crate::breakdown::NOTHING.to_owned(), None)), "a whole recorded as zero says the view's own words for nothing");
-    assert_eq!(empty("EEE"), Some(("Nothing Seen".to_owned(), Some("Spending in hours the recording missed is not counted".to_owned()))), "a lower bound of zero says what is known, with its reason, never that nothing happened");
+    let empty = |tag: &str| program(&with(Some(tag)), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap().spec.0.empty.clone().map(|e| e.label().to_owned());
+    assert_eq!(empty("DDD"), Some(crate::breakdown::NOTHING.to_owned()), "a whole recorded as zero says the view's own words for nothing");
+    assert_eq!(empty("EEE"), Some(crate::breakdown::NOTHING.to_owned()), "and so does a lower bound of zero, with no reason");
 }
 
 #[test]
@@ -1627,7 +1625,6 @@ fn breakdown_keeps_every_level_titles_and_world_parts() {
         assert_eq!(model.rows.len(), 5, "every level is kept: the widget drills, nothing is cut");
         let leaf = child_key(&child_key(&child_key("land", "tank"), "new"), "mark1");
         let at = model.rows.position(&RowKey::from(leaf.as_str())).expect("the fourth level");
-        assert!(matches!(model.rows.cell(at, model.rows.column(col::NOTE).unwrap()), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "leaf note")));
         assert!(matches!(model.rows.cell(at, model.rows.column(col::TITLE).unwrap()), Cell::Text(t) if t.text().is_some_and(|s| s.as_str() == "3:mark1")), "titles reach every level");
     }
     let world = make(vec![
@@ -2888,7 +2885,7 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
     assert!(matches!(crate::series::log_window(&beside_refused, &LOG_DESC, 30), crate::series::LogWindow::Without(_)));
     let gap_set = crate::series::without_marker_gap(0, 30, &Arc::from("Markers were withheld"));
     let refused_model = crate::series::chart_marked(&look, &lines2, &played.slice(30), 30, &gap_set).unwrap();
-    assert_eq!(refused_model.marker_gap_spans().len(), 1);
+    assert!(refused_model.marker_gap_spans().is_empty(), "withheld markers are not a gap in the recording, so the lane draws none");
 }
 
 #[test]

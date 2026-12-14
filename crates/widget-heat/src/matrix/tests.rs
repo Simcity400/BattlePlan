@@ -59,7 +59,7 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     }
     let nodes = d.scene.semantics();
     let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
-    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Not recorded"));
+    assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some(widget_core::missing::DASH));
 }
 
 #[test]
@@ -161,12 +161,14 @@ fn every_missing_state_a_cell_can_report_draws_a_different_scene_and_a_partial_o
     for v in [partial(40), at_least(40)] {
         let (other, s) = scene(&one(Entry::value(v.clone())));
         assert_eq!(s, Some(Shown::Exact), "{v:?}");
-        assert_ne!(other, exact, "{v:?} draws an exact 40 with its partial dot");
+        if matches!(v, Value::Partial { bound: widget_core::Bound::Partial, .. }) {
+            assert_eq!(other, exact, "{v:?} draws exactly as a known 40, with no mark");
+        }
         let d = draw::<HeatMatrix>(&kit, &one(Entry::value(v.clone())), None, &MatrixState::default(), body(400.0, 200.0));
         let cell = &d.layout.visible[0].cells[0];
         let fill = |l: &CellLook| if let CellLook::Ramp { t } = l { Some(t.from) } else { None };
         let plain = draw::<HeatMatrix>(&kit, &one(Entry::value(known(40))), None, &MatrixState::default(), body(400.0, 200.0));
-        assert_eq!((fill(&cell.look), cell.partial), (fill(&plain.layout.visible[0].cells[0].look), true), "{v:?} keeps the exact colour and marks its corner");
+        assert_eq!((fill(&cell.look), cell.partial), (fill(&plain.layout.visible[0].cells[0].look), true), "{v:?} keeps the exact colour");
     }
     for (v, want) in [(unread(), Shown::Missing), (Value::NotApplicable(reason("Outside the selected group")), Shown::Withheld)] {
         let (other, s) = scene(&one(Entry::value(v.clone())));
@@ -187,7 +189,7 @@ fn a_missing_cell_is_the_neutral_ground_and_never_the_lowest_ramp_colour() {
     assert_eq!((cells[0].look, cells[2].look), (CellLook::Empty, CellLook::Nothing), "none between a pair is a quiet empty cell, never the lowest colour, and a pair the reading does not apply to draws no cell at all");
     assert_eq!(cells[1].look, CellLook::Missing);
     assert!(matches!(cells[3].look, CellLook::Ramp { .. }));
-    assert!(d.layout.legend.states.iter().any(|e| e.label == widget_core::missing::NOT_RECORDED), "a hatched cell is keyed");
+    assert!(d.layout.legend.states.iter().all(|e| !e.label.contains("Not Recorded") && !e.label.contains("not recorded")), "a missing cell is not keyed as Not Recorded");
     let keyed = |label: &str| d.layout.legend.entries.iter().find(|e| e.label == label).map(|e| e.look);
     assert_eq!((keyed(crate::matrix::facts::NONE), keyed(crate::matrix::facts::NOT_APPLICABLE)), (Some(crate::legend::Sample::Fill(kit.cx().ink(kit.cx().styles.heat_matrix.blank_ground))), Some(crate::legend::Sample::Outline(kit.cx().ink(kit.cx().styles.heat_matrix.empty_mark)))), "none and not applicable are each keyed in their own words: the empty cell, and the outline of a cell not drawn");
     for mode in [scene_style::Mode::Light, scene_style::Mode::Dark] {
@@ -255,12 +257,12 @@ fn margin_preserves_cap_bound() {
     assert_eq!(rows, [widget_core::tooltip::TipRow::new("Spies", TipValue::Figure("3 / 8".into()))]);
     let bound = with_cap(at_least(8));
     let (bounded, shown, spoken) = read(&bound);
-    assert_eq!(spoken.1, "3 / 8");
+    assert_eq!(spoken.1, "3 / 8+", "a lower-bound cap prints its plus");
     assert!(!spoken.2.contains("at least"), "speech says the plain figure: {}", spoken.2);
-    assert_eq!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound draws plain");
-    assert_eq!(bounded, exact, "and draws what the exact figure draws");
+    assert_eq!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound is a figure");
+    assert_ne!(bounded, exact, "and draws its plus");
     let rows = crate::matrix::facts::row(&bound, 0).tip_rows();
-    assert!(rows.iter().any(|r| r.label == "Maximum" && matches!(r.value, TipValue::Partial { .. })), "the cap keeps its bound in the tooltip's typed state: {rows:?}");
+    assert!(rows.iter().all(|r| r.value.printed().0.ends_with('+')), "the cap's hover is its figure and a plus: {rows:?}");
 }
 
 #[test]
@@ -321,7 +323,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     assert_eq!(l.columns.len(), 11, "the default selection plus a followed country fits without scrolling");
     let margin = l.geo.margin.unwrap();
     let text = &l.visible[0].margin.as_ref().unwrap().text.as_ref().unwrap().1;
-    assert_eq!(glyphs(text), "N/A");
+    assert_eq!(glyphs(text), widget_core::missing::DASH);
     assert_eq!(l.margin_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Operatives"), "the count column is headed in words");
     let row = Point::new(margin.x1 - cx.styles.heat_matrix.head_gap, margin.y0 + f32::midpoint(0.0, l.geo.ch));
     let _ = p.pointer_move(&cx, row);
@@ -891,14 +893,14 @@ fn the_legend_never_drops_what_explains_a_mark() {
         let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(w, 400.0));
         let placed = &d.layout.legend_marks;
         let swatches: Vec<Sample> = placed.marks.iter().filter_map(|k| if let Mark::Swatch { look, .. } = k { Some(*look) } else { None }).collect();
-        assert_eq!(swatches.first(), Some(&Sample::Missing), "at {w}: the missing state comes first: {swatches:?}");
+        assert!(!swatches.contains(&Sample::Missing), "at {w}: the missing state is not keyed: {swatches:?}");
         let rows = d.layout.geo.legend.map(|(r, _)| (r.height() / kit.styles.legend.row_height).round() as usize);
         assert!(rows.is_some_and(|r| (1..=2).contains(&r)), "at {w}: the legend takes at most two rows: {rows:?}");
         if !placed.ramp {
             assert!(HeatMatrix::drawn(&m, &d.layout).iter().all(|x| &*x.subject != "legend"), "a ramp not drawn is not reported");
         }
         if w >= 1200.0 {
-            assert!(placed.ramp && swatches.len() == 2, "wide: the state, ramp and the word all fit: {swatches:?}");
+            assert!(placed.ramp && swatches.len() == 1, "wide: the ramp and the word fit, with no missing key: {swatches:?}");
         }
     }
     for mode in [scene_style::Mode::Dark, scene_style::Mode::Light] {
@@ -908,9 +910,7 @@ fn the_legend_never_drops_what_explains_a_mark() {
         let at = |r: Rect| fine.contains(&[r.x0, r.y0, r.x1, r.y1]);
         let missing = d.layout.visible.iter().flat_map(|p| &p.cells).find(|c| c.look == CellLook::Missing).expect("the unread cell");
         assert!(at(missing.rect), "{mode:?}: a missing cell is hatched, so it never reads as a low value");
-        let key = d.layout.legend_marks.marks.iter().find_map(|k| if let Mark::Swatch { rect, look: Sample::Missing, .. } = k { Some(*rect) } else { None }).expect("the missing key");
-        assert!(at(key), "{mode:?}: the missing key shows the same hatch as the cell it keys");
-        assert_eq!(fine.len(), 2, "{mode:?}: only the missing cell and its key are hatched");
+        assert_eq!(fine.len(), 1, "{mode:?}: only the missing cell is hatched, and nothing keys it");
     }
     let cx = kit.cx();
     let ground = cx.ink(cx.styles.missing.hatch_ground);

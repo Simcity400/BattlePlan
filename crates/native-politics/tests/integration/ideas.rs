@@ -661,8 +661,7 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_any_chosen_categories
     let (default_cat, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [], 7);
     let groups = |model: &widget_models::timeline::TimelineModel| model.lanes.rows().iter().filter(|row| kind_of(row) == Some(widget_models::timeline::Kind::Group)).map(|row| row.key.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(groups(&default_cat), ["category:synth_cat_laws", "category:synth_cat_design", "category:synth_cat_council", "category:synth_cat_untold"], "with no choice every category of the recording's own is drawn, each its own group in the recording's order");
-    assert_eq!(lane_name(&default_cat, "category:synth_cat_untold").as_deref(), Some("Unnamed Idea Category"));
-    assert_eq!(words(lane_cell(&default_cat, "category:synth_cat_untold", L::Note)).as_deref(), Some("The game has no name for this idea category; its key is synth_cat_untold"), "the heading's hover gives the key the game has no name for");
+    assert_eq!(lane_name(&default_cat, "category:synth_cat_untold").as_deref(), Some("synth_cat_untold"), "a category the game has no name for is named by its key, as the game does");
     assert_eq!(lane_name(&default_cat, "category:synth_cat_laws").as_deref(), Some("Ledger Laws"));
     assert_eq!(kind_of(&default_cat.lanes.rows()[default_cat.lanes.position(&RowKey::from("category:synth_cat_laws")).unwrap()]), Some(widget_models::timeline::Kind::Group));
     assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0").as_deref(), Some("Ledger"));

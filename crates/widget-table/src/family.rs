@@ -440,7 +440,7 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
     let head = l.heads.iter().find(|h| h.column == column);
-    if look.hint.is_none() && head.is_some_and(|h| h.whole) {
+    if head.is_some_and(|h| h.whole) {
         return None;
     }
     let anchor = head.map_or(l.body, |h| h.rect);
@@ -448,8 +448,10 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
         Some(u) => format!("{label} ({u})"),
         None => label,
     };
-    Some(Tooltip::new(title, None, Vec::new(), anchor).note(look.hint.as_ref().map(ToString::to_string)))
+    Some(Tooltip::new(title, None, Vec::new(), anchor))
 }
+
+pub const DESCRIPTION: &str = "Description";
 
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
     match target {
@@ -485,13 +487,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let run = crate::layout::run(model, from, through);
         let (kind, ..) = crate::layout::gap_said(model, from, through)?;
         let rows = run.iter().map(|g| TipRow::new(g.kind.label(), TipValue::Text(format_hour_span(g.first, g.last.min(model.hour))))).collect();
-        let mut why: Vec<&str> = Vec::new();
-        for g in run.iter().filter(|g| g.kind.gives_reason()) {
-            if !why.contains(&g.reason.as_str()) {
-                why.push(g.reason.as_str());
-            }
-        }
-        return Some(Tooltip::new(kind.label(), None, rows, anchor).note((!why.is_empty()).then(|| why.join("\n"))));
+        return Some(Tooltip::new(kind.label(), None, rows, anchor));
     }
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
@@ -552,13 +548,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             continue;
         }
         let unit = crate::layout::head_unit(&model.columns()[column].label, look.unit.as_deref()).filter(|_| l.heads.iter().any(|h| h.column == column && !h.whole));
-        let unsaid = look.inapplicable.as_deref() == Some("");
-        let tips = cell
-            .tip_rows(focus, &title, whole && unit.is_none())
-            .into_iter()
-            .map(|tip| tip.unit(unit))
-            .filter(|tip| !(unsaid && matches!(tip.value, TipValue::NotApplicable(_))))
-            .filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
+        let tips = cell.tip_rows(focus, &title, whole && unit.is_none()).into_iter().map(|tip| tip.unit(unit)).filter(|tip| !shown_whole || !tip.value.is_missing());
         listed.extend(tips.map(|tip| {
             let part = shown_whole && matches!(tip.value, TipValue::Partial { .. });
             tip.seen(part)
@@ -588,7 +578,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         crate::model::TableCell::Who(w) if cut => w.sub.as_ref().map(|s| name_of(s).drawn).filter(|s| !s.is_empty() && *s != name.drawn),
         _ => None,
     };
-    let tip = Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).sub(sub).note(info.tip_note.as_deref().map(str::to_owned));
+    rows.extend(info.tip_note.as_deref().map(|note| TipRow::new(DESCRIPTION, TipValue::Text(note.to_owned()))));
+    let tip = Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).sub(sub);
     let tip = match pair {
         Some(pair) => Tooltip { pair_art, ..tip.paired(pair) },
         None => tip,

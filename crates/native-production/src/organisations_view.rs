@@ -25,10 +25,8 @@ const LOOK: TableLook = TableLook {
     absent: "The recording holds no reading for this organisation at this hour.",
     missing: "The dataset holds no industrial organisation readings",
     empty: "No Industrial Organisations",
-    hints: &[],
     noun: Some(("Organisation", "Organisations")),
     words: &[],
-    why: None,
 };
 
 const UNSET: TableLook = TableLook { shown: &[Shown::Figure(SIZE.key), Shown::Figure(FUNDS.key), Shown::Figure(POINTS.key), Shown::Figure(TRAITS.key), Shown::Figure(COOLDOWN.key)], ..LOOK };

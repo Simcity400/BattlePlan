@@ -257,7 +257,7 @@ mod tests {
     fn expected(slot: u32, hour: i32) -> Vec<(String, String)> {
         let read = navy_inputs(hour);
         let dash = crate::missing::DASH;
-        let unread = widget_data::tooltip::State::NotRecorded.words();
+        let unread = crate::missing::DASH;
         let [t1, t2, t3] = NAVY_TASK_FORCES;
         let ships = |task: u64| read.ships.iter().filter(|ship| ship.task_force == task).count() as i64;
         if slot == 8 {
@@ -325,7 +325,7 @@ mod tests {
             row(PRIORITY_LABEL, "Normal priority"),
             row(ASSIGNED_LABEL, whole(i64::from(read.repairs[0].allocated_dockyards))),
             row("1. Zed Mender", format!("{} / {} HP", exact(mender.strength), exact(maximum))),
-            row(ETA_LABEL, widget_data::tooltip::State::NotRecorded.words()),
+            row(ETA_LABEL, crate::missing::DASH),
         ]);
         out
     }
@@ -378,7 +378,7 @@ mod tests {
             let handle = handle.expect("the window holds a handle on the reader");
             assert!(!std::ptr::eq(handle.live(), Arc::as_ptr(&dashboard)), "{}: the window's handle is its own", job.subject);
             assert_eq!(handle.counts().batches, 1, "{}: one batch at the hour for the first picture: a stateless chain form needs no hour before", job.subject);
-            assert_ne!(facts.rows[0].label, crate::missing::NOT_RECORDED, "{}: the window reads its country: {:?}", job.subject, values(&facts));
+            assert_ne!(facts.rows[0].label, crate::missing::DASH, "{}: the window reads its country: {:?}", job.subject, values(&facts));
             assert!(readers.loaded(job.id, job.ticket, Some(Arc::clone(&handle)), links));
             kept.push(handle);
         }

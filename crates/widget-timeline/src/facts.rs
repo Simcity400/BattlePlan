@@ -57,7 +57,6 @@ pub struct LaneFacts<'a> {
     pub name: &'a TextValue,
     pub sub: Option<&'a TextValue>,
     pub sub_icon: Option<&'a Art>,
-    pub note: Option<&'a TextValue>,
     pub pair: Option<&'a TextValue>,
     pub outcome: Option<&'a TextValue>,
     pub flag: Option<&'a Art>,
@@ -89,7 +88,6 @@ pub fn lane(t: &Table, i: usize) -> LaneFacts<'_> {
         name,
         sub: text_at(row, L::Sub),
         sub_icon: art_at(row, L::SubIcon),
-        note: text_at(row, L::Note).filter(|n| matches!(n, TextValue::Known(_))),
         pair: text_at(row, L::Pair),
         outcome: text_at(row, L::Outcome),
         flag: art_at(row, L::Flag),
@@ -126,14 +124,9 @@ impl LaneFacts<'_> {
         let mut out = vec![self.identity()];
         out.extend(self.sub.map(|s| said(s, DETAIL).spoken));
         out.extend(self.outcome.map(|o| said(o, OUTCOME).spoken));
-        out.extend(self.note().map(str::to_owned));
         out.extend(open.map(|o| if o { "expanded".to_owned() } else { "collapsed".to_owned() }));
         out.retain(|s| !s.is_empty());
         out.join(", ")
-    }
-
-    pub fn note(&self) -> Option<&str> {
-        self.note.and_then(TextValue::text).map(|t| t.as_str())
     }
 
     pub fn tip_rows(&self) -> Vec<TipRow> {
@@ -167,7 +160,7 @@ impl GapFacts<'_> {
     }
 
     fn said(&self) -> String {
-        if self.kind.gives_reason() { format!("{}. {}", self.range(), self.reason.as_str()) } else { self.range() }
+        self.range()
     }
 
     pub fn speech(&self) -> String {

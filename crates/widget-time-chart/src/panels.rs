@@ -248,7 +248,6 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         legend: fresh(),
         hover: before.as_ref().filter(|b| b.hover == hover && b.panels.as_ref() == Some(&place)).map_or_else(fresh, |b| b.stamps.hover),
         unread: fresh(),
-        note: fresh(),
         playhead: fresh(),
     };
     let target = (0.0, top);
@@ -296,7 +295,6 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         label_more: None,
         gaps: Vec::new(),
         unread: None,
-        log_refused: None,
         markers: Vec::new(),
         marker_gaps: Vec::new(),
         marker_lane: Rect::new(plot.x0, plot.y1, plot.x1, plot.y1),

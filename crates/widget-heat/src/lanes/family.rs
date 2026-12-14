@@ -204,8 +204,8 @@ impl Family for HeatLanes {
 
 fn reading_at(model: &LanesModel, layout: &LanesLayout, lane: &RowKey, hour: i32, label: &str, score: Option<&Score>) -> TipRow {
     if let Some(g) = facts::gap_at(model, hour) {
-        let value = if g.kind.gives_reason() { TipValue::Text(format!("{}. {}", g.kind.label(), g.reason.as_str())) } else { TipValue::NotRecorded(g.reason.clone()) };
-        return TipRow::new(label, value);
+        let _ = g;
+        return TipRow::new(label, TipValue::Text(widget_core::body::STATE_NOT_RECORDED.to_owned()));
     }
     let idle = || TipRow::new(label, TipValue::Text(facts::IDLE.to_owned()));
     let Some(run) = layout.index.covering(model, lane, hour) else { return idle() };

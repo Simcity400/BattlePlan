@@ -75,7 +75,7 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     assert_eq!(pending.reason, Some(reason("Name is loading")));
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
-    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Not recorded");
+    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "\u{2014}", "a missing figure is spoken as the dash it draws, never as the words Not Recorded");
     assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "None", "an inapplicable reading speaks its word, never a bare dash or the missing-data words");
     assert_eq!(
         spoken(
@@ -95,11 +95,11 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
             at_least.exact.as_str(),
             at_least.spoken.as_str()
         ),
-        ("15", "15", "15")
+        ("15+", "15+", "15 or more")
     );
-    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Partial { figure: "At least 15".into(), reason: "Gaps".into(), bound: crate::Bound::AtLeast }, "a lower bound's hover says what is known in words, its reason beneath; the body draws the bare figure and its foot says Part Not Recorded");
-    assert_eq!(crate::tooltip::TipValue::of(&at_least).unit(Some("PP")), crate::tooltip::TipValue::Partial { figure: "At least 15 PP".into(), reason: "Gaps".into(), bound: crate::Bound::AtLeast });
-    assert_eq!(crate::tooltip::TipValue::of(&part), crate::tooltip::TipValue::Partial { figure: "120".into(), reason: "Gaps excluded".into(), bound: crate::Bound::Partial }, "a figure read in part is not a lower bound and keeps its plain figure");
+    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Figure("15+".into()), "a lower bound is its figure and a plus, in the body and the hover alike, with no reason");
+    assert_eq!(crate::tooltip::TipValue::of(&at_least).unit(Some("PP")), crate::tooltip::TipValue::Figure("15+ PP".into()));
+    assert_eq!(crate::tooltip::TipValue::of(&part), crate::tooltip::TipValue::Figure("120".into()), "a figure read in part is shown as its plain figure");
     assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded("Unrecorded".into()));
 }
 
@@ -219,7 +219,7 @@ fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
     .unwrap();
     assert_eq!(
         (named.look, named.drawn.as_str(), named.spoken.as_str()),
-        (Look::NotRecorded, "\u{2014}", "Not recorded"),
+        (Look::NotRecorded, "\u{2014}", "\u{2014}"),
         "a named figure is a dash too; its name and reason go to the recording details"
     );
 
@@ -906,7 +906,7 @@ fn a_dash_and_a_plain_partial_report_their_reason_once_per_data_to_the_entered_r
             let dash = format_value(&gone, &Format::Integer, &options).unwrap();
             assert_eq!(dash.drawn, crate::missing::DASH);
             let plain = format_value(&some, &Format::Integer, &options).unwrap();
-            assert_eq!((plain.look, plain.drawn.as_str()), (Look::Figure, "137"));
+            assert_eq!((plain.look, plain.drawn.as_str()), (Look::Figure, "137+"));
         }
         format_text(&TextValue::NotRecorded(reason("spy table absent")), &FormatOptions::default());
         format_value(&Value::NotApplicable(reason("no navy")), &Format::Integer, &options).unwrap();

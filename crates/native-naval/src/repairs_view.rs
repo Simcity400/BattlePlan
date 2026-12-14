@@ -49,7 +49,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
         b.title(&title);
     }
     if rows.is_empty() {
-        b.empty("No Repair Ports", None);
+        b.empty("No Repair Ports");
     }
     for (row, under) in rows {
         let on_port = |shown: Value| if under.is_some() { Value::NotApplicable(reason(ON_PORT)) } else { shown };

@@ -34,15 +34,11 @@ impl Darkness {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Darkness::Blind => crate::missing::PART_NOT_RECORDED,
-            Darkness::Load => crate::missing::SAVE_LOADED,
-            Darkness::Gap | Darkness::Varies => crate::missing::RECORDING_GAP,
-        }
+        crate::body::STATE_NOT_RECORDED
     }
 
-    pub fn gives_reason(self) -> bool {
-        matches!(self, Darkness::Blind | Darkness::Load)
+    pub fn is_gap(self) -> bool {
+        matches!(self, Darkness::Gap | Darkness::Varies)
     }
 
     pub fn is_marker(self) -> bool {
@@ -51,14 +47,5 @@ impl Darkness {
 
     pub fn min_marker(self) -> Darkness {
         if self == Darkness::Load { Darkness::Blind } else { self }
-    }
-
-    pub fn words(self) -> &'static str {
-        match self {
-            Darkness::Gap => "No session was recorded",
-            Darkness::Blind => "Recorded, but not read in full",
-            Darkness::Varies => "Coverage varies within these hours",
-            Darkness::Load => "A save was loaded here",
-        }
     }
 }

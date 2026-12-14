@@ -483,7 +483,7 @@ fn residual_stat(
     StatLine {
         label_key,
         value: None,
-        detail: Some(NOT_RECORDED_TOOLTIP.to_owned()),
+        detail: None,
     }
 }
 
@@ -2478,11 +2478,7 @@ fn configure_main_window(
 
         let has_mio = match &data.mio {
             RecordedMio::Resolved(mio) => {
-                let body = if mio_sprite.is_some() {
-                    mio_role_body
-                } else {
-                    format!("{mio_role_body} (emblem art missing in loaded interface registry)")
-                };
+                let body = mio_role_body;
                 let detail = mio
                     .trait_count
                     .map(|count| format!("{count} applied MIO traits"));

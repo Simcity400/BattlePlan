@@ -77,7 +77,7 @@ impl TileFacts<'_> {
     }
 
     pub fn printed(&self, hidden: &[Arc<str>]) -> (String, Shown) {
-        let missing = || (widget_core::missing::NOT_RECORDED.to_owned(), Shown::Missing);
+        let missing = || (widget_core::missing::DASH.to_owned(), Shown::Missing);
         let label = match &self.said {
             Said::Figure(f) => {
                 let shown = Shown::of(f.text().look);
@@ -334,8 +334,8 @@ pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Gap> {
     gap_index(m, hour).map(|i| &m.spec.0.gaps[i])
 }
 
-pub fn gap_said(g: &Gap, span: String) -> String {
-    if g.kind.gives_reason() { format!("{span}. {}", g.reason.as_str()) } else { span }
+pub fn gap_said(_: &Gap, span: String) -> String {
+    span
 }
 
 pub fn idle(v: &Value) -> bool {
@@ -392,12 +392,11 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
         let runs: Vec<&Run> = index.runs(m, &lane.key).collect();
         for (.., why) in uncovered(m, &runs) {
             match why {
-                Some(g) if g.kind.gives_reason() => seen.read_in_part = true,
                 Some(_) => seen.gap = true,
                 None => idle_seen = true,
             }
         }
-        if idle_seen && seen.gap && seen.read_in_part {
+        if idle_seen && seen.gap {
             break;
         }
     }

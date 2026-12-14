@@ -5,7 +5,7 @@ use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Fixed, Format, Reason, TextValue, Value};
 use widget_models::table::{Col, ColumnMut, Figure, Kind, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who, kind};
 
-use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, contenders};
+use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Beside, Options, Population};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,17 +36,11 @@ pub struct TableLook {
     pub absent: &'static str,
     pub missing: &'static str,
     pub empty: &'static str,
-    pub hints: &'static [(&'static str, &'static str)],
     pub noun: Option<(&'static str, &'static str)>,
     pub words: &'static [(&'static str, &'static str)],
-    pub why: Option<&'static str>,
 }
 
 impl TableLook {
-    fn hint(&self, key: &str) -> Option<&'static str> {
-        self.hints.iter().find(|(column, _)| *column == key).map(|(_, hint)| *hint)
-    }
-
     fn word(&self, key: &str) -> Option<&'static str> {
         self.words.iter().find(|(column, _)| *column == key).map(|(_, word)| *word)
     }
@@ -130,10 +124,6 @@ impl Column {
 
 fn keyed<K>(column: ColumnMut<'_, K>, (key, identity): (Option<Col<kind::Figure>>, bool), look: &TableLook, spec: &str) -> Col<K> {
     let column = if identity { column.keep() } else { column };
-    let column = match look.hint(spec) {
-        Some(hint) => column.hint(hint),
-        None => column,
-    };
     let column = match look.word(spec) {
         Some(word) => column.inapplicable(word),
         None => column,
@@ -144,13 +134,8 @@ fn keyed<K>(column: ColumnMut<'_, K>, (key, identity): (Option<Col<kind::Figure>
     }
 }
 
-fn withheld(population: &Population) -> Option<String> {
-    match (&population.refused, population.unplaced) {
-        (Some(why), _) => Some(why.as_str().to_owned()),
-        (None, 0) => None,
-        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
-        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
-    }
+fn whole(population: &Population) -> bool {
+    population.refused.is_none() && population.unplaced == 0
 }
 
 fn filled(value: &Value) -> Figure {
@@ -205,8 +190,6 @@ pub fn column_total(state: &State, key: &str, format: Format, unit: &str) -> wid
     };
     widget_data::frame::Total { value, format, unit: Some(Arc::from(unit)), out: None }
 }
-
-const COUNTRY_NAME: &str = "{country}";
 
 pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, crate::Blocked> {
     built(look, Adds::Plain, options, state, population, beside, hour)
@@ -363,14 +346,8 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             Some(Column::Key(..)) | None => return Err(crate::not_recorded(look.missing)),
         };
     }
-    match withheld(population) {
-        Some(why) => {
-            b.warn(&why);
-        }
-        None if look.ranked => {
-            b.ranked();
-        }
-        None => {}
+    if look.ranked && whole(population) {
+        b.ranked();
     }
     let (rows, missing) = if look.countries {
         if options.countries(COUNTRIES.name).is_empty()
@@ -445,11 +422,7 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
         r.country(tag);
     }
     if rows.is_empty() && missing.is_empty() {
-        let why = look.why.filter(|_| withheld(population).is_none()).and_then(|why| match why.contains(COUNTRY_NAME) {
-            true => options.country(COUNTRY.name).and_then(|tag| crate::series::Labels::of(beside).tag_name(tag)).map(|name| why.replace(COUNTRY_NAME, &name)),
-            false => Some(why.to_owned()),
-        });
-        b.empty(look.empty, why.as_deref());
+        b.empty(look.empty);
     }
     if let Some((one, many)) = look.noun {
         b.noun(one, many);

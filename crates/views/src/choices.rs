@@ -127,7 +127,7 @@ fn lead(rule: crate::Lead, choices: &Choices, options: &Options, state: &State, 
     match rule(country, state, beside).map_err(crate::not_recorded)? {
         Followed::Row(keys) if !keys.is_empty() => Ok(keys),
         Followed::Row(_) => Err(choose(choices)),
-        Followed::Absent(why) => Err(not_here(option, &why)),
+        Followed::Absent(_) => Err(not_here(option)),
     }
 }
 
@@ -135,8 +135,8 @@ pub fn choose(choices: &Choices) -> Blocked {
     Blocked::Choose(Ask::control(Action::Choose(choices.choose)))
 }
 
-pub fn not_here(option: &OptionSpec, why: &str) -> Blocked {
-    let ask = Ask::titled(&format!("No {}", option.label)).because(why);
+pub fn not_here(option: &OptionSpec) -> Blocked {
+    let ask = Ask::titled(&format!("No {}", option.label));
     Blocked::NotHere(match option.kind.choices() {
         Some(choices) => ask.offering(Action::Choose(choices.choose)),
         None => ask,
@@ -144,9 +144,8 @@ pub fn not_here(option: &OptionSpec, why: &str) -> Blocked {
 }
 
 pub fn chosen_gone(option: &OptionSpec, many: bool) -> Blocked {
-    let what = option.label.to_lowercase();
-    let why = if many { format!("None of the chosen {what} is in this recording at this hour.") } else { format!("The chosen {what} is not in this recording at this hour.") };
-    let ask = Ask::titled(&format!("Chosen {} Not Found", option.label)).because(&why);
+    let _ = many;
+    let ask = Ask::titled(&format!("Chosen {} Not Found", option.label));
     Blocked::Gone(match option.kind.choices() {
         Some(choices) => ask.offering(Action::Choose(choices.choose)),
         None => ask,
@@ -170,7 +169,7 @@ pub fn one_followed<'s>(options: &Options, beside: &Beside<'s>, option: &OptionS
 pub fn one<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> Result<Picked<'s>, Blocked> {
     match one_followed(options, beside, option)? {
         Followed::Row(picked) => Ok(picked),
-        Followed::Absent(why) => Err(not_here(option, &why)),
+        Followed::Absent(_) => Err(not_here(option)),
     }
 }
 
@@ -184,7 +183,7 @@ pub fn any<'s>(options: &Options, beside: &Beside<'s>, option: &OptionSpec) -> R
         (true, Unset::Lead(rule)) => lead(rule, choices, options, state, beside, option)?,
         (true, unset) if unset.follows() => match followed(choices, options, state, beside)? {
             Followed::Row(key) => vec![key],
-            Followed::Absent(why) => return Err(not_here(option, &why)),
+            Followed::Absent(_) => return Err(not_here(option)),
         },
         (true, Unset::Follow(_) | Unset::Scoped(_) | Unset::Choose) => return Err(choose(choices)),
     };
@@ -217,19 +216,12 @@ pub fn listed(choices: &Choices, state: &State) -> Vec<Listed> {
         };
         let (label, missing) = match text(row, Some(choices.label)) {
             Some(label) => (label, None),
-            None => (widget_data::missing::NOT_RECORDED.to_owned(), Some(unnamed(choices, t, row))),
+            None => (key.to_owned(), Some(String::new())),
         };
         out.push(Listed { key: key.to_owned(), label, missing, art, group: text(row, choices.group) });
     }
     out.sort_by(|a, b| (&a.group, a.missing.is_some(), &a.label, &a.key).cmp(&(&b.group, b.missing.is_some(), &b.label, &b.key)));
     out
-}
-
-fn unnamed(choices: &Choices, t: &widget_data::model::Table, row: usize) -> String {
-    match t.column(choices.label).map(|c| t.cell(row, c)) {
-        Some(Cell::Text(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why))) => why.as_str().to_owned(),
-        _ => widget_data::missing::NAME_NOT_HELD.to_owned(),
-    }
 }
 
 pub fn within(choices: &Choices, state: &State, scope: &CountryScope<'_>) -> Option<std::collections::BTreeSet<String>> {
@@ -319,8 +311,8 @@ mod tests {
         table.push(RowKey::from("w:20.0"), vec![known("20.0"), Cell::Text(TextValue::NotRecorded(Reason::new("unnamed").unwrap()))]).unwrap();
         let state = Arc::new(State::new(table));
         let rows = listed(&MIXED_CHOICES, &state);
-        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.label.as_str())).collect::<Vec<_>>(), [("10.0", "First conflict"), ("20.0", widget_data::missing::NOT_RECORDED)], "an unnamed row stays listed, and choosable, after the named ones, never shown by its raw key");
-        assert_eq!(rows.iter().map(|r| r.missing.as_deref()).collect::<Vec<_>>(), [None, Some("unnamed")], "and it carries the recording's reason for the missing name");
+        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.label.as_str())).collect::<Vec<_>>(), [("10.0", "First conflict"), ("20.0", "20.0")], "an unnamed row stays listed, and choosable, after the named ones, named by its key as the game does");
+        assert_eq!(rows.iter().map(|r| r.missing.as_deref()).collect::<Vec<_>>(), [None, Some("")], "and carries no reason");
         let reads = [Read { dataset: &MIXED, params: &[] }];
         let sides = [Side::Read(Arc::clone(&state))];
         let beside = Beside::new(&reads, &sides);

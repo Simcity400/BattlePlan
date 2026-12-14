@@ -38,7 +38,7 @@ fn region_text(t: &Table, row: usize, column: usize) -> TextValue {
     }
 }
 
-pub fn missions_table(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub fn missions_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
     let name_col = t.column(dataset::NAME.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
@@ -89,8 +89,7 @@ pub fn missions_table(options: &Options, state: &State, _: &Population, beside: 
         wings.push(wings_val.clone());
         r.value(wings_id, wings_val);
     }
-    let why = views::series::Labels::of(beside).tag_name(tag);
-    b.empty("No Active Air Missions", why.as_deref());
+    b.empty("No Active Air Missions");
     let model = b.build().map_err(views::not_built)?;
     if rows.is_empty() {
         return Ok(model);

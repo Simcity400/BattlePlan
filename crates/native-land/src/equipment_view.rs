@@ -83,7 +83,7 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty(NONE, None);
+        b.empty(NONE);
     }
     let mut warned = false;
     for &row in &rows {
@@ -129,7 +129,7 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
         b.warn(&why);
     }
     if rows.is_empty() {
-        b.empty(NONE, None);
+        b.empty(NONE);
     }
     for row in rows {
         let mut name = Who::new(chosen::text(t, row, c[1]));

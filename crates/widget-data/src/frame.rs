@@ -24,9 +24,6 @@ impl Drill {
 }
 
 pub const TOTAL: &str = "Total";
-const TOTAL_NOT_RECORDED: &str = "Not Recorded";
-pub const PART_NOT_RECORDED: &str = crate::missing::PART_NOT_RECORDED;
-pub const NOT_RECORDED_KEY: &str = "\u{2014} Not Recorded";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Total {
@@ -49,20 +46,6 @@ impl crate::model::Codec for Total {
 
     fn decode(r: &mut crate::model::Reader<'_>) -> Result<Self, crate::model::CodecError> {
         Ok(Total { value: crate::Value::decode(r)?, format: crate::Format::decode(r)?, unit: r.opt(crate::model::Reader::str)?, out: r.opt(crate::Value::decode)? })
-    }
-}
-
-fn lower_of(v: &crate::Value) -> Option<&str> {
-    match v {
-        crate::Value::Partial { reason, .. } => Some(reason.as_str()),
-        _ => None,
-    }
-}
-
-fn reason_of(v: &crate::Value) -> Option<&str> {
-    match v {
-        crate::Value::Partial { reason, .. } | crate::Value::NotRecorded(reason) | crate::Value::NotApplicable(reason) | crate::Value::Pending(reason) => Some(reason.as_str()),
-        _ => None,
     }
 }
 
@@ -137,8 +120,6 @@ pub enum Phrase {
     Count(Count),
     Ranked { lead: Option<Lead>, by: Option<std::sync::Arc<str>> },
     ShareOf(std::sync::Arc<str>),
-    NotRecorded,
-    PartNotRecorded,
 }
 
 impl Phrase {
@@ -159,13 +140,7 @@ impl Phrase {
             Phrase::Ranked { lead: None, by: Some(by) } => format!("{BY} {by}"),
             Phrase::Ranked { lead: None, by: None } => String::new(),
             Phrase::ShareOf(of) => format!("{SHARE_OF} {of}"),
-            Phrase::NotRecorded => NOT_RECORDED_KEY.to_owned(),
-            Phrase::PartNotRecorded => PART_NOT_RECORDED.to_owned(),
         }
-    }
-
-    pub fn is_key(&self) -> bool {
-        matches!(self, Phrase::NotRecorded | Phrase::PartNotRecorded)
     }
 
     pub fn shown_top(&self, chosen: u32, shown: u32) -> Self {
@@ -182,11 +157,9 @@ enum PhraseTag {
     Count,
     Ranked,
     ShareOf,
-    NotRecorded,
-    PartNotRecorded,
 }
 
-const PHRASES: &[PhraseTag] = &[PhraseTag::Words, PhraseTag::Count, PhraseTag::Ranked, PhraseTag::ShareOf, PhraseTag::NotRecorded, PhraseTag::PartNotRecorded];
+const PHRASES: &[PhraseTag] = &[PhraseTag::Words, PhraseTag::Count, PhraseTag::Ranked, PhraseTag::ShareOf];
 const CUTS: &[Cut] = &[Cut::Whole, Cut::Of, Cut::Top];
 
 fn tag_of<T: PartialEq>(all: &[T], v: &T) -> u8 {
@@ -226,8 +199,6 @@ impl crate::model::Codec for Phrase {
                 w.u8(tag_of(PHRASES, &PhraseTag::ShareOf));
                 w.str(of);
             }
-            Phrase::NotRecorded => w.u8(tag_of(PHRASES, &PhraseTag::NotRecorded)),
-            Phrase::PartNotRecorded => w.u8(tag_of(PHRASES, &PhraseTag::PartNotRecorded)),
         }
     }
 
@@ -244,8 +215,6 @@ impl crate::model::Codec for Phrase {
                 Phrase::Ranked { lead, by: r.opt(Reader::str)? }
             }
             PhraseTag::ShareOf => Phrase::ShareOf(r.str()?),
-            PhraseTag::NotRecorded => Phrase::NotRecorded,
-            PhraseTag::PartNotRecorded => Phrase::PartNotRecorded,
         })
     }
 }
@@ -253,28 +222,19 @@ impl crate::model::Codec for Phrase {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Scope {
     pub phrases: Vec<Phrase>,
-    pub note: Option<String>,
 }
 
 impl Scope {
     pub fn of(phrases: impl IntoIterator<Item = Phrase>) -> Self {
-        Self { phrases: phrases.into_iter().collect(), note: None }
+        Self { phrases: phrases.into_iter().collect() }
     }
 
     pub fn said(words: impl Into<std::sync::Arc<str>>) -> Self {
         Self::of([Phrase::said(words)])
     }
 
-    pub fn noted(self, note: Option<String>) -> Self {
-        Self { note, ..self }
-    }
-
     pub fn text(&self) -> String {
         said(&self.phrases)
-    }
-
-    pub fn keyed(&self) -> Keyed {
-        keyed(&self.phrases)
     }
 }
 
@@ -288,49 +248,6 @@ pub struct Foot {
     pub total: Option<Total>,
     pub all: Option<usize>,
     pub share: Option<String>,
-    pub part: Option<std::sync::Arc<str>>,
-    pub dash: Option<std::sync::Arc<str>>,
-}
-
-pub fn part_not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
-    part_reasons(shown.into_iter().filter_map(|value| match value {
-        crate::Value::Partial { reason, .. } => Some(reason),
-        _ => None,
-    }))
-}
-
-pub fn part_reasons<'a>(met: impl IntoIterator<Item = &'a crate::Reason>) -> Option<std::sync::Arc<str>> {
-    let mut reasons: Vec<&crate::Reason> = Vec::new();
-    for reason in met {
-        if !reasons.contains(&reason) {
-            reasons.push(reason);
-        }
-    }
-    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
-}
-
-pub fn not_recorded<'a>(shown: impl IntoIterator<Item = &'a crate::Value>) -> Option<std::sync::Arc<str>> {
-    let mut reasons: Vec<&crate::Reason> = Vec::new();
-    for value in shown {
-        if let crate::Value::NotRecorded(reason) = value
-            && !reasons.contains(&reason)
-        {
-            reasons.push(reason);
-        }
-    }
-    (!reasons.is_empty()).then(|| reasons.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").into())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Keyed {
-    pub own: String,
-    pub dash: bool,
-    pub part: bool,
-}
-
-pub fn keyed(phrases: &[Phrase]) -> Keyed {
-    let own: Vec<Phrase> = phrases.iter().filter(|p| !p.is_key()).cloned().collect();
-    Keyed { own: said(&own), dash: phrases.contains(&Phrase::NotRecorded), part: phrases.contains(&Phrase::PartNotRecorded) }
 }
 
 fn names(own: &Phrase, piece: &str) -> bool {
@@ -353,29 +270,9 @@ pub fn counted_scope(scope: Option<&Scope>, counted: Option<&Scope>) -> Option<S
                     phrases.push(piece.clone());
                 }
             }
-            let note = match (&scope.note, &counted.note) {
-                (Some(own), Some(said)) => Some(format!("{own}\n{said}")),
-                (own, said) => own.clone().or_else(|| said.clone()),
-            };
-            Some(Scope { phrases, note })
+            Some(Scope { phrases })
         }
     }
-}
-
-pub fn said_scope(scope: Option<&Scope>, dash: Option<&str>, part: Option<&str>, total: Option<&Total>) -> Option<Scope> {
-    let part = part.filter(|_| total.is_none_or(|t| t.lower().is_none()));
-    let keys: Vec<(Phrase, &str)> = dash.map(|why| (Phrase::NotRecorded, why)).into_iter().chain(part.map(|why| (Phrase::PartNotRecorded, why))).collect();
-    if keys.is_empty() {
-        return scope.cloned();
-    }
-    let phrases = scope.map(|s| s.phrases.clone()).unwrap_or_default().into_iter().chain(keys.iter().map(|(key, _)| key.clone())).collect();
-    let mut lines: Vec<&str> = scope.and_then(|s| s.note.as_deref()).map(|own| own.lines().collect()).unwrap_or_default();
-    for line in keys.iter().flat_map(|(_, why)| why.lines()) {
-        if !lines.contains(&line) {
-            lines.push(line);
-        }
-    }
-    Some(Scope { phrases, note: Some(lines.join("\n")) })
 }
 
 impl Foot {
@@ -396,7 +293,7 @@ impl Foot {
     }
 
     pub fn rows(&self) -> usize {
-        usize::from(self.scope.is_some() || self.total.is_some() || self.part.is_some() || self.dash.is_some())
+        usize::from(self.scope.is_some() || self.total.is_some())
     }
 }
 
@@ -413,9 +310,12 @@ impl Total {
         Total { unit: Some(std::sync::Arc::from(unit)), ..self.clone() }
     }
 
+    pub fn printed(&self) -> String {
+        self.words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ")
+    }
+
     pub fn said(&self) -> String {
-        let figure = self.words(false).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
-        if self.lower().is_some() { format!("{figure} \u{b7} {PART_NOT_RECORDED}") } else { figure }
+        self.worded(false, true).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ")
     }
 
     pub fn words(&self, compact: bool) -> Vec<(String, bool)> {
@@ -423,47 +323,47 @@ impl Total {
     }
 
     pub fn figure_words(&self, compact: bool) -> Vec<(String, bool)> {
+        self.worded(compact, false)
+    }
+
+    fn worded(&self, compact: bool, spoken: bool) -> Vec<(String, bool)> {
         let mut out = vec![(TOTAL.to_owned(), false)];
         match &self.out {
             None => {
-                if !self.figure(&self.value, compact, &mut out) {
+                if !self.figure(&self.value, compact, spoken, &mut out) {
                     return out;
                 }
             }
             Some(sent) => {
                 out.push((IN.to_owned(), false));
-                self.figure(&self.value, compact, &mut out);
+                self.figure(&self.value, compact, spoken, &mut out);
                 out.push(("\u{b7}".to_owned(), false));
                 out.push((OUT.to_owned(), false));
-                self.figure(sent, compact, &mut out);
+                self.figure(sent, compact, spoken, &mut out);
             }
         }
         out.extend(self.unit.as_deref().map(|u| (u.to_owned(), false)));
         out
     }
 
-    fn figure(&self, v: &crate::Value, compact: bool, out: &mut Vec<(String, bool)>) -> bool {
+    fn figure(&self, v: &crate::Value, compact: bool, spoken: bool, out: &mut Vec<(String, bool)>) -> bool {
         if v.measured().is_none() {
-            out.push((TOTAL_NOT_RECORDED.to_owned(), false));
+            out.push((crate::missing::DASH.to_owned(), true));
             return false;
         }
         let format = if self.out.is_some() { crate::fact::to_magnitude(v, &self.format) } else { self.format.clone() };
         let full = crate::fact::printed(v, &format);
+        if spoken {
+            out.push((full.spoken, true));
+            return true;
+        }
+        let at_least = matches!(v, crate::Value::Partial { bound: crate::Bound::AtLeast, .. });
         let drawn = match v.measured().and_then(|f| crate::format::format_compact(f, &format).ok()) {
-            Some(c) if compact && c.compacted && !full.look.is_missing() => c.text,
+            Some(c) if compact && c.compacted && !full.look.is_missing() => if at_least { format!("{}{}", c.text, crate::format::AT_LEAST) } else { c.text },
             _ => full.drawn,
         };
-        let at_least = matches!(v, crate::Value::Partial { bound: crate::Bound::AtLeast, .. });
-        out.push((if at_least { format!("\u{2265} {drawn}") } else { drawn }, true));
+        out.push((drawn, true));
         true
-    }
-
-    pub fn lower(&self) -> Option<&str> {
-        lower_of(&self.value).or_else(|| self.out.as_ref().and_then(lower_of))
-    }
-
-    pub fn reason(&self) -> Option<&str> {
-        reason_of(&self.value).or_else(|| self.out.as_ref().and_then(reason_of))
     }
 }
 
@@ -733,7 +633,6 @@ pub struct FrameContent {
     pub exported: Option<Exported>,
     pub expand: Option<Expand>,
     pub expand_key: Option<String>,
-    pub expand_note: Option<String>,
     pub counted: Option<Scope>,
     pub campaign: Option<String>,
     pub pane: bool,
@@ -753,67 +652,31 @@ mod tests {
     use super::Total;
 
     #[test]
-    fn a_foot_total_always_says_total_with_its_figure_and_unit() {
+    fn a_foot_total_says_total_with_its_figure_and_unit_and_nothing_about_what_is_missing() {
         let total = Total { value: crate::Value::known(crate::Fixed::integer(1_941_537)), format: crate::Format::Integer, unit: Some("IC".into()), out: None };
         let said = |compact| total.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
         assert_eq!(said(false), ["Total", "1,941,537", "IC"]);
         assert_eq!(said(true), ["Total", "1.94M", "IC"], "a narrow foot shortens the figure and keeps the word Total");
-        let bounded = Total { value: crate::Value::partial(crate::Fixed::ZERO, crate::Reason::new("Bombing in hours the recording missed is not counted").unwrap(), crate::Bound::AtLeast), format: crate::Format::Integer, unit: Some("Building Levels".into()), out: None };
+        let bounded = Total { value: crate::Value::partial(crate::Fixed::integer(1_200), crate::Reason::new("Bombing in hours the recording missed is not counted").unwrap(), crate::Bound::AtLeast), format: crate::Format::Integer, unit: Some("Building Levels".into()), out: None };
         let said = |compact| bounded.words(compact).into_iter().map(|(text, _)| text).collect::<Vec<_>>();
-        assert_eq!(said(false), ["Total", "\u{2265} 0", "Building Levels"], "a lower bound keeps its exact figure, and its cue beside it says that part was not recorded without words");
-        assert_eq!(said(true), ["Total", "\u{2265} 0", "Building Levels"], "a narrow foot keeps the bound and its cue");
-        assert_eq!(bounded.said(), "Total \u{2265} 0 Building Levels \u{b7} Part Not Recorded");
+        assert_eq!(said(false), ["Total", "1,200+", "Building Levels"], "a lower bound is the figure and a plus, with no words about the part");
+        assert_eq!(said(true), ["Total", "1.2K+", "Building Levels"]);
+        assert_eq!(bounded.printed(), "Total 1,200+ Building Levels");
+        assert_eq!(bounded.said(), "Total 1,200 or more Building Levels", "a reader hears the bound in words, never the plus");
+        let part = Total { value: crate::Value::partial(crate::Fixed::integer(4), crate::Reason::new("Two days unread").unwrap(), crate::Bound::Partial), ..bounded.clone() };
+        assert_eq!(part.said(), "Total 4 Building Levels");
+        let none = Total { value: crate::Value::NotRecorded(crate::Reason::new("Not read").unwrap()), ..bounded };
+        assert_eq!(none.said(), format!("Total {}", crate::missing::DASH));
     }
 
     #[test]
-    fn a_foot_says_once_that_part_of_what_it_shows_was_not_recorded() {
-        use super::{Lead, Phrase, Scope, part_not_recorded, said_scope};
-        let why = |text: &str| crate::Reason::new(text).unwrap();
-        let gaps = "Bombing in hours the recording missed is not counted";
-        let bound = crate::Value::partial(crate::Fixed::ZERO, why(gaps), crate::Bound::AtLeast);
-        let part = crate::Value::partial(crate::Fixed::integer(4), why("Two days unread"), crate::Bound::Partial);
-        let whole = [crate::Value::known(crate::Fixed::integer(3)), crate::Value::Zero, crate::Value::NotRecorded(why("Not read")), crate::Value::NotApplicable(why("No war"))];
-        assert_eq!(part_not_recorded(&whole), None, "whole figures, zeros and readings that say their own state are no part");
-        let note = part_not_recorded([&whole[0], &bound, &part, &bound]);
-        assert_eq!(note.as_deref(), Some(format!("{gaps}\nTwo days unread").as_str()), "each reason once, in the order met");
-
-        let scope = Scope::of([Phrase::ranked(Some(Lead::Top(10)), "Damage Inflicted")]);
-        let said = said_scope(Some(&scope), None, note.as_deref(), None).unwrap();
-        assert_eq!(said.text(), "Top 10 By Damage Inflicted \u{b7} Part Not Recorded", "said once, after the scope, in the Total's words");
-        assert_eq!(said.note.as_deref(), note.as_deref(), "with the reason on the foot's note");
-        assert_eq!(said_scope(None, None, Some(gaps), None), Some(Scope { phrases: vec![Phrase::PartNotRecorded], note: Some(gaps.into()) }), "a foot with nothing else to say still says it");
-        assert_eq!(said_scope(Some(&scope), None, None, None), Some(scope.clone()), "and says nothing when every shown figure is whole");
-
-        let total = |value| Total { value, format: crate::Format::Integer, unit: None, out: None };
-        assert_eq!(said_scope(Some(&scope), None, Some(gaps), Some(&total(bound.clone()))), Some(scope.clone()), "a Total that already says it is not repeated");
-        assert!(said_scope(Some(&scope), None, Some(gaps), Some(&total(crate::Value::known(crate::Fixed::integer(9))))).is_some_and(|s| s.phrases.last() == Some(&Phrase::PartNotRecorded)), "a whole Total does not say it for the rows");
-
-        let noted = Scope::said("Since 1 Jan 1936").noted(Some(format!("Counted from the first save\n{gaps}")));
-        assert_eq!(said_scope(Some(&noted), None, Some(gaps), None).and_then(|s| s.note), noted.note, "a reason the scope's note already gives is not given twice");
-
-        let unread = "This country is in no war at this hour";
-        let dashes = super::not_recorded(&whole);
-        assert_eq!(dashes.as_deref(), Some("Not read"), "a reading drawn as a dash is keyed, and only such a reading");
-        assert_eq!(super::not_recorded([&whole[0], &bound, &whole[3]]), None, "a figure, a bound and a reading that does not apply draw no dash");
-        let keyed = said_scope(Some(&scope), Some(unread), note.as_deref(), None).unwrap();
-        assert_eq!(keyed.text(), "Top 10 By Damage Inflicted \u{b7} \u{2014} Not Recorded \u{b7} Part Not Recorded", "a dash in the tile is keyed in its foot, beside the part key");
-        assert_eq!(keyed.note.as_deref(), Some(format!("{unread}\n{gaps}\nTwo days unread").as_str()), "with every reason once on the foot's note");
-        assert_eq!(said_scope(Some(&scope), Some(unread), Some(gaps), Some(&total(bound))).map(|s| s.text()), Some("Top 10 By Damage Inflicted \u{b7} \u{2014} Not Recorded".to_owned()), "a bounded Total says the part, never the dash");
-        assert_eq!(keyed.keyed(), super::Keyed { own: "Top 10 By Damage Inflicted".into(), dash: true, part: true }, "a cut foot keeps its keys apart from its own words");
-        assert_eq!(super::keyed(&[Phrase::NotRecorded]), super::Keyed { own: String::new(), dash: true, part: false });
-    }
-
-    #[test]
-    fn where_counting_began_is_said_once_after_the_scope_with_its_note() {
+    fn a_scope_the_frame_dropped_is_said_once_after_the_foots_own() {
         use super::{Lead, Phrase, Scope, counted_scope};
-        let counted = Scope::said("Counted Since 14 Apr 1939").noted(Some("The recording began on 14 Apr 1939".into()));
+        let pinned = Scope::said("Pinned 1 Jan 1941");
         assert_eq!(counted_scope(None, None), None);
-        assert_eq!(counted_scope(None, Some(&counted)), Some(counted.clone()), "a foot with no scope of its own says it alone");
+        assert_eq!(counted_scope(None, Some(&pinned)), Some(pinned.clone()), "a foot with no scope of its own says it alone");
         let scope = Scope::said("Top 10");
-        assert_eq!(counted_scope(Some(&scope), None), Some(scope.clone()), "nothing is added when counting began with the campaign");
-        assert_eq!(counted_scope(Some(&scope), Some(&counted)), Some(Scope { phrases: vec![Phrase::said("Top 10"), Phrase::said("Counted Since 14 Apr 1939")], note: counted.note.clone() }));
-        let noted = Scope::said("Top 10").noted(Some("Two days unread".into()));
-        assert_eq!(counted_scope(Some(&noted), Some(&counted)).and_then(|s| s.note).as_deref(), Some("Two days unread\nThe recording began on 14 Apr 1939"));
+        assert_eq!(counted_scope(Some(&scope), None), Some(scope.clone()));
         let combined = |scope: Phrase, extra: &[&str]| counted_scope(Some(&Scope::of([scope])), Some(&Scope::of(extra.iter().map(|&words| Phrase::said(words))))).unwrap().text();
         assert_eq!(combined(Phrase::ranked(Some(Lead::Top(10)), "Losses"), &["Losses"]), "Top 10 By Losses");
         assert_eq!(combined(Phrase::ShareOf("Aircraft".into()), &["Aircraft", "Pinned 1 Jan 1941"]), "Share Of Aircraft \u{b7} Pinned 1 Jan 1941");

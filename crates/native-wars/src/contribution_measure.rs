@@ -96,7 +96,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     let (_, label) = MEASURES[pos];
     let war = match select_war(options, state, beside, hour)? {
         views::Followed::Row(war) => war,
-        views::Followed::Absent(why) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION, &crate::faction_goals_table::named_absence(&why, options, beside))),
+        views::Followed::Absent(_) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION)),
     };
     let col = MEASURE_INDEX[pos];
     let participation = col == PARTICIPATION;
