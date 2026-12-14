@@ -611,7 +611,7 @@ pub enum Done {
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
-    ExportPreviewed { token: Token, result: Result<crate::export::Previewed, String> },
+    ExportPreviewed { token: Token, result: Result<crate::export::PreviewTexture, String>, render_ms: f64 },
     ExportUnits { key: ExportUnitsKey, units: Vec<app_base::ui_types::UnitChoice> },
     ExportNeed { id: u64, need: Result<app_base::export_plan::Need, String> },
     ExportThumb { framing: app_state::export::KeyFraming, shot: Result<app_capture::Shot, String> },
@@ -622,7 +622,7 @@ pub enum Done {
     ExportProbed(Option<String>),
     EncodersProbed { backend: app_state::settings::ExportBackend, found: app_base::chrome_host::Encoders },
     EncoderPicked(Option<PathBuf>),
-    ExportSummarized { job: Box<Option<app_state::export::Job>>, summary: Option<video_export::schedule::ScheduleSummary> },
+    ExportSummarized { key: Option<ExportSummaryKey>, summary: Option<video_export::schedule::ScheduleSummary> },
     ExportRevealed(Result<(), String>),
     TabWarmed { id: u64, key: (RecordingId, u64, i32), page: app_state::layout::PageId, completed: bool },
 }
@@ -666,6 +666,40 @@ pub struct ExportSource {
 }
 
 type ExportUnitsKey = (ExportSource, u32, i32, i32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportSummaryKey {
+    recording: RecordingId,
+    branch: u64,
+    output: app_state::export::Output,
+    from: i32,
+    to: i32,
+    fps: app_state::export::Fps,
+    loop_fps: u32,
+    hours_per_second_bits: u64,
+    skip_gaps: bool,
+    cut_card_bits: u64,
+    seam: app_state::export::Seam,
+}
+
+impl ExportSummaryKey {
+    fn of(job: &app_state::export::Job) -> Self {
+        let c = job.config;
+        Self {
+            recording: job.recording.clone(),
+            branch: job.branch,
+            output: c.output,
+            from: c.from,
+            to: c.to,
+            fps: c.fps,
+            loop_fps: c.loop_fps,
+            hours_per_second_bits: c.hours_per_second.to_bits(),
+            skip_gaps: c.skip_gaps,
+            cut_card_bits: c.cut_card_seconds.to_bits(),
+            seam: c.seam,
+        }
+    }
+}
 
 struct SizeProbe {
     key: app_state::export::Job,
@@ -1046,8 +1080,12 @@ pub struct Shell {
     exporting: Option<Exporting>,
     export_held: Option<(Token, Box<crate::export::Held>)>,
     export_source: Option<ExportSource>,
-    export_shot: Option<(Token, app_capture::Shot, i32)>,
-    export_texture: Option<(egui::TextureHandle, app_base::ui_types::ExportPreview)>,
+    export_shot: Option<(Token, crate::export::PreviewTexture)>,
+    export_texture: Option<(wgpu::Texture, egui::TextureId, app_base::ui_types::ExportPreview)>,
+    export_preview_worker: Option<crate::export::PreviewWorker>,
+    export_preview_gen: u64,
+    export_preview_render_ms: Option<f64>,
+    paused_analytics_for_export: bool,
     backdrop_pixels: Option<crate::theme_file::Pixels>,
     map_still: Option<MapStillHeld>,
     battle_art: Vec<scene_marks::ArtId>,
@@ -1056,7 +1094,7 @@ pub struct Shell {
     export_jobs: u64,
     previews: crate::export::Previews,
     export_counts: Option<(u64, f64)>,
-    export_summary: Option<(app_state::export::Job, Option<video_export::schedule::ScheduleSummary>)>,
+    export_summary: Option<(ExportSummaryKey, Option<video_export::schedule::ScheduleSummary>)>,
     export_bands: Vec<app_base::ui_types::Band>,
     export_thumbs: Vec<(app_state::export::KeyFraming, Option<egui::TextureHandle>)>,
     export_thumb_busy: bool,
@@ -1759,6 +1797,10 @@ impl Shell {
             export_source: None,
             export_shot: None,
             export_texture: None,
+            export_preview_worker: None,
+            export_preview_gen: 0,
+            export_preview_render_ms: None,
+            paused_analytics_for_export: false,
             backdrop_pixels: None,
             map_still: None,
             battle_art: Vec::new(),
@@ -1991,7 +2033,21 @@ impl Shell {
     }
 
     pub fn in_flight(&self) -> u64 {
-        self.pool.in_flight()
+        self.pool.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
+    }
+
+    fn drain_export_preview_done(&mut self) {
+        if let Some(worker) = &self.export_preview_worker {
+            for done in worker.finished() {
+                self.held.push(Done::ExportPreviewed { token: done.token, result: done.result, render_ms: done.render_ms });
+            }
+        }
+    }
+
+    fn clear_export_texture(&mut self) {
+        if let Some((_, id, _)) = self.export_texture.take() {
+            self.chrome.free_native_texture(id);
+        }
     }
 
     pub(crate) fn still(&self) -> bool {
@@ -2005,6 +2061,10 @@ impl Shell {
                 None => break,
             }
         }
+        if let Some(worker) = &self.export_preview_worker {
+            worker.wait_idle();
+        }
+        self.drain_export_preview_done();
         self.gpu_recycle.wait_retire();
         self.renderer.release_page_cache();
         content_reader_layers::release_playback_caches();
@@ -2027,6 +2087,7 @@ impl Shell {
     pub fn scramble(&mut self, seed: u64) {
         self.settle();
         self.held.extend(self.pool.finished());
+        self.drain_export_preview_done();
         let mut state = seed;
         for at in (1..self.held.len()).rev() {
             state = state.wrapping_mul(SCRAMBLE_MULTIPLIER).wrapping_add(SCRAMBLE_INCREMENT);
@@ -2051,6 +2112,12 @@ impl Shell {
         self.cancel_opening();
         self.join_analytics_refreshes();
         self.previews.close();
+        if let Some(mut worker) = self.export_preview_worker.take() {
+            worker.shutdown();
+            for done in worker.finished() {
+                self.held.push(Done::ExportPreviewed { token: done.token, result: done.result, render_ms: done.render_ms });
+            }
+        }
         let unfinished = match self.app.leaving() {
             app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
             _ => String::new(),
@@ -2128,6 +2195,12 @@ impl Shell {
 
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
+        self.previews.close();
+        if let Some(mut worker) = self.export_preview_worker.take() {
+            worker.shutdown();
+        }
+        self.clear_export_texture();
+        self.export_shot = None;
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
@@ -2205,6 +2278,7 @@ impl Shell {
 
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         self.held.extend(self.pool.finished());
+        self.drain_export_preview_done();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
@@ -2397,6 +2471,12 @@ impl Shell {
     }
 
     pub fn replace_gpu(&mut self, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(Gpu, Option<wgpu::Instance>), String> {
+        self.previews.cancel_superseded(&app_state::export::Exporting::Idle, None);
+        if let Some(worker) = &self.export_preview_worker {
+            worker.clear_sync();
+        }
+        self.export_shot = None;
+        self.export_texture = None;
         self.chrome.replace_device(gpu.device(), gpu.format);
         self.chrome_art.clear();
         self.header_shield.clear();
@@ -2438,6 +2518,14 @@ impl Shell {
         let old = std::mem::replace(&mut self.gpu, gpu);
         self.redraw = true;
         self.dress();
+        let rerender = match self.app.export().state() {
+            app_state::export::Exporting::Configuring { preview: app_state::export::Preview::Whole | app_state::export::Preview::RenderingWhole(_), .. } => Some(ExportEvent::PreviewWhole),
+            app_state::export::Exporting::Configuring { preview: app_state::export::Preview::Shown | app_state::export::Preview::Rendering(_), .. } => Some(ExportEvent::Preview),
+            _ => None,
+        };
+        if let Some(event) = rerender {
+            self.drain([AppEvent::Export(event)].into());
+        }
         Ok((old, prev_shared))
     }
 
@@ -2765,7 +2853,7 @@ impl Shell {
             }
             self.passes.end(Pass::Dashboard);
         }
-        if !self.map.loading() && !self.analytics_refreshes.is_empty() {
+        if !self.map.loading() && !self.analytics_refreshes.is_empty() && matches!(self.app.export().state(), app_state::export::Exporting::Idle) {
             self.start_next_refresh();
         }
         if self.opening.values().any(|entry| entry.latest.is_some()) || !self.analytics_refreshes.is_empty() {
@@ -4959,6 +5047,7 @@ impl Shell {
         let idle_ok = !self.keep_shared_caches
             && self.first_frame_drawn
             && self.app.location() == Location::Analytics
+            && matches!(self.app.export().state(), app_state::export::Exporting::Idle)
             && !matches!(self.app.frames(), app_state::frame::Frames::Open { .. })
             && !clock.playing
             && !self.dashboard.turning()
@@ -7732,22 +7821,21 @@ impl Shell {
                 let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.export_art(&reader), Arc::clone(&self.published));
                 let at = job.preview_hour();
                 self.export_jobs += 1;
-                let work = video_export::Work { job: self.export_jobs, generation: 1 };
+                let work = video_export::Work { job: self.export_jobs, generation: self.export_jobs };
                 let queued = self.previews.queue(token);
-                self.pool.run_named(
-                    "export preview".to_owned(),
-                    move || {
-                        let previewed = (|| {
-                            let preview = queued.start()?;
-                            let recipe = crate::export::freeze(inputs, &reader)?;
-                            let art = art();
-                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
-                            crate::export::previewed(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))
-                        })();
-                        Done::ExportPreviewed { token, result: previewed }
-                    },
-                    move |why| Done::ExportPreviewed { token, result: Err(why) },
-                );
+                let worker = self.export_preview_worker.get_or_insert_with(|| crate::export::PreviewWorker::spawn(Arc::clone(&self.wake)));
+                worker.submit(crate::export::PreviewTask {
+                    token,
+                    queued,
+                    inputs,
+                    reader,
+                    device,
+                    text,
+                    art: Box::new(art),
+                    published,
+                    work,
+                    hour: at,
+                });
             }
             ExportEffect::Start { token, job } => {
                 let job = *job;
@@ -7859,7 +7947,7 @@ impl Shell {
         }
         self.export_source = source;
         self.export_shot = None;
-        self.export_texture = None;
+        self.clear_export_texture();
         self.export_counts = None;
         self.export_summary = None;
         self.export_bands.clear();
@@ -7875,7 +7963,7 @@ impl Shell {
         let configuring = match self.app.export().state() {
             Exporting::Configuring { job, preview, .. } => Some((job.clone(), !matches!(preview, app_state::export::Preview::Failed(_)))),
             Exporting::Running { .. } | Exporting::Saving { .. } | Exporting::Done { .. } | Exporting::Failed { .. } | Exporting::Cancelled { .. } => {
-                let kept = self.export_texture.as_ref().map(|(_, preview)| *preview);
+                let kept = self.export_texture.as_ref().map(|(_, _, preview)| *preview);
                 return (kept, self.export_counts);
             }
             Exporting::Idle => None,
@@ -7888,29 +7976,40 @@ impl Shell {
         self.export_units_for(&job);
         self.export_need_for(&job);
         self.export_thumbs_for(&job);
-        if output.moving() && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != job) {
-            self.export_summary = Some((job.clone(), None));
+        let summary_key = ExportSummaryKey::of(&job);
+        if output.moving() && self.export_summary.as_ref().is_none_or(|(counted, _)| *counted != summary_key) {
+            self.export_summary = Some((summary_key.clone(), None));
             if let Some(reader) = self.export_reader(&job) {
                 self.pool.run(
                     move || {
                         let summary = crate::export::summary(&job, &reader).ok();
-                        Done::ExportSummarized { job: Box::new(Some(job)), summary }
+                        Done::ExportSummarized { key: Some(summary_key), summary }
                     },
-                    |_| Done::ExportSummarized { job: Box::default(), summary: None },
+                    |_| Done::ExportSummarized { key: None, summary: None },
                 );
             }
         }
         if output == app_state::export::Output::Video && self.export_encoder.is_none() {
             self.export_probe();
         }
-        if let Some((token, shot, hour)) = self.export_shot.take() {
-            let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
-            let texture = self.chrome.context().load_texture(format!("export preview {token:?}"), image, egui::TextureOptions::LINEAR);
-            let preview = app_base::ui_types::ExportPreview { texture: texture.id(), size: [shot.width, shot.height], hour };
-            self.export_texture = Some((texture, preview));
+        if let Some((_, rendered)) = self.export_shot.take() {
+            let view = rendered.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let existing = self.export_texture.as_ref().map(|(_, id, _)| *id);
+            let id = self.chrome.set_native_texture(self.gpu.device(), existing, &view);
+            let preview = app_base::ui_types::ExportPreview { texture: id, size: rendered.size, hour: rendered.hour };
+            self.export_texture = Some((rendered.texture, id, preview));
+            self.export_preview_gen += 1;
         }
-        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, preview)| *preview);
+        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, _, preview)| *preview);
         (preview, self.export_counts)
+    }
+
+    pub(crate) fn export_preview_shown(&self) -> Option<(i32, u64)> {
+        self.export_texture.as_ref().map(|(_, _, preview)| (preview.hour, self.export_preview_gen))
+    }
+
+    pub(crate) fn export_preview_render_ms(&self) -> Option<f64> {
+        self.export_preview_render_ms
     }
 
     fn protection(&self) -> crate::publish::Protection {
@@ -8154,10 +8253,32 @@ impl Shell {
                 self.export_need = None;
             }
             self.previews.cancel_superseded(state, self.export_need.as_ref().map(|probe| probe.id));
+            if !matches!(state, app_state::export::Exporting::Configuring { .. })
+                && let Some(worker) = &self.export_preview_worker
+            {
+                worker.clear();
+            }
             if let app_state::export::Exporting::Configuring { preview, .. } = state
                 && !matches!(preview, app_state::export::Preview::Shown | app_state::export::Preview::Whole)
             {
                 self.export_counts = None;
+            }
+            let export_active = matches!(state, app_state::export::Exporting::Configuring { .. } | app_state::export::Exporting::Running { .. });
+            if export_active {
+                if !self.analytics_refreshes.is_empty() {
+                    self.paused_analytics_for_export = true;
+                    self.cancel_all_analytics_refreshes();
+                }
+            } else if self.paused_analytics_for_export {
+                self.paused_analytics_for_export = false;
+                let readers: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+                for (role, reader) in readers {
+                    match reader.native().recorded().views {
+                        replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                        replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                        _ => {}
+                    }
+                }
             }
         }
         self.reap_cancelled_refreshes();
@@ -8382,6 +8503,15 @@ impl Shell {
     fn drain(&mut self, mut queue: VecDeque<AppEvent>) {
         while let Some(event) = queue.pop_front() {
             self.step(event, &mut queue);
+        }
+        if !self.app.export().behind()
+            && let app_state::export::Exporting::Configuring { job, preview: app_state::export::Preview::Stale, .. } = self.app.export().state()
+            && job.framed.viewport.is_some()
+        {
+            self.step(AppEvent::Export(ExportEvent::Preview), &mut queue);
+            while let Some(event) = queue.pop_front() {
+                self.step(event, &mut queue);
+            }
         }
         self.protect();
     }
@@ -8792,13 +8922,15 @@ impl Shell {
         if let Some((token, progress)) = progressed {
             self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
         }
+        self.drain_export_preview_done();
         let mut done = std::mem::take(&mut self.held);
         done.extend(self.pool.finished());
         let received = !done.is_empty();
         for one in done {
             self.reply(one);
         }
-        if received && self.pool.in_flight() == 0 && !self.keep_shared_caches {
+        let configuring_export = matches!(self.app.export().state(), app_state::export::Exporting::Configuring { .. });
+        if received && self.pool.in_flight() == 0 && !self.keep_shared_caches && !configuring_export {
             content_reader_layers::release_playback_caches();
         }
         let update_events: VecDeque<AppEvent> = self.updates.take_events().into_iter().map(AppEvent::Update).collect();
@@ -9207,13 +9339,15 @@ impl Shell {
                     self.redraw = true;
                 }
             }
-            Done::ExportPreviewed { token, result } => match result {
+            Done::ExportPreviewed { token, result, render_ms } => match result {
                 Ok(preview) => {
                     if self.step(AppEvent::Export(ExportEvent::PreviewShown { token }), &mut queue).is_none() {
                         self.sync_export_source();
-                        self.export_bands = preview.bands;
-                        self.export_shot = Some((token, preview.shot, preview.hour));
+                        self.export_bands = preview.bands.clone();
                         self.export_counts = Some(preview.counts);
+                        self.export_shot = Some((token, preview));
+                        self.export_preview_render_ms = Some(render_ms);
+                        self.redraw = true;
                     }
                 }
                 Err(why) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
@@ -9247,9 +9381,9 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::EncoderPicked(None) => {}
-            Done::ExportSummarized { job, summary } => {
-                if let (Some(job), Some((counted, held))) = (*job, self.export_summary.as_mut())
-                    && *counted == job
+            Done::ExportSummarized { key, summary } => {
+                if let (Some(key), Some((counted, held))) = (key, self.export_summary.as_mut())
+                    && *counted == key
                 {
                     *held = summary;
                 }

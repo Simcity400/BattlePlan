@@ -133,6 +133,8 @@ struct Woken {
     wake: Condvar,
 }
 
+const WAIT_STEP: Duration = Duration::from_millis(2);
+
 impl Woken {
     fn wake(&self) {
         *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
@@ -141,7 +143,7 @@ impl Woken {
 
     fn wait(&self) -> bool {
         let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut woken, _) = self.wake.wait_timeout_while(woken, POLL, |woken| !*woken).unwrap_or_else(PoisonError::into_inner);
+        let (mut woken, _) = self.wake.wait_timeout_while(woken, WAIT_STEP, |woken| !*woken).unwrap_or_else(PoisonError::into_inner);
         std::mem::take(&mut *woken)
     }
 }
@@ -229,6 +231,7 @@ impl Surface {
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, control: &Control) -> Result<Body, Stopped> {
         let mut quiet = Quiet::default();
+        let mut quiet_since = std::time::Instant::now();
         loop {
             control.check()?;
             match self.map.export(self.view, frame, self.placement) {
@@ -241,11 +244,20 @@ impl Surface {
                 Readiness::Failed(failed) => return Err(control.stopped(named(&failed))),
                 Readiness::Cancelled => return Err(Stopped::Cancelled),
                 Readiness::Waiting(waiting) => {
-                    if let Some((_, why)) = self.map.frame(self.view).failed {
+                    if waiting.iter().any(|item| matches!(item.on, video_export::readiness::Wait::Picture { .. }))
+                        && let Some((_, why)) = self.map.frame(self.view).failed
+                    {
                         return Err(control.stopped(why));
                     }
-                    if quiet.turn(self.woken.wait(), waiting) {
-                        return Err(control.stopped(format!("{MAP_STALLED}: {:?}", quiet.last)));
+                    let woken = self.woken.wait();
+                    if woken || waiting != quiet.last {
+                        quiet_since = std::time::Instant::now();
+                        let _ = quiet.turn(true, waiting);
+                    } else if quiet_since.elapsed() >= POLL {
+                        quiet_since = std::time::Instant::now();
+                        if quiet.turn(false, waiting) {
+                            return Err(control.stopped(format!("{MAP_STALLED}: {:?}", quiet.last)));
+                        }
                     }
                 }
             }
@@ -285,6 +297,22 @@ impl Map {
         let follow = FollowCamera::of(run)?;
         let pending = job.framed.pending.filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted).map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
         Ok(Map { surface, card, widget, scene: Scene::new(), tokens, styles, shown: None, path, follow, region, pending })
+    }
+
+    pub(super) fn sync_camera(&mut self, job: &app_state::export::Job, output_seconds: f64) {
+        self.path = CameraPath::of(job, output_seconds);
+        self.pending = job
+            .framed
+            .pending
+            .filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted)
+            .map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
+        let crop = job.config.crop;
+        self.surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
+        if job.framed.camera.mode == app_state::export::CameraMode::Fixed
+            && let Some(place) = job.framed.place
+        {
+            self.surface.map.place(place);
+        }
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {

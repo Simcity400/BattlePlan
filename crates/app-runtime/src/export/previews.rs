@@ -113,6 +113,184 @@ impl Drop for Preview {
     }
 }
 
+pub struct PreviewTask {
+    pub token: Token,
+    pub queued: Preview,
+    pub inputs: super::Inputs,
+    pub reader: Arc<crate::io::Reader>,
+    pub device: super::Device,
+    pub text: Arc<scene_text::TextSystem>,
+    pub art: Box<dyn FnOnce() -> Option<Arc<dyn crate::art::Loader>> + Send>,
+    pub published: Arc<crate::publish::Published>,
+    pub work: video_export::Work,
+    pub hour: i32,
+}
+
+pub struct PreviewDone {
+    pub token: Token,
+    pub result: Result<super::PreviewTexture, String>,
+    pub render_ms: f64,
+}
+
+#[derive(Default)]
+struct WorkerState {
+    pending: Option<PreviewTask>,
+    running: bool,
+    clear: bool,
+    shutdown: bool,
+}
+
+pub struct PreviewWorker {
+    shared: Arc<(Mutex<WorkerState>, Condvar)>,
+    done: std::sync::mpsc::Receiver<PreviewDone>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PreviewWorker {
+    pub fn spawn(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let shared = Arc::new((Mutex::new(WorkerState::default()), Condvar::new()));
+        let worker_shared = Arc::clone(&shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("export-preview".to_owned())
+            .stack_size(app_base::pool::FRAME_STACK)
+            .spawn(move || {
+                let mut session: Option<super::PreviewSession> = None;
+                loop {
+                    let task = {
+                        let mut state = worker_shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        loop {
+                            if state.shutdown {
+                                drop(state);
+                                drop(session);
+                                return;
+                            }
+                            if state.clear {
+                                state.clear = false;
+                                state.pending = None;
+                                drop(state);
+                                session = None;
+                                state = worker_shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                                worker_shared.1.notify_all();
+                                continue;
+                            }
+                            if let Some(task) = state.pending.take() {
+                                state.running = true;
+                                break task;
+                            }
+                            state = worker_shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+                        }
+                    };
+                    let started = std::time::Instant::now();
+                    let token = task.token;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<super::PreviewTexture, String> {
+                        let preview = task.queued.start()?;
+                        let key = super::PreviewKey::of(&task.inputs, &task.reader);
+                        let reuse = session.as_ref().is_some_and(|held| held.matches(&key));
+                        if !reuse {
+                            session = None;
+                            let art = (task.art)();
+                            let built = super::PreviewSession::new(
+                                key,
+                                task.inputs,
+                                task.reader,
+                                task.device,
+                                task.text,
+                                art,
+                                task.published,
+                                &preview.control,
+                                task.work,
+                            )?;
+                            session = Some(built);
+                        } else if let Some(held) = session.as_mut() {
+                            held.update_dynamic(&task.inputs.job);
+                        }
+                        let held = session.as_mut().expect("preview session built above");
+                        held.render(task.hour, task.work, &preview.control)
+                    }))
+                    .unwrap_or_else(|_| Err("The export preview stopped unexpectedly".to_owned()));
+                    if let Err(ref why) = result
+                        && why != CANCELLED
+                    {
+                        session = None;
+                    }
+                    let render_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let _ = tx.send(PreviewDone { token, result, render_ms });
+                    (wake)();
+                    let mut state = worker_shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.running = false;
+                    worker_shared.1.notify_all();
+                }
+            })
+            .expect("export-preview worker thread");
+        Self { shared, done: rx, thread: Some(thread) }
+    }
+
+    pub fn submit(&self, task: PreviewTask) {
+        let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.clear = false;
+        state.pending = Some(task);
+        self.shared.1.notify_all();
+    }
+
+    pub fn clear(&self) {
+        let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pending = None;
+        state.clear = true;
+        self.shared.1.notify_all();
+    }
+
+    pub fn clear_sync(&self) {
+        let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pending = None;
+        state.clear = true;
+        self.shared.1.notify_all();
+        while state.running || state.clear {
+            state = self.shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(state);
+        while self.done.try_recv().is_ok() {}
+    }
+
+    pub fn in_flight(&self) -> bool {
+        let state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.pending.is_some() || state.running
+    }
+
+    pub fn wait_idle(&self) {
+        let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while state.pending.is_some() || state.running {
+            state = self.shared.1.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    pub fn finished(&self) -> Vec<PreviewDone> {
+        let mut out = Vec::new();
+        while let Ok(done) = self.done.try_recv() {
+            out.push(done);
+        }
+        out
+    }
+
+    pub fn shutdown(&mut self) {
+        {
+            let mut state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+            state.pending = None;
+            state.shutdown = true;
+            self.shared.1.notify_all();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for PreviewWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
