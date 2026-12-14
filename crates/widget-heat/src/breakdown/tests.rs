@@ -602,16 +602,26 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
 fn a_part_whose_split_is_not_recorded_says_so_on_its_card_rather_than_repeating_its_figure() {
     let kit = Kit::new();
     let why = "This recording holds no split of these factories by line";
-    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
-    b.unit("Factory-Days").whole(known(203_302));
-    b.part("build", plain("Construction"), known(122_412));
-    b.child("build", "unsplit", Who::unpainted(TextValue::NotRecorded(reason(why))), known(122_412));
-    b.part("trade", plain("Trade Imports"), known(80_890));
-    let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
-    let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
-    let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
-    assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded(reason(why)))), "the card says the part's breakdown is not recorded, with why: {said:?}");
-    assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "and repeats no figure its row shows: {:?}", tip.lines());
+    let make = |detail: bool| {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+        b.unit("Factory-Days").whole(known(203_302));
+        b.part("build", plain("Construction"), known(122_412));
+        b.child("build", "unsplit", Who::unpainted(TextValue::NotRecorded(reason(why))), known(122_412));
+        b.part("trade", plain("Trade Imports"), known(80_890));
+        if detail {
+            b.detail(Some("build"), Detail::Pair(Pair { left: "New".into(), right: "Repairs".into(), taken: known(100_000), dealt: known(22_412) }));
+        }
+        b.build().unwrap()
+    };
+    for (detail, size) in [(false, (640.0, 320.0)), (false, (1600.0, 900.0)), (true, (640.0, 320.0)), (true, (1600.0, 900.0))] {
+        let p = panel(&kit, make(detail), size);
+        let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
+        let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
+        assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded(reason(why)))), "{size:?}, detail {detail}: the card says the part's breakdown is not recorded, with why: {said:?}");
+        assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "{size:?}, detail {detail}: and repeats no figure its row shows: {:?}", tip.lines());
+        let build = p.layout().unwrap().level.parts.iter().find(|s| s.row.is_some_and(|i| p.model().unwrap().rows.rows()[i].key.as_str() == "build")).cloned().expect("Construction");
+        assert!(!build.open && build.own.is_empty(), "{size:?}, detail {detail}: a part whose one part is its whole opens on nothing that would repeat its amount and share: {:?}", build.own.iter().map(|o| &o.name).collect::<Vec<_>>());
+    }
 }
 
 #[test]
