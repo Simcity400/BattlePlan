@@ -2826,6 +2826,28 @@ fn a_closed_log_reserves_no_child_indent_and_an_open_one_does() {
     assert!((width(true) - width(false) - lane).abs() < 0.5, "an open row's children take one indent lane beside the disclosure, which a closed log does not reserve: {} closed, {} open", width(false), width(true));
 }
 
+#[test]
+fn at_compact_width_a_row_s_buttons_take_no_room_at_rest_and_cover_no_name_on_hover() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(100, None);
+    let date = t.date("d", "Date").keep().id();
+    let battle = t.text("b", "Battle").keep().id();
+    let result = t.status("r", "Result").keep().id();
+    for (k, (key, name, word)) in [("a", "17th Battle of Cataluña", "Won"), ("b", "16th Battle of Aragón", "Lost")].into_iter().enumerate() {
+        t.row(key).date(date, known(60_759_360 - k as i64 * 24)).label(battle, name).status(result, Status { word: TextValue::Known(Text::new(word).unwrap()), mark: StatusMark::Won, tone: Tone::Positive }).detail("battle", "Land Battle", key).branch();
+        t.row(&format!("{key}/0")).parent(key).date(date, known(60_759_400)).label(battle, "Reinforced").status(result, Status { word: TextValue::Known(Text::new("Changed").unwrap()), mark: StatusMark::Dot, tone: Tone::Plain });
+    }
+    let m = t.build().unwrap().into_model();
+    let mut hovered = TableState::default();
+    hovered.list.hover = Some(TableTarget::Row(RowKey::from("a")));
+    let compact = draw(&kit, &m, None, &hovered, body(300.0, 200.0));
+    assert!(compact.layout.fit.buttons_over, "below the compact width the buttons keep no room at rest: {} {:?}", kit.styles.frame.compact_width, compact.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>());
+    let eye = placed_row(&compact, "a").view.expect("the hovered row shows its eye");
+    let name_end = marks_of(placed_row(&compact, "a"), battle.index()).into_iter().filter_map(|m| if let Mark::Text { origin, text, .. } = m { Some(origin.x + text.width) } else { None }).fold(0.0, f32::max);
+    assert!(name_end <= eye.x0 + 0.5, "on hover the name ends before the eye, which covers no word of it: {name_end} against {eye:?}");
+    assert!(!draw(&kit, &m, None, &hovered, body(600.0, 200.0)).layout.fit.buttons_over, "from the compact width up the buttons keep their room");
+}
+
 fn placed_row<'a>(d: &'a Drawn, key: &str) -> &'a Placed {
     d.layout.placed(&RowKey::from(key)).unwrap()
 }

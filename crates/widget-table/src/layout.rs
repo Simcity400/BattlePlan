@@ -506,7 +506,7 @@ fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> boo
             let Some((name, note, pictured)) = named(row) else { return false };
             let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
             let art = if pictured && c.pictures { st.flag_w + st.flag_gap } else { 0.0 };
-            let acts = if acting == Some(c.column) { actions_width(model, row, cx) } else { 0.0 };
+            let acts = if acting == Some(c.column) { resting_actions(model, row, fit.buttons_over, cx) } else { 0.0 };
             let role = if model.rows.info(row).total { TypeRole::BodyStrong } else { st.name_font };
             width(name, role) + note.map_or(0.0, |n| width(&n, st.note_font)) > b - a - indent - art - acts
         })
@@ -1574,6 +1574,7 @@ fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
 }
 
 fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ctx<'_>) -> Fit {
+    let over = fit.buttons_over;
     let st = &cx.styles.table;
     let tree = fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark);
     let treed = fit::treed(model, drawn);
@@ -1607,7 +1608,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
                 let info = model.rows.info(row);
                 let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
                 let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
-                let acts = if acting == Some(c.column) { actions_width(model, row, cx) } else { 0.0 };
+                let acts = if acting == Some(c.column) { resting_actions(model, row, over, cx) } else { 0.0 };
                 let facts = crate::facts::compose(model, row, c.column, None);
                 let named = widget_core::format::name_or_tag(facts.item(Field::Value)?.text().clone(), tag);
                 let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
@@ -1628,6 +1629,18 @@ pub fn actions_width(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
     let count = usize::from(eyed(model, row, cx)) + usize::from(model.rows.info(row).collect.is_some());
     let buttons = if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 };
     if row_acts(model, row, cx) { buttons.max(widget_core::paint::drill_cue_width(cx)) } else { buttons }
+}
+
+fn resting_actions(model: &TableModel, row: usize, over: bool, cx: &Ctx<'_>) -> f32 {
+    match over {
+        true if row_acts(model, row, cx) => widget_core::paint::drill_cue_width(cx),
+        true => 0.0,
+        false => actions_width(model, row, cx),
+    }
+}
+
+pub(crate) fn cues_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
+    rows.iter().any(|&row| row_acts(model, row, cx)).then(|| widget_core::paint::drill_cue_width(cx)).unwrap_or(0.0)
 }
 
 pub(crate) fn actions_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
@@ -2312,7 +2325,9 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
     if Some(ci) == g.acting {
-        cc.x1 = (cc.x1 - actions_width(model, row, cx)).max(cc.x0);
+        let at_rest = if row_acts(model, row, cx) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+        let room = if g.fit.buttons_over && !(r.hovered || r.focused) { at_rest } else { actions_width(model, row, cx) };
+        cc.x1 = (cc.x1 - room).max(cc.x0);
     }
     let placed = cells::place(&mut cc);
     let CellCx { mut marks, mut areas, partial, .. } = cc;

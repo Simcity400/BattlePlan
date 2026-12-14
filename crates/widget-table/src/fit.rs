@@ -49,6 +49,7 @@ pub struct Fit {
     pub squeezed: bool,
     pub terse: bool,
     pub more_folded: bool,
+    pub buttons_over: bool,
     pub natural: f32,
     pub room: f32,
 }
@@ -790,7 +791,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
     let lanes = tree_lanes(model, (placed, shown), tree, cx);
     let acting = crate::layout::acts_in(model, candidates.iter().copied());
-    let acts = if acting.is_some() { crate::layout::actions_room(model, placed, cx) } else { 0.0 };
+    let buttons_over = acting.is_some() && width < cx.styles.frame.compact_width;
+    let acts = match acting {
+        Some(_) if buttons_over => crate::layout::cues_room(model, placed, cx),
+        Some(_) => crate::layout::actions_room(model, placed, cx),
+        None => 0.0,
+    };
     let named = |c: usize| choices.names(model, c);
     let names = |c: usize| named(c) && model.look(c).kind != Kind::Flags;
     let lane = |c: usize| (if Some(c) == tree { lanes } else { 0.0 }) + if Some(c) == acting { acts } else { 0.0 };
@@ -1089,5 +1095,5 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         x += width;
     }
     one_form_per_comparison(model, placed, sorted, &mut cols, cx);
-    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, more_folded: false, natural: wish, room: width }
+    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, more_folded: false, buttons_over, natural: wish, room: width }
 }
