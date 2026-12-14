@@ -245,10 +245,10 @@ mod tests {
     fn a_reading_docks_only_with_enough_the_row_does_not_show() {
         let least = scene_style::FamilyStyles::at(scene_style::Scale::ONE).details.pane_least_lines_count as usize;
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
-        let rows = |n: usize| (0..n).map(|i| figure(&format!("Row {i}"), &i.to_string())).collect::<Vec<_>>();
+        let rows = |n: usize| (0..n).map(|i| figure(&format!("Row {i}"), &i.to_string()).about(crate::tooltip::Of::field("row").part(i.to_string()))).collect::<Vec<_>>();
         assert!(!docks(&Tooltip::new("German Reich", None, rows(least - 1), at), least), "fewer lines than the least dock nothing, so the room goes to the content");
         assert!(docks(&Tooltip::new("German Reich", None, rows(least), at), least));
-        let seen = Tooltip::new("German Reich", None, rows(least), at).beyond(&crate::tooltip::Seen::of(["0", "1"]));
+        let seen = Tooltip::new("German Reich", None, rows(least), at).beyond(&crate::tooltip::Seen::new().with(crate::tooltip::Of::field("row").part("0"), "0").with(crate::tooltip::Of::field("row").part("1"), "1"));
         assert!(!docks(&seen, least), "a line the row already shows in full does not count toward it");
         let noted = Tooltip::new("German Reich", None, rows(least - 1), at).note(Some("Joined the Axis".to_owned()));
         assert!(docks(&noted, least), "a note the card would say counts as its lines");

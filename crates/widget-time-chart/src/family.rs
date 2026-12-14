@@ -754,6 +754,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
     }
     for ((key, _), row) in said.iter().zip(lines) {
+        let row = row.about(series_fact(key));
         let focused = parted && Some(*key) == nearest;
         rows.push(if focused { row.strong() } else { row });
         if focused {
@@ -769,18 +770,30 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let at = read.unwrap_or(h);
     let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
     let tip = if ranged { tip.note(Some(RANGES.to_owned())) } else { tip };
-    let labelled = l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated).map(|e| format!("{} {}", e.full_name, e.drawn));
-    Some(Tooltip { title_seen: true, ..tip }.beyond(&widget_core::tooltip::Seen::of(labelled)))
+    let labelled = l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated).fold(widget_core::tooltip::Seen::new(), |seen, e| seen.with(series_fact(&e.key), e.drawn.clone()));
+    Some(Tooltip { title_seen: true, ..tip }.beyond(&labelled))
 }
 
 fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRow> {
     let said = said_last(model, k)?;
-    Some(TipRow::of(said.name.drawn, &said.text).swatch(l.paints.line(model, k)).art(model.art(k).filter(|a| a.is_flag()).cloned()).at(said.at))
+    Some(TipRow::of(said.name.drawn, &said.text).swatch(l.paints.line(model, k)).art(model.art(k).filter(|a| a.is_flag()).cloned()).at(said.at).about(series_fact(k)))
+}
+
+const FACT_SERIES: &str = "series";
+
+fn series_fact(key: &RowKey) -> widget_core::tooltip::Of {
+    widget_core::tooltip::Of::field(FACT_SERIES).part(key.as_str())
 }
 
 fn label_seen(e: &crate::layout::EndLabel) -> widget_core::tooltip::Seen {
-    let name = e.name.as_ref().filter(|name| !name.truncated && !name.glyphs.is_empty()).map(|_| e.full_name.clone());
-    widget_core::tooltip::Seen::of(name.into_iter().chain((!e.value.truncated).then(|| e.drawn.clone())))
+    let mut seen = widget_core::tooltip::Seen::new();
+    if e.name.as_ref().is_some_and(|name| !name.truncated && !name.glyphs.is_empty()) {
+        seen.shows(widget_core::tooltip::Of::name(), e.full_name.clone());
+    }
+    if !e.value.truncated {
+        seen.shows(series_fact(&e.key), e.drawn.clone());
+    }
+    seen
 }
 
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
@@ -800,7 +813,7 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
-            let rows = vec![TipRow::of(said.label, &said.text).swatch(l.paints.line(model, k)).at(said.at)];
+            let rows = vec![TipRow::of(said.label, &said.text).swatch(l.paints.line(model, k)).at(said.at).about(series_fact(k))];
             let key = l.legend.as_ref().filter(|_| matches!(target, ChartTarget::Legend(_))).and_then(|(_, entries, hits)| hits.iter().find(|(t, _)| t == target).and_then(|(_, rect)| widget_core::paint::legend_tip(entries, k.0.as_ref(), *rect)));
             let tip = Tooltip::new(said.name.drawn, Some(said.at), rows, key.as_ref().map_or(l.plot, |k| k.anchor)).art(model.art(k).filter(|a| a.is_flag()).cloned());
             let tip = match l.labels.iter().find(|e| &e.key == k).filter(|_| matches!(target, ChartTarget::Label(_))) {

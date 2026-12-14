@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use scene_marks::{Part, Rect, Unrecorded};
 
 use crate::art::Art;
@@ -95,57 +97,89 @@ fn folded(lines: Vec<TipRow>, most: usize) -> Vec<TipRow> {
 
 fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim(), b.trim());
-    !a.is_empty() && (a.eq_ignore_ascii_case(b) || crate::format::same_figure(a, b))
+    !a.is_empty() && (a == b || crate::format::same_figure(a, b))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Of {
+    pub row: Option<crate::model::RowKey>,
+    pub field: &'static str,
+    pub part: Option<Arc<str>>,
+}
+
+impl Of {
+    pub const NAME: &'static str = "name";
+    pub const SUB: &'static str = "sub";
+
+    pub fn field(field: &'static str) -> Of {
+        Of { row: None, field, part: None }
+    }
+
+    pub fn name() -> Of {
+        Of::field(Of::NAME)
+    }
+
+    pub fn sub() -> Of {
+        Of::field(Of::SUB)
+    }
+
+    pub fn part(self, part: impl Into<Arc<str>>) -> Of {
+        Of { part: Some(part.into()), ..self }
+    }
+
+    pub fn of_row(self, row: crate::model::RowKey) -> Of {
+        Of { row: Some(row), ..self }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
-    texts: Vec<String>,
-    dates: Vec<String>,
+    facts: Vec<(Of, String)>,
     hour: Option<i32>,
 }
 
 impl Seen {
-    pub fn of<S: AsRef<str>>(texts: impl IntoIterator<Item = S>) -> Self {
-        let mut said: Vec<String> = Vec::new();
-        for text in texts {
-            let text = text.as_ref().trim();
-            if !text.is_empty() && !said.iter().any(|seen| same(seen, text)) {
-                said.push(text.to_owned());
-            }
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn shows(&mut self, of: Of, printed: impl Into<String>) {
+        let printed = printed.into();
+        if !printed.trim().is_empty() && !self.has(&of, &printed) {
+            self.facts.push((of, printed));
         }
-        Self { texts: said, dates: Vec::new(), hour: None }
+    }
+
+    pub fn with(mut self, of: Of, printed: impl Into<String>) -> Self {
+        self.shows(of, printed);
+        self
     }
 
     pub fn at(self, hour: i32) -> Self {
-        let dates = vec![crate::date::format_day(hour), crate::date::format_date_time(hour)];
-        Self { hour: Some(hour), dates, ..self }
+        Self { hour: Some(hour), ..self }
     }
 
-    pub fn says(&self, text: &str) -> bool {
-        self.texts.iter().chain(&self.dates).any(|seen| same(seen, text))
+    pub fn printed(&self) -> Vec<String> {
+        self.facts.iter().map(|(_, printed)| printed.clone()).collect()
     }
 
-    pub fn dated(&self, row: &TipRow) -> bool {
-        row.figure().is_some_and(|value| self.dates.iter().any(|date| same(date, value)))
-    }
-
-    pub fn shows(&self, row: &TipRow) -> bool {
-        self.says_row(row)
-    }
-
-    fn unbracket(&self, row: &mut TipRow) {
-        let label = row.label.clone();
-        let (TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. }) = &mut row.value else { return };
-        let Some(open) = text.strip_suffix(')').and_then(|body| body.rfind(" (")) else { return };
-        let inner = &text[open + " (".len()..text.len() - ")".len()];
-        if self.says(inner) || (!label.is_empty() && self.says(&format!("{label} {inner}"))) {
-            text.truncate(open);
+    pub fn extend(&mut self, other: &Seen) {
+        for (of, printed) in &other.facts {
+            self.shows(of.clone(), printed.clone());
         }
     }
 
-    fn says_row(&self, row: &TipRow) -> bool {
-        let labelled = |value: &str| self.says(value) || (!row.label.is_empty() && (self.says(&format!("{} {value}", row.label)) || self.says(&format!("{}: {value}", row.label))));
-        row.figure().is_some_and(labelled) || row.least.as_deref().is_some_and(labelled)
+    pub fn has(&self, of: &Of, value: &str) -> bool {
+        self.facts.iter().any(|(seen, printed)| seen == of && same(printed, value))
+    }
+
+    pub fn dated(&self, row: &TipRow) -> bool {
+        row.date.zip(self.hour).is_some_and(|(date, hour)| crate::date::same_day(date, hour))
+    }
+
+    pub fn shows_row(&self, row: &TipRow) -> bool {
+        let Some(of) = &row.of else { return false };
+        row.figure().is_some_and(|value| self.has(of, value)) || row.least.as_deref().is_some_and(|value| self.has(of, value))
     }
 }
 
@@ -358,11 +392,37 @@ pub struct TipRow {
     pub divider: bool,
     pub strong: bool,
     pub seen: bool,
+    pub of: Option<Of>,
+    pub date: Option<i32>,
+    pub aside: Option<(Of, String)>,
 }
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, art: None, pair_art: None, pair: None, least: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false }
+        Self { label: label.into(), value, swatch: None, art: None, pair_art: None, pair: None, least: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
+    }
+
+    pub fn about(self, of: Of) -> Self {
+        Self { of: Some(of), ..self }
+    }
+
+    pub fn dated(self, date: i32) -> Self {
+        Self { date: Some(date), ..self }
+    }
+
+    pub fn aside(self, of: Of, figure: impl Into<String>) -> Self {
+        Self { aside: Some((of, figure.into())), ..self }
+    }
+
+    fn with_aside(self) -> Self {
+        let Some((_, aside)) = &self.aside else { return self };
+        let joined = |figure: &str| format!("{figure} ({aside})");
+        let value = match &self.value {
+            TipValue::Figure(figure) => TipValue::Figure(joined(figure)),
+            TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: joined(figure), reason: reason.clone(), bound: *bound },
+            other => other.clone(),
+        };
+        Self { value, aside: None, ..self }
     }
 
     pub fn seen(self, seen: bool) -> Self {
@@ -410,14 +470,16 @@ impl TipRow {
         }
     }
 
-    fn unprefixed(self) -> Self {
-        let label = self.label.trim();
-        let begins = |value: &str| value.get(..label.len()).is_some_and(|head| head.eq_ignore_ascii_case(label)) && value[label.len()..].chars().next().is_none_or(char::is_whitespace);
-        if !label.is_empty() && self.figure().is_some_and(begins) { Self { label: String::new(), ..self } } else { self }
+    fn repeats(&self, earlier: &TipRow) -> bool {
+        (&self.of, &self.label, &self.value, self.hour, self.swatch, &self.art, self.indent) == (&earlier.of, &earlier.label, &earlier.value, earlier.hour, earlier.swatch, &earlier.art, earlier.indent)
     }
 
-    fn repeats(&self, earlier: &TipRow) -> bool {
-        self.label.trim().eq_ignore_ascii_case(earlier.label.trim()) && (&self.value, self.hour, self.swatch, &self.art, self.indent) == (&earlier.value, earlier.hour, earlier.swatch, &earlier.art, earlier.indent)
+    fn heads(&self, title: &str, sub: Option<&str>) -> bool {
+        match (&self.of, self.figure()) {
+            (Some(of), Some(value)) if *of == Of::name() => value == title,
+            (Some(of), Some(value)) if *of == Of::sub() => Some(value) == sub,
+            _ => false,
+        }
     }
 }
 
@@ -445,15 +507,15 @@ impl Tooltip {
     }
 
     pub fn beyond(mut self, drawn: &Seen) -> Self {
-        self.title_seen |= drawn.says(&self.title);
+        self.title_seen |= drawn.has(&Of::name(), &self.title);
         self.hour_seen |= drawn.hour.is_some() && drawn.hour == self.hour;
-        if self.sub.as_deref().is_some_and(|sub| drawn.says(sub)) {
+        if self.sub.as_deref().is_some_and(|sub| drawn.has(&Of::sub(), sub)) {
             self.sub = None;
         }
         for row in &mut self.rows {
-            row.seen |= drawn.says_row(row);
-            if !row.seen {
-                drawn.unbracket(row);
+            row.seen |= drawn.shows_row(row);
+            if row.aside.as_ref().is_some_and(|(of, figure)| drawn.has(of, figure)) {
+                row.aside = None;
             }
         }
         self.told()
@@ -511,12 +573,11 @@ impl Tooltip {
     }
 
     fn parted(&self, most: usize) -> (Vec<TipRow>, Vec<TipRow>) {
-        let headed = |value: &str| std::iter::once(self.title.as_str()).chain(self.sub.as_deref()).any(|line| line.trim().eq_ignore_ascii_case(value.trim()));
         let mut lines: Vec<TipRow> = Vec::with_capacity(self.rows.len());
         let mut missing: Vec<String> = Vec::new();
         let mut partial: Vec<(String, Vec<String>)> = Vec::new();
         for row in &self.rows {
-            let row = row.clone().unprefixed();
+            let row = row.clone().with_aside();
             if row.seen {
                 if let TipValue::Partial { .. } = &row.value {
                     let said = row.value.said().unwrap_or(State::Partial.words());
@@ -529,7 +590,7 @@ impl Tooltip {
                 }
                 continue;
             }
-            if row.figure().is_some_and(|v| headed(v) || identity(v)) || lines.iter().any(|earlier| row.repeats(earlier)) {
+            if row.heads(&self.title, self.sub.as_deref()) || row.figure().is_some_and(identity) || lines.iter().any(|earlier| row.repeats(earlier)) {
                 continue;
             }
             if !row.indent && !row.label.is_empty() && matches!(&row.value, TipValue::NotRecorded(reason) if reason.short().is_none()) {
@@ -681,15 +742,17 @@ mod tests {
         let aircraft = Tooltip::new("t", None, vec![TipRow::new("Aircraft", TipValue::List(super::Listed { more: 5, ..named }))], at);
         assert_eq!(aircraft.listed(3)[0].value.printed().0, "Ki-10, Cheap, Ki-43 Hayabusa Kai B +5", "a list's own count of what it leaves out reads after the items it names");
         assert_eq!(aircraft.listed(2)[0].value.printed().0, "Ki-10, Cheap +6", "and a cap adds what it cuts to that count");
-        let seen = super::Seen::of(["United States", "172,321"]).at(100);
-        let dated = TipRow::new("Since", TipValue::Text(crate::date::format_day(100)));
-        assert!(seen.dated(&dated) && seen.shows(&dated), "the widget's own date is shown");
+        let losses = super::Of::field("losses");
+        let seen = super::Seen::new().with(super::Of::name(), "United States").with(losses.clone(), "172,321").at(100);
+        let dated = TipRow::new("Since", TipValue::Text(crate::date::format_day(100))).dated(100);
+        assert!(seen.dated(&dated), "the widget's own date is shown, by its hour");
+        assert!(!seen.dated(&TipRow::new("Since", TipValue::Text(crate::date::format_day(100)))), "and a text that only reads like it is not a date");
         let low = Value::partial(Fixed::integer(172_321), Reason::from("Some losses were not recorded in these hours, so the count is low"), crate::value::Bound::AtLeast);
-        let bound = TipRow::of("Losses", &crate::fact::printed(&low, &crate::Format::Integer));
+        let bound = TipRow::of("Losses", &crate::fact::printed(&low, &crate::Format::Integer)).about(losses);
         assert!(bound.value.printed().0.starts_with(crate::format::AT_LEAST), "a lower bound prints with its cue: {:?}", bound.value);
-        assert!(seen.shows(&bound), "a lower bound whose figure the row prints with its cue is shown; its state is said once");
-        let other = TipRow::new("Kills", TipValue::Figure("172,321".into()));
-        assert!(!seen.dated(&other), "a figure is not a date");
+        assert!(seen.shows_row(&bound), "a lower bound whose figure the row prints with its cue is shown; its state is said once");
+        let other = TipRow::new("Kills", TipValue::Figure("172,321".into())).about(super::Of::field("kills"));
+        assert!(!seen.dated(&other) && !seen.shows_row(&other), "the same figure of another fact is neither a date nor shown");
     }
 
     #[test]
@@ -698,30 +761,34 @@ mod tests {
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
         let figure = |label: &str, value: &str| TipRow::new(label, TipValue::Figure(value.into()));
         let part = |label: &str, value: &str| TipRow::new(label, TipValue::Partial { figure: value.into(), reason: Reason::from("Part of this period was not recorded; its orders are left out."), bound: crate::value::Bound::Partial });
-        let rows = vec![figure("Rank", "7"), figure("Factories", "1,081"), figure("Share", "12%"), part("Actions", "171"), part("Played", "0:08:26"), figure("Joined", "1 Jan 1936")];
-        let drawn = super::Seen::of(["Nationalist Spain", "7", "1,081", "12%", "171", "0:08:26"]);
+        let of = super::Of::field;
+        let rows = vec![figure("Rank", "7").about(of("rank")), figure("Factories", "1,081").about(of("factories")), figure("Share", "12%").about(of("share")), part("Actions", "171").about(of("actions")), part("Played", "0:08:26").about(of("played")), figure("Joined", "1 Jan 1936").about(of("joined"))];
+        let shown = |pairs: &[(&'static str, &str)]| pairs.iter().fold(super::Seen::new(), |seen, (field, value)| seen.with(if *field == "name" { super::Of::name() } else { of(field) }, *value));
+        let drawn = shown(&[("name", "Nationalist Spain"), ("rank", "7"), ("factories", "1,081"), ("share", "12%"), ("actions", "171"), ("played", "0:08:26")]);
         let tip = Tooltip::new("Nationalist Spain", Some(100), rows.clone(), at).beyond(&drawn);
         let lines: Vec<(String, String)> = tip.lines().into_iter().map(|row| (row.label, row.value.printed().0)).collect();
         assert_eq!(lines, [("Joined".to_owned(), "1 Jan 1936".to_owned()), (crate::frame::PART_NOT_RECORDED.to_owned(), "Actions, Played".to_owned())], "the figures the row prints whole leave, and their shared state is said once");
         assert!(tip.title_seen && tip.adds() && tip.heading().2.is_some(), "an hour the row's widget is not said to show stays");
-        let cut = super::Seen::of(["Nationalist…", "1.08K"]);
+        let cut = shown(&[("name", "Nationalist…"), ("factories", "1.08K")]);
         let kept = Tooltip::new("Nationalist Spain", Some(100), rows, at).beyond(&cut);
         assert!(!kept.title_seen && kept.lines().iter().any(|row| row.value.printed().0 == "1,081"), "a name or figure the row cuts or abbreviates stays, whole");
-        let said = Tooltip::new("Playing", Some(100), vec![figure("Playing", "0:30:22")], at).beyond(&super::Seen::of(["Playing", "0:30:22"]).at(100));
+        let playing = || vec![figure("Playing", "0:30:22").about(of("playing"))];
+        let said = Tooltip::new("Playing", Some(100), playing(), at).beyond(&shown(&[("name", "Playing"), ("playing", "0:30:22")]).at(100));
         assert!(!said.adds(), "a card that only repeats its mark at the hour its widget shows says nothing");
         assert_eq!((said.heading().2, said.lines().len()), (None, 0), "so it is bare: no hour line, no rows, only the action plate if the mark acts");
-        let own = Tooltip::new("Playing", Some(64), vec![figure("Playing", "0:30:22")], at).beyond(&super::Seen::of(["Playing", "0:30:22"]).at(100));
+        let own = Tooltip::new("Playing", Some(64), playing(), at).beyond(&shown(&[("name", "Playing"), ("playing", "0:30:22")]).at(100));
         assert!(own.adds() && own.heading().2.is_some(), "a row's own hour is a fact its row does not show, so the card keeps it");
-        let shown = Tooltip::new("Comintern", Some(100), vec![figure("Members", "7")], at).shown_at(100);
-        assert_eq!((shown.heading().2, shown.lines().len()), (None, 1), "a card at the hour its widget shows drops only the hour line");
+        let shown_at = Tooltip::new("Comintern", Some(100), vec![figure("Members", "7")], at).shown_at(100);
+        assert_eq!((shown_at.heading().2, shown_at.lines().len()), (None, 1), "a card at the hour its widget shows drops only the hour line");
         assert!(Tooltip::new("Comintern", Some(64), Vec::new(), at).shown_at(100).heading().2.is_some(), "and keeps any other hour");
-        let labelled = Tooltip::new("Clock", None, vec![figure("Playing", "0:30:22")], at).beyond(&super::Seen::of(["Playing 0:30:22"]));
-        assert!(labelled.lines().is_empty(), "a label and value printed together count as shown");
-        let shares = Tooltip::new("Eastern Poland", None, vec![figure("Axis", "1,234 (49%)"), figure("Allies", "1,290 (51%)")], at).beyond(&super::Seen::of(["Axis 49%"]));
+        let unnamed = Tooltip::new("Clock", None, vec![figure("Playing", "0:30:22")], at).beyond(&shown(&[("playing", "0:30:22")]));
+        assert_eq!(unnamed.lines().len(), 1, "a line that names no fact is never taken for one by its words");
+        let axis = |count: &str, share: &str, key: &str| figure("Axis", count).about(of("part").part(key)).aside(of("share").part(key), share);
+        let shares = Tooltip::new("Eastern Poland", None, vec![axis("1,234", "49%", "axis"), axis("1,290", "51%", "allies")], at).beyond(&shown(&[]).with(of("share").part("axis"), "49%"));
         let said: Vec<String> = shares.lines().into_iter().map(|row| row.value.printed().0).collect();
         assert_eq!(said, ["1,234", "1,290 (51%)"], "a share the row prints leaves the count it qualifies, and one it does not print stays");
-        let other = Tooltip::new("Clock", None, vec![figure("Divisions", "12"), figure("Brigades", "12")], at).beyond(&super::Seen::of(["Divisions: 12"]));
-        assert_eq!(other.lines().len(), 1, "a figure printed under another label is a separate fact");
+        let other = Tooltip::new("Clock", None, vec![figure("Divisions", "12").about(of("divisions")), figure("Brigades", "12").about(of("brigades"))], at).beyond(&shown(&[("divisions", "12")]));
+        assert_eq!(other.lines().len(), 1, "a figure printed under another fact is a separate fact");
     }
 
     #[test]
@@ -757,17 +824,16 @@ mod tests {
     }
 
     #[test]
-    fn a_card_says_each_thing_once_and_never_names_a_value_by_its_own_first_word() {
+    fn a_card_says_each_thing_once_and_never_reads_a_value_for_its_label() {
         let at = Rect::new(0.0, 0.0, 1.0, 1.0);
         let row = |label: &str, value: &str| TipRow::new(label, TipValue::Figure(value.into()));
-        let rows = vec![row("Artwork", "Laws"), row("Spent", "447"), row("Target", "Greater Italy"), row("Target", "Greater Italy"), row("Since", "Since 1 Jan 1936"), row("Stored", "0"), row("Need", "0"), row("Attacker", "German Reich"), row("Winner", "German Reich"), row("Signed", "Peace").at(10), row("Signed", "Peace").at(20)];
+        let rows = vec![row("Artwork", "Laws").about(super::Of::name()), row("Category", "Laws"), row("Spent", "447"), row("Target", "Greater Italy"), row("Target", "Greater Italy"), row("Since", "Since 1 Jan 1936"), row("Stored", "0"), row("Need", "0"), row("Attacker", "German Reich"), row("Winner", "German Reich"), row("Signed", "Peace").at(10), row("Signed", "Peace").at(20)];
         let tip = Tooltip::new("Laws", Some(100), rows, at).sub(Some("Political Power".to_owned()));
         let lines: Vec<(String, String)> = tip.lines().into_iter().map(|row| (row.label, row.value.printed().0)).collect();
-        let expected = [("Spent", "447"), ("Target", "Greater Italy"), ("", "Since 1 Jan 1936"), ("Stored", "0"), ("Need", "0"), ("Attacker", "German Reich"), ("Winner", "German Reich"), ("Signed", "Peace"), ("Signed", "Peace")].map(|(label, value)| (label.to_owned(), value.to_owned()));
-        assert_eq!(lines, expected, "a value the title already says and a row met before are left out, a label the value begins with is dropped, and equal figures under different labels or hours are separate facts");
-        let named = Tooltip::new("Hellenic State", None, vec![row("Country", "Political Power")], at).sub(Some("Political Power".to_owned()));
-        assert!(named.lines().is_empty(), "a value the subtitle already says is left out");
-        assert_eq!(Tooltip::new("t", None, vec![row("Since", "Sincerely")], at).lines()[0].label, "Since", "a label is dropped only before a whole word");
+        let expected = [("Category", "Laws"), ("Spent", "447"), ("Target", "Greater Italy"), ("Since", "Since 1 Jan 1936"), ("Stored", "0"), ("Need", "0"), ("Attacker", "German Reich"), ("Winner", "German Reich"), ("Signed", "Peace"), ("Signed", "Peace")].map(|(label, value)| (label.to_owned(), value.to_owned()));
+        assert_eq!(lines, expected, "a line that is the title's own fact and a row met before are left out; a value is never searched for its label, and equal figures under different labels or hours are separate facts");
+        let named = Tooltip::new("Hellenic State", None, vec![row("Country", "Political Power").about(super::Of::sub())], at).sub(Some("Political Power".to_owned()));
+        assert!(named.lines().is_empty(), "the subtitle's own fact is left out");
     }
 
     #[test]

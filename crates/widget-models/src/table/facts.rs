@@ -442,12 +442,26 @@ fn tip_tone(t: TipTone) -> Tone {
     }
 }
 
+pub const FACT_COLUMN: &str = "column";
+
+pub fn column_fact(column: &str) -> widget_data::tooltip::Of {
+    widget_data::tooltip::Of::field(FACT_COLUMN).part(column)
+}
+
 pub fn tip_line(line: &TipLine) -> TipRow {
     let printed = match &line.figure {
         TipFigure::Value(v, f) => widget_data::fact::printed(v, f),
         TipFigure::Text(t) => text_of(t),
     };
     let mut row = TipRow::of(line.label.to_string(), &printed).tone(tip_tone(line.tone));
+    if let TipFigure::Value(v, Format::Date) = &line.figure
+        && let Some(hour) = v.measured().and_then(|h| i32::try_from(h.trunc()).ok())
+    {
+        row = row.dated(hour);
+    }
+    if let Some(column) = &line.column {
+        row = row.about(column_fact(column));
+    }
     row.indent = line.indent;
     row.divider = line.divider;
     row.strong = line.strong;

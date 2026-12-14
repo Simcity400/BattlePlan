@@ -487,8 +487,8 @@ pub struct Placed {
     pub head_stamp: Stamp,
     pub stamp: Stamp,
     pub selected: Option<Rect>,
-    pub said: Vec<String>,
-    pub printed: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
+    pub printed: widget_core::tooltip::Seen,
 }
 
 impl PartialEq for Placed {
@@ -2138,7 +2138,7 @@ struct Row<'a, 'b> {
     labels: Vec<Rect>,
     areas: Vec<(BarTarget, Rect)>,
     entering: Vec<(Arc<str>, Arc<str>)>,
-    said: Vec<String>,
+    said: widget_core::tooltip::Seen,
 }
 
 impl Row<'_, '_> {
@@ -2241,7 +2241,7 @@ fn place(
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
     let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: Vec::new() };
+    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let band = Rect::new(body.x0, 0.0, body.x1, height);
 
     if is_section(t, cols, i) {
@@ -2250,7 +2250,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: Vec::new(), printed: Vec::new() };
+        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: widget_core::tooltip::Seen::new(), printed: widget_core::tooltip::Seen::new() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -2584,7 +2584,7 @@ fn place(
                     if let Some(share) = &p.share {
                         let st_ = share.text();
                         if let Some(shaped) = label {
-                            r.said.push(format!("{} {}", p.count.label, st_.drawn));
+                            r.said.shows(crate::facts::fact(crate::facts::SHARE).part(p.key.clone()), st_.drawn.clone());
                             let label_ink = readable_on(pc, light_ink, dark_ink);
                             let w = shaped.width;
                             let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
@@ -2819,8 +2819,8 @@ fn place(
             r.areas.push((BarTarget::Row(key.clone()), band));
         }
     }
-    let printed = printed(&facts, g.show_readout);
-    spoken.printed = printed.join(", ");
+    spoken.printed = printed(&facts, g.show_readout).join(", ");
+    let printed = printed_facts(&facts, g.show_readout);
     spoken.spoken = facts.speech();
     if !drawable(&r.marks[head..], &r.labels, &r.areas) {
         r.marks.truncate(head);
@@ -2952,6 +2952,45 @@ fn printed(f: &Facts<'_>, readout_shown: bool) -> Vec<String> {
         }
         Shape::Net { value, .. } => vec![value.text().drawn.clone()],
     }
+}
+
+pub fn printed_facts(f: &Facts<'_>, readout_shown: bool) -> widget_core::tooltip::Seen {
+    use crate::facts::fact as of;
+    let mut seen = widget_core::tooltip::Seen::new();
+    match &f.shape {
+        Shape::Race { value, .. } => match f.readout.printed().filter(|_| readout_shown) {
+            Some(r) => seen.shows(of(crate::facts::READOUT), r),
+            None => seen.shows(of(crate::facts::VALUE), value.text().drawn.clone()),
+        },
+        Shape::Shares { whole, parts } => {
+            if whole.text().look.is_missing() || f.withheld.is_some() || f.unsplit.is_some() {
+                seen.shows(of(crate::facts::WHOLE), whole.text().drawn.clone());
+            } else {
+                for p in parts.iter().filter(|p| p.count.amount().is_some_and(|m| m > 0.0)) {
+                    if let Some(s) = &p.share {
+                        seen.shows(of(crate::facts::SHARE).part(p.key.clone()), s.text().drawn.clone());
+                    }
+                }
+            }
+        }
+        Shape::Sides { left, right, ratio } => {
+            seen.shows(of(crate::facts::LEFT), left.text().drawn.clone());
+            seen.shows(of(crate::facts::RIGHT), right.text().drawn.clone());
+            if let Some((r, decimals)) = ratio {
+                seen.shows(of(crate::facts::RATIO), r.text(*decimals));
+            }
+        }
+        Shape::Split { ours, theirs, .. } => {
+            if let Some(f) = ours {
+                seen.shows(of(crate::facts::OURS), f.text().drawn.clone());
+            }
+            if let Some((_, f)) = theirs {
+                seen.shows(of(crate::facts::THEIRS), f.text().drawn.clone());
+            }
+        }
+        Shape::Net { value, .. } => seen.shows(of(crate::facts::VALUE), value.text().drawn.clone()),
+    }
+    seen
 }
 
 

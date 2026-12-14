@@ -380,15 +380,20 @@ pub struct TipLine {
     pub indent: bool,
     pub divider: bool,
     pub strong: bool,
+    pub column: Option<Arc<str>>,
 }
 
 impl TipLine {
+    pub fn of_column(self, column: impl Into<Arc<str>>) -> Self {
+        Self { column: Some(column.into()), ..self }
+    }
+
     pub fn value(label: impl Into<Arc<str>>, value: Value, format: Format) -> Self {
-        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false }
+        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false, column: None }
     }
 
     pub fn text(label: impl Into<Arc<str>>, text: TextValue) -> Self {
-        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false }
+        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false, column: None }
     }
 
     pub fn tone(self, tone: TipTone) -> Self {
@@ -1537,10 +1542,11 @@ impl Codec for TipLine {
         w.bool(self.indent);
         w.bool(self.divider);
         w.bool(self.strong);
+        w.opt(&self.column, |w, column| w.str(column));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()? })
+        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()?, column: r.opt(Reader::str)? })
     }
 }
 

@@ -23,6 +23,7 @@ pub const ON: &str = "On";
 pub const STATUS: &str = "Status";
 pub const SINCE: &str = "Since";
 pub const DURATION: &str = "Duration";
+pub const FACT_DETAIL: &str = "detail";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -151,10 +152,11 @@ impl LaneFacts<'_> {
                 rows.push(TipRow::of(label, &f));
             }
         }
-        for (label, t, art) in [(DETAIL, self.sub, self.sub_icon), (OUTCOME, self.outcome, None)] {
-            if let Some(t) = t {
-                rows.push(fact_row(label, t).art(art.cloned()));
-            }
+        if let Some(t) = self.sub {
+            rows.push(fact_row(DETAIL, t).art(self.sub_icon.cloned()).about(widget_core::tooltip::Of::field(FACT_DETAIL)));
+        }
+        if let Some(t) = self.outcome {
+            rows.push(fact_row(OUTCOME, t));
         }
         rows
     }

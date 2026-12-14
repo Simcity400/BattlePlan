@@ -288,7 +288,7 @@ pub struct Placed {
     pub selected: Option<Rect>,
     pub view: Option<Rect>,
     pub collect: Option<(Rect, bool)>,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1804,7 +1804,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         selected: None,
         view: None,
         collect: None,
-        said: Vec::new(),
+        said: widget_core::tooltip::Seen::new(),
     };
     if crate::feed::of(g.model).is_some() && kind != PlacedKind::Group {
         feed_line(g, pane, line, &mut p);

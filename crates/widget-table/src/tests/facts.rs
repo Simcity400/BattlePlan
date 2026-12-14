@@ -130,11 +130,11 @@ fn a_cell_the_row_shows_whole_is_listed_for_what_the_row_cannot_say_and_a_whole_
     t.row("early").who(who, Who::named("Early")).value(a, Value::NotRecorded(label("Before recording"))).value(b, known(2)).value(c, known(3));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
-    let part_row = |label: &str, figure: &str, why: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: reason(why), bound: Bound::Partial });
-    assert_eq!(row_tip(&m, &d, "gap").lines(), [part_row("Actions", "171", gap), part_row("Paused", "4", gap)], "each figure known in part is listed on its own line, with no reason sentence under them");
-    assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread")]);
+    let part_row = |label: &str, figure: &str, why: &str, column: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: reason(why), bound: Bound::Partial }).about(crate::facts::column_fact(column));
+    assert_eq!(row_tip(&m, &d, "gap").lines(), [part_row("Actions", "171", gap, "a"), part_row("Paused", "4", gap, "b")], "each figure known in part is listed on its own line, with no reason sentence under them");
+    assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread", "a")]);
     let early = row_tip(&m, &d, "early");
-    assert_eq!(early.lines(), [TipRow::new("Actions", TipValue::NotRecorded(label("Before recording")))], "a value missing for a reason written as a short label is listed, to say it");
+    assert_eq!(early.lines(), [TipRow::new("Actions", TipValue::NotRecorded(label("Before recording"))).about(crate::facts::column_fact("a"))], "a value missing for a reason written as a short label is listed, to say it");
     assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).unwrap().adds(), "a row that shows every cell whole and exact has no card, only its action plate if it acts");
 }
 

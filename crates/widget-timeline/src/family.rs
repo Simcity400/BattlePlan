@@ -230,7 +230,14 @@ pub const ONGOING_SINCE: &str = "Ongoing since";
 
 fn lane_seen(p: &layout::Placed) -> widget_core::tooltip::Seen {
     let (titled, sub) = drawn_whole(p);
-    widget_core::tooltip::Seen::of([titled.then(|| p.spoken.0.clone()), sub.map(str::to_owned)].into_iter().flatten())
+    let mut seen = widget_core::tooltip::Seen::new();
+    if titled {
+        seen.shows(widget_core::tooltip::Of::name(), p.spoken.0.clone());
+    }
+    if let Some(sub) = sub {
+        seen.shows(widget_core::tooltip::Of::field(facts::FACT_DETAIL), sub);
+    }
+    seen
 }
 
 fn drawn_whole(p: &layout::Placed) -> (bool, Option<&str>) {

@@ -560,7 +560,7 @@ fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_on
     assert_eq!(crate::layout::drawn(&layout).into_iter().find(|d| &*d.subject == "HOL" && d.fact == "art").map(|d| d.shown), Some(Shown::Missing));
     let tip = Flow::tooltip(&exact, &layout, &node("HOL"), None).unwrap();
     assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
-    let said = &placed(&layout, &node("HOL")).said;
+    let said = placed(&layout, &node("HOL")).said.printed();
     assert!(!said.is_empty(), "a node records the name and figure it prints whole");
     assert!(tip.lines().iter().all(|r| !said.contains(&r.value.printed().0)), "and its card repeats neither: {said:?} in {:?}", tip.lines());
     assert!(!placed(&layout, &node("HOL")).sem.spoken.contains("picture not available"));

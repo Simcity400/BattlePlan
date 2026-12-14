@@ -478,7 +478,7 @@ fn long_text() -> CardModel {
     b.art_shape(ArtShape::Icon);
     let long = "Ministry of Armaments and War Production of the United Provinces \u{b7} Phase Three \u{b7} Совместная программа \u{b7} 大和帝國 総合計画";
     b.section("held", text(long)).tally(text("3"));
-    b.item("a", text(long)).art(Art::new("idea:a", "MA")).figure("Since", text("Since 12 March 1938, held through three governments"));
+    b.item("a", text(long)).art(Art::new("idea:a", "MA")).figure_led("Since", text("12 March 1938, held through three governments"));
     b.item("b", text("Short name")).sub(text(long)).art(Art::new("idea:b", "SN"));
     b.list("l", Some(text("Traits")), (0..40).map(|i| text(&format!("Trait number {i} of a long list"))).collect(), text("No traits"));
     b.build().unwrap().into_model()
@@ -664,11 +664,11 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     assert_eq!(dated.hour, Some(HOUR - 720), "a row whose date is drawn beside it still gets the card's one fact more: its exact hour");
     let current = placed(&d.layout, "current:armament");
     assert_eq!(current.spoken.printed, "38 days left");
-    assert!(current.said.iter().any(|s| s == "38 days left") && current.said.iter().any(|s| s == "Armament Rationalization"), "a row records every string it draws whole: {:?}", current.said);
+    assert!(current.said.printed().iter().any(|s| s == "38 days left") && current.said.printed().iter().any(|s| s == "Armament Rationalization"), "a row records every string it draws whole: {:?}", current.said);
     for p in &d.layout.visible {
         if let Some(tip) = crate::tooltip(&m, &d.layout, &CardTarget::Row(p.key.clone())) {
             let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
-            assert!(lines.iter().all(|v| !p.said.contains(v)), "{}'s card repeats nothing its row draws whole: {:?} against {:?}", p.key.as_str(), lines, p.said);
+            assert!(lines.iter().all(|v| !p.said.printed().contains(v)), "{}'s card repeats nothing its row draws whole: {:?} against {:?}", p.key.as_str(), lines, p.said);
         }
     }
     assert!(current.spoken.spoken.contains("45.71%"), "the progress is spoken exactly: {}", current.spoken.spoken);
@@ -1741,9 +1741,9 @@ fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
     let cx = kit.cx();
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.art_shape(ArtShape::Icon);
-    b.item("a", text("First spirit")).figure("Since", text("Since 12 Jan 1939"));
-    b.item("b", text("Second spirit")).figure("Since", text("Since 8 Mar 1939"));
-    b.item("c", text("Third spirit")).figure("Since", text("Since 21 May 1939"));
+    b.item("a", text("First spirit")).figure_led("Since", text("12 Jan 1939"));
+    b.item("b", text("Second spirit")).figure_led("Since", text("8 Mar 1939"));
+    b.item("c", text("Third spirit")).figure_led("Since", text("21 May 1939"));
     let mut p = panel((426.0, 218.0));
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
@@ -2056,8 +2056,8 @@ fn a_section_says_its_count_beside_its_title_and_heads_a_shared_figure_word_once
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.art_shape(ArtShape::Icon);
     b.section("held", text("National Spirits")).tally(text("2"));
-    b.item("a", text("National Recovery")).art(Art::new("idea:a", "NR")).figure("Since", text("Since 6 Jun 1939"));
-    b.item("b", text("Carlism")).art(Art::new("idea:b", "CA")).figure("Since", text("Since 7 May 1941"));
+    b.item("a", text("National Recovery")).art(Art::new("idea:a", "NR")).figure_led("Since", text("6 Jun 1939"));
+    b.item("b", text("Carlism")).art(Art::new("idea:b", "CA")).figure_led("Since", text("7 May 1941"));
     b.section("rules", text("Rules")).tally(text("1"));
     b.item("c", text("Expand our Territory")).figure("Since", text("Held since 1 Jan 1936"));
     let m = b.build().unwrap().into_model();
@@ -2080,7 +2080,7 @@ fn a_wide_card_list_lays_its_sections_in_two_columns() {
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.section("rules", text("Rules")).tally(text("3"));
     for k in 0..3 {
-        b.item(&format!("rule:{k}"), text(&format!("Rule {k}"))).figure("Since", text("Since 1 Jan 1936"));
+        b.item(&format!("rule:{k}"), text(&format!("Rule {k}"))).figure_led("Since", text("1 Jan 1936"));
     }
     b.section("upgrades", text("Upgrades")).tally(text("4"));
     for k in 0..4 {
@@ -2110,8 +2110,8 @@ fn a_section_whose_items_all_share_one_date_says_it_once_on_its_heading_and_its_
     b.item("u1", text("Project A")).date(HOUR - 24);
     b.item("u2", text("Project B")).date(HOUR - 96);
     b.section("laws", text("Laws")).tally(text("2"));
-    b.item("l1", text("Non-Fascist Countries Only")).figure("Since", text("Since 1 Jan 1936"));
-    b.item("l2", text("Liberate Others")).figure("Since", text("Since 1 Jan 1936"));
+    b.item("l1", text("Non-Fascist Countries Only")).figure_led("Since", text("1 Jan 1936"));
+    b.item("l2", text("Liberate Others")).figure_led("Since", text("1 Jan 1936"));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 900.0, 600.0);
     let label = &m.rows.columns()[m.rows.column(col::DATE).unwrap()].label;

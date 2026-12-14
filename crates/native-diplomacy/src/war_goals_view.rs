@@ -177,7 +177,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let completion = whole(&completes).ok().and_then(|hour| i32::try_from(hour).ok());
         let item = decorate(builder.item(key, title(row, &c)), row, &c).meter(paid, cost);
         let item = match (&paused, completion) {
-            (Ok(0), Some(completion)) => item.figure("Due", known(&format!("Due {}", format_game_day(completion)))),
+            (Ok(0), Some(completion)) => item.figure_led("Due", known(&format_game_day(completion))),
             (Ok(0), None) if matches!(completes, Value::NotApplicable(_)) => item.figure("Due", known(NO_COMPLETION_DATE)),
             (Ok(0), None) => item.figure("Due", missing(COST_NOT_RECORDED)),
             (Ok(_), _) => item,
@@ -332,10 +332,11 @@ mod tests {
         assert!(matches!(paid(&ten, &Value::Zero).1, Value::NotRecorded(why) if why.as_str() == COST_NOT_RECORDED));
         let paying = baked.card(Some("KQB"), 1).unwrap();
         assert_eq!(mark(&paying, "KQB#1/justify/0"), Some(StateMark::Running));
-        assert!(words(&paying, "KQB#1/justify/0", col::FIGURE).is_some_and(|due| due.starts_with("Due ")), "a justification being paid is due on a date");
+        let led = paying.rows.position(&widget_data::model::RowKey::from("KQB#1/justify/0")).zip(paying.rows.column(col::FIGURE_LED)).map(|(row, column)| paying.rows.cell(row, column).clone());
+        assert!(words(&paying, "KQB#1/justify/0", col::FIGURE).is_some() && led == Some(widget_data::model::Cell::Int(1)), "a justification being paid is due on a date, its label leading it");
         for hour in [3, 4] {
             let with_end = baked.card(Some("KQB"), hour).unwrap();
-            assert_eq!(words(&with_end, "KQB#1/justify/0", col::FIGURE), Some(format!("Due {}", format_day(40 * 24))), "a recorded deadline stays put as the clock advances");
+            assert_eq!(words(&with_end, "KQB#1/justify/0", col::FIGURE), Some(format_day(40 * 24)), "a recorded deadline stays put as the clock advances");
         }
 
         let unread = baked.card(Some("KQA"), 4).unwrap();

@@ -113,7 +113,7 @@ fn upgrades_of(rows: &[(&str, &[Cell])], name_col: usize, sub_col: usize, since_
             let earliest = members.iter().filter_map(|&at| since_hour(&rows[at].1[since_col])).min();
             let since = match (members.len(), earliest) {
                 (1, _) | (_, None) => since_text(&cells[since_col]),
-                (_, Some(hour)) => widget_models::card::named(&format!("Since {}", format_day(hour))),
+                (_, Some(hour)) => widget_models::card::named(&format_day(hour)),
             };
             Upgrade { key: key.to_owned(), title, sub: Some(widget_models::card::named(&words)), since }
         })
@@ -127,7 +127,7 @@ fn since_text(cell: &Cell) -> TextValue {
             Value::NotApplicable(why) => TextValue::NotApplicable(why.clone()),
             Value::NotRecorded(why) => TextValue::NotRecorded(why.clone()),
             Value::Known(_) | Value::Zero | Value::Partial { .. } => match value.exact().and_then(|f| i32::try_from(f.trunc()).ok()) {
-                Some(hour) => widget_models::card::named(&format!("Since {}", format_day(hour))),
+                Some(hour) => widget_models::card::named(&format_day(hour)),
                 None => TextValue::NotRecorded(value.reason().cloned().unwrap_or_else(|| reason(NO_SINCE))),
             },
         },
@@ -206,7 +206,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     } else {
         b.section("__rules", widget_models::card::named("Rules")).tally(widget_models::card::named(&rules.len().to_string()));
         for (key, cells) in rules {
-            b.item(key, named_or(&cells[name_col], UNNAMED_RULE)).figure("Since", since_text(&cells[since_col]));
+            b.item(key, named_or(&cells[name_col], UNNAMED_RULE)).figure_led("Since", since_text(&cells[since_col]));
         }
     }
 
@@ -217,7 +217,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         b.section("__upgrades", widget_models::card::named("Upgrades")).tally(widget_models::card::named(&upgrades.len().to_string()));
     }
     for upgrade in upgrades {
-        let mut item = b.item(&upgrade.key, upgrade.title).figure("Since", upgrade.since);
+        let mut item = b.item(&upgrade.key, upgrade.title).figure_led("Since", upgrade.since);
         if let Some(sub) = upgrade.sub {
             item = item.sub(sub);
         }
@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(shown.iter().map(|u| u.key.as_str()).collect::<Vec<_>>(), ["f/programme#0", "f/member#1#1#9", "f/member#3#3#8", "f/member#4#4#8"], "two members' Manpower Contribution read as one row");
         assert!(matches!(&shown[0].title, TextValue::Partial { text, .. } if text.as_str() == UNNAMED_PROJECT), "an unnamed project takes a named fallback, never a dash");
         assert_eq!(shown[1].sub.as_ref().and_then(read).as_deref(), Some("Aldenmark, Bexmark"), "naming each member once, without repeating the upgrade's own name");
-        assert_eq!(read(&shown[1].since).as_deref(), Some(format!("Since {}", format_day(5)).as_str()), "since the first member took it");
+        assert_eq!(read(&shown[1].since).as_deref(), Some(format_day(5).as_str()), "since the first member took it");
         assert_eq!(shown[2].sub.as_ref().and_then(read).as_deref(), Some("Corvia \u{b7} Vale \u{b7} Armor Corps"), "a group named apart from its upgrade keeps its name, and a member's own name is never cut at its words");
         assert!(matches!(&shown[3].sub, Some(TextValue::Partial { text, .. }) if text.as_str() == "Dunmark \u{b7} Upgrade group not recorded"), "a part with a reason leaves the subtitle partial and its row apart: {:?}", shown[3].sub);
         assert_eq!(shown[0].sub.as_ref().and_then(read).as_deref(), Some("Shared programme"));
@@ -521,7 +521,8 @@ mod tests {
             m.rows.cell(row, m.rows.column(col_name).unwrap())
         }
         assert_eq!(at(&m15, &format!("{fk}/rule#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Iron Charter"));
-        assert_eq!(at(&m15, &format!("{fk}/rule#1"), col::FIGURE).text().and_then(TextValue::text).map(|t| t.as_str()), Some(format!("Since {}", format_day(10)).as_str()));
+        assert_eq!(at(&m15, &format!("{fk}/rule#1"), col::FIGURE).text().and_then(TextValue::text).map(|t| t.as_str()), Some(format_day(10).as_str()));
+        assert_eq!(at(&m15, &format!("{fk}/rule#1"), col::FIGURE_LED), &Cell::Int(1), "the card says Since before the day, as a figure its label leads");
         assert_eq!(m15.rows.rows().first().map(|r| r.key.as_str()), Some(LEAD), "the faction leads the card");
         assert_eq!(at(&m15, LEAD, col::LOOK), &Cell::Int(widget_models::card::ItemLook::Lead.code()));
         let members: Vec<&str> = m15.rows.rows().iter().map(|r| r.key.as_str()).filter(|k| k.starts_with("member:")).collect();

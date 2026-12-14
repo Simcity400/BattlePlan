@@ -288,7 +288,7 @@ fn verb_label(model: &BreakdownModel) -> String {
 
 fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
     let f = facts::figure(v, &model.spec.0.format, false);
-    TipRow::of(verb_label(model), &f).strong()
+    TipRow::of(verb_label(model), &f).strong().about(widget_core::tooltip::Of::field(FACT_AMOUNT))
 }
 
 fn share_row(label: String, share: Option<f64>) -> Option<TipRow> {
@@ -323,28 +323,50 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
     layout.level.parts.iter().find(|p| p.own.iter().any(|o| o.piece == *piece))
 }
 
-fn drawn_texts(layout: &BreakdownLayout, s: &Shown) -> Vec<String> {
+const BREAKDOWN: &str = "Breakdown";
+const FACT_AMOUNT: &str = "amount";
+const FACT_SHARE: &str = "share";
+const FACT_WHOLE_SHARE: &str = "whole share";
+
+fn piece_id(piece: &Piece) -> std::sync::Arc<str> {
+    match piece {
+        Piece::Row(key) => std::sync::Arc::from(key.as_str()),
+        other => std::sync::Arc::from(format!("{other:?}")),
+    }
+}
+
+fn drawn_facts(layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<str>>, seen: &mut widget_core::tooltip::Seen) {
+    use widget_core::tooltip::Of;
     let piece = &s.piece;
-    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return Vec::new() };
+    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return };
     let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
     let amount = row.marks.iter().find_map(|m| match m {
         Mark::Said { amount, .. } => Some(amount.clone()),
         _ => None,
     });
-    let share = layout::share_drawn(s);
-    [drew("name").then(|| s.name.clone()), amount.filter(|_| drew("amount")), share.filter(|_| drew("share"))].into_iter().flatten().collect()
+    let of = |field: &'static str| match &part {
+        Some(part) => Of::field(field).part(part.clone()),
+        None => Of::field(field),
+    };
+    if drew("name") && part.is_none() {
+        seen.shows(Of::name(), s.name.clone());
+    }
+    if let Some(amount) = amount.filter(|_| drew("amount")) {
+        seen.shows(of(FACT_AMOUNT), amount);
+    }
+    if let Some(share) = layout::share_drawn(s).filter(|_| drew("share")) {
+        seen.shows(of(FACT_SHARE), share);
+    }
 }
 
 fn row_seen(layout: &BreakdownLayout, _: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
-    let children = s.own.iter().flat_map(|child| {
-        let texts = drawn_texts(layout, child);
-        let named = texts.first().is_some_and(|name| *name == child.name);
-        texts.into_iter().skip(usize::from(named)).map(move |figure| format!("{} {figure}", child.name)).collect::<Vec<_>>()
-    });
-    widget_core::tooltip::Seen::of(drawn_texts(layout, s).into_iter().chain(children))
+    let mut seen = widget_core::tooltip::Seen::new();
+    drawn_facts(layout, s, None, &mut seen);
+    for child in &s.own {
+        drawn_facts(layout, child, Some(piece_id(&child.piece)), &mut seen);
+    }
+    seen
 }
-
-const BREAKDOWN: &str = "Breakdown";
 
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
     let spec = &model.spec.0;
@@ -375,14 +397,15 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                     rows.push(TipRow::new(per, avg));
                 }
             }
-            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)));
             let within = parent_of(layout, target).map(|p| (p.name.clone(), s.within));
+            let top = within.is_none() && layout.level.depth == 0 && layout.level.skipped.is_empty();
+            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)).map(|row| row.about(widget_core::tooltip::Of::field(if top { FACT_SHARE } else { FACT_WHOLE_SHARE }))));
             let level_parent = layout.level.parent.map(|p| level::plain_name(&model.rows, p));
             match within {
-                Some((name, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share)),
+                Some((name, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share).map(|row| row.about(widget_core::tooltip::Of::field(FACT_SHARE)))),
                 None => {
                     if let Some(name) = level_parent.filter(|_| layout.level.depth > 0 || !layout.level.skipped.is_empty()) {
-                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share));
+                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share).map(|row| row.about(widget_core::tooltip::Of::field(FACT_SHARE))));
                     }
                 }
             }
@@ -401,7 +424,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
                 let f = facts::figure(&o.value, &spec.format, false);
-                let mut row = TipRow::of(o.name.clone(), &f);
+                let mut row = TipRow::of(o.name.clone(), &f).about(widget_core::tooltip::Of::field(FACT_AMOUNT).part(piece_id(&o.piece)));
                 row.indent = true;
                 row.divider = n == 0;
                 rows.push(row);

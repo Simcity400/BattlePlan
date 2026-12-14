@@ -92,9 +92,13 @@ fn put(out: &mut Option<&mut Out<UpgradesTarget>>, key: Key, pieces: &[Piece], x
     }
 }
 
-fn said(label: &str, pieces: &[Piece]) -> String {
-    let value: String = pieces.iter().map(|p| p.text.as_str()).collect();
-    if label.is_empty() { value } else { format!("{label} {value}") }
+pub const FACT_STATUS: &str = "status";
+pub const FACT_FIGURE: &str = "lead figure";
+pub const FACT_LATEST: &str = "latest";
+pub const FACT_UPGRADES: &str = "upgrades";
+
+fn said(pieces: &[Piece]) -> String {
+    pieces.iter().map(|p| p.text.as_str()).collect()
 }
 
 fn partial_dot<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, row: (f32, f32), cx: &Ctx<'_>) -> f32 {
@@ -435,7 +439,7 @@ fn status_pieces(status: &TextValue, cx: &Ctx<'_>) -> Vec<Piece> {
 
 pub struct RightSide {
     pub left: f32,
-    pub said: Vec<String>,
+    pub said: widget_core::tooltip::Seen,
 }
 
 pub fn right_side(model: &UpgradesModel, size: Size, latest: Option<Latest>, rect: Rect, cx: &Ctx<'_>, mut out: Option<&mut Out<UpgradesTarget>>) -> RightSide {
@@ -447,13 +451,13 @@ pub fn right_side(model: &UpgradesModel, size: Size, latest: Option<Latest>, rec
         let pieces = status_pieces(status, cx);
         let x = rect.x1 - width(&pieces, cx);
         put(&mut out, k.child("status"), &pieces, x, full, cx);
-        return RightSide { left: x, said: vec![said("", &pieces)] };
+        return RightSide { left: x, said: widget_core::tooltip::Seen::new().with(widget_core::tooltip::Of::field(FACT_STATUS), said(&pieces)) };
     }
     match size {
         Size::Compact => {
-            let Some(fig) = lead.figures.iter().find(|f| f.compact) else { return RightSide { left: rect.x1, said: Vec::new() } };
+            let Some(fig) = lead.figures.iter().find(|f| f.compact) else { return RightSide { left: rect.x1, said: widget_core::tooltip::Seen::new() } };
             let (mut pieces, partial) = figure_pieces(fig, cx);
-            let shown = said(&fig.label, &pieces);
+            let shown = widget_core::tooltip::Seen::new().with(widget_core::tooltip::Of::field(FACT_FIGURE).part(fig.label.to_string()), said(&pieces));
             pieces.push(Piece::new(format!(" {}", fig.label), st.label_font, st.label_ink));
             let dot = if partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
             let x = rect.x1 - width(&pieces, cx) - dot;
@@ -461,14 +465,14 @@ pub fn right_side(model: &UpgradesModel, size: Size, latest: Option<Latest>, rec
             if partial && let Some(out) = out.as_deref_mut() {
                 partial_dot(out, k.child("compact-dot"), end, full, cx);
             }
-            RightSide { left: x, said: vec![shown] }
+            RightSide { left: x, said: shown }
         }
         Size::Standard => {
             let lines = row_pair(rect.y0, rect.height(), lead.figures.len().max(1), line_height(st.figure_font, cx), st.lead_line_gap);
-            let mut side = RightSide { left: rect.x1, said: Vec::with_capacity(lead.figures.len()) };
+            let mut side = RightSide { left: rect.x1, said: widget_core::tooltip::Seen::new() };
             for (i, (fig, at)) in lead.figures.iter().zip(lines).enumerate() {
                 let (mut pieces, partial) = figure_pieces(fig, cx);
-                side.said.push(said(&fig.label, &pieces));
+                side.said.shows(widget_core::tooltip::Of::field(FACT_FIGURE).part(fig.label.to_string()), said(&pieces));
                 pieces.push(Piece::new(format!(" {}", fig.label), st.label_font, st.label_ink));
                 let dot = if partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
                 let x = rect.x1 - width(&pieces, cx) - dot;
@@ -512,11 +516,11 @@ fn wide_kpis(model: &UpgradesModel, latest: Option<Latest>, rect: Rect, cx: &Ctx
         let w = width(&pieces, cx).max(cx.text.width(&fig.label, &cx.ty(st.label_font))) + if partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
         blocks.push((fig.label.to_string(), pieces, partial, w));
     }
-    let mut side = RightSide { left: rect.x1, said: Vec::with_capacity(blocks.len()) };
+    let mut side = RightSide { left: rect.x1, said: widget_core::tooltip::Seen::new() };
     let mut x = rect.x1;
     if let Some((upgrade, (words, partial))) = &latest {
         let name = text_of(&upgrade.name).drawn;
-        side.said.extend([name.clone(), words.clone()]);
+        side.said.shows(widget_core::tooltip::Of::field(FACT_LATEST), name.clone());
         let pieces = vec![Piece::new(name, st.figure_font, st.name_ink), Piece::new(format!("  {words}"), st.tally_font, st.label_ink)];
         let w = st.kpi_art + st.kpi_art_gap + width(&pieces, cx) + if *partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
         let left = x - w;
@@ -540,7 +544,7 @@ fn wide_kpis(model: &UpgradesModel, latest: Option<Latest>, rect: Rect, cx: &Ctx
     }
     for (i, (label, pieces, partial, w)) in blocks.iter().enumerate().rev() {
         let left = x - w;
-        side.said.push(said(label, pieces));
+        side.said.shows(widget_core::tooltip::Of::field(FACT_FIGURE).part(label.clone()), said(pieces));
         if let Some(out) = out.as_deref_mut() {
             let t = cx.shape(label, st.label_font, None);
             out.b.text(k.child(("label", i)), Point::new(left.round(), baseline(lines[0].0, lines[0].1, &t)), &t, cx.ink(st.label_ink));
