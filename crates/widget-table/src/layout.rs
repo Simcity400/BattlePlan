@@ -1113,8 +1113,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let figures = fit.cols.iter().any(|c| model.look(c.column).kind.numeric());
-    let base = if feed.is_none() && !spec.media && !figures && names_cut(model, &fit, &fitted, cx) {
+    let base = if feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx) {
         let two = widget_core::list::whole(st.media_row_height.get(state.choices.density(model)));
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
@@ -2292,7 +2291,6 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         areas: Vec::new(),
         partial: false,
         drawn_value: None,
-        wraps: model.spec().media || !g.fit.cols.iter().any(|c| model.look(c.column).kind.numeric()),
     };
     if tree_cell {
         let lane = st.tree_indent;

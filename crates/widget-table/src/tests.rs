@@ -3057,6 +3057,15 @@ fn a_name_too_long_for_its_column_takes_a_second_line_rather_than_being_cut() {
     assert!(d.layout.placed.iter().all(|p| p.height >= name_h + name_h), "the table takes rows tall enough for two lines");
     let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));
     assert!(wide.layout.placed.iter().all(|p| p.height < name_h + name_h) && lines(&wide, "a") == [long], "with room for every name on one line the rows stay one line tall");
+
+    let mut t = TableBuilder::new(1);
+    let named = t.who("d", "Battle").id();
+    let losses = t.pair("c", "Casualties", Format::Integer, ("Attacker", "Defender")).keep().id();
+    t.row("a").who(named, Who::named(long)).pair(losses, known(1_378), known(277), Vec::new());
+    t.row("c").who(named, Who::named("Short")).pair(losses, known(3), known(4), Vec::new());
+    let paired = t.build().unwrap().into_model();
+    let d = draw(&kit, &paired, None, &TableState::default(), body(300.0, 400.0));
+    assert_eq!(lines(&d, "a").join(" "), long, "beside figures too, a long name takes a second line rather than being cut");
 }
 
 #[test]
