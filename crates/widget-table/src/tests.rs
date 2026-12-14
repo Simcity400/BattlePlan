@@ -1690,19 +1690,61 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
         p
     };
     let mut p = laid(scoreboard(1, &[("AAA", "Arvenia", known(3), known(4))]));
-    let gap = kit.styles.frame.body_pad_top;
-    let Some(room @ widget_core::natural::Reserve::Below(h)) = p.companion_room(gap) else { panic!("one row in a page lends the room under it: {:?}", p.companion_room(gap)) };
-    assert!(h > 400.0, "most of the page: {h}");
+    use widget_core::natural::{Pane, Plate, Reserve, Room};
+    let room = Room { area: (1600.0, 860.0), column_least: kit.styles.frame.tile_width, aspect: kit.styles.time_chart.max_aspect, lends: true, details: None, gap: kit.styles.frame.body_pad_top };
+    let Some(plate @ Plate::Pane(reserve, Pane::Lent)) = p.plate(room) else { panic!("one row in a page lends the room it leaves: {:?}", p.plate(room)) };
+    let (Reserve::Below(h) | Reserve::Beside(h)) = reserve;
+    assert!(h > 400.0, "most of the page: {reserve:?}");
     let before = p.layout().unwrap().placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>();
-    p.set_reserve(Some((room, widget_core::natural::Pane::Lent)));
+    p.set_plate(Some(plate));
     p.rebuild(&cx, Fades::NONE);
     let band = p.band().expect("the reserved room is a band");
     let l = p.layout().unwrap();
-    assert!(l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5, "the table keeps the top and the band holds the rest: {:?} {band:?}", l.body);
+    let kept = match reserve {
+        Reserve::Below(_) => l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5,
+        Reserve::Beside(_) => l.body.x1 <= band.x0 + 0.5 && band.width() >= h - 0.5,
+    };
+    assert!(kept, "the table keeps its place and the band holds the rest: {:?} {band:?}", l.body);
     assert_eq!(l.placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>(), before, "its rows stay where they were");
 
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    t.row("decisions").label(name, "Decisions").value(spent, known(840)).branch();
+    t.row("decisions/war").label(name, "The Inevitable Civil War").value(spent, known(360)).parent("decisions");
+    t.row("laws").label(name, "Laws").value(spent, known(447)).branch();
+    t.row("laws/army").label(name, "Army Law").value(spent, known(447)).parent("laws");
+    let mut tree = table_panel();
+    tree.set_model(widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap(), None);
+    tree.rebuild(&cx, Fades::NONE);
+    tree.patch();
+    tree.resize((1600.0, 860.0));
+    tree.rebuild(&cx, Fades::NONE);
+    tree.patch();
+    let Some(plate @ Plate::Column(_)) = tree.plate(Room { lends: false, ..room }) else { panic!("a short tree lies in a column: {:?}", tree.plate(Room { lends: false, ..room })) };
+    tree.set_plate(Some(plate));
+    tree.rebuild(&cx, Fades::NONE);
+    tree.rebuild(&cx, Fades::NONE);
+    let l = tree.layout().unwrap();
+    let shown: Vec<&str> = l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).map(|q| q.key.as_str()).collect();
+    assert_eq!(shown, ["decisions", "decisions/war", "laws"], "in its centred column the body is still a page, so a group whose children add a fact opens and one that only repeats stays shut: {:?}", l.body);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").pinned().id();
+    let score = t.figure("s", "Score", Format::Integer).id();
+    t.sort(score, Direction::Descending).ranked().top(10);
+    for i in 0..30usize {
+        let value = if i < 17 { known((40 - i) as i64) } else { Value::Zero };
+        t.row(&format!("r{i:02}")).who(who, Who::named(&format!("Country {i}"))).value(score, value);
+    }
+    let every = laid(t.build().unwrap().into_model());
+    let l = every.layout().unwrap();
+    assert_eq!(l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count(), 17, "a page shows every ranked row it holds, past the player's Top 10, and none at nothing");
+    assert!(TableFamily::natural(every.model().unwrap(), l, every.state()).is_some_and(|n| !n.grows), "and once every row shows it grows no further, so its foot sits right under them");
+    assert_eq!(l.top, Some(17), "and its Top says the rows it draws, never the rows at nothing it does not rank");
+
     let full = laid(big(40, 1, None));
-    assert!(!matches!(full.companion_room(gap), Some(widget_core::natural::Reserve::Below(_))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.companion_room(gap));
+    assert!(!matches!(full.plate(room), Some(Plate::Pane(Reserve::Below(_), _))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.plate(room));
 }
 
 #[test]
@@ -1963,7 +2005,7 @@ fn at_its_least_width_a_table_folds_kept_columns_onto_the_second_line_before_it_
     let attackers = t.figure("attackers", "Attacker Losses", Format::Integer).keep().id();
     for (i, (name, word)) in [("17th Battle of Cataluña", "Attacker Won"), ("16th Battle of Cataluña", "Defender Won"), ("Battle of Madrid", "Ongoing")].iter().enumerate() {
         let status = Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
-        t.row(&format!("b{i}")).at(date, base + i as i32 * 24).who(battle, Who::named(name)).label(province, "Barcelona").status(result, status).value(attackers, known(12_400));
+        t.row(&format!("b{i}")).at(date, base + i as i32 * 24).who(battle, Who::named(name)).label(province, ["Barcelona", "Lleida", "Madrid"][i]).status(result, status).value(attackers, known(12_400));
     }
     let m = t.build().unwrap().into_model();
     let narrow = draw(&kit, &m, None, &TableState::default(), body(300.0, 300.0));
@@ -2004,6 +2046,91 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     let (s, _) = TableFamily::reduce(&m, &expanded.layout, &state, &Input::Press { at, over: hit(), button: Button::Primary }, &cx);
     let (s, _) = TableFamily::reduce(&m, &expanded.layout, &s, &Input::Release { at, over: hit(), button: Button::Primary }, &cx);
     assert_eq!(rows(&draw(&kit, &m, None, &s, page)), 1, "its chevron still closes it");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Equipment").id();
+    let width = t.figure("width", "Needed", Format::Integer).id();
+    let held = t.figure("held", "In Divisions", Format::Integer).id();
+    t.row("g").label(name, "Infantry Equipment").value(width, known(20)).value(held, known(9)).branch();
+    t.row("g1").label(name, "Infantry Equipment I").value(width, known(20)).value(held, known(9)).parent("g");
+    let same = t.build().unwrap().into_model();
+    assert_eq!(rows(&draw(&kit, &same, None, &state, page)), 1, "a group whose children only repeat its facts stays shut when expanded");
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Equipment").id();
+    let width = t.figure("width", "Needed", Format::Integer).id();
+    let held = t.figure("held", "In Divisions", Format::Integer).id();
+    let since = t.figure("since", "Since", Format::Integer).id();
+    let last = t.figure("last", "Last", Format::Integer).id();
+    t.row("g").label(name, "Infantry Equipment").value(width, known(20)).value(held, known(9)).value(since, known(1936)).value(last, known(1941)).branch();
+    t.row("g1").label(name, "Infantry Equipment I").value(width, Value::NotApplicable(reason("Needed is counted per type"))).value(held, known(6)).value(since, known(1936)).value(last, known(1941)).parent("g");
+    t.row("g2").label(name, "Infantry Equipment II").value(width, Value::NotApplicable(reason("Needed is counted per type"))).value(held, known(3)).value(since, known(1936)).value(last, known(1939)).parent("g");
+    let variants = t.build().unwrap().into_model();
+    let d = draw(&kit, &variants, None, &state, page);
+    assert_eq!(rows(&d), 3, "children that add a fact open their group");
+    let cell = |key: &str, column: usize| d.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == column).map(|o| o.marks.iter().filter(|m| !m.is_shown()).count());
+    assert_eq!((cell("g1", width.index()), cell("g2", width.index())), (Some(0), Some(0)), "a child draws no None filler under a field its parent holds");
+    assert_eq!((cell("g1", since.index()), cell("g2", since.index())), (Some(0), Some(0)), "nor a fact every child shares with its parent");
+    assert!(cell("g1", last.index()).is_some_and(|marks| marks > 0), "but keeps one that tells it from its siblings, even where it equals its parent's");
+    assert!(cell("g1", held.index()).is_some_and(|marks| marks > 0), "and draws the facts it adds");
+
+    let mut t = TableBuilder::log(60_759_360, None);
+    let date = t.date("date", "Date").id();
+    let name = t.text("decision", "Decision").id();
+    let status = t.text("status", "Status").id();
+    let cost = t.figure("cost", "Cost", Format::Integer).id();
+    t.row("d").at(date, 60_759_300).label(name, "Trade ball bearings").label(status, "Taken").value(cost, Value::NotApplicable(reason("A decision taken for free has no cost"))).branch();
+    t.row("d/1").at(date, 60_759_304).label(name, "Cancellation effect").label(status, "Cancellation effect").value(cost, Value::NotApplicable(reason("An effect has no cost"))).parent("d");
+    t.row("d/2").at(date, 60_759_900).label(name, "Duration changed").label(status, "Changed").value(cost, known(40)).parent("d");
+    let log = t.build().unwrap().into_model();
+    let d = draw(&kit, &log, None, &TableState { open: std::sync::Arc::new([(RowKey::from("d"), true)].into_iter().collect()), ..TableState::default() }, page);
+    let drawn = |key: &str, column: usize| d.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == column).map(|o| o.marks.iter().filter(|m| !m.is_shown()).count());
+    assert_eq!(drawn("d/1", date.index()), Some(0), "a log's child repeats no day it shares with its event, whatever the hour, though the date leads the row");
+    assert_eq!(drawn("d/1", status.index()), Some(0), "nor a word its own name already says");
+    assert!(drawn("d/1", name.index()).is_some_and(|marks| marks > 0), "and keeps its name");
+    assert!(drawn("d/2", date.index()).is_some_and(|marks| marks > 0), "a later child keeps the day that tells it apart, while the one on its event's day dittoes it");
+    assert_eq!(drawn("d/1", cost.index()), Some(0), "and a child's figure that does not apply draws no None filler");
+
+    let mut t = TableBuilder::new(10);
+    let name = t.text("name", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    t.row("daily").label(name, "Daily Costs").value(spent, known(40));
+    t.row("daily/later").label(name, "Later Cost").value(spent, known(5)).parent("daily").reveal(20);
+    t.row("laws").label(name, "Laws").value(spent, known(30));
+    t.row("laws/army").label(name, "Army Law").value(spent, known(30)).parent("laws").reveal(5);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &state, page);
+    assert_eq!(d.layout.placed(&RowKey::from("daily")).unwrap().open, None, "a group none of whose children draw at this hour has no arrow, open or shut");
+    assert_eq!(d.layout.placed(&RowKey::from("laws")).unwrap().open, Some(false), "a group whose only child repeats it keeps a shut arrow that still opens it");
+}
+
+#[test]
+fn a_column_holding_one_value_on_every_row_is_not_drawn_and_its_fact_is_said_once_in_the_foot() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Government").id();
+    let host = t.text("host", "Host").id();
+    let crews = t.figure("crews", "Air Crews", Format::Integer).id();
+    let legitimacy = t.figure("legitimacy", "Legitimacy", Format::Integer).id();
+    let state = t.status("state", "State").keep().id();
+    for (i, (government, legitimate)) in [("Poland", 40), ("Norway", 55), ("Netherlands", 61)].into_iter().enumerate() {
+        let done = Status { word: TextValue::Known(Text::new("Completed").unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        t.row(&format!("g{i}")).label(name, government).label(host, "United Kingdom").value(crews, Value::Zero).value(legitimacy, known(legitimate)).status(state, done);
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(1200.0, 400.0));
+    let drawn: Vec<usize> = d.layout.fit.cols.iter().map(|c| c.column).collect();
+    assert!(!drawn.contains(&host.index()) && !drawn.contains(&crews.index()) && drawn.contains(&legitimacy.index()), "a column holding one value on every row is not drawn: {drawn:?}");
+    assert!(d.layout.fit.hidden.is_empty(), "nor counted as waiting for room");
+    let said = crate::layout::foot(&m, &TableState::default()).scope.map(|s| s.text).unwrap_or_default();
+    assert!(said.contains("\u{b7} Host United Kingdom"), "the foot says the value once: {said}");
+    assert!(said.contains("\u{b7} Air Crews 0"), "a column of zeros is said once too, never dropped silently: {said}");
+    assert!(said.contains("\u{b7} State Completed") && !drawn.contains(&state.index()), "a column the view keeps folds too when every row holds one value: {said}");
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Government").id();
+    let host = t.text("host", "Host").id();
+    t.row("g0").label(name, "Poland").label(host, "United Kingdom");
+    let one = t.build().unwrap().into_model();
+    assert!(draw(&kit, &one, None, &TableState::default(), body(1200.0, 400.0)).layout.fit.cols.iter().any(|c| c.column == host.index()), "one row is no run of one value");
 }
 
 #[test]
@@ -2136,7 +2263,7 @@ proptest! {
                 }
                 if v.measured().is_none() {
                     let Some(cell) = p.cells().find(|x| x.column == c) else {
-                        prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
+                        prop_assert!(m.idle(c) || m.constant(c).is_some() || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
                         continue;
                     };
                     prop_assert!(!cell.printed.chars().any(|ch| ch.is_ascii_digit()), "{:?} printed {:?}", v, cell.printed);
@@ -2213,7 +2340,7 @@ proptest! {
             for c in [2usize, 3] {
                 let f = compose(&m, row, c, None);
                 let Some(cell) = p.cells().find(|x| x.column == c) else {
-                    prop_assert!(m.idle(c) || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
+                    prop_assert!(m.idle(c) || m.constant(c).is_some() || m.unheld(c).is_some(), "column {} is left out though it holds a reading", c);
                     continue;
                 };
                 let Some(value) = f.item(Field::Value).map(|i| i.text().clone()) else {

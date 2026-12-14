@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
@@ -14,6 +15,12 @@ use replay_data::rows::{TableId as Recorded, full_mask};
 use replay_frame::frame::DecodedFrame;
 
 const CACHE_CAP: usize = 1024;
+const FRAME_CACHE_BYTES: usize = 1 << 20;
+const FRAME_POOL_BYTES: usize = 8 << 20;
+const RESULT_CACHE_HALF_CAP: usize = 4096;
+const RESULT_CACHE_HALF_BYTES: usize = 1 << 20;
+const HELD_FRAMES_CAP: usize = 4;
+const HELD_FRAME_SPAN: i32 = 240;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OwnedScope {
@@ -178,12 +185,13 @@ struct HeldFrame {
     loaded: Vec<(Recorded, u64)>,
     seen_fields: Vec<(Recorded, u64)>,
     cache: HashMap<CacheKey, CachedExpansion>,
+    cache_bytes: usize,
     watched: Vec<(TableId, u64)>,
 }
 
 impl HeldFrame {
     fn unread(revision: recording::Revision, hour: i32) -> Self {
-        Self { revision, hour, branch: None, frame: scoped::unread(hour), loaded: Vec::new(), seen_fields: Vec::new(), cache: HashMap::new(), watched: Vec::new() }
+        Self { revision, hour, branch: None, frame: scoped::unread(hour), loaded: Vec::new(), seen_fields: Vec::new(), cache: HashMap::new(), cache_bytes: 0, watched: Vec::new() }
     }
 
     fn clear_loaded(&mut self) {
@@ -192,13 +200,49 @@ impl HeldFrame {
         }
     }
 
+    fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.cache_bytes = 0;
+        self.watched.clear();
+    }
+
     fn rebuild_watched(&mut self) {
         self.watched.clear();
-        for entry in self.cache.values() {
+        self.cache_bytes = 0;
+        for (key, entry) in &self.cache {
+            self.cache_bytes = self.cache_bytes.saturating_add(cache_entry_bytes(key, entry));
             if let Some(footprint) = entry.inputs.footprint() {
                 watch_footprint(&mut self.watched, footprint);
             }
         }
+    }
+
+    fn own_bytes(&self) -> usize {
+        let bucket = std::mem::size_of::<CacheKey>() + std::mem::size_of::<CachedExpansion>() + 1;
+        let spare_buckets = self.cache.capacity().saturating_sub(self.cache.len());
+        std::mem::size_of::<Self>()
+            .saturating_add(self.loaded.capacity().saturating_mul(std::mem::size_of::<(Recorded, u64)>()))
+            .saturating_add(self.seen_fields.capacity().saturating_mul(std::mem::size_of::<(Recorded, u64)>()))
+            .saturating_add(self.watched.capacity().saturating_mul(std::mem::size_of::<(TableId, u64)>()))
+            .saturating_add(self.cache_bytes)
+            .saturating_add(self.cache.len())
+            .saturating_add(spare_buckets.saturating_mul(bucket))
+    }
+
+    fn tables_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
+        let mut total = 0usize;
+        for &(table, _) in &self.loaded {
+            let view = &self.frame.tables[table.index()];
+            if seen_ptrs.insert(view.table_ptr()) {
+                total = total.saturating_add(view.retained_bytes());
+            }
+        }
+        total
+    }
+
+    fn total_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        self.own_bytes().saturating_add(self.tables_bytes(&mut seen))
     }
 
     fn advance(&mut self, reader: &Reader, line: &Line, hour: i32) -> Result<(), String> {
@@ -211,9 +255,9 @@ impl HeldFrame {
             return Ok(());
         }
         let prev = self.hour;
-        self.hour = hour;
-        self.frame.hour = hour;
         if self.cache.is_empty() && self.loaded.is_empty() {
+            self.hour = hour;
+            self.frame.hour = hour;
             return Ok(());
         }
         let mut query_watched = self.watched.clone();
@@ -238,14 +282,15 @@ impl HeldFrame {
         batch.follow(recording::Follow::Own);
         let asked = batch.table_changes(&from, &to, &query_watched);
         let changes = recording::run_inline(|| batch.run(None)).take(asked).map_err(refused)?;
+        self.hour = hour;
+        self.frame.hour = hour;
         let branch = changes.branch();
         let same_branch = self.branch.is_none_or(|held| held == branch);
         self.branch = Some(branch);
         self.frame.branch = branch;
         if !same_branch {
             self.clear_loaded();
-            self.cache.clear();
-            self.watched.clear();
+            self.clear_cache();
             return Ok(());
         }
         let mut kept_loaded = Vec::with_capacity(self.loaded.len());
@@ -380,12 +425,19 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
                 if let Some(inputs) = inputs {
                     record_seen_inputs(&mut held.seen_fields, &inputs);
                     if let Some(footprint) = inputs.footprint() {
-                        if held.cache.len() >= CACHE_CAP {
-                            held.cache.clear();
-                            held.watched.clear();
+                        let footprint_copy = footprint.to_vec();
+                        let entry = CachedExpansion { inputs, result: result.clone() };
+                        let entry_bytes = cache_entry_bytes(&cache_key, &entry);
+                        if entry_bytes <= FRAME_CACHE_BYTES {
+                            if held.cache.len() >= CACHE_CAP || held.cache_bytes.saturating_add(entry_bytes) > FRAME_CACHE_BYTES {
+                                held.clear_cache();
+                            }
+                            watch_footprint(&mut held.watched, &footprint_copy);
+                            if let Some(prev) = held.cache.insert(cache_key.clone(), entry) {
+                                held.cache_bytes = held.cache_bytes.saturating_sub(cache_entry_bytes(&cache_key, &prev));
+                            }
+                            held.cache_bytes = held.cache_bytes.saturating_add(entry_bytes);
                         }
-                        watch_footprint(&mut held.watched, footprint);
-                        held.cache.insert(cache_key, CachedExpansion { inputs, result: result.clone() });
                     }
                 }
                 return result;
@@ -395,17 +447,226 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     }
 }
 
+type ResultKey = (i32, OwnedScope, String, String);
+
+fn owned_scope_bytes(scope: &OwnedScope) -> usize {
+    match scope {
+        OwnedScope::Country(_) | OwnedScope::Faction(_) => 0,
+        OwnedScope::Tag(tag) => tag.capacity(),
+        OwnedScope::Occurrence(o) => {
+            let mut total = o.scopes.capacity().saturating_mul(std::mem::size_of::<dataset::OccurrenceScope>());
+            for held in &o.scopes {
+                if let dataset::Holds::Unproven(why) = &held.holds {
+                    total = total.saturating_add(why.len());
+                }
+                if let Some(names) = &held.names {
+                    for name in names {
+                        total = total.saturating_add(name.len());
+                    }
+                }
+            }
+            total
+        }
+    }
+}
+
+fn cache_entry_bytes(key: &CacheKey, entry: &CachedExpansion) -> usize {
+    let val_bytes = match &entry.result {
+        Ok(s) | Err(s) => s.capacity(),
+    };
+    std::mem::size_of::<CacheKey>()
+        .saturating_add(std::mem::size_of::<CachedExpansion>())
+        .saturating_add(owned_scope_bytes(&key.0))
+        .saturating_add(key.1.capacity())
+        .saturating_add(key.2.capacity())
+        .saturating_add(val_bytes)
+        .saturating_add(entry.inputs.memory_bytes())
+}
+
+fn result_entry_bytes(key: &ResultKey, value: &Result<String, String>) -> usize {
+    let val_bytes = match value {
+        Ok(s) | Err(s) => s.capacity(),
+    };
+    std::mem::size_of::<ResultKey>()
+        .saturating_add(std::mem::size_of::<Result<String, String>>())
+        .saturating_add(owned_scope_bytes(&key.1))
+        .saturating_add(key.2.capacity())
+        .saturating_add(key.3.capacity())
+        .saturating_add(val_bytes)
+}
+
+struct ResultCache {
+    revision: recording::Revision,
+    current: HashMap<ResultKey, Result<String, String>>,
+    previous: HashMap<ResultKey, Result<String, String>>,
+    current_bytes: usize,
+    previous_bytes: usize,
+}
+
+impl ResultCache {
+    fn new(revision: recording::Revision) -> Self {
+        Self { revision, current: HashMap::new(), previous: HashMap::new(), current_bytes: 0, previous_bytes: 0 }
+    }
+
+    fn reset_if_stale(&mut self, revision: recording::Revision) {
+        if self.revision != revision {
+            self.revision = revision;
+            self.clear();
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.current_bytes.saturating_add(self.previous_bytes)
+    }
+
+    fn clear(&mut self) {
+        self.current.clear();
+        self.current.shrink_to_fit();
+        self.previous.clear();
+        self.previous.shrink_to_fit();
+        self.current_bytes = 0;
+        self.previous_bytes = 0;
+    }
+
+    fn rollover(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+        self.previous_bytes = std::mem::take(&mut self.current_bytes);
+    }
+
+    fn get(&mut self, revision: recording::Revision, key: &ResultKey) -> Option<Result<String, String>> {
+        self.reset_if_stale(revision);
+        if let Some(hit) = self.current.get(key) {
+            return Some(hit.clone());
+        }
+        if let Some(hit) = self.previous.remove(key) {
+            let entry_bytes = result_entry_bytes(key, &hit);
+            self.previous_bytes = self.previous_bytes.saturating_sub(entry_bytes);
+            let result = hit.clone();
+            if entry_bytes <= RESULT_CACHE_HALF_BYTES {
+                if self.current.len() >= RESULT_CACHE_HALF_CAP || self.current_bytes.saturating_add(entry_bytes) > RESULT_CACHE_HALF_BYTES {
+                    self.rollover();
+                }
+                self.current_bytes = self.current_bytes.saturating_add(entry_bytes);
+                self.current.insert(key.clone(), hit);
+            }
+            return Some(result);
+        }
+        None
+    }
+
+    fn insert(&mut self, revision: recording::Revision, key: ResultKey, value: Result<String, String>) {
+        self.reset_if_stale(revision);
+        let entry_bytes = result_entry_bytes(&key, &value);
+        if entry_bytes > RESULT_CACHE_HALF_BYTES {
+            return;
+        }
+        if self.current.len() >= RESULT_CACHE_HALF_CAP || self.current_bytes.saturating_add(entry_bytes) > RESULT_CACHE_HALF_BYTES {
+            self.rollover();
+        }
+        if let Some(prev) = self.current.insert(key.clone(), value) {
+            self.current_bytes = self.current_bytes.saturating_sub(result_entry_bytes(&key, &prev));
+        }
+        self.current_bytes = self.current_bytes.saturating_add(entry_bytes);
+    }
+}
+
+#[derive(Default)]
+struct FramePool {
+    frames: Vec<HeldFrame>,
+}
+
+impl FramePool {
+    fn pick(&mut self, revision: recording::Revision, hour: i32) -> usize {
+        if let Some(pos) = self.frames.iter().position(|held| held.revision == revision && held.hour == hour) {
+            let held = self.frames.remove(pos);
+            self.frames.push(held);
+            return self.frames.len() - 1;
+        }
+        let nearest = self
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| held.revision == revision)
+            .min_by_key(|(_, held)| held.hour.abs_diff(hour))
+            .filter(|(_, held)| held.hour.abs_diff(hour) <= HELD_FRAME_SPAN as u32)
+            .map(|(pos, _)| pos);
+        if let Some(pos) = nearest {
+            let held = self.frames.remove(pos);
+            self.frames.push(held);
+            return self.frames.len() - 1;
+        }
+        if self.frames.len() < HELD_FRAMES_CAP {
+            self.frames.push(HeldFrame::unread(revision, hour));
+            return self.frames.len() - 1;
+        }
+        let held = self.frames.remove(0);
+        self.frames.push(held);
+        self.frames.len() - 1
+    }
+
+    fn get_mut(&mut self, index: usize) -> &mut HeldFrame {
+        &mut self.frames[index]
+    }
+
+    fn bytes(&self) -> usize {
+        let mut seen_ptrs = HashSet::new();
+        self.frames
+            .iter()
+            .map(|held| held.own_bytes().saturating_add(held.tables_bytes(&mut seen_ptrs)))
+            .sum()
+    }
+
+    fn enforce_cap(&mut self, keep_slot: usize) {
+        self.enforce_cap_with(keep_slot, FRAME_POOL_BYTES);
+    }
+
+    fn enforce_cap_with(&mut self, mut keep_slot: usize, cap_bytes: usize) {
+        if let Some(held) = self.frames.get(keep_slot)
+            && held.total_bytes() > cap_bytes
+        {
+            self.frames.remove(keep_slot);
+            return;
+        }
+        while self.bytes() > cap_bytes && self.frames.len() > 1 {
+            let victim = if keep_slot == 0 { 1 } else { 0 };
+            self.frames.remove(victim);
+            if victim < keep_slot {
+                keep_slot -= 1;
+            }
+        }
+        if self.bytes() > cap_bytes {
+            self.frames.clear();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.frames.shrink_to_fit();
+    }
+}
+
 pub(crate) struct OnLine {
     reader: Reader,
     line: Line,
     localised: Localised,
     content: OnceLock<Result<ScriptedContent, String>>,
-    frame: Mutex<Option<HeldFrame>>,
+    frames: Mutex<FramePool>,
+    results: Mutex<ResultCache>,
+    release_gen: AtomicU64,
 }
 
 impl OnLine {
     pub(crate) fn new(reader: Reader, line: Line, localised: Localised) -> Self {
-        Self { reader, line, localised, content: OnceLock::new(), frame: Mutex::new(None) }
+        let revision = reader.revision();
+        Self {
+            reader,
+            line,
+            localised,
+            content: OnceLock::new(),
+            frames: Mutex::new(FramePool::default()),
+            results: Mutex::new(ResultCache::new(revision)),
+            release_gen: AtomicU64::new(0),
+        }
     }
 }
 
@@ -413,6 +674,18 @@ impl ScriptedSource for OnLine {
     fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
         if let Some(plain) = scoped::unscripted(key, text) {
             return plain;
+        }
+        let gen_before = self.release_gen.load(Ordering::Acquire);
+        let revision = self.reader.revision();
+        let owned = match scope {
+            dataset::Scope::Country(slot) => OwnedScope::Country(slot),
+            dataset::Scope::Tag(tag) => OwnedScope::Tag(tag.to_owned()),
+            dataset::Scope::Faction(faction) => OwnedScope::Faction(faction),
+            dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
+        };
+        let result_key: ResultKey = (hour, owned.clone(), key.to_owned(), text.to_owned());
+        if let Some(cached) = self.results.lock().unwrap_or_else(PoisonError::into_inner).get(revision, &result_key) {
+            return cached;
         }
         let scripting = self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why))?;
         let content = content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why))?;
@@ -428,26 +701,40 @@ impl ScriptedSource for OnLine {
         };
         let evaluation = Evaluation { localisation: &scripting.localisation, content, scope: eval_scope, key, text };
         let (needed, probed) = executable_tables::scope(scripting.tables, || scoped::probe_unread(hour, evaluation));
-        if needed.is_empty() {
-            return probed;
-        }
-        let owned = match scope {
-            dataset::Scope::Country(slot) => OwnedScope::Country(slot),
-            dataset::Scope::Tag(tag) => OwnedScope::Tag(tag.to_owned()),
-            dataset::Scope::Faction(faction) => OwnedScope::Faction(faction),
-            dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
+        let answer = if needed.is_empty() {
+            probed
+        } else {
+            let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+            let slot = guard.pick(revision, hour);
+            let out = recording::run_inline(|| {
+                let held = guard.get_mut(slot);
+                held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+                expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+            });
+            if self.release_gen.load(Ordering::Acquire) != gen_before {
+                guard.clear();
+            } else {
+                guard.enforce_cap(slot);
+            }
+            out
         };
-        let mut guard = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
-        recording::run_inline(|| {
-            let held = match &mut *guard {
-                Some(held) => {
-                    held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-                    held
-                }
-                slot => slot.insert(HeldFrame::unread(self.reader.revision(), hour)),
-            };
-            expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
-        })
+        let mut results = self.results.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.release_gen.load(Ordering::Acquire) == gen_before {
+            results.insert(revision, result_key, answer.clone());
+        }
+        answer
+    }
+
+    fn cache_bytes(&self) -> usize {
+        let frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner).bytes();
+        let results = self.results.lock().unwrap_or_else(PoisonError::into_inner).bytes();
+        frames.saturating_add(results)
+    }
+
+    fn release_caches(&self) {
+        self.release_gen.fetch_add(1, Ordering::AcqRel);
+        self.frames.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.results.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 
@@ -483,6 +770,47 @@ mod tests {
         let mut seen = Vec::new();
         record_seen_inputs(&mut seen, &slot_inputs);
         assert_eq!(seen, vec![(countries, slot_read.fields)]);
+    }
+
+    #[test]
+    fn result_cache_keeps_entries_across_rollover_and_resets_on_revision() {
+        let rev1 = recording::Revision { number: 1, length: 100, root: [0; 16] };
+        let rev2 = recording::Revision { number: 2, length: 200, root: [0; 16] };
+        let mut cache = ResultCache::new(rev1);
+        let hot = (100, OwnedScope::Country(1), "k".to_owned(), "[Root.GetName]".to_owned());
+        cache.insert(rev1, hot.clone(), Ok("Germany".to_owned()));
+        for i in 0..RESULT_CACHE_HALF_CAP {
+            cache.insert(rev1, (200 + i as i32, OwnedScope::Country(2), "k".to_owned(), "v".to_owned()), Ok("Other".to_owned()));
+        }
+        assert_eq!(cache.get(rev1, &hot), Some(Ok("Germany".to_owned())), "hot entry survives rollover into previous generation");
+        assert_eq!(cache.get(rev2, &hot), None, "revision change invalidates cached results");
+
+        // Byte cap skips oversized entries and clear() releases all tracked bytes.
+        let huge = (300, OwnedScope::Country(3), "k".to_owned(), "x".repeat(RESULT_CACHE_HALF_BYTES + 1));
+        cache.insert(rev2, huge.clone(), Ok("big".to_owned()));
+        assert_eq!(cache.get(rev2, &huge), None, "oversized entry is skipped rather than retained");
+        cache.insert(rev2, hot.clone(), Ok("Germany".to_owned()));
+        assert!(cache.current_bytes > 0);
+        cache.clear();
+        assert_eq!(cache.current_bytes, 0);
+        assert_eq!(cache.previous_bytes, 0);
+        assert_eq!(cache.get(rev2, &hot), None);
+    }
+
+    #[test]
+    fn frame_pool_separates_live_and_historical_hours() {
+        let rev = recording::Revision { number: 1, length: 100, root: [0; 16] };
+        let mut pool = FramePool::default();
+        let live = pool.pick(rev, 60_812_000);
+        assert_eq!(pool.get_mut(live).hour, 60_812_000);
+        let hist = pool.pick(rev, 60_811_000);
+        assert_eq!(pool.frames.len(), 2, "far historical hour gets its own held frame");
+        assert_eq!(pool.get_mut(hist).hour, 60_811_000);
+        let near_hist = pool.pick(rev, 60_811_024);
+        assert_eq!(pool.frames.len(), 2, "nearby historical hour reuses the historical frame instead of allocating");
+        assert_eq!(pool.get_mut(near_hist).hour, 60_811_000);
+        let back_live = pool.pick(rev, 60_812_000);
+        assert_eq!(pool.get_mut(back_live).hour, 60_812_000, "live hour frame stays intact");
     }
 
     #[test]
@@ -584,7 +912,186 @@ mod tests {
         assert!(spy.calls.load(Ordering::Relaxed) > 16, "wanted tables have enough lanes to trigger Rayon fan-out (calls={})", spy.calls.load(Ordering::Relaxed));
         assert!(
             !spy.off_thread.load(Ordering::Relaxed),
-            "scripted table loads run while holding OnLine::frame and must execute reader batches inline so they cannot deadlock Rayon workers waiting on that mutex"
+            "scripted table loads run while holding OnLine::frames and must execute reader batches inline so they cannot deadlock Rayon workers waiting on that mutex"
         );
+    }
+
+    #[test]
+    fn frame_pool_and_result_cache_charge_real_sizes_and_enforce_aggregate_caps() {
+        use replay_data::rows::{CountryRow, TableRows};
+        use replay_frame::frame::{SharedView, TableView};
+
+        let rev = recording::Revision { number: 1, length: 100, root: [0; 16] };
+
+        let make_frame = |hour: i32, row_count: usize| {
+            let mut held = HeldFrame::unread(rev, hour);
+            let rows: Vec<CountryRow> = (0..row_count)
+                .map(|i| CountryRow {
+                    canonical_slot: i as u32,
+                    tag: format!("C{i:03}").into_bytes(),
+                    ..Default::default()
+                })
+                .collect();
+            let view = SharedView::from(TableView::Complete(TableRows::Countries(rows)));
+            held.frame.tables[Recorded::Countries.index()] = view;
+            held.loaded.push((Recorded::Countries, table_full_mask(Recorded::Countries)));
+            held
+        };
+
+        let small = make_frame(1, 2);
+        let large = make_frame(2, 200);
+        assert!(
+            large.total_bytes() > small.total_bytes() + 30_000,
+            "frames with the same table count must report bytes proportional to decoded rows (small={}, large={})",
+            small.total_bytes(),
+            large.total_bytes()
+        );
+
+        // Shared Arc<TableView> across two frames is counted once in FramePool::bytes().
+        let mut shared_copy = HeldFrame::unread(rev, 3);
+        shared_copy.frame.tables[Recorded::Countries.index()] = large.frame.tables[Recorded::Countries.index()].clone();
+        shared_copy.loaded.push((Recorded::Countries, table_full_mask(Recorded::Countries)));
+        let large_bytes = large.total_bytes();
+        let mut pool = FramePool { frames: vec![large, shared_copy] };
+        let combined = pool.bytes();
+        assert!(
+            combined < large_bytes * 2,
+            "shared TableView Arc must be counted once across frames (single={large_bytes}, combined={combined})"
+        );
+
+        // Aggregate cap evicts older frames when multiple individually admissible frames exceed cap.
+        let f1 = make_frame(10, 60);
+        let f2 = make_frame(20, 60);
+        let f3 = make_frame(30, 60);
+        let single_bytes = f1.total_bytes();
+        let cap = single_bytes + single_bytes / 2;
+        pool = FramePool { frames: vec![f1, f2, f3] };
+        pool.enforce_cap_with(2, cap);
+        assert_eq!(pool.frames.len(), 1, "aggregate cap evicts older frames to stay within cap");
+        assert_eq!(pool.frames[0].hour, 30, "kept slot is retained");
+        assert!(pool.bytes() <= cap);
+
+        // Single oversized frame is not retained.
+        let huge = make_frame(40, 200);
+        let small_cap = huge.total_bytes() / 2;
+        pool = FramePool { frames: vec![huge] };
+        pool.enforce_cap_with(0, small_cap);
+        assert!(pool.frames.is_empty(), "single oversized frame must not be retained");
+
+        // OccurrenceScope Unproven/names strings are charged and oversized occurrence results are skipped.
+        let big_occ = dataset::Occurrence {
+            scopes: vec![dataset::OccurrenceScope {
+                holds: dataset::Holds::Unproven(Arc::from("u".repeat(RESULT_CACHE_HALF_BYTES + 1))),
+                names: Some([Arc::from("a"), Arc::from("b"), Arc::from("c")]),
+                root: 0,
+                from: 0,
+                prev: 0,
+            }],
+        };
+        let occ_key: ResultKey = (1, OwnedScope::Occurrence(big_occ), "k".to_owned(), "v".to_owned());
+        assert!(result_entry_bytes(&occ_key, &Ok("ok".to_owned())) > RESULT_CACHE_HALF_BYTES);
+        let mut results = ResultCache::new(rev);
+        results.insert(rev, occ_key.clone(), Ok("ok".to_owned()));
+        assert_eq!(results.get(rev, &occ_key), None, "oversized occurrence entry must be skipped");
+        assert_eq!(results.bytes(), 0);
+    }
+
+    #[test]
+    fn failed_frame_advance_keeps_previous_hour_and_recovers_on_retry() {
+        use std::ops::{Range, RangeInclusive};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use recording::source::{Changes, Chunks, Epoch, EpochEntry, EpochParts, Lexicon, LogRows, Plane, Refresh, RunInfo, Segment, Source, TableInfo, YearPage, state_fields};
+        use recording::{Carry, ColumnId, Facts, Kind, Limits, Revision, RunId, Standing};
+        use replay_data::scope::CaptureMode;
+
+        struct FlakySource {
+            facts: Facts,
+            runs: Vec<RunInfo>,
+            fail_next: AtomicBool,
+        }
+
+        impl Source for FlakySource {
+            fn revision(&self) -> Revision {
+                Revision { number: 1, length: 0, root: [0; 16] }
+            }
+            fn facts(&self) -> &Facts {
+                &self.facts
+            }
+            fn runs(&self) -> &[RunInfo] {
+                &self.runs
+            }
+            fn year(&self, _: RunId, _: ColumnId, _: u32) -> io::Result<YearPage> {
+                Ok(YearPage { epochs: vec![EpochEntry { first: 1, last: 10, closed: true, keys: 1, changes: 0, parts: EpochParts::default() }] })
+            }
+            fn epoch(&self, _: RunId, _: ColumnId, _: &EpochEntry, _: Chunks) -> io::Result<Epoch> {
+                if self.fail_next.swap(false, Ordering::AcqRel) {
+                    return Err(io::Error::other("injected change query failure"));
+                }
+                Ok(Epoch { first: 1, last: 10, snapshot: Plane::new(Kind::I32), changes: Changes::new(Kind::I32) })
+            }
+            fn keys(&self, _: RunId, _: TableId) -> io::Result<Vec<recording::Key>> {
+                Ok(vec![0])
+            }
+            fn lexicon(&self, _: RunId) -> io::Result<Lexicon> {
+                Ok(Lexicon::default())
+            }
+            fn log(&self, _: RunId, _: TableId, _: Range<u64>) -> io::Result<LogRows> {
+                unreachable!()
+            }
+            fn births(&self, _: RunId, _: TableId, _: RangeInclusive<i32>) -> io::Result<Range<u64>> {
+                unreachable!()
+            }
+        }
+
+        let rec = Recorded::Countries;
+        let schema = rec.schema();
+        let table = TableInfo {
+            table: TableId::from(rec),
+            title: Arc::from("Countries"),
+            kinds: vec![Kind::I32; schema.len()],
+            fields: state_fields(false, schema.len()),
+            owner: None,
+            log: false,
+            truncatable: false,
+            capture: CaptureMode::Full,
+            carry: Carry::None,
+            added: Vec::new(),
+            refresh: Refresh::Hourly,
+            standing: vec![(1, Standing::Complete)],
+            years: 1,
+            refused: None,
+        };
+        let run = RunInfo {
+            id: RunId(0),
+            first: 1,
+            last: 10,
+            live: false,
+            loaded: None,
+            segments: vec![Segment { first: 1, last: 10, gap_after: None }],
+            parent: None,
+            candidates: Vec::new(),
+            spool_branch: None,
+            tables: vec![table],
+        };
+        let src = Arc::new(FlakySource { facts: Facts::default(), runs: vec![run], fail_next: AtomicBool::new(false) });
+        let reader = Reader::from_source(Arc::clone(&src) as Arc<dyn Source>, Limits { epoch_cache: 0, materialised: 0 });
+        let line = reader.line(0, &recording::Choices::default()).unwrap();
+        let mut held = HeldFrame::unread(reader.revision(), 1);
+        load_tables(&reader, &line, 1, &[rec], &mut held).expect("load at hour 1");
+        held.seen_fields.push((rec, 1));
+        assert_eq!(held.hour, 1);
+
+        // Inject a failure on advance(1 -> 2): frame must stay labelled at hour 1.
+        src.fail_next.store(true, Ordering::Release);
+        let err = held.advance(&reader, &line, 2);
+        assert!(err.is_err(), "injected change query error must propagate");
+        assert_eq!(held.hour, 1, "failed advance must NOT label old data with the new hour");
+        assert_eq!(held.frame.hour, 1);
+
+        // Next call at hour 2 succeeds and advances cleanly.
+        held.advance(&reader, &line, 2).expect("retry advance to hour 2 succeeds");
+        assert_eq!(held.hour, 2);
+        assert_eq!(held.frame.hour, 2);
     }
 }

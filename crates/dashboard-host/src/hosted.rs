@@ -1065,8 +1065,8 @@ where
         self.panel.plate(room)
     }
 
-    fn set_reserve(&mut self, reserve: Option<(widget_core::natural::Reserve, widget_core::natural::Pane)>) {
-        self.panel.set_reserve(reserve);
+    fn set_plate(&mut self, plate: Option<widget_core::natural::Plate>) {
+        self.panel.set_plate(plate);
     }
 
     fn rows_in(&self) -> Option<u32> {
@@ -1348,6 +1348,7 @@ where
         }
         self.panel.set_body(body);
         self.panel.set_frame(frame);
+        self.panel.set_hour(Some(decision.hour));
         self.panel.set_playback(decision.playback);
         self.decision = Some(decision);
         built

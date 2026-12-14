@@ -900,6 +900,10 @@ impl RawResolved<'_> {
 }
 
 impl Resolved {
+    pub fn get_cells(&self, dataset: &'static str, key: &NameKey) -> Option<Option<Arc<[Cell]>>> {
+        self.held.read().unwrap_or_else(PoisonError::into_inner).get(dataset).and_then(|inner| inner.get(key)).cloned()
+    }
+
     pub fn cells(&self, dataset: &'static str, key: &NameKey, resolve: impl FnOnce() -> Option<Vec<Cell>>) -> Option<Arc<[Cell]>> {
         if let Some(held) = self.held.read().unwrap_or_else(PoisonError::into_inner).get(dataset).and_then(|inner| inner.get(key)) {
             return held.clone();

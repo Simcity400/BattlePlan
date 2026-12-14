@@ -38,10 +38,28 @@ impl<'a> Nothing<'a> {
     }
 }
 
+pub fn with_day(why: Option<&str>, hour: i32) -> String {
+    let day = crate::date::format_day(hour);
+    match why {
+        Some(why) if why.contains(&day) => why.to_owned(),
+        Some(why) => format!("{} \u{b7} {day}", why.trim_end().trim_end_matches('.')),
+        None => day,
+    }
+}
+
+pub fn dated(body: &Body, text: StateText, hour: Option<i32>, page: bool) -> StateText {
+    let telling = matches!(body, Body::Empty { .. } | Body::Blocked { .. } | Body::NotApplicable { .. } | Body::Choose { .. } | Body::NotRecorded { span: None, .. });
+    match hour.filter(|_| page && telling && text.title.is_some()) {
+        Some(hour) => StateText { why: Some(with_day(text.why.as_deref(), hour)), ..text },
+        None => text,
+    }
+}
+
 pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<'_>, body: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     out.clock(hour);
     let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
-    let why = said.why.map(str::to_owned);
+    let page = crate::natural::page(&cx.styles.frame, (body.width(), body.height()));
+    let why = if page { Some(with_day(said.why, hour)) } else { said.why.map(str::to_owned) };
     let actions: Vec<Action> = said.pick.cloned().map(Action::Pick).into_iter().collect();
     let mut content = std::hash::DefaultHasher::new();
     let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);
@@ -310,4 +328,29 @@ fn failure_icon<T: Hash + Clone>(d: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     let c = d.centre();
     let t = cx.shape("!", TypeRole::Title, None);
     out.b.text(key.child("mark"), Point::new((c.x - f32::midpoint(t.width, 0.0)).round(), baseline(d.y0, d.height(), &t)), &t, ink);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::{Ask, Block};
+
+    fn subject() -> crate::body::Subject {
+        crate::body::Subject { subject: "wars".into(), things: "wars".into(), loading_label: None, pinned: false }
+    }
+
+    #[test]
+    fn a_page_sized_state_sentence_names_the_date_it_is_shown_at_once() {
+        let hour = 52_000;
+        let day = crate::date::format_day(hour);
+        let no_war = Body::Blocked { block: Block::NotHere, ask: Ask::titled("No War").because("United Kingdom has fought in no war up to this hour.") };
+        let text = no_war.text(&subject());
+        assert_eq!(dated(&no_war, text.clone(), Some(hour), true).why, Some(format!("United Kingdom has fought in no war up to this hour \u{b7} {day}")), "an expanded state sentence ends with the date it holds at");
+        assert_eq!(dated(&no_war, text.clone(), Some(hour), false).why, text.why, "a tile keeps its sentence as it was");
+        assert_eq!(dated(&no_war, text.clone(), None, true).why, text.why, "with no hour known it says nothing of one");
+        assert_eq!(with_day(Some(&format!("Every Country \u{b7} {day}")), hour), format!("Every Country \u{b7} {day}"), "a scope that already says the date keeps it once");
+        assert_eq!(with_day(None, hour), day, "a state with no sentence takes the date alone");
+        let failed = Body::Failed { failure: crate::body::Failure { reason: Some("Disk".into()), detail: String::new() }, retry: crate::body::Retry::Render };
+        assert_eq!(dated(&failed, failed.text(&subject()), Some(hour), true).why, failed.text(&subject()).why, "a failure is not dated");
+    }
 }
