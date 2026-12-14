@@ -480,7 +480,7 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     let (_, short) = out.finish();
     assert_eq!(short.targets.values().cloned().collect::<Vec<Target<()>>>(), vec![Target::Note(why.into())], "a body too short to say the reason offers it on hover");
     let pick = widget_core::body::Pick::new("rankBy", "land", "Rank By Land");
-    let said = states::Nothing { said: Some("Every Country Scores 0"), why: Some(why), pick: Some(&pick), ranked: false };
+    let said = states::Nothing { said: Some("Every Country Scores 0"), why: Some(&widget_core::body::Why::phrase(why)), pick: Some(&pick), ranked: false };
     let (spoken, targets, _) = drawn(|cx, rect, out| states::nothing("bars", 0, &said, rect, cx, out));
     assert_eq!(spoken, vec![format!("Every Country Scores 0 {why}"), "Rank By Land".to_owned()], "a family's empty state that offers a choice speaks it as its one button");
     assert_eq!(targets, vec![Target::Action(Action::Pick(pick.clone()))], "and the button carries the option it sets");

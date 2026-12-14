@@ -186,7 +186,7 @@ pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, mod
     match clearing(program, options) {
         Some((option, tags)) => {
             let ask = Ask::titled(&empty.message).offering(Action::Pick(Pick::every(option, CLEAR_FILTER)));
-            Err(Blocked::NoMatch(match empty.why.clone().or_else(|| showing(&tags, beside)) {
+            Err(Blocked::NoMatch(match empty.why.or_else(|| showing(&tags, beside)) {
                 Some(why) => ask.because(why),
                 None => ask,
             }))

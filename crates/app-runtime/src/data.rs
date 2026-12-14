@@ -281,7 +281,7 @@ pub fn cell(cell: &Cell, reasons: &mut Reasons) -> Value {
         Cell::Paint(p) => Value::String(paint(*p)),
         Cell::Key(key) => Value::String(key.as_str().to_owned()),
         Cell::Int(n) => json!(n),
-        Cell::List(items) => Value::Array(items.iter().map(|item| cell(&Cell::Text(item.clone()), reasons)).collect()),
+        Cell::List(items) => Value::Array(items.iter().map(|item| self::cell(&Cell::Text(item.clone()), reasons)).collect()),
     }
 }
 

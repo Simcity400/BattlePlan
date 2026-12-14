@@ -278,7 +278,7 @@ fn army_breakdown_follows_the_army_measure_names_its_parts_from_land_army_and_sa
         assert_eq!(view.sources(&chosen).unwrap()[0].to_string(), "land.army?count=host&parts=none");
         let model = (stepping.project)(&chosen, &none_slice, &Beside::new(view.beside(), &none_sides), hour).unwrap();
         assert_eq!(model.keys().count(), 0, "{measure}: no band is drawn");
-        let said = model.spec().empty.as_ref().map(|e| (e.label(), e.why()));
+        let said = model.spec().empty.as_ref().map(|e| (e.label(), e.why().map(|why| why.as_str())));
         assert_eq!(said, Some((views::army_size::NO_BREAKDOWN, Some(army_parts_view::no_breakdown(label).as_str()))), "{measure}: it says in a short label that it has no breakdown, and why");
         assert_eq!(model.spec().empty.as_ref().and_then(|e| e.pick()), Some(&views::army_size::broken_down()), "{measure}: and offers the measure that has one");
     }

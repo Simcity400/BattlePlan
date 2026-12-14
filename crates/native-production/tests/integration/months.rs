@@ -464,7 +464,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     unread.push(RowKey::from("unread"), cells).unwrap();
     let unread_sides = [holders.clone(), Side::Read(Arc::new(State::new(unread)))];
     let model = (factory.project)(&options(&FACTORY_MONTHS, vec![("country", OptionValue::Country(Some(Arc::from("KRR")))), ("scope", OptionValue::Choice(Arc::from("air")))]), &slice, &Beside::new(FACTORY_MONTHS.beside(), &unread_sides), hour).unwrap();
-    assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why())), Some((widget_data::body::STATE_NOT_RECORDED, Some(why))), "a country whose only months were not read says Not Recorded with the month's own reason");
+    assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why().map(|why| why.as_str()))), Some((widget_data::body::STATE_NOT_RECORDED, Some(why))), "a country whose only months were not read says Not Recorded with the month's own reason");
 
     let mut quiet = Table::new(month_totals::MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     for month in [jan, feb] {
@@ -479,7 +479,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     let quiet_sides = [holders.clone(), Side::Read(Arc::new(State::new(quiet)))];
     let model = (factory.project)(&options(&FACTORY_MONTHS, air.clone()), &slice, &Beside::new(FACTORY_MONTHS.beside(), &quiet_sides), hour).unwrap();
     assert_eq!((model.keys().count(), model.spec().months.and_then(|m| m.quiet)), (0, Some((jan, feb))), "a country whose every month was read as zero draws no part and tells the chart its months were read, so its Total is a real zero, never Not Recorded");
-    assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why())), Some(("No Military Factory Spending", Some("Korr Republic spent no military factory output in these months"))), "and its empty state says what the recording establishes, naming the country");
+    assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why().map(|why| why.as_str()))), Some(("No Military Factory Spending", Some("Korr Republic spent no military factory output in these months"))), "and its empty state says what the recording establishes, naming the country");
 
     let without = [holders, Side::Without(Arc::from("production.spending-month-totals is not in this recording"))];
     let beside = Beside::new(FACTORY_MONTHS.beside(), &without);

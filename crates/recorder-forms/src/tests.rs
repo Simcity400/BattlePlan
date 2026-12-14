@@ -376,7 +376,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
         for (_, key, row_cells) in ordered {
             out.push(key, row_cells).expect("a rebuilt row fits");
         }
-        return State { table: out, missing, population };
+        return State { table: out, missing: missing.map(widget_data::missing::Missing::from), population };
     }
     let keys = file.keys(&dir.tables[table]).expect("keys read");
     let name_key = crate::named::naming_of(base_name).and_then(crate::named::Naming::key).map(column_id);
@@ -396,7 +396,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     }
     let mut ordered: Vec<HeldRow> = rows.into_values().collect();
     ordered.sort_by_key(|held| held.rank);
-    State { table: assembled(columns, ordered), missing, population }
+    State { table: assembled(columns, ordered), missing: missing.map(widget_data::missing::Missing::from), population }
 }
 
 fn shown(name: &str, state: &State) -> State {
@@ -1770,7 +1770,7 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, nam
     for (key, row_cells) in ordered {
         out.push(key, row_cells).expect("a rebuilt row fits");
     }
-    State { table: out, missing, population }
+    State { table: out, missing: missing.map(widget_data::missing::Missing::from), population }
 }
 
 fn dark_of_standing(standing: &recording::Standing) -> Option<Dark> {
@@ -2220,7 +2220,7 @@ fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_rea
                     let want = match &state.missing {
                         Some(why) if state.table.rows().is_empty() => {
                             refused += 1;
-                            recording::Standing::NotRecorded(Arc::clone(why))
+                            recording::Standing::NotRecorded(Arc::from(why))
                         }
                         _ => recording::Standing::Complete,
                     };
