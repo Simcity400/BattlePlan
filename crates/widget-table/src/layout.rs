@@ -1536,16 +1536,18 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
             continue;
         }
         let (a, b) = c.inner(st.cell_pad_x);
-        let shown: std::collections::HashSet<usize> = drawn.iter().copied().collect();
         if kind == Kind::Flags {
-            let alone: Vec<&str> = shown
+            let alone: Vec<(usize, &str)> = drawn
                 .iter()
                 .filter_map(|&row| match model.rows.cell(row, c.column) {
-                    TableCell::Flags(crate::model::FlagList::Listed(items, _)) if items.len() == 1 => items[0].name.text().map(|t| t.as_str()),
+                    TableCell::Flags(crate::model::FlagList::Listed(items, _)) if items.len() == 1 => items[0].name.text().map(|t| (row, t.as_str())),
                     _ => None,
                 })
                 .collect();
-            c.names = cx.flag_set(alone.into_iter().map(|name| (name, b - a - st.flag_w - st.flag_gap)), st.name_font).named();
+            let ends = widget_core::ctx::unique_ends(alone.iter().map(|&(_, name)| name));
+            let room = b - a - st.flag_w - st.flag_gap;
+            c.names = cx.names && (alone.is_empty() || alone.iter().zip(&ends).any(|(&(_, name), &end)| cx.least_width(name, end, st.name_font) <= room));
+            c.least = std::sync::Arc::new(alone.iter().zip(ends).map(|(&(row, _), end)| (row, end)).collect());
             continue;
         }
         let flagged: Vec<(usize, String, TypeRole, f32)> = drawn
@@ -2133,7 +2135,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     if info.band.is_some() && kind != Kind::Who {
         return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true };
     }
-    if kind == Kind::Who && info.total && !c.names {
+    if (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
         cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
     if Some(ci) == g.acting {

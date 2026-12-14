@@ -583,19 +583,19 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
     let known = spec.counted.or_else(|| spec.top.map(|top| (top, u32::try_from((0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()).unwrap_or(u32::MAX)))).map(|(top, of)| (grown.unwrap_or(top), of));
     let (top, rows) = known.map_or((None, 0), |(top, of)| (Some(top), of as usize));
     let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty));
-    let counted = (spec.form == Form::Race && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
+    let counted = (matches!(spec.form, Form::Race | Form::Stacked | Form::Split) && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let ranked = known.filter(|_| countries).map(|_| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let ranked_by = |by: &str| ranked.as_deref().map_or_else(|| format!("By {by}"), |ranked| format!("{ranked} \u{b7} By {by}"));
     let scope = match spec.form {
         _ if headed => spec.foot.as_deref().map(str::to_owned).or_else(|| known.and(spec.left_header.as_deref()).map(ranked_by)),
         Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),
-        Form::Race if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
+        Form::Race | Form::Stacked | Form::Split if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
         Form::Race if axis_unit => None,
         Form::Shares | Form::Stacked | Form::Race | Form::Split => unit.map(str::to_owned),
         _ if spec.tracks => unit.map(str::to_owned),
         _ => None,
     };
-    let total = spec.total.as_ref().map(|total| if counted.is_some() { widget_core::frame::total_of_all(total, rows, top) } else { total.clone() });
+    let total = spec.total.as_ref().map(|total| if spec.form == Form::Race && counted.is_some() { widget_core::frame::total_of_all(total, rows, top) } else { total.clone() });
     widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total, share: None, part: None, dash: None }
 }
 
@@ -1211,7 +1211,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         (spare >= 1.0).then(|| top.saturating_add(spare as u32).min(u32::try_from(contenders).unwrap_or(u32::MAX)))
     });
     let fit_whole = |rows: &[usize]| rows.iter().map(|&i| height_of(&geo, i, row_h)).sum::<f32>() <= viewport + rows.len() as f32 * cx.styles.frame.row_tighten;
-    let cut = spec.top.filter(|_| grown.is_none() && !fit_whole(&drawn)).map(|top| (1..top).rev().find(|&n| fit_whole(&drawn_rows(t, &cols, Some(n), followed))).unwrap_or(1));
+    let ranked_top = spec.top.or(spec.counted.map(|(top, _)| top));
+    let cut = ranked_top.filter(|_| grown.is_none() && !fit_whole(&drawn)).map(|top| (1..top).rev().find(|&n| fit_whole(&drawn_rows(t, &cols, Some(n), followed))).unwrap_or(1));
     let grown = grown.or(cut);
     if let Some(n) = grown {
         drawn = drawn_rows(t, &cols, Some(n), followed);
@@ -1854,7 +1855,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     }
     let flag_names = flag_names && has_name;
     let flag_least = cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max);
-    let named_keep = cx.styles.frame.named_plot_least;
+    let named_keep = |room: f32| cx.styles.frame.named_plot_least.min((room * cx.styles.frame.plot_least_ratio).floor()).max(keep);
     let widest = if flag_names {
         flag_width
     } else if spec.form == Form::Split {
@@ -1866,10 +1867,10 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let names_w = if widest > 0.0 { widest + st.ordered_name_pad } else { 0.0 };
     let least_w = if flag_least > 0.0 { flag_least + st.ordered_name_pad } else { 0.0 };
     let wanted = |room: f32| {
-        if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep) {
+        if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep(room)) {
             0.0
         } else if flag_names {
-            names_w.min((room - named_keep).floor().max(least_w.ceil())).max(header.ceil())
+            names_w.min((room - named_keep(room)).floor().max(least_w.ceil())).max(header.ceil())
         } else {
             names_w.max(header.ceil())
         }

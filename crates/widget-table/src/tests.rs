@@ -1882,16 +1882,26 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     let l = &narrow.layout;
     assert_eq!(l.max_scroll_x, 0.0, "nothing scrolls sideways at 300 pt");
     let hidden = |c: usize| l.fit.hidden.iter().position(|&h| h == c);
-    assert!(hidden(province.index()).is_some() && hidden(result.index()).is_some(), "a column that may hide hides first, then a kept one: {:?}", l.fit);
-    assert!(hidden(province.index()) < hidden(result.index()), "the kept column is the last to give way: {:?}", l.fit.hidden);
+    assert!(hidden(province.index()).is_some() && hidden(attackers.index()).is_some(), "a column that may hide hides first, then a kept one: {:?}", l.fit);
+    assert!(hidden(province.index()) < hidden(attackers.index()), "the kept column is the last to give way: {:?}", l.fit.hidden);
+    assert!(hidden(result.index()).is_none_or(|r| hidden(attackers.index()) < Some(r)), "the column that says what happened is the last to go: {:?}", l.fit.hidden);
+    let mut one = 0;
+    for w in (300..=600).step_by(10).map(|w| w as f32) {
+        let fit = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout.fit;
+        let gone = |c: usize| fit.hidden.contains(&c);
+        if gone(result.index()) != gone(attackers.index()) {
+            one += 1;
+            assert!(gone(attackers.index()), "at {w} px where one kept column fits, it is the result, not a figure: {:?}", fit.hidden);
+        }
+    }
+    assert!(one > 0, "some width holds the result but not the losses");
     assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "the log's name never hides");
     let row = l.placed(&RowKey::from("b0")).unwrap();
     assert_eq!(row.height, kit.styles.table.row_height.get(TableState::default().choices.density(&m)), "a row with figures is one line, never a quiet second line");
     let lines = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter(|mk| matches!(mk, crate::layout::Mark::Text { .. })).count());
     assert_eq!(lines, Some(1), "and its long name is cut after a word on that line rather than wrapped onto a second");
-    assert!(row.outs.iter().all(|o| o.column != result.index()) && !texts(row).iter().any(|t| t.contains("Attacker Won")), "the hidden result draws nowhere in the row: {:?}", texts(row));
     let tip = tooltip(&m, l, &TableTarget::Row(RowKey::from("b0"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Result"), "the card gives the folded column");
+    assert!(tip.rows.iter().any(|r| r.label == "Attacker Losses"), "the card gives the folded column");
     let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
     assert!(wide.layout.fit.hidden.is_empty(), "with room every column keeps its own cell");
 }
@@ -5123,6 +5133,115 @@ fn a_country_column_with_room_names_every_country_it_shows_whatever_a_top_n_leav
     for (tag, name) in [("VES", "Vessin"), ("KOR", "Korrland"), ("LUN", "Lunmark")] {
         assert!(named(tag).iter().any(|t| t == name), "{name} is named beside its flag although only a country the Top 3 leaves out is long: {:?}", named(tag));
     }
+}
+
+#[test]
+fn a_heading_row_runs_its_label_on_past_its_column_rather_than_cutting_a_head_that_fits() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").id();
+    let share = t.figure("share", "Participation", Format::Integer).absent_as(Value::NotApplicable(reason("A heading holds no share"))).id();
+    t.row("h").who(who, Who::named("Share of the war")).open();
+    t.row("h/a").parent("h").who(who, Who::named("Vessin")).value(share, known(100));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(260.0, 200.0));
+    let row = d.layout.placed(&RowKey::from("h")).unwrap();
+    let said: Vec<String> = row.outs.iter().flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+        crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+        _ => None,
+    })).collect();
+    assert!(said.iter().any(|t| t == "Share of the war"), "a heading with the row's room is never cut: {said:?}");
+}
+
+#[test]
+fn a_cut_name_keeps_the_words_that_tell_it_apart_from_the_names_beside_it() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let item = t.who("item", "Equipment").id();
+    let amount = t.figure("amount", "Delivered", Format::Integer).keep().id();
+    let notes: Vec<_> = (0..3).map(|k| t.text(&format!("note{k}"), &format!("Note {k}")).id()).collect();
+    for (i, name) in ["GRI Sten MkII Variant III", "GRI Sten MkII Variant V", "GRI Sten MkII Variant II", "GRI Sten MkII Variant I"].into_iter().enumerate() {
+        let mut r = t.row(&format!("r{i}")).who(item, Who::named(name)).value(amount, known(1000 + i as i64));
+        for &n in &notes {
+            r = r.label(n, "Lend-Lease");
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (300..=640).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 240.0));
+        let said: Vec<String> = (0..4).map(|i| {
+            let row = d.layout.placed(&RowKey::from(format!("r{i}").as_str())).unwrap();
+            row.outs.iter().filter(|o| o.column == item.index()).flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+                crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+                _ => None,
+            })).collect::<Vec<_>>().join(" ")
+        }).collect();
+        let mut distinct = said.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), said.len(), "at {w} px every cut name still tells its row apart: {said:?}");
+    }
+}
+
+#[test]
+fn a_figure_prints_whole_once_hidden_columns_leave_it_the_room() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").id();
+    let delivered = t.figure("delivered", "Delivered", Format::Integer).id();
+    t.sort(delivered, Direction::Descending);
+    let notes: Vec<_> = (0..4).map(|k| t.text(&format!("note{k}"), &format!("Note {k}")).id()).collect();
+    for (i, (name, v)) in [("United States", 14_236_666i64), ("Soviet Union", 3_977_822)].into_iter().enumerate() {
+        let mut r = t.row(&format!("r{i}")).who(giver, Who::named(name)).value(delivered, known(v));
+        for &n in &notes {
+            r = r.label(n, "Lend-Lease Agreement");
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in (300..=700).step_by(20).map(|w| w as f32) {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 200.0));
+        let row = d.layout.placed(&RowKey::from("r0")).unwrap();
+        let printed: Vec<String> = row.outs.iter().filter(|o| o.column == delivered.index()).flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+            _ => None,
+        })).collect();
+        let whole = kit.cx().text.width("14,236,666", &kit.cx().ty(kit.styles.table.figure_font));
+        let col = d.layout.fit.cols.iter().find(|c| c.column == delivered.index()).unwrap();
+        if col.width - col.lead - col.trail - 2.0 * kit.styles.table.cell_pad_x >= whole + 1.0 && !d.layout.fit.hidden.is_empty() {
+            assert!(printed.iter().any(|t| t == "14,236,666"), "at {w} px a figure with room prints whole: {printed:?}");
+        }
+        assert!(printed.iter().all(|t| !t.ends_with('M')) || d.layout.fit.cols.iter().all(|c| c.column != notes[0].index()) && d.layout.fit.hidden.len() == notes.len(), "at {w} px a figure is shortened only once every column that may hide has: {printed:?} {:?}", d.layout.fit.hidden);
+    }
+}
+
+#[test]
+fn a_column_of_one_flag_a_row_names_each_country_whose_prefix_fits_row_by_row() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let date = t.text("battle", "Battle").id();
+    let side = t.flags("defender", "Defender").id();
+    let score = t.figure("lost", "Lost", Format::Integer).keep().id();
+    let flag = |tag: &str, name: &str| Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag));
+    t.row("a").label(date, "Teruel").flags(side, vec![flag("RDC", "Regional Defense Council of Aragon")]).value(score, known(10));
+    t.row("b").label(date, "Belchite").flags(side, vec![flag("KRR", "Korrlandmarchesvalleyunion")]).value(score, known(20));
+    let m = t.build().unwrap().into_model();
+    let named = |l: &TableLayout, key: &str| -> Vec<String> {
+        let row = l.placed(&RowKey::from(key)).unwrap();
+        row.outs.iter().find(|o| o.column == side.index()).unwrap().marks.iter().filter_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+            _ => None,
+        }).collect()
+    };
+    let mut cut = 0;
+    for w in (240..=900).step_by(20).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 200.0)).layout;
+        let (a, b) = (named(&l, "a"), named(&l, "b"));
+        assert!(a.iter().all(|t| widget_core::testing::beside_flag(t, "Regional Defense Council of Aragon")), "at {w} px a name beside its flag is whole or cut after a word: {a:?}");
+        if a.iter().any(|t| t.ends_with('\u{2026}')) && b.is_empty() {
+            cut += 1;
+        }
+    }
+    assert!(cut > 0, "some width names the country whose prefix fits while the one whose single long word does not fit shows its flag alone");
 }
 
 #[test]

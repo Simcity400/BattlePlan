@@ -155,18 +155,30 @@ fn plain_word(name: &str) -> (&str, bool) {
     widget_core::ctx::first_end(name).map_or((name, false), |end| (&name[..end], true))
 }
 
-fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
-    least_name(model, column, placed, first_word, cx)
+fn cell_name(model: &TableModel, row: usize, column: usize) -> Option<&str> {
+    match model.rows.cell(row, column) {
+        TableCell::Text(tv, _) => tv.text().map(|t| t.as_str()),
+        TableCell::Who(w) => w.name.text().map(|t| t.as_str()),
+        TableCell::Status(s) => s.word.text().map(|t| t.as_str()),
+        _ => None,
+    }
 }
 
-fn least_name(model: &TableModel, column: usize, placed: &[usize], word: fn(&str) -> (&str, bool), cx: &Ctx<'_>) -> f32 {
+fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+    let named: Vec<(usize, &str)> = placed.iter().filter_map(|&row| cell_name(model, row, column).map(|name| (row, name))).collect();
+    let ends: std::collections::HashMap<usize, usize> = named.iter().map(|&(row, _)| row).zip(widget_core::ctx::unique_ends(named.iter().map(|&(_, name)| name))).collect();
+    least_name(model, column, placed, |row, name| {
+        let (first, cut) = first_word(name);
+        match ends.get(&row) {
+            Some(&end) if end > first.len() => (&name[..end], end < name.len()),
+            _ => (first, cut),
+        }
+    }, cx)
+}
+
+fn least_name<'m>(model: &'m TableModel, column: usize, placed: &[usize], word: impl Fn(usize, &'m str) -> (&'m str, bool), cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let name = |i: usize| match model.rows.cell(i, column) {
-        TableCell::Text(tv, _) => tv.text().map(|t| word(t.as_str())),
-        TableCell::Who(w) => w.name.text().map(|t| word(t.as_str())),
-        TableCell::Status(s) => s.word.text().map(|t| word(t.as_str())),
-        _ => None,
-    };
+    let name = |i: usize| cell_name(model, i, column).map(|t| word(i, t));
     let mut lengths: Vec<(usize, usize)> = placed.iter().filter_map(|&i| name(i).map(|(w, cut)| (i, w.len() + usize::from(cut)))).filter(|&(_, n)| n > 0).collect();
     let font = cx.ty(st.name_font);
     let drawn = |i: usize| name(i).map_or(0.0, |(w, cut)| if cut { cx.text.width(&format!("{w}\u{2026}"), &font) } else { cx.text.width(w, &font) });
@@ -560,14 +572,17 @@ pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, p
             .iter()
             .enumerate()
             .filter(|(_, c)| Some(c.column) != identity && Some(c.column) != logged && Some(c.column) != sorted && !choices.kept(model, c.column) && choices.width(&model.columns()[c.column].key).is_none())
-            .max_by(|(ia, a), (ib, b)| {
-                let (la, lb) = (model.look(a.column), model.look(b.column));
-                (la.narrow == Narrow::Hide).cmp(&(lb.narrow == Narrow::Hide)).then(la.priority.cmp(&lb.priority)).then(ia.cmp(ib))
-            })
+            .max_by(|(ia, a), (ib, b)| hides_before(model, (a.column, *ia), (b.column, *ib)))
             .map(|(_, c)| c.column);
         let Some(victim) = victim else { return fit };
         hide.push(victim);
     }
+}
+
+fn hides_before(model: &TableModel, (a, ia): (usize, usize), (b, ib): (usize, usize)) -> std::cmp::Ordering {
+    let (la, lb) = (model.look(a), model.look(b));
+    let happened = |l: &crate::model::Look| l.kind == Kind::Status || (model.spec().log.is_some() && !l.hideable && l.kind == Kind::Text);
+    (!happened(la)).cmp(&!happened(lb)).then((la.narrow == Narrow::Hide).cmp(&(lb.narrow == Narrow::Hide))).then(la.priority.cmp(&lb.priority)).then(ia.cmp(&ib))
 }
 
 fn logged_name(model: &TableModel, candidates: &[usize]) -> Option<usize> {
@@ -711,16 +726,21 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                     let l = model.look(*c);
                     l.hideable && !choices.kept(model, *c) && !l.pinned && set(*c).is_none() && Some(*c) != sorted && Some(*c) != identity && Some(*c) != logged
                 })
-                .max_by(|(ia, (a, _)), (ib, (b, _))| {
-                    let (la, lb) = (model.look(*a), model.look(*b));
-                    (la.narrow == Narrow::Hide).cmp(&(lb.narrow == Narrow::Hide)).then(la.priority.cmp(&lb.priority)).then(ia.cmp(ib))
-                })
+                .max_by(|(ia, (a, _)), (ib, (b, _))| hides_before(model, (*a, *ia), (*b, *ib)))
                 .map(|(i, _)| i);
             let Some(i) = victim else { break };
             hidden.push(shown.remove(i).0);
         }
     }
     hidden.extend(hide);
+    for c in compacted.clone().into_iter().rev() {
+        let Some(i) = shown.iter().position(|&(k, _)| k == c) else { continue };
+        let whole = natural_with(model, c, sorted, names(c), Measure::Drawn, lane(c), cx);
+        if total(&shown) - shown[i].1 + whole <= width {
+            shown[i].1 = whole;
+            compacted.retain(|&k| k != c);
+        }
+    }
     let mut sized: Vec<(usize, f32)> = shown;
     let mut flags_only = Vec::new();
     let mut bare = Vec::new();
@@ -769,7 +789,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         }
         if total(&sized) > width {
             let over = total(&sized) - width;
-            let numbered: Vec<Option<f32>> = sized.iter().map(|&(c, _)| (shrinks(c) && names(c) && Some(c) != country).then(|| st.slim_width.max(least_name(model, c, placed, plain_word, cx) + lane(c)).max(least_head(model, c, sorted, cx)))).collect();
+            let numbered: Vec<Option<f32>> = sized.iter().map(|&(c, _)| (shrinks(c) && names(c) && Some(c) != country).then(|| st.slim_width.max(least_name(model, c, placed, |_, name| plain_word(name), cx) + lane(c)).max(least_head(model, c, sorted, cx)))).collect();
             squeezed |= give_way(&mut sized, &numbered, over);
         }
         if total(&sized) > width {

@@ -1303,7 +1303,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let labelled = !labels.is_empty();
     let flags_named = labels.iter().any(flagged_name);
     let flagged_only = labels.iter().all(|l| l.value_only || l.art.as_ref().is_some_and(widget_core::Art::is_flag));
-    let keep = if flagged_only { cx.styles.frame.time_plot_least.max((body.width() * st.plot_least_ratio).floor()) } else { cx.styles.frame.time_plot_least };
+    let keep = if flagged_only { cx.styles.frame.time_plot_least.max((body.width() * cx.styles.frame.plot_least_ratio).floor()) } else { cx.styles.frame.time_plot_least };
     let column_for = |value: f32| {
         if !labelled {
             return st.plot_right_pad;
