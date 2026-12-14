@@ -40,7 +40,7 @@ const LINE_B: u64 = 9002;
 const LINE_ZERO_COST: u64 = 9003;
 const LINE_UNPLACED: u64 = 9004;
 
-const UNSELECTED_POLICY: u32 = 0x4c17;
+const UNSELECTED_POLICY: u32 = engine_reference_values::fixed_tokens::FixedToken::Unselected.id();
 const BASE_HOUR: i32 = 0;
 
 fn identities() -> Identities {
@@ -142,6 +142,7 @@ fn campaign_of(loaded: bool, stats: usize) -> Campaign {
         LexicalTokenRow { token: 22, literal: b"zq_dockyard_guild".to_vec() },
         LexicalTokenRow { token: 23, literal: b"zq_orphan_org".to_vec() },
         LexicalTokenRow { token: 31, literal: b"zq_mass_tooling".to_vec() },
+        LexicalTokenRow { token: UNSELECTED_POLICY, literal: b"undefined".to_vec() },
     ];
     let holders_at = |hour: u32| -> Vec<TagHolderRow> {
         if hour >= 26 {

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::definitions::Definitions;
 use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holder, Holders, Hour, In, Input, Seed, Stored};
@@ -10,7 +11,6 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey, Table};
 use widget_data::{Art, Fixed, Format, Text, TextValue, Value};
 
-const UNSELECTED_POLICY: u32 = 0x4c17;
 const FIXED5: i64 = 100_000;
 const HOURS_A_DAY: i32 = 24;
 
@@ -481,10 +481,15 @@ impl Organisations {
                     Some(Err(_)) => Value::NotRecorded(reason("Unlocked traits could not be read from the recording")),
                     None => Value::NotRecorded(reason(DETAILS_ABSENT)),
                 };
-                let policy = match details.number(d.policy, detail_slot).map(|p| p as u32) {
-                    None => TextValue::NotRecorded(reason(DETAILS_ABSENT)),
-                    Some(p) if p == UNSELECTED_POLICY => known_text("None"),
-                    Some(p) => match spell_token(&lexical, self.literal_col, p) {
+                let unselected = FixedToken::Unselected;
+                let proven = spell_token(&lexical, self.literal_col, unselected.id())
+                    .map(|spelled| spelled.is_some_and(|spelled| unselected.spells(spelled.as_bytes())));
+                let policy = match (details.number(d.policy, detail_slot).map(|p| p as u32), proven) {
+                    (None, _) => TextValue::NotRecorded(reason(DETAILS_ABSENT)),
+                    (Some(_), Err(why)) => TextValue::NotRecorded(reason(&why)),
+                    (Some(_), Ok(false)) => TextValue::NotRecorded(reason(unselected.mismatch())),
+                    (Some(p), Ok(true)) if p == unselected.id() => known_text("None"),
+                    (Some(p), Ok(true)) => match spell_token(&lexical, self.literal_col, p) {
                         Ok(Some(spelled)) => self.names.text(&spelled),
                         Ok(None) => TextValue::NotRecorded(reason(POLICY_TOKEN_MISSING)),
                         Err(why) => TextValue::NotRecorded(reason(&why)),

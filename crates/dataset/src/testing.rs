@@ -254,6 +254,33 @@ fn spelling(run: &RunPlan, world: &World, token: u8) -> &'static str {
     LITERALS[usize::from(world.spelled.get(&token).copied().unwrap_or(run.tokens[usize::from(token)])) % LITERALS.len()]
 }
 
+pub fn relation_spellings() -> Vec<LexicalTokenRow> {
+    let spellings: [&[u8]; 17] = [
+        b"naval_blockade",
+        b"air_base_access",
+        b"offer_air_base_access",
+        b"guarantee",
+        b"military_access",
+        b"offer_military_access",
+        b"improve_relation",
+        b"non_aggression_pact",
+        b"boost_party_popularity",
+        b"lend_lease",
+        b"embargo",
+        b"equipment_purchase_contract_relation",
+        b"market_access_rights",
+        b"send_attache",
+        b"docking_rights",
+        b"offer_docking_rights",
+        b"licence_production_access",
+    ];
+    game_model::diplomacy::RELATIONS
+        .into_iter()
+        .zip(spellings)
+        .map(|(row, literal)| LexicalTokenRow { token: row.id(), literal: literal.to_vec() })
+        .collect()
+}
+
 fn witnessed_token(ordinal: usize) -> u8 {
     u8::try_from(ordinal % 2).unwrap_or(0)
 }
@@ -269,7 +296,8 @@ fn write(synthetic: &mut Synthetic, run: &RunPlan, world: &World, coverage: [Cov
     put(synthetic, TableId::TagHolders, &holders, coverage[0]);
     let names: Vec<TagNameRow> = (0..3).map(|number| TagNameRow { number: u32::from(number), tag: name(number) }).collect();
     put(synthetic, TableId::TagNames, &names, Coverage::Complete);
-    let tokens: Vec<LexicalTokenRow> = (0..2u8).map(|token| LexicalTokenRow { token: u32::from(token), literal: spelling(run, world, token).as_bytes().to_vec() }).collect();
+    let mut tokens: Vec<LexicalTokenRow> = (0..2u8).map(|token| LexicalTokenRow { token: u32::from(token), literal: spelling(run, world, token).as_bytes().to_vec() }).collect();
+    tokens.extend(relation_spellings());
     let read = if coverage[6] == Coverage::Truncated { &tokens[usize::from(witnessed_token(ordinal))..][..1] } else { &tokens[..] };
     put(synthetic, TableId::LexicalTokens, read, coverage[6]);
     let mut factories: Vec<CountryFactoriesRow> = world.factories.iter().map(|(&slot, &n)| CountryFactoriesRow { country: object(slot), military_total_raw: i64::from(n) * 100_000, ..Default::default() }).collect();

@@ -30,7 +30,7 @@ Known limit: a template file whose first read fails before the file itself is wi
 
 Dynamic modifier definitions use exact byte identity even though icons can change. Direct files insert each definition at the front of its native bucket. The last authored icon wins. The constant classification uses only the native digit and punctuation set, including empty text. Other operands retain scope, separate occurrences and individual description lines. The scoped branch uses the key token directly, so a quoted key does not resolve there.
 
-[Decision reader](../../crates/content-reader-politics/src/decisions.rs) · [Diplomatic labels](../../crates/content-reader-politics/src/diplomacy.rs) · [Doctrine reader](../../crates/content-reader-military/src/doctrines.rs) · [Faction goal reader](../../crates/content-reader-politics/src/faction_goals.rs) · [Dynamic modifiers](../../crates/content-reader-politics/src/dynamic_modifiers.rs)
+[Decision reader](../../crates/content-reader-politics/src/decisions.rs) · [Diplomatic labels](../../crates/game-model/src/diplomacy.rs) · [Doctrine reader](../../crates/content-reader-military/src/doctrines.rs) · [Faction goal reader](../../crates/content-reader-politics/src/faction_goals.rs) · [Dynamic modifiers](../../crates/content-reader-politics/src/dynamic_modifiers.rs)
 
 ## Keep tactics and embedded collections on the owning file reader
 

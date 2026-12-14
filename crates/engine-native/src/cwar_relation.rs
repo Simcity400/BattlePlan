@@ -18,7 +18,6 @@ pub const NAME_PREFIX_RVA: Rva = Rva(0x029d_dc90);
 pub const NAME_PREFIX_LEN: usize = 8;
 
 pub const VTABLE_RVA: Rva = Rva(0x029d_cc08);
-pub const TYPE: u32 = 0x380a;
 pub const FIRST_CASUALTIES: usize = 0x50;
 pub const SECOND_CASUALTIES: usize = 0x58;
 pub const FIRST_UNKNOWN_CASUALTIES: usize = 0x60;
@@ -834,7 +833,7 @@ fn walk_from(
                 if pointer == 0 {
                     return Err("null owned relation entry");
                 }
-                if batch.relation_type(offset)? != TYPE {
+                if batch.relation_type(offset)? != engine_sites::fixed(engine_sites::FixedToken::WarRelation) {
                     continue;
                 }
                 let row = match reader.relation(pointer, country) {
@@ -1163,7 +1162,7 @@ impl<M: Memory, C: Memory> Reader<'_, M, C> {
         if copied < 2 {
             return Err("war relation field unreadable or address overflow");
         }
-        if u32::from_le_bytes(relation_type) != TYPE {
+        if u32::from_le_bytes(relation_type) != engine_sites::fixed(engine_sites::FixedToken::WarRelation) {
             return Err("war matrix contains another relation type");
         }
         if copied < 3 {

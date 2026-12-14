@@ -357,7 +357,7 @@ fn naval_invasion_needs_a_sea_to_land_step_against_an_enemy_controller() {
         },
     ];
     let war = [replay_data::rows::RelationTupleRow {
-        type_id: engine_native::cwar_relation::TYPE,
+        type_id: engine_executable::fixed_tokens::FixedToken::WarRelation.id(),
         first_country: 6,
         second_country: 5,
         ..Default::default()

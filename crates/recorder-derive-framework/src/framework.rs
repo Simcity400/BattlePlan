@@ -1,5 +1,6 @@
 
 use engine_allocation::labels::{self, Owner, Scope};
+use engine_executable::fixed_tokens::FixedToken;
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
     manifest::Status,
@@ -291,6 +292,21 @@ impl<'a> Hour<'a> {
 
     pub fn text(&self, id: u32) -> Option<&'a [u8]> {
         self.store.strings().get(id)
+    }
+
+    pub fn fixed(&self, token: FixedToken) -> io::Result<u32> {
+        let lexical = self.table(TableId::LexicalTokens);
+        let spelling = self
+            .complete(TableId::LexicalTokens)
+            .then(|| lexical.slot(u128::from(token.id())))
+            .flatten()
+            .and_then(|slot| lexical.text(0, slot))
+            .and_then(|id| self.text(id))
+            .ok_or(token.unproven());
+        spelling
+            .and_then(|spelling| token.verify(spelling))
+            .map(|()| token.id())
+            .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))
     }
 }
 
