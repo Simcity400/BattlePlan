@@ -2649,9 +2649,13 @@ fn place(
                     let lead = if f.look.is_missing() { cx.ink(st.missing_ink) } else if f.look == Look::Zero { muted } else { value_ink };
                     r.text(None, Tween::from(x0.round()), text, lead, (x0, x0 + w));
                     r.shows(field, f.look);
+                    if !f.look.is_missing() {
+                        r.said.shows(crate::facts::fact(if right_side { crate::facts::RIGHT } else { crate::facts::LEFT }), f.drawn);
+                    }
                 }
                 if let (true, Some((ratio, decimals))) = (g.show_readout, ratio) {
-                    let text = cx.shape(&ratio.text(*decimals), RATIO_FONT, None);
+                    let said = ratio.text(*decimals);
+                    let text = cx.shape(&said, RATIO_FONT, None);
                     let ink = match ratio {
                         Ratio::Unknown(_) => cx.ink(st.missing_ink),
                         Ratio::Undivided => muted,
@@ -2661,6 +2665,9 @@ fn place(
                     let w = text.width;
                     r.text(None, Tween::from((x1 - w).round()), text, ink, (x1 - w, x1));
                     r.shows_as(Field::Ratio, if matches!(ratio, Ratio::Unknown(_)) { Shown::Missing } else { Shown::Exact });
+                    if !matches!(ratio, Ratio::Unknown(_)) {
+                        r.said.shows(crate::facts::fact(crate::facts::RATIO), said);
+                    }
                 }
                 r.areas.push((BarTarget::Side(key.clone(), Side::Left), Rect::new(body.x0, 0.0, g.centre, height)));
                 r.areas.push((BarTarget::Side(key.clone(), Side::Right), Rect::new(g.centre, 0.0, body.x1, height)));
@@ -2715,11 +2722,13 @@ fn place(
                     let later = next.and_then(|n| n.0).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
                     let by = r.bar_y(bar_h);
                     r.marks.push(Mark::Bar { axis: 0, rect: Tween::new(Rect::new(0.0, by, now, by + bar_h), Rect::new(0.0, by, later, by + bar_h)), colour: bar_colour, corners: Corners::ROUND_LEFT, radius, sign: Sign::Any });
-                    let text = cx.shape(&shown_value(v.value(), v.format(), false).drawn, value_style, None);
+                    let drawn = shown_value(v.value(), v.format(), false).drawn;
+                    let text = cx.shape(&drawn, value_style, None);
                     let x1 = g.centre - st.split_value_inset;
                     let w = text.width;
                     r.text(None, Tween::from((x1 - w).round()), text, if lf.look == Look::Zero { muted } else { ink }, (x1 - w, x1));
                     r.shows(Field::Ours, lf.look);
+                    r.said.shows(crate::facts::fact(crate::facts::OURS), drawn);
                 }
                 r.areas.push((BarTarget::Row(key.clone()), Rect::new(body.x0, 0.0, g.centre, height)));
             }
@@ -2735,11 +2744,13 @@ fn place(
                     let later = next.and_then(|n| n.1).and_then(Fact::amount).map_or(now, |x| x.max(0.0) as f32);
                     let by = r.bar_y(bar_h);
                     r.marks.push(Mark::Bar { axis: 1, rect: Tween::new(Rect::new(0.0, by, now, by + bar_h), Rect::new(0.0, by, later, by + bar_h)), colour: opaint, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
-                    let text = cx.shape(&shown_value(v.value(), v.format(), false).drawn, value_style, None);
+                    let drawn = shown_value(v.value(), v.format(), false).drawn;
+                    let text = cx.shape(&drawn, value_style, None);
                     let x0 = g.centre + st.split_value_inset;
                     let w = text.width;
                     r.text(None, Tween::from(x0.round()), text, if of.look == Look::Zero { muted } else { ink }, (x0, x0 + w));
                     r.shows(Field::Theirs, of.look);
+                    r.said.shows(crate::facts::fact(crate::facts::THEIRS), drawn);
                 }
                 let flag = cell(t, i, cols.opp_art).art().is_some_and(Art::is_flag);
                 let line = cx.ty(st.name_font).line_height;
@@ -2976,21 +2987,7 @@ pub fn printed_facts(f: &Facts<'_>, readout_shown: bool) -> widget_core::tooltip
                 }
             }
         }
-        Shape::Sides { left, right, ratio } => {
-            seen.shows(of(crate::facts::LEFT), left.text().drawn.clone());
-            seen.shows(of(crate::facts::RIGHT), right.text().drawn.clone());
-            if let Some((r, decimals)) = ratio {
-                seen.shows(of(crate::facts::RATIO), r.text(*decimals));
-            }
-        }
-        Shape::Split { ours, theirs, .. } => {
-            if let Some(f) = ours {
-                seen.shows(of(crate::facts::OURS), f.text().drawn.clone());
-            }
-            if let Some((_, f)) = theirs {
-                seen.shows(of(crate::facts::THEIRS), f.text().drawn.clone());
-            }
-        }
+        Shape::Sides { .. } | Shape::Split { .. } => {}
         Shape::Net { value, .. } => seen.shows(of(crate::facts::VALUE), value.text().drawn.clone()),
     }
     seen

@@ -535,6 +535,11 @@ fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_
     let t = texts(&short, "JAP");
     assert!(!t.iter().any(|s| s == "2.52M" || s == "2,527,700"), "where its figures would squeeze the bars under their least, the figures go to the hover before the names do: {t:?}");
     assert!(t.contains(&"Imperial Japan".to_owned()) && t.contains(&"1.44".to_owned()), "the name and the ratio stay: {t:?}");
+    let card = |l: &crate::BarsLayout, side: Side| -> Vec<String> { crate::tooltip(&m, l, &BarTarget::Side(RowKey::from("JAP"), side)).unwrap().lines().into_iter().map(|r| r.value.printed().0).collect() };
+    for (side, figure) in [(Side::Left, "2,527,700"), (Side::Right, "3,638,272")] {
+        assert!(card(&short, side).iter().any(|said| said == figure), "a figure the narrow row leaves out is on its card: {:?}", card(&short, side));
+        assert!(!card(&wide, side).iter().any(|said| said == figure), "and a figure the row draws is not: {:?}", card(&wide, side));
+    }
     let sides: Vec<_> = short.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).map(|h| (h.text.as_ref().map(glyph_string), h.swatch.is_some(), h.name.clone())).collect();
     assert_eq!(sides, [(Some("Taken".into()), true, "Casualties Taken".into()), (Some("Dealt".into()), true, "Casualties Dealt".into())], "each side keeps its swatch and the word that tells it apart, and is named in full");
     assert_eq!(crate::tooltip(&m, &short, &BarTarget::Head(Head::Left)).map(|t| t.title), Some("Casualties Taken".to_owned()), "a shortened head gives its full name on hover");
@@ -883,7 +888,7 @@ fn paired_bars_too_narrow_for_both_figure_columns_move_the_figures_to_the_toolti
     }
     assert_eq!((shown_as(&m, &d.layout, "R0", "left"), shown_as(&m, &d.layout, "R0", "right")), (None, None));
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Side(RowKey::from("R0"), Side::Right)).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("1,010,000".into())), "{:?}", tip.rows);
+    assert!(tip.lines().iter().any(|r| r.value == TipValue::Figure("1,010,000".into())), "{:?}", tip.lines());
     let wide = draw(&kit, &m, None, &BarsState::default(), Rect::new(0.0, 0.0, 560.0, 60.0));
     assert_eq!(shown_as(&m, &wide.layout, "R0", "right"), Some(Shown::Exact), "with room the figures sit beside the bars");
 }
