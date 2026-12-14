@@ -22,7 +22,7 @@ pub enum WheelUnit {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Step {
-    App(Box<AppEvent>),
+    App(#[serde(deserialize_with = "app_event")] Box<AppEvent>),
     Frames { count: u32, dt: f64 },
     Wait(u64),
     Settle,
@@ -78,6 +78,10 @@ pub enum Step {
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64, #[serde(default)] hover: Vec<[f32; 2]> },
     StartupReport { name: String },
     Catalogue(PathBuf),
+}
+
+fn app_event<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Box<AppEvent>, D::Error> {
+    AppEvent::from_json(serde_json::Value::deserialize(deserializer)?).map(Box::new).map_err(serde::de::Error::custom)
 }
 
 pub fn down(at: egui::Pos2) -> Vec<egui::Event> {
@@ -319,6 +323,15 @@ fn pointer_button(button: Option<Press>) -> egui::PointerButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_step_reads_its_event_and_names_one_it_does_not_know() {
+        let steps = parse(r#"[{"app": {"Tick": 0.5}}, {"app": "RetryArt"}, {"app": {"Room": [3, 4]}}, {"frames": {"count": 2, "dt": 0.25}}]"#).unwrap();
+        let events = [AppEvent::Tick(0.5), AppEvent::RetryArt, AppEvent::Room([3, 4])].map(|event| Step::App(Box::new(event)));
+        assert_eq!(steps, [events.as_slice(), &[Step::Frames { count: 2, dt: 0.25 }]].concat());
+        let refused = parse(r#"[{"app": "NoSuchEvent"}]"#).unwrap_err();
+        assert!(refused.contains("unknown variant `NoSuchEvent`"), "{refused}");
+    }
 
     #[test]
     fn fixture_and_fault_steps_require_an_explicit_data_folder() {

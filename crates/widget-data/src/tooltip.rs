@@ -83,6 +83,7 @@ pub enum Click {
     Detail,
     Hide,
     Show,
+    Columns,
 }
 
 impl Click {
@@ -92,6 +93,7 @@ impl Click {
             Intent::Drill(into) if into.view.as_ref().is_some_and(|sibling| sibling.hour.is_none()) => Some(Click::OverTime),
             Intent::Drill(_) => Some(Click::Drill),
             Intent::OpenDetail(_) => Some(Click::Detail),
+            Intent::ChooseColumns => Some(Click::Columns),
             _ => None,
         }
     }
@@ -103,6 +105,7 @@ impl Click {
             Click::Detail => "Open Details",
             Click::Hide => "Hide Series",
             Click::Show => "Show Series",
+            Click::Columns => "Choose Columns",
         }
     }
 }

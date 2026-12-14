@@ -237,7 +237,7 @@ impl HeldFrame {
         let mut batch = reader.batch(&generation);
         batch.follow(recording::Follow::Own);
         let asked = batch.table_changes(&from, &to, &query_watched);
-        let changes = batch.run(None).take(asked).map_err(refused)?;
+        let changes = recording::run_inline(|| batch.run(None)).take(asked).map_err(refused)?;
         let branch = changes.branch();
         let same_branch = self.branch.is_none_or(|held| held == branch);
         self.branch = Some(branch);
@@ -318,7 +318,7 @@ fn load_tables(reader: &Reader, line: &Line, hour: i32, needed: &[Recorded], hel
     let mut batch = reader.batch(&generation);
     batch.follow(recording::Follow::Own);
     let asked = batch.rows(&at, &tables);
-    let rows = batch.run(None).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
+    let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
     scoped::merge(&mut held.frame, &missing, rows.frame());
     held.branch = Some(held.frame.branch);
     held.loaded.extend(missing.into_iter().map(|table| (table, table_full_mask(table))));
@@ -346,7 +346,7 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
             let mut batch = reader.batch(&generation);
             batch.follow(recording::Follow::Own);
             let asked = batch.rows(&at, &tables);
-            let rows = batch.run(None).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
+            let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
             scoped::merge(frame, needed, rows.frame());
             for &table in needed {
                 let full = table_full_mask(table);
@@ -438,14 +438,16 @@ impl ScriptedSource for OnLine {
             dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
         };
         let mut guard = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = match &mut *guard {
-            Some(held) => {
-                held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-                held
-            }
-            slot => slot.insert(HeldFrame::unread(self.reader.revision(), hour)),
-        };
-        expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+        recording::run_inline(|| {
+            let held = match &mut *guard {
+                Some(held) => {
+                    held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+                    held
+                }
+                slot => slot.insert(HeldFrame::unread(self.reader.revision(), hour)),
+            };
+            expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+        })
     }
 }
 
@@ -481,5 +483,108 @@ mod tests {
         let mut seen = Vec::new();
         record_seen_inputs(&mut seen, &slot_inputs);
         assert_eq!(seen, vec![(countries, slot_read.fields)]);
+    }
+
+    #[test]
+    fn load_tables_runs_reader_batches_inline_to_prevent_rayon_mutex_deadlock() {
+        use std::ops::{Range, RangeInclusive};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::thread::ThreadId;
+
+        use recording::source::{Changes, Chunks, Epoch, EpochEntry, EpochParts, Lexicon, LogRows, Plane, Refresh, RunInfo, Segment, Source, TableInfo, YearPage, state_fields};
+        use recording::{Carry, ColumnId, Facts, Kind, Limits, Revision, RunId, Standing};
+        use replay_data::scope::CaptureMode;
+
+        struct SpySource {
+            facts: Facts,
+            runs: Vec<RunInfo>,
+            caller: ThreadId,
+            calls: AtomicUsize,
+            off_thread: AtomicBool,
+        }
+
+        impl Source for SpySource {
+            fn revision(&self) -> Revision {
+                Revision { number: 1, length: 0, root: [0; 16] }
+            }
+            fn facts(&self) -> &Facts {
+                &self.facts
+            }
+            fn runs(&self) -> &[RunInfo] {
+                &self.runs
+            }
+            fn year(&self, _: RunId, _: ColumnId, _: u32) -> io::Result<YearPage> {
+                Ok(YearPage { epochs: vec![EpochEntry { first: 1, last: 10, closed: true, keys: 1, changes: 0, parts: EpochParts::default() }] })
+            }
+            fn epoch(&self, _: RunId, _: ColumnId, _: &EpochEntry, _: Chunks) -> io::Result<Epoch> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if std::thread::current().id() != self.caller {
+                    self.off_thread.store(true, Ordering::Relaxed);
+                }
+                Ok(Epoch { first: 1, last: 10, snapshot: Plane::new(Kind::I32), changes: Changes::new(Kind::I32) })
+            }
+            fn keys(&self, _: RunId, _: TableId) -> io::Result<Vec<recording::Key>> {
+                Ok(vec![0])
+            }
+            fn lexicon(&self, _: RunId) -> io::Result<Lexicon> {
+                Ok(Lexicon::default())
+            }
+            fn log(&self, _: RunId, _: TableId, _: Range<u64>) -> io::Result<LogRows> {
+                unreachable!()
+            }
+            fn births(&self, _: RunId, _: TableId, _: RangeInclusive<i32>) -> io::Result<Range<u64>> {
+                unreachable!()
+            }
+        }
+
+        let wanted = [Recorded::Countries, Recorded::CountryLinks, Recorded::States];
+        let mut tables: Vec<TableInfo> = wanted
+            .iter()
+            .map(|&rec| {
+                let schema = rec.schema();
+                let kinds = vec![Kind::I32; schema.len()];
+                let fields = state_fields(false, schema.len());
+                TableInfo {
+                    table: TableId::from(rec),
+                    title: Arc::from(format!("{rec:?}")),
+                    kinds,
+                    fields,
+                    owner: None,
+                    log: false,
+                    truncatable: false,
+                    capture: CaptureMode::Full,
+                    carry: Carry::None,
+                    added: Vec::new(),
+                    refresh: Refresh::Hourly,
+                    standing: vec![(1, Standing::Complete)],
+                    years: 1,
+                    refused: None,
+                }
+            })
+            .collect();
+        tables.sort_by_key(|t| t.table);
+        let run = RunInfo {
+            id: RunId(0),
+            first: 1,
+            last: 10,
+            live: false,
+            loaded: None,
+            segments: vec![Segment { first: 1, last: 10, gap_after: None }],
+            parent: None,
+            candidates: Vec::new(),
+            spool_branch: None,
+            tables,
+        };
+        let spy = Arc::new(SpySource { facts: Facts::default(), runs: vec![run], caller: std::thread::current().id(), calls: AtomicUsize::new(0), off_thread: AtomicBool::new(false) });
+        let reader = Reader::from_source(Arc::clone(&spy) as Arc<dyn Source>, Limits::default());
+        let line = reader.line(0, &recording::Choices::default()).unwrap();
+        let mut held = HeldFrame::unread(reader.revision(), 1);
+        let res = load_tables(&reader, &line, 1, &wanted, &mut held);
+        assert!(res.is_ok(), "load_tables failed: {res:?} (calls={})", spy.calls.load(Ordering::Relaxed));
+        assert!(spy.calls.load(Ordering::Relaxed) > 16, "wanted tables have enough lanes to trigger Rayon fan-out (calls={})", spy.calls.load(Ordering::Relaxed));
+        assert!(
+            !spy.off_thread.load(Ordering::Relaxed),
+            "scripted table loads run while holding OnLine::frame and must execute reader batches inline so they cannot deadlock Rayon workers waiting on that mutex"
+        );
     }
 }

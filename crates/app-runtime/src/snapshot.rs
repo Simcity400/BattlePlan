@@ -1,3 +1,4 @@
+use app_state::document::Document;
 use serde_json::{Value, json};
 
 use crate::shell::Shell;
@@ -108,8 +109,8 @@ pub fn snapshot(shell: &Shell) -> Value {
     let dashboard_parts: Vec<Value> = shell.dashboard.part_sources().iter().map(|(role, sources)| json!({ "role": role.0, "sources": sources })).collect();
     let area = shell.dashboard_area();
     let mut out = json!({
-        "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
-        "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
+        "app": app.snapshot().json().unwrap_or(Value::Null),
+        "documents": { "settings": app.settings().value().json().unwrap_or(Value::Null), "layouts": app.layouts().value().json().unwrap_or(Value::Null), "notes": app.notes().value().json().unwrap_or(Value::Null) },
         "map": { "showing": showing, "given": given, "refused": shell.map.refused, "layersRefused": shell.map.layers_refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed, "place": app.map_place().map(|place| format!("{place:?}")), "popoutDrawn": shell.popout_drawn, "fullScreen": shell.full_screen().map(|full| format!("{full:?}")) },
         "dashboard": { "area": [area.x0, area.y0, area.x1, area.y1], "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "turning": shell.dashboard.turn_counts(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "failedSeen": shell.dashboard.failed,

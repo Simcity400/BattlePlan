@@ -46,7 +46,7 @@ pub fn axis_key(i: usize) -> AxisKey {
     AxisKey(Key::of(("bars-axis", i)))
 }
 
-pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let spec = &model.spec.0;
     if l.visible.is_empty() {
         let said = Nothing::of(spec.empty.as_ref(), spec.top.is_some());
@@ -58,6 +58,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     let rows_bottom = l.rows_end();
     out.group(Key::of(("bars", "chrome")), l.chrome, |out| chrome(model, l, cx, out));
+    head_cue(l, state, cx, out);
 
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom));
     out.b.set_clip(clip);
@@ -224,9 +225,6 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         if let Some((x, d)) = head.arrow {
             sort_arrow(out, key, Point::new(x, mid), d == Direction::Descending, cx);
         }
-        if let Some((x, d)) = head.cue {
-            sort_cue(out, key.child("cue"), Point::new(x, mid), d == Direction::Descending, head.ink, cx);
-        }
         let mut node = Node::new(key.child("node"), Role::ColumnHeader, head.rect).name(head.name.clone());
         if let Some(which) = head.head {
             out.area(BarTarget::Head(which), head.rect);
@@ -242,13 +240,14 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     out.b.rect(Key::of(("bars", "head-rule")), Rect::new(h.x0, h.y1 - cx.hairline(), h.x1, h.y1), &RectStyle::fill(cx.ink(st.head_rule)));
 }
 
-fn sort_cue(out: &mut Out<BarTarget>, key: Key, at: Point, down: bool, ink: scene_marks::Color, cx: &Ctx<'_>) {
-    let s = cx.styles.table.chevron_size;
-    let half = f32::midpoint(s, 0.0);
-    let (tip, back) = if down { (at.y + half, at.y - half) } else { (at.y - half, at.y + half) };
-    let w = cx.hairline() + f32::midpoint(cx.hairline(), 0.0);
-    out.b.line(key.child("a"), (Point::new(at.x - s, back), Point::new(at.x, tip)), w, ink);
-    out.b.line(key.child("b"), (Point::new(at.x, tip), Point::new(at.x + s, back)), w, ink);
+fn head_cue(l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+    let (Some(h), Some(BarTarget::Head(hovered))) = (l.head_rect, &state.list.hover) else { return };
+    let band = Rect::new(h.x0, (h.y1 - cx.styles.bars.head_height).max(h.y0), h.x1, h.y1);
+    for (k, head) in l.heads.iter().enumerate().filter(|(_, head)| head.head == Some(*hovered)) {
+        if let Some((x, d)) = head.cue {
+            widget_core::paint::sort_cue(out, Key::of(("bars", "head cue", k)), Point::new(x, f32::midpoint(band.y0, band.y1)), d == Direction::Descending, cx);
+        }
+    }
 }
 
 fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>) {

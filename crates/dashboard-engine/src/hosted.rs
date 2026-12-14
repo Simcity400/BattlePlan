@@ -234,6 +234,10 @@ pub trait Hosted: Send {
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool;
 
+    fn style_stale(&self, _cx: &Ctx<'_>) -> bool {
+        false
+    }
+
     fn probe(&mut self, probe: &Ctx<'_>, live: &Ctx<'_>) -> Vec<scene_marks::Painted>;
 
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool;

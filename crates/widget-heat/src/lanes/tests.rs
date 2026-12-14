@@ -1462,6 +1462,7 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     let top = scored(140, false);
     let d = draw::<HeatLanes>(&kit, &top, None, &LanesState::default(), body(640.0, 260.0));
     assert!(d.layout.detail.is_none(), "the top level draws no detail");
+    assert!(d.layout.visible.iter().find(|l| l.key == RowKey::from("10")).is_some_and(|l| l.cue.as_ref().is_some_and(|(_, t, _)| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == widget_core::paint::DRILL_CUE)), "a lane that drills shows the cue at rest");
     let rect = d.layout.lane_rect(&top, &RowKey::from("10")).unwrap();
     let hit = Some(Hit { target: LaneTarget::Lane(RowKey::from("10")), rect, local: Point::new(0.0, 0.0) });
     let mut state = LanesState::default();

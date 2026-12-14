@@ -148,6 +148,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, &head_clips, cx, out));
     if let Some(h) = l.head {
         column_grips(model, l, state, &head_clips, cx, out);
+        head_cue(model, l, state, h, &head_clips, cx, out);
         subject_tools(model, l, state, h, &head_clips, cx, out);
     }
     if let Some(more) = &l.more {
@@ -166,6 +167,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         slots[i] = out.moving(Moving { key: Key::of(("table", "line", &p.id)), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity });
     }
     let ranked = |p: &Placed| l.fit.rank_w > 0.0 && !p.ghost && p.kind == PlacedKind::Row && p.level == 1 && p.rank > 0;
+    let sorted = |p: &Placed| l.sort.is_some() && !p.ghost && p.kind == PlacedKind::Row && p.level == 1;
     let below = (l.extent <= l.viewport).then_some(l.extent);
     let bars = &cx.styles.bars;
     if l.fit.rank_w > 0.0 {
@@ -175,13 +177,18 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     for i in paint {
         let p = &l.placed[i];
         let base = Key::of(("table", "line", &p.id));
-        let cue = ranked(p).then(|| {
+        let cue = sorted(p).then(|| {
             let (up, down) = (base.child("up"), base.child("down"));
             let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
             let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
-            let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
+            if ranked(p) {
+                let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
+            } else {
+                let place = u32::try_from(p.line).unwrap_or(u32::MAX).saturating_add(1);
+                out.ordered(Ranked { row: base, with: (None, None), place, enter: None, leave: None, up, down, tie });
+            }
             (up, down)
-        });
+        }).filter(|_| ranked(p));
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
         if let Some(rect) = p.selected.filter(|_| !p.ghost) {
@@ -283,9 +290,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             }
             if let Some(d) = head.sorted {
                 widget_core::paint::sort_arrow(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
-            } else if let Some(d) = head.rest {
-                let ink = cx.ink(st.tertiary_mark);
-                widget_core::paint::sort_arrow_inked(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, ink, cx);
             }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 let y = parts_y.map_or(h.y1 - t.descent - cx.hairline(), |top| baseline(top, parts_h, t));
@@ -357,6 +361,19 @@ fn column_grips(model: &TableModel, l: &TableLayout, state: &TableState, clips: 
         let rect = Rect::from_size((x - width).round(), y, width, height);
         out.b.rect(Key::of(("table", "divider", pane, head.column)), rect, &RectStyle::fill(cx.ink(role)));
     }
+}
+
+fn head_cue(model: &TableModel, l: &TableLayout, state: &TableState, h: Rect, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let Some(TableTarget::Head(hovered)) = &state.list.hover else { return };
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.columns()[head.column].key == *hovered) {
+        let Some(d) = head.cue else { continue };
+        let pane = i / l.fit.cols.len().max(1);
+        let clip = clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
+        out.b.set_clip(clip);
+        let key = Key::of(("table", "head cue", pane, head.column));
+        widget_core::paint::sort_cue(out, key, Point::new(head.arrow_x, f32::midpoint(h.y0, h.y1)), d == widget_core::value::Direction::Descending, cx);
+    }
+    out.b.set_clip(ClipId::WIDGET);
 }
 
 fn pane_title(model: &TableModel, p: &crate::layout::PaneGeo, row: (f32, f32), end: Option<f32>, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
