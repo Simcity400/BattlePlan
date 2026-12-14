@@ -189,7 +189,8 @@ impl Cache {
             hash.update((text.len() as u64).to_le_bytes());
             hash.update(text.as_bytes());
         }
-        Ok(format!("{:x}", hash.finalize()))
+        let bytes: [u8; 32] = hash.finalize().into();
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
     pub fn get(
         &self,

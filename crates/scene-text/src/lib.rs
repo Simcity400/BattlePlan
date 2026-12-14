@@ -595,7 +595,7 @@ impl Inner {
         let key = (face, weight.round() as u16);
         let fonts = &self.fonts;
         self.instances.entry(key).or_insert_with(|| {
-            ShaperInstance::from_variations(&fonts.faces[usize::from(face)].font(), [Variation { tag: Tag::new(b"wght"), value: weight }])
+            ShaperInstance::from_variations(&fonts.faces[usize::from(face)].shaping_font(), [Variation { tag: Tag::new(b"wght"), value: weight }])
         });
         Some(key)
     }
@@ -615,7 +615,7 @@ impl Inner {
         let out = {
             let instance = instance_key.and_then(|k| self.instances.get(&k));
             let f = &self.fonts.faces[usize::from(face)];
-            let font = f.font();
+            let font = f.shaping_font();
             let shaper = f.shaper.shaper(&font).instance(instance).build();
             shaper.shape(buffer, ShapeOptions::new().features(&features))
         };

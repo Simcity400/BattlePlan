@@ -106,7 +106,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
-x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
+x11rb = { version = "0.14.0", default-features = false, features = ["xtest"] }
 
 [dev-dependencies]
 app-update.workspace = true
@@ -168,6 +168,7 @@ replay-files = { workspace = true, features = ["recording"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
+unify-syn = { workspace = true }
 viewer-playback = { workspace = true, features = ["test-support"] }
 viewer-scene-base = { workspace = true, features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }
