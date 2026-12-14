@@ -68,9 +68,11 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, beside: &Be
                 let by_type = || Value::NotApplicable(Reason::new(BY_TYPE).expect("fixed reason"));
                 let slot = origin_of(row);
                 let twice = name_of(row).is_some_and(|design| named_twice.get(&(parent.to_owned(), design)).is_some_and(|&n| n > 1));
-                let who = match slot.filter(|_| twice) {
-                    Some(slot) => who.sub(labels.who(slot).0),
-                    None => who,
+                let id = || key.rsplit_once("/v#").map_or_else(String::new, |(_, id)| format!("#{id}"));
+                let who = match (twice, slot) {
+                    (true, Some(slot)) => who.sub(labels.who(slot).0),
+                    (true, None) => who.sub(TextValue::from_option(Some(&id()), Reason::new(NO_NAME).expect("fixed reason"))),
+                    (false, _) => who,
                 };
                 let tips = slot.map(|slot| TipLine::text(ORIGIN.label, labels.who(slot).0)).into_iter().collect();
                 b.row(key).who(first, who).value(held, read(row, stored)).value(made, read(row, produced)).value(needed, by_type()).value(left, by_type()).parent(parent).tips(tips);

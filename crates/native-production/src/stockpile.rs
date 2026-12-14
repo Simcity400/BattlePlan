@@ -37,7 +37,7 @@ const COLUMNS: [ColumnSpec; 7] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE, OR
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 8,
+    version: 9,
     title: "Equipment stockpile",
     shape: Shape::Table,
     key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named by its design name, else its own equipment's name, else its type's name, and listed only while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
@@ -642,7 +642,7 @@ impl Stockpile {
                     self.shown.set(
                         (country_slot, token, Some(variant)),
                         RowKey::new(format!("{type_key}/v#{variant}")),
-                        vec![if matches!(shown.name, TextValue::Known(_)) { shown.name_cell() } else { Cell::Text(self.equipment_name(&lexical, &archetypes, variant).unwrap_or_else(|| name.clone())) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
+                        vec![if matches!(&shown.name, TextValue::Known(own) if Some(own.as_str()) != name.text().map(|t| t.as_str())) { shown.name_cell() } else { Cell::Text(self.equipment_name(&lexical, &archetypes, variant).unwrap_or_else(|| name.clone())) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
                     );
                 }
             }
