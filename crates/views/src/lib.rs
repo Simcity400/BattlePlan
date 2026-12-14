@@ -91,7 +91,7 @@ pub const LANE_ROWS: &str = "Regions";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Side {
     Read(Arc<State>),
-    Without(Arc<str>),
+    Without(widget_data::missing::Missing),
 }
 
 impl Side {
@@ -115,7 +115,7 @@ impl Side {
 #[derive(Clone, Debug)]
 pub enum WindowSide {
     Read(Slice),
-    Without(Arc<str>),
+    Without(widget_data::missing::Missing),
 }
 
 impl WindowSide {

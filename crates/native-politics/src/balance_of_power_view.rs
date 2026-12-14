@@ -75,7 +75,7 @@ fn ranges_missing(model: &TimeChartModel, beside: &Beside<'_>, first: i32, hour:
                 return MarkerSet::default();
             };
             match labels.table.cell(row, col) {
-                Cell::Text(TextValue::NotRecorded(why)) => series::without_marker_gap(first, hour, &Arc::from(why.as_str())),
+                Cell::Text(TextValue::NotRecorded(why)) => series::without_marker_gap(first, hour, why.as_str()),
                 _ => MarkerSet::default(),
             }
         }

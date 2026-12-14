@@ -481,7 +481,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     assert_eq!((model.keys().count(), model.spec().months.and_then(|m| m.quiet)), (0, Some((jan, feb))), "a country whose every month was read as zero draws no part and tells the chart its months were read, so its Total is a real zero, never Not Recorded");
     assert_eq!(model.spec().empty.as_ref().map(|e| (e.label(), e.why().map(|why| why.as_str()))), Some(("No Military Factory Spending", Some("Korr Republic spent no military factory output in these months"))), "and its empty state says what the recording establishes, naming the country");
 
-    let without = [holders, Side::Without(Arc::from("production.spending-month-totals is not in this recording"))];
+    let without = [holders, Side::Without("production.spending-month-totals is not in this recording".into())];
     let beside = Beside::new(FACTORY_MONTHS.beside(), &without);
     assert_eq!((factory.project)(&options(&FACTORY_MONTHS, air), &slice, &beside, hour).err(), Some(views::not_recorded("production.spending-month-totals is not in this recording")), "a recording made before the month totals refuses the chart by name");
 }

@@ -68,11 +68,11 @@ pub fn most_produced_of(country: &str, designs: &State, beside: &Beside<'_>) -> 
     Ok(Followed::Row(made.into_iter().take(LEADING).map(|(.., key)| key.to_owned()).collect()))
 }
 
-fn read<'s>(beside: &Beside<'s>, dataset: &dataset::Descriptor) -> Result<&'s State, String> {
+fn read<'s>(beside: &Beside<'s>, dataset: &dataset::Descriptor) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(dataset) {
-        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.to_string())),
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(NOT_READ.to_owned()),
+        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.clone())),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(NOT_READ.into()),
     }
 }
 
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(most_produced_of("KQB", &designs(), &beside), Ok(Followed::Absent(widget_data::body::Why::sentence(NO_PAIR))), "one produced design is not a comparison");
         assert_eq!(most_produced_of("KQC", &designs(), &beside), Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_PRODUCED))), "a country that produced nothing says so");
         assert_eq!(most_produced_of("KQA", &designs(), &Beside::NONE), Ok(Followed::Row(Vec::new())), "without what was produced nothing is guessed");
-        let without = [Side::Without(Arc::from("This recording was made before the recorder kept production by design"))];
+        let without = [Side::Without("This recording was made before the recorder kept production by design".into())];
         assert_eq!(most_produced_of("KQA", &designs(), &Beside::new(&reads, &without)), Ok(Followed::Row(Vec::new())));
 
         let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();

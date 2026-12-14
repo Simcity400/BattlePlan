@@ -69,18 +69,18 @@ pub const THEATRES_OPTION: OptionSpec = OptionSpec { name: "theatres", label: "A
 const UNNAMED: &str = "The air theatre's name is not recorded";
 const NO_THEATRE_REGIONS: &str = "This view reads no regions of the air theatres (air.theatre-regions).";
 
-pub fn regions_of_chosen(options: &Options, beside: &Beside<'_>) -> Result<Option<BTreeSet<u32>>, String> {
+pub fn regions_of_chosen(options: &Options, beside: &Beside<'_>) -> Result<Option<BTreeSet<u32>>, widget_data::missing::Missing> {
     let chosen: BTreeSet<u64> = options.rows(THEATRES_OPTION.name).iter().filter_map(|key| key.parse::<u64>().ok()).collect();
     if chosen.is_empty() {
         return Ok(None);
     }
     let state = match beside.of(&THEATRE_REGIONS) {
-        None => return Err(NO_THEATRE_REGIONS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
+        None => return Err(NO_THEATRE_REGIONS.into()),
+        Some(Side::Without(why)) => return Err(why.clone()),
         Some(Side::Read(state)) => state,
     };
     if let Some(why) = &state.missing {
-        return Err(why.to_string());
+        return Err(why.clone());
     }
     Ok(Some(
         state

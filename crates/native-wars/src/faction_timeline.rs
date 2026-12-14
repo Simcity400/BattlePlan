@@ -84,9 +84,9 @@ fn faction_labels(beside: &Beside<'_>) -> (Labels, BTreeMap<u64, Vec<(i32, TextV
     match beside.of(&FACTION_NAMES) {
         Some(Side::Read(names)) => (Labels::read(names), name_runs(names), names.missing.as_ref().map(Arc::from)),
         Some(Side::Without(why)) => (
-            Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
+            Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), why.clone()))),
             BTreeMap::new(),
-            Some(Arc::clone(why)),
+            Some(Arc::from(why)),
         ),
         None => (
             Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),

@@ -288,5 +288,10 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert_eq!(in_theatre(0, "1").unwrap(), ["8"], "only the regions of the chosen theatres are drawn");
     assert_eq!(in_theatre(1, "1").unwrap(), ["7"]);
     assert!(in_theatre(2, "1").unwrap_err().to_string().contains("The regions of the air theatres are"), "a theatre filter the recording cannot answer refuses the view, naming why");
+    let read_in_part = widget_data::missing::Missing::part("The regions of the air theatres were read in part at this hour");
+    let sides = with_channels(vec![Side::Read(countries(&[(4, "KQA", "Zedland", Paint::Series(3))])), Side::Read(Arc::new(State::new(Table::new(vec![Column::new("name", "Region")])))), Side::Read(Arc::new(named[&0].clone())), Side::Without(read_in_part.clone())]);
+    let theatre = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("theatres".to_owned(), OptionValue::Rows(vec![Arc::from("1")]))]).unwrap();
+    let refused = statistics_view::project(&theatre, &by_hour[&0], &Population::default(), &Beside::new(DEFAULT.beside(), &sides), 0).unwrap_err();
+    assert_eq!(refused.recorded_reason(), Some(&read_in_part), "theatre membership read in part refuses the view in part, never whole");
     assert_eq!(statistics_view::project(&opts, &by_hour[&0], &Population::default(), &beside, 0).unwrap().rows.len(), 2, "with no theatre chosen every region is drawn");
 }

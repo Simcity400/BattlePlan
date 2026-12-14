@@ -212,10 +212,10 @@ pub fn table_at(store: &mut dyn Reads, instance: &Instance, hour: i32) -> Result
     let names = names_for(instance.descriptor);
     let side = match store.ask(&names.instance(names.defaults()), &request(hour, 0, None)) {
         Found::Reading { content: Content::Table(held), .. } => Side::Read(held),
-        Found::Nothing => Side::Without(Arc::from(format!("{} was not recorded at this hour.", names.name))),
-        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::NotUpToDate(why) => Side::Without(Arc::from(why)),
-        Found::Gap(gap) => Side::Without(gap.reason),
-        Found::Outside | Found::Reading { .. } => Side::Without(Arc::from(format!("{} gave no table at this hour.", names.name))),
+        Found::Nothing => Side::Without(format!("{} was not recorded at this hour.", names.name).into()),
+        Found::Failed(why) | Found::NotOverTime(why) | Found::NotShown(why) | Found::NotUpToDate(why) => Side::Without(why.into()),
+        Found::Gap(gap) => Side::Without(gap.reason.into()),
+        Found::Outside | Found::Reading { .. } => Side::Without(format!("{} gave no table at this hour.", names.name).into()),
     };
     let named = views::series::label_every_row(&state, &Beside::new(&[views::Read { dataset: names, params: &[] }], &[side]));
     store.shown(instance, &named)?;

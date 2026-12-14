@@ -60,11 +60,11 @@ pub const TEMPLATES_OPTION: OptionSpec = OptionSpec { name: "templates", label: 
 
 const READS: &[Read] = &[Read { dataset: &STAT_PANELS, params: &[] }, Read { dataset: &TEMPLATES, params: &[] }, Read { dataset: &COUNTRIES, params: &[] }];
 
-fn read<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
+fn read<'s>(beside: &Beside<'s>) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(&TEMPLATES) {
-        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.to_string())),
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(NOT_READ.to_owned()),
+        Some(Side::Read(state)) => state.missing.as_ref().map_or(Ok(state.as_ref()), |why| Err(why.clone())),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(NOT_READ.into()),
     }
 }
 
@@ -191,7 +191,7 @@ mod tests {
     }
 
     fn project() -> widget_data::model::Valid<TableModel> {
-        let sides = [Side::Read(Arc::new(templates())), Side::Without(Arc::from("no countries"))];
+        let sides = [Side::Read(Arc::new(templates())), Side::Without("no countries".into())];
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let picked = ["101", "202", "303", "404"].map(Arc::from).to_vec();
         let options = DEFAULT.options([(TEMPLATES_OPTION.name.to_owned(), OptionValue::Rows(picked))]).unwrap();
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_FIELDED))), "a country fielding none says so rather than guessing");
         let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();
         assert_eq!(DEFAULT.prompt(&followed), None, "with a country followed the body does not ask");
-        let sides = [Side::Read(Arc::new(rostered())), Side::Without(Arc::from("no countries"))];
+        let sides = [Side::Read(Arc::new(rostered())), Side::Without("no countries".into())];
         let beside = Beside::new(DEFAULT.beside(), &sides);
         let Program::Stamped(views::Stamped::Table(f)) = DEFAULT.program else { panic!("a table view") };
         let model = f(&followed, &panels(), &Population::default(), &beside, 0).unwrap();

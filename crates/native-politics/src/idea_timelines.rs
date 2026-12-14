@@ -79,16 +79,16 @@ enum Shown {
 
 pub(crate) struct Names<'a> {
     state: Option<&'a State>,
-    why: Option<String>,
+    why: Option<widget_data::missing::Missing>,
 }
 
 impl<'a> Names<'a> {
     pub(crate) fn of(beside: &'a Beside<'_>) -> Names<'a> {
         match beside.of(&NAMES) {
             Some(Side::Read(state)) if state.missing.is_none() => Names { state: Some(state.as_ref()), why: None },
-            Some(Side::Read(state)) => Names { state: None, why: state.missing.as_deref().map(str::to_owned) },
-            Some(Side::Without(why)) => Names { state: None, why: Some(why.to_string()) },
-            None => Names { state: None, why: Some(NOT_READ.to_owned()) },
+            Some(Side::Read(state)) => Names { state: None, why: state.missing.clone() },
+            Some(Side::Without(why)) => Names { state: None, why: Some(why.clone()) },
+            None => Names { state: None, why: Some(NOT_READ.into()) },
         }
     }
 
@@ -106,7 +106,7 @@ impl<'a> Names<'a> {
     }
 
     pub(crate) fn text(&self, tag: &str, idea: u32, character: Option<u32>, at: usize) -> TextValue {
-        let Some(state) = self.state else { return TextValue::NotRecorded(reason(self.why.as_deref().unwrap_or(NOT_READ))) };
+        let Some(state) = self.state else { return TextValue::NotRecorded(reason(self.why.as_ref().map_or(NOT_READ, |why| why.as_str()))) };
         match self.row(tag, idea, character).map(|row| state.table.cell(row, at)) {
             Some(Cell::Text(text)) => text.clone(),
             _ => TextValue::NotRecorded(reason(UNNAMED)),

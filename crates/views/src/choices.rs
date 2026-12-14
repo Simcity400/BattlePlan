@@ -53,14 +53,14 @@ fn spec(option: &OptionSpec) -> Result<&'static Choices, String> {
     option.kind.choices().ok_or_else(|| format!("The option {} is not a choice of the recording's rows", option.name))
 }
 
-fn rows<'s>(option: &OptionSpec, choices: &Choices, beside: &Beside<'s>) -> Result<&'s State, String> {
+fn rows<'s>(option: &OptionSpec, choices: &Choices, beside: &Beside<'s>) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(choices.dataset) {
         Some(Side::Read(state)) => match &state.missing {
-            Some(why) => Err(why.to_string()),
+            Some(why) => Err(why.clone()),
             None => Ok(state.as_ref()),
         },
-        Some(Side::Without(why)) => Err(why.to_string()),
-        None => Err(format!("This view takes its {} choices from {}, and it was not read", option.label.to_lowercase(), choices.dataset.name)),
+        Some(Side::Without(why)) => Err(why.clone()),
+        None => Err(format!("This view takes its {} choices from {}, and it was not read", option.label.to_lowercase(), choices.dataset.name).into()),
     }
 }
 

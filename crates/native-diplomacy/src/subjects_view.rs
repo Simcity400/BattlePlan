@@ -64,15 +64,15 @@ struct Overlord {
     former: usize,
 }
 
-fn chosen(options: &Options, beside: &Beside<'_>, labels: &Labels) -> Result<Option<BTreeSet<usize>>, String> {
+fn chosen(options: &Options, beside: &Beside<'_>, labels: &Labels) -> Result<Option<BTreeSet<usize>>, widget_data::missing::Missing> {
     let selected = options.countries(COUNTRIES.name);
     if selected.is_empty() {
         return Ok(None);
     }
     match beside.of(HOLDERS.dataset) {
-        None => return Err(NO_HOLDERS.to_owned()),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+        None => return Err(NO_HOLDERS.into()),
+        Some(Side::Without(why)) => return Err(why.clone()),
+        Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.clone().unwrap_or_else(|| UNREASONED.into())),
         Some(Side::Read(_)) => {}
     }
     let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;

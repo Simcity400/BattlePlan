@@ -97,7 +97,7 @@ impl Book {
     fn of(beside: &Beside<'_>) -> Self {
         match beside.of(&WAR_LABELS) {
             Some(Side::Read(state)) => Self::read(state),
-            Some(Side::Without(why)) => Self { wars: HashMap::new(), falls: HashMap::new(), missing: Some(Arc::clone(why)) },
+            Some(Side::Without(why)) => Self { wars: HashMap::new(), falls: HashMap::new(), missing: Some(Arc::from(why)) },
             None => Self { wars: HashMap::new(), falls: HashMap::new(), missing: Some(Arc::from(NO_LABELS)) },
         }
     }
