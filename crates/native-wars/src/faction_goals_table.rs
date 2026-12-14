@@ -17,7 +17,6 @@ pub fn named_absence(why: &str, options: &views::Options, beside: &views::Beside
     let name = || options.country(views::common::COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
     match why {
         NO_FACTION => name().map_or_else(|| why.to_owned(), |name| format!("{name} is in no faction at this date.")),
-        crate::war_choice::NOT_IN_A_LISTED_WAR => name().map_or_else(|| why.to_owned(), |name| format!("{name} has fought in no war up to this hour.")),
         _ => why.to_owned(),
     }
 }

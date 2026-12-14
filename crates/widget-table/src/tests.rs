@@ -1825,8 +1825,9 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
     let training = t.figure("training", "Training", Format::Progress).bars().id();
     let net = t.figure_as("net", "Net", Format::Integer, Kind::TwoWay).id();
     t.sort(net, Direction::Descending);
-    t.row("full").label(name, "Full").value(training, Value::known(Fixed::integer(1))).value(net, known(4));
-    t.row("most").label(name, "Most").value(training, Value::known(Fixed::new(81, 2).unwrap())).value(net, known(-2));
+    t.row("full").label(name, "Full").value(training, Value::known(Fixed::integer(100))).value(net, known(4));
+    t.row("most").label(name, "Most").value(training, Value::known(Fixed::integer(81))).value(net, known(-2));
+    t.row("some").label(name, "Some").value(training, Value::known(Fixed::integer(17))).value(net, known(1));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
     let fills = |key: &str, column: usize| {
@@ -1843,6 +1844,8 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
     assert_eq!(track(&full).x0, filled(&full).x0, "the fill starts at the track's left end");
     assert!((filled(&full).width() - track(&full).width()).abs() < 0.5, "100% fills the whole track");
     assert!((filled(&most).width() / track(&most).width() - 0.81).abs() < 0.02, "81% fills 81% of its track, whatever the other rows hold");
+    let some = fills("some", training.index());
+    assert!((filled(&some).width() / track(&some).width() - 0.17).abs() < 0.02, "a progress value is in points, as it prints: 17 fills 17% of the track, never the whole of it");
     assert_eq!(track(&full), Rect::new(track(&most).x0, track(&full).y0, track(&most).x1, track(&full).y1), "every row's track has one length");
     let rule = |key: &str| {
         let p = d.layout.placed(&RowKey::from(key)).unwrap();

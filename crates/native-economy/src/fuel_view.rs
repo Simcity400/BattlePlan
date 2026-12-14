@@ -4,7 +4,7 @@ use views::common::{COUNTRIES, COUNTRY};
 use views::series::{self, Axis, HOLDERS, LABELS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_data::model::{Paint, Valid};
-use widget_data::{Format, NumberFormat, TextValue, Value};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Who};
 use widget_models::time_chart::{Role, TimeChartModel};
 
@@ -92,7 +92,8 @@ fn day(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, ho
     let burned: Vec<&str> = RECEIVED.into_iter().chain([OUTGOING, REST]).collect();
     for (side, whole, keys, paint) in [(GAINED, fuel_day::GAINED, gained, Paint::Series(0)), (BURNED, fuel_day::BURNED, burned, Paint::Series(3))] {
         b.section(side, side);
-        let held: Vec<&str> = keys.into_iter().filter(|key| figure(key).measured().is_none_or(|amount| !amount.is_zero())).collect();
+        let used = |key: &str, amount: Fixed| if key == REST { amount.signum() > 0 } else { !amount.is_zero() };
+        let held: Vec<&str> = keys.into_iter().filter(|key| figure(key).measured().is_none_or(|amount| used(key, amount))).collect();
         for key in &held {
             b.row(&format!("{side}/{key}"), Who::new(TextValue::from_option(Some(label(key)), reason(NOT_A_VALUE)), paint), figure(key));
         }
