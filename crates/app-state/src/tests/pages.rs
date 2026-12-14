@@ -848,6 +848,9 @@ fn a_drill_added_as_a_widget_takes_the_first_free_slot_keeps_its_root_and_reload
     assert_eq!((added.view.clone(), added.options.clone(), added.time, added.title.as_deref(), added.root.clone()), (source.view.clone(), source.options.clone(), source.time, None, root.clone()), "same view, options and time, no title of ours, rooted at the drilled part");
     let derived = format!("{} \u{203a} Heavy Tank", catalogue().view(&source.view).unwrap().title);
     assert_eq!((&*pages.title(&added), pages.catalogue().named_title(&added).as_deref()), (derived.as_str(), Some(derived.as_str())), "its title is the view's and the drilled part's recorded name, looked up where shown");
+    let purpose = |kind: &str| Placement { root: vec![format!("y:{kind}"), "p:new".to_owned(), format!("n:{kind}"), "n:New Production".to_owned()], ..added.clone() };
+    let (medium, light) = (purpose("Medium Tank"), purpose("Light Tank"));
+    assert_eq!((&*pages.title(&medium), &*pages.title(&light)), (format!("{} \u{203a} Medium Tank \u{203a} New Production", catalogue().view(&source.view).unwrap().title).as_str(), format!("{} \u{203a} Light Tank \u{203a} New Production", catalogue().view(&source.view).unwrap().title).as_str()), "one purpose drilled under two types keeps each type in its title");
     let size = catalogue().default_cell(&source.view).unwrap();
     assert_eq!(added.cell, layout::first_free(&before, size.w, size.h), "the view's default size, in the first free slot, as every add");
     assert!(pages.placements().iter().find(|p| p.id == source.id).is_some_and(|p| p.root.is_empty()), "the source stays as it was");

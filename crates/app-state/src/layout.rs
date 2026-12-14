@@ -754,8 +754,9 @@ impl Layout {
     }
 }
 
-fn root_name(placement: &Placement) -> Option<&str> {
-    placement.root.iter().find_map(|step| step.strip_prefix(widget_data::drill::LABEL))
+fn root_name(placement: &Placement) -> Option<String> {
+    let names: Vec<&str> = placement.root.iter().filter_map(|step| step.strip_prefix(widget_data::drill::LABEL)).collect();
+    (!names.is_empty()).then(|| names.join(widget_data::frame::PATH_STEP))
 }
 
 impl Catalogue {
