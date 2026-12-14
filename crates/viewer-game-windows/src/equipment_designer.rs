@@ -1550,7 +1550,8 @@ fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &Resol
     };
     let mut composed: BTreeMap<usize, i64> = state.map_or_else(BTreeMap::new, |state| (0..stat_metadata().len()).map(|index| (index, designer_rules::designer_stat(subunit, index, equipment(state, index)))).collect());
     for (lane, &index) in VariantStatsRow::LANE_STATS.iter().enumerate() {
-        match lanes.and_then(|lanes| lanes[lane]) {
+        let overridden = state.and_then(|state| state.mission_stats.iter().find(|mission| mission.mask == 0)).and_then(|mission| mission.stats.iter().find(|entry| entry.index == index)).map(|entry| entry.value);
+        match lanes.and_then(|lanes| lanes[lane]).map(|value| overridden.unwrap_or(value)) {
             Some(value) => composed.insert(index as usize, designer_rules::designer_stat(subunit, index as usize, value)),
             None => composed.remove(&(index as usize)),
         };
