@@ -629,7 +629,7 @@ impl Stockpile {
                 if token == 0 {
                     continue;
                 }
-                let whole = acc.stock_missing.is_none() && acc.variants.values().all(|design| !design.stock_missing) && acc.variants.values().filter_map(|design| design.stock).sum::<i128>() == acc.stock_sum;
+                let whole = stock_refusal.is_none() && !blocked && acc.stock_missing.is_none() && acc.variants.values().all(|design| !design.stock_missing) && acc.variants.values().filter_map(|design| design.stock).sum::<i128>() == acc.stock_sum;
                 for (&variant, design) in acc.variants.iter().filter(|(_, design)| whole && design.active()) {
                     let figure = |sum: Option<i128>, missing: bool| match sum.filter(|_| !missing).and_then(|raw| Fixed::new(raw, 5).ok()) {
                         Some(value) => Cell::Value(Value::known(value)),
