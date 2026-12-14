@@ -24,15 +24,49 @@ impl Shot {
     }
 
     pub fn png_into<W: std::io::Write>(&self, out: W) -> std::io::Result<()> {
+        self.encode_png(out, None)
+    }
+
+    pub fn png_fast_into<W: std::io::Write>(&self, out: W) -> std::io::Result<()> {
+        self.encode_png(out, Some((png::Compression::Fastest, png::Filter::NoFilter)))
+    }
+
+    fn encode_png<W: std::io::Write>(&self, out: W, fast: Option<(png::Compression, png::Filter)>) -> std::io::Result<()> {
         use std::io::Write;
         let mut f = std::io::BufWriter::new(out);
         let mut e = png::Encoder::new(&mut f, self.width, self.height);
         e.set_color(png::ColorType::Rgba);
         e.set_depth(png::BitDepth::Eight);
+        if let Some((compression, filter)) = fast {
+            e.set_compression(compression);
+            e.set_filter(filter);
+        }
         let mut w = e.write_header().map_err(std::io::Error::other)?;
         w.write_image_data(&self.rgba).map_err(std::io::Error::other)?;
         w.finish().map_err(std::io::Error::other)?;
         f.flush()
+    }
+
+    pub fn from_padded_rows(width: u32, height: u32, stride: usize, bgra: bool, data: &[u8]) -> Shot {
+        let row_bytes = (width as usize) * 4;
+        let mut rgba = vec![0_u8; row_bytes * (height as usize)];
+        for (dst_row, src_row) in rgba.chunks_exact_mut(row_bytes).zip(data.chunks(stride).take(height as usize)) {
+            let src = &src_row[..row_bytes];
+            if bgra {
+                for (dst, px) in dst_row.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    dst[0] = px[2];
+                    dst[1] = px[1];
+                    dst[2] = px[0];
+                    dst[3] = u8::MAX;
+                }
+            } else {
+                dst_row.copy_from_slice(src);
+                for px in dst_row.chunks_exact_mut(4) {
+                    px[3] = u8::MAX;
+                }
+            }
+        }
+        Shot { width, height, rgba }
     }
 
     pub fn read_png(path: &Path) -> std::io::Result<Shot> {
@@ -103,4 +137,195 @@ pub fn text_gamma() -> (f32, f32) {
 
 pub fn look(tokens: &Tokens) -> Look {
     Look { backdrop: BackdropSpec::ambient(&tokens.backdrop(), tokens.glass_saturation), tier: GlassTier::Full, text_gamma: text_gamma(), glass: tokens.lens }
+}
+
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("shot.png");
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        Ok(())
+    })();
+    if let Err(error) = write_res {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("{}: {error}", path.display()));
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let replaced = if path.is_file() && std::fs::remove_file(path).is_ok() { std::fs::rename(&temp, path) } else { Err(error) };
+        if let Err(error) = replaced {
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!("{}: {error}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct PngSender {
+    tx: std::sync::mpsc::Sender<(std::path::PathBuf, Shot)>,
+    queued: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
+}
+
+impl PngSender {
+    pub fn send(&self, path: std::path::PathBuf, shot: Shot) -> Result<(), String> {
+        use std::sync::PoisonError;
+        self.queued.lock().unwrap_or_else(PoisonError::into_inner).push(path.clone());
+        self.tx.send((path, shot)).map_err(|_| "PNG encoder stopped".to_owned())
+    }
+}
+
+pub struct PngWriter {
+    tx: Option<PngSender>,
+    queued: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
+    completed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>,
+    errors: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, String>>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "PNG worker panicked".to_owned())
+}
+
+impl PngWriter {
+    pub fn new(threads: usize) -> Self {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex, PoisonError, mpsc};
+        let (tx, rx) = mpsc::channel::<(PathBuf, Shot)>();
+        let rx: Arc<Mutex<mpsc::Receiver<(PathBuf, Shot)>>> = Arc::new(Mutex::new(rx));
+        let queued: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let completed: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
+        let errors: Arc<Mutex<BTreeMap<PathBuf, String>>> = Arc::default();
+        let mut workers = Vec::with_capacity(threads.max(1));
+        for at in 0..threads.max(1) {
+            let (rx, completed, errors) = (Arc::clone(&rx), Arc::clone(&completed), Arc::clone(&errors));
+            if let Ok(handle) = std::thread::Builder::new().name(format!("battleplan png {at}")).spawn(move || {
+                let mut bytes = Vec::with_capacity(1 << 20);
+                loop {
+                    let next = rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                    let Ok((path, shot)) = next else { break };
+                    bytes.clear();
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        shot.png_fast_into(&mut bytes)
+                            .map_err(|error| error.to_string())
+                            .and_then(|()| write_atomic(&path, &bytes))
+                    }));
+                    match outcome {
+                        Ok(Ok(())) => {
+                            completed.lock().unwrap_or_else(PoisonError::into_inner).insert(path);
+                        }
+                        Ok(Err(why)) => {
+                            errors.lock().unwrap_or_else(PoisonError::into_inner).insert(path, why);
+                        }
+                        Err(payload) => {
+                            errors.lock().unwrap_or_else(PoisonError::into_inner).insert(path, format!("PNG worker panicked: {}", panic_message(payload.as_ref())));
+                        }
+                    }
+                }
+            }) {
+                workers.push(handle);
+            }
+        }
+        Self { tx: Some(PngSender { tx, queued: Arc::clone(&queued) }), queued, completed, errors, workers }
+    }
+
+    pub fn sender(&self) -> Option<PngSender> {
+        self.tx.clone()
+    }
+
+    pub fn finish(mut self) -> std::collections::BTreeMap<std::path::PathBuf, String> {
+        use std::sync::PoisonError;
+        self.tx.take();
+        let mut join_error: Option<String> = None;
+        for worker in self.workers.drain(..) {
+            if let Err(payload) = worker.join()
+                && join_error.is_none()
+            {
+                join_error = Some(format!("PNG worker panicked: {}", panic_message(payload.as_ref())));
+            }
+        }
+        let queued = std::mem::take(&mut *self.queued.lock().unwrap_or_else(PoisonError::into_inner));
+        let completed = self.completed.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut errors = std::mem::take(&mut *self.errors.lock().unwrap_or_else(PoisonError::into_inner));
+        for path in queued {
+            if !completed.contains(&path) && !errors.contains_key(&path) {
+                errors.insert(path, join_error.clone().unwrap_or_else(|| "PNG worker stopped before writing the picture".to_owned()));
+            }
+        }
+        errors
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Shot;
+
+    #[test]
+    fn fast_png_and_padded_rows_preserve_exact_pixels() {
+        let stride = 256;
+        let mut raw = vec![0x99_u8; stride * 2];
+        raw[0..8].copy_from_slice(&[10, 20, 30, 0, 40, 50, 60, 128]);
+        raw[stride..stride + 8].copy_from_slice(&[70, 80, 90, 1, 100, 110, 120, 255]);
+        let bgra = Shot::from_padded_rows(2, 2, stride, true, &raw);
+        assert_eq!(bgra.rgba, vec![30, 20, 10, 255, 60, 50, 40, 255, 90, 80, 70, 255, 120, 110, 100, 255]);
+        let rgba = Shot::from_padded_rows(2, 2, stride, false, &raw);
+        assert_eq!(rgba.rgba, vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]);
+
+        let mut encoded = Vec::new();
+        bgra.png_fast_into(&mut encoded).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&encoded));
+        let mut reader = decoder.read_info().unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        decoded.truncate(info.buffer_size());
+        assert_eq!((info.width, info.height), (2, 2));
+        assert_eq!(decoded, bgra.rgba);
+
+        let dir = std::env::temp_dir().join(format!("bp-png-writer-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = dir.join("nested").join("shot.png");
+        let bad = dir.join("nested").join("is-a-dir");
+        std::fs::create_dir_all(&bad).unwrap();
+        let writer = super::PngWriter::new(2);
+        let tx = writer.sender().unwrap();
+        tx.send(out.clone(), bgra.clone()).unwrap();
+        tx.send(bad.clone(), bgra.clone()).unwrap();
+        drop(tx);
+        let errors = writer.finish();
+        assert!(!errors.contains_key(&out), "good path succeeded: {errors:?}");
+        assert!(errors.contains_key(&bad), "directory target failed cleanly: {errors:?}");
+        let siblings: Vec<_> = std::fs::read_dir(dir.join("nested")).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
+        assert!(!siblings.iter().any(|n| n.to_string_lossy().ends_with(".tmp")), "no temp files left behind: {siblings:?}");
+        let disk = std::fs::read(&out).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&disk)).read_info().unwrap();
+        let mut roundtrip = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut roundtrip).unwrap();
+        roundtrip.truncate(info.buffer_size());
+        assert_eq!(roundtrip, bgra.rgba);
+
+        // Reconciliation: a queued path that never finishes (e.g. worker crash before completion) is reported as an error.
+        let writer = super::PngWriter::new(1);
+        let missing = dir.join("nested").join("never-finished.png");
+        writer.queued.lock().unwrap().push(missing.clone());
+        let errors = writer.finish();
+        assert!(errors.contains_key(&missing), "uncompleted queued path must be reported: {errors:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
