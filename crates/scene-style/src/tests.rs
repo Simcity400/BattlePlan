@@ -1381,6 +1381,14 @@ fn spring_step_preserves_zero_dt_and_lands_after_complete_decay() {
     assert_eq!(Spring::settling_in(0.4).step(moving, -3.0, 0.0), moving);
     let decayed = Spring::settling_in(1e-37).step(Follower { position: 0.0, velocity: 0.0 }, 40.0, 1.0 / 60.0);
     assert_eq!(decayed, Follower { position: 40.0, velocity: 0.0 }, "a spring that has fully decayed is on its target");
+    for target in [896.0_f32, 33_554.5, -1_024.25, 0.5] {
+        let short = Follower { position: f32::from_bits(target.to_bits() - 1), velocity: 0.0 };
+        let mut f = short;
+        for _ in 0..600 {
+            f = Spring::settling_in(0.4).step(f, target, 1.0 / 60.0);
+        }
+        assert_eq!(f, Follower { position: target, velocity: 0.0 }, "a spring one float short of {target} lands on it rather than resting a float away for ever");
+    }
 }
 
 #[test]
