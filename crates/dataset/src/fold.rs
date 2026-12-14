@@ -775,11 +775,6 @@ impl Holding {
         changed
     }
 
-    pub fn refusal(refused: &str) -> String {
-        let state = refused.strip_prefix(THIS_WAS).map_or(refused, str::trim_start);
-        format!("{COUNTRIES_ARE} {state}")
-    }
-
     pub fn keyed(&mut self, key: u128, alive: bool, changed: &mut BTreeSet<u32>) {
         if !alive {
             if let Ok(idx) = self.rows.binary_search(&key) {
