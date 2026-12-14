@@ -62,6 +62,9 @@ struct Line {
     ended: Option<u64>,
     completion: Option<ConstructionCompletion>,
     count_reset: i64,
+    built: i64,
+    repaired: i64,
+    levels_unknown: bool,
 }
 
 impl Line {
@@ -336,11 +339,21 @@ impl Totals {
                         .filter(|_| line.railway)
                         .and_then(|identity| identity.route_last),
                 ),
+                built_levels: counted(line, line.built),
+                repaired_levels: counted(line, line.repaired),
             }
         }))?;
         rows.sort_unstable_by_key(|row| row.line);
         self.shared.published(publication);
         Ok(rows)
+    }
+}
+
+fn counted(line: &Line, count: i64) -> Recorded<i64> {
+    if line.railway || line.levels_unknown {
+        Recorded::NotRecorded
+    } else {
+        Recorded::Value(count)
     }
 }
 
@@ -357,6 +370,16 @@ fn add(lines: &mut OutputMap<Line>, entry: &Entry, hour: i32) -> Result<(), &'st
         line.observe_identity(identity);
     }
     line.ended = None;
+    if let Some(levels) = entry.levels {
+        if line.railway {
+            return Err("construction level counts named a railway line");
+        }
+        line.levels_unknown |= levels.unknown;
+        let sum = |a: i64, b: u32| a.checked_add(i64::from(b)).ok_or("construction level count overflow");
+        line.built = sum(line.built, levels.built)?;
+        line.repaired = sum(line.repaired, levels.repaired)?;
+        return Ok(());
+    }
     if let Some(completion) = entry.completion {
         if completion.hour > hour
             || (completion.cancelled && !entry.railway)
@@ -648,18 +671,19 @@ mod tests {
             hour: 120,
             cancelled: false,
         };
-        for line in [LINE_B, LINE_A] {
-            add(
-                &mut lines,
-                &Entry {
-                    line,
-                    completion: Some(outcome),
-                    linked_completion: line == LINE_B,
-                    ..test_entry()
-                },
-                124,
-            )
-            .unwrap();
+        let counted = |line, built| Entry {
+            line,
+            levels: Some(crate::construction_ic::Levels { built, ..Default::default() }),
+            ..Entry::default()
+        };
+        let completed = |line| Entry {
+            line,
+            completion: Some(outcome),
+            linked_completion: line == LINE_B,
+            ..test_entry()
+        };
+        for entry in [completed(LINE_B), counted(LINE_A, 2), counted(LINE_B, 1), completed(LINE_A)] {
+            add(&mut lines, &entry, 124).unwrap();
         }
         let mut totals = Totals::default();
         totals.shared.lines = lines;
@@ -670,6 +694,20 @@ mod tests {
         let partner = rows.iter().find(|row| row.line == LINE_B).unwrap();
         assert!(!partner.exact);
         assert_eq!((partner.construction_raw, partner.ticks), (0, 0));
+        let built = |row: &ConstructionLineOutputRow| (row.built_levels.clone(), row.repaired_levels.clone());
+        assert_eq!(built(partner), (Recorded::Value(1), Recorded::Value(0)));
+        assert_eq!(built(rows.iter().find(|row| row.line == LINE_A).unwrap()), (Recorded::Value(2), Recorded::Value(0)));
+        let mut unknown = OutputMap::default();
+        add(&mut unknown, &counted(LINE_A, 1), 100).unwrap();
+        let unread = Entry { levels: Some(crate::construction_ic::Levels { unknown: true, ..Default::default() }), ..counted(LINE_A, 0) };
+        add(&mut unknown, &unread, 124).unwrap();
+        add(&mut unknown, &Entry { railway: true, ..entry(RAIL, 5) }, 124).unwrap();
+        assert!(add(&mut unknown, &Entry { railway: true, ..counted(RAIL, 1) }, 124).is_err());
+        let mut totals = Totals::default();
+        totals.shared.lines = unknown;
+        let rows = totals.rows(124, 100, &[], &[]).unwrap();
+        assert_eq!(built(&rows[0]), (Recorded::NotRecorded, Recorded::NotRecorded));
+        assert_eq!(built(&rows[1]), (Recorded::NotRecorded, Recorded::NotRecorded));
         let mut after_spend = Totals::default();
         add(
             &mut after_spend.shared.lines,

@@ -73,12 +73,22 @@ pub struct ConstructionLineOutputRow {
     pub target_country: Recorded<Option<u32>>,
     pub route_first: Recorded<Option<u32>>,
     pub route_last: Recorded<Option<u32>>,
+    pub built_levels: Recorded<i64>,
+    pub repaired_levels: Recorded<i64>,
 }
 typed_codec!(ConstructionLineOutputRow, 64, |row| row.line as u128, |key| Self { line: key as u64, ..Default::default() },
  { 0 => (railway): Bool, 1 => (construction_raw): I64, 2 => (repair_raw): I64, 3 => (bank_raw): I64, 4 => (instant_raw): I64, 5 => (carry_raw): I64, 6 => (ticks): I32, 7 => (since_hour): I32, 8 => (observed_since_creation): Bool, 9 => (linked): Bool, 10 => (ended): Bool, 11 => (exact): Bool, 12 => (repair_ticks): I32, 13 => (completion): Opaque, 14 => (count_reset): I64,
- 15 => (country): OptionalU32, 16 => (building_type): OptionalU32, 17 => (target_flags): OptionalU32, 18 => (target_location): OptionalU32, 19 => (target_state): OptionalU32, 20 => (target_country): OptionalU32, 21 => (route_first): OptionalU32, 22 => (route_last): OptionalU32 }, |row| {
+ 15 => (country): OptionalU32, 16 => (building_type): OptionalU32, 17 => (target_flags): OptionalU32, 18 => (target_location): OptionalU32, 19 => (target_state): OptionalU32, 20 => (target_country): OptionalU32, 21 => (route_first): OptionalU32, 22 => (route_last): OptionalU32,
+ 23 => (built_levels): I64, 24 => (repaired_levels): I64 }, |row| {
     if row.railway && matches!(row.count_reset, Recorded::Value(count) if count != 0) {
         return Err(invalid("railway output cannot contain a building count reset"));
+    }
+    let counted = |cell: &Recorded<i64>| matches!(cell, Recorded::Value(count) if *count != 0);
+    if row.railway && (counted(&row.built_levels) || counted(&row.repaired_levels)) {
+        return Err(invalid("railway output cannot contain building level counts"));
+    }
+    if [&row.built_levels, &row.repaired_levels].into_iter().any(|cell| matches!(cell, Recorded::Value(count) if *count < 0)) {
+        return Err(invalid("construction level counts cannot be negative"));
     }
     if let Recorded::Value(Some(completion)) = row.completion
         && (!row.ended || completion.hour < row.since_hour || (completion.cancelled && !row.railway))

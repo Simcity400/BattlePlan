@@ -66,7 +66,7 @@ const RAILWAY_LINE: [usize; 15] = columns::<RailwayConstructionRow, 15>([
     "remaining_cost",
     "route",
 ]);
-const OUTPUT: [usize; 23] = columns::<ConstructionLineOutputRow, 23>([
+const OUTPUT: [usize; 25] = columns::<ConstructionLineOutputRow, 25>([
     "railway",
     "construction_raw",
     "repair_raw",
@@ -90,6 +90,8 @@ const OUTPUT: [usize; 23] = columns::<ConstructionLineOutputRow, 23>([
     "target_country",
     "route_first",
     "route_last",
+    "built_levels",
+    "repaired_levels",
 ]);
 
 const READS: &[Read] = &[
@@ -186,11 +188,45 @@ enum Seen<'a> {
     Clear(&'a [Change], Option<i32>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Counted {
+    since: i32,
+    built: i64,
+    repaired: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tally {
+    since: Option<i32>,
+    base: (i64, i64),
+    now: (i64, i64),
+    unknown: bool,
+}
+
+impl Tally {
+    fn counted(&self) -> Option<Counted> {
+        let since = self.since.filter(|_| !self.unknown)?;
+        Some(Counted { since, built: self.base.0 + self.now.0, repaired: self.base.1 + self.now.1 })
+    }
+
+    fn observe(&mut self, output: &ConstructionLineOutputRow) {
+        let (Recorded::Value(built), Recorded::Value(repaired)) = (&output.built_levels, &output.repaired_levels) else {
+            self.unknown = true;
+            return;
+        };
+        if self.since.is_some_and(|since| since != output.since_hour) {
+            self.base = (self.base.0 + self.now.0, self.base.1 + self.now.1);
+        }
+        (self.since, self.now) = (Some(output.since_hour), (*built, *repaired));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Open {
     keys: Vec<Key>,
     remaining: i32,
     repair_levels: i32,
+    counted: Option<Counted>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +245,7 @@ struct Line {
     since: Option<i32>,
     restarted: bool,
     ended: Option<Ended>,
+    inferred: bool,
 }
 
 #[derive(Default)]
@@ -219,6 +256,7 @@ pub struct ConstructionProjects {
     dirty: HashSet<u64>,
     reread: bool,
     saved: HashMap<u64, Line>,
+    tallies: HashMap<u64, Tally>,
 }
 
 fn add(count: &mut i64, by: i64) {
@@ -309,7 +347,28 @@ fn cells(row: &P, out: &mut Rows) -> io::Result<Vec<Value>> {
         Value::Bool(row.observed_since_creation),
         Value::U8(row.output_reason),
         Value::OptionalI32(row.first_repair_tick),
+        wide(&row.left_unbuilt),
     ])
+}
+
+fn settle_counted(row: &mut P, open: &Open, now: Option<&BuildingConstructionRow>, was: Counted, is: Counted) -> Option<(u8, u8)> {
+    let (repair_left, new_left) = (open.repair_levels.max(0), open.remaining.max(0));
+    let built = (is.built - was.built).max(0);
+    let repaired = (is.repaired - was.repaired).max(0);
+    row.built_rises.clear();
+    row.repaired_rises.clear();
+    row.built += built;
+    row.repaired += repaired;
+    let Some(now) = now else {
+        let left = (i64::from(new_left) - built).max(0) + (i64::from(repair_left) - repaired).max(0);
+        if let Recorded::Value(unbuilt) = &mut row.left_unbuilt {
+            *unbuilt += left;
+        }
+        return Some((P::UNKNOWN_END, if left == 0 { P::NOTHING_LEFT } else { P::COMPLETION_NOT_RECORDED }));
+    };
+    add(&mut row.added_new, i64::from(now.amount.max(0)) - i64::from(new_left) + built);
+    add(&mut row.added_repair, i64::from(now.repair_levels.max(0)) - i64::from(repair_left) + repaired);
+    None
 }
 
 fn settle(row: &mut P, open: &Open, now: Option<&BuildingConstructionRow>, seen: Seen<'_>) -> Option<(u8, u8)> {
@@ -471,9 +530,10 @@ impl ConstructionProjects {
             );
         }
         let held = self.lines.remove(&id);
-        let (since, restarted, ended) = held.map_or((None, false, None), |line| (line.since, line.restarted, line.ended));
-        let open = Open { keys: Vec::new(), remaining: 0, repair_levels: 0 };
-        self.lines.insert(id, Line { row, open: Some(open), run: Some(hour), since, restarted, ended });
+        let (since, restarted, ended) = held.as_ref().map_or((None, false, None), |line| (line.since, line.restarted, line.ended));
+        let inferred = held.is_some_and(|line| line.inferred);
+        let open = Open { keys: Vec::new(), remaining: 0, repair_levels: 0, counted: None };
+        self.lines.insert(id, Line { row, open: Some(open), run: Some(hour), since, restarted, ended, inferred });
         self.dirty.insert(id);
     }
 
@@ -519,7 +579,18 @@ impl ConstructionProjects {
                 Seen::Clear(family.changes.get(&key).map_or(&[][..], Vec::as_slice), newcomers.get(&key).copied())
             };
             let now = present.get(&id);
-            let end = settle(&mut line.row, &held, now, seen);
+            let counted = self.tallies.get(&id).and_then(Tally::counted);
+            let end = match (held.counted, counted) {
+                (Some(was), Some(is)) if was.since == is.since => settle_counted(&mut line.row, &held, now, was, is),
+                _ => {
+                    line.inferred = true;
+                    line.row.left_unbuilt = Recorded::NotRecorded;
+                    settle(&mut line.row, &held, now, seen)
+                }
+            };
+            if let Some(open) = &mut line.open {
+                open.counted = counted;
+            }
             self.dirty.insert(id);
             match now {
                 Some(now) => Self::run(line, now.active_factories, now.amount, now.repair_levels, hour.hour),
@@ -548,9 +619,16 @@ impl ConstructionProjects {
                 output_reason: P::OUTPUT_NOT_RECORDED,
                 ..Default::default()
             };
+            let counted = self.tallies.get(&line.id).and_then(Tally::counted);
             self.first(line.id, row, hour.hour);
             let held = self.lines.get_mut(&line.id).expect("first");
-            held.open = Some(Open { keys: vec![key], remaining: line.amount, repair_levels: line.repair_levels });
+            if let Some(counted) = counted.filter(|_| !held.inferred) {
+                (held.row.built, held.row.repaired) = (counted.built, counted.repaired);
+            } else {
+                held.inferred = true;
+                held.row.left_unbuilt = Recorded::NotRecorded;
+            }
+            held.open = Some(Open { keys: vec![key], remaining: line.amount, repair_levels: line.repair_levels, counted });
             Self::run(held, line.active_factories, line.amount, line.repair_levels, hour.hour);
         }
         self.families[0] = Family { changes: HashMap::new(), lost: !BUILDINGS.iter().all(|&(table, _)| hour.complete(table)), read: Some(hour.hour) };
@@ -612,7 +690,8 @@ impl ConstructionProjects {
             };
             self.first(line.id, row, hour.hour);
             let held = self.lines.get_mut(&line.id).expect("first");
-            held.open = Some(Open { keys, remaining: line.amount, repair_levels: 0 });
+            held.row.left_unbuilt = Recorded::NotRecorded;
+            held.open = Some(Open { keys, remaining: line.amount, repair_levels: 0, counted: None });
             Self::run(held, line.active_factories, line.amount, 0, hour.hour);
         }
         self.families[1] = Family { changes: HashMap::new(), lost: !BUILDINGS.iter().all(|&(table, _)| hour.complete(table)), read: Some(hour.hour) };
@@ -694,9 +773,10 @@ impl ConstructionProjects {
                     kind: if output.railway { P::RAILWAY } else { P::BUILDING },
                     output_alone: true,
                     first_read: hour.hour,
+                    left_unbuilt: Recorded::NotRecorded,
                     ..Default::default()
                 };
-                vacant.insert(Line { row, open: None, run: None, since: None, restarted: false, ended: None });
+                vacant.insert(Line { row, open: None, run: None, since: None, restarted: false, ended: None, inferred: false });
             }
             let line = self.lines.get_mut(&id).expect("line");
             Self::output_of(line, &output, hour, output.railway.then(|| proven(railway)).transpose()?);
@@ -730,7 +810,7 @@ impl Writer for ConstructionProjects {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn tables(&self) -> &'static [Output] {
@@ -759,10 +839,12 @@ impl Writer for ConstructionProjects {
         }
         for id in std::mem::take(&mut self.closing) {
             self.lines.remove(&id);
+            self.tallies.remove(&id);
             self.dirty.remove(&id);
             out.delete(TableId::ConstructionProjects, u128::from(id));
         }
         self.buildings(hour, &railway);
+        self.tally(hour)?;
         for (table, family) in [(TableId::BuildingConstruction, 0), (TableId::RailwayConstruction, 1)] {
             if hour.table(table).sampled_at() == Some(hour.hour) && hour.complete(table) {
                 if family == 0 {
@@ -806,6 +888,17 @@ impl Writer for ConstructionProjects {
             blob.varint(u64::from(key.1))?;
             blob.varint(u64::from(key.2))
         }
+        fn counted(blob: &mut Bytes, counted: Option<Counted>) -> io::Result<()> {
+            match counted {
+                None => blob.u8(0),
+                Some(counted) => {
+                    blob.u8(1)?;
+                    signed(blob, counted.since)?;
+                    blob.raw(&counted.built.to_le_bytes())?;
+                    blob.raw(&counted.repaired.to_le_bytes())
+                }
+            }
+        }
         for family in &self.families {
             blob.u8(u8::from(family.lost))?;
             hour(blob, family.read)?;
@@ -838,11 +931,12 @@ impl Writer for ConstructionProjects {
                     for &at in &open.keys {
                         key(blob, at)?;
                     }
+                    counted(blob, open.counted)?;
                 }
             }
             hour(blob, line.run)?;
             hour(blob, line.since)?;
-            blob.u8(u8::from(line.restarted))?;
+            blob.u8(u8::from(line.restarted) | u8::from(line.inferred) << 1)?;
             match line.ended {
                 None => blob.u8(0)?,
                 Some(ended) => {
@@ -866,6 +960,17 @@ impl Writer for ConstructionProjects {
         for id in closing {
             blob.varint(id)?;
         }
+        let mut tallies: Vec<(&u64, &Tally)> = self.tallies.iter().collect();
+        tallies.sort_unstable_by_key(|(id, _)| **id);
+        blob.varint(tallies.len() as u64)?;
+        for (&id, tally) in tallies {
+            blob.varint(id)?;
+            hour(blob, tally.since)?;
+            for count in [tally.base.0, tally.base.1, tally.now.0, tally.now.1] {
+                blob.raw(&count.to_le_bytes())?;
+            }
+            blob.u8(u8::from(tally.unknown))?;
+        }
         Ok(())
     }
 
@@ -884,6 +989,9 @@ impl Writer for ConstructionProjects {
         }
         fn level(reader: &mut Reader<'_>) -> io::Result<i16> {
             Ok(i16::from_le_bytes(reader.raw(2)?.try_into().expect("two bytes")))
+        }
+        fn wide(reader: &mut Reader<'_>) -> io::Result<i64> {
+            Ok(i64::from_le_bytes(reader.raw(8)?.try_into().expect("eight bytes")))
         }
         let count = |reader: &mut Reader<'_>| -> io::Result<usize> {
             let count = reader.count()?;
@@ -917,12 +1025,17 @@ impl Writer for ConstructionProjects {
                     for _ in 0..count(&mut reader)? {
                         keys.push(key(&mut reader)?);
                     }
-                    Some(Open { keys, remaining, repair_levels })
+                    let counted = match reader.u8()? {
+                        0 => None,
+                        _ => Some(Counted { since: signed(&mut reader)?, built: wide(&mut reader)?, repaired: wide(&mut reader)? }),
+                    };
+                    Some(Open { keys, remaining, repair_levels, counted })
                 }
             };
             let run = hour(&mut reader)?;
             let since = hour(&mut reader)?;
-            let restarted = reader.u8()? != 0;
+            let flags = reader.u8()?;
+            let (restarted, inferred) = (flags & 1 != 0, flags & 2 != 0);
             let ended = match reader.u8()? {
                 0 => None,
                 _ => {
@@ -936,10 +1049,17 @@ impl Writer for ConstructionProjects {
                     Some(Ended { completion, linked: flags & 1 != 0, since, railway: flags & 2 != 0 })
                 }
             };
-            self.saved.insert(id, Line { row: P::default(), open, run, since, restarted, ended });
+            self.saved.insert(id, Line { row: P::default(), open, run, since, restarted, ended, inferred });
         }
         for _ in 0..count(&mut reader)? {
             self.closing.push(reader.varint()?);
+        }
+        for _ in 0..count(&mut reader)? {
+            let id = reader.varint()?;
+            let since = hour(&mut reader)?;
+            let (base, now) = ((wide(&mut reader)?, wide(&mut reader)?), (wide(&mut reader)?, wide(&mut reader)?));
+            let unknown = reader.u8()? != 0;
+            self.tallies.insert(id, Tally { since, base, now, unknown });
         }
         reader.finish()
     }
@@ -952,6 +1072,23 @@ impl Writer for ConstructionProjects {
 }
 
 impl ConstructionProjects {
+    fn tally(&mut self, hour: &Hour<'_>) -> io::Result<()> {
+        let table = TableId::ConstructionLineOutput;
+        if !hour.complete(table) {
+            return Ok(());
+        }
+        let view = hour.table(table);
+        let slots: Vec<u32> =
+            if hour.fresh || hour.changes(table).status_changed { view.rows().collect() } else { hour.written_rows(table, Columns::These(&OUTPUT)) };
+        for slot in slots {
+            let output: ConstructionLineOutputRow = row(&view, slot, &OUTPUT)?;
+            if !output.railway {
+                self.tallies.entry(output.line).or_default().observe(&output);
+            }
+        }
+        Ok(())
+    }
+
     fn read_rows(&mut self, view: &TableView<'_>) -> io::Result<()> {
         self.reread = false;
         let every: Vec<usize> = (0..TableId::ConstructionProjects.field_count()).collect();

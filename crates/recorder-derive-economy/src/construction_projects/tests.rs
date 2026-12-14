@@ -45,8 +45,14 @@ fn output(id: u64, construction: i64, ended: Option<Option<ConstructionCompletio
         building_type: Recorded::Value(Some(5)),
         target_state: Recorded::Value(Some(100)),
         observed_since_creation: true,
+        built_levels: Recorded::NotRecorded,
+        repaired_levels: Recorded::NotRecorded,
         ..Default::default()
     }
+}
+
+fn counted(id: u64, built: i64, ended: Option<Option<ConstructionCompletion>>) -> ConstructionLineOutputRow {
+    ConstructionLineOutputRow { built_levels: Recorded::Value(built), repaired_levels: Recorded::Value(0), ..output(id, 0, ended) }
 }
 
 fn idle(run: &mut Run, hour: &mut i32, next: i32) {
@@ -273,4 +279,81 @@ fn a_resumed_construction_projects_writer_writes_the_table_of_one_never_stopped(
     resumed.hour(&edits);
     assert_eq!(projects(&unbroken), projects(&resumed));
     assert_eq!(projects(&resumed)[0].1.0, 1, "the level built at 24 is claimed after the resume");
+}
+
+fn shared(run: &mut Run, hour: &mut i32, until: i32) {
+    let script: [(i32, fn() -> Edits); 5] = [
+        (0, || {
+            let mut edits = Edits::default();
+            edits
+                .put(TableId::BuildingConstruction, line(3, 100, 7, 2))
+                .put(TableId::BuildingConstruction, line(4, 100, 7, 2))
+                .put(TableId::StateBuildings, building(100, 7, 1, 1))
+                .put(TableId::ConstructionLineOutput, counted(3, 0, None))
+                .put(TableId::ConstructionLineOutput, counted(4, 0, None));
+            edits
+        }),
+        (24, || {
+            let mut edits = Edits::default();
+            edits.put(TableId::StateBuildings, building(100, 7, 2, 2));
+            edits
+        }),
+        (27, || {
+            let mut edits = Edits::default();
+            edits
+                .put(TableId::BuildingConstruction, line(3, 100, 7, 1))
+                .put(TableId::BuildingConstruction, line(4, 100, 7, 1))
+                .put(TableId::ConstructionLineOutput, counted(3, 1, None));
+            edits
+        }),
+        (48, || {
+            let mut edits = Edits::default();
+            edits.put(TableId::StateBuildings, building(100, 7, 3, 3));
+            edits
+        }),
+        (51, || {
+            let mut edits = Edits::default();
+            edits
+                .delete(TableId::BuildingConstruction, 3)
+                .delete(TableId::BuildingConstruction, 4)
+                .put(TableId::ConstructionLineOutput, counted(3, 2, Some(Some(ConstructionCompletion { hour: 48, cancelled: false }))))
+                .put(TableId::ConstructionLineOutput, counted(4, 0, Some(None)));
+            edits
+        }),
+    ];
+    for (at, edits) in script {
+        if at < *hour || at >= until {
+            continue;
+        }
+        idle(run, hour, at);
+        step(run, hour, &edits());
+    }
+    idle(run, hour, until);
+}
+
+type Counts = Vec<(u64, i64, i64, i64, Recorded<i64>, u8)>;
+
+fn counts(run: &Run) -> Counts {
+    run.rows::<P>(TableId::ConstructionProjects).iter().map(|row| (row.line, row.built, row.unaccounted_new, row.possible, row.left_unbuilt.clone(), row.end)).collect()
+}
+
+#[test]
+fn counted_levels_tell_a_removal_from_a_completion_at_a_shared_building() {
+    let mut run = Run::new(writers, INPUTS);
+    let mut hour = 0;
+    shared(&mut run, &mut hour, 28);
+    assert_eq!(
+        counts(&run),
+        [(3, 1, 0, 0, Recorded::Value(0), P::OPEN), (4, 0, 0, 0, Recorded::Value(0), P::OPEN)],
+        "line 4's fall was a removal, not the shared building's rise"
+    );
+    shared(&mut run, &mut hour, 52);
+    let ended = [(3, 2, 0, 0, Recorded::Value(0), P::FINISHED), (4, 0, 0, 0, Recorded::Value(1), P::REMOVED)];
+    assert_eq!(counts(&run), ended);
+    let mut stopped = Run::new(writers, INPUTS);
+    let mut stopped_hour = 0;
+    shared(&mut stopped, &mut stopped_hour, 30);
+    let mut resumed = stopped.resumed();
+    shared(&mut resumed, &mut stopped_hour, 52);
+    assert_eq!(counts(&resumed), ended, "a resume keeps each line's counts");
 }

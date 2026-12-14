@@ -89,7 +89,7 @@ static CONSUMED: &AtomicU64 = &OBSERVATION.consumed;
 static REFUSED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 static REFUSAL_PENDING: AtomicBool = AtomicBool::new(false);
 static UNHOOKED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-static COUNTERS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
+static COUNTERS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 
 pub fn capacity() -> usize {
     OBSERVATION.capacity.load(Ordering::Acquire)
@@ -177,6 +177,8 @@ const RESET: u16 = 128;
 const ROUTE_FIRST: u16 = 256;
 const ROUTE_LAST: u16 = 512;
 const HAS_IDENTITY: u16 = 1024;
+const LEVELS: u16 = 2048;
+const LEVELS_UNKNOWN: u16 = 4096;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
@@ -192,10 +194,27 @@ pub struct Entry {
     pub completion: Option<replay_data::rows::ConstructionCompletion>,
     pub linked_completion: bool,
     pub count_reset: Option<i32>,
+    pub levels: Option<Levels>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Levels {
+    pub built: u32,
+    pub repaired: u32,
+    pub unknown: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Bracket {
+    line: usize,
+    handle: u64,
+    before: Option<engine_production::construction_ic_sites::AdvanceLevels>,
+    partner: Option<(u64, Option<i32>)>,
 }
 
 thread_local! {
     static RAILWAY_LINE: Cell<(usize, u32)> = const { Cell::new((0, 0)) };
+    static ADVANCE: Cell<Option<Bracket>> = const { Cell::new(None) };
 }
 
 /// # Safety
@@ -205,7 +224,7 @@ pub unsafe fn invalidate() {
     OBSERVATION.invalidate();
 }
 
-fn observe(line: usize, amount: i64, railway: bool, carry: bool) {
+fn observe(line: usize, amount: i64, railway: bool, carry: bool) -> Option<engine_production::construction_ic_sites::Operands> {
     let base = BASE.load(Ordering::Relaxed);
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let operands =
@@ -213,7 +232,7 @@ fn observe(line: usize, amount: i64, railway: bool, carry: bool) {
             Ok(operands) => operands,
             Err(reason) => {
                 refuse(reason);
-                return;
+                return None;
             }
         };
     let amount = if railway { amount } else { operands.speed };
@@ -230,7 +249,7 @@ fn observe(line: usize, amount: i64, railway: bool, carry: bool) {
             Ok(cheat) => cheat,
             Err(reason) => {
                 refuse(reason);
-                return;
+                return None;
             }
         }
     } else {
@@ -241,7 +260,7 @@ fn observe(line: usize, amount: i64, railway: bool, carry: bool) {
         && amount != engine_production::construction_ic_sites::RAILWAY_INSTANT_AMOUNT
     {
         refuse("construction output railway instant amount unsupported");
-        return;
+        return None;
     }
     let unwithdrawn = cheat && !railway && operands.repair;
     let instant = cheat && !unwithdrawn;
@@ -250,7 +269,7 @@ fn observe(line: usize, amount: i64, railway: bool, carry: bool) {
         || (!carry && !instant && amount >= 0 && operands.bank > amount)
     {
         refuse("construction output amount or CIC bank draw unsupported");
-        return;
+        return None;
     }
     let amount = if instant && !railway {
         amount.max(operands.cost)
@@ -276,7 +295,9 @@ fn observe(line: usize, amount: i64, railway: bool, carry: bool) {
         completion: None,
         linked_completion: false,
         count_reset: None,
+        levels: None,
     });
+    Some(operands)
 }
 
 fn refuse(reason: &'static str) {
@@ -292,7 +313,64 @@ fn observe_building(line: usize, caller: usize) {
         return;
     }
     COUNTERS[0].fetch_add(1, Ordering::Relaxed);
-    observe(line, 0, false, false);
+    let operands = observe(line, 0, false, false);
+    ADVANCE.set(None);
+    let Some(operands) = operands else {
+        return;
+    };
+    let base = BASE.load(Ordering::Relaxed);
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let before = engine_production::construction_ic_sites::advance_levels(&memory, base, line).ok();
+    let partner = operands.partner.map(|partner| {
+        let amount = engine_production::construction_ic_sites::linked_partner_amount(&memory, base, line, partner);
+        (partner, amount.ok().flatten())
+    });
+    ADVANCE.set(Some(Bracket { line, handle: operands.line, before: before.filter(|before| before.line == operands.line), partner }));
+}
+
+fn observe_advance(line: usize, caller: usize) {
+    if caller != RETURNS[1].load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(bracket) = ADVANCE.take().filter(|bracket| bracket.line == line) else {
+        return;
+    };
+    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
+    let after = engine_production::construction_ic_sites::advance_levels(&memory, BASE.load(Ordering::Relaxed), line).ok();
+    let own = bracket.handle;
+    let levels = bracket.before.zip(after).and_then(|(before, after)| advanced(before, after));
+    let levels = levels.unwrap_or_else(|| {
+        COUNTERS[13].fetch_add(1, Ordering::Relaxed);
+        Levels { unknown: true, ..Levels::default() }
+    });
+    if levels == Levels::default() {
+        return;
+    }
+    append(Entry { line: own, levels: Some(levels), ..Entry::default() });
+    if let Some((partner, amount)) = bracket.partner {
+        let levels = match amount.filter(|_| !levels.unknown) {
+            Some(amount) => Levels { built: levels.built.min(u32::try_from(amount).unwrap_or(0)), ..Levels::default() },
+            None => Levels { unknown: true, ..Levels::default() },
+        };
+        if levels.built != 0 || levels.unknown {
+            append(Entry { line: partner, levels: Some(levels), ..Entry::default() });
+        }
+    }
+}
+
+fn advanced(
+    before: engine_production::construction_ic_sites::AdvanceLevels,
+    after: engine_production::construction_ic_sites::AdvanceLevels,
+) -> Option<Levels> {
+    let built = i32::from(after.level) - i32::from(before.level);
+    let repaired = i32::from(after.healthy_level) - i32::from(before.healthy_level);
+    if after.line != before.line || built < 0 {
+        return None;
+    }
+    if before.repair_levels > 0 {
+        return (built == 0 && repaired >= 0).then_some(Levels { repaired: repaired as u32, ..Levels::default() });
+    }
+    Some(Levels { built: built as u32, ..Levels::default() })
 }
 
 fn observe_completion(line: usize, caller: usize, result: u8, railway: bool) {
@@ -376,7 +454,7 @@ fn observe_segment(amount: i64) {
 
 fn append(entry: Entry) {
     COUNTERS[5].fetch_add(1, Ordering::Relaxed);
-    if entry.identity.is_none() {
+    if entry.identity.is_none() && entry.levels.is_none() {
         COUNTERS[12].fetch_add(1, Ordering::Relaxed);
     }
     if entry.instant {
@@ -403,7 +481,9 @@ fn append(entry: Entry) {
         | (u16::from(entry.count_reset.is_some()) * RESET)
         | (u16::from(identity.route_first.is_some()) * ROUTE_FIRST)
         | (u16::from(identity.route_last.is_some()) * ROUTE_LAST)
-        | (u16::from(entry.identity.is_some()) * HAS_IDENTITY);
+        | (u16::from(entry.identity.is_some()) * HAS_IDENTITY)
+        | (u16::from(entry.levels.is_some()) * LEVELS)
+        | (u16::from(entry.levels.is_some_and(|levels| levels.unknown)) * LEVELS_UNKNOWN);
     slot.line.store(entry.line, Ordering::SeqCst);
     let pair = |first: u32, second: u32| u64::from(first) | (u64::from(second) << 32);
     for (slot, value) in slot.identity.iter().zip([
@@ -420,10 +500,11 @@ fn append(entry: Entry) {
     slot.partner
         .store(entry.partner.unwrap_or(0), Ordering::SeqCst);
     slot.amount.store(
-        entry.completion.map_or_else(
-            || entry.count_reset.map_or(entry.amount, i64::from),
-            |event| i64::from(event.hour),
-        ) as u64,
+        match (entry.completion, entry.levels) {
+            (Some(event), _) => i64::from(event.hour) as u64,
+            (None, Some(levels)) => u64::from(levels.built) | (u64::from(levels.repaired) << 32),
+            (None, None) => entry.count_reset.map_or(entry.amount, i64::from) as u64,
+        },
         Ordering::SeqCst,
     );
     slot.bank.store(entry.bank as u64, Ordering::SeqCst);
@@ -454,7 +535,7 @@ fn entry(slot: &Slot) -> Entry {
         line: slot.line.load(Ordering::SeqCst),
         identity,
         carry: flags & CARRY != 0,
-        amount: if flags & (COMPLETE | RESET) == 0 {
+        amount: if flags & (COMPLETE | RESET | LEVELS) == 0 {
             amount
         } else {
             0
@@ -471,6 +552,11 @@ fn entry(slot: &Slot) -> Entry {
         }),
         linked_completion: flags & (COMPLETE | LINKED) == (COMPLETE | LINKED),
         count_reset: (flags & RESET != 0).then_some(amount as i32),
+        levels: (flags & LEVELS != 0).then_some(Levels {
+            built: amount as u64 as u32,
+            repaired: (amount as u64 >> 32) as u32,
+            unknown: flags & LEVELS_UNKNOWN != 0,
+        }),
     }
 }
 
@@ -533,9 +619,10 @@ pub fn status() -> impl serde::Serialize {
         "unobserved_drains": counters[10],
         "refused_entries": counters[11],
         "identity_unread": counters[12],
+        "levels_unknown": counters[13],
         "identity_conflicts": crate::construction_tables::identity_conflicts(),
         "refused": REFUSED.get(),
-        "scope": "cumulative since attach; building_spends count the speed reads at the advance's spend site (other_speed_reads every other caller, such as the repair rate and the production screen); entries include spends, railway carries, zero-IC building advances and native daily/linked completion decisions"
+        "scope": "cumulative since attach; building_spends count the speed reads at the advance's spend site (other_speed_reads every other caller, such as the repair rate and the production screen); entries include spends, railway carries, zero-IC building advances, the building levels each advance built or repaired (levels_unknown counts advances whose levels could not be read) and native daily/linked completion decisions"
     }))
 }
 
@@ -648,6 +735,7 @@ unsafe extern "system" fn building_complete(line: usize, caller: usize) -> u8 {
     let original: unsafe extern "system" fn(usize) -> u8 =
         unsafe { std::mem::transmute(original(3)) };
     let result = timing.original(|| unsafe { original(line) });
+    observe_advance(line, caller);
     observe_completion(line, caller, result, false);
     result
 }
@@ -728,6 +816,7 @@ pub(crate) fn observe_for_test(enabled: bool, base: usize) {
     ENABLED.store(enabled, Ordering::SeqCst);
     CONSUMED.store(CURSOR.load(Ordering::SeqCst), Ordering::Relaxed);
     RAILWAY_LINE.set((0, 0));
+    ADVANCE.set(None);
 }
 
 /// # Safety
@@ -1126,6 +1215,96 @@ mod tests {
             (entries[0].partner, entries[0].amount, entries[0].repair,),
             (Some(0x7_0000_003b), 0, true)
         );
+        observe_for_test(false, 0);
+    }
+
+    fn set_levels(owner: &mut Owner, level: i16, healthy: i16) {
+        use engine_native_parts::cbuilding;
+        let word = &mut owner.building[cbuilding::LEVEL / 8];
+        *word = (*word & !0xffff_ffff) | u64::from(level as u16) | u64::from(healthy as u16) << 16;
+    }
+
+    fn set_amount(line: &mut Line, amount: i32) {
+        line.line[cproduction_line::AMOUNT / 8] = amount as u32 as u64;
+    }
+
+    fn complete_site(image: &Image) -> usize {
+        image.base() + COMPLETE_RETURN.0
+    }
+
+    fn levels(line: u64, built: u32, repaired: u32, unknown: bool) -> Entry {
+        Entry { line, levels: Some(Levels { built, repaired, unknown }), ..Entry::default() }
+    }
+
+    #[test]
+    fn an_advance_counts_the_levels_its_own_building_gained() {
+        let _lock = test_lock();
+        let mut image = Image::new();
+        observe_for_test(true, image.base());
+        set_levels(image.owner.as_mut().unwrap(), 3, 3);
+        let mut building = Line::new(&image, false, 0x41_0000_003b, 0, 0, false);
+        set_amount(&mut building, 4);
+        observe_speed(&mut building, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 5, 5);
+        set_amount(&mut building, 2);
+        observe_advance(building.address(), complete_site(&image));
+        set_amount(&mut building, 0);
+        observe_speed(&mut building, 1_000, spend_site(&image));
+        observe_advance(building.address(), complete_site(&image));
+        let mut repairing = Line::new(&image, false, 0x42_0000_003b, 0, 2, false);
+        set_levels(image.owner.as_mut().unwrap(), 5, 2);
+        observe_speed(&mut repairing, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 5, 4);
+        observe_advance(repairing.address(), image.base() + 1);
+        observe_advance(repairing.address(), complete_site(&image));
+        let (result, entries) = drained(8);
+        assert!(result.unwrap().complete());
+        let counted: Vec<Entry> = entries.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x41_0000_003b, 2, 0, false), levels(0x42_0000_003b, 0, 2, false)]);
+        let mut unread = Line::new(&image, false, 0x44_0000_003b, 0, 0, false);
+        unread.line[engine_production::cbuilding_production_line::BUILDING / 8] = 0;
+        observe_speed(&mut unread, 1_000, spend_site(&image));
+        observe_advance(unread.address(), complete_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 5, 5);
+        observe_speed(&mut building, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 4, 4);
+        observe_advance(building.address(), complete_site(&image));
+        let (result, entries) = drained(8);
+        assert!(result.unwrap().complete());
+        let counted: Vec<Entry> = entries.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x44_0000_003b, 0, 0, true), levels(0x41_0000_003b, 0, 0, true)]);
+        observe_for_test(false, 0);
+    }
+
+    #[test]
+    fn a_linked_advance_credits_its_partner_no_more_than_the_partner_held() {
+        use engine_native_parts::cbuilding;
+        let _lock = test_lock();
+        let mut image = Image::new();
+        observe_for_test(true, image.base());
+        set_levels(image.owner.as_mut().unwrap(), 1, 1);
+        let mut primary = Line::new(&image, false, 0x43_0000_003b, 0, 0, true);
+        let mut partner = Line::new(&image, false, 0x7_0000_003b, 0, 0, false);
+        set_amount(&mut primary, 3);
+        set_amount(&mut partner, 1);
+        let list = vec![partner.address() as u64];
+        let at = cbuilding::SECONDARY_CONSTRUCTION_LINES / 8;
+        (image.owner.as_mut().unwrap().building[at], image.owner.as_mut().unwrap().building[at + 1]) = (list.as_ptr() as u64, 1 | 1 << 32);
+        observe_speed(&mut primary, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 4, 4);
+        set_amount(&mut primary, 0);
+        set_amount(&mut partner, 0);
+        observe_advance(primary.address(), complete_site(&image));
+        let counted: Vec<Entry> = drained(8).1.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x43_0000_003b, 3, 0, false), levels(0x7_0000_003b, 1, 0, false)]);
+        (image.owner.as_mut().unwrap().building[at], image.owner.as_mut().unwrap().building[at + 1]) = (0, 0);
+        set_levels(image.owner.as_mut().unwrap(), 1, 1);
+        observe_speed(&mut primary, 1_000, spend_site(&image));
+        set_levels(image.owner.as_mut().unwrap(), 2, 2);
+        observe_advance(primary.address(), complete_site(&image));
+        let counted: Vec<Entry> = drained(8).1.into_iter().filter(|entry| entry.levels.is_some()).collect();
+        assert_eq!(counted, [levels(0x43_0000_003b, 1, 0, false), levels(0x7_0000_003b, 0, 0, true)]);
+        drop(list);
         observe_for_test(false, 0);
     }
 

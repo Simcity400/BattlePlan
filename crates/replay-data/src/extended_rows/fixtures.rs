@@ -2230,6 +2230,8 @@ impl Fixture for ConstructionLineOutputRow {
             target_country: Recorded::Value((!railway).then(|| u32::sample(tick + 5))),
             route_first: Recorded::Value(railway.then(|| u32::sample(tick + 6))),
             route_last: Recorded::Value(railway.then(|| u32::sample(tick + 7))),
+            built_levels: Recorded::Value(if railway { 0 } else { i64::from(u16::sample(tick)) }),
+            repaired_levels: Recorded::Value(if railway { 0 } else { i64::from(u16::sample(tick + 1)) }),
         }
     }
 }
