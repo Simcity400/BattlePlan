@@ -6,7 +6,7 @@ use dataset::designs::{self, Design, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
@@ -26,7 +26,7 @@ pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The ki
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
-    version: 3,
+    version: 4,
     title: "Aces",
     shape: Shape::Table,
     key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status, hour of death and killer",
@@ -253,7 +253,7 @@ fn joined(designs: &[Design]) -> (TextValue, Cell) {
         }
     }
     let text = if names.is_empty() {
-        TextValue::NotRecorded(reason(missing_why.as_deref().unwrap_or("Aircraft not recorded")))
+        TextValue::NotRecorded(missing_why.as_deref().map_or_else(|| label("Aircraft not recorded"), reason))
     } else if let Some(why) = missing_why.or(partial_why) {
         partial_text(&names.join(" · "), &why)
     } else {

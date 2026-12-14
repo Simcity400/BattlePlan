@@ -1,6 +1,6 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::{ART, NAME};
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
@@ -205,7 +205,7 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
 
     t.row("__summary")
         .total()
-        .date(date, Value::NotApplicable(reason("Division summary")))
+        .date(date, Value::NotApplicable(label("Division summary")))
         .who(entry, summary_who)
         .flags(country, summary_flags)
         .text(place, summary_figures_text(&medals_val, &killed_val, &casualties_val))

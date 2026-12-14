@@ -171,7 +171,17 @@ fn slice_reads_filter(forms: &[FormSpec]) -> Option<Vec<u32>> {
 }
 
 pub const UPDATING_RECORDING: &str = "Updating Recording";
-pub const CANCELLED_MESSAGE: &str = "recording update cancelled";
+
+#[derive(Debug)]
+struct Cancelled;
+
+impl fmt::Display for Cancelled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("recording update cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RebuildProgress {
@@ -233,12 +243,12 @@ impl RebuildProgress {
 pub type ProgressSink = Arc<dyn Fn(RebuildProgress) + Send + Sync>;
 
 pub fn is_cancelled(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::Interrupted && error.to_string().contains(CANCELLED_MESSAGE)
+    error.get_ref().is_some_and(|inner| inner.is::<Cancelled>())
 }
 
 fn check_cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE));
+        return Err(io::Error::new(io::ErrorKind::Interrupted, Cancelled));
     }
     Ok(())
 }

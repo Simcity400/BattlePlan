@@ -1,4 +1,4 @@
-use dataset::rows::{holders, reason};
+use dataset::rows::{holders, label, reason};
 use dataset::{NAME, State};
 use views::common::{COUNTRY, banked_days};
 use views::series::LABELS;
@@ -187,7 +187,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             }
             Some(TextValue::Known(t)) if t.as_str() == STATUS_IDLE => {
                 let who = Who::new(known(STATUS_IDLE));
-                let na = Value::NotApplicable(reason(IDLE_NOT_APPLICABLE));
+                let na = Value::NotApplicable(label(IDLE_NOT_APPLICABLE));
                 b.meter(key, who, na.clone(), na).sub(known(&slot)).note(banked_days(banked));
             }
             Some(TextValue::NotRecorded(why)) => {

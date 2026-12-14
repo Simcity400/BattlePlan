@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dataset::State;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use views::common::{COUNTRIES, FOLLOW, TOP, contenders, countries};
 use views::series::{self, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
@@ -269,7 +269,7 @@ impl<'s> Members<'s> {
 fn faction_tip(faction: &Faction) -> TipLine {
     let text = match faction {
         Faction::Member { name, .. } => name.clone(),
-        Faction::Independent => TextValue::from_option(Some(NO_FACTION), reason(NO_FACTION)),
+        Faction::Independent => TextValue::from_option(Some(NO_FACTION), label(NO_FACTION)),
         Faction::Unknown(why) => TextValue::NotRecorded(reason(why)),
     };
     TipLine { divider: true, ..TipLine::text("Faction", text) }
@@ -278,7 +278,7 @@ fn faction_tip(faction: &Faction) -> TipLine {
 fn faction_group(b: &mut TableBuilder, faction: &Faction) -> GroupId {
     match faction {
         Faction::Member { key, order, name } => b.group(key, name.clone(), *order),
-        Faction::Independent => b.group("no-faction", TextValue::from_option(Some(NO_FACTION), reason(NO_FACTION)), i64::MAX),
+        Faction::Independent => b.group("no-faction", TextValue::from_option(Some(NO_FACTION), label(NO_FACTION)), i64::MAX),
         Faction::Unknown(why) => b.group("faction-not-recorded", TextValue::NotRecorded(reason(why)), i64::MAX - 1),
     }
 }

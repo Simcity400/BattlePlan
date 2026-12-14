@@ -37,30 +37,41 @@ impl From<NumberError> for ValueError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Wording {
+    Label,
+    Explanation,
+}
+
 #[derive(PartialEq, Eq, Hash)]
 struct ReasonInner {
     text: Arc<str>,
+    wording: Wording,
     cause: Option<Cause>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Reason(Arc<ReasonInner>);
 
-pub const SHORT_REASON_WORDS: usize = 3;
-
 impl Reason {
     pub fn short(&self) -> Option<&str> {
-        let short = self.as_str().trim().trim_end_matches('.');
-        let plain = short.chars().next().is_some_and(|first| first.is_uppercase() || first.is_ascii_digit()) && !short.contains(['\\', '/', ':', '(', ')', '[', ']', '_', '.']);
-        (plain && short.split_whitespace().count() <= SHORT_REASON_WORDS).then_some(short)
+        (self.0.wording == Wording::Label).then_some(&*self.0.text)
     }
 
     pub fn new(text: impl Into<Arc<str>>) -> Result<Reason, ValueError> {
+        Reason::worded(text, Wording::Explanation)
+    }
+
+    pub fn label(text: impl Into<Arc<str>>) -> Result<Reason, ValueError> {
+        Reason::worded(text, Wording::Label)
+    }
+
+    pub fn worded(text: impl Into<Arc<str>>, wording: Wording) -> Result<Reason, ValueError> {
         let text = text.into();
         if text.trim().is_empty() {
             return Err(ValueError::BlankReason);
         }
-        Ok(Reason(Arc::new(ReasonInner { text, cause: None })))
+        Ok(Reason(Arc::new(ReasonInner { text, wording, cause: None })))
     }
 
     pub fn caused(text: impl Into<Arc<str>>, cause: Cause) -> Result<Reason, ValueError> {
@@ -68,7 +79,11 @@ impl Reason {
         if text.trim().is_empty() {
             return Err(ValueError::BlankReason);
         }
-        Ok(Reason(Arc::new(ReasonInner { text, cause: Some(cause) })))
+        Ok(Reason(Arc::new(ReasonInner { text, wording: Wording::Explanation, cause: Some(cause) })))
+    }
+
+    pub fn wording(&self) -> Wording {
+        self.0.wording
     }
 
     pub fn as_str(&self) -> &str {
@@ -80,7 +95,7 @@ impl Reason {
     }
 
     fn same_storage(&self, other: &Reason) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || (Arc::ptr_eq(&self.0.text, &other.0.text) && self.0.cause == other.0.cause)
+        Arc::ptr_eq(&self.0, &other.0) || (Arc::ptr_eq(&self.0.text, &other.0.text) && self.0.wording == other.0.wording && self.0.cause == other.0.cause)
     }
 }
 
@@ -94,13 +109,13 @@ impl std::ops::Deref for Reason {
 
 impl From<&str> for Reason {
     fn from(text: &str) -> Reason {
-        Reason::new(text).unwrap_or_else(|_| fixed_reason(NO_VALUE))
+        Reason::new(text).unwrap_or_else(|_| fixed_label(NO_VALUE))
     }
 }
 
 impl From<String> for Reason {
     fn from(text: String) -> Reason {
-        Reason::new(text).unwrap_or_else(|_| fixed_reason(NO_VALUE))
+        Reason::new(text).unwrap_or_else(|_| fixed_label(NO_VALUE))
     }
 }
 
@@ -141,7 +156,11 @@ impl fmt::Display for Reason {
 }
 
 pub(crate) fn fixed_reason(text: &'static str) -> Reason {
-    Reason(Arc::new(ReasonInner { text: Arc::from(text), cause: None }))
+    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Explanation, cause: None }))
+}
+
+pub(crate) fn fixed_label(text: &'static str) -> Reason {
+    Reason(Arc::new(ReasonInner { text: Arc::from(text), wording: Wording::Label, cause: None }))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]

@@ -4,7 +4,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::log::{Amendment, Birth, Child, Filter, LogOut};
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use replay_data::rows::TableId;
@@ -449,7 +449,7 @@ fn value(cell: &Cell) -> Value {
     match cell {
         Cell::Value(value) => value.clone(),
         Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
-        _ => Value::NotApplicable(reason(NOT_A_FIGURE)),
+        _ => Value::NotApplicable(label(NOT_A_FIGURE)),
     }
 }
 
@@ -457,7 +457,7 @@ fn text(cell: &Cell) -> TextValue {
     match cell {
         Cell::Text(text) => text.clone(),
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
-        _ => TextValue::NotRecorded(reason(NOT_A_FIGURE)),
+        _ => TextValue::NotRecorded(label(NOT_A_FIGURE)),
     }
 }
 
@@ -497,10 +497,10 @@ fn until_text(cell: &Cell) -> TextValue {
         Cell::Int(last) => i32::try_from(*last)
             .ok()
             .and_then(|h| Text::new(format_day(h)).ok())
-            .map_or_else(|| TextValue::NotRecorded(reason(NOT_A_FIGURE)), TextValue::Known),
+            .map_or_else(|| TextValue::NotRecorded(label(NOT_A_FIGURE)), TextValue::Known),
         Cell::Empty => TextValue::Known(Text::new(STILL_LISTED).expect("non-empty label")),
         Cell::Text(text) => text.clone(),
-        _ => TextValue::NotRecorded(reason(NOT_A_FIGURE)),
+        _ => TextValue::NotRecorded(label(NOT_A_FIGURE)),
     }
 }
 

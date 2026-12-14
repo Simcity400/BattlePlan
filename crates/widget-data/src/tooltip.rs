@@ -59,7 +59,7 @@ pub enum TipValue {
 
 impl TipValue {
     pub fn of(formatted: &Formatted) -> TipValue {
-        let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::from(NO_VALUE));
+        let reason = || formatted.reason.clone().unwrap_or_else(|| Reason::label(NO_VALUE).expect("a fixed label"));
         let shown = || formatted.unabbreviated.clone();
         match (formatted.look, &formatted.reason) {
             (Look::Figure | Look::Zero, None) => TipValue::Figure(shown()),
@@ -413,14 +413,14 @@ mod tests {
             .note(Some(format!("{why}\nLast Paid 14 Jan 1938\n{why}")));
         assert_eq!(tip.lines().len(), tip.rows.len(), "no reason paragraph is added under the rows, so the card keeps its height as the pointer moves");
         assert_eq!(TipValue::NotRecorded(Reason::from(why)).said(), Some(State::NotRecorded.words()), "a long reason is said as the state on the value's own line");
-        assert_eq!(TipValue::NotRecorded(Reason::from("Before recording")).said(), Some("Before recording"), "a reason of a few words is said as it is");
-        assert_eq!(TipValue::NotRecorded(Reason::from("fleet.ships[3]")).said(), Some(State::NotRecorded.words()), "a reason not written for a reader is said as the state");
+        assert_eq!(TipValue::NotRecorded(Reason::label("Before recording").unwrap()).said(), Some("Before recording"), "a reason written as a short label is said as it is");
+        assert_eq!(TipValue::NotRecorded(Reason::from("Not at war")).said(), Some(State::NotRecorded.words()), "a reason written as an explanation is said as the state, however few its words");
         assert_eq!(TipValue::Figure("5".into()).said(), None);
         assert_eq!(partial("PP Spent", "550").value.said(), Some(State::Partial.words()), "a figure known in part says so in the state's words");
         let bound = partial("PP Spent", "At least 550").value;
         assert_eq!(bound.printed().0, "At least 550", "a lower bound already conveys that the figure is incomplete");
         assert_eq!(bound.why().unwrap().reason.as_str(), why);
-        assert_eq!(TipValue::Partial { figure: "300".into(), reason: Reason::from("2 days unread") }.said(), Some("2 days unread"));
+        assert_eq!(TipValue::Partial { figure: "300".into(), reason: Reason::label("2 days unread").unwrap() }.said(), Some("2 days unread"));
         assert_eq!(tip.shown_note().as_deref(), Some("Last Paid 14 Jan 1938"), "the note keeps only the fact the card has not said, on its own line");
         let repeated = Tooltip { note: Some(why.to_owned()), ..tip.clone() };
         assert_eq!(repeated.shown_note(), None, "a note that only repeats a stated reason is left out");

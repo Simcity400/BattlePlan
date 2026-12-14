@@ -185,6 +185,21 @@ impl Groups {
 const NOT_SPLIT: &str = "Part breakdown was not recorded at this hour";
 const NOT_RECONCILED: &str = "Part breakdown does not reconcile with the recorded total at this hour";
 const NOT_COUNTED: &str = "The battalions of a unit group were not recorded at this hour";
+
+enum Unsplit {
+    Uncounted,
+    Refused(Arc<str>),
+}
+
+impl Unsplit {
+    fn why(self) -> Arc<str> {
+        match self {
+            Unsplit::Uncounted => Arc::from(NOT_COUNTED),
+            Unsplit::Refused(why) => why,
+        }
+    }
+}
+
 const NO_TOTAL: &str = "battalions was not recorded at this hour";
 const NO_SUB_UNITS: &str = "The sub-units of the divisions were not recorded at this hour, so line battalions and support companies are not known";
 const NO_DIVISIONS: &str = "divisions was not recorded at this hour";
@@ -499,29 +514,33 @@ impl Army {
         }
     }
 
-    fn sub_units(&mut self, slot: u32, tokens: &In<'_>) -> (Result<i64, Arc<str>>, Result<i64, Arc<str>>, Vec<(Arc<Part>, Option<i64>)>) {
+    fn sub_units(&mut self, slot: u32, tokens: &In<'_>) -> (Result<i64, Unsplit>, Result<i64, Unsplit>, Vec<(Arc<Part>, Option<i64>)>) {
+        let refused = |why: &str| (Err(Unsplit::Refused(Arc::from(why))), Err(Unsplit::Refused(Arc::from(why))));
         if let Some(why) = &self.mix_refused {
-            let why = Arc::from(format!("{NO_SUB_UNITS}: {why}"));
-            return (Err(Arc::clone(&why)), Err(why), Vec::new());
+            let (line, support) = refused(&format!("{NO_SUB_UNITS}: {why}"));
+            return (line, support, Vec::new());
         }
         let Some(total) = self.totals.get(&slot).and_then(|totals| totals[0]) else {
-            return (Err(Arc::from(NO_TOTAL)), Err(Arc::from(NO_TOTAL)), Vec::new());
+            let (line, support) = refused(NO_TOTAL);
+            return (line, support, Vec::new());
         };
         let mix: Vec<(u32, Option<i64>)> = self.mix.get(&slot).into_iter().flatten().map(|(&token, &value)| (token, value)).collect();
         let held: Vec<(Arc<Part>, Option<i64>)> = mix.into_iter().map(|(token, value)| (self.part(token, tokens), value)).collect();
         if held.is_empty() && total != 0 {
-            return (Err(Arc::from(NOT_SPLIT)), Err(Arc::from(NOT_SPLIT)), held);
+            let (line, support) = refused(NOT_SPLIT);
+            return (line, support, held);
         }
         if let Some(_) = held.iter().find_map(|(part, _)| part.support.as_ref().err()) {
-            let why: Arc<str> = Arc::from("Line battalions and support companies cannot be told apart at this hour".to_owned());
-            return (Err(Arc::clone(&why)), Err(why), held);
+            let (line, support) = refused("Line battalions and support companies cannot be told apart at this hour");
+            return (line, support, held);
         }
-        let sum = |support: bool| held.iter().filter(|(part, _)| part.support == Ok(support)).try_fold(0i64, |sum, (_, value)| sum.checked_add((*value)?)).ok_or_else(|| Arc::from(NOT_COUNTED));
+        let sum = |support: bool| held.iter().filter(|(part, _)| part.support == Ok(support)).try_fold(0i64, |sum, (_, value)| sum.checked_add((*value)?)).ok_or(Unsplit::Uncounted);
         let (line, support) = (sum(false), sum(true));
         if let (Ok(line), Ok(support)) = (&line, &support)
             && i128::from(*line) + i128::from(*support) != i128::from(total)
         {
-            return (Err(Arc::from(NOT_RECONCILED)), Err(Arc::from(NOT_RECONCILED)), held);
+            let (line, support) = refused(NOT_RECONCILED);
+            return (line, support, held);
         }
         (line, support, held)
     }
@@ -595,7 +614,7 @@ impl Army {
             Split::Line | Split::Support => {
                 let wanted = self.measure == Split::Support;
                 match if wanted { &support } else { &line } {
-                    Err(why) if **why != *NOT_COUNTED => Err(Arc::clone(why)),
+                    Err(Unsplit::Refused(why)) => Err(Arc::clone(why)),
                     _ => {
                         let mut pieces: BTreeMap<String, Option<i128>> = BTreeMap::new();
                         for (part, value) in held.iter().filter(|(part, _)| part.support == Ok(wanted)) {
@@ -607,7 +626,7 @@ impl Army {
                 }
             }
         };
-        Figures { line, support, equipment, pieces }
+        Figures { line: line.map_err(Unsplit::why), support: support.map_err(Unsplit::why), equipment, pieces }
     }
 
     fn series_slot(&mut self, slot: u32, figures: &Figures) {

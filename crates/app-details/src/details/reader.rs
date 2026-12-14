@@ -327,7 +327,7 @@ mod tests {
         for row in &facts.rows {
             if matches!(row.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_)) {
                 let said = crate::details::layout::value_text(&row.value).0;
-                assert!(!said.is_empty() && said.split_whitespace().count() <= widget_data::value::SHORT_REASON_WORDS, "{}: a missing value is said in a few words, never a sentence: {said}", row.label);
+                assert!(!said.is_empty() && said.split_whitespace().count() <= 3, "{}: a missing value is said in a few words, never a sentence: {said}", row.label);
             }
         }
     }

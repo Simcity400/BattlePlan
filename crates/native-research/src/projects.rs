@@ -5,7 +5,7 @@ use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::keyed::{Keyed, NameKey, Named, Spelled};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
@@ -53,7 +53,7 @@ const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
 
 pub static PROJECTS: Descriptor = Descriptor {
     name: "research.projects",
-    version: 3,
+    version: 4,
     title: "Special projects",
     shape: Shape::Table,
     key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour",
@@ -465,7 +465,7 @@ const SCIENTIST_SCRIPT: u8 = 3;
 
 fn scientist_name(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<TextValue> {
     Some(match key.list() {
-        [NameKey::Code(NO_SCIENTIST_KEY)] => TextValue::NotApplicable(reason(NO_SCIENTIST)),
+        [NameKey::Code(NO_SCIENTIST_KEY)] => TextValue::NotApplicable(label(NO_SCIENTIST)),
         [NameKey::Code(SCIENTIST_UNREAD), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
         [NameKey::Code(SCIENTIST_SAVED), NameKey::Recorded(saved)] => match names.get(saved) {
             Ok(Some(localised)) => known_text(&localised),

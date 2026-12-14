@@ -218,13 +218,27 @@ fn crate_order(placements: &[app_state::layout::Placement]) -> Vec<PlacementId> 
     app_state::export::page_widgets(placements, &[], Shape::Wide).into_iter().map(|placement| placement.id).collect()
 }
 
-pub(super) fn estimate_of(f: &Form<'_>) -> Option<Result<Estimate, String>> {
+pub(super) enum Unsized {
+    Estimating,
+    Refused(String),
+}
+
+impl Unsized {
+    fn why(&self) -> &str {
+        match self {
+            Unsized::Estimating => export_plan::ESTIMATING,
+            Unsized::Refused(why) => why,
+        }
+    }
+}
+
+pub(super) fn estimate_of(f: &Form<'_>) -> Option<Result<Estimate, Unsized>> {
     let config = f.job.config;
     config.size_limit?;
     let summary = f.shown.summary?;
     let need = f.shown.need?;
     let frames = u32::try_from(summary.total_frames).unwrap_or(u32::MAX);
-    Some(need.as_ref().map_err(Clone::clone).and_then(|need| export_plan::estimate(&config, summary.output_seconds, frames, need).ok_or_else(|| export_plan::ESTIMATING.to_owned())))
+    Some(need.as_ref().map_err(|why| Unsized::Refused(why.clone())).and_then(|need| export_plan::estimate(&config, summary.output_seconds, frames, need).ok_or(Unsized::Estimating)))
 }
 
 pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit: &mut dyn FnMut(ExportConfig)) {
@@ -307,7 +321,7 @@ pub(super) fn advanced(m: &mut Menu<'_>, f: &Form<'_>, acts: &mut Vec<Act>, edit
         None => m.text(export_plan::ESTIMATING, TypeRole::Label, c.shell_faint_ink),
         Some(Err(why)) => {
             let (response, ()) = m.hit(Id::new("export estimate refused"), Look::Bare, Sense::hover(), build::row(0.0), |m, _| m.text(super::MISSING, TypeRole::Label, c.negative_ink));
-            crate::components::on_hover_tooltip(response, &m.kit, why, false);
+            crate::components::on_hover_tooltip(response, &m.kit, why.why(), false);
         }
         Some(Ok(estimate)) => {
             let ink = match (estimate.too_long(), estimate.level()) {
@@ -356,8 +370,8 @@ pub(super) fn held_reason(f: &Form<'_>) -> Option<String> {
     match estimate_of(f)? {
         Ok(estimate) if estimate.too_long() => Some(estimate.too_long_reason()),
         Ok(_) => None,
-        Err(why) if why == export_plan::ESTIMATING => None,
-        Err(why) => Some(why),
+        Err(Unsized::Estimating) => None,
+        Err(Unsized::Refused(why)) => Some(why),
     }
 }
 

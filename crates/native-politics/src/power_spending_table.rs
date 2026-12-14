@@ -211,7 +211,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
         name.or_else(|| Text::new(art.short.as_ref()).ok()).map(|name| Icon { art: art.clone(), name, count: None }).into_iter().collect()
     };
     let val_of = |i: usize| t.cell(i, value_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason("Spending was not recorded")));
-    let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DATE_NOT_RECORDED)));
+    let last_of = |i: usize| t.cell(i, last_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::label(DATE_NOT_RECORDED)));
     let note_of = |i: usize| text(t, i, comp_col).filter(|s| !s.is_empty());
 
     let tops: Vec<(usize, &str)> = rows

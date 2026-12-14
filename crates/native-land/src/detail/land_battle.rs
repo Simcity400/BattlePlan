@@ -9,7 +9,7 @@ use dataset::handover::{self, Kept};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, Filter, LogOut, Occurrence};
 use dataset::log_read::{self, Ask, Page};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::{HourSpan, LandBattleKey, PLACE_NOT_RECORDED, clamp_open_span};
@@ -60,7 +60,7 @@ const BUILD_COST_FIELD: &str = stringify!(values[9]);
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "land.battle-details",
-    version: 5,
+    version: 6,
     title: "Land battle details",
     shape: Shape::Log,
     key: "One occurrence per land battle incarnation (land:<combat>:<start> or land:<combat>:<start>:<written>) indexed by combat handle, with dated child rows for division/manpower runs, live or terminal casualty and equipment-design reads, and the attacker's progress derived from every participant's organisation; a battle seen only by its result takes its sides from the combat's opening roster and exits in LandCombatEdges, each division named for its owner in Divisions, and its peak divisions from them when no division joined after the opening",
@@ -392,7 +392,7 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
 
 fn resolve_terrain_cell(province: Option<u32>, names: &Names, definitions: &Definitions) -> Cell {
     let Some(province) = province.filter(|&p| p != 0) else {
-        return Cell::Text(TextValue::NotRecorded(reason(TERRAIN_PROVINCE_MISSING)));
+        return Cell::Text(TextValue::NotRecorded(label(TERRAIN_PROVINCE_MISSING)));
     };
     Cell::Text(province_terrain_name(province, names, definitions))
 }
@@ -581,7 +581,7 @@ impl TrackedDetail {
     fn cells(&self) -> Vec<Cell> {
         let province = match self.province {
             Some(p) => Cell::Int(i64::from(p)),
-            None => Cell::Text(TextValue::NotRecorded(reason(PLACE_NOT_RECORDED))),
+            None => Cell::Text(TextValue::NotRecorded(label(PLACE_NOT_RECORDED))),
         };
         vec![
             Cell::Key(RowKey::new(self.key.encode())),
@@ -1242,7 +1242,7 @@ impl Stream for LandBattleDetailsFold {
             let end_cell = match (kind, end_hour) {
                 (None, _) => Cell::Text(TextValue::NotRecorded(reason(ENDING_KIND_MISSING))),
                 (Some(_), None) => Cell::Text(TextValue::NotRecorded(reason(END_HOUR_MISSING))),
-                (Some(LandBattleEndRow::UNKNOWN), _) => Cell::Text(TextValue::NotRecorded(reason(ENDING_NOT_RECORDED))),
+                (Some(LandBattleEndRow::UNKNOWN), _) => Cell::Text(TextValue::NotRecorded(label(ENDING_NOT_RECORDED))),
                 (Some(_), Some(hour)) => Cell::Int(i64::from(hour)),
             };
             let resulted = ends.number(self.fields.end_result_read, row) == Some(1) || result_only;

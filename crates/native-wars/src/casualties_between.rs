@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::{ART, NAME, PAINT, State, TAG};
 use game_model::casualties::{LabelEntry, disambiguate_labels};
 use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
@@ -370,7 +370,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         };
         return b.build().map_err(views::not_built);
     }
-    let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(reason(NOT_AT_WAR)));
+    let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(label(NOT_AT_WAR)));
     let mut rows: Vec<(&Owner, Value, Value)> = opponents.into_iter().map(|id| (&read.owners[&id], side(id, subject), side(subject, id))).collect();
     rows.sort_by(|a, b| (size(&b.1) + size(&b.2)).cmp(&(size(&a.1) + size(&a.2))).then_with(|| a.0.tag.cmp(&b.0.tag)).then_with(|| a.0.key.cmp(&b.0.key)));
 

@@ -1,5 +1,5 @@
 use crate::{
-    fault::{Fault, Fix, Notice, Tone},
+    fault::{Fault, Fix, Notice, Problem, Tone},
     flags::FlagImage,
     panel::Prompt,
     recordings::{Saved, Status as Row, Unreadable, Unsaved},
@@ -102,7 +102,7 @@ pub fn omitted(omitted: Option<&OmittedLoads>) -> Option<Notice> {
 }
 
 pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
-    let notice = Notice::failed(HOURS_NOT_RECORDED).quantity(hours_text(dropped)).details(details);
+    let notice = Notice::failed(HOURS_NOT_RECORDED).problem(Problem::HoursNotRecorded).quantity(hours_text(dropped)).details(details);
     if stalled >= dropped {
         notice.reason("The recorder fell behind.")
     } else if stalled > 0 {
@@ -113,7 +113,7 @@ pub fn dropped_hours(dropped: u64, stalled: u64, details: &str) -> Notice {
 }
 
 pub fn stopped_early(details: &str) -> Notice {
-    Notice::failed(STOPPED_EARLY).reason("Recovering the captured part.").details(details).fix(Fix::ShowFiles)
+    Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).reason("Recovering the captured part.").details(details).fix(Fix::ShowFiles)
 }
 
 fn disk_full(error: &str) -> bool {
@@ -136,8 +136,8 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
             Trouble::AnotherRecorder => Notice::failed(ANOTHER_RECORDER).reason("Close the other recorder to record here."),
             Trouble::Unfinished => Notice::failed(NOT_SAVED).reason("The captured data was kept.").fix(Fix::ShowFiles),
             Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::OpenBattlePlan),
-            Trouble::Stopped => Notice::failed(STOPPED_EARLY).fix(Fix::ShowFiles),
-            Trouble::NotStarted => Notice::failed(NOT_CONNECTED).fix(Fix::Again),
+            Trouble::Stopped => Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).fix(Fix::ShowFiles),
+            Trouble::NotStarted => Notice::failed(NOT_CONNECTED).problem(Problem::NotConnected).fix(Fix::Again),
         }
     };
     notice.details(error)
@@ -281,7 +281,7 @@ pub fn discard_label(answering: Option<Answering>) -> &'static str {
 
 pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>) -> Option<Card> {
     let name = snapshot.name.clone().filter(|name| !name.is_empty())?;
-    let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.title == STOPPED_EARLY);
+    let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::StoppedEarly));
     let (dot, state, when, action) = match snapshot.phase {
         Phase::Waiting => return None,
         Phase::NotRecording => (Dot::Grey, "Not Recording", game_clock_text(snapshot.hour), Some(CardAction::Record)),
@@ -289,7 +289,7 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
             Some(Answering::Saving) => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
             Some(Answering::Discarding) => (Dot::Spin, "Discarding", game_clock_text(snapshot.hour), None),
             Some(Answering::Cancelling) | None => {
-                let gaps = snapshot.problem.as_ref().is_some_and(|problem| problem.title == HOURS_NOT_RECORDED);
+                let gaps = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::HoursNotRecorded));
                 (Dot::Red, if gaps { RECORDING_WITH_GAPS } else { "Recording" }, game_clock_text(snapshot.hour), (!snapshot.stopping).then_some(CardAction::Stop))
             }
         },
@@ -580,29 +580,30 @@ pub struct Version {
     pub busy: bool,
     pub quantity: Option<String>,
     pub button: Option<&'static str>,
+    pub restarts: bool,
     pub enabled: bool,
     pub blocked: Option<String>,
 }
 
 pub fn version(state: Option<&UpdateState>, pending: bool) -> Version {
-    let Some(state) = state else { return Version { status: "Checking".into(), busy: true, quantity: None, button: None, enabled: false, blocked: None } };
+    let Some(state) = state else { return Version { status: "Checking".into(), busy: true, quantity: None, button: None, restarts: false, enabled: false, blocked: None } };
     if !state.enabled {
-        return Version { status: UPDATES_OFF.into(), busy: false, quantity: None, button: None, enabled: false, blocked: None };
+        return Version { status: UPDATES_OFF.into(), busy: false, quantity: None, button: None, restarts: false, enabled: false, blocked: None };
     }
     let enabled = !update_disabled(Some(state)) && !pending;
     match state.status {
-        Status::Checking => return Version { status: "Checking".into(), busy: true, quantity: None, button: Some("Check"), enabled: false, blocked: None },
-        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| widget_core::format::percent_text(percent.floor())), button: Some("Download"), enabled: false, blocked: None },
+        Status::Checking => return Version { status: "Checking".into(), busy: true, quantity: None, button: Some("Check"), restarts: false, enabled: false, blocked: None },
+        Status::Downloading => return Version { status: "Downloading".into(), busy: true, quantity: state.download_percent.map(|percent| widget_core::format::percent_text(percent.floor())), button: Some("Download"), restarts: false, enabled: false, blocked: None },
         _ => {}
     }
     if let Some(version) = &state.downloaded_version {
-        return Version { status: format!("{version} Ready"), busy: false, quantity: None, button: Some(restart_label(Some(state))), enabled, blocked: blocked_reason(Some(state)) };
+        return Version { status: format!("{version} Ready"), busy: false, quantity: None, button: Some(restart_label(Some(state))), restarts: true, enabled, blocked: blocked_reason(Some(state)) };
     }
     if let Some(version) = &state.available_version {
-        return Version { status: format!("{version} Available"), busy: false, quantity: None, button: Some("Download"), enabled, blocked: None };
+        return Version { status: format!("{version} Available"), busy: false, quantity: None, button: Some("Download"), restarts: false, enabled, blocked: None };
     }
     let status = if state.status == Status::UpToDate { "Up To Date" } else { "Not Checked" };
-    Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), enabled, blocked: None }
+    Version { status: status.into(), busy: false, quantity: None, button: Some("Check"), restarts: false, enabled, blocked: None }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

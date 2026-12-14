@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use game_model::calendar::{HOUR_EPOCH, HOURS_PER_DAY};
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
@@ -42,7 +42,7 @@ fn text_of(cell: &Cell) -> TextValue {
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
-        _ => TextValue::NotRecorded(reason(NOT_TEXT)),
+        _ => TextValue::NotRecorded(label(NOT_TEXT)),
     }
 }
 

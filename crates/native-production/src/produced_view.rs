@@ -564,9 +564,9 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
     Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, |_| false))).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
-fn lines_look(options: &Options, unit: &str) -> Look {
+fn lines_look(options: &Options, unit: &'static str) -> Look {
     match options.choice("count") == UNITS {
-        true => Look { measure: if unit == "Ships" { "Ships" } else { "Units" }, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
+        true => Look { measure: unit, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
         false => Look { measure: IC_UNIT, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
     }
 }

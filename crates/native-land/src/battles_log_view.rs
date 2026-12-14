@@ -1,6 +1,6 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
@@ -115,7 +115,7 @@ fn participants(labels: &Labels, cell: &Cell, hour: i32) -> TextValue {
     match (Text::new(names.join(", ")), why) {
         (Ok(text), None) => TextValue::Known(text),
         (Ok(text), Some(reason)) => TextValue::Partial { text, reason, bound: Bound::Partial },
-        (Err(_), why) => TextValue::NotRecorded(why.unwrap_or_else(|| reason(NO_NAME))),
+        (Err(_), why) => TextValue::NotRecorded(why.unwrap_or_else(|| label(NO_NAME))),
     }
 }
 

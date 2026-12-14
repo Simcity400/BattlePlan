@@ -6,7 +6,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, KeptSet};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Birth, LogOut};
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::stream::Dark;
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::LandBattleKey;
@@ -48,7 +48,7 @@ pub const KIND_REMOVED: &str = "removed";
 
 pub static SERVICE_RECORD: Descriptor = Descriptor {
     name: "land.service-record",
-    version: 4,
+    version: 5,
     title: "Division service record",
     shape: Shape::Log,
     key: "One occurrence for every recorded battle participation, history career entry, medal award, creation or removal of a division, indexed by division id for all, career and awards filtering",
@@ -315,7 +315,7 @@ fn entry_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Optio
         }
         [NameKey::Code(CAREER_ENTRY), title, first] => {
             let place = match first {
-                NameKey::Code(UNKNOWN) => Cell::Text(TextValue::NotRecorded(reason(NO_PROVINCE))),
+                NameKey::Code(UNKNOWN) => Cell::Text(TextValue::NotRecorded(label(NO_PROVINCE))),
                 query => place(query)?,
             };
             [battle_art(), Cell::Text(career_title(names, definitions, title)?), place]

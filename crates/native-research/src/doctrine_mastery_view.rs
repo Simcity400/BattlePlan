@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use dataset::rows::{holders, reason};
+use dataset::rows::{holders, label, reason};
 use dataset::{ART, NAME, State};
 use views::common::COUNTRY;
 use views::series::LABELS;
@@ -333,7 +333,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 }
                 let _ = meter;
             } else {
-                let na = Value::NotApplicable(reason("No subdoctrine chosen"));
+                let na = Value::NotApplicable(label("No subdoctrine chosen"));
                 let meter = b.meter(key, Who::new(track_label), na.clone(), na);
                 let bank = cells[c.bank].value();
                 let meter = if bank.is_some_and(Value::is_zero) {

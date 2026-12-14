@@ -573,6 +573,8 @@ pub fn switch(view: &ViewRef, title: &str) -> Option<widget_data::ViewSwitch> {
     })
 }
 
+const LONE_BUTTERFLIES: &[(&str, &str)] = &[("bombing-damage", "default"), ("air-statistics", "default"), ("lend-lease-balance", "default")];
+
 pub fn view_icon(view: &views::View) -> Icon {
     use views::Family;
     match view.family {
@@ -580,7 +582,7 @@ pub fn view_icon(view: &views::View) -> Icon {
         Family::Table if view.kind == "event-feed" => Icon::List,
         Family::Table => Icon::Table,
         Family::Bars if view.view == "mix" => Icon::Layers,
-        Family::Bars if view.view == "butterfly" || view.label == "Butterfly" => Icon::ChartButterfly,
+        Family::Bars if view.view == "butterfly" || LONE_BUTTERFLIES.contains(&(view.kind, view.view)) => Icon::ChartButterfly,
         Family::Bars => Icon::ChartBars,
         Family::TimeChart if matches!(view.view, "mix" | "breakdown" | "tension") => Icon::ChartArea,
         Family::TimeChart if view.view == "months" => Icon::ChartBars,
@@ -1116,6 +1118,10 @@ mod tests {
                 entry.view.kind
             );
             let _ = super::icon(&entry.view);
+        }
+        for view in catalogue::views() {
+            let butterfly = view.family == views::Family::Bars && (view.view == "butterfly" || view.label == "Butterfly");
+            assert_eq!(super::view_icon(view) == super::Icon::ChartButterfly, butterfly, "{}: a butterfly view, and only one, draws the butterfly icon", view.id());
         }
     }
 

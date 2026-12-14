@@ -596,7 +596,7 @@ impl Training {
                             let name = division_name(custom, programmatic, group_ref, name_order, historical, ordinal, &self.definitions);
                             let training = match lines.number(self.line[4], row) {
                                 Some(0) => Value::NotApplicable(reason(ZERO_MAXIMUM)),
-                                max => share(lines.number(self.line[3], row), max.filter(|&max| max > 0), NO_MAXIMUM),
+                                max => share(lines.number(self.line[3], row), max.filter(|&max| max > 0), reason(NO_MAXIMUM)),
                             };
                             let needs = template_need.as_ref().expect("computed for members");
                             let held_now = self.held_of(at, line);
@@ -695,7 +695,7 @@ impl Training {
                             Cell::Value(total(&totals.0)),
                             Cell::Value(total(&totals.1)),
                             Cell::Text(priority),
-                            Cell::Value(template::count(number(2), "The order's place in the queue was not recorded")),
+                            Cell::Value(template::count(number(2), reason("The order's place in the queue was not recorded"))),
                             Cell::Value(waves),
                             Cell::Value(closed),
                             exile,
