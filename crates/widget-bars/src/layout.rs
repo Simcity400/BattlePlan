@@ -1530,7 +1530,7 @@ struct HeadRow<'a, 'b> {
     cx: &'a Ctx<'b>,
     rect: Rect,
     sort: Option<(Head, Direction)>,
-    resting: bool,
+    cues: bool,
     out: Vec<HeadPlace>,
 }
 
@@ -1545,7 +1545,7 @@ impl HeadRow<'_, '_> {
     }
 
     fn cue(&self, head: Option<Head>) -> Option<Direction> {
-        head.filter(|_| self.resting && self.arrow(head).is_none()).map(first_direction)
+        head.filter(|_| self.cues && self.arrow(head).is_none()).map(first_direction)
     }
 
     fn arrowed(&self, head: Option<Head>) -> f32 {
@@ -1573,14 +1573,11 @@ impl HeadRow<'_, '_> {
         let sw = swatch.map(|(paint, short)| (paint, self.swatch(short)));
         let fixed = self.arrowed(head) + sw.map_or(0.0, |(_, w)| w + st.swatch_gap);
         let text = label.map(|l| cx.shape(l, st.head_font, Some((room - fixed).max(0.0))));
-        let drawn = fixed + text.as_ref().map_or(0.0, |t| t.width);
-        let cue = self.cue(head).filter(|_| text.as_ref().is_some_and(|t| !t.glyphs.is_empty()) && room - drawn >= arrow_w);
-        let lead = if arrow.or(cue).is_some() { arrow_w } else { 0.0 };
-        let width = drawn + if cue.is_some() { arrow_w } else { 0.0 };
-        let mut x = if end { span.1 - width } else { span.0 };
+        let block = fixed - self.arrowed(head) + text.as_ref().map_or(0.0, |t| t.width);
+        let cue = self.cue(head).filter(|_| text.as_ref().is_some_and(|t| !t.glyphs.is_empty()) && room - block >= arrow_w);
+        let mut x = if end { span.1 - block } else { span.0 };
         let mid = f32::midpoint(self.rect.y0, self.rect.y1);
-        let at = (x + f32::midpoint(lead, 0.0)).round();
-        x += lead;
+        let at = (if end { x - f32::midpoint(arrow_w, 0.0) } else { x + block + f32::midpoint(arrow_w, 0.0) }).round();
         let (arrow_x, cue_x) = (arrow.map(|d| (at, d)), cue.map(|d| (at, d)));
         let swatch_at = |x: f32, (paint, size): (Paint, f32)| (Rect::from_size(x.round(), (mid - f32::midpoint(size, 0.0)).round(), size, size), paint.resolve(cx.tokens));
         let mut swatch_rect = None;
@@ -1602,7 +1599,7 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
     let spec = &model.spec.0;
     let t = &model.rows;
     let band = Rect::new(rect.x0, (rect.y1 - cx.styles.bars.head_height).max(rect.y0), rect.x1, rect.y1);
-    let mut row = HeadRow { cx, rect: band, sort: sorted_by(spec, state), resting: spec.form == Form::Paired && !g.short, out: Vec::new() };
+    let mut row = HeadRow { cx, rect: band, sort: sorted_by(spec, state), cues: spec.form == Form::Paired && !g.short, out: Vec::new() };
     let label = |c: Option<usize>| c.map(|c| t.columns()[c].label.to_string());
     match spec.form {
         Form::Paired => {

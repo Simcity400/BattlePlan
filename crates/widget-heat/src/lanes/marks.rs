@@ -247,6 +247,9 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
     if let Some((x, band, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(0.0, *band, t)), t, *ink);
     }
+    if let Some((x, t, ink)) = &p.cue {
+        out.b.text(k("cue"), Point::new(*x, baseline(0.0, p.name_band.height(), t)), t, *ink);
+    }
     out.area(LaneTarget::Lane(p.key.clone()), p.name_band);
     if p.remove.width() > 0.0 {
         out.area(LaneTarget::Remove(p.key.clone()), p.remove);

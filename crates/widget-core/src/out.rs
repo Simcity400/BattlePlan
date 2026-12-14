@@ -743,6 +743,10 @@ impl<T: Hash + Clone> Out<T> {
         RankedSlots { up: self.b.slot(ranked.up, hidden), down: self.b.slot(ranked.down, hidden) }
     }
 
+    pub fn ordered(&mut self, ranked: Ranked) {
+        self.record(Declaration::Ranked(ranked));
+    }
+
     pub fn length(&mut self, key: Key, length: Tween<f32>) {
         self.record(Declaration::Length(Length { key, length }));
     }

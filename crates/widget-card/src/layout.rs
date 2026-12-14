@@ -133,6 +133,7 @@ pub struct Geo {
     pub tile_names: FlagSet,
     pub meter_names: FlagSet,
     pub notes: bool,
+    pub cue: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -214,6 +215,7 @@ impl Geo {
             tile_names: FlagSet::Named,
             meter_names: FlagSet::Named,
             notes: false,
+            cue: 0.0,
         }
     }
 
@@ -914,7 +916,9 @@ fn layout_from(model: &CardModel, next: Option<&CardModel>, state: &CardState, b
     let measured = measure_columns(model, &cols, &heads, &undated, has_figure, cx);
     let column = two_column_width(model, &cols, body, cx);
     let geo_body = column.map_or(body, |w| Rect::new(body.x0, body.y0, body.x0 + st.pad_x + w + st.pad_x, body.y1));
-    let base_geo = Geo { notes: state.every, ..Geo::of(&model.spec.0, geo_body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx) };
+    let acting = cols.detail.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && t.cell(i, c).text().and_then(|v| v.text()).is_some_and(|d| cx.offers(d.as_str()))));
+    let cue = if acting { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let base_geo = Geo { notes: state.every, cue, ..Geo::of(&model.spec.0, geo_body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx) };
     let start = head_top + head.height;
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let end = column.map_or(end, |w| into_columns(&mut tops, t, &cols, end, w + st.column_gap));

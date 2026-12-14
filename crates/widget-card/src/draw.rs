@@ -639,7 +639,11 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         }
         x += size.0 + st.gap;
     }
-    let mut right = slot.x1;
+    let mut right = slot.x1 - geo.cue;
+    if geo.cue > 0.0 && i.detail.is_some_and(|d| cx.offers(d.as_str())) {
+        let (cue, ink) = widget_core::paint::drill_cue(cx);
+        pen.text(slot.x1 - cue.width, f32::midpoint(height, 0.0), cue, ink);
+    }
     let full = f32::midpoint(height, 0.0);
     if geo.state_w > 0.0 {
         if let Some((mark, words)) = i.state {

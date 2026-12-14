@@ -847,3 +847,52 @@ fn playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends() {
     let both = ok(&root, &["app", "playback", "--seek", "1203", "--step", "-1200", "--session", "default"]);
     assert_eq!(both["playhead"]["hour"], 3);
 }
+
+#[test]
+fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
+    let root = dir("widgets-expand-play");
+    let recording = root.0.join("campaign.battleplan");
+    let out = root.0.join("out");
+    common::cached_fixture_recording(&recording, b"widgets-expand-play", 96);
+    let result = ok(
+        &root,
+        &[
+            "dev",
+            "widgets",
+            recording.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--confirm",
+            "--widget",
+            "economy/1",
+            "--widget",
+            "economy/22",
+            "--state",
+            "expanded",
+            "--state",
+            "playing",
+            "--hour",
+            "10",
+            "--parallel",
+            "1",
+        ],
+    );
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(result["manifest"].as_str().unwrap()).unwrap()).unwrap();
+    let last = manifest["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["page"] == "economy" && w["placement"] == 22)
+        .expect("economy/22 in manifest");
+    let files = last["files"].as_array().unwrap();
+    for frame in ["playing-a-dark.png", "playing-b-dark.png"] {
+        let entry = files.iter().find(|f| f["file"] == frame).unwrap_or_else(|| panic!("missing {frame} for economy/22; manifest unpictured={}", manifest["unpictured"]));
+        assert!(
+            entry["reason"].as_str().is_none_or(|why| !why.contains("outside")),
+            "{frame} for economy/22 lay outside frame: {entry}"
+        );
+        let size = entry["size"].as_array().unwrap();
+        let (w, h) = (size[0].as_u64().unwrap(), size[1].as_u64().unwrap());
+        assert!(w >= 400 && h >= 200, "{frame} for economy/22 was clipped to {w}x{h}: {entry}");
+    }
+}
