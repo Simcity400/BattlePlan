@@ -1883,7 +1883,7 @@ mod tests {
         let anchor = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(300.0, 30.0));
         let at = scene_marks::Rect::new(200.0, 300.0, 500.0, 330.0);
         let blank = widget_core::TipRow::new("", TipValue::Text(String::new()));
-        for (name, tip) in [("untitled", Tooltip::new("", None, vec![blank.clone()], at)), ("seen", Tooltip { title_seen: true, ..Tooltip::new("North Sea", None, Vec::new(), at) })] {
+        for (name, tip) in [("untitled", Tooltip::new("", None, vec![blank], at)), ("seen", Tooltip { title_seen: true, ..Tooltip::new("North Sea", None, Vec::new(), at) })] {
             for frame in 0..3 {
                 let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new(name), &tip, anchor, screen, Some(egui::pos2(260.0, 315.0))));
                 out.textures_delta.clear();
