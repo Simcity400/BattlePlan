@@ -613,6 +613,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         out.hit_frame(FrameControl::Back, hit_of(r, f.hit_target, f.header_height));
         out.node(Node::new(node_of(FrameControl::Back), Role::Button, r).name(d.back(&content.title)));
     }
+    let line = l.title.as_ref().map(|(_, t)| baseline(header.0, header.1, t));
+    let on_line = |rect: Rect, t: &ShapedText| line.unwrap_or_else(|| baseline(rect.y0, rect.height(), t));
     if let Some((x, t)) = &l.title {
         let title_y = baseline(header.0, header.1, t);
         out.b.text(Key::of(("frame", "title")), Point::new(*x, title_y), t, cx.ink(f.title_ink));
@@ -636,7 +638,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         let x = p.rect.x0 + f.measure_pad_x;
         let shown = match (text, glyph) {
             (Some(t), _) => {
-                out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, ink);
+                out.b.text(key.child("text"), Point::new(x.round(), on_line(p.rect, t)), t, ink);
                 t.width
             }
             (None, Some((r, icon))) => {
@@ -651,7 +653,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         out.node(Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone()).value(label.clone(), label));
     }
     if let (Some((x, t)), Some(text)) = (&l.summary, &content.summary) {
-        out.b.text(Key::of(("frame", "summary")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(f.summary_ink));
+        out.b.text(Key::of(("frame", "summary")), Point::new(x.round(), line.unwrap_or_else(|| baseline(header.0, header.1, t))), t, cx.ink(f.summary_ink));
         out.node(Node::new(Key::of(("frame", "summary")), Role::Label, Rect::new(*x, 0.0, x + t.width, f.header_height)).name(text.clone()));
     }
     for p in &l.controls {
@@ -748,11 +750,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         FrameControl::Time if is_static_time => f.summary_ink,
                         _ => scene_controls::chip::label_ink(&chip_slot, lifted, held),
                     };
-                    out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
+                    out.b.text(key.child("text"), Point::new(x.round(), on_line(p.rect, t)), t, cx.ink(ink));
                     x += t.width;
                     if let Some(d) = date {
                         for (i, (part, at)) in d.parts.iter().enumerate() {
-                            out.b.text(key.child(("date", i)), Point::new((x + at).round(), baseline(p.rect.y0, p.rect.height(), part)), part, cx.ink(ink));
+                            out.b.text(key.child(("date", i)), Point::new((x + at).round(), on_line(p.rect, part)), part, cx.ink(ink));
                         }
                         x += d.width;
                     }
