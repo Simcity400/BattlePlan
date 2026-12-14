@@ -1643,9 +1643,9 @@ impl Dashboard {
         self.hosted(at)?.plate(room)
     }
 
-    pub fn set_reserve(&mut self, placement: PlacementId, reserve: Option<(widget_core::natural::Reserve, widget_core::natural::Pane)>) {
+    pub fn set_plate(&mut self, placement: PlacementId, plate: Option<widget_core::natural::Plate>) {
         if let Some(hosted) = self.hosted_of_mut(placement) {
-            hosted.set_reserve(reserve);
+            hosted.set_plate(plate);
         }
     }
 

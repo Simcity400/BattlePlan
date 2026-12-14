@@ -546,6 +546,7 @@ pub struct Geo {
     pub gap: f32,
     pub names: FlagSet,
     pub head_lines: usize,
+    pub held: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1203,7 +1204,9 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
 
     let row_h = st.row_height;
     let contenders = data_rows(t, &cols);
-    let more = drawn.iter().filter(|&&i| !is_section(t, &cols, i)).count() < contenders;
+    let listed = |drawn: &[usize]| drawn.iter().filter(|&&i| !is_section(t, &cols, i)).count();
+    let topped = listed(&drawn);
+    let more = topped < contenders;
     let grown = spec.top.filter(|_| more && widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()))).and_then(|top| {
         let spare = ((viewport - rows_h) / row_h).floor();
         (spare >= 1.0).then(|| top.saturating_add(spare as u32).min(u32::try_from(contenders).unwrap_or(u32::MAX)))
@@ -1246,11 +1249,16 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         Form::Net => geo.readout_x + geo.readout_w,
         _ => geo.right,
     };
-    let natural = match drawn_right < geo.right - 0.5 {
-        true => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
-        false => widget_core::natural::Natural::tall(tall),
+    let still = listed(&drawn) < contenders;
+    let every = more.then(|| tall + (contenders - topped) as f32 * st.row_height);
+    let tall = if still { tall } else { tall - rows_h + y };
+    let natural = match form {
+        Form::Split | Form::Shares if drawn_right >= geo.right - 0.5 => widget_core::natural::Natural::tall(tall),
+        Form::Split | Form::Shares => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
+        _ => widget_core::natural::Natural::size(((geo.plot_left - body.x0) + st.track_max_width + (drawn_right - geo.plot_right) + (body.x1 - geo.right) - geo.held).ceil(), tall),
     }
-    .growing(more);
+    .growing(still)
+    .every(every);
 
     let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { cols.mapped(t, &n.rows) }, &n.spec.0));
     let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
@@ -2032,8 +2040,8 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
     }
-    if matches!(spec.form, Form::Paired | Form::Net) {
-        held_to_reading_width(&mut g, st.plot_max_width);
+    if !matches!(spec.form, Form::Split | Form::Shares) {
+        held_to_reading_width(&mut g, st.track_max_width);
     }
     g.names = FlagSet::all(cx.names && flag_width <= g.name_w);
     g
@@ -2056,6 +2064,8 @@ fn held_to_reading_width(g: &mut Geo, most: f32) {
     g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
     g.pair_x -= excess;
     g.readout_x -= excess;
+    g.right -= excess;
+    g.held = excess;
 }
 
 fn whole_ticks(format: &Format) -> bool {

@@ -1488,6 +1488,7 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     assert_eq!(detail.ships.as_ref().map(|(.., said)| said.clone()), Some(format!("Ships At {}: 0 Own · 452 Enemy", widget_core::date::format_day(m.hour))));
     assert_eq!(d.layout.placed(&RowKey::from("10")).unwrap().remove, Rect::default(), "and cannot be removed");
     assert_eq!(HeatLanes::drillable(&m).map(|d| d.trail.len()), Some(1));
+    assert_eq!(HeatLanes::natural(&m, &d.layout, &LanesState::default()), Some(widget_core::natural::Natural::FILLS), "its scores fill the body down to the time axis, so the foot stays under them, never on them");
 }
 
 fn regions(drilled: bool) -> Valid<LanesModel> {
