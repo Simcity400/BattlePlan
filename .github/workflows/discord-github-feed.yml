@@ -1,0 +1,75 @@
+name: Discord GitHub feed
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  post:
+    if: >-
+      github.repository == 'Simcity400/BattlePlan' &&
+      !github.event.deleted &&
+      !github.event.repository.private &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Post main push to Discord
+        env:
+          DISCORD_GITHUB_FEED_WEBHOOK_URL: ${{ secrets.DISCORD_GITHUB_FEED_WEBHOOK_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+          before, after = event["before"], event["after"]
+          if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (before, after)):
+              raise SystemExit("Invalid GitHub push SHAs.")
+
+          repo = "https://github.com/Simcity400/BattlePlan"
+          link = (f"{repo}/commit/{after}" if before == "0" * 40
+                  else f"{repo}/compare/{before}...{after}")
+          commits = event.get("commits", [])
+          lines = ["**BattlePlan · main**"]
+          for commit in commits[-10:]:
+              sha = commit["id"]
+              if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                  continue
+              title = (commit["message"].splitlines() or [""])[0].strip()[:70]
+              title = re.sub(r"([\\`*_{}\[\]()<>~|#])", r"\\\1", title)
+              lines.append(f"• {sha[:7]} {title}")
+          if len(commits) > 10:
+              lines.append(f"Showing 10 of {len(commits)} commits in this push.")
+          lines.append(f"<{link}>")
+
+          url = os.environ.get("DISCORD_GITHUB_FEED_WEBHOOK_URL", "")
+          if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", url):
+              raise SystemExit("Missing or invalid Discord webhook secret.")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          payload = {"content": "\n".join(lines), "username": "BattlePlan GitHub",
+                     "allowed_mentions": {"parse": []}, "flags": 4}
+          request = urllib.request.Request(
+              url + "?wait=true",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json", "User-Agent": "BattlePlan GitHub feed"},
+              method="POST",
+          )
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(request, timeout=15):
+                  pass
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"Discord rejected the post (HTTP {error.code}).") from None
+          except (OSError, ValueError):
+              raise SystemExit("Could not confirm Discord delivery.") from None
+          PY
