@@ -190,6 +190,12 @@ pub struct ModelMaterial {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum PickShape {
+    Triangles { positions: Vec<[f32; 3]>, indices: Vec<u16> },
+    Bounds { min: [f32; 3], max: [f32; 3] },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelMesh {
     pub asset: AssetKey,
     pub name: String,
@@ -205,6 +211,7 @@ pub struct ModelMesh {
     pub convoy_radius: Option<f32>,
     pub attachments: usize,
     pub cull_distance_squared: f32,
+    pub pick_shape: Option<Arc<PickShape>>,
 }
 
 #[derive(Default)]
@@ -408,6 +415,7 @@ struct Composition {
     reach: Reach,
     rig: Rig,
     refusals: BTreeMap<String, usize>,
+    pick_shape: Option<Arc<PickShape>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1022,6 +1030,7 @@ impl ModelLibrary {
             reach,
             rig,
             refusals,
+            pick_shape,
         } = out;
         if !path.is_empty() && native.iter().all(|d| d.lods.iter().all(Vec::is_empty)) {
             return Err(invalid(format!("{path} has no drawable sub-mesh")));
@@ -1053,6 +1062,7 @@ impl ModelLibrary {
             convoy_radius: reach.collision_radius(),
             attachments: reach.attachments,
             cull_distance_squared,
+            pick_shape,
         });
         Ok(())
     }
@@ -1092,7 +1102,7 @@ impl ModelLibrary {
         if entity.is_none() && inherited.is_none() {
             return Err(invalid("no pdxmesh or entity declares it"));
         }
-        let (path, decoded, native_skeleton, binary_locators) = if let Some(entity) = &entity {
+        let (path, decoded, native_skeleton, binary_locators, collision) = if let Some(entity) = &entity {
             let path = entity.definition.file.clone();
             let count: usize = inherited
                 .as_ref()
@@ -1109,20 +1119,53 @@ impl ModelLibrary {
             };
             self.composing_visual |= layers.supplied_by_visual_mod(&path);
             let tree = mesh::parse_in(layers, &path).map_err(cannot_load)?;
+            let collision = if depth == 0 {
+                mesh::collision(&tree).ok().flatten()
+            } else {
+                None
+            };
             let skeleton =
                 mesh::native_skeleton(&tree, entity.definition.scale).map_err(cannot_load)?;
             let locators =
                 crate::mesh_pose::binary_locators(&tree, &skeleton, entity.definition.scale)
                     .map_err(cannot_load)?;
             let decoded = mesh::read_tree(&tree).map_err(cannot_load)?;
-            (path, decoded, skeleton, locators)
+            (path, decoded, skeleton, locators, collision)
         } else {
-            (String::new(), mesh::Mesh::default(), Vec::new(), Vec::new())
+            (String::new(), mesh::Mesh::default(), Vec::new(), Vec::new(), None)
         };
         let scale = entity.as_ref().map_or_else(
             || inherited.as_ref().and_then(|e| e.scale).unwrap_or(1.),
             |entity| entity.scale,
         );
+        if depth == 0 && !path.is_empty() {
+            if let Some(collision) = collision {
+                out.pick_shape = Some(Arc::new(PickShape::Triangles {
+                    positions: collision.positions.into_iter().map(|p| p.map(|v| v * scale)).collect(),
+                    indices: collision.indices,
+                }));
+            } else {
+                let mut boxes = decoded
+                    .shapes
+                    .iter()
+                    .flat_map(|shape| &shape.meshes)
+                    .filter(|sub| sub.material.as_ref().and_then(|material| material.shader.as_deref()) != Some("Collision"))
+                    .filter_map(|sub| sub.bounds);
+                if let Some(first) = boxes.next() {
+                    let (min, max) = boxes.fold((first.min, first.max), |(min, max), next| {
+                        (
+                            std::array::from_fn(|axis| min[axis].min(next.min[axis])),
+                            std::array::from_fn(|axis| max[axis].max(next.max[axis])),
+                        )
+                    });
+                    let (a, b) = (min.map(|v| v * scale), max.map(|v| v * scale));
+                    out.pick_shape = Some(Arc::new(PickShape::Bounds {
+                        min: std::array::from_fn(|axis| a[axis].min(b[axis])),
+                        max: std::array::from_fn(|axis| a[axis].max(b[axis])),
+                    }));
+                }
+            }
+        }
         let mesh_scale = entity.as_ref().map_or(1., |entity| entity.definition.scale);
         let directory = path.rsplit_once('/').map_or("", |(head, _)| head);
         let own = placement.compose(&mesh::Transform {
@@ -3078,6 +3121,7 @@ impl ModelPass {
                 convoy_radius: None,
                 attachments: 0,
                 cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
+                pick_shape: None,
             });
         }
         let mut pass = Self::new(&library, label);
@@ -4296,6 +4340,7 @@ mod parallel_animation_tests {
                 convoy_radius: None,
                 attachments: 1,
                 cull_distance_squared: content_reader_mesh::mesh::DEFAULT_CULL_DISTANCE_SQUARED,
+                pick_shape: None,
             }],
             ..Default::default()
         };

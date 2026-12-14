@@ -2830,7 +2830,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     let t_l = prof_t0.map(|_| Instant::now());
                     let (before, rest) = self.layers.split_at_mut(at);
                     let upstream = Upstream::new(before);
-                    joins[at] = rest[0].ask(mirrors, &upstream)? || self.upstream[at].iter().any(|&upper| joins[upper]);
+                    joins[at] = rest[0].ask_settling(mirrors, &upstream, Settling::Whole)? || self.upstream[at].iter().any(|&upper| joins[upper]);
                     if !joins[at] {
                         rest[0].settle_with(mirrors, &upstream, Settling::Whole)?;
                         self.standing.settled_whole(at, rest[0].published());

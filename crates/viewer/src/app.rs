@@ -242,7 +242,7 @@ fn mark_frame_end() {
 
 impl Laps {
     fn new(waited: Duration) -> Self {
-        let enabled = profiling();
+        let enabled = profiling() || std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         viewer_runtime::profiling::begin_thread_frame();
         let frame_cpu = enabled.then(|| viewer_runtime::profiling::thread_span("frame"));
         let now = Instant::now();
@@ -7488,6 +7488,12 @@ impl Viewer {
             profiling().then(|| self.profile_playback.stamp(self.playhead, self.playing));
         render_cpu.finish();
         laps.lap("render");
+        if std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+            let total = laps.total();
+            if total >= 18.0 {
+                eprintln!("[PROF map-laps] {:.1}ms h={:.0} {}", total, camera.height, laps.line());
+            }
+        }
         if profiling() {
             if let Some(cpu) = laps.frame_cpu.take() {
                 cpu.finish();

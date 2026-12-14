@@ -969,7 +969,7 @@ impl Renderer {
         }
         let held: std::collections::HashSet<u32> = self
             .live_widgets()
-            .flat_map(|w| w.mirror.pool.iter().zip(&w.drawn).filter(|(r, drawn)| **drawn > 0 && r.kind == kind::ART).map(|(r, _)| r.color2))
+            .flat_map(|w| w.mirror.pool.iter().filter(|r| r.kind == kind::ART).map(|r| r.color2))
             .collect();
         let released: Vec<ArtId> = ids.iter().copied().filter(|id| !held.contains(&id.0)).collect();
         for id in &released {

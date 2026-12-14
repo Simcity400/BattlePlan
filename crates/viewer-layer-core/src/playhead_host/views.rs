@@ -1216,7 +1216,7 @@ impl Store {
                 }
             }
         }
-        wanted.sort_by_key(|&(order, _, _, cost)| (order, std::cmp::Reverse(cost)));
+        wanted.sort_by_key(|&(order, _, _, cost)| (std::cmp::Reverse(cost), order));
         let (mut queue, mut waiting, mut left) = (Vec::with_capacity(wanted.len()), Vec::new(), vec![0_usize; readers.len()]);
         for (_, table, columns, _) in wanted {
             let from = waiting.len();
@@ -1930,12 +1930,19 @@ fn make_next(shared: &Shared, order: &mut Vec<(u128, u32)>) -> bool {
         (at, jobs.queue[at].table, jobs.queue[at].columns, mirrors, stands, origin)
     };
     let mut made = Made::since(origin);
+    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     let failed = catch_unwind(AssertUnwindSafe(|| {
         if let Some(held) = kept[table].as_ref() {
             held.view(table, columns, mirrors.get(TableId::ALL[table]), order, &mut made);
         }
     }))
     .err();
+    if let Some(t0) = prof_t0 {
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if ms >= 5.0 {
+            eprintln!("[PROF view-slow] {:.1}ms table={:?} cols={:#x} slots={}", ms, TableId::ALL[table], columns, mirrors.get(TableId::ALL[table]).map_or(0, Mirror::slots));
+        }
+    }
     #[cfg(test)]
     let after = {
         let refresh = lock(&shared.worker_built).take();

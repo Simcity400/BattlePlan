@@ -401,6 +401,10 @@ pub trait Layer: Send {
         Ok(false)
     }
 
+    fn ask_settling(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<bool> {
+        self.ask(mirrors, upstream)
+    }
+
     fn join(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.settle_with(mirrors, upstream, settling)
     }

@@ -591,21 +591,26 @@ impl SideThread {
         &self.products.names
     }
 
-    pub fn pick_divisions(&mut self) -> &std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>> {
+    pub fn pick_divisions(&mut self) -> Arc<std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>> {
+        if !self.products.has_pick_divisions {
+            return Arc::clone(&self.products.pick_divisions);
+        }
         let made = self.products.frame.made;
         if self.products.pick_divisions_of != Some(made) {
-            self.products.pick_divisions_of = Some(made);
-            self.products.pick_divisions = self.with_side(|side| {
+            if let Some(divisions) = self.try_with_side(|side| {
                 if side.draws("units")
                     && let Some(units) = viewer_layers_forces::units::of(side)
                 {
-                    units.pick_divisions()
+                    Arc::new(units.pick_divisions())
                 } else {
-                    std::collections::HashMap::new()
+                    Arc::default()
                 }
-            });
+            }) {
+                self.products.pick_divisions_of = Some(made);
+                self.products.pick_divisions = divisions;
+            }
         }
-        &self.products.pick_divisions
+        Arc::clone(&self.products.pick_divisions)
     }
 
     pub fn with_side<T>(&self, read: impl FnOnce(&MapSide) -> T) -> T {
@@ -1091,7 +1096,7 @@ pub struct Products {
     movement_of: Option<u64>,
     pub has_pick_divisions: bool,
     pick_divisions_of: Option<u64>,
-    pub pick_divisions: std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>,
+    pub pick_divisions: Arc<std::collections::HashMap<u32, Vec<viewer_layers_forces::units::PickDivision>>>,
     pub ours: Option<u32>,
     pub engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
     pub highlight: Option<(u64, crate::highlight::Over<Arc<crate::highlight::Picture>>)>,
@@ -1319,15 +1324,24 @@ impl Products {
         let made = side.last_frame().made;
         if self.movement_of != Some(made) {
             self.movement_of = Some(made);
-            self.pick_divisions_of = None;
             if side.draws("units")
                 && let Some(units) = viewer_layers_forces::units::of(side)
             {
                 self.movement = units.movement_snapshot();
                 self.has_pick_divisions = units.has_figures();
+                if self.has_pick_divisions {
+                    self.pick_divisions = Arc::new(units.pick_divisions());
+                } else if !self.pick_divisions.is_empty() {
+                    self.pick_divisions = Arc::default();
+                }
+                self.pick_divisions_of = Some(made);
             } else {
                 self.movement = Arc::new(Vec::new());
                 self.has_pick_divisions = false;
+                if !self.pick_divisions.is_empty() {
+                    self.pick_divisions = Arc::default();
+                }
+                self.pick_divisions_of = Some(made);
             }
         }
         self.ours = viewer_layer_core::vision::drawn(side.layer_parts()).and_then(viewer_layer_core::vision::Vision::ours);

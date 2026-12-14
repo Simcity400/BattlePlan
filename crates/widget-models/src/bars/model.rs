@@ -295,6 +295,8 @@ pub struct BarsBuilder {
     sort: Option<Direction>,
     split: bool,
     facts: Vec<PendingFact>,
+    part_index: HashMap<Arc<str>, usize>,
+    base_cols: [usize; 3],
 }
 
 pub const NO_PARTS: &str = "The breakdown is not recorded: no parts are declared for it.";
@@ -350,8 +352,7 @@ impl RowMut<'_> {
     pub fn parts(self, values: impl IntoIterator<Item = (Arc<str>, Value)>) -> Self {
         let Some(row) = self.row else { return self };
         for (part, value) in values {
-            let col_idx = self.b.table.columns().iter().position(|c| c.key.strip_prefix(col::PART) == Some(&*part));
-            match col_idx {
+            match self.b.part_index.get(part.as_ref()).copied() {
                 Some(c) => self.b.table.set(row, c, Cell::Value(value)),
                 None => self.b.fail(BuildError::UnknownPart(part)),
             }
@@ -450,14 +451,26 @@ pub fn check_cell(form: Form, column: &Column, row: &RowKey, cell: &Cell) -> Res
 }
 
 fn check_row(form: Form, columns: &[Column], row: &Row) -> Result<(), BuildError> {
-    columns.iter().zip(&row.cells).try_for_each(|(c, cell)| check_cell(form, c, &row.key, cell))?;
-    if matches!(form, Form::Shares | Form::Stacked) {
-        let cells = || columns.iter().zip(&row.cells);
-        let negative_whole = cells().any(|(c, cell)| &*c.key == col::WHOLE && cell.value().and_then(Value::measured).is_some_and(Fixed::is_negative));
-        let measured_part = cells().any(|(c, cell)| c.key.starts_with(col::PART) && cell.value().and_then(Value::measured).is_some());
-        if negative_whole && measured_part {
-            return Err(BuildError::Negative { form, row: row.key.clone(), column: Arc::from(col::WHOLE) });
+    let shares = matches!(form, Form::Shares | Form::Stacked);
+    let mut negative_whole = false;
+    let mut measured_part = false;
+    for (c, cell) in columns.iter().zip(&row.cells) {
+        if let Some(m) = cell.value().and_then(Value::measured) {
+            if m.is_negative() {
+                if unsigned(form, &c.key) {
+                    return Err(BuildError::Negative { form, row: row.key.clone(), column: c.key.clone() });
+                }
+                if shares && &*c.key == col::WHOLE {
+                    negative_whole = true;
+                }
+            }
+            if shares && c.key.starts_with(col::PART) {
+                measured_part = true;
+            }
         }
+    }
+    if negative_whole && measured_part {
+        return Err(BuildError::Negative { form, row: row.key.clone(), column: Arc::from(col::WHOLE) });
     }
     Ok(())
 }
@@ -552,6 +565,8 @@ impl BarsBuilder {
             sort: None,
             split: false,
             facts: Vec::new(),
+            part_index: HashMap::new(),
+            base_cols: [0, 1, 2],
         }
     }
 
@@ -613,6 +628,11 @@ impl BarsBuilder {
         }
         let at = at.min(columns.len());
         columns.splice(at..at, Self::part_columns(parts, format));
+        let mut part_index = HashMap::with_capacity(parts.len());
+        for (offset, p) in parts.iter().enumerate() {
+            part_index.entry(p.key.clone()).or_insert(at + offset);
+        }
+        self.part_index = part_index;
         self.table = Table::new(columns);
         self.spec.hatched = parts.iter().filter(|p| p.hatched).map(|p| Arc::from(format!("{}{}", col::PART, p.key))).collect();
         self
@@ -702,10 +722,10 @@ impl BarsBuilder {
 
     fn base(&mut self, key: &str, who: &Who) -> Option<usize> {
         let mut cells = vec![Cell::Empty; self.table.columns().len()];
-        let at = |k: &str| self.table.column(k).expect("base column");
-        cells[at(col::NAME)] = Cell::Text(who.name.clone());
-        cells[at(col::ART)] = who.art.clone().map_or(Cell::Empty, Cell::Art);
-        cells[at(col::PAINT)] = who.paint.map_or(Cell::Empty, Cell::Paint);
+        let [name_col, art_col, paint_col] = self.base_cols;
+        cells[name_col] = Cell::Text(who.name.clone());
+        cells[art_col] = who.art.clone().map_or(Cell::Empty, Cell::Art);
+        cells[paint_col] = who.paint.map_or(Cell::Empty, Cell::Paint);
         match self.table.push(RowKey::from(key), cells) {
             Ok(i) => Some(i),
             Err(TableError::DuplicateKey) => {

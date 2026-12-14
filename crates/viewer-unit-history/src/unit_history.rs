@@ -1600,6 +1600,18 @@ impl History {
         self.drawn_at = now;
     }
 
+    pub fn has_land_figures(&self) -> bool {
+        for at in self.provinces.populated.iter() {
+            let record = &self.provinces.records[at];
+            for (slot, entity) in &record.province.entities {
+                if slot.0 == Kind::Land && !entity.shrinking && entity.placed().next().is_some() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn land_figures(&self) -> Vec<LandFigure> {
         let mut figures = Vec::new();
         for at in self.provinces.populated.iter() {

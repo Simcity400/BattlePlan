@@ -7,6 +7,9 @@ use crate::{
 };
 use replay_data::rows::{Recorded, ReservedCountryIntelSample, ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, TableId, ZeroSubjectInputs};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+type FastMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+type FastSet<K> = HashSet<K, foldhash::fast::RandomState>;
 use viewer_foundation::perspective::{
     active_war,
     intel_fraction,
@@ -113,6 +116,9 @@ struct Reads<'a> {
     columns: &'a Columns,
     mirrors: &'a Mirrors,
     provinces: Option<&'a Mirror>,
+    prov_present: Option<Vec<bool>>,
+    prov_controller: Option<Vec<Option<u32>>>,
+    prov_state: Option<Vec<u32>>,
 }
 
 impl Reads<'_> {
@@ -129,12 +135,31 @@ impl Reads<'_> {
     }
 
     fn controller(&self, province: u32) -> Option<u32> {
+        if let Some(dense) = &self.prov_controller {
+            return dense.get(province as usize).copied().flatten();
+        }
         let rows = self.provinces?;
         rows.number(self.columns.controller, rows.slot(u128::from(province))?).value()
     }
 
     fn present(&self, province: u32) -> bool {
+        if let Some(dense) = &self.prov_present {
+            return dense.get(province as usize).copied().unwrap_or(false);
+        }
         self.provinces.is_some_and(|rows| rows.slot(u128::from(province)).is_some())
+    }
+
+    fn province_row(&self, province: u32) -> Option<(u32, u32)> {
+        if let (Some(present), Some(ctrl), Some(state)) = (&self.prov_present, &self.prov_controller, &self.prov_state) {
+            let at = province as usize;
+            if present.get(at).copied().unwrap_or(false) {
+                return Some((ctrl[at].unwrap_or(0), state[at]));
+            }
+            return None;
+        }
+        let rows = self.provinces?;
+        let slot = rows.slot(u128::from(province))?;
+        Some((rows.number(self.columns.controller, slot).value().unwrap_or(0), rows.number(self.columns.province_state, slot).value().unwrap_or(0)))
     }
 
     fn reserved(&self) -> Result<(&Mirror, u32), &'static str> {
@@ -332,22 +357,22 @@ impl Reads<'_> {
 pub(super) struct Fold {
     terms: Vec<Vec<Term>>,
     bytes: Vec<u8>,
-    present: BTreeSet<u32>,
+    present: Vec<u32>,
     held: Vec<bool>,
-    sources: HashMap<Source, Vec<(u32, Order)>>,
+    sources: FastMap<Source, Vec<(u32, Order)>>,
     source_dirty: Vec<Source>,
-    source_marked: HashSet<Source>,
+    source_marked: FastSet<Source>,
     province_dirty: Dirty,
-    controller_of: HashMap<u32, Option<u32>>,
-    state_of: HashMap<u32, u32>,
-    controlled: BTreeMap<u32, BTreeSet<u32>>,
-    states: BTreeMap<u32, BTreeSet<u32>>,
-    fleet_tasks: HashMap<u64, BTreeSet<u64>>,
-    task_fleet: HashMap<u64, u64>,
-    host_slots: BTreeSet<u32>,
-    stationed_units: HashSet<u64>,
-    cutoffs: HashMap<(u32, u32), (Result<i32, &'static str>, HashSet<u32>)>,
-    pairs: HashMap<u32, Vec<(u32, u32)>>,
+    controller_of: Vec<Option<u32>>,
+    state_of: Vec<u32>,
+    controlled: FastMap<u32, FastSet<u32>>,
+    states: FastMap<u32, FastSet<u32>>,
+    fleet_tasks: FastMap<u64, FastSet<u64>>,
+    task_fleet: FastMap<u64, u64>,
+    host_slots: FastSet<u32>,
+    stationed_units: FastSet<u64>,
+    cutoffs: FastMap<(u32, u32), (Result<i32, &'static str>, FastSet<u32>)>,
+    pairs: FastMap<u32, Vec<(u32, u32)>>,
     cutoffs_stale: bool,
     zero_stale: bool,
     spent: [u64; 4],
@@ -356,7 +381,7 @@ pub(super) struct Fold {
     sea: BTreeMap<u64, Result<Option<u32>, &'static str>>,
     sea_dirty: BTreeSet<u64>,
     errors: BTreeMap<ErrorKey, &'static str>,
-    owned: HashMap<Owner, Vec<ErrorKey>>,
+    owned: FastMap<Owner, Vec<ErrorKey>>,
     rebuild: bool,
     since: Option<u64>,
     marked: u64,
@@ -609,11 +634,24 @@ impl Fold {
         let mirrors = reads.mirrors;
         let keys = |table: TableId| -> Vec<u128> { mirrors.get(table).map_or_else(Vec::new, |rows| rows.rows().filter_map(|slot| rows.key(slot)).collect()) };
         if let Some(rows) = reads.provinces {
-            self.present = rows.rows().filter_map(|slot| rows.key(slot)).map(|key| key as u32).collect();
-            self.held = vec![false; self.present.last().map_or(0, |&id| id as usize + 1)];
-            self.present.iter().for_each(|&id| self.held[id as usize] = true);
+            let mut present: Vec<u32> = rows.rows().filter_map(|slot| rows.key(slot)).map(|key| key as u32).collect();
+            present.sort_unstable();
+            present.dedup();
+            let cap = present.last().map_or(0, |&id| id as usize + 1);
+            self.held = vec![false; cap];
+            for &id in &present {
+                self.held[id as usize] = true;
+            }
+            self.terms = vec![Vec::new(); cap];
+            self.bytes = vec![0; cap];
+            self.controller_of = vec![None; cap];
+            self.state_of = vec![0; cap];
+            self.present = present;
         }
-        let present: Vec<u32> = self.present.iter().copied().collect();
+        let present = self.present.clone();
+        self.source_dirty.reserve(present.len() + 4096);
+        self.source_marked.reserve(present.len() + 4096);
+        self.sources.reserve(present.len() + 4096);
         for &id in &present {
             self.mark_source(Source::Controlled(id));
             self.mark_province(id, frame);
@@ -621,9 +659,18 @@ impl Fold {
         for key in keys(TableId::States) {
             self.mark_source(Source::Occupied(key as u32));
         }
-        for key in keys(TableId::Divisions) {
-            self.mark_source(Source::Division(key as u64));
-            self.sea_dirty.insert(key as u64);
+        if let Some(divisions) = mirrors.get(TableId::Divisions) {
+            let cols = reads.columns;
+            for slot in divisions.rows() {
+                if let Some(key) = divisions.key(slot) {
+                    let div = key as u64;
+                    self.mark_source(Source::Division(div));
+                    let prov = divisions.number(cols.division_province, slot).value().unwrap_or(0);
+                    if reads.content.sea(prov) {
+                        self.sea_dirty.insert(div);
+                    }
+                }
+            }
         }
         for key in keys(TableId::Fleets) {
             self.mark_source(Source::Fleet(key as u64));
@@ -702,14 +749,14 @@ impl Fold {
         }
     }
 
-    fn generate(&mut self, source: Source, reads: &Reads<'_>, frame: u64) -> (Vec<(u32, Order, Action)>, Vec<(ErrorKey, &'static str)>) {
+    fn generate(&mut self, source: Source, reads: &Reads<'_>, frame: u64, bulk: bool) -> (Vec<(u32, Order, Action)>, Vec<(ErrorKey, &'static str)>) {
         let (content, global, columns, mirrors) = (reads.content, reads.global, reads.columns, reads.mirrors);
         let mut terms = Vec::new();
         let mut errors = Vec::new();
         match source {
             Source::Controlled(id) => {
-                let row = reads.provinces.and_then(|rows| rows.slot(u128::from(id)).map(|slot| (rows, slot)));
-                let (raw, state) = row.map_or((0, 0), |(rows, slot)| (rows.number(columns.controller, slot).value().unwrap_or(0), rows.number(columns.province_state, slot).value().unwrap_or(0)));
+                let row = reads.province_row(id);
+                let (raw, state) = row.unwrap_or((0, 0));
                 if row.is_some() && content.neighbors(id).is_none() {
                     errors.push(((INPUTS, at(group::TOPOLOGY, u128::from(id))), "visibility province topology"));
                 }
@@ -718,31 +765,53 @@ impl Fold {
                     errors.push(((INPUTS, at(group::CONTROLLED, u128::from(id))), reason));
                 }
                 let slot = owned.ok().flatten();
-                let old = self.controller_of.insert(id, slot).flatten();
+                let at_id = id as usize;
+                if at_id >= self.controller_of.len() {
+                    self.controller_of.resize(at_id + 1, None);
+                    self.state_of.resize(at_id + 1, 0);
+                }
+                let old = std::mem::replace(&mut self.controller_of[at_id], slot);
                 if old != slot {
                     if let Some(old) = old {
-                        self.controlled.entry(old).or_default().remove(&id);
+                        if let Some(set) = self.controlled.get_mut(&old) {
+                            set.remove(&id);
+                        }
                     }
                     if let Some(new) = slot {
                         self.controlled.entry(new).or_default().insert(id);
                     }
-                    if old.is_some_and(|old| self.host_slots.contains(&old)) || slot.is_some_and(|new| self.host_slots.contains(&new)) {
+                    if !bulk && (old.is_some_and(|old| self.host_slots.contains(&old)) || slot.is_some_and(|new| self.host_slots.contains(&new))) {
                         self.mark_source(Source::Hosts);
                     }
-                    self.mark_province(id, frame);
-                    for &next in content.neighbors(id).into_iter().flatten() {
-                        self.mark_province(next, frame);
+                    if !bulk {
+                        self.mark_province(id, frame);
+                        for &next in content.neighbors(id).into_iter().flatten() {
+                            self.mark_province(next, frame);
+                        }
+                    } else {
+                        for &next in content.neighbors(id).into_iter().flatten() {
+                            if !self.held.get(next as usize).copied().unwrap_or(false) {
+                                self.mark_province(next, frame);
+                            }
+                        }
                     }
                 }
-                let old_state = if row.is_some() { self.state_of.insert(id, state) } else { self.state_of.remove(&id) };
-                if old_state != row.map(|_| state) {
-                    if let Some(old_state) = old_state.filter(|&state| state != 0) {
-                        self.states.entry(old_state).or_default().remove(&id);
-                        self.mark_source(Source::Occupied(old_state));
+                let next_state = if row.is_some() { state } else { 0 };
+                let old_state = std::mem::replace(&mut self.state_of[at_id], next_state);
+                if old_state != next_state {
+                    if old_state != 0 {
+                        if let Some(set) = self.states.get_mut(&old_state) {
+                            set.remove(&id);
+                        }
+                        if !bulk {
+                            self.mark_source(Source::Occupied(old_state));
+                        }
                     }
-                    if row.is_some() && state != 0 {
-                        self.states.entry(state).or_default().insert(id);
-                        self.mark_source(Source::Occupied(state));
+                    if next_state != 0 {
+                        self.states.entry(next_state).or_default().insert(id);
+                        if !bulk {
+                            self.mark_source(Source::Occupied(next_state));
+                        }
                     }
                 }
                 for (order, _) in slot.map(|slot| Self::walked(global, slot)).unwrap_or_default() {
@@ -1001,15 +1070,17 @@ impl Fold {
         }
     }
 
-    fn regenerate(&mut self, source: Source, reads: &Reads<'_>, frame: u64) {
-        let (terms, errors) = self.generate(source, reads, frame);
-        for (province, order) in self.sources.remove(&source).unwrap_or_default() {
-            if let Some(held) = self.terms.get_mut(province as usize)
-                && let Ok(index) = held.binary_search_by(|term| term.order.cmp(&order))
-            {
-                held.remove(index);
+    fn regenerate(&mut self, source: Source, reads: &Reads<'_>, frame: u64, bulk: bool) {
+        let (terms, errors) = self.generate(source, reads, frame, bulk);
+        if !bulk {
+            for (province, order) in self.sources.remove(&source).unwrap_or_default() {
+                if let Some(held) = self.terms.get_mut(province as usize)
+                    && let Ok(index) = held.binary_search_by(|term| term.order.cmp(&order))
+                {
+                    held.remove(index);
+                }
+                self.mark_province(province, frame);
             }
-            self.mark_province(province, frame);
         }
         let mut placed = Vec::with_capacity(terms.len());
         for (province, order, action) in terms {
@@ -1019,21 +1090,32 @@ impl Fold {
                 self.bytes.resize(at + 1, 0);
             }
             let held = &mut self.terms[at];
-            let index = held.binary_search_by(|term| term.order.cmp(&order)).unwrap_or_else(|index| index);
-            held.insert(index, Term { order, action });
+            if bulk {
+                held.push(Term { order, action });
+                if !self.held.get(at).copied().unwrap_or(false) {
+                    self.mark_province(province, frame);
+                }
+            } else {
+                let index = held.binary_search_by(|term| term.order.cmp(&order)).unwrap_or_else(|index| index);
+                held.insert(index, Term { order, action });
+                self.mark_province(province, frame);
+            }
             placed.push((province, order));
-            self.mark_province(province, frame);
         }
         if !placed.is_empty() {
             self.sources.insert(source, placed);
         }
-        self.set_errors(Owner::Source(source), errors);
+        if !bulk || !errors.is_empty() {
+            self.set_errors(Owner::Source(source), errors);
+        }
     }
 
-    fn refold(&mut self, province: u32, reads: &Reads<'_>) {
-        for pair in self.pairs.remove(&province).unwrap_or_default() {
-            if let Some((_, readers)) = self.cutoffs.get_mut(&pair) {
-                readers.remove(&province);
+    fn refold(&mut self, province: u32, reads: &Reads<'_>, bulk: bool) {
+        if !bulk {
+            for pair in self.pairs.remove(&province).unwrap_or_default() {
+                if let Some((_, readers)) = self.cutoffs.get_mut(&pair) {
+                    readers.remove(&province);
+                }
             }
         }
         let terms = std::mem::take(self.terms.get_mut(province as usize).unwrap_or(&mut Vec::new()));
@@ -1105,8 +1187,10 @@ impl Fold {
             self.bytes[at] = byte;
             self.changed.mark("province", u64::from(province));
         }
-        read.sort_unstable();
-        read.dedup();
+        if read.len() > 1 {
+            read.sort_unstable();
+            read.dedup();
+        }
         for &pair in &read {
             if let Some((_, readers)) = self.cutoffs.get_mut(&pair) {
                 readers.insert(province);
@@ -1115,7 +1199,9 @@ impl Fold {
         if !read.is_empty() {
             self.pairs.insert(province, read);
         }
-        self.set_errors(Owner::Province(province), refusal.into_iter().collect());
+        if !bulk || refusal.is_some() {
+            self.set_errors(Owner::Province(province), refusal.into_iter().collect());
+        }
     }
 
     fn cutoff(&mut self, raw_a: u32, raw_b: u32, reads: &Reads<'_>) -> Result<i32, &'static str> {
@@ -1123,7 +1209,7 @@ impl Fold {
             return *value;
         }
         let value = reads.cutoff(raw_a, raw_b, &self.zero_rows);
-        self.cutoffs.insert((raw_a, raw_b), (value, HashSet::new()));
+        self.cutoffs.insert((raw_a, raw_b), (value, FastSet::default()));
         value
     }
 
@@ -1192,7 +1278,36 @@ impl Fold {
         if !global.fog || global.failed.is_some() {
             return;
         }
-        let reads = Reads { content, global, columns, mirrors, provinces: mirrors.get(TableId::Provinces) };
+        let bulk = self.rebuild;
+        let provinces_mirror = mirrors.get(TableId::Provinces);
+        let (prov_present, prov_controller, prov_state) = if bulk || self.source_dirty.len() + self.province_dirty.len() >= 256 {
+            if let Some(rows) = provinces_mirror {
+                let mut max_id = 0usize;
+                for slot in rows.rows() {
+                    if let Some(key) = rows.key(slot) {
+                        max_id = max_id.max(key as usize);
+                    }
+                }
+                let len = max_id + 1;
+                let mut present = vec![false; len];
+                let mut ctrl = vec![None; len];
+                let mut state = vec![0u32; len];
+                for slot in rows.rows() {
+                    if let Some(key) = rows.key(slot) {
+                        let id = key as usize;
+                        present[id] = true;
+                        ctrl[id] = rows.number(columns.controller, slot).value();
+                        state[id] = rows.number(columns.province_state, slot).value().unwrap_or(0);
+                    }
+                }
+                (Some(present), Some(ctrl), Some(state))
+            } else {
+                (None, None, None)
+            }
+        } else {
+            (None, None, None)
+        };
+        let reads = Reads { content, global, columns, mirrors, provinces: provinces_mirror, prov_present, prov_controller, prov_state };
         if self.rebuild {
             self.start_over(&reads, frame);
         }
@@ -1220,14 +1335,21 @@ impl Fold {
             let source = self.source_dirty[done];
             self.source_marked.remove(&source);
             done += 1;
-            self.regenerate(source, &reads, frame);
+            self.regenerate(source, &reads, frame, bulk);
         }
         self.source_dirty.drain(..done);
+        if bulk {
+            for terms in &mut self.terms {
+                if terms.len() > 1 {
+                    terms.sort_unstable_by_key(|term| term.order);
+                }
+            }
+        }
         let sources = std::time::Instant::now();
         self.spent[1] += (sources - cutoffs).as_nanos() as u64;
         let mut dirty = std::mem::take(&mut self.province_dirty);
         let _ = dirty.settle(|province| {
-            self.refold(province, &reads);
+            self.refold(province, &reads, bulk);
             Ok(())
         });
         self.province_dirty = dirty;

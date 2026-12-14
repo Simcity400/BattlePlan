@@ -72,6 +72,99 @@ pub(crate) fn failed_rows(table: TableId, error: io::Error) -> (TableView, Optio
     (TableView::Unavailable { reason: failure.format() }, Some(failure))
 }
 
+fn merge_sorted(a: &[(u128, u32)], b: &[(u128, u32)], out: &mut Vec<(u128, u32)>) {
+    out.clear();
+    out.reserve(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] <= b[j] {
+            out.push(a[i]);
+            i += 1;
+        } else {
+            out.push(b[j]);
+            j += 1;
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+}
+
+fn sort_order(order: &mut Vec<(u128, u32)>) {
+    if order.len() <= 1 || order.is_sorted() {
+        return;
+    }
+    if order.len() < 16_384 || job_priority::usable_processors() < 4 {
+        order.sort_unstable();
+        return;
+    }
+    let len = order.len();
+    let q1 = len / 4;
+    let q2 = len / 2;
+    let q3 = (len * 3) / 4;
+    let (left, right) = order.split_at_mut(q2);
+    let (s0, s1) = left.split_at_mut(q1);
+    let (s2, s3) = right.split_at_mut(q3 - q2);
+    std::thread::scope(|scope| {
+        let h0 = job_priority::spawn_in(scope, || s0.sort_unstable());
+        let h1 = job_priority::spawn_in(scope, || s1.sort_unstable());
+        let h2 = job_priority::spawn_in(scope, || s2.sort_unstable());
+        s3.sort_unstable();
+        let _ = h0.join();
+        let _ = h1.join();
+        let _ = h2.join();
+    });
+    let (m01, m23) = std::thread::scope(|scope| {
+        let h_left = job_priority::spawn_in(scope, || {
+            let mut out = Vec::with_capacity(s0.len() + s1.len());
+            merge_sorted(s0, s1, &mut out);
+            out
+        });
+        let mut right_out = Vec::with_capacity(s2.len() + s3.len());
+        merge_sorted(s2, s3, &mut right_out);
+        (h_left.join().unwrap_or_default(), right_out)
+    });
+    merge_sorted(&m01, &m23, order);
+}
+
+fn can_merge_parallel(table: TableId) -> bool {
+    matches!(
+        table,
+        TableId::ResearchTechnologies
+            | TableId::DivisionEquipment
+            | TableId::LexicalTokens
+            | TableId::WeatherProvinces
+            | TableId::Provinces
+            | TableId::Characters
+            | TableId::Projects
+    )
+}
+
+fn merge_table_chunks(chunks: Vec<TableRows>, total: usize) -> Option<TableRows> {
+    let mut iter = chunks.into_iter();
+    let first = iter.next()?;
+    macro_rules! merge_variant {
+        ($var:ident) => {{
+            if let TableRows::$var(mut out) = first {
+                out.reserve(total.saturating_sub(out.len()));
+                for chunk in iter {
+                    if let TableRows::$var(more) = chunk {
+                        out.extend(more);
+                    }
+                }
+                return Some(TableRows::$var(out));
+            }
+        }};
+    }
+    merge_variant!(ResearchTechnologies);
+    merge_variant!(DivisionEquipment);
+    merge_variant!(LexicalTokens);
+    merge_variant!(WeatherProvinces);
+    merge_variant!(Provinces);
+    merge_variant!(Characters);
+    merge_variant!(Projects);
+    None
+}
+
 fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep: &impl Fn(u128) -> bool, order: &mut Vec<(u128, u32)>, made: &mut Made) -> io::Result<replay_data::rows::TableRows> {
     order.clear();
     for slot in mirror.rows() {
@@ -80,10 +173,38 @@ fn rows(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), keep
             order.push((key, slot));
         }
     }
-    order.sort_unstable();
+    sort_order(order);
     made.rows = order.len();
-    let keys: Vec<u128> = order.iter().map(|&(key, _)| key).collect();
     let order = &*order;
+    if order.len() >= 16_384 && can_merge_parallel(table) {
+        let workers = job_priority::usable_processors().min(4).min(order.len() / 4096);
+        if workers > 1 {
+            let chunk_size = order.len().div_ceil(workers);
+            let parts: Vec<io::Result<(TableRows, u64)>> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for slice in order.chunks(chunk_size) {
+                    handles.push(job_priority::spawn_in(scope, move || {
+                        let keys: Vec<u128> = slice.iter().map(|&(key, _)| key).collect();
+                        let held = resolve(mirror, kinds, declared);
+                        let mut local_untold = 0u64;
+                        let rows = table.rows_from_wire(&keys, &mut |row, column| wire(table, mirror, &held, slice[row].1, column, &mut local_untold))?;
+                        Ok((rows, local_untold))
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(io::Error::other("view worker panicked")))).collect()
+            });
+            let mut decoded = Vec::with_capacity(parts.len());
+            for part in parts {
+                let (rows, local_untold) = part?;
+                made.untold += local_untold;
+                decoded.push(rows);
+            }
+            if let Some(merged) = merge_table_chunks(decoded, order.len()) {
+                return Ok(merged);
+            }
+        }
+    }
+    let keys: Vec<u128> = order.iter().map(|&(key, _)| key).collect();
     let untold = &mut made.untold;
     let held = resolve(mirror, kinds, declared);
     table.rows_from_wire(&keys, &mut |row, column| wire(table, mirror, &held, order[row].1, column, untold))

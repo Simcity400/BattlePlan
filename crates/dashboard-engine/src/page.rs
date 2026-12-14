@@ -949,10 +949,25 @@ impl Page {
             if tasks.len() <= 1 || (heavy == 0 && !restoring && tasks.len() < 16) || job_priority::usable_processors() <= 1 {
                 return tasks.into_iter().map(run_one).collect();
             }
-            let done = match update_pool() {
+            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+            let n_tasks = tasks.len();
+            let done: Vec<Done> = match update_pool() {
                 Some(pool) => pool.install(|| tasks.into_par_iter().map(run_one).collect()),
                 None => tasks.into_iter().map(run_one).collect(),
             };
+            if let Some(t0) = prof_t0 {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 10.0 {
+                    let mut top: Vec<(usize, f64, f64, f64, bool)> = done
+                        .iter()
+                        .filter(|d| d.cost >= 1_000_000)
+                        .map(|d| (d.index, d.cost as f64 / 1e6, d.model_ns as f64 / 1e6, d.build_ns as f64 / 1e6, d.heavy))
+                        .collect();
+                    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    let sum_ms: f64 = done.iter().map(|d| d.cost as f64 / 1e6).sum();
+                    eprintln!("[PROF dash-upd] wall={:.1}ms sum={:.1}ms n={} heavy={} top={:?}", ms, sum_ms, n_tasks, heavy, top);
+                }
+            }
             if heavy > 0 {
                 engine_allocation::collect();
             }

@@ -184,15 +184,33 @@ impl Open {
                         continue;
                     }
                 };
+                let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
                 let started = Instant::now();
                 let mut missed = Missed::new();
                 if job.campaign {
                     views.require_script_variables(Arc::make_mut(&mut job.frame));
                 }
+                let prof_t1 = prof_t0.map(|_| Instant::now());
                 let tables = job.content.tables;
                 let product = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     engine_executable::executable_tables::scope(tables, || evaluating.evaluate(&job, &mut missed))
                 }));
+                if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    if ms >= 5.0 {
+                        eprintln!(
+                            "[PROF scripts] {:.1}ms (req_vars={:.1} eval={:.1}) h={} raids={} music={} whole={} missed={}",
+                            ms,
+                            t1.duration_since(t0).as_secs_f64() * 1000.0,
+                            t1.elapsed().as_secs_f64() * 1000.0,
+                            job.frame.hour,
+                            job.raids,
+                            job.music,
+                            job.whole,
+                            missed.len(),
+                        );
+                    }
+                }
                 let product = product.unwrap_or_else(|_| {
                     evaluating.failed(&job);
                     missed.clear();
@@ -977,14 +995,18 @@ impl Layer for Scripts {
         false
     }
 
-    fn ask(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
+    fn ask(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<bool> {
+        self.ask_settling(mirrors, upstream, Settling::Step { late: false })
+    }
+
+    fn ask_settling(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<bool> {
         if self.shown == (false, false) {
             return Ok(false);
         }
         self.ensure_open();
         self.resolve_viewer(upstream);
         self.receive();
-        self.offer(!self.policy.may_lag() && self.product.is_none());
+        self.offer(settling.waits() || (!self.policy.may_lag() && self.product.is_none()));
         self.ask_rows();
         Ok(true)
     }
