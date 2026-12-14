@@ -2192,3 +2192,50 @@ fn deferred_widgets_restore_their_retained_picture_after_gpu_reset_during_playba
     assert_eq!(follow.deferred, 18);
     assert_eq!(follow_patched.iter().filter(|&&bytes| bytes == 0).count(), 18, "already-restyled deferred widgets stay quiet on the following frame: {follow_patched:?}");
 }
+
+#[test]
+fn quiet_playback_hours_trigger_zero_widget_rebuilds_or_patch_bytes() {
+    crate::install();
+    widget_frame::install();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let placements: Vec<_> = (0..6)
+        .map(|i| {
+            let mut p = placement("army-size", "race", rect);
+            p.key = 700 + i as u64;
+            p
+        })
+        .collect();
+    let mut page = Page::new(placements, timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let pool = dashboard_engine::Pool { text: &kit.text, art: &widget_core::NoArt };
+
+    let shared = state(100);
+    let deliver_shared = |page: &mut Page, at: &Clock| {
+        for request in page.requests(at) {
+            let shows = request.hour;
+            page.deliver(Delivery {
+                request,
+                found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(Arc::clone(&shared)) },
+            });
+        }
+    };
+
+    let c0 = clock(100.0, 24.0, true, 1);
+    deliver_shared(&mut page, &c0);
+    let init = page.update_on(&kit.cx(), pool, &c0, 1.0 / 60.0, Fades::NONE, |_| true, |_, _| {});
+    assert_eq!(init.models, 6, "initial frame builds every widget once");
+
+    for step in 1..=6 {
+        let c = clock(100.0 + f64::from(step), 24.0, true, 1);
+        deliver_shared(&mut page, &c);
+        let mut patched_bytes = 0usize;
+        let stats = page.update_on(&kit.cx(), pool, &c, 1.0 / 60.0, Fades::NONE, |_| true, |_, patch| {
+            patched_bytes += patch.bytes();
+        });
+        assert_eq!(stats.rebuilt, 0, "quiet hour +{step}: zero widget scene rebuilds");
+        assert_eq!(stats.models, 0, "quiet hour +{step}: zero models built");
+        assert_eq!(stats.projections, 0, "quiet hour +{step}: zero projections");
+        assert_eq!(stats.rows_projected, 0, "quiet hour +{step}: zero rows projected");
+        assert_eq!(patched_bytes, 0, "quiet hour +{step}: zero patch bytes emitted");
+    }
+}

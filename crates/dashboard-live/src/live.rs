@@ -205,6 +205,15 @@ impl Live {
         dataset::closed::clear_decompressed_cache();
     }
 
+    pub fn clear_all_caches(&self) {
+        self.on.clear_all_caches();
+        self.windows.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.spans.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.raw_logs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        dataset::closed::clear_decompressed_cache();
+    }
+
     pub fn memory(&self) -> LiveMemory {
         let (formed_count, formed_bytes) = self.on.formed_stats();
         let mut out = LiveMemory {

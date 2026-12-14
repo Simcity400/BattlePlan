@@ -316,6 +316,18 @@ impl Native {
         self.reader().release_inactive_caches();
     }
 
+    pub fn release_all_caches(&self) {
+        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        for held in lives.values() {
+            if let Ok((live, facts)) = held {
+                live.clear_all_caches();
+                facts.definitions.release_caches();
+            }
+        }
+        drop(lives);
+        self.reader().release_inactive_caches();
+    }
+
     pub fn release_map(&self) {
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.reader().release_inactive_caches();
