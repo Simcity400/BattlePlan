@@ -421,6 +421,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 engine_heap::purge_all();
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
             }
+            Action::ReleaseCaches => {
+                shell.release_all_caches();
+            }
             Action::Visible(on) => driver.window.minimised = !on,
             Action::Scheme(scheme) => app.push(script::scheme(&shell, scheme)),
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
@@ -454,11 +457,13 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 match step {
                     script::Measure::Start { name, beside } => measured.start(&shell, name, beside),
                     script::Measure::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
-                    script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
+                    script::Measure::Seeks { name, at, seconds, release_caches } => measured.seeks(&mut shell, &mut paced, name, &at, seconds, release_caches)?,
                     script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
                     script::Measure::Play { name, speeds, from, seconds, hover } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds, &hover)?,
                     script::Measure::StartupReport { name } => measured.startup_report(&shell, name)?,
-                    script::Measure::ExportScrub { name, at, drag_steps, seconds } => measured.export_scrub(&mut shell, &mut paced, name, &at, drag_steps, seconds)?,
+                    script::Measure::ExportScrub { name, at, drag_steps, seconds, release_caches } => measured.export_scrub(&mut shell, &mut paced, name, &at, drag_steps, seconds, release_caches)?,
+                    script::Measure::Interactions { name, seconds } => measured.interactions(&mut shell, &mut paced, name, seconds)?,
+                    script::Measure::MapInteractions { name, seconds } => measured.map_interactions(&mut shell, &mut paced, name, seconds)?,
                     script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                 }
             }

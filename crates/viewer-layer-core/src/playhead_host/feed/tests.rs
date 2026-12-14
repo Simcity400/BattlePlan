@@ -890,3 +890,91 @@ fn cancelling_a_selective_forward_compose_preserves_sibling_deltas() {
     assert_eq!(digest_of(&ours, 0), digest(&theirs_a), "hourly layer matches the final forward hour");
     assert_eq!(digest_of(&ours, 1), digest(&theirs_b), "independent sibling layer did not drop its replacement delta");
 }
+
+#[test]
+fn export_preview_scrub_recomposes_zero_layers_on_forward_steps_and_only_affected_layers_on_large_jump() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct CountedDigest {
+        inner: Digest,
+        name: &'static str,
+        composes: Arc<AtomicU64>,
+    }
+
+    impl Layer for CountedDigest {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> std::io::Result<()> {
+            self.inner.inputs(view, inputs)
+        }
+        fn compose(&mut self, mirrors: &Mirrors) -> std::io::Result<()> {
+            self.composes.fetch_add(1, Ordering::Relaxed);
+            self.inner.compose(mirrors)
+        }
+        fn apply(&mut self, step: &playhead::Step, mirrors: &Mirrors) {
+            self.inner.apply(step, mirrors)
+        }
+        fn settle(&mut self, mirrors: &Mirrors, settling: Settling) -> std::io::Result<()> {
+            self.inner.settle(mirrors, settling)
+        }
+        fn carried(&self) -> Carried {
+            self.inner.carried()
+        }
+        fn held(&self) -> usize {
+            self.inner.held()
+        }
+        fn any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    let mut rng = Rng::new(1446);
+    let tables = some_plain(&mut rng, 3);
+    let (a, b, c) = (tables[0], tables[1], tables[2]);
+    let campaign = crate::test_support::dual::complete_campaign(1447, &tables, HOURS);
+    let (first, last) = (campaign.line.stretches.first().unwrap().first, campaign.line.stretches.last().unwrap().last);
+    let clock = Arc::new(ReaderClock::new(first, last, first));
+    let source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let mut hourly_a = Digest::new(&[a]);
+    hourly_a.hourly = true;
+    let count_a = Arc::new(AtomicU64::new(0));
+    let count_b = Arc::new(AtomicU64::new(0));
+    let count_c = Arc::new(AtomicU64::new(0));
+    let layers: Vec<Box<dyn Layer>> = vec![
+        Box::new(CountedDigest { inner: hourly_a, name: "hourly_a", composes: Arc::clone(&count_a) }),
+        Box::new(CountedDigest { inner: Digest::new(&[b]), name: "plain_b", composes: Arc::clone(&count_b) }),
+        Box::new(CountedDigest { inner: Digest::new(&[c]), name: "plain_c", composes: Arc::clone(&count_c) }),
+    ];
+    let mut side: MapSide = MapSide::on_reader(clock, source, 0, None, layers, View::default(), OrdersPolicy::Bounded).unwrap();
+
+    let mut accepted = 0u32;
+
+    settled(&mut side, ask(1, 10, None, false), &mut accepted);
+    assert_eq!(
+        (count_a.load(Ordering::Relaxed), count_b.load(Ordering::Relaxed), count_c.load(Ordering::Relaxed)),
+        (1, 1, 1),
+        "initial export preview composes each layer once"
+    );
+
+    settled(&mut side, ask(1, 10, None, false), &mut accepted);
+    assert_eq!(
+        (count_a.load(Ordering::Relaxed), count_b.load(Ordering::Relaxed), count_c.load(Ordering::Relaxed)),
+        (1, 1, 1),
+        "repeat export preview hour recomposes zero layers"
+    );
+
+    for hour in [20, 35, 50] {
+        settled(&mut side, ask(1, hour, None, false), &mut accepted);
+        assert_eq!(
+            (count_a.load(Ordering::Relaxed), count_b.load(Ordering::Relaxed), count_c.load(Ordering::Relaxed)),
+            (1, 1, 1),
+            "forward export-preview scrub to hour {hour} recomposes zero layers"
+        );
+    }
+
+    settled(&mut side, ask(1, 120, None, false), &mut accepted);
+    assert_eq!(count_a.load(Ordering::Relaxed), 2, "hourly layer recomposes on >48h jump");
+    assert_eq!(count_b.load(Ordering::Relaxed), 1, "unaffected sibling layer b must not recompose");
+    assert_eq!(count_c.load(Ordering::Relaxed), 1, "unaffected sibling layer c must not recompose");
+}

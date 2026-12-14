@@ -210,7 +210,7 @@ pub fn state_tables() -> Vec<TableId> {
     TableId::ALL.into_iter().filter(|table| !LOGS.contains(table) && !table.schema().is_empty()).collect()
 }
 
-fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32, plain: bool, truncating: bool) -> Vec<Vec<Vec<Event>>> {
+fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32, plain: bool, truncating: bool, always_complete: bool) -> Vec<Vec<Vec<Event>>> {
     let mut rng = Rng::new(seed);
     let mut events: Vec<Vec<Vec<Event>>> = Vec::with_capacity(hours as usize);
     let mut alive: Vec<Vec<u128>> = vec![Vec::new(); tables.len()];
@@ -235,7 +235,7 @@ fn events(seed: u64, tables: &[TableId], kinds: &[Vec<Kind>], hours: u32, plain:
                 continue;
             }
             let standing = match stands[at] {
-                _ if hour == 0 => Stands::Complete,
+                _ if hour == 0 || always_complete => Stands::Complete,
                 Stands::Complete if rng.chance(3) => {
                     if rng.chance(50) { Stands::NotRecorded } else { Stands::Unavailable(hour) }
                 }
@@ -300,15 +300,19 @@ const DAILY_EPOCHS: recording_format::CloseRules = {
 };
 
 pub fn campaign(seed: u64, tables: &[TableId], hours: u32) -> Campaign {
-    written(seed, tables, hours, false, false)
+    written(seed, tables, hours, false, false, false)
 }
 
 pub fn plain_campaign(seed: u64, tables: &[TableId], hours: u32) -> Campaign {
-    written(seed, tables, hours, true, false)
+    written(seed, tables, hours, true, false, false)
+}
+
+pub fn complete_campaign(seed: u64, tables: &[TableId], hours: u32) -> Campaign {
+    written(seed, tables, hours, true, false, true)
 }
 
 pub fn truncating_campaign(seed: u64, tables: &[TableId], hours: u32) -> Campaign {
-    written(seed, tables, hours, false, true)
+    written(seed, tables, hours, false, true, false)
 }
 
 pub fn plain(table: TableId) -> bool {
@@ -316,9 +320,9 @@ pub fn plain(table: TableId) -> bool {
     !kinds.is_empty() && kinds.iter().all(|&kind| matches!(ColumnKind::of(kind), ColumnKind::Number)) && replay_recording::column_kind::columns(kinds).is_ok_and(|kinds| kinds.iter().all(|kind| matches!(kind, Kind::U8 | Kind::U16 | Kind::U32 | Kind::I32 | Kind::U64 | Kind::I64 | Kind::Bool)))
 }
 
-fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: bool) -> Campaign {
+fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: bool, always_complete: bool) -> Campaign {
     let kinds: Vec<Vec<Kind>> = TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds")).collect();
-    let events = events(seed, tables, &kinds, hours, plain, truncating);
+    let events = events(seed, tables, &kinds, hours, plain, truncating, always_complete);
     let mut read = BTreeMap::new();
     for (hour, then) in events.iter().enumerate() {
         for (at, events) in then.iter().enumerate() {
@@ -570,9 +574,9 @@ pub fn loaded_runs(seed: u64, tables: &[TableId], hours: u32, second: Hour, load
     let kinds: Vec<Vec<Kind>> = TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds")).collect();
     let texts: Vec<String> = (0..hours).map(|hour| format!("text {hour}")).collect();
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory").with_rules(DAILY_EPOCHS);
-    write_run(&mut writer, RunId(0), RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }, tables, &events(seed, tables, &kinds, hours, false, false), &texts);
+    write_run(&mut writer, RunId(0), RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }, tables, &events(seed, tables, &kinds, hours, false, false, false), &texts);
     let join = recording_format::Join { parent: RunId(0), hour: second, evidence: recording_format::Evidence::Only, carried: false };
-    write_run(&mut writer, RunId(1), RunStart { first: second, reason: StartReason::Load, join: Some(join), candidates: Vec::new(), branch: None, loaded }, tables, &events(seed + 1, tables, &kinds, hours, false, false), &texts);
+    write_run(&mut writer, RunId(1), RunStart { first: second, reason: StartReason::Load, join: Some(join), candidates: Vec::new(), branch: None, loaded }, tables, &events(seed + 1, tables, &kinds, hours, false, false, false), &texts);
     let bytes = Arc::new(writer.into_sink());
     let reader = Reader::open(bytes as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED).expect("the reader opens the two runs");
     let line = reader.line(1, &Choices::default()).expect("the line through the second run");

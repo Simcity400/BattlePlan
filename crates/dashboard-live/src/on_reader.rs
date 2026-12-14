@@ -14,6 +14,11 @@ pub struct Counts {
     pub batches: u64,
     pub hours_read: u64,
     pub hours_fed: u64,
+    pub tables_read: u64,
+    pub forms_cached: u64,
+    pub forms_incremental: u64,
+    pub forms_full: u64,
+    pub form_rows_resolved: u64,
     pub work: Work,
 }
 
@@ -22,6 +27,11 @@ struct Counting {
     batches: AtomicU64,
     hours_read: AtomicU64,
     hours_fed: AtomicU64,
+    tables_read: AtomicU64,
+    forms_cached: AtomicU64,
+    forms_incremental: AtomicU64,
+    forms_full: AtomicU64,
+    form_rows_resolved: AtomicU64,
     work: Mutex<Work>,
 }
 
@@ -269,6 +279,11 @@ impl OnReader {
         self.facts.scripted.release_caches();
     }
 
+    pub fn clear_all_caches(&self) {
+        self.release_inactive_caches();
+        self.standings.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     pub fn standings_bytes(&self) -> usize {
         let cache = self.standings.lock().unwrap_or_else(PoisonError::into_inner);
         cache.iter().map(|(_, s)| s.runs.capacity() * std::mem::size_of::<recording::StandingRun>()).sum()
@@ -404,6 +419,11 @@ impl OnReader {
             batches: self.counting.batches.load(Ordering::Relaxed),
             hours_read: self.counting.hours_read.load(Ordering::Relaxed),
             hours_fed: self.counting.hours_fed.load(Ordering::Relaxed),
+            tables_read: self.counting.tables_read.load(Ordering::Relaxed),
+            forms_cached: self.counting.forms_cached.load(Ordering::Relaxed),
+            forms_incremental: self.counting.forms_incremental.load(Ordering::Relaxed),
+            forms_full: self.counting.forms_full.load(Ordering::Relaxed),
+            form_rows_resolved: self.counting.form_rows_resolved.load(Ordering::Relaxed),
             work: *self.counting.work.lock().unwrap_or_else(PoisonError::into_inner),
         }
     }
@@ -696,10 +716,15 @@ impl OnReader {
             }
         });
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
+        let planned_tables = countries_plan.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Rows::tables_planned)
+            + other_plan.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Rows::tables_planned)
+            + formed.iter().filter(|(_, f)| f.is_ok()).count() as u64;
         let need_batch = countries_plan.is_some() || other_plan.is_some() || !formed.is_empty();
         let (countries_ready, other_ready, mut formed_reads) = if need_batch {
             self.counting.batches.fetch_add(1, Ordering::Relaxed);
             self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
+            self.counting.tables_read.fetch_add(planned_tables, Ordering::Relaxed);
+            work.tables_read += planned_tables;
             let mut answers = batch.run(deadline);
             let countries_ready = countries_plan.map(|plan| match plan {
                 Ok(plan) => match plan.take(&mut answers) {
@@ -768,6 +793,7 @@ impl OnReader {
                                 if (!entry.has_varying || entry.hour == hour) && read.unchanged_since(entry.hour) {
                                     entry.hour = hour;
                                     entry.tick = tick;
+                                    self.counting.forms_cached.fetch_add(1, Ordering::Relaxed);
                                     form_out.push((position, Ok((Arc::clone(&entry.state), entry.standing.clone()))));
                                     continue;
                                 }
@@ -787,6 +813,7 @@ impl OnReader {
                             {
                                 weak.hour = hour;
                                 weak.tick = tick;
+                                self.counting.forms_cached.fetch_add(1, Ordering::Relaxed);
                                 form_out.push((position, Ok((state, weak.standing.clone()))));
                                 continue;
                             }
@@ -826,6 +853,12 @@ impl OnReader {
                 for (positions, instance, needs, res) in results {
                     let res = match res {
                         Ok((state, cache, standing)) => {
+                            if cache.last_incremental() {
+                                self.counting.forms_incremental.fetch_add(1, Ordering::Relaxed);
+                            } else {
+                                self.counting.forms_full.fetch_add(1, Ordering::Relaxed);
+                            }
+                            self.counting.form_rows_resolved.fetch_add(cache.last_rows_resolved(), Ordering::Relaxed);
                             if allow_commit {
                                 let digest = needs.then_some(countries_digest).flatten();
                                 let has_varying = cache.has_varying();

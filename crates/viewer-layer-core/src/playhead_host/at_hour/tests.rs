@@ -847,3 +847,131 @@ fn a_narrower_view_keeps_the_current_hour_and_releases_unused_columns_and_tables
     host.stop_following();
     assert_eq!(campaign.reader.memory().followed_own, 0, "pausing releases the whole view even after a narrower declaration");
 }
+
+#[test]
+fn tables_read_per_playback_hour_and_per_scrub_stay_within_declared_budget() {
+    let mut rng = Rng::new(1443);
+    let all_tables = some_tables(&mut rng, 20);
+    let declared_tables = &all_tables[..3];
+    let campaign = campaign(1444, &all_tables, HOURS);
+    let generation = Generation::new(0);
+
+    let mut host = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let reads: BTreeMap<usize, Read> = declared_tables
+        .iter()
+        .map(|&table| {
+            let cols: Vec<usize> = (0..campaign.kinds[table.index()].len().min(2)).collect();
+            (table.index(), Read { columns: cols, watched: Vec::new(), keyed: true, hourly: true })
+        })
+        .collect();
+    host.declare(&reads);
+    host.declare_interest();
+
+    host.advance_with(5, &generation, None, &mut (), None, &[], false).expect("initial hour");
+    let after_init = host.read_work();
+    assert_eq!(after_init.batches, 1);
+    assert_eq!(after_init.state_tables_read, 3, "reads only the 3 declared tables out of 20 in recording");
+
+    let before_same = host.read_work();
+    host.advance_with(5, &generation, None, &mut (), None, &[], false).expect("same hour");
+    let after_same = host.read_work();
+    assert_eq!(after_same.batches - before_same.batches, 0, "same hour runs zero batches");
+    assert_eq!(after_same.state_tables_read - before_same.state_tables_read, 0, "same hour reads zero tables");
+
+    for hour in 6..=15 {
+        let before = host.read_work();
+        host.advance_with(hour, &generation, None, &mut (), None, &[], false).expect("playback hour");
+        let after = host.read_work();
+        assert_eq!(after.batches - before.batches, 1, "playback hour {hour} runs 1 batch");
+        assert_eq!(after.state_tables_read - before.state_tables_read, 3, "playback hour {hour} reads only the 3 declared tables");
+    }
+
+    for target in [100, 10, 115, 2] {
+        let before = host.read_work();
+        host.advance_with(target, &generation, None, &mut (), None, &[], true).expect("scrub jump");
+        let after = host.read_work();
+        assert_eq!(after.batches - before.batches, 1, "scrub to {target} runs 1 batch");
+        assert_eq!(after.state_tables_read - before.state_tables_read, 3, "scrub to {target} reads only the 3 declared tables");
+    }
+}
+
+#[test]
+fn composer_export_preview_scrub_recomposes_only_reset_layers_and_dependents() {
+    use crate::layers::{Carried, Inputs, Layer, Settling, Upstream, View};
+    use crate::playhead_host::mirror::Mirrors;
+
+    struct CountingLayer {
+        name: &'static str,
+        table: TableId,
+        upstream: Option<&'static str>,
+        wide: bool,
+        dirty: bool,
+    }
+
+    impl Layer for CountingLayer {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn inputs(&mut self, _view: &View, inputs: &mut Inputs<'_>) -> std::io::Result<()> {
+            inputs.table(self.table, true)?;
+            inputs.index(self.table, 0)?;
+            if self.wide && self.table.schema().len() > 1 {
+                inputs.index(self.table, 1)?;
+            }
+            if let Some(up) = self.upstream {
+                inputs.after(up);
+            }
+            Ok(())
+        }
+        fn inputs_changed(&self) -> bool {
+            self.dirty
+        }
+        fn compose(&mut self, _mirrors: &Mirrors) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn compose_with(&mut self, _mirrors: &Mirrors, _upstream: &Upstream<'_>) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn apply(&mut self, _step: &playhead::Step, _mirrors: &Mirrors) {}
+        fn settle(&mut self, _mirrors: &Mirrors, _settling: Settling) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn carried(&self) -> Carried {
+            Carried { entities: 0 }
+        }
+        fn held(&self) -> usize {
+            0
+        }
+        fn any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    let tables: Vec<TableId> = state_tables().into_iter().filter(|&t| plain(t) && t.schema().len() >= 2).take(4).collect();
+    assert_eq!(tables.len(), 4);
+    let campaign = crate::test_support::dual::complete_campaign(1445, &tables, 40);
+    let generation = Generation::new(0);
+    let layers: Vec<Box<dyn Layer>> = vec![
+        Box::new(CountingLayer { name: "layer_a", table: tables[0], upstream: None, wide: false, dirty: false }),
+        Box::new(CountingLayer { name: "layer_b", table: tables[1], upstream: None, wide: false, dirty: false }),
+        Box::new(CountingLayer { name: "layer_c", table: tables[2], upstream: None, wide: false, dirty: false }),
+        Box::new(CountingLayer { name: "layer_d", table: tables[3], upstream: None, wide: false, dirty: false }),
+        Box::new(CountingLayer { name: "layer_a_child", table: tables[0], upstream: Some("layer_a"), wide: false, dirty: false }),
+    ];
+    let mut composer = super::Composer::new(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None), 0, layers, View::default());
+
+    composer.compose(5, &generation, None).expect("initial hour");
+    assert_eq!(composer.layers_recomposed(), 5, "initial compose builds each layer once");
+
+    let before_same = composer.layers_recomposed();
+    composer.compose(5, &generation, None).expect("same hour");
+    assert_eq!(composer.layers_recomposed() - before_same, 0, "same hour recomposes zero layers");
+
+    for hour in [8, 12, 20, 30] {
+        let before_re = composer.layers_recomposed();
+        let before_ap = composer.layers_applied();
+        composer.compose(hour, &generation, None).expect("forward scrub");
+        assert_eq!(composer.layers_recomposed() - before_re, 0, "forward scrub to hour {hour} recomposes zero layers");
+        assert_eq!(composer.layers_applied() - before_ap, 5, "forward scrub to hour {hour} applies deltas to all 5 layers");
+    }
+}

@@ -1587,6 +1587,7 @@ fn every_read_of_a_recording_runs_in_the_executable_tables_its_own_facts_hold() 
 fn spent(after: recorder_forms::back::Work, before: recorder_forms::back::Work) -> recorder_forms::back::Work {
     recorder_forms::back::Work {
         batches: after.batches - before.batches,
+        tables_read: after.tables_read - before.tables_read,
         built: after.built - before.built,
         stepped: after.stepped - before.stepped,
         reused: after.reused - before.reused,
@@ -2355,4 +2356,197 @@ fn production_lines_updates_scripted_organisation_name_across_year_like_designs(
     );
     assert_eq!(*l1, *cold1[0].as_ref().expect("cold lines1").state);
     assert_eq!(*d1, *cold1[1].as_ref().expect("cold designs1").state);
+}
+
+#[test]
+fn playback_hour_and_scrub_table_reads_and_quiet_hour_rebuilds_stay_within_work_budget() {
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use replay_data::rows::{
+        CountryAppearanceRow, CountryFactoriesRow, CountryLinkRow, TableId as Raw, TagHolderRow, TagNameRow,
+    };
+    let source = recording_runs(&[(0, 30)], |synthetic, _, hour| {
+        let count = 64u32;
+        let tag_names: Vec<TagNameRow> = (0..count).map(|c| TagNameRow { number: c, tag: format!("C{c:02}").into_bytes() }).collect();
+        let holders: Vec<TagHolderRow> = (0..count).map(|c| holder(&format!("C{c:02}"), c, c, 100 + c)).collect();
+        let links: Vec<CountryLinkRow> = (0..count).map(|c| CountryLinkRow { id: 100 + c, canonical_slot: c }).collect();
+        let appearances: Vec<CountryAppearanceRow> = (0..count).map(|c| CountryAppearanceRow { country: 100 + c, ..Default::default() }).collect();
+        let factories: Vec<CountryFactoriesRow> = (0..count)
+            .map(|c| {
+                let extra = if hour >= 10 && c == 0 { 3 } else { 0 };
+                CountryFactoriesRow {
+                    country: 100 + c,
+                    civilian_total_raw: (10 + i64::from(c) + extra) * 100_000,
+                    military_total_raw: (5 + i64::from(c)) * 100_000,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        snapshot(synthetic, Raw::TagNames, &tag_names);
+        snapshot(synthetic, Raw::TagHolders, &holders);
+        snapshot(synthetic, Raw::CountryLinks, &links);
+        snapshot(synthetic, Raw::CountryAppearance, &appearances);
+        snapshot(synthetic, Raw::CountryFactories, &factories);
+    });
+    let facts = Facts::default();
+    let bytes = write_synthetic_recording(&source, &facts, 30);
+    let reader = Reader::open_with(bytes, Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(0, &Choices::default()).expect("line");
+    let on = Arc::new(OnReader::new(reader, line, facts));
+    let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
+
+    let fac_reg = catalogue::dataset(dataset::factories::DATASET.descriptor.name).unwrap();
+    let countries_reg = catalogue::dataset(dataset::countries::DATASET.descriptor.name).unwrap();
+    let fac_inst = fac_reg.descriptor().instance(fac_reg.descriptor().defaults());
+    let countries_inst = countries_reg.descriptor().instance(countries_reg.descriptor().defaults());
+    let asks = |hour: i32| {
+        [
+            Ask { instance: fac_inst.clone(), at: live.at(hour), sort: None, rows: None },
+            Ask { instance: countries_inst.clone(), at: live.at(hour), sort: None, rows: None },
+        ]
+    };
+
+    let mut distinct_inputs: Vec<usize> = fac_reg.inputs().iter().chain(countries_reg.inputs()).map(|i| i.table.index()).collect();
+    distinct_inputs.sort_unstable();
+    distinct_inputs.dedup();
+    let max_tables_per_hour = distinct_inputs.len() as u64;
+
+    let first = live.answer(&asks(0), &Generation::new(1));
+    assert!(first.iter().all(Result::is_ok), "initial hour answers cleanly");
+    let first_fac = Arc::clone(&first[0].as_ref().unwrap().state);
+    let first_countries = Arc::clone(&first[1].as_ref().unwrap().state);
+
+    for hour in 1..=5 {
+        let before = on.counts();
+        let lane_before = on.reader().lane_work();
+        let reply = live.answer(&asks(hour), &Generation::new(1));
+        let after = on.counts();
+        let lane = lane_spent(on.reader().lane_work(), lane_before);
+        let work = spent(after.work, before.work);
+        let tables_read = after.tables_read - before.tables_read;
+        let batches = after.batches - before.batches;
+        assert!(reply.iter().all(Result::is_ok));
+        assert_eq!(batches, 1, "quiet playback hour {hour} runs a single batch");
+        assert!(tables_read <= max_tables_per_hour, "quiet playback hour {hour} read {tables_read} tables, ceiling {max_tables_per_hour}");
+        assert_eq!(work.built, 0, "quiet playback hour {hour} rebuilds zero datasets");
+        assert_eq!(work.cells_written, 0, "quiet playback hour {hour} writes zero cells");
+        assert_eq!(work.keys_placed, 0, "quiet playback hour {hour} places zero keys");
+        assert_eq!(lane.rebuilt, 0, "quiet playback hour {hour} rebuilds zero reader planes");
+        assert!(Arc::ptr_eq(&reply[0].as_ref().unwrap().state, &first_fac), "quiet hour {hour} reuses factories Arc<State>");
+        assert!(Arc::ptr_eq(&reply[1].as_ref().unwrap().state, &first_countries), "quiet hour {hour} reuses countries Arc<State>");
+    }
+
+    for (gen_id, hour) in [(2u64, 20), (3, 4), (4, 28), (5, 12)] {
+        let before = on.counts();
+        let reply = live.answer(&asks(hour), &Generation::new(gen_id));
+        let after = on.counts();
+        assert!(reply.iter().all(Result::is_ok));
+        let batches = after.batches - before.batches;
+        let tables_read = after.tables_read - before.tables_read;
+        assert_eq!(batches, 1, "scrub to hour {hour} runs a single batch");
+        assert!(tables_read <= max_tables_per_hour, "scrub to hour {hour} read {tables_read} tables, ceiling {max_tables_per_hour}");
+    }
+}
+
+#[test]
+fn seeking_stored_forms_reassembles_zero_on_quiet_hours_and_only_changed_rows_on_sparse_seeks() {
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use replay_data::rows::{
+        CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow,
+        TableId as Raw, TagNameRow, VariantDefinitionRow,
+    };
+    let mut sparse_resolved = Vec::new();
+    for line_count in [32u32, 256u32] {
+        let source = recording_runs(&[(0, 20)], |synthetic, _, hour| {
+            snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+            snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
+            snapshot(synthetic, Raw::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }]);
+            snapshot(synthetic, Raw::CountryAppearance, &[CountryAppearanceRow { country: 100, ..Default::default() }]);
+            snapshot(synthetic, Raw::LexicalTokens, &[LexicalTokenRow { token: 1, literal: b"rifle_1".to_vec() }]);
+            let variants: Vec<VariantDefinitionRow> = (0..line_count)
+                .map(|i| VariantDefinitionRow {
+                    id: 500 + u64::from(i),
+                    equipment_token: 1,
+                    archetype_token: 1,
+                    creator_link: 100,
+                    display_name: format!("Rifle {i}").into_bytes(),
+                    ..Default::default()
+                })
+                .collect();
+            let lines: Vec<ProductionLineRow> = (0..line_count)
+                .map(|i| ProductionLineRow {
+                    handle: u64::from(i) + 1,
+                    country: 100,
+                    variant: 500 + u64::from(i),
+                    active_factories: if hour >= 10 && i < 2 { 10 + hour as i32 } else { 3 + (i % 5) as i32 },
+                    requested_factories: 5,
+                    max_factories: 15,
+                    cost_raw: 100_000,
+                    speed_raw: 100_000,
+                    efficiency_raw: 32768,
+                    priority: 0,
+                    ..Default::default()
+                })
+                .collect();
+            let outputs: Vec<ProductionLineOutputRow> = (0..line_count)
+                .map(|i| ProductionLineOutputRow {
+                    line: u64::from(i) + 1,
+                    country: 100,
+                    variant: 500 + u64::from(i),
+                    units: if hour >= 10 && i < 2 { 50 + i64::from(hour) } else { 10 + i64::from(i) },
+                    since_hour: 0,
+                    observed_since_creation: true,
+                    ended: false,
+                    exact: true,
+                    ..Default::default()
+                })
+                .collect();
+            snapshot(synthetic, Raw::VariantDefinitions, &variants);
+            snapshot(synthetic, Raw::ProductionLines, &lines);
+            snapshot(synthetic, Raw::ProductionLineOutput, &outputs);
+        });
+        let facts = Facts::default();
+        let bytes = write_synthetic_recording(&source, &facts, 20);
+        let reader = Reader::open_with(bytes, Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+        let line = reader.line(0, &Choices::default()).expect("line");
+        let on = Arc::new(OnReader::new(reader, line, facts));
+        let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
+
+        let lines_reg = catalogue::dataset("production.lines").expect("production.lines");
+        let lines_inst = lines_reg.descriptor().instance(lines_reg.descriptor().defaults());
+        let ask_at = |hour: i32, generation: u64| {
+            let before = on.counts();
+            let reply = live.answer(&[Ask { instance: lines_inst.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(generation));
+            let after = on.counts();
+            let state = Arc::clone(&reply[0].as_ref().expect("form answer").state);
+            (state, before, after)
+        };
+
+        let (s0, b0, a0) = ask_at(0, 1);
+        assert_eq!(a0.forms_full - b0.forms_full, 1, "{line_count} rows: initial seek does 1 full assembly");
+        assert_eq!(a0.forms_incremental - b0.forms_incremental, 0);
+
+        let (s5, b5, a5) = ask_at(5, 2);
+        assert_eq!(a5.forms_full - b5.forms_full, 0, "{line_count} rows: quiet seek does 0 full assemblies");
+        assert_eq!(a5.forms_incremental - b5.forms_incremental, 0, "{line_count} rows: quiet seek does 0 incremental assemblies");
+        assert_eq!(a5.forms_cached - b5.forms_cached, 1, "{line_count} rows: quiet seek hits form cache");
+        assert_eq!(a5.form_rows_resolved - b5.form_rows_resolved, 0, "{line_count} rows: quiet seek resolves 0 rows");
+        assert!(Arc::ptr_eq(&s5, &s0), "{line_count} rows: quiet seek reuses exact Arc<State>");
+
+        let (s5_again, b5b, a5b) = ask_at(5, 3);
+        assert_eq!(a5b.forms_full - b5b.forms_full, 0, "{line_count} rows: repeat seek does 0 full assemblies");
+        assert_eq!(a5b.forms_incremental - b5b.forms_incremental, 0);
+        assert_eq!(a5b.forms_cached - b5b.forms_cached, 1);
+        assert!(Arc::ptr_eq(&s5_again, &s0));
+
+        let (_s10, b10, a10) = ask_at(10, 4);
+        assert_eq!(a10.forms_full - b10.forms_full, 0, "{line_count} rows: sparse seek must not fall back to full assembly");
+        assert_eq!(a10.forms_incremental - b10.forms_incremental, 1, "{line_count} rows: sparse seek uses incremental FormCache");
+        let resolved = a10.form_rows_resolved - b10.form_rows_resolved;
+        assert!(resolved <= 2, "{line_count} rows: sparse seek resolved {resolved} rows, expected <= 2");
+        sparse_resolved.push(resolved);
+    }
+    assert_eq!(
+        sparse_resolved[0], sparse_resolved[1],
+        "sparse seek form row work must stay invariant to total row count (32 vs 256 rows): {sparse_resolved:?}"
+    );
 }
