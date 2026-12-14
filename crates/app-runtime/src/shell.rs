@@ -1941,8 +1941,10 @@ impl Shell {
         groups: Option<crate::groups::Held>,
         art: Option<PrewarmedArt>,
         presets: Vec<app_state::layout::PresetEntry>,
+        guard: Vec<PathBuf>,
     ) {
         self.keep_shared_caches = true;
+        self.guard_agent_open(reader.path(), Arc::new(move |folder: &Path| !guard.iter().any(|kept| crate::publish::overlaps(folder, kept))));
         let launch = app_state::app::Launch { recording: reader.path(), joins: Default::default(), branch: Some(branch), hour: Some(hour), camera: None };
         let mut queue = VecDeque::new();
         let mut opened = None;
@@ -8836,10 +8838,14 @@ impl Shell {
                     if let Some(art_loader) = art_loader {
                         self.prewarmed_art = Some(art_loader);
                     }
-                    match reader.native().recorded().views {
-                        replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
-                        replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
-                        _ => self.cancel_analytics_refresh(role),
+                    if self.keep_shared_caches {
+                        self.cancel_analytics_refresh(role);
+                    } else {
+                        match reader.native().recorded().views {
+                            replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                            replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                            _ => self.cancel_analytics_refresh(role),
+                        }
                     }
                 } else {
                     self.counts.readers_stale += 1;

@@ -754,13 +754,14 @@ struct Seed {
     recorder_settings: PathBuf,
     overrides: crate::shell::Overrides,
     work_root: PathBuf,
+    guard: Vec<PathBuf>,
     size: [u32; 2],
     scale: f32,
     first_scheme: Scheme,
 }
 
 impl Seed {
-    fn open(asked: &Asked, pictured: &Path, branch: u64, hour: i32, agent: &Path, work_root: PathBuf) -> Result<Self, Failure> {
+    fn open(asked: &Asked, pictured: &Path, branch: u64, hour: i32, agent: &Path, work_root: PathBuf, guard: Vec<PathBuf>) -> Result<Self, Failure> {
         let cache = sessions::shared_cache(agent);
         std::fs::create_dir_all(&cache).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", cache.display())))?;
         let data_root = work_root.join("data");
@@ -830,6 +831,7 @@ impl Seed {
             recorder_settings: folders.recorder_settings,
             overrides,
             work_root,
+            guard,
             size: asked.size,
             scale: asked.scale,
             first_scheme: asked.schemes[0],
@@ -862,7 +864,7 @@ impl Seed {
             let (mut app, mut events) = (vec![event], Vec::new());
             driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
         }
-        shell.seed_opened(self.recording.clone(), Arc::clone(&self.reader), self.branch, self.hour, self.countries.clone(), self.groups.clone(), self.art.clone(), self.presets.clone());
+        shell.seed_opened(self.recording.clone(), Arc::clone(&self.reader), self.branch, self.hour, self.countries.clone(), self.groups.clone(), self.art.clone(), self.presets.clone(), self.guard.clone());
         Ok(Headless { shell, driver, scale: self.scale, out, id: format!("widgets-{index}") })
     }
 }
@@ -921,7 +923,7 @@ fn run_page_group(
     pages: &[PageInfo],
     views: &[View],
     out: &Path,
-    png: &std::sync::mpsc::Sender<(PathBuf, app_capture::Shot)>,
+    png: &app_capture::PngSender,
     first_scheme: Scheme,
     cancel: &Arc<AtomicBool>,
     mut on_done: impl FnMut(Done, &Job),
@@ -1215,7 +1217,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     std::fs::create_dir_all(&asked.out).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", asked.out.display())))?;
     let jobs = plan_jobs(&asked, &pictured, &guard, &pages, &views);
     let page_infos: Vec<PageInfo> = pages.into_iter().map(|(info, _)| info).collect();
-    let seed = Seed::open(&asked, &pictured, history.branch, hour, &agent, folder)?;
+    let seed = Seed::open(&asked, &pictured, history.branch, hour, &agent, folder, guard)?;
     let started = AtomicUsize::new(0);
     let done = work(&jobs, &page_infos, &views, &asked.out, asked.parallel, &seed, &started, ctx.progress, ctx.cancel);
     if ctx.cancel.load(Ordering::Acquire) {

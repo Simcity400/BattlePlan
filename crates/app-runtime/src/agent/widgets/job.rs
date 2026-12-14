@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use app_agent::{Failure, Request};
@@ -88,7 +87,7 @@ pub(super) fn run_plan(
     cancel: &Arc<std::sync::atomic::AtomicBool>,
     plan: &Plan,
     out: &Path,
-    png: Option<&Sender<(PathBuf, app_capture::Shot)>>,
+    png: Option<&app_capture::PngSender>,
     direct: Option<&DirectOut<'_>>,
     skip_playing_reseek: bool,
 ) -> Result<JobReply, Failure> {
@@ -105,7 +104,7 @@ pub(super) fn run_plan_partial(
     cancel: &Arc<std::sync::atomic::AtomicBool>,
     plan: &Plan,
     out: &Path,
-    png: Option<&Sender<(PathBuf, app_capture::Shot)>>,
+    png: Option<&app_capture::PngSender>,
     direct: Option<&DirectOut<'_>>,
     skip_playing_reseek: bool,
 ) -> PlanOutcome {
@@ -130,7 +129,7 @@ struct Job<'a> {
     cancel: &'a Arc<std::sync::atomic::AtomicBool>,
     plan: &'a Plan,
     out: PathBuf,
-    png: Option<&'a Sender<(PathBuf, app_capture::Shot)>>,
+    png: Option<&'a app_capture::PngSender>,
     direct: Option<&'a DirectOut<'a>>,
     skip_playing_reseek: bool,
     files: Vec<Shot>,
@@ -472,14 +471,11 @@ impl Job<'_> {
             None => self.out.join(format!("{}-{}{}.png", seen.placement, state.name(), frame.map(|frame| format!("-{frame}")).unwrap_or_default())),
         };
         if let Some(tx) = self.png {
-            tx.send((path.clone(), shot)).map_err(|_| Failure::failed("write.failed", "PNG encoder stopped"))?;
+            tx.send(path.clone(), shot).map_err(|why| Failure::failed("write.failed", why))?;
         } else {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", parent.display())))?;
-            }
             let mut bytes = Vec::new();
             shot.png_fast_into(&mut bytes).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
-            std::fs::write(&path, &bytes).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", path.display())))?;
+            app_capture::write_atomic(&path, &bytes).map_err(|why| Failure::failed("write.failed", why))?;
         }
         Ok((path, size))
     }

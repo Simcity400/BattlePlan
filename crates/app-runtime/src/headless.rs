@@ -167,24 +167,27 @@ pub struct Driver {
     pub pixels_per_point: f32,
     pub failing: u32,
     pub drawing: bool,
+    drawn: bool,
     staging: Option<(wgpu::Buffer, u64)>,
 }
 
 impl Driver {
     pub fn new(shell: &Shell, size: [u32; 2], pixels_per_point: f32, woken: Woken, instance: wgpu::Instance) -> Self {
         let drawing = !std::env::var_os("BATTLEPLAN_HEADLESS_NO_DRAW").is_some_and(|v| !v.is_empty());
-        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing, staging: None }
+        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing, drawn: false, staging: None }
     }
 
     pub fn resize(&mut self, shell: &Shell, size: [u32; 2]) {
         self.window.size = size;
         self.target = Offscreen::new(shell.gpu(), size);
+        self.drawn = false;
     }
 
     fn install_gpu(&mut self, shell: &mut Shell, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(), String> {
         let (old, prev_shared) = shell.replace_gpu(gpu, pipeline_cache_bytes)?;
         self.staging = None;
         self.target = Offscreen::new(shell.gpu(), self.window.size);
+        self.drawn = false;
         if let Some((_, held)) = self.popout.as_mut() {
             *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
         }
@@ -206,6 +209,9 @@ impl Driver {
             } else {
                 shell.turn_offscreen(input, &self.window, &self.target.texture).0
             };
+            if turned == Turn::Drawn {
+                self.drawn = true;
+            }
             if turned == Turn::DeviceLost {
                 let gpu = Gpu::open_recycled(shell.gpu().format)?;
                 self.install_gpu(shell, gpu, None)?;
@@ -250,17 +256,31 @@ impl Driver {
         let was = self.drawing;
         self.drawing = true;
         self.woken.wake_now();
-        let result = self.turn(shell, 0.0, app, events);
+        let mut result = self.turn(shell, 0.0, app, events);
+        if result.is_ok() && !self.drawn {
+            self.woken.wake_now();
+            result = self.turn(shell, 0.0, app, events);
+        }
         self.drawing = was;
-        result
+        result?;
+        if !self.drawn {
+            return Err("the offscreen target wasn't drawn after device replacement".to_owned());
+        }
+        Ok(())
     }
 
     pub fn shot(&mut self, shell: &Shell) -> Result<app_capture::Shot, String> {
+        if !self.drawn {
+            return Err("the offscreen target holds no drawn frame".to_owned());
+        }
         let size = [self.target.texture.width(), self.target.texture.height()];
         read_region(shell.gpu(), &self.target.texture, [0, 0, size[0], size[1]], Some(&mut self.staging))
     }
 
     pub fn shot_region(&mut self, shell: &Shell, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+        if !self.drawn {
+            return Err("the offscreen target holds no drawn frame".to_owned());
+        }
         read_region(shell.gpu(), &self.target.texture, clip, Some(&mut self.staging))
     }
 
