@@ -1149,6 +1149,24 @@ fn the_tooltip_and_the_mirror_share_one_date_presenter() {
 }
 
 #[test]
+fn a_feed_row_that_opens_shows_the_cue_and_every_rows_hour_keeps_one_edge() {
+    let kit = Kit::new();
+    let base = 60_759_360;
+    let mut t = TableBuilder::log(base + 5, Some(256));
+    let event = t.text("event", "Event").width(Width::Wide).id();
+    t.row("open").label(event, "War").hour(base + 3).detail("event", "Event", "open");
+    t.row("plain").label(event, "Peace").hour(base + 2);
+    t.feed(crate::model::Feed::Day);
+    let feed = t.build().unwrap().into_model();
+    let d = draw(&kit, &feed, None, &TableState::default(), body(kit.styles.card.row_max_width, 300.0));
+    let texts_of = |key: &str| d.layout.placed(&RowKey::from(key)).unwrap().all_marks().filter_map(|(_, m)| if let Mark::Text { origin, text, .. } = m { Some((glyphs(text), origin.x + text.width)) } else { None }).collect::<Vec<_>>();
+    let cued = |key: &str| texts_of(key).iter().any(|(t, _)| t == widget_core::paint::DRILL_CUE);
+    assert_eq!((cued("open"), cued("plain")), (true, false), "only the row whose click opens its event shows the cue");
+    let edge = |key: &str| texts_of(key).iter().filter(|(t, _)| t != widget_core::paint::DRILL_CUE).map(|(_, x)| *x).fold(f32::MIN, f32::max);
+    assert!((edge("open") - edge("plain")).abs() < 0.5, "both rows' hours end at one edge, the cue's slot kept on every row: {} against {}", edge("open"), edge("plain"));
+}
+
+#[test]
 fn a_narrow_table_shows_a_countrys_name_whole_or_its_flag_alone_and_keeps_its_figures_in_view() {
     let kit = Kit::new();
     let names = ["Federation of Northern Coastal Provinces", "Grand Duchy of the Western Marches", "Kingdom of the Upper Valleys"];

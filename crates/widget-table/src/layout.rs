@@ -1286,6 +1286,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
+        cued: cue_room(model, &fitted, cx) > 0.0,
         page,
         cx,
     };
@@ -1671,6 +1672,7 @@ struct Step<'a, 'b> {
     tree: Option<usize>,
     treed: bool,
     acting: Option<usize>,
+    cued: bool,
     page: bool,
     cx: &'a Ctx<'b>,
 }
@@ -1858,7 +1860,7 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.row = Some(row);
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
-            crate::feed::row_marks(model, g.order, line, start, hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, &mut p.marks, &mut p.areas);
+            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, &mut p.marks, &mut p.areas);
             p.view = p.areas.iter().find_map(|(t, r)| matches!(t, TableTarget::View(_)).then_some(*r));
         }
         LineKind::Group(_) => {}
