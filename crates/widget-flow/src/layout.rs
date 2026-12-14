@@ -316,7 +316,7 @@ impl Columns {
             }
         };
 
-        let fits_side = |side: Side, room: f32| flagged.iter().filter(|(s, ..)| *s == side).all(|(_, name, chrome, held)| cx.names_fit(name, if *held { st.name_strong_font } else { st.name_font }, room - chrome));
+        let fits_side = |side: Side, room: f32| cx.flag_set_in(flagged.iter().filter(|(s, ..)| *s == side).map(|(_, name, chrome, held)| (name.as_str(), if *held { st.name_strong_font } else { st.name_font }, room - chrome))).named();
         let (left_named, _, right_named) = rooms(want_left, want_right);
         let want_left = if fits_side(Side::Left, left_named) { want_left } else { bare_left };
         let want_right = if fits_side(Side::Right, right_named) { want_right } else { bare_right };

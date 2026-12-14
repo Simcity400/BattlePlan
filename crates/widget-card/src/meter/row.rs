@@ -37,6 +37,7 @@ impl Presence {
 pub struct Columns {
     pub media: (f32, f32),
     pub pair: f32,
+    pub owner: f32,
     pub name: f32,
     pub figure: f32,
     pub note: f32,
@@ -78,6 +79,9 @@ pub fn note_too_wide(facts: &Facts<'_>, room: f32, cx: &Ctx<'_>) -> bool {
 pub struct Widths {
     pub figure: f32,
     pub name: f32,
+    pub least: f32,
+    pub owner: f32,
+    pub owner_least: f32,
     pub sub: f32,
     pub joined: f32,
     pub flags: bool,
@@ -88,13 +92,33 @@ impl Widths {
         let widest = |w: &dyn Fn(&Facts<'_>) -> f32| facts.clone().map(w).fold(0.0f32, f32::max);
         let mut named = facts.clone().filter(|f| f.pair.or(f.name).is_some()).peekable();
         let flags = named.peek().is_some() && named.all(|f| flagged_name(f).is_some());
-        Widths { figure: widest(&|f| figure_width(f, cx)), name: widest(&|f| name_width(f, cx)), sub: widest(&|f| sub_width(f, cx)), joined: widest(&|f| joined_width(f, cx)), flags }
+        let st = &cx.styles.meter;
+        let least = |names: Vec<String>| cx.least_widths(&names.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max);
+        let flagged: Vec<String> = facts.clone().filter_map(|f| flagged_name(f).map(|n| text_of(n, "Name").drawn)).collect();
+        let owners: Vec<String> = facts.clone().filter(|f| f.pair.is_some() && f.picture.is_some_and(Art::is_flag)).filter_map(|f| f.name.map(|n| text_of(n, "Name").drawn)).collect();
+        let owner = owners.iter().map(|n| cx.text.width(n, &cx.ty(st.name_font))).fold(0.0f32, f32::max);
+        Widths { figure: widest(&|f| figure_width(f, cx)), name: widest(&|f| name_width(f, cx)), least: least(flagged), owner, owner_least: least(owners), sub: widest(&|f| sub_width(f, cx)), joined: widest(&|f| joined_width(f, cx)), flags }
+    }
+
+    pub fn keep(room: f32, cx: &Ctx<'_>) -> f32 {
+        let f = &cx.styles.frame;
+        f.named_plot_least.min((room * f.plot_least_ratio).floor()).max(f.plot_least)
     }
 
     pub fn name_column(&self, room: f32, cx: &Ctx<'_>) -> f32 {
-        let named = !self.flags || (cx.names && self.name.ceil() <= room - cx.styles.frame.named_plot_least);
+        let keep = Self::keep(room, cx);
+        let named = !self.flags || (cx.names && self.least.ceil() <= room - keep);
         let wanted = if named { self.name.max(self.sub) } else { self.sub };
-        widget_core::fit::label_beside(room, wanted, cx.styles.frame.plot_least)
+        widget_core::fit::label_beside(room, wanted, if self.flags { keep } else { cx.styles.frame.plot_least })
+    }
+
+    pub fn owner_column(&self, room: f32, name: f32, cx: &Ctx<'_>) -> f32 {
+        let keep = Self::keep(room, cx);
+        let left = room - name - cx.styles.meter.media_gap;
+        if !cx.names || self.owner <= 0.0 || self.owner_least.ceil() > left - keep {
+            return 0.0;
+        }
+        widget_core::fit::label_beside(left, self.owner, keep)
     }
 }
 
@@ -129,13 +153,14 @@ impl Columns {
         let inner = (width - st.pad_x - st.pad_x).max(0.0);
         let room = inner - media_room - pair - st.name_gap - st.figure_gap - figure - note_room;
         let name = widths.name_column(room, cx);
+        let owner = if presence.pair { widths.owner_column(room, name, cx) } else { 0.0 };
         let sub = presence.sub && spec.height == crate::meter::model::Height::Regular;
         let height = match spec.height {
             crate::meter::model::Height::Compact => st.compact_row_height,
             crate::meter::model::Height::Regular if sub => st.sub_row_height,
             crate::meter::model::Height::Regular => st.row_height,
         };
-        Columns { media, pair, name, figure, note, height, sub, short: false, joined, names: FlagSet::Named, chip_names: FlagSet::Named }
+        Columns { media, pair, owner, name, figure, note, height, sub, short: false, joined, names: FlagSet::Named, chip_names: FlagSet::Named }
     }
 }
 
@@ -223,11 +248,16 @@ struct Pen<'a, 'b> {
     names: FlagSet,
 }
 
-pub fn name_fits(t: &TextValue, width: f32, cx: &Ctx<'_>) -> bool {
+pub fn name_room(t: &TextValue, width: f32, cx: &Ctx<'_>) -> (String, f32) {
     let st = &cx.styles.meter;
     let f = text_of(t, "Name");
     let dot = if f.reason.is_some() && !f.look.is_missing() { st.partial_dot + st.partial_dot_gap } else { 0.0 };
-    cx.names_fit(&f.drawn, st.name_font, (width - dot).max(0.0))
+    (f.drawn, (width - dot).max(0.0))
+}
+
+pub fn names_fit(named: impl IntoIterator<Item = (String, f32)>, cx: &Ctx<'_>) -> FlagSet {
+    let named: Vec<(String, f32)> = named.into_iter().collect();
+    cx.flag_set(named.iter().map(|(name, room)| (name.as_str(), *room)), cx.styles.meter.name_font)
 }
 
 pub fn flagged_name<'f>(facts: &Facts<'f>) -> Option<&'f TextValue> {
@@ -289,9 +319,15 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let art_radius = if spec.media == Media::Picture { st.art_radius } else { widget_core::art::flag_radius(cx) };
     if columns.media.0 > 0.0 {
         if let Some(a) = facts.picture {
-            pen.picture((x, facts.pair.is_some() || facts.name.is_none()), columns.media, a, art_radius, &mut unshown_names, Field::Art);
+            pen.picture((x, (facts.pair.is_some() && columns.owner <= 0.0) || facts.name.is_none()), columns.media, a, art_radius, &mut unshown_names, Field::Art);
         }
         x += columns.media.0 + st.media_gap;
+    }
+    if columns.owner > 0.0 {
+        if let Some(n) = facts.name.filter(|_| facts.pair.is_some()) {
+            let _ = pen.words((x, columns.owner, 0.0), n, "Name", (st.name_font, cx.ink(st.name_ink)), (Field::Name, facts.picture.is_some_and(widget_core::Art::is_flag)));
+        }
+        x += columns.owner + st.media_gap;
     }
     if columns.pair > 0.0 {
         if facts.pair.is_some() {

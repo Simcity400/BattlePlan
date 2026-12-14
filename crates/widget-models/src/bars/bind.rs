@@ -562,6 +562,10 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 }
                 (None, false) => {}
             }
+            let of = chosen.picks.len();
+            if let Some(top) = bind.top.filter(|&t| t > 0 && (t as usize) < of && bind.only.is_none()) {
+                b.counted_of(top, u32::try_from(of).unwrap_or(u32::MAX));
+            }
             for pick in order(bind, table, (w, &[], true), name, chosen, &mut nothing) {
                 let i = match pick {
                     Pick::Row(i) => i,
