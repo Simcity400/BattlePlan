@@ -5527,7 +5527,6 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
- "engine-heap",
  "engine-native",
  "engine-native-air",
  "engine-native-land",
