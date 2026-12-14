@@ -130,13 +130,6 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
     let mut facts = compose(t, &l.cols, &model.spec.0, i);
     facts.unshown = l.placed(target.row()).map(|p| p.row.unshown.clone()).unwrap_or_default();
     let mut rows = facts.tip_rows();
-    let printed = facts.printed().drawn;
-    if l.placed(target.row()).is_some_and(|p| p.row.said.contains(&printed)) {
-        let max = printed.contains(" / ");
-        for row in rows.iter_mut().filter(|row| row.label == facts.value.label || (max && row.label == facts.max.label)) {
-            row.seen = true;
-        }
-    }
     let named = |n: Option<&TextValue>| n.map(name_of);
     let (name, pair) = (named(facts.name), named(facts.pair));
     for (label, f) in [("Name", &name), ("Target", &pair)] {

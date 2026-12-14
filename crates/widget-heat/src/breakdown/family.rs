@@ -326,12 +326,9 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
     layout.level.parts.iter().find(|p| p.own.iter().any(|o| o.piece == *piece))
 }
 
-fn drew(layout: &BreakdownLayout, piece: &Piece, kind: &'static str) -> bool {
-    layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)).is_some_and(|row| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated)))
-}
-
-fn row_seen(layout: &BreakdownLayout, piece: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
-    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return widget_core::tooltip::Seen::of(None::<&str>) };
+fn drawn_texts(layout: &BreakdownLayout, s: &Shown) -> Vec<String> {
+    let piece = &s.piece;
+    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return Vec::new() };
     let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
     let value = row.marks.iter().find_map(|m| match m {
         Mark::Said { value, .. } => Some(value.as_str()),
@@ -339,7 +336,16 @@ fn row_seen(layout: &BreakdownLayout, piece: &Piece, s: &Shown) -> widget_core::
     });
     let share = layout::share_drawn(s);
     let amount = value.map(|said| share.as_deref().and_then(|share| said.strip_suffix(share)).map_or(said, str::trim_end).to_owned());
-    widget_core::tooltip::Seen::of([drew("name").then(|| s.name.clone()), amount.filter(|_| drew("amount")), share.filter(|_| drew("share"))].into_iter().flatten())
+    [drew("name").then(|| s.name.clone()), amount.filter(|_| drew("amount")), share.filter(|_| drew("share"))].into_iter().flatten().collect()
+}
+
+fn row_seen(layout: &BreakdownLayout, _: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
+    let children = s.own.iter().flat_map(|child| {
+        let texts = drawn_texts(layout, child);
+        let named = texts.first().is_some_and(|name| *name == child.name);
+        texts.into_iter().skip(usize::from(named)).map(move |figure| format!("{} {figure}", child.name)).collect::<Vec<_>>()
+    });
+    widget_core::tooltip::Seen::of(drawn_texts(layout, s).into_iter().chain(children))
 }
 
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
@@ -358,7 +364,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
         }
         _ => {
             let s = layout.shown(target)?;
-            let mut rows = vec![figure_row(model, &s.value).seen(drew(layout, target, "amount"))];
+            let mut rows = vec![figure_row(model, &s.value)];
             if let (Some(label), Some(i)) = (spec.count_label.as_deref(), s.row)
                 && let Some(units) = model.rows.column(col::COUNT).and_then(|k| model.rows.cell(i, k).value())
             {

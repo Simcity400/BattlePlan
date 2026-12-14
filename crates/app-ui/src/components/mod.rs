@@ -1234,7 +1234,8 @@ fn fit_list(text: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String
         _ => (text, 0),
     };
     let items: Vec<&str> = body.split(", ").collect();
-    if items.len() < 2 || items.iter().any(|item| item.trim().is_empty() || item.split_whitespace().count() > LIST_ITEM_WORDS) || width(text) <= room {
+    let prose = |item: &str| item.split_whitespace().any(|word| word.eq_ignore_ascii_case("and") || word.eq_ignore_ascii_case("others"));
+    if items.len() < 2 || items.iter().any(|item| item.trim().is_empty() || item.split_whitespace().count() > LIST_ITEM_WORDS || prose(item)) || width(text) <= room {
         return None;
     }
     (1..items.len()).rev().map(|keep| format!("{} +{}", items[..keep].join(", "), items.len() - keep + extra)).find(|said| width(said) <= room).or_else(|| Some(format!("{} +{}", items[0], items.len() - 1 + extra)))
@@ -1384,10 +1385,14 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         }
         origin
     };
-    let outer = c.tooltip_max_width.min(viewport.width() - c.popover_edge - c.popover_edge);
-    let inner = (outer - padding.x - padding.x).max(0.0);
     let measure = crate::menu::measure(ctx);
     let natural = |text: &str, role: TypeRole| measure.width(text, &on.tokens.type_scale.get(role)).ceil();
+    let pair_line = match (&tip.art, &tip.pair_art, title.split_once(PAIR)) {
+        (Some(_), Some(_), Some((a, b))) => natural(a, title_role) + natural(PAIR.trim(), title_role) + natural(b, title_role) + c.tooltip_row_flag_width * 2.0 + c.tooltip_head_gap * 4.0 + padding.x * 2.0,
+        _ => 0.0,
+    };
+    let outer = c.tooltip_max_width.max(pair_line).min(viewport.width() - c.popover_edge - c.popover_edge);
+    let inner = (outer - padding.x - padding.x).max(0.0);
     let keyed = tip.keys.as_deref().and_then(|text| text.parse::<app_state::keys::Chord>().ok()).map_or(0.0, |chord| {
         let caps = chrome_controls::metrics::keycap(c, chrome_controls::Density::Menu);
         let parts = chord.parts();

@@ -487,6 +487,7 @@ pub struct Placed {
     pub head_stamp: Stamp,
     pub stamp: Stamp,
     pub selected: Option<Rect>,
+    pub said: Vec<String>,
 }
 
 impl PartialEq for Placed {
@@ -2088,6 +2089,7 @@ struct Row<'a, 'b> {
     labels: Vec<Rect>,
     areas: Vec<(BarTarget, Rect)>,
     entering: Vec<(Arc<str>, Arc<str>)>,
+    said: Vec<String>,
 }
 
 impl Row<'_, '_> {
@@ -2190,7 +2192,7 @@ fn place(
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
     let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new() };
+    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: Vec::new() };
     let band = Rect::new(body.x0, 0.0, body.x1, height);
 
     if is_section(t, cols, i) {
@@ -2199,7 +2201,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None };
+        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: Vec::new() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -2533,6 +2535,7 @@ fn place(
                     if let Some(share) = &p.share {
                         let st_ = share.text();
                         if let Some(shaped) = label {
+                            r.said.push(format!("{} {}", p.count.label, st_.drawn));
                             let label_ink = readable_on(pc, light_ink, dark_ink);
                             let w = shaped.width;
                             let shifted = widget_core::ctx::shifted(shaped, -f32::midpoint(w, 0.0));
@@ -2782,7 +2785,7 @@ fn place(
     let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
     let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);
-    Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected }
+    Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected, said: r.said }
 }
 
 pub(crate) fn whole_percents(parts: &[Part<'_>]) -> Option<Vec<u32>> {

@@ -716,9 +716,10 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     }
     let room = l.tip_rows.saturating_sub(usize::from(stacked));
     let cut = said.len() + usize::from(stacked) > l.tip_rows + 1;
-    if let Some(at) = model.spec().followed.as_ref().and_then(|f| said.iter().position(|(k, _)| *k == f)).filter(|&at| cut && room > 0 && at >= room) {
+    let kept = room.saturating_sub(1).max(1);
+    if let Some(at) = model.spec().followed.as_ref().and_then(|f| said.iter().position(|(k, _)| *k == f)).filter(|&at| cut && room > 0 && at >= kept) {
         let followed = said.remove(at);
-        said.insert(room - 1, followed);
+        said.insert(kept - 1, followed);
     }
     let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
     let lines: Vec<TipRow> = said
@@ -763,11 +764,8 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let at = read.unwrap_or(h);
     let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
     let tip = if ranged { tip.note(Some(RANGES.to_owned())) } else { tip };
-    let day = |hour: i32| widget_core::date::format_day(hour);
-    let coarse = (l.window.1 - l.window.0) / l.plot.width().max(1.0) >= 24.0;
-    let dated = coarse && l.hover.as_ref().filter(|x| x.chip.is_some()).is_some_and(|x| day(x.hour) == day(at));
     let labelled = l.labels.iter().filter(|_| at == model.hour()).filter(|e| !e.value.truncated).map(|e| format!("{} {}", e.full_name, e.drawn));
-    Some(Tooltip { hour_seen: dated, ..tip }.beyond(&widget_core::tooltip::Seen::of(labelled)))
+    Some(Tooltip { title_seen: true, ..tip }.beyond(&widget_core::tooltip::Seen::of(labelled)))
 }
 
 fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRow> {

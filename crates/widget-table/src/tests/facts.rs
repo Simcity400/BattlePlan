@@ -522,6 +522,13 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
             (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
         }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
+        (TipValue::Text(list), Look::Figure | Look::Zero) if f.reason.is_none() => {
+            let counted = list.rsplit_once(" +").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            list.split(", ").any(|item| {
+                let named = item.split(" +").next().unwrap_or(item);
+                named == f.unabbreviated || named == f.drawn || named.split(" \u{d7}").next() == Some(f.drawn.as_str())
+            }) || counted || (!f.exact.is_empty() && *list == f.exact)
+        }
         _ => false,
     }
 }

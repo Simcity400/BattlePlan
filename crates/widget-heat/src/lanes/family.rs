@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use scene_marks::Rect;
-use widget_core::date::{format_day, format_hour_span};
+use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::{Cell, RowKey};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -268,8 +268,7 @@ fn crosshair(model: &LanesModel, layout: &LanesLayout, pointed: Option<&RowKey>,
     }
     let g = &layout.geo;
     let top = pointed.and_then(|key| layout.lane_rect(model, key)).map_or(g.rows_top, |lane| lane.y0.clamp(g.rows_top, g.axis.y0));
-    let dated = layout.hover_chip.is_some();
-    Tooltip { title_seen: dated, hour_seen: dated, ..Tooltip::new(format_day(hour), Some(hour), rows, Rect::new(x, top, x + 1.0, g.axis.y0)) }
+    Tooltip::new(String::new(), Some(hour), rows, Rect::new(x, top, x + 1.0, g.axis.y0))
 }
 
 pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) -> Option<Tooltip> {
@@ -313,5 +312,6 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         rows.insert(0, TipRow::new("Name", TipValue::NotRecorded(Reason::from(reason.as_str()))));
     }
     let anchor = layout.lane_rect(model, lane).unwrap_or(layout.geo.body);
-    Some(Tooltip::new(name.drawn, Some(model.hour), rows, anchor).art(facts::lane_art(model, i).cloned()).shown_at(model.hour))
+    let named = layout.visible.iter().find(|placed| &placed.key == lane).and_then(|placed| placed.name.as_ref()).is_some_and(|(.., text, _)| !text.truncated && !text.glyphs.is_empty());
+    Some(Tooltip { title_seen: named, ..Tooltip::new(name.drawn, Some(model.hour), rows, anchor).art(facts::lane_art(model, i).cloned()).shown_at(model.hour) }.told())
 }

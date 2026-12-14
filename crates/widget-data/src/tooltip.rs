@@ -94,7 +94,19 @@ fn folded(lines: Vec<TipRow>, most: usize) -> Vec<TipRow> {
 }
 
 fn said_as(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    joined.split(' ').map(figure_as).collect::<Vec<_>>().join(" ")
+}
+
+fn figure_as(word: &str) -> String {
+    let (body, unit) = word.strip_suffix('%').map_or((word, ""), |body| (body, "%"));
+    let digits = body.strip_prefix(['+', '-', '\u{2212}']).unwrap_or(body);
+    if digits.is_empty() || !digits.starts_with(|c: char| c.is_ascii_digit()) || !digits.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') {
+        return word.to_owned();
+    }
+    let plain: String = body.chars().filter(|c| *c != ',').collect();
+    let plain = if plain.contains('.') { plain.trim_end_matches('0').trim_end_matches('.').to_owned() } else { plain };
+    format!("{plain}{unit}")
 }
 
 fn within_words(whole: &str, part: &str) -> bool {
@@ -157,8 +169,9 @@ impl Seen {
     }
 
     fn says_row(&self, row: &TipRow) -> bool {
-        let bound = |value: &str| matches!(row.value, TipValue::Partial { .. }) && value.strip_prefix(crate::format::AT_LEAST).is_some_and(|rest| self.says(rest.trim()));
-        row.figure().is_some_and(|value| self.says(value) || bound(value) || (!row.label.is_empty() && (self.says(&format!("{} {value}", row.label)) || self.says(&format!("{}: {value}", row.label)))))
+        let labelled = |value: &str| self.says(value) || (!row.label.is_empty() && (self.says(&format!("{} {value}", row.label)) || self.says(&format!("{}: {value}", row.label))));
+        let bound = |value: &str| matches!(row.value, TipValue::Partial { .. }) && value.strip_prefix(crate::format::AT_LEAST).is_some_and(|rest| labelled(rest.trim()));
+        row.figure().is_some_and(|value| labelled(value) || bound(value))
     }
 }
 
@@ -497,7 +510,8 @@ impl Tooltip {
         for row in &self.rows {
             let row = row.clone().unprefixed();
             if row.seen {
-                if let (TipValue::Partial { .. }, Some(said)) = (&row.value, row.value.said()) {
+                if let TipValue::Partial { .. } = &row.value {
+                    let said = row.value.said().unwrap_or(State::Partial.words());
                     let label = if row.label.is_empty() { row.value.printed().0 } else { row.label.clone() };
                     match partial.iter_mut().find(|(state, _)| state == said) {
                         Some((_, labels)) if !labels.contains(&label) => labels.push(label),
@@ -539,13 +553,16 @@ impl Tooltip {
         if lines.len() > keep {
             let joins = |a: &TipRow, b: &TipRow| (a.indent && b.indent) || (!a.indent && !b.indent && !a.label.is_empty() && a.label == b.label);
             let last = keep - 1;
-            if last > 0 && joins(&lines[last - 1], &lines[last]) {
-                let run: Vec<&TipRow> = lines[last..].iter().take_while(|row| joins(&lines[last - 1], row)).collect();
-                let named = |r: &TipRow| if r.label.is_empty() || !r.indent { r.value.printed().0 } else { r.label.clone() };
-                let items = counted(run.iter().map(|r| named(r)));
-                let label = if lines[last].indent { String::new() } else { lines[last].label.clone() };
-                lines[last] = TipRow { indent: lines[last].indent, ..TipRow::new(label, TipValue::Text(fold_list(&items, listed))) };
+            if let Some(at) = lines[last..].iter().position(|row| row.strong).map(|at| at + last).filter(|&at| at > last && last > 0) {
+                let lit = lines.remove(at);
+                lines.insert(last - 1, lit);
             }
+            let run = last > 0 && joins(&lines[last - 1], &lines[last]);
+            let cut: Vec<&TipRow> = if run { lines[last..].iter().take_while(|row| joins(&lines[last - 1], row)).collect() } else { lines[last..].iter().collect() };
+            let named = |r: &TipRow| if r.label.is_empty() || (run && !r.indent) { r.value.printed().0 } else { r.label.clone() };
+            let items = counted(cut.iter().map(|r| named(r)));
+            let label = if run && !lines[last].indent { lines[last].label.clone() } else { String::new() };
+            lines[last] = TipRow { indent: lines[last].indent && run, ..TipRow::new(label, TipValue::Text(fold_list(&items, listed))) };
             lines.truncate(keep);
         }
         lines.extend(states);
@@ -628,13 +645,14 @@ mod tests {
         let under = |n: usize| TipRow { indent: true, ..row(n) };
         let labels = |lines: &[TipRow]| lines.iter().map(|row| row.label.clone()).collect::<Vec<_>>();
         let tip = Tooltip::new("t", None, vec![row(1), under(10), row(2), row(3), under(30), row(4), row(5)], Rect::new(0.0, 0.0, 1.0, 1.0));
-        assert_eq!(labels(&tip.summary(3)), ["r1", "r10", "r2"], "a card keeps its first lines in the order the view gives them");
-        assert!(!tip.summary(3).iter().any(|row| row.value.printed().0.contains("More")), "and never ends in a count it cannot open");
+        let cut = tip.summary_listed(3, 3);
+        assert_eq!(labels(&cut)[..2], ["r1", "r10"], "a card keeps its first lines in the order the view gives them");
+        assert_eq!(cut[2].value.printed().0, "r2, r3, r30 +2", "and folds what its cap cuts into one counted list, never a bare More: {cut:?}");
         assert_eq!(tip.summary(8).len(), 7);
         let missing = TipRow::new("Attack", TipValue::NotRecorded(Reason::from("The game kept no record of this field at this hour")));
         let stated = Tooltip { rows: [tip.rows.clone(), vec![missing]].concat(), ..tip };
         let kept = stated.summary(3);
-        assert_eq!(labels(&kept), ["r1", "r10", "Attack"], "a field the recording lacks is said even where the cap cuts the rest");
+        assert_eq!(labels(&kept)[2], "Attack", "a field the recording lacks is said even where the cap cuts the rest: {kept:?}");
     }
 
     #[test]

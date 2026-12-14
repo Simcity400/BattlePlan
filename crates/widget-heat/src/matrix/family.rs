@@ -399,8 +399,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
                 tips[index].swatch = layout.legend.category_swatch(&category.key);
                 tips
             } else {
-                let drawn = layout.placed(row).and_then(|p| p.cells.iter().find(|placed| placed.column == *c)).is_some_and(|placed| placed.said.is_some());
-                std::iter::once(cell.tip(&label).seen(drawn)).chain(facts::cell_tips(model, i, c)).collect()
+                std::iter::once(cell.tip(&label)).chain(facts::cell_tips(model, i, c)).collect()
             };
             let title = format!("{} \u{2192} {}", rf.head.name.drawn, to.name.drawn);
             (title, rows, layout.cell_rect(model, row, c)?, to.art.filter(|_| !cell.own))

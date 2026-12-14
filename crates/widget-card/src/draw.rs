@@ -573,6 +573,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         let span = (slot.x0, slot.x1);
         let mut row = place(m, later, span, &{ let centre = top + f32::midpoint(st.lead_bar_height, 0.0); Columns { height: centre + centre, ..columns(0.0, 0.0, 0.0) } }, meter_spec, cx);
         bar_only(&mut row);
+        row.said.clear();
         pen.marks.push(Mark::Meter(row));
     } else if let Some(f) = i.figure_text() {
         let (start, _) = pen.figure(Rect::new(x, mid - f32::midpoint(art, 0.0), right, mid + f32::midpoint(art, 0.0)), &f, (st.lead_figure_font, cx.ink(st.hero_ink)), Field::Figure, true);
@@ -680,6 +681,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let bar_y = height - st.lead_pad_bottom;
             let mut row = place(m, later, (x, right), &columns(0.0, geo.item_meter_figure, bar_y + bar_y), meter_spec, cx);
             item_meter(&mut row);
+            pen.said.extend(row.said.iter().cloned());
             if printed.is_empty() {
                 printed.clone_from(&row.spoken.printed);
             }
@@ -689,6 +691,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let span = (right - geo.meter_w, right);
             let mut row = place(m, later, span, &columns(0.0, geo.item_meter_figure, height), meter_spec, cx);
             item_meter(&mut row);
+            pen.said.extend(row.said.iter().cloned());
             if printed.is_empty() {
                 printed.clone_from(&row.spoken.printed);
             }
