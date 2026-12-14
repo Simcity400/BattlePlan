@@ -140,36 +140,17 @@ pub fn look(tokens: &Tokens) -> Look {
 }
 
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("shot.png");
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.flush()?;
-        Ok(())
-    })();
-    if let Err(error) = write_res {
-        let _ = std::fs::remove_file(&temp);
-        return Err(format!("{}: {error}", path.display()));
-    }
-    if let Err(error) = std::fs::rename(&temp, path) {
-        let replaced = if path.is_file() && std::fs::remove_file(path).is_ok() { std::fs::rename(&temp, path) } else { Err(error) };
-        if let Err(error) = replaced {
-            let _ = std::fs::remove_file(&temp);
-            return Err(format!("{}: {error}", path.display()));
-        }
-    }
-    Ok(())
+    let staged = replay_settings::exit::stage_path(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    write_atomic_with(&staged, path, |out| {
+        use std::io::Write;
+        out.write_all(bytes)
+    })
+}
+
+fn write_atomic_with(staged: &std::path::Path, path: &std::path::Path, write: impl FnOnce(&mut std::io::BufWriter<&std::fs::File>) -> std::io::Result<()>) -> Result<(), String> {
+    replay_settings::exit::replace_at(staged, path, write)
+        .map(drop)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[derive(Clone)]
@@ -325,6 +306,46 @@ mod tests {
         writer.queued.lock().unwrap().push(missing.clone());
         let errors = writer.finish();
         assert!(errors.contains_key(&missing), "uncompleted queued path must be reported: {errors:?}");
+
+        // Atomic replacement of an existing regular PNG succeeds cleanly and leaves no temp sibling.
+        let mut replacement = Vec::new();
+        rgba.png_fast_into(&mut replacement).unwrap();
+        super::write_atomic(&out, &replacement).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), replacement);
+        let siblings: Vec<_> = std::fs::read_dir(dir.join("nested")).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
+        assert!(!siblings.iter().any(|n| n.to_string_lossy().ends_with(".tmp")), "no temp files left behind after replacement: {siblings:?}");
+
+        // Pre-existing temporary sibling: exclusive creation fails without deleting or altering either file.
+        let existing_tmp = dir.join("nested").join("preexisting.tmp");
+        std::fs::write(&existing_tmp, b"keep-temp").unwrap();
+        let err = super::write_atomic_with(&existing_tmp, &out, |w| {
+            use std::io::Write;
+            w.write_all(b"overwrite")
+        });
+        assert!(err.is_err(), "pre-existing temp sibling must be rejected by exclusive creation");
+        assert_eq!(std::fs::read(&existing_tmp).unwrap(), b"keep-temp", "pre-existing temp sibling must not be deleted or overwritten");
+        assert_eq!(std::fs::read(&out).unwrap(), replacement, "existing regular PNG must remain intact");
+        let _ = std::fs::remove_file(&existing_tmp);
+
+        // Locked stage on Windows: replacing rename fails without deleting the existing regular PNG.
+        #[cfg(windows)]
+        {
+            use std::io::Write;
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked_tmp = dir.join("nested").join("locked-stage.tmp");
+            let mut lock_handle: Option<std::fs::File> = None;
+            let err = super::write_atomic_with(&locked_tmp, &out, |w| {
+                w.write_all(&encoded)?;
+                w.flush()?;
+                // Hold the stage without FILE_SHARE_DELETE (0x1 | 0x2 = READ | WRITE) so replacing rename fails.
+                lock_handle = Some(std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x2).open(&locked_tmp)?);
+                Ok(())
+            });
+            assert!(err.is_err(), "locked stage must fail publication");
+            assert_eq!(std::fs::read(&out).unwrap(), replacement, "existing regular PNG must never be deleted when staged rename fails");
+            drop(lock_handle);
+            let _ = std::fs::remove_file(&locked_tmp);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

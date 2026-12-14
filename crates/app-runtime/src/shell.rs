@@ -3628,6 +3628,32 @@ impl Shell {
         read_for(self.countries.get(&scope.role), &scope).map(|stored| (stored, scope.hour))
     }
 
+    pub(crate) fn needs_countries_table(&self) -> bool {
+        let Some(role) = self.app.campaigns().shown_role() else { return false };
+        if !matches!(self.app.followed(role), app_state::country::Followed::Player) {
+            return false;
+        }
+        let Some((_, branch)) = self.app.campaigns().shown() else { return false };
+        if branch.player_slot.is_none() {
+            return false;
+        }
+        self.readers.get(&role).is_some_and(|reader| reader.cached_countries(branch.id).is_none())
+    }
+
+    pub(crate) fn player_country_at(&self, hour: i32) -> Option<String> {
+        let role = self.app.campaigns().shown_role()?;
+        match self.app.followed(role) {
+            app_state::country::Followed::Country { tag, .. } | app_state::country::Followed::Gone { tag, .. } => Some(tag.to_owned()),
+            app_state::country::Followed::Player => {
+                let (_, branch) = self.app.campaigns().shown()?;
+                let slot = branch.player_slot?;
+                let reader = self.readers.get(&role)?;
+                let countries = reader.cached_countries(branch.id)?;
+                countries.table.ok()?.held_tag(slot, hour).map(str::to_owned)
+            }
+        }
+    }
+
     fn await_startup_open_and_list(&mut self) {
         let wait_list = self.opening.is_empty() && self.app.campaigns().shown().is_none() && self.startup_listing;
         if self.opening.is_empty() && !wait_list {
