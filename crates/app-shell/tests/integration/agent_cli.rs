@@ -176,18 +176,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     assert_eq!(app_agent::sessions::read(&folder).unwrap().pid, stale.pid);
     app_agent::sessions::write(&folder, &stale).unwrap();
     let restarted = ask(6, "tools/call", json!({ "name": "app_state", "arguments": { "session": "default" } }));
-    if restarted["result"]["isError"] != false {
-        fn logs(at: &std::path::Path, out: &mut String) {
-            for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() { logs(&path, out); } else if path.file_name().is_some_and(|name| name == "host.log") { out.push_str(&format!("\n== {}\n{}", path.display(), std::fs::read_to_string(&path).unwrap_or_default())); }
-            }
-        }
-        let mut found = String::new();
-        std::thread::sleep(std::time::Duration::from_secs(20));
-        logs(&root.0.join("agent/sessions/default"), &mut found);
-        panic!("DIAG restart refused: {restarted}\nhost logs:{found}");
-    }
+    assert_eq!(restarted["result"]["isError"], false, "{restarted}");
     #[cfg(windows)]
     assert_ne!(app_agent::sessions::read(&folder).unwrap().pipe, stale.pipe, "a client still holds the previous host's pipe");
     drop(active);

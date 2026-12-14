@@ -1178,7 +1178,7 @@ fn stop_if_idle(folder: &Path, record: &sessions::Record) -> bool {
 }
 
 fn wait_for_stop(folder: &Path) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(crate::shell::FINISH_SECONDS + 5);
+    let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if matches!(sessions::standing(folder), Standing::Gone(_)) {
             return true;

@@ -2048,11 +2048,7 @@ impl Shell {
         if let Some(writer) = self.cache_writer.take() {
             let _ = writer.join();
         }
-        let adapter = self.gpu.map.adapter.get_info();
-        eprintln!("DIAG shutdown: gpu wait begins on {} {:?} {:?}", adapter.name, adapter.backend, adapter.device_type);
-        let began = std::time::Instant::now();
-        let polled = self.gpu.device().poll(wgpu::PollType::wait_indefinitely());
-        eprintln!("DIAG shutdown: gpu wait ended after {:?}: {polled:?}", began.elapsed());
+        let _ = self.gpu.device().poll(wgpu::PollType::wait_indefinitely());
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
