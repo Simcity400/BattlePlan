@@ -224,7 +224,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     assert_eq!(model.spec.0.left_header.as_deref(), Some("Our scouts lost"), "unset, the statistic is the old default, fighters lost (pair 3)");
     assert_eq!(model.spec.0.right_header.as_deref(), Some("Enemy scouts lost"));
     let unknown = DEFAULT.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))), ("channel".to_owned(), OptionValue::Row(Some(Arc::from("12"))))]).unwrap();
-    assert!(statistics_view::project(&unknown, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err().to_string().contains("not in this recording"), "a statistic the recording does not hold is named, never guessed");
+    assert!(statistics_view::project(&unknown, &by_hour[&0], &Population::default(), &beside, 0).unwrap_err().to_string().contains("Not Found"), "a statistic the recording does not hold is refused, never guessed");
     assert_eq!(model.spec.0.ratio, Some((widget_models::bars::RatioTone::Neutral, views::chart::RATIO_DECIMALS)), "the butterfly draws its own neutral ratio column, right over left");
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["8", "7"], "region 8 total 15.00 > region 7 total 13.00");

@@ -178,7 +178,7 @@ pub fn gap(g: &Gap, hour: i32) -> GapFacts<'_> {
 }
 
 pub fn gaps_over(spec: &TimelineSpec, hour: i32, from: i32, to: i32) -> impl Iterator<Item = GapFacts<'_>> {
-    spec.gaps.iter().map(move |g| gap(g, hour)).filter(move |g| g.first <= to && g.last >= from)
+    spec.gaps.iter().filter(|g| g.kind.is_gap()).map(move |g| gap(g, hour)).filter(move |g| g.first <= to && g.last >= from)
 }
 
 pub fn tweens(m: &TimelineModel, next: &TimelineModel) -> bool {

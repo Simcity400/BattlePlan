@@ -2479,7 +2479,7 @@ fn interaction_targets_name_lines_and_gaps_by_key_across_a_reorder() {
     assert_eq!(l.hover.as_ref().and_then(|h| h.nearest.clone()), Some(RowKey::from("B")), "the selected line is still B");
     let hovering = state;
     let tip = TimeChart::tooltip(&after, l, &TimeChart::pointed(&after, &hovering, l).unwrap(), None).unwrap();
-    assert_eq!(tip.title, format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(H1936 + 40, H1936 + 42)), "a hovered gap still names the same gap by its dates: {tip:?}");
+    assert_eq!(tip.title, format!("{} \u{b7} {}", widget_core::body::STATE_NOT_RECORDED, widget_core::date::format_date_range(H1936 + 40, H1936 + 42)), "a hovered gap still names the same gap by its dates: {tip:?}");
 }
 
 #[test]
@@ -3406,11 +3406,11 @@ fn a_held_bucket_whose_extremes_print_alike_shows_one_figure_and_no_extra_digits
 }
 
 #[test]
-fn a_held_partial_reading_of_thirty_is_reported_as_partial_thirty() {
+fn a_held_partial_reading_of_thirty_is_reported_as_thirty() {
     let partial = Value::partial(Fixed::integer(30), reason("only some divisions were read"), Bound::Partial);
     let (m, kit) = held_and_hourly(&[partial], Format::Integer);
     let held = row_at(&kit, &m, H1936 + 5);
-    assert!(matches!(&held, TipValue::Partial { figure, .. } if figure == "30"), "a held partial 30 is a partial 30, never an figure zero: {held:?}");
+    assert!(matches!(&held, TipValue::Figure(figure) if figure == "30"), "a held partial 30 is 30, never zero: {held:?}");
 }
 
 fn summarised_factories() -> TimeChartModel {

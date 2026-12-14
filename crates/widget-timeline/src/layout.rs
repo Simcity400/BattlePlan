@@ -424,7 +424,7 @@ impl Rows<TimelineTarget> for RowsOf<'_> {
             TimelineTarget::Lane(_) => Some(v),
             TimelineTarget::Toggle(_) => line.open.map(|_| v),
             TimelineTarget::Run(lane, run) => self.model.runs.row(run).filter(|r| lane_of(r) == Some(lane)).map(|_| v),
-            TimelineTarget::Gap(_, first) => self.model.spec.0.gaps.iter().any(|g| g.first == *first).then_some(v),
+            TimelineTarget::Gap(_, first) => self.model.spec.0.gaps.iter().any(|g| g.kind.is_gap() && g.first == *first).then_some(v),
             TimelineTarget::Blank(lane, first) => self.layout.blank(self.model, lane, *first).map(|_| v),
         }
     }
@@ -748,7 +748,7 @@ impl TimelineLayout {
 pub fn legend_entries(model: &TimelineModel, series: &Dealt<u8>, alike: &[Paint], cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
-    let labels: std::collections::BTreeSet<&str> = spec.gaps.iter().map(|g| g.kind.label()).collect();
+    let labels: std::collections::BTreeSet<&str> = spec.gaps.iter().filter(|g| g.kind.is_gap()).map(|g| g.kind.label()).collect();
     for label in labels {
         out.push(LegendEntry { hatched: true, ..LegendEntry::new(label, Color::TRANSPARENT) });
     }

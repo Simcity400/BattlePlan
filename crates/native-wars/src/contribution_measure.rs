@@ -54,17 +54,12 @@ fn bars_who(member: &MemberRow) -> Who {
     }
 }
 
-fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool, partial: bool) -> String {
+fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool) -> String {
     let Some(permyriad) = permyriad else {
-        return format!("{label} not recorded");
+        return format!("{label} {}", widget_data::missing::DASH);
     };
-    let val = if raw_zero && !partial {
-        Value::Zero
-    } else {
-        widget_data::Fixed::new(i128::from(permyriad), 4).map_or(Value::Zero, Value::known)
-    };
-    let shown = widget_data::fact::printed(&val, &Format::Share).drawn;
-    if partial { format!("{label} {shown} partial") } else { format!("{label} {shown}") }
+    let val = if raw_zero { Value::Zero } else { widget_data::Fixed::new(i128::from(permyriad), 4).map_or(Value::Zero, Value::known) };
+    format!("{label} {}", widget_data::fact::printed(&val, &Format::Share).drawn)
 }
 
 pub fn shares(war: &SelectedWar, col: usize) -> ([war_overview::MeasureSide<usize>; 2], String) {
@@ -122,22 +117,10 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     let left = build_half(0);
     let right = build_half(1);
 
-    let measure_caption = if participation {
-        if war.partial_group.is_some() {
-            "Participation within each side of the recorded group".to_owned()
-        } else {
-            format!("{label} · Each country's share of its side's participation")
-        }
-    } else if war.partial_group.is_some() {
-        format!("{label} · Each country's share of {} in the recorded group", label.to_lowercase())
-    } else {
-        format!("{label} · Each country's share of all {} in this war", label.to_lowercase())
-    };
     let caption = match war.label.as_ref().and_then(TextValue::text) {
-        Some(name) => format!("{} · {measure_caption}", name.as_str()),
-        None => measure_caption,
+        Some(name) => format!("{} · {label}", name.as_str()),
+        None => label.to_owned(),
     };
-
     let side_shares = (!participation).then(|| {
         let part = |side: usize| {
             let lead = war.leads[side]
@@ -145,7 +128,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
                 .and_then(|m| m.name.text())
                 .map_or(war.side_titles[side], Text::as_str);
             let ms = &computed[side];
-            side_summary(lead, ms.share_of_war, ms.total == Some(0), war.partial_group.is_some() || ms.partial)
+            side_summary(lead, ms.share_of_war, ms.total == Some(0))
         };
         format!("{} · {}", part(0), part(1))
     });

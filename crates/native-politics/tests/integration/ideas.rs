@@ -450,8 +450,8 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     let listed_keys: Vec<&str> = listed.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(listed_keys, ["synth_cat_design", "synth_cat_council", "synth_cat_laws", "synth_cat_untold"], "only political-screen categories with slots are listed as choices");
     let category = |key: &str, at: usize| categories[&0].table.cell(categories[&0].table.position(&RowKey::from(key)).unwrap(), at).clone();
-    assert_eq!(category("synth_cat_untold", ideas::CAT_NAME_AT), Cell::Text(TextValue::Known(Text::new("Unnamed Idea Category").unwrap())), "a category the game has no name for is named in the app's words, never by its key");
-    assert_eq!(category("synth_cat_untold", ideas::CAT_NOTE_AT), Cell::Text(TextValue::Known(Text::new("The game has no name for this idea category; its key is synth_cat_untold").unwrap())));
+    assert_eq!(category("synth_cat_untold", ideas::CAT_NAME_AT), Cell::Text(TextValue::Known(Text::new("synth_cat_untold").unwrap())), "a category the game has no name for is named by its key");
+    assert!(matches!(category("synth_cat_untold", ideas::CAT_NOTE_AT), Cell::Text(TextValue::NotApplicable(_))), "and carries no note");
     assert!(matches!(category("synth_cat_laws", ideas::CAT_NOTE_AT), Cell::Text(TextValue::NotApplicable(_))), "a category the game names needs no note");
 }
 
@@ -638,7 +638,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert!(first_ended > 0 && order[first_ended..].iter().all(|k| !in_force(k)) && order.contains(&rain.as_str()), "the spirits in force at the hour come first, so a list that cannot show every lane opens on them: {order:?}");
     let mill_sub = words(lane_cell(&resumed, &mill, L::Sub));
     assert!(mill_sub.as_deref().is_some_and(|s| s.starts_with("First seen") && s.ends_with("after a gap")), "a spirit first read after the session gap inside the recording says so, not \"Active since\": {mill_sub:?}");
-    assert!(model.spec.0.gaps.iter().any(|g| g.first == 12 && g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are a named gap");
+    assert!(!model.spec.0.gaps.iter().any(|g| g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are not a gap in the recording");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 6 && g.last == Some(6)), "the unread hour is a gap");
 
     let (active_only, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("ended".to_owned(), OptionValue::Choice(Arc::from("hidden")))], 7);

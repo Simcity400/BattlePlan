@@ -668,7 +668,7 @@ fn a_focus_card_shows_dated_completions_then_undated_ones_under_their_own_headin
     assert!(current.said.iter().any(|s| s == "38 days left") && current.said.iter().any(|s| s == "Armament Rationalization"), "a row records every string it draws whole: {:?}", current.said);
     for p in &d.layout.visible {
         if let Some(tip) = crate::tooltip(&m, &d.layout, &CardTarget::Row(p.key.clone())) {
-            let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+            let lines: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).filter(|v| v != widget_core::missing::DASH).collect();
             assert!(lines.iter().all(|v| !p.said.contains(v)), "{}'s card repeats nothing its row draws whole: {:?} against {:?}", p.key.as_str(), lines, p.said);
         }
     }
@@ -1477,7 +1477,7 @@ fn next_meter_schema_invalidates_tween() {
 }
 
 #[test]
-fn list_tooltip_keeps_the_item_reason_typed_and_speech_plain() {
+fn list_tooltip_shows_a_bounded_item_plainly_and_never_its_reason() {
     let kit = Kit::new();
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     let bound = TextValue::Partial { text: Text::new("12 divisions").unwrap(), reason: reason("Western front unread"), bound: Bound::AtLeast };
@@ -1487,7 +1487,8 @@ fn list_tooltip_keeps_the_item_reason_typed_and_speech_plain() {
     let said = &placed(&d.layout, "l").spoken.spoken;
     assert!(!said.contains("Western front unread"), "{said}");
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("l"))).unwrap();
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, reason, .. } if figure == "12 divisions" && reason == "Western front unread")), "the tooltip keeps the typed reason: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::Figure("12 divisions".into())), "the tooltip shows the item as it is: {:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| !r.value.printed().0.contains("Western front unread")), "and never its reason: {:?}", tip.rows);
 }
 
 fn standalone_meter(kit: &Kit, cx: &Ctx<'_>, row: &MeterRowGen, w: f32) -> (crate::meter::MeterModel, crate::meter::MeterLayout) {

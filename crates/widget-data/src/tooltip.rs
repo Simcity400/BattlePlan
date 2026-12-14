@@ -251,7 +251,7 @@ impl TipValue {
             TipValue::Figure(text) | TipValue::Text(text) | TipValue::Partial { figure: text, .. } => (text.clone(), false),
             TipValue::List(list) => (list.words(), false),
             TipValue::Pair(pair) => (pair.words(), false),
-            TipValue::NotApplicable(reason) => (reason.short().unwrap_or(crate::missing::DASH).to_owned(), true),
+            TipValue::NotApplicable(reason) => (reason.short().unwrap_or(crate::format::NOT_APPLICABLE_LABEL).to_owned(), true),
             TipValue::NotRecorded(_) => (crate::missing::DASH.to_owned(), true),
             TipValue::Pending(_) => (crate::missing::BUSY.to_owned(), true),
         }
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(printed, [("550".to_owned(), false), (crate::missing::DASH.to_owned(), true)], "a figure is shown as it is, and a missing value is a muted dash with no words");
         assert_eq!(TipValue::Pending(Reason::from(why)).printed(), (crate::missing::BUSY.to_owned(), true));
         assert_eq!(TipValue::NotApplicable(Reason::label("Ongoing").unwrap()).printed(), ("Ongoing".to_owned(), true), "a value the game has none of keeps its own word");
-        assert_eq!(TipValue::NotApplicable(Reason::from("No war is being fought at this hour")).printed(), (crate::missing::DASH.to_owned(), true), "and never a sentence");
+        assert_eq!(TipValue::NotApplicable(Reason::from("No war is being fought at this hour")).printed(), (crate::format::NOT_APPLICABLE_LABEL.to_owned(), true), "and never a sentence: it says None, as its cell does");
         assert_eq!(TipValue::NotRecorded(Reason::label("Before recording").unwrap()).printed(), (crate::missing::DASH.to_owned(), true), "a missing value never says why, however short");
     }
 

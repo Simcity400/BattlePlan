@@ -375,13 +375,13 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_items_recorded_stats_read_plainly_and_the_ones_the_recording_lacks_are_counted_once_in_the_foot() {
+    fn a_lone_items_recorded_stats_read_plainly_and_the_ones_the_recording_lacks_are_left_out() {
         let stats = [stat("speed"), stat("hp"), stat("width"), stat("manpower")];
         let value = |_: usize, stat: &Stat| if ["width", "manpower"].contains(&stat.key.as_str()) { v(200_000) } else { nr() };
         let sheet = Sheet { hour: 0, option: "templates", noun: ("Template", "Templates"), choose: "Choose", items: vec![item("t1")], stats: stats.to_vec(), shows: Shows::Every, value: &value };
         let model = build(&sheet).unwrap();
         assert_eq!(keys(&model), ["stat:width", "stat:manpower"], "the recorded values are the rows; the stats the recording lacks are no hatched row");
-        assert_eq!(model.spec().end_note.as_deref(), Some("1 Template \u{b7} 2 Stats Not Recorded"), "said once, in the foot");
+        assert_eq!(model.spec().end_note.as_deref(), Some("1 Template"), "the foot never counts the stats the recording lacks");
         let width = cell(&model, "stat:width", "t1");
         assert!(width.bar.as_ref().is_some_and(|bar| bar.measured().is_none()) && width.mark.is_none() && !width.strong, "one item compares with nothing: no bar, not even the column's, and no best");
         assert!(!model.rows().info(model.rows().position(&widget_data::model::RowKey::new("stat:width")).unwrap()).muted, "nor does it agree with anything");
@@ -389,7 +389,7 @@ mod tests {
         let sheet = Sheet { stats: vec![stat("width"), twin, stat("speed")], ..sheet };
         let value = |_: usize, stat: &Stat| if stat.key == "width" { v(200_000) } else { nr() };
         let model = build(&Sheet { value: &value, ..sheet }).unwrap();
-        assert_eq!(model.spec().end_note.as_deref(), Some("1 Template \u{b7} speed Not Recorded"), "a stat sharing the name of one compared above is not counted as not recorded beside it");
+        assert_eq!(model.spec().end_note.as_deref(), Some("1 Template"), "nor names a stat the recording lacks");
     }
 
     #[test]

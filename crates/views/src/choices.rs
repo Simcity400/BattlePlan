@@ -135,6 +135,15 @@ pub fn choose(choices: &Choices) -> Blocked {
     Blocked::Choose(Ask::control(Action::Choose(choices.choose)))
 }
 
+const NO_NAME: &str = "The recording holds no name for this row";
+
+fn unnamed(choices: &Choices, t: &widget_data::model::Table, row: usize) -> String {
+    match t.column(choices.label).map(|c| t.cell(row, c)) {
+        Some(Cell::Text(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why))) => why.as_str().to_owned(),
+        _ => NO_NAME.to_owned(),
+    }
+}
+
 pub fn not_here(option: &OptionSpec) -> Blocked {
     let ask = Ask::titled(&format!("No {}", option.label));
     Blocked::NotHere(match option.kind.choices() {
@@ -216,7 +225,7 @@ pub fn listed(choices: &Choices, state: &State) -> Vec<Listed> {
         };
         let (label, missing) = match text(row, Some(choices.label)) {
             Some(label) => (label, None),
-            None => (key.to_owned(), Some(String::new())),
+            None => (key.to_owned(), Some(unnamed(choices, t, row))),
         };
         out.push(Listed { key: key.to_owned(), label, missing, art, group: text(row, choices.group) });
     }
@@ -312,7 +321,7 @@ mod tests {
         let state = Arc::new(State::new(table));
         let rows = listed(&MIXED_CHOICES, &state);
         assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.label.as_str())).collect::<Vec<_>>(), [("10.0", "First conflict"), ("20.0", "20.0")], "an unnamed row stays listed, and choosable, after the named ones, named by its key as the game does");
-        assert_eq!(rows.iter().map(|r| r.missing.as_deref()).collect::<Vec<_>>(), [None, Some("")], "and carries no reason");
+        assert_eq!(rows.iter().map(|r| r.missing.as_deref()).collect::<Vec<_>>(), [None, Some("unnamed")], "and carries the recording's reason for the missing name, for the diagnostics list");
         let reads = [Read { dataset: &MIXED, params: &[] }];
         let sides = [Side::Read(Arc::clone(&state))];
         let beside = Beside::new(&reads, &sides);

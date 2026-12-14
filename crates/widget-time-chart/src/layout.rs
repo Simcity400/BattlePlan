@@ -646,11 +646,11 @@ fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readou
     let spec = model.spec();
     let size = |k: &RowKey| valued(model.answer(k, model.hour()), Scale::Linear).map_or(f32::NEG_INFINITY, |(_, v)| v.abs());
     let key = spec.followed.as_ref().filter(|f| model.has_line(f)).or_else(|| model.keys().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part)).max_by(|a, b| size(a).total_cmp(&size(b))))?;
-    let printed = said_last(model, key).map_or_else(|| widget_core::missing::DASH.to_owned(), |s| s.node().0);
+    let (printed, heard) = said_last(model, key).map_or_else(|| (widget_core::missing::DASH.to_owned(), widget_core::missing::DASH.to_owned()), |s| s.node());
     let words = format!("{} \u{b7} {}", name_of(model.name(key)).drawn, spec.measure);
     let figure = cx.shape(&printed, st.readout_figure_font, None);
     let said = cx.fit_label(&words, st.readout_name_font, (body.width() - figure.width - st.end_label_offset).max(0.0));
-    let spoken = format!("{words}, {printed}");
+    let spoken = format!("{words}, {heard}");
     Some(Readout { rect: body, figure, said, spoken, stamp: Stamp::fresh() })
 }
 
@@ -669,7 +669,7 @@ fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_cor
         return;
     }
     let forms = widget_core::format::set_forms(&values, format);
-    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
+    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).filter(|_| !at_least(l.reading.as_ref())).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
     let shaped: std::cell::RefCell<Vec<(String, TypeRole, ShapedText)>> = std::cell::RefCell::new(Vec::new());
     let shape = |l: &EndLabel, text: &str| -> ShapedText {
         if let Some(b) = before.iter().find(|b| b.key == l.key && b.drawn == text && b.strong == l.strong) {
@@ -695,6 +695,10 @@ fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_cor
         l.value = value;
         l.drawn = text;
     }
+}
+
+fn at_least(reading: Option<&Answer>) -> bool {
+    matches!(reading, Some(Answer::At { value: widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }, .. }))
 }
 
 fn figure_of(reading: Option<&Answer>) -> Option<widget_core::Fixed> {

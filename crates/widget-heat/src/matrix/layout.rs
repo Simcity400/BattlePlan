@@ -732,7 +732,7 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
     let max_w = fits(rect.width() - cell_padding(frame.geo.narrow_figures, cx));
     let (Said::Figure(f), CellLook::Ramp { t }) = (&cf.said, look) else { return None };
     let format = &frame.model.spec.0.scale.format;
-    let shared = frame.form.filter(|_| compact && !(frame.geo.narrow_figures && *format == widget_core::Format::Integer)).zip(f.value().measured()).and_then(|(form, n)| widget_core::format::format_shared(n, format, &form).ok());
+    let shared = frame.form.filter(|_| compact && !(frame.geo.narrow_figures && *format == widget_core::Format::Integer)).zip(f.value().measured().filter(|_| !matches!(f.value(), widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }))).and_then(|(form, n)| widget_core::format::format_shared(n, format, &form).ok());
     let text = shared.unwrap_or_else(|| cell_figure(f.value(), format, compact, frame.geo.narrow_figures, cx));
     let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
         st.cell_font

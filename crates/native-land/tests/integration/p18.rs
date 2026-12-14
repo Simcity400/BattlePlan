@@ -1122,7 +1122,7 @@ fn a_month_read_whole_with_nothing_in_the_combat_log_is_a_recorded_empty_month_a
     let mnn_quiet = draw(&states[&(feb_close - 10)], "MNN", feb_close - 10);
     assert_eq!((mnn_quiet.keys().len(), mnn_quiet.spec().empty.as_ref().map(|e| e.label())), (0, Some("No Manpower Lost")), "a country that lost nothing is the empty state, not a chart of zeros");
     let mnn = draw(at, "MNN", last);
-    assert_eq!((mnn.keys().len(), mnn.spec().empty.as_ref().map(|e| e.label())), (0, Some(widget_data::body::STATE_NOT_RECORDED)), "nothing lost in January does not say nothing was lost in a March the recording cannot vouch for");
+    assert_eq!((mnn.keys().len(), mnn.spec().empty.as_ref().map(|e| e.label())), (0, Some(widget_data::missing::DASH)), "nothing lost in January does not say nothing was lost in a March the recording cannot vouch for: the body is a dash");
 
     let mut old = Table::new(LOSSES_MONTH_TOTALS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     for (part, amount) in [("ground", 420), ("air", 80), ("navy", 15)] {

@@ -2247,7 +2247,7 @@ fn parts_that_exceed_their_whole_withhold_the_composition_and_keep_the_counts() 
         assert!(!p.spoken.spoken.contains("more than the whole"), "the reason is never spoken: {}", p.spoken.spoken);
         let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
         assert!(tip.rows.iter().any(|r| r.label == "Alpha" && r.value == TipValue::Figure(a.to_string())), "{:?}", tip.rows);
-        assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(x) if x.contains("more than the whole"))), "{:?}", tip.rows);
+        assert!(tip.rows.iter().all(|r| !r.value.printed().0.contains("more than the whole")), "nor shown on the card: {:?}", tip.rows);
     }
 }
 
@@ -3008,8 +3008,8 @@ fn b5_a_partial_state_draws_as_the_exact_one_and_a_missing_state_never_does() {
         ("name missing", named(text("Region")), named(TextValue::NotRecorded(reason("Not recorded")))),
     ];
     let same: Vec<&str> = cases.iter().filter(|(_, exact, other)| row_drawing(exact, "r") == row_drawing(other, "r")).map(|(n, ..)| *n).collect();
-    let plain: Vec<&str> = cases.iter().map(|(n, ..)| *n).filter(|n| n.contains("partial") || n.contains("at least")).collect();
-    assert_eq!(same, plain, "a partial figure draws exactly as the exact one; a missing one never does");
+    let plain: Vec<&str> = cases.iter().map(|(n, ..)| *n).filter(|n| n.contains("partial")).collect();
+    assert_eq!(same, plain, "a partial figure draws exactly as the exact one; a lower bound draws its plus, and a missing one never draws as exact");
 }
 
 #[test]
@@ -3249,8 +3249,7 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "empty top race states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
     let page = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 1600.0, 800.0)).scene.semantics();
-    let dated = format!("No Country Above Zero {}", widget_core::date::format_day(m.hour));
-    assert!(page.iter().any(|n| n.role == Role::Status && n.name == dated), "an expanded empty body says the date it is empty at: {page:?}");
+    assert!(page.iter().any(|n| n.role == Role::Status && n.name == "No Country Above Zero"), "an expanded empty body says the same, with no date line: {page:?}");
 
     let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
     custom.empty("No threat contributions yet at this date.");

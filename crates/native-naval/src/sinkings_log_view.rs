@@ -196,7 +196,7 @@ mod tests {
         let options = SHIPS_SUNK.options([]).unwrap();
         let model = sinkings_table(&options, &page, &beside, 10).unwrap();
         assert_eq!(model.rows().len(), 1);
-        assert_eq!(model.spec().gaps.len(), 1);
+        assert!(model.spec().gaps.is_empty(), "a stretch the reads missed is not a gap in the recording");
         assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "1 Sunk"));
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_models::table::exact_text(&model, 0, countries_col);

@@ -2086,7 +2086,7 @@ impl Fold for IdeaCategoriesFold {
                 let mut row_id: u32 = 0;
                 let mut cat_order: i64 = 0;
                 for cat in cats.categories.iter().filter(|c| c.politics_tab && !c.hidden && !c.slots.is_empty()) {
-                    let named = self.names.grouping(&cat.token);
+                    let named = self.names.grouping(&cat.token, None);
                     let cells = vec![
                         Cell::Text(named.name),
                         Cell::Empty,

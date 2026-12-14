@@ -270,7 +270,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             Some(Tooltip::new(lane.title(), None, Vec::new(), anchor).sub(Some(facts::blank_said(status, (from, to), model.hour))).pictures(art, lane.pair_flag))
         }
         TimelineTarget::Gap(_, first) => {
-            let g = model.spec.0.gaps.iter().find(|g| g.first == *first).map(|g| facts::gap(g, model.hour))?;
+            let g = model.spec.0.gaps.iter().find(|g| g.kind.is_gap() && g.first == *first).map(|g| facts::gap(g, model.hour))?;
             let anchor = Rect::new(l.x(g.first).max(l.geo.plot.0), band.y0, l.x(g.last.saturating_add(1)).min(l.geo.plot.1).max(l.x(g.first)), band.y1);
             Some(Tooltip::new(lane.title(), None, vec![g.tip()], anchor).pictures(art, lane.pair_flag))
         }

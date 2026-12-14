@@ -449,7 +449,7 @@ impl PactKinds {
         let spelling = if PACT_TOKENS.contains(&kind) { Ok(None) } else { self.lexicon.spelling(tokens, kind) };
         match spelling.map(|spelling| relation_title_key(kind, spelling.unwrap_or(""))) {
             Ok(Ok(key)) => match pact_kind_words(kind) {
-                Some(_) => self.names.grouping(key),
+                Some(own) => self.names.grouping(key, Some(own)),
                 None => Grouping { name: self.names.text(key), note: TextValue::NotApplicable(reason(NO_NAME_TO_NOTE)) },
             },
             Ok(Err(why)) | Err(why) => refused(&why),
@@ -677,8 +677,8 @@ mod tests {
             let row = state.table.position(&RowKey::new(format!("#{token}"))).unwrap();
             state.table.cell(row, state.table.column(dataset::NAME_NOTE.key).unwrap()).text().cloned().unwrap()
         };
-        assert_eq!(name_at(&states[&0], EMBARGO).text().map(|t| t.as_str()), Some("Embargo"), "a kind the localisation has no text for is named in the app's own words, never by its key");
-        assert!(matches!(note_at(&states[&0], EMBARGO), TextValue::Known(note) if note.as_str() == "The game has no name for this kind of agreement; its key is DIPLOMACY_EMBARGO_TITLE"));
+        assert_eq!(name_at(&states[&0], EMBARGO).text().map(|t| t.as_str()), Some("Embargo"), "a kind the localisation has no text for is named in the app's own words");
+        assert!(matches!(note_at(&states[&0], EMBARGO), TextValue::NotApplicable(_)), "with no note");
         assert!(matches!(note_at(&states[&0], GUARANTEE), TextValue::NotApplicable(_)), "a kind the game names needs no note");
         assert!(matches!(name_at(&states[&0], 999_001), TextValue::NotRecorded(why) if why.as_str().contains("mod_secret_treaty") && why.as_str().contains("not supported")));
         assert!(matches!(name_at(&states[&0], BOOST_PARTY_POPULARITY), TextValue::NotRecorded(why) if why.as_str().contains("ideology-group")));

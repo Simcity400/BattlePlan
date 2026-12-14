@@ -2877,9 +2877,9 @@ fn copy_carries_every_component_of_each_figure_without_a_qualification() {
         .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
         .pair(pair, known(3), Value::NotRecorded(reason("Losses unread")), Vec::new());
     let m = t.build().unwrap().into_model();
-    assert_eq!(exact_text(&m, 0, of.index()), "3 / 20");
+    assert_eq!(exact_text(&m, 0, of.index()), "3 / 20 or more");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
-    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Not recorded");
+    assert_eq!(exact_text(&m, 0, pair.index()), "3 / \u{2014}");
 }
 
 #[test]
@@ -2902,7 +2902,7 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let foot = TableFamily::foot(&m, &TableState::default(), &kit.cx()).scope.unwrap();
     assert_eq!(foot.text(), "1 Row", "the foot says nothing about the missing column");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).expect("a row with a missing value has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
+    assert!(!tip.rows.iter().any(|r| r.label == "Army"), "the card never repeats the dash its row draws, nor gives its reason: {:?}", tip.rows);
     assert_eq!(cell_of(p, navy.index()).spoken, "7");
     assert_eq!(exact_text(&m, 0, navy.index()), "7");
     assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
@@ -2929,7 +2929,7 @@ fn compound_cells_keep_the_state_of_every_figure() {
 }
 
 #[test]
-fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank() {
+fn an_absent_flags_cell_is_a_dash_and_only_decorative_cells_may_be_blank() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
@@ -2942,7 +2942,7 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
     assert_eq!(exact_text(&m, 0, allies.index()), widget_core::missing::DASH);
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).expect("a row with a missing list has a card");
-    assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
+    assert!(!tip.rows.iter().any(|r| r.label == "Allies"), "the card never repeats the dash its row draws: {:?}", tip.rows);
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let v = t.figure("v", "Value", Format::Integer).id();
@@ -4625,7 +4625,7 @@ fn a_top_n_keeps_no_zero_while_nothing_is_below_zero_and_a_nameless_row_never_wi
     assert!(said.iter().any(|s| s.starts_with("No Country Above Zero")), "and says why: {said:?}");
     let (rows, said) = followed(Value::partial(Fixed::ZERO, Reason::new("Scores in hours the recording missed are not counted").unwrap(), widget_core::Bound::AtLeast));
     assert_eq!(rows, 0);
-    assert!(said.iter().any(|s| s.starts_with("Nothing Seen")) && said.iter().any(|s| s.contains("Scores in hours the recording missed are not counted")), "a top of lower bounds of zero says what is known and why: {said:?}");
+    assert!(said.iter().any(|s| s.starts_with("No Country Above Zero")) && !said.iter().any(|s| s.contains("Scores in hours the recording missed are not counted")), "a top of lower bounds of zero says the same, and never why: {said:?}");
 }
 
 #[test]

@@ -192,9 +192,10 @@ pub fn row<'a>(m: &'a MatrixModel, i: usize) -> RowFacts<'a> {
     let base = |name: &str| at(&m.rows, i, name, MCell::base);
     let trailing = base(col::TRAILING).text().map(|text| {
         let mut formatted = name_of(text);
-        if let TextValue::NotApplicable(_) = text {
-            formatted.drawn = widget_data::missing::DASH.to_owned();
-            formatted.spoken = widget_data::missing::DASH.to_owned();
+        if let TextValue::NotApplicable(reason) = text {
+            let word = reason.short().unwrap_or(widget_data::missing::DASH);
+            formatted.drawn = word.to_owned();
+            formatted.spoken = word.to_owned();
         }
         formatted
     });

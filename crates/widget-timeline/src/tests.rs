@@ -307,7 +307,7 @@ fn hours_read_in_part_are_no_gap_and_draw_and_say_nothing() {
     b.lane("slot", text("Economy law"));
     b.run("slot", "a", FIRST, Some(FIRST + 200 * DAY)).label(text("Civilian Economy"));
     let m = b.build().unwrap().into_model();
-    assert!(m.spec.0.gaps.is_empty(), "an hour read in part is no gap");
+    assert!(m.spec.0.gaps.iter().all(|g| !g.kind.is_gap()), "an hour read in part is no gap, though the model keeps it for stepping");
     let d = draw(&kit, &m, 640.0, 200.0);
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
     assert!(!p.cache[0].speech.contains(why) && !p.cache[0].speech.contains("Not Recorded"), "{}", p.cache[0].speech);

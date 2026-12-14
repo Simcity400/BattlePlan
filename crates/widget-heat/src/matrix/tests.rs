@@ -323,7 +323,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
     assert_eq!(l.columns.len(), 11, "the default selection plus a followed country fits without scrolling");
     let margin = l.geo.margin.unwrap();
     let text = &l.visible[0].margin.as_ref().unwrap().text.as_ref().unwrap().1;
-    assert_eq!(glyphs(text), widget_core::missing::DASH);
+    assert_eq!(glyphs(text), "No Agency", "a count that does not apply keeps its own word");
     assert_eq!(l.margin_head.as_ref().map(|(_, t)| glyphs(t)).as_deref(), Some("Operatives"), "the count column is headed in words");
     let row = Point::new(margin.x1 - cx.styles.heat_matrix.head_gap, margin.y0 + f32::midpoint(0.0, l.geo.ch));
     let _ = p.pointer_move(&cx, row);

@@ -5,7 +5,6 @@ use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::model::Darkness;
 use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::fixed::Ratio;
 use widget_core::format::format_share_ratio;
@@ -90,7 +89,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             let why = Reason::new(format!("{} {} {}.", reason.as_str(), crate::family::LEFT_WITHIN, widget_core::date::format_date_range(a, z))).unwrap_or(reason);
             (a, None, value(&Value::NotApplicable(why)), None, false)
         }
-        Answer::Dark { first, last, kind: kind @ (Darkness::Gap | Darkness::Blind), reason } => {
+        Answer::Dark { first, last, kind, reason } if kind.is_gap() => {
             widget_core::missing::met_reason(&reason, Some(first));
             let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
             let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::DASH.to_owned(), unabbreviated: widget_core::missing::DASH.to_owned(), exact: words.clone(), spoken: words, reason: Some(reason) };
@@ -176,7 +175,7 @@ pub fn known_over(model: &TimeChartModel, (a, z): (u64, u64)) -> bool {
 pub fn lit_gaps(model: &TimeChartModel) -> Vec<(u64, u64)> {
     let covered = model.covered();
     model
-        .gap_spans()
+        .dark_spans()
         .into_iter()
         .filter_map(|g| {
             let a = model.offset(g.first).unwrap_or(0).min(covered);

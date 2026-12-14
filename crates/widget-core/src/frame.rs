@@ -142,7 +142,9 @@ pub(crate) fn foot_on_title<T: Hash + Clone>(out: &mut Out<T>, content: &FootCon
         out.hit_frame(FrameControl::Title, area);
     }
     let text = words.join(" \u{b7} ");
-    out.node(Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(text.clone()));
+    let spoken_total = content.total.map(|t| t.of_all(content.all).said());
+    let spoken: Vec<_> = said.as_deref().into_iter().chain(content.share).chain(spoken_total.as_deref()).collect();
+    out.node(Node::new(Key::of(("frame", "scope", "said")), Role::Label, area).name(spoken.join(" \u{b7} ")));
     FootPlaced { scope: Some(area), title_note: Some(text), ..FootPlaced::default() }
 }
 

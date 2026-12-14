@@ -706,7 +706,7 @@ fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<Strin
     let widest = |form: Option<&widget_core::format::Shared>| -> (Vec<String>, f32) {
         let compact = form.is_some_and(widget_core::format::Shared::compacted);
         let texts: Vec<String> = specs.iter().map(|s| match (s.shown.value.measured(), form) {
-            (Some(v), Some(form)) => widget_core::format::format_shared(v, format, form).unwrap_or_else(|_| c.amount_in(s.shown, compact).drawn),
+            (Some(v), Some(form)) if !matches!(s.shown.value, widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }) => widget_core::format::format_shared(v, format, form).unwrap_or_else(|_| c.amount_in(s.shown, compact).drawn),
             _ => c.amount_in(s.shown, compact).drawn,
         }).collect();
         let w = texts.iter().zip(specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(t, s)| cx.text.width(t, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);

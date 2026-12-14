@@ -894,9 +894,6 @@ impl TimelineBuilder {
     }
 
     pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: Reason) -> &mut Self {
-        if !kind.is_gap() {
-            return self;
-        }
         self.spec.gaps.push(Gap { first, last, kind, reason });
         self
     }

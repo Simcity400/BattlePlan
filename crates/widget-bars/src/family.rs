@@ -271,6 +271,12 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
             if lit(&about) { row.strong() } else { row }
         })
         .collect();
+    if let BarTarget::Part(_, part) = target
+        && !rows.iter().any(|r| r.strong)
+        && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
+    {
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded("Not in this reading yet".into())).strong());
+    }
     rows.extend(facts::fact_rows(t, i));
     let name = match (&facts.shape, target) {
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,

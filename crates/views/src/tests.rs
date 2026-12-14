@@ -574,7 +574,7 @@ fn stepped_and_projected(source: &mut Hours, first: i32, from: i32, to: i32, shi
 }
 
 fn gaps_of(model: &widget_models::time_chart::TimeChartModel) -> Vec<(i32, Option<i32>, String)> {
-    model.gap_spans().into_iter().map(|g| (g.first, g.last, g.reason)).collect()
+    model.dark_spans().into_iter().map(|g| (g.first, g.last, g.reason)).collect()
 }
 
 fn partly_held(model: &widget_models::time_chart::TimeChartModel, key: &str, hour: i32) -> bool {
@@ -911,7 +911,7 @@ fn a_gap_then_a_blindness_with_the_same_text_are_two_bands() {
             out.set(7, Stored::Value(3));
         }
     });
-    let kinds = |model: &widget_models::time_chart::TimeChartModel| model.gap_spans().into_iter().map(|g| (g.first, g.last, g.kind)).collect::<Vec<_>>();
+    let kinds = |model: &widget_models::time_chart::TimeChartModel| model.dark_spans().into_iter().map(|g| (g.first, g.last, g.kind)).collect::<Vec<_>>();
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 41, 55, shift);
         let want = vec![(40, Some(42), Darkness::Gap), (43, Some(49), Darkness::Blind)];
@@ -1196,7 +1196,7 @@ fn chart_step_costs(bands: i32) -> (u64, u64) {
     let lit = played.extend(&mut source, open + 2);
     let at = played.slice(open + 2);
     let plain = allocated_by(|| crate::series::step(&look, &lines, &at, &mut model, &lit, open + 2).unwrap());
-    assert_eq!(model.gap_spans().len(), usize::try_from(bands).unwrap() + 1, "the chart holds every band");
+    assert_eq!(model.dark_spans().len(), usize::try_from(bands).unwrap() + 1, "the chart holds every band");
     (closes, plain)
 }
 
@@ -2229,7 +2229,7 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
 const BELOW: &str = "Some of these losses have no recorded country, so this is the least it lost";
 
 #[test]
-fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_break_or_an_exact_value() {
+fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_never_as_a_break_or_an_exact_value() {
     use widget_models::time_chart::Answer;
     let mut source = series_hours(0, 63, |hour, out| {
         out.lit();
@@ -2260,8 +2260,8 @@ fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_bre
                 Some(Answer::At { value: value @ Value::Partial { bound: widget_data::Bound::AtLeast, .. }, .. }) => {
                     assert_eq!(value.measured(), Some(Fixed::from(18)), "shift {shift} hour {hour}: the bound's figure");
                     let printed = widget_data::fact::printed(&value, &widget_data::Format::Integer);
-                    assert_eq!(printed.spoken, "18", "shift {shift} hour {hour}: the spoken text is the plain figure");
-                    assert!(matches!(widget_data::tooltip::TipValue::of(&printed), widget_data::tooltip::TipValue::Partial { ref reason, .. } if reason.as_str() == BELOW), "shift {shift} hour {hour}: the tooltip keeps the bound and its reason typed");
+                    assert_eq!((printed.drawn.as_str(), printed.spoken.as_str()), ("18+", "18 or more"), "shift {shift} hour {hour}: the bound is drawn with its plus and said in words");
+                    assert_eq!(widget_data::tooltip::TipValue::of(&printed), widget_data::tooltip::TipValue::Figure("18+".to_owned()), "shift {shift} hour {hour}: the tooltip shows the bound, never its reason");
                 }
                 other => panic!("shift {shift} hour {hour}: a lower bound is read as at least, never exact nor missing: {other:?}"),
             }

@@ -134,8 +134,13 @@ fn keyed<K>(column: ColumnMut<'_, K>, (key, identity): (Option<Col<kind::Figure>
     }
 }
 
-fn whole(population: &Population) -> bool {
-    population.refused.is_none() && population.unplaced == 0
+fn withheld(population: &Population) -> Option<String> {
+    match (&population.refused, population.unplaced) {
+        (Some(why), _) => Some(why.as_str().to_owned()),
+        (None, 0) => None,
+        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
+        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
+    }
 }
 
 fn filled(value: &Value) -> Figure {
@@ -346,8 +351,14 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             Some(Column::Key(..)) | None => return Err(crate::not_recorded(look.missing)),
         };
     }
-    if look.ranked && whole(population) {
-        b.ranked();
+    match withheld(population) {
+        Some(why) => {
+            b.warn(&why);
+        }
+        None if look.ranked => {
+            b.ranked();
+        }
+        None => {}
     }
     let (rows, missing) = if look.countries {
         if options.countries(COUNTRIES.name).is_empty()

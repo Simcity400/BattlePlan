@@ -714,8 +714,12 @@ impl TimeChartModel {
         open_gap_in(&self.gaps)
     }
 
-    pub fn gap_spans(&self) -> Vec<GapSpan> {
+    pub fn dark_spans(&self) -> Vec<GapSpan> {
         self.gaps.rows().filter_map(|r| gap_span_in(&self.gaps, r)).collect()
+    }
+
+    pub fn gap_spans(&self) -> Vec<GapSpan> {
+        self.dark_spans().into_iter().filter(|g| g.kind.is_gap()).collect()
     }
 
     pub fn gap(&self, key: &RowKey) -> Option<GapSpan> {
@@ -1581,9 +1585,6 @@ impl TimeChartBuilder {
     }
 
     pub fn gap(&mut self, first: i32, last: Option<i32>, kind: Darkness, reason: &str) -> &mut Self {
-        if !kind.is_gap() {
-            return self;
-        }
         match Reason::new(reason) {
             Ok(r) => self.gaps.push((first, last, kind, r)),
             Err(_) => self.fail(BuildError::BlankText),
@@ -1738,9 +1739,6 @@ impl ChartStep<'_> {
     }
 
     pub fn gap_begins(&mut self, hour: i32, kind: Darkness, reason: &str) -> &mut Self {
-        if !kind.is_gap() {
-            return self;
-        }
         let Ok(r) = Reason::new(reason) else {
             self.error.get_or_insert(BuildError::BlankText);
             return self;
