@@ -1174,7 +1174,7 @@ pub const WIDGET_SETTINGS: &str = "Widget Settings";
 
 fn restored<T: Document>(path: &Path) -> Restored<T> {
     match std::fs::read(path) {
-        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || serde_json::from_slice::<Stored<T>>(&bytes).map_err(|error| error.to_string())),
+        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || T::read(&bytes).map_err(|error| error.to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Restored::Missing,
         Err(error) => Restored::Unreadable(app_state::notice::Unreadable::Damaged(error.to_string())),
     }

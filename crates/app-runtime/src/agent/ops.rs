@@ -94,18 +94,18 @@ pub struct Memory {
     shots: u64,
 }
 
-pub struct Operator<F: Frames> {
-    pub frames: F,
+pub struct Operator<'a> {
+    pub frames: &'a mut dyn Frames,
     memory: Memory,
     cancel: Arc<AtomicBool>,
 }
 
-impl<F: Frames> Operator<F> {
-    pub fn new(frames: F) -> Self {
+impl<'a> Operator<'a> {
+    pub fn new(frames: &'a mut dyn Frames) -> Self {
         Self::with(frames, Memory::default())
     }
 
-    pub fn with(frames: F, memory: Memory) -> Self {
+    pub fn with(frames: &'a mut dyn Frames, memory: Memory) -> Self {
         Operator { frames, memory, cancel: Arc::default() }
     }
 
@@ -369,7 +369,7 @@ struct Settled {
     waiting: Vec<Value>,
 }
 
-impl<F: Frames> Operator<F> {
+impl Operator<'_> {
     fn logical(&self) -> [f32; 2] {
         let [w, h] = self.frames.size();
         let scale = self.frames.view().pixels_per_point;
@@ -432,7 +432,7 @@ impl<F: Frames> Operator<F> {
             }
             let shell = self.frames.view();
             if shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
-                let failed = serde_json::to_value(shell.app.snapshot()).ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
+                let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
                 let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
                 return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
             }
@@ -556,7 +556,7 @@ impl<F: Frames> Operator<F> {
         let lease = self.frames.lease();
         let shell = self.frames.view();
         let app = &shell.app;
-        let snapshot = serde_json::to_value(app.snapshot()).unwrap_or(Value::Null);
+        let snapshot = app.snapshot().json().unwrap_or(Value::Null);
         let location = match app.location() {
             Location::Map => "map",
             Location::Analytics => "analytics",
@@ -773,7 +773,7 @@ impl<F: Frames> Operator<F> {
         out.insert("title".into(), json!(widget.title));
         out.insert("view".into(), json!(widget.name));
         body_reading(body, &mut out);
-        let snapshot = serde_json::to_value(shell.app.snapshot()).unwrap_or(Value::Null);
+        let snapshot = shell.app.snapshot().json().unwrap_or(Value::Null);
         let entry = snapshot["page"]["widgets"].as_array().and_then(|all| all.iter().find(|w| w["placement"] == json!(placement.0)).cloned()).unwrap_or(Value::Null);
         out.insert("expanded".into(), json!(snapshot["page"]["expanded"] == json!(placement.0)));
         out.insert("menu".into(), entry["popover"].as_str().map_or(Value::Null, |menu| json!(lower(menu))));
@@ -932,7 +932,7 @@ impl<F: Frames> Operator<F> {
                     "analytics" => vec![AppEvent::Go(Location::Analytics)],
                     other => match (other.strip_prefix("page:"), other.strip_prefix("settings")) {
                         (Some(page), _) => {
-                            let pages = serde_json::to_value(self.frames.view().app.snapshot()).unwrap_or(Value::Null)["pages"].clone();
+                            let pages = self.frames.view().app.snapshot().json().unwrap_or(Value::Null)["pages"].clone();
                             let id = pages.as_array().into_iter().flatten().find(|entry| entry["id"] == json!(page) || entry["label"].as_str().is_some_and(|label| label.eq_ignore_ascii_case(page))).map(|entry| entry["id"].as_str().unwrap_or_default().to_owned());
                             let id = id.ok_or_else(|| Failure::usage("page.unknown", format!("No page is {page:?}.")).details(json!({ "pages": pages })))?;
                             vec![AppEvent::Go(Location::Analytics), AppEvent::Pages(app_state::pages::PagesEvent::Show(app_state::layout::PageId(id)))]
@@ -985,7 +985,7 @@ impl<F: Frames> Operator<F> {
                     events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Zoom(u16::try_from(zoom.max(0)).unwrap_or(u16::MAX)))));
                 }
                 if request.flag("expand") || request.flag("restore") {
-                    let expanded = serde_json::to_value(self.frames.view().app.snapshot()).unwrap_or(Value::Null)["page"]["expanded"] == json!(placement.0);
+                    let expanded = self.frames.view().app.snapshot().json().unwrap_or(Value::Null)["page"]["expanded"] == json!(placement.0);
                     if request.flag("expand") != expanded {
                         events.push(AppEvent::Expand(if request.flag("restore") { app_state::frame::Expand::Restore } else { app_state::frame::Expand::Toggle(placement) }));
                     }
@@ -1175,7 +1175,7 @@ impl<F: Frames> Operator<F> {
     }
 }
 
-impl<F: Frames> App for Operator<F> {
+impl App for Operator<'_> {
     fn view(&self) -> &Shell {
         self.frames.view()
     }

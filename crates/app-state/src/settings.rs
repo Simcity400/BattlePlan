@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::document::Document;
+use crate::document::{Document, Stored};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,6 +548,18 @@ pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal
 impl Document for Settings {
     const NAME: &'static str = "settings";
     const VERSION: u32 = 1;
+
+    fn read(bytes: &[u8]) -> serde_json::Result<Stored<Self>> {
+        serde_json::from_slice(bytes)
+    }
+
+    fn write(stored: &Stored<Self>, out: &mut dyn std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer_pretty(out, stored)
+    }
+
+    fn json(&self) -> serde_json::Result<serde_json::Value> {
+        serde_json::to_value(self)
+    }
 
     fn check(&self) -> Result<(), Refusal> {
         within(f32::from(self.typography.size), TEXT_SIZE, "The text size")?;
