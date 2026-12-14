@@ -1249,13 +1249,16 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         Form::Net => geo.readout_x + geo.readout_w,
         _ => geo.right,
     };
+    let still = listed(&drawn) < contenders;
+    let every = more.then(|| tall + (contenders - topped) as f32 * st.row_height);
+    let tall = if still { tall } else { tall - rows_h + y };
     let natural = match form {
-        Form::Split if drawn_right >= geo.right - 0.5 => widget_core::natural::Natural::tall(tall),
-        Form::Split => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
+        Form::Split | Form::Shares if drawn_right >= geo.right - 0.5 => widget_core::natural::Natural::tall(tall),
+        Form::Split | Form::Shares => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
         _ => widget_core::natural::Natural::size(((geo.plot_left - body.x0) + st.track_max_width + (drawn_right - geo.plot_right) + (body.x1 - geo.right) - geo.held).ceil(), tall),
     }
-    .growing(listed(&drawn) < contenders)
-    .every(more.then(|| tall + (contenders - topped) as f32 * st.row_height));
+    .growing(still)
+    .every(every);
 
     let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { cols.mapped(t, &n.rows) }, &n.spec.0));
     let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
@@ -2037,7 +2040,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             g.centre = f32::midpoint(g.plot_left, g.plot_right).round();
         }
     }
-    if spec.form != Form::Split {
+    if !matches!(spec.form, Form::Split | Form::Shares) {
         held_to_reading_width(&mut g, st.track_max_width);
     }
     g.names = FlagSet::all(cx.names && flag_width <= g.name_w);

@@ -1685,14 +1685,15 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     let who = t.who("c", "Country").pinned().id();
     let score = t.figure("s", "Score", Format::Integer).id();
     t.sort(score, Direction::Descending).ranked().top(10);
-    for i in 0..17usize {
-        t.row(&format!("r{i:02}")).who(who, Who::named(&format!("Country {i}"))).value(score, known((40 - i) as i64));
+    for i in 0..30usize {
+        let value = if i < 17 { known((40 - i) as i64) } else { Value::Zero };
+        t.row(&format!("r{i:02}")).who(who, Who::named(&format!("Country {i}"))).value(score, value);
     }
     let every = laid(t.build().unwrap().into_model());
     let l = every.layout().unwrap();
-    assert_eq!(l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count(), 17, "a page shows every ranked row it holds, past the player's Top 10");
+    assert_eq!(l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count(), 17, "a page shows every ranked row it holds, past the player's Top 10, and none at nothing");
     assert!(TableFamily::natural(every.model().unwrap(), l, every.state()).is_some_and(|n| !n.grows), "and once every row shows it grows no further, so its foot sits right under them");
-    assert_eq!(l.top, Some(17), "and its Top says the rows it draws, never more than it ranks");
+    assert_eq!(l.top, Some(17), "and its Top says the rows it draws, never the rows at nothing it does not rank");
 
     let full = laid(big(40, 1, None));
     assert!(!matches!(full.plate(room), Some(Plate::Pane(Reserve::Below(_), _))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.plate(room));
@@ -2028,14 +2029,18 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     let date = t.date("date", "Date").id();
     let name = t.text("decision", "Decision").id();
     let status = t.text("status", "Status").id();
-    t.row("d").at(date, 60_759_300).label(name, "Trade ball bearings").label(status, "Taken").branch();
-    t.row("d/1").at(date, 60_759_304).label(name, "Cancellation effect").label(status, "Cancellation effect").parent("d");
+    let cost = t.figure("cost", "Cost", Format::Integer).id();
+    t.row("d").at(date, 60_759_300).label(name, "Trade ball bearings").label(status, "Taken").value(cost, Value::NotApplicable(reason("A decision taken for free has no cost"))).branch();
+    t.row("d/1").at(date, 60_759_304).label(name, "Cancellation effect").label(status, "Cancellation effect").value(cost, Value::NotApplicable(reason("An effect has no cost"))).parent("d");
+    t.row("d/2").at(date, 60_759_900).label(name, "Duration changed").label(status, "Changed").value(cost, known(40)).parent("d");
     let log = t.build().unwrap().into_model();
     let d = draw(&kit, &log, None, &TableState { open: std::sync::Arc::new([(RowKey::from("d"), true)].into_iter().collect()), ..TableState::default() }, page);
     let drawn = |key: &str, column: usize| d.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == column).map(|o| o.marks.iter().filter(|m| !m.is_shown()).count());
     assert_eq!(drawn("d/1", date.index()), Some(0), "a log's child repeats no day it shares with its event, whatever the hour, though the date leads the row");
     assert_eq!(drawn("d/1", status.index()), Some(0), "nor a word its own name already says");
     assert!(drawn("d/1", name.index()).is_some_and(|marks| marks > 0), "and keeps its name");
+    assert!(drawn("d/2", date.index()).is_some_and(|marks| marks > 0), "a later child keeps the day that tells it apart, while the one on its event's day dittoes it");
+    assert_eq!(drawn("d/1", cost.index()), Some(0), "and a child's figure that does not apply draws no None filler");
 
     let mut t = TableBuilder::new(10);
     let name = t.text("name", "Spent On").id();
@@ -2058,8 +2063,10 @@ fn a_column_holding_one_value_on_every_row_is_not_drawn_and_its_fact_is_said_onc
     let host = t.text("host", "Host").id();
     let crews = t.figure("crews", "Air Crews", Format::Integer).id();
     let legitimacy = t.figure("legitimacy", "Legitimacy", Format::Integer).id();
+    let state = t.status("state", "State").keep().id();
     for (i, (government, legitimate)) in [("Poland", 40), ("Norway", 55), ("Netherlands", 61)].into_iter().enumerate() {
-        t.row(&format!("g{i}")).label(name, government).label(host, "United Kingdom").value(crews, Value::Zero).value(legitimacy, known(legitimate));
+        let done = Status { word: TextValue::Known(Text::new("Completed").unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+        t.row(&format!("g{i}")).label(name, government).label(host, "United Kingdom").value(crews, Value::Zero).value(legitimacy, known(legitimate)).status(state, done);
     }
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(1200.0, 400.0));
@@ -2069,6 +2076,7 @@ fn a_column_holding_one_value_on_every_row_is_not_drawn_and_its_fact_is_said_onc
     let said = crate::layout::foot(&m, &TableState::default()).scope.map(|s| s.text).unwrap_or_default();
     assert!(said.contains("\u{b7} Host United Kingdom"), "the foot says the value once: {said}");
     assert!(said.contains("\u{b7} Air Crews 0"), "a column of zeros is said once too, never dropped silently: {said}");
+    assert!(said.contains("\u{b7} State Completed") && !drawn.contains(&state.index()), "a column the view keeps folds too when every row holds one value: {said}");
     let mut t = TableBuilder::new(1);
     let name = t.text("name", "Government").id();
     let host = t.text("host", "Host").id();

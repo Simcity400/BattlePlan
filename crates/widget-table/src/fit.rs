@@ -606,10 +606,17 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
         .visible(model)
         .into_iter()
         .filter(|&c| {
-            if c == crate::model::INFO + 1 || !model.look(c).hideable {
+            if c == crate::model::INFO + 1 {
                 return true;
             }
-            if model.idle(c) || model.constant(c).is_some() {
+            if model.constant(c).is_some() {
+                idle.push(c);
+                return false;
+            }
+            if !model.look(c).hideable {
+                return true;
+            }
+            if model.idle(c) {
                 idle.push(c);
                 return false;
             }

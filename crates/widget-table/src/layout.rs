@@ -1069,7 +1069,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     });
     let heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
     let mut panes = Vec::with_capacity(pane_count);
-    for (p, (range, order::Retained { pick, ghost, nothing })) in kept_panes.into_iter().enumerate() {
+    let ranked = kept_panes.first().map_or(0, |(_, kept)| kept.ranked);
+    for (p, (range, order::Retained { pick, ghost, nothing, .. })) in kept_panes.into_iter().enumerate() {
         let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0), &heights);
         let x = if stacked { body.x0 } else { body.x0 + p as f32 * (pane_w + gutter) };
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, nothing, title: None });
@@ -1084,10 +1085,9 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         && widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()))
     {
         let (range, x, width) = (pane.lines.clone(), pane.x, pane.width);
-        let ranked = u32::try_from(range.clone().filter(|&line| order.lines.get(line).is_some_and(|l| l.is_row())).count()).unwrap_or(u32::MAX);
         let mut more = n.saturating_add(((viewport - extent) / base).floor() as u32).min(ranked.max(n));
         while more > n {
-            let order::Retained { pick, ghost, nothing } = order::retained(model, &order, range.clone(), Some(more));
+            let order::Retained { pick, ghost, nothing, .. } = order::retained(model, &order, range.clone(), Some(more));
             let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0), &heights);
             if geo.extent() <= viewport {
                 panes[0] = PaneGeo { index: 0, x, width, lines: range, pick, geo, ghost, nothing, title: None };
@@ -1120,11 +1120,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         base
     };
     let tall = rows_top - body.y0 + panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
-    let every = panes.first().filter(|p| grows && p.ghost.is_some()).map(|p| {
-        let ranked = p.lines.clone().filter(|&line| order.lines.get(line).is_some_and(|l| l.is_row())).count();
-        let shown = p.pick.as_ref().map_or(ranked, Vec::len);
-        tall + ranked.saturating_sub(shown) as f32 * base
-    });
+    let every = (grows && panes.first().is_some_and(|p| p.ghost.is_some())).then(|| tall + ranked.saturating_sub(top_n.unwrap_or(0)) as f32 * base);
     let grows = every.is_some();
     let frame = &cx.styles.frame;
     let rail = if fit.content > fit.room { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 };
@@ -2159,7 +2155,9 @@ impl Families {
         let filler = |text: &str| text.is_empty() || text == crate::facts::NONE || text == "\u{2014}";
         let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.printed[row * self.columns + name]);
         let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
-        self.shared[p * self.columns + column] || (filler(said(row)) && !filler(said(p))) || (!cell.applies() && above.applies()) || named
+        let ditto = model.spec().log.is_some() && !said(row).is_empty() && said(row) == said(p);
+        let unfit = !cell.applies() && model.look(column).kind.numeric() && said(row) == crate::facts::NONE;
+        self.shared[p * self.columns + column] || ditto || unfit || (filler(said(row)) && !filler(said(p))) || (!cell.applies() && above.applies()) || named
     }
 
     fn adding(&self, model: &TableModel) -> Vec<bool> {

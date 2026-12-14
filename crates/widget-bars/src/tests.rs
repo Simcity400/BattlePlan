@@ -268,6 +268,16 @@ fn a_page_wide_race_keeps_its_bars_at_a_reading_length_with_each_figure_beside_i
     let at = |w: f32| layout_of(&kit, &m, None, w, 200.0).natural.width;
     assert_eq!(at(wide + 2.0 * kit.styles.bars.pad_x), Some(wide), "laid at its natural width it wants the same width, so the plate never flips between a column and the whole");
     assert_eq!(at(400.0), Some(wide), "a tile narrower than its reading length still wants it");
+
+    let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
+    b.top(2);
+    for (slot, (tag, value)) in [("GER", 564), ("USA", 520), ("ITA", 286), ("FRA", 120), ("JAP", 90)].into_iter().enumerate() {
+        let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
+    }
+    let grown = layout_of(&kit, &b.build().unwrap(), None, 1600.0, 800.0);
+    assert_eq!(grown.visible.len(), 5, "a page draws every row past the Top of 2");
+    let rows = 5.0 * kit.styles.bars.row_height;
+    assert!(!grown.natural.grows && grown.natural.height.is_some_and(|h| h >= rows), "and says the height they take, so its foot sits under its last row, never on it: {:?}", grown.natural);
 }
 
 #[test]
