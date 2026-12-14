@@ -2048,6 +2048,7 @@ impl Shell {
         if let Some(writer) = self.cache_writer.take() {
             let _ = writer.join();
         }
+        let _ = self.gpu.device().poll(wgpu::PollType::wait_indefinitely());
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
