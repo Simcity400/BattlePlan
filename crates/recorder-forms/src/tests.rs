@@ -4140,3 +4140,54 @@ fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
         assert!(iinc1.is_err(), "incremental read must also refuse missing rank on hidden live row");
     }
 }
+
+#[test]
+fn backward_seek_steps_hour_only_datasets_and_rebuilds_forward_only_datasets() {
+    let plan = Plan::new(vec![RunPlan::new(recorded_hours(6))]);
+    let recorded = record(&plan, &covering(11), None, None);
+    let reader = recording::Reader::open_with(Arc::new(recorded.bytes), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(u64::from(recorded.stretches[0].campaign), &recording::Choices::default()).expect("line");
+    let first = recorded.stretches[0].first;
+    let run = recorded.stretches[0].run;
+    let facts = Facts::default();
+    let generation = recording::Generation::new(1);
+
+    let hour_only = Registration::Chain(&dataset::countries::DATASET);
+    let hour_before = Registration::Chain(&dataset::holders::DATASET);
+    let series_stream = registration("diplomacy.autonomy").expect("diplomacy.autonomy is registered");
+
+    let read = |reg: Registration, kept: Option<crate::back::Followed>, hour: i32| -> (crate::back::Followed, crate::back::Work) {
+        let instance = reg.descriptor().instance(reg.descriptor().defaults());
+        let at = reader_at(&reader, &line, hour);
+        let before = (hour > first).then(|| reader_at(&reader, &line, hour - 1));
+        let mut pre = reader.batch(&generation);
+        let mut batch = reader.batch(&generation);
+        let mut rows = crate::back::Rows::plan(&mut pre, &mut batch, vec![crate::back::Asked { registration: reg, instance, kept }], &facts, run, before.as_ref(), &at);
+        let mut work = crate::back::Work::default();
+        if rows.has_seeds() {
+            let mut pre_answers = pre.run(None);
+            rows.seed(&mut pre_answers, &reader, &facts, &mut work).expect("seed");
+        }
+        let mut answers = batch.run(None);
+        let followed = rows.assemble(&mut answers, &reader, &generation, None, &facts, &mut work).map_err(|(why, _)| why).expect("assemble").pop().expect("one followed");
+        (followed, work)
+    };
+
+    let (kept, _) = read(hour_only, None, first + 3);
+    let (kept, fwd) = read(hour_only, Some(kept), first + 4);
+    assert_eq!((fwd.stepped, fwd.built), (1, 0), "Seed::Hour steps forward");
+    let (_, back) = read(hour_only, Some(kept), first + 2);
+    assert_eq!((back.stepped, back.built), (1, 0), "Seed::Hour steps backward without rebuilding");
+
+    let (kept, _) = read(hour_before, None, first + 3);
+    let (kept, fwd) = read(hour_before, Some(kept), first + 4);
+    assert_eq!((fwd.stepped, fwd.built), (1, 0), "Seed::HourBefore steps forward");
+    let (_, back) = read(hour_before, Some(kept), first + 2);
+    assert_eq!((back.stepped, back.built), (0, 1), "Seed::HourBefore rebuilds fresh on a backward seek");
+
+    let (kept, _) = read(series_stream, None, first + 3);
+    let (kept, fwd) = read(series_stream, Some(kept), first + 4);
+    assert_eq!((fwd.stepped, fwd.built), (1, 0), "Series stream steps forward");
+    let (_, back) = read(series_stream, Some(kept), first + 2);
+    assert_eq!((back.stepped, back.built), (0, 1), "Series stream rebuilds fresh on a backward seek");
+}

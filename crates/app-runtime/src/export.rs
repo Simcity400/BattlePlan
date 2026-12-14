@@ -830,7 +830,7 @@ impl Painter {
         let target = RenderTarget::new(&device.device, run.recipe.size, device.format, usage).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
         let config = &run.recipe.inputs.job.config;
-        let stamp = (config.date_stamp || !plan.axis_gaps().is_empty())
+        let stamp = (config.date_stamp || plan.is_still() || !plan.axis_gaps().is_empty())
             .then(|| stamp::Stamp::new(device, Arc::clone(&run.text), &run.recipe.inputs.theme, run.recipe.size, (stamp_scale(config, run.recipe.size), left)))
             .transpose()?;
         Ok(Painter { subject, target, layout, date_stamp: config.date_stamp, stamp })
@@ -1352,6 +1352,10 @@ impl PreviewSession {
 
     pub(crate) fn update_dynamic(&mut self, job: &Job) {
         self.recipe.inputs.job = job.clone();
+        if let Media::Picture { hour, fraction, .. } = &mut self.recipe.media {
+            *hour = job.config.at.floor() as i32;
+            *fraction = job.config.at.fract();
+        }
         if let Subject::Map(map, _) = &mut self.painter.subject {
             map.sync_camera(job, self.output_seconds);
         }
