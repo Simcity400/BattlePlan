@@ -246,6 +246,8 @@ struct Line {
     restarted: bool,
     ended: Option<Ended>,
     inferred: bool,
+    carried: (i64, i64),
+    seen: (i64, i64),
 }
 
 #[derive(Default)]
@@ -531,9 +533,9 @@ impl ConstructionProjects {
         }
         let held = self.lines.remove(&id);
         let (since, restarted, ended) = held.as_ref().map_or((None, false, None), |line| (line.since, line.restarted, line.ended));
-        let inferred = held.is_some_and(|line| line.inferred);
+        let (inferred, carried, seen) = held.map_or((false, (0, 0), (0, 0)), |line| (line.inferred, line.carried, line.seen));
         let open = Open { keys: Vec::new(), remaining: 0, repair_levels: 0, counted: None };
-        self.lines.insert(id, Line { row, open: Some(open), run: Some(hour), since, restarted, ended, inferred });
+        self.lines.insert(id, Line { row, open: Some(open), run: Some(hour), since, restarted, ended, inferred, carried, seen });
         self.dirty.insert(id);
     }
 
@@ -700,7 +702,11 @@ impl ConstructionProjects {
 
     fn output_of(line: &mut Line, output: &ConstructionLineOutputRow, hour: &Hour<'_>, railway: Option<u32>) {
         let same_kind = output.railway == (line.row.kind == P::RAILWAY);
-        if line.since.is_some_and(|since| since != output.since_hour) || !same_kind {
+        let restarting = line.since.is_some_and(|since| since != output.since_hour);
+        if restarting {
+            line.carried = line.seen;
+        }
+        if restarting || !same_kind {
             line.restarted = true;
         }
         line.since = Some(output.since_hour);
@@ -729,12 +735,15 @@ impl ConstructionProjects {
         } else {
             P::OUTPUT_KNOWN
         };
-        let known = reason == P::OUTPUT_KNOWN;
+        let known = matches!(reason, P::OUTPUT_KNOWN | P::OUTPUT_RESTARTED) && same_kind && !output.linked && output.exact;
         line.row.output_reason = reason;
         line.row.output_since = Some(output.since_hour);
         line.row.observed_since_creation = output.observed_since_creation;
-        line.row.construction_raw = if known { Recorded::Value(output.construction_raw) } else { Recorded::NotRecorded };
-        line.row.repair_raw = if known { Recorded::Value(output.repair_raw) } else { Recorded::NotRecorded };
+        if known {
+            line.seen = (line.carried.0.saturating_add(output.construction_raw), line.carried.1.saturating_add(output.repair_raw));
+        }
+        line.row.construction_raw = if known { Recorded::Value(line.seen.0) } else { Recorded::NotRecorded };
+        line.row.repair_raw = if known { Recorded::Value(line.seen.1) } else { Recorded::NotRecorded };
         if output.repair_ticks > 0 && line.row.first_repair_tick.is_none() {
             line.row.first_repair_tick = Some(hour.hour);
         }
@@ -776,7 +785,7 @@ impl ConstructionProjects {
                     left_unbuilt: Recorded::NotRecorded,
                     ..Default::default()
                 };
-                vacant.insert(Line { row, open: None, run: None, since: None, restarted: false, ended: None, inferred: false });
+                vacant.insert(Line { row, open: None, run: None, since: None, restarted: false, ended: None, inferred: false, carried: (0, 0), seen: (0, 0) });
             }
             let line = self.lines.get_mut(&id).expect("line");
             Self::output_of(line, &output, hour, output.railway.then(|| proven(railway)).transpose()?);
@@ -937,6 +946,9 @@ impl Writer for ConstructionProjects {
             hour(blob, line.run)?;
             hour(blob, line.since)?;
             blob.u8(u8::from(line.restarted) | u8::from(line.inferred) << 1)?;
+            for value in [line.carried.0, line.carried.1, line.seen.0, line.seen.1] {
+                blob.raw(&value.to_le_bytes())?;
+            }
             match line.ended {
                 None => blob.u8(0)?,
                 Some(ended) => {
@@ -1036,6 +1048,8 @@ impl Writer for ConstructionProjects {
             let since = hour(&mut reader)?;
             let flags = reader.u8()?;
             let (restarted, inferred) = (flags & 1 != 0, flags & 2 != 0);
+            let carried = (wide(&mut reader)?, wide(&mut reader)?);
+            let seen = (wide(&mut reader)?, wide(&mut reader)?);
             let ended = match reader.u8()? {
                 0 => None,
                 _ => {
@@ -1049,7 +1063,7 @@ impl Writer for ConstructionProjects {
                     Some(Ended { completion, linked: flags & 1 != 0, since, railway: flags & 2 != 0 })
                 }
             };
-            self.saved.insert(id, Line { row: P::default(), open, run, since, restarted, ended, inferred });
+            self.saved.insert(id, Line { row: P::default(), open, run, since, restarted, ended, inferred, carried, seen });
         }
         for _ in 0..count(&mut reader)? {
             self.closing.push(reader.varint()?);

@@ -119,7 +119,7 @@ fn plant(h: i32) -> Option<P> {
 }
 
 fn rail(h: i32) -> Option<P> {
-    (h >= 2).then(|| P { line: RAIL, kind: P::RAILWAY, country: MNN, building_type: Some(12), target_state: Some(5), to_state: Some(6), created_hour: Some(2), first_read: 2, earlier_unknown: true, factories: Recorded::Value(0), remaining: Recorded::Value(4), repair_levels: Recorded::Value(0), census_read: Some(2), route_provinces: Some(7), base_level: Some(1), target_level: Some(3), cost: Some(5_000_000_000), first_repair_tick: Some(2), observed_since_creation: true, ..Default::default() })
+    (h >= 2).then(|| P { line: RAIL, kind: P::RAILWAY, country: MNN, building_type: Some(12), target_state: Some(5), to_state: Some(6), created_hour: Some(2), first_read: 2, earlier_unknown: true, factories: Recorded::Value(0), remaining: Recorded::Value(4), repair_levels: Recorded::Value(0), census_read: Some(2), route_provinces: Some(7), base_level: Some(1), target_level: Some(3), cost: Some(5_000_000_000), first_repair_tick: Some(2), observed_since_creation: true, left_unbuilt: Recorded::NotRecorded, ..Default::default() })
 }
 
 fn seen(h: i32) -> Option<P> {
@@ -201,7 +201,7 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
     let track = row(&early, RAIL);
     assert_eq!(said(&track[log::PLACE]), Some("Alder Reach \u{2013} Brisk Fold"), "a railway runs between two states");
     assert_eq!(said(&track[log::STATUS]), Some(log::WAITING), "no factories on it");
-    assert_eq!(said(&track[log::LEVELS]), Some("0+ / 4+ levels"), "earlier work is not known");
+    assert_eq!(said(&track[log::LEVELS]), Some("0 / 4 levels"), "a project read before levels were counted shows the levels its queue reads support, as of its first read");
     assert!(matches!(track[log::ART], Cell::Art(_)), "a special icon is the building's own sprite");
     assert_eq!(track[log::MOST_FACTORIES], Cell::Empty, "the game settles a railway line's most factories only once factories arrive");
     assert_eq!((track[log::ROUTE_PROVINCES].clone(), said(&track[log::RAILWAY_LEVELS])), (Cell::Int(7), Some("1 \u{2192} 3")), "the census reads a railway's route and levels");
@@ -266,7 +266,7 @@ fn a_project_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_k
     let works = row(&page, PLANT);
     assert_eq!(page.rows.iter().find(|r| r.occurrence.id == PLANT).unwrap().occurrence.born, 1, "it keeps the hour it was first seen");
     assert_eq!(said(&works[log::LEVELS]), Some("1 / 3 levels"), "and is amended by the session that loaded the game");
-    assert!(matches!(&works[log::CONSTRUCTION_OUTPUT], Cell::Value(Value::Partial { value, bound: widget_data::Bound::AtLeast, .. }) if *value == widget_data::Fixed::integer(5)), "the loaded game's count starts again, so the output is at least what the earlier session read: {:?}", works[log::CONSTRUCTION_OUTPUT]);
+    assert_eq!(works[log::CONSTRUCTION_OUTPUT], Cell::Value(Value::known(widget_data::Fixed::integer(6))), "the loaded game's count starts again, so it adds to what the earlier session read");
     let track = row(&page, RAIL);
     assert!(why(&track[log::STATUS]).is_some_and(|w| w.contains("not recorded")), "the railway the loaded game no longer holds ended while construction was not recorded: {:?}", track[log::STATUS]);
 }

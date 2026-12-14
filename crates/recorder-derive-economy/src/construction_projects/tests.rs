@@ -357,3 +357,19 @@ fn counted_levels_tell_a_removal_from_a_completion_at_a_shared_building() {
     shared(&mut resumed, &mut stopped_hour, 52);
     assert_eq!(counts(&resumed), ended, "a resume keeps each line's counts");
 }
+
+#[test]
+fn an_observation_restart_adds_its_output_to_what_the_earlier_one_counted() {
+    let mut run = Run::new(writers, INPUTS);
+    let mut hour = 0;
+    let mut edits = Edits::default();
+    edits.put(TableId::BuildingConstruction, line(8, 100, 7, 2)).put(TableId::StateBuildings, building(100, 7, 1, 1)).put(TableId::ConstructionLineOutput, output(8, 100, None));
+    step(&mut run, &mut hour, &edits);
+    idle(&mut run, &mut hour, 30);
+    step(&mut run, &mut hour, Edits::default().unavailable(TableId::ConstructionLineOutput, b"lost"));
+    idle(&mut run, &mut hour, 51);
+    let restarted = ConstructionLineOutputRow { since_hour: 50, ..output(8, 30, None) };
+    step(&mut run, &mut hour, Edits::default().status(TableId::ConstructionLineOutput, Status::Complete).put(TableId::ConstructionLineOutput, restarted));
+    let row = &run.rows::<P>(TableId::ConstructionProjects)[0];
+    assert_eq!((row.output_reason, row.construction_raw), (P::OUTPUT_RESTARTED, Recorded::Value(130)));
+}

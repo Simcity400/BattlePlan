@@ -15,7 +15,7 @@ use widget_data::{Fixed, Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",
-    version: 5,
+    version: 6,
     title: "Construction log",
     shape: Shape::Log,
     key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen and amended as it changes, across a load too, by the game's construction line",
@@ -25,14 +25,14 @@ pub static LOG: Descriptor = Descriptor {
         ColumnSpec::new("building-art", CellKind::Art, "The building's own special icon from the recording's building definitions, else its icon_frame of the sprite the recorded interface gives production_building_line_entry's picture").label("Building Icon"),
         ColumnSpec::new("country", CellKind::Value, "The holder slot of the country whose queue holds the project, at the hour it was first seen: the column a view filters on").label("Country").indexed(),
         ColumnSpec::new("place", CellKind::Text, "The state the project builds in, or the states a railway runs between, named from the recording's own state definitions and localisation").label("Place"),
-        ColumnSpec::new("levels", CellKind::Text, "Levels built or repaired out of the levels the project holds, from the recording's counted rises; a range where some completions were not seen, and a plus where earlier work is not known").label("Levels"),
+        ColumnSpec::new("levels", CellKind::Text, "Levels built or repaired out of the levels the project holds, as each daily advance completed them since the recording's start or the project's creation, whichever is later; a project in the queue also holds its remaining levels, and one that left holds the levels it left unbuilt. A recording made before levels were counted gives the levels its queue reads support").label("Levels"),
         ColumnSpec::new("factories", CellKind::Value, "Civilian factories on the project while it is in the queue").label("Factories"),
         ColumnSpec::new("status", CellKind::Text, "Building, repairing, waiting, observed, built, repaired, repaired and built, completed, removed or left the queue").label("Status"),
         ColumnSpec::new("ended", CellKind::Value, "The game hour the project left the queue, else the hour the recording first knew it had; empty while it is in the queue").label("Ended"),
         ColumnSpec::new("most-factories", CellKind::Value, "The most civilian factories one construction line takes, NProduction.MAX_CIV_FACTORIES_PER_LINE from the recording's own defines, while the project is in the queue; empty for a railway line with no factories, whose most the game does not settle until factories arrive").label("Most Factories"),
         ColumnSpec::new("cost", CellKind::Value, "The construction cost of one level, or of a railway's whole route (ConstructionProjects.cost over 100,000)").label("Cost"),
-        ColumnSpec::new("construction-output", CellKind::Value, "Construction put into the project's new levels (construction_raw over 100,000), at least that when the recording first read the project after its creation").label("Construction Output"),
-        ColumnSpec::new("repair-output", CellKind::Value, "Construction put into repairing the project's levels (repair_raw over 100,000), at least that when the recording first read the project after its creation; empty when no repair was made or begun").label("Repair Output"),
+        ColumnSpec::new("construction-output", CellKind::Value, "Construction put into the project's new levels (construction_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project").label("Construction Output"),
+        ColumnSpec::new("repair-output", CellKind::Value, "Construction put into repairing the project's levels (repair_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project; empty when no repair was made or begun").label("Repair Output"),
         ColumnSpec::new("route-provinces", CellKind::Value, "The provinces a railway line's route runs through, from the construction census; empty for a building").label("Provinces On Route"),
         ColumnSpec::new("railway-levels", CellKind::Text, "A railway line's level before and after, from the construction census; empty for a building or a level the census did not read").label("Railway Level"),
         ColumnSpec::new("railway", CellKind::Value, "1 for a railway line, 0 for a building").label("Railway"),
@@ -62,7 +62,6 @@ pub const RAILWAY: usize = 15;
 const OUTPUT_DECIMALS: u8 = 5;
 const LINE_ENTRY: &str = "production_building_line_entry";
 const LINE_PICTURE: &str = "picture";
-const OUTPUT_SINCE_READ: &str = "Counted from the hour the recording first read the project";
 
 pub const BUILDING_NOW: &str = "Building";
 pub const REPAIRING: &str = "Repairing";
@@ -85,7 +84,7 @@ const OUT_OF_QUEUE: &str = "No longer in queue";
 const NO_STATUS: &str = "Construction status was not recorded at this hour";
 const UNSEEN_END: &str = "This project ended while construction was not recorded";
 
-const FIELDS: [&str; 29] = [
+const FIELDS: [&str; 30] = [
     "kind",
     "output_alone",
     "country",
@@ -115,6 +114,7 @@ const FIELDS: [&str; 29] = [
     "end_known_at",
     "census_read",
     "first_repair_tick",
+    "left_unbuilt",
 ];
 const PROJECTS: usize = HOLDER_TABLES.len();
 const LEXICAL: usize = PROJECTS + 1;
@@ -140,25 +140,65 @@ fn words(text: &str) -> Cell {
     Text::new(text).map_or_else(|_| missing(NO_STATUS), |t| Cell::Text(TextValue::Known(t)))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    done: i64,
+    construction: i64,
+    repair: i64,
+}
+
+impl Counts {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            done: self.done.saturating_add(other.done),
+            construction: self.construction.saturating_add(other.construction),
+            repair: self.repair.saturating_add(other.repair),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sessions {
+    read: Option<i64>,
+    earlier: Counts,
+    last: Counts,
+}
+
 #[derive(Clone, PartialEq)]
 struct Project {
     born: i32,
     cells: Vec<Cell>,
     named: Option<NameKey>,
+    sessions: Sessions,
 }
 
 const SCALARS: u8 = handover::OWN;
 const OPEN: u8 = handover::OWN + 1;
 
+fn put_counts(counts: &Counts, w: &mut Writer) {
+    for value in [counts.done, counts.construction, counts.repair] {
+        w.i64(value);
+    }
+}
+
+fn counts_of(r: &mut Reader<'_>) -> Result<Counts, CodecError> {
+    Ok(Counts { done: r.i64()?, construction: r.i64()?, repair: r.i64()? })
+}
+
 fn put_project(project: &Project, w: &mut Writer) {
     w.i64(i64::from(project.born));
     w.list(&project.cells, |w, cell| cell.encode(w));
     w.opt(&project.named, |w, key| key.put(w));
+    w.opt(&project.sessions.read, |w, read| w.i64(*read));
+    put_counts(&project.sessions.earlier, w);
+    put_counts(&project.sessions.last, w);
 }
 
 fn project_of(r: &mut Reader<'_>) -> Result<Project, CodecError> {
     let born = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
-    Ok(Project { born, cells: r.list(Cell::decode)?, named: r.opt(NameKey::take)? })
+    let (cells, named) = (r.list(Cell::decode)?, r.opt(NameKey::take)?);
+    let sessions = Sessions { read: r.opt(|r| r.i64())?, earlier: counts_of(r)?, last: counts_of(r)? };
+    Ok(Project { born, cells, named, sessions })
 }
 
 const NONE: u8 = 0;
@@ -231,20 +271,6 @@ fn place_cell(names: &Names, definitions: &Definitions, key: &NameKey) -> Option
     })
 }
 
-fn kept_bound(before: &Cell, now: &Cell) -> Cell {
-    match (before, now) {
-        (Cell::Value(was), Cell::Value(Value::Partial { value, reason, bound })) => match was.measured().filter(|was| was > value) {
-            Some(was) => Cell::Value(Value::partial(was, reason.clone(), *bound)),
-            None => now.clone(),
-        },
-        (Cell::Value(was @ (Value::Known(_) | Value::Partial { .. })), Cell::Empty) => Cell::Value(match was {
-            Value::Known(_) => Value::partial(was.measured().unwrap_or(Fixed::ZERO), reason(OUTPUT_SINCE_READ), widget_data::Bound::AtLeast),
-            _ => was.clone(),
-        }),
-        _ => now.clone(),
-    }
-}
-
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [building, place] = key?.list() else { return None };
     let (building, art) = building_cells(&facts.names, &facts.definitions, building)?;
@@ -257,7 +283,7 @@ pub struct ConstructionLog {
     definitions: Arc<Definitions>,
     holding: Holding,
     most_factories: Option<i64>,
-    columns: [usize; 29],
+    columns: [usize; 30],
     literal: usize,
     open: Kept<u64, Project>,
     stale: bool,
@@ -316,26 +342,39 @@ impl ConstructionLog {
         NameKey::List(vec![id_key(self.number(rows, 4, row)), id_key(self.number(rows, 5, row)), NameKey::Code(u8::from(railway))])
     }
 
-    fn levels(&self, rows: &In<'_>, row: u32, live: bool) -> Cell {
+    fn level_counts(&self, rows: &In<'_>, row: u32, live: bool) -> Option<(i64, i64)> {
         let n = |field| self.number(rows, field, row).unwrap_or(0).max(0);
-        let done = n(12) + n(13);
-        let unknown = n(15) + n(16);
-        let possible = n(14);
         let left = if live {
-            match (self.number(rows, 10, row), self.number(rows, 11, row)) {
-                (Some(remaining), Some(repairs)) => remaining.max(0) + repairs.max(0),
-                _ => return missing(NO_LEVELS),
-            }
+            let (remaining, repairs) = (self.number(rows, 10, row)?, self.number(rows, 11, row)?);
+            remaining.max(0) + repairs.max(0)
         } else {
             0
         };
-        let total = done + unknown + left;
-        let more = if self.number(rows, 8, row) == Some(1) { "+" } else { "" };
-        let extra = unknown + possible;
-        let built = if extra > 0 { format!("{done}\u{2013}{}{more}", done + extra) } else { format!("{done}{more}") };
-        let held = if possible > 0 { format!("{total}\u{2013}{}{more}", total + possible) } else { format!("{total}{more}") };
-        let unit = if total + possible == 1 && more.is_empty() { "level" } else { "levels" };
-        words(&format!("{built} / {held} {unit}"))
+        let (done, unknown) = (n(12) + n(13), n(15) + n(16));
+        let removed = self.number(rows, 17, row) == Some(i64::from(P::REMOVED));
+        Some(match self.number(rows, 29, row) {
+            Some(unbuilt) => (done, done + left + if live { 0 } else { unbuilt.max(0) }),
+            None if removed => (done, done + unknown + left),
+            None => (done + unknown, done + unknown + left),
+        })
+    }
+
+    fn levels(levels: Option<(i64, i64)>, earlier: i64) -> Cell {
+        let Some((done, total)) = levels else { return missing(NO_LEVELS) };
+        let (done, total) = (done + earlier, total + earlier);
+        words(&format!("{done} / {total} {}", if total == 1 { "level" } else { "levels" }))
+    }
+
+    fn sessions(&self, rows: &In<'_>, row: u32, live: bool, held: Option<Sessions>) -> Sessions {
+        let read = self.number(rows, 7, row);
+        let raw = |field| self.number(rows, field, row).unwrap_or(0);
+        let last = Counts { done: self.level_counts(rows, row, live).map_or(0, |(done, _)| done), construction: raw(19), repair: raw(20) };
+        let earlier = match held {
+            Some(held) if held.read.is_some() && held.read != read => held.earlier.plus(held.last),
+            Some(held) => held.earlier,
+            None => Counts::default(),
+        };
+        Sessions { read, earlier, last }
     }
 
     fn status(&self, rows: &In<'_>, row: u32) -> Cell {
@@ -362,7 +401,7 @@ impl ConstructionLog {
         }
     }
 
-    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell) -> (Vec<Cell>, NameKey) {
+    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell, earlier: Counts) -> (Vec<Cell>, NameKey) {
         let live = self.number(rows, 17, row).is_none_or(|e| e == i64::from(P::OPEN));
         let date = self.number(rows, 6, row).or_else(|| self.number(rows, 7, row)).map_or_else(|| missing("The project's start was not recorded"), Cell::Int);
         let building_key = self.building_key(lexical, self.number(rows, 3, row));
@@ -374,18 +413,20 @@ impl ConstructionLog {
             (true, Some(count)) => Cell::Int(count),
             (true, None) => Cell::Value(Value::NotRecorded(reason(NO_FACTORIES))),
         };
-        let mut cells = vec![date, building, art, owner, place, self.levels(rows, row, live), factories, self.status(rows, row)];
-        cells.extend(self.facts(rows, row, live));
+        let levels = Self::levels(self.level_counts(rows, row, live), earlier.done);
+        let mut cells = vec![date, building, art, owner, place, levels, factories, self.status(rows, row)];
+        cells.extend(self.facts(rows, row, live, earlier));
         (cells, NameKey::List(vec![building_key, place_key]))
     }
 
-    fn facts(&self, rows: &In<'_>, row: u32, live: bool) -> [Cell; 8] {
+    fn facts(&self, rows: &In<'_>, row: u32, live: bool, earlier: Counts) -> [Cell; 8] {
         let n = |field| self.number(rows, field, row);
-        let whole = n(21) == Some(1);
-        let output = |raw: Option<i64>| match raw.and_then(|raw| Fixed::from_i64(raw, OUTPUT_DECIMALS).ok()) {
-            Some(amount) if whole => Cell::Value(Value::known(amount)),
-            Some(amount) => Cell::Value(Value::partial(amount, reason(OUTPUT_SINCE_READ), widget_data::Bound::AtLeast)),
-            None => Cell::Empty,
+        let output = |raw: Option<i64>, earlier: i64| {
+            let total = match raw {
+                Some(raw) => Some(raw.saturating_add(earlier)),
+                None => (earlier != 0).then_some(earlier),
+            };
+            total.and_then(|raw| Fixed::from_i64(raw, OUTPUT_DECIMALS).ok()).map_or(Cell::Empty, |amount| Cell::Value(Value::known(amount)))
         };
         let railway = n(0) == Some(i64::from(P::RAILWAY));
         let ended = if live { None } else { n(25).or_else(|| n(26)) };
@@ -402,8 +443,8 @@ impl ConstructionLog {
             ended.map_or(Cell::Empty, Cell::Int),
             most.map_or(Cell::Empty, Cell::Int),
             n(18).and_then(|raw| Fixed::from_i64(raw, OUTPUT_DECIMALS).ok()).map_or(Cell::Empty, |cost| Cell::Value(Value::known(cost))),
-            output(n(19)),
-            output(n(20).filter(|&raw| raw != 0 || n(28).is_some())),
+            output(n(19), earlier.construction),
+            output(n(20).filter(|&raw| raw != 0 || n(28).is_some()), earlier.repair),
             n(22).filter(|_| railway && census).map_or(Cell::Empty, Cell::Int),
             levels,
             Cell::Int(i64::from(railway)),
@@ -484,26 +525,28 @@ impl Stream for ConstructionLog {
         self.stale = false;
         for (row, key) in listed {
             let id = key as u64;
+            let live = self.number(&rows, 17, row).is_none_or(|e| e == i64::from(P::OPEN));
             match self.open.get(&id) {
                 Some(project) => {
-                    let (mut cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
-                    for at in [CONSTRUCTION_OUTPUT, REPAIR_OUTPUT] {
-                        cells[at] = kept_bound(&project.cells[at], &cells[at]);
-                    }
-                    if cells != project.cells || project.named.as_ref() != Some(&named) {
+                    let sessions = self.sessions(&rows, row, live, Some(project.sessions));
+                    let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone(), sessions.earlier);
+                    if cells != project.cells || project.named.as_ref() != Some(&named) || sessions != project.sessions {
                         let born = project.born;
-                        self.keyed.set(&RowKey::new(id.to_string()), named.clone());
-                        self.out.amend(Amendment { index: Vec::new(), born, id, cells: cells.clone(), children: Vec::new() });
-                        self.open.insert(id, Project { born, cells, named: Some(named) });
+                        if cells != project.cells || project.named.as_ref() != Some(&named) {
+                            self.keyed.set(&RowKey::new(id.to_string()), named.clone());
+                            self.out.amend(Amendment { index: Vec::new(), born, id, cells: cells.clone(), children: Vec::new() });
+                        }
+                        self.open.insert(id, Project { born, cells, named: Some(named), sessions });
                     }
                 }
                 None => {
                     let (owner, slot) = self.owner(&rows, row);
-                    let (cells, named) = self.cells(&rows, &lexical, row, owner);
+                    let sessions = self.sessions(&rows, row, live, None);
+                    let (cells, named) = self.cells(&rows, &lexical, row, owner, sessions.earlier);
                     let index = slot.map(|slot| vec![(COUNTRY as u8, slot)]).unwrap_or_default();
                     self.keyed.set(&RowKey::new(id.to_string()), named.clone());
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.open.insert(id, Project { born: at.hour, cells, named: Some(named) });
+                    self.open.insert(id, Project { born: at.hour, cells, named: Some(named), sessions });
                 }
             }
         }
