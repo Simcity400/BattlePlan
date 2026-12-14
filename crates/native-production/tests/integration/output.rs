@@ -988,6 +988,12 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())));
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::NEED.key), &Cell::Value(Value::known(Fixed::new(370_000, 5).unwrap())), "available (250k) - balance (-120k) = 370k");
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::BALANCE.key), &Cell::Value(Value::known(Fixed::new(-120_000, 5).unwrap())));
+    let (mk1, mk2) = (format!("KQA#0/t#41/v#{}", variant_handle(11)), format!("KQA#0/t#41/v#{}", variant_handle(12)));
+    assert_eq!(cell(h0, &mk1, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa Mk1").unwrap())), "each design the country stores or makes sits under its type");
+    assert_eq!((cell(h0, &mk1, stockpile::STORED.key), cell(h0, &mk2, stockpile::STORED.key)), (&Cell::Value(Value::known(Fixed::new(50_000_000, 5).unwrap())), &Cell::Value(Value::known(Fixed::new(25_000_000, 5).unwrap()))), "the type's stock split by design");
+    assert_eq!((cell(h0, &mk1, stockpile::PRODUCED.key), cell(h0, &mk2, stockpile::PRODUCED.key)), (&Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())), &Cell::Value(Value::known(Fixed::ZERO))), "a design no line makes makes none");
+    assert_eq!(cell(h0, &mk1, stockpile::ORIGIN.key), &Cell::Value(Value::known(Fixed::integer(0))), "the design's own country, by its slot");
+    assert_eq!(cell(h0, &mk1, stockpile::NEED.key), &Cell::Empty, "the game keeps need and balance for the whole type, never a design");
 
     assert_eq!(cell(h0, "KQA#0/t#42", stockpile::NEED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "stock.max(0) (100k) - balance (80k) = 20k");
     assert_eq!(cell(h0, "KQA#0/t#43", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(20_000, 5).unwrap())), "a naval line completes its speed over its cost a day, as the lines table counts it");
@@ -1057,7 +1063,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
 
     let Program::Stamped(views::Stamped::Table(f)) = bars.program else { panic!("expected table") };
     let opts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
-    let table_model: Valid<TableModel> = f(&opts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
+    let named = [Side::Read(countries_table())];
+    let table_model: Valid<TableModel> = f(&opts, h0, &Population::default(), &Beside::new(bars.beside(), &named), BASE_HOUR).unwrap();
     let rows = widget_models::table::default_sorted_keys(&table_model);
     assert_eq!(&rows[..2], [RowKey::new("KQA#0/t#41"), RowKey::new("KQA#0/t#42")], "shortfalls lead: the carbines' -120K balance before the cannons' surplus");
     let keys: Vec<&str> = table_model.columns().iter().map(|c| &*c.key).filter(|key| !key.is_empty()).collect();
@@ -1084,6 +1091,14 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(figure("KQA#0/t#42", "balance"), Value::known(Fixed::new(80_000, 5).unwrap()), "a recorded balance shows whatever the need");
     assert_eq!(figure("KQA#0/t#41", "stored"), Value::known(Fixed::new(75_000_000, 5).unwrap()));
     assert!(bars.options.iter().all(|option| option.name != "layout"), "one honest layout, so no layout choice");
+    let design = table_model.rows().position(&RowKey::new(format!("KQA#0/t#41/v#{}", variant_handle(11)))).unwrap();
+    let carbines = table_model.rows().position(&RowKey::new("KQA#0/t#41")).unwrap();
+    assert!(table_model.rows().info(carbines).branch, "a type with designs opens to them");
+    assert_eq!(table_model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("KQA#0/t#41"));
+    let tips: Vec<&str> = table_model.rows().info(design).tips.iter().map(|tip| &*tip.label).collect();
+    assert_eq!(tips, ["Design Origin"], "a design's stock is in its own Stored column");
+    assert_eq!(figure(&format!("KQA#0/t#41/v#{}", variant_handle(11)), "stored"), Value::known(Fixed::new(50_000_000, 5).unwrap()));
+    assert_eq!(table_model.rows().info(design).tips[0].figure, widget_models::table::TipFigure::Text(TextValue::Known(Text::new("Keqqa Federation").unwrap())), "named as the countries list names it");
 
     let types = dataset_fixtures::states(&campaign, Registration::Chain(&type_names::DATASET), &type_names::TYPE_NAMES.instance(type_names::TYPE_NAMES.defaults()));
     let typed: Vec<&str> = types[&BASE_HOUR].table.rows().iter().map(|row| row.key.as_str()).collect();
@@ -1100,6 +1115,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let sides = [Side::Read(holders), Side::Read(Arc::new(h0.clone())), Side::Read(Arc::new(types[&BASE_HOUR].clone()))];
     let beside = Beside::new(time.beside(), &sides);
     let time_opts = time.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
+    assert_eq!(time.options.iter().map(|o| o.name).collect::<Vec<_>>(), ["country", "endLabels", "legend", widget_data::legend_toggle::OPTION], "the legend chooses the types shown");
     let Program::TimeChart(stepping) = time.program else { panic!("expected time chart") };
     let chart = (stepping.project)(&time_opts, &sl, &beside, 3).unwrap();
     let name_col = widget_models::time_chart::LOOK_COLS.name;

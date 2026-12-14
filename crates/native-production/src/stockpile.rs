@@ -31,14 +31,16 @@ pub const BALANCE: ColumnSpec = ColumnSpec::new("balance", CellKind::Value, "The
     .label("Balance")
     .decimals(5);
 
-const COLUMNS: [ColumnSpec; 6] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE];
+pub const ORIGIN: ColumnSpec = ColumnSpec::new("origin", CellKind::Value, "On a design row, the holder slot of the country whose design it is: VariantDefinitions.origin_link, else creator_link, through CountryLinks; empty on a type row or where neither links to a held slot").label("Design Origin");
+
+const COLUMNS: [ColumnSpec; 7] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE, ORIGIN];
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
     version: 6,
     title: "Equipment stockpile",
     shape: Shape::Table,
-    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
+    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes; the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
@@ -55,7 +57,7 @@ const PROD_LINES: usize = ARCHETYPES + 2;
 const LOGISTICS: usize = ARCHETYPES + 3;
 const COUNTRIES: usize = ARCHETYPES + 4;
 
-const ARCHETYPE_FIELDS: [&str; 1] = ["archetype_token"];
+const ARCHETYPE_FIELDS: [&str; 3] = ["archetype_token", "origin_link", "creator_link"];
 const STOCK_FIELDS: [&str; 1] = ["amount"];
 const LINE_FIELDS: [&str; 4] = ["country", "variant", "cost_raw", "speed_raw"];
 const LOGISTICS_FIELDS: [&str; 4] = ["token", "balance_raw", "stock_raw", "available_raw"];
@@ -130,6 +132,21 @@ struct TypeAcc {
     has_daily: bool,
     logistics: Vec<(i64, i64, Option<i64>)>,
     first_variant: Option<u64>,
+    variants: BTreeMap<u64, VariantAcc>,
+}
+
+#[derive(Default)]
+struct VariantAcc {
+    stock: Option<i128>,
+    stock_missing: bool,
+    daily: Option<i128>,
+    daily_missing: bool,
+}
+
+impl VariantAcc {
+    fn active(&self) -> bool {
+        self.stock_missing || self.daily_missing || self.stock.is_some_and(|n| n != 0) || self.daily.is_some_and(|n| n != 0)
+    }
 }
 
 impl TypeAcc {
@@ -147,6 +164,8 @@ impl TypeAcc {
 
 struct Fields {
     archetype: usize,
+    origin: usize,
+    creator: usize,
     literal: usize,
     stock_amount: usize,
     line_country: usize,
@@ -165,6 +184,8 @@ impl Fields {
         let c = fold::column;
         Self {
             archetype: c(TableId::VariantDefinitions, "archetype_token"),
+            origin: c(TableId::VariantDefinitions, "origin_link"),
+            creator: c(TableId::VariantDefinitions, "creator_link"),
             literal: c(TableId::LexicalTokens, "literal"),
             stock_amount: c(TableId::StockByVariant, "amount"),
             line_country: c(TableId::ProductionLines, "country"),
@@ -185,7 +206,7 @@ pub struct Stockpile {
     designs: Designs,
     definitions: Arc<dataset::definitions::Definitions>,
     fields: Fields,
-    shown: Shown<(u32, u32)>,
+    shown: Shown<(u32, u32, Option<u64>)>,
     series: SeriesOut,
     refused: bool,
     series_dark: bool,
@@ -386,6 +407,16 @@ impl Stockpile {
         Ok(stock.max(0))
     }
 
+    fn origin_of(&self, at: &Hour<'_>, archetypes: &dataset::fold::In<'_>, variant: u64) -> Option<u32> {
+        if !archetypes.complete() {
+            return None;
+        }
+        let row = archetypes.find(u128::from(variant))?;
+        let link = |column| archetypes.number(column, row).and_then(|raw| i32::try_from(raw).ok()).filter(|&raw| raw >= 1).and_then(|raw| u32::try_from(raw).ok());
+        let raw = link(self.fields.origin).or_else(|| link(self.fields.creator))?;
+        self.designs.slot(at, raw).ok().filter(|&slot| at.holders().country(slot).is_some())
+    }
+
     fn rebuild(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
         let (archetypes, lexical, links, stock, lines, logistics) =
@@ -433,10 +464,15 @@ impl Stockpile {
                 let entry = by_country.entry(country_slot).or_default().entry(token).or_default();
                 entry.add_variant(variant);
                 entry.has_stock = true;
+                let design = entry.variants.entry(variant).or_default();
                 match stock.number(self.fields.stock_amount, slot_row) {
-                    Some(amount) => entry.stock_sum += i128::from(amount),
+                    Some(amount) => {
+                        entry.stock_sum += i128::from(amount);
+                        *design.stock.get_or_insert(0) += i128::from(amount);
+                    }
                     None => {
                         entry.stock_missing.get_or_insert_with(|| Arc::from(STOCK_UNRECORDED));
+                        design.stock_missing = true;
                     }
                 }
             }
@@ -458,15 +494,20 @@ impl Stockpile {
                 let entry = by_country.entry(country_slot).or_default().entry(token).or_default();
                 entry.add_variant(variant);
                 entry.has_daily = true;
+                let design = entry.variants.entry(variant).or_default();
                 match (lines.number(self.fields.line_speed, slot_row), lines.number(self.fields.line_cost, slot_row)) {
                     (Some(speed), Some(cost)) if cost > 0 => {
-                        entry.daily_sum += i128::from(speed) * 100_000 / i128::from(cost);
+                        let daily = i128::from(speed) * 100_000 / i128::from(cost);
+                        entry.daily_sum += daily;
+                        *design.daily.get_or_insert(0) += daily;
                     }
                     (Some(_), Some(_)) => {
                         entry.daily_missing.get_or_insert(NON_POSITIVE_COST);
+                        design.daily_missing = true;
                     }
                     _ => {
                         entry.daily_missing.get_or_insert("A line's speed or cost was not recorded at this hour.");
+                        design.daily_missing = true;
                     }
                 }
             }
@@ -570,12 +611,30 @@ impl Stockpile {
                     Some(v) => self.designs.design(at, holders, v).art_cell(),
                     None => self.type_art(&lexical, token, &name, holder_tag(holders, country_slot)),
                 };
-                let row_key = RowKey::new(format!("{}/t#{token}", country.key.as_str()));
+                let type_key = format!("{}/t#{token}", country.key.as_str());
                 self.shown.set(
-                    (country_slot, token),
-                    row_key,
-                    vec![Cell::Text(name), art, Cell::Value(stored_val), Cell::Value(produced_val), Cell::Value(need_val), Cell::Value(balance_val)],
+                    (country_slot, token, None),
+                    RowKey::new(type_key.clone()),
+                    vec![Cell::Text(name), art, Cell::Value(stored_val), Cell::Value(produced_val), Cell::Value(need_val), Cell::Value(balance_val), Cell::Empty],
                 );
+                if token == 0 {
+                    continue;
+                }
+                for (&variant, design) in acc.variants.iter().filter(|(_, design)| design.active()) {
+                    let figure = |sum: Option<i128>, missing: bool| match sum.filter(|_| !missing).and_then(|raw| Fixed::new(raw, 5).ok()) {
+                        Some(value) => Cell::Value(Value::known(value)),
+                        None => Cell::Empty,
+                    };
+                    let stored = if stock_refusal.is_some() { Cell::Empty } else { figure(design.stock.or(Some(0)), design.stock_missing) };
+                    let produced = if lines_refusal.is_some() { Cell::Empty } else { figure(design.daily.or(Some(0)), design.daily_missing) };
+                    let origin = self.origin_of(at, &archetypes, variant).map_or(Cell::Empty, |slot| Cell::Value(Value::known(Fixed::integer(i128::from(slot)))));
+                    let shown = self.designs.design(at, holders, variant);
+                    self.shown.set(
+                        (country_slot, token, Some(variant)),
+                        RowKey::new(format!("{type_key}/v#{variant}")),
+                        vec![shown.name_cell(), shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
+                    );
+                }
             }
         }
 

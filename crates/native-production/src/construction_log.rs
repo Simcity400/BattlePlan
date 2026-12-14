@@ -11,7 +11,7 @@ use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use replay_data::rows::{ConstructionProjectRow as P, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
-use widget_data::{Text, TextValue, Value};
+use widget_data::{Fixed, Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
     name: "production.construction-log",
@@ -22,12 +22,20 @@ pub static LOG: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the project was created, else the hour the recording first read it").label("Date"),
         ColumnSpec::new("building", CellKind::Text, "The building the project builds or repairs, from the recording's own building definitions and localisation").label("Building"),
-        ColumnSpec::new("building-art", CellKind::Art, "The building's own special icon from the recording's building definitions; none when the building is drawn from the queue's building strip, which the recording's definitions do not name").label("Building Icon"),
+        ColumnSpec::new("building-art", CellKind::Art, "The building's own special icon from the recording's building definitions, else its icon_frame of the sprite the recorded interface gives production_building_line_entry's picture").label("Building Icon"),
         ColumnSpec::new("country", CellKind::Value, "The holder slot of the country whose queue holds the project, at the hour it was first seen: the column a view filters on").label("Country").indexed(),
         ColumnSpec::new("place", CellKind::Text, "The state the project builds in, or the states a railway runs between, named from the recording's own state definitions and localisation").label("Place"),
         ColumnSpec::new("levels", CellKind::Text, "Levels built or repaired out of the levels the project holds, from the recording's counted rises; a range where some completions were not seen, and a plus where earlier work is not known").label("Levels"),
         ColumnSpec::new("factories", CellKind::Value, "Civilian factories on the project while it is in the queue").label("Factories"),
         ColumnSpec::new("status", CellKind::Text, "Building, repairing, waiting, observed, built, repaired, repaired and built, completed, removed or left the queue").label("Status"),
+        ColumnSpec::new("ended", CellKind::Value, "The game hour the project left the queue, else the hour the recording first knew it had; empty while it is in the queue").label("Ended"),
+        ColumnSpec::new("most-factories", CellKind::Value, "The most civilian factories one construction line takes, NProduction.MAX_CIV_FACTORIES_PER_LINE from the recording's own defines, while the project is in the queue; empty for a railway line with no factories, whose most the game does not settle until factories arrive").label("Most Factories"),
+        ColumnSpec::new("cost", CellKind::Value, "The construction cost of one level, or of a railway's whole route (ConstructionProjects.cost over 100,000)").label("Cost"),
+        ColumnSpec::new("construction-output", CellKind::Value, "Construction put into the project's new levels (construction_raw over 100,000), at least that when the recording first read the project after its creation").label("Construction Output"),
+        ColumnSpec::new("repair-output", CellKind::Value, "Construction put into repairing the project's levels (repair_raw over 100,000), at least that when the recording first read the project after its creation; empty when no repair was made or begun").label("Repair Output"),
+        ColumnSpec::new("route-provinces", CellKind::Value, "The provinces a railway line's route runs through, from the construction census; empty for a building").label("Provinces On Route"),
+        ColumnSpec::new("railway-levels", CellKind::Text, "A railway line's level before and after, from the construction census; empty for a building or a level the census did not read").label("Railway Level"),
+        ColumnSpec::new("railway", CellKind::Value, "1 for a railway line, 0 for a building").label("Railway"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -43,6 +51,18 @@ pub const PLACE: usize = 4;
 pub const LEVELS: usize = 5;
 pub const FACTORIES: usize = 6;
 pub const STATUS: usize = 7;
+pub const ENDED: usize = 8;
+pub const MOST_FACTORIES: usize = 9;
+pub const COST: usize = 10;
+pub const CONSTRUCTION_OUTPUT: usize = 11;
+pub const REPAIR_OUTPUT: usize = 12;
+pub const ROUTE_PROVINCES: usize = 13;
+pub const RAILWAY_LEVELS: usize = 14;
+pub const RAILWAY: usize = 15;
+const OUTPUT_DECIMALS: u8 = 5;
+const LINE_ENTRY: &str = "production_building_line_entry";
+const LINE_PICTURE: &str = "picture";
+const OUTPUT_SINCE_READ: &str = "Counted from the hour the recording first read the project";
 
 pub const BUILDING_NOW: &str = "Building";
 pub const REPAIRING: &str = "Repairing";
@@ -65,7 +85,7 @@ const OUT_OF_QUEUE: &str = "No longer in queue";
 const NO_STATUS: &str = "Construction status was not recorded at this hour";
 const UNSEEN_END: &str = "This project ended while construction was not recorded";
 
-const FIELDS: [&str; 18] = [
+const FIELDS: [&str; 29] = [
     "kind",
     "output_alone",
     "country",
@@ -84,6 +104,17 @@ const FIELDS: [&str; 18] = [
     "unaccounted_new",
     "unaccounted_repair",
     "end",
+    "cost",
+    "construction_raw",
+    "repair_raw",
+    "observed_since_creation",
+    "route_provinces",
+    "base_level",
+    "target_level",
+    "end_hour",
+    "end_known_at",
+    "census_read",
+    "first_repair_tick",
 ];
 const PROJECTS: usize = HOLDER_TABLES.len();
 const LEXICAL: usize = PROJECTS + 1;
@@ -147,7 +178,12 @@ fn building_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Op
     };
     Some(match definitions.building(spelling) {
         Ok(Some(building)) => {
-            let art = building.special_icon.as_deref().map_or(Cell::Empty, |sprite| Cell::Art(dataset::art::sprite(sprite, &**spelling)));
+            let strip = || definitions.gui_icon_sprite(LINE_ENTRY, LINE_PICTURE).ok().flatten().filter(|sprite| !sprite.is_empty());
+            let art = match (building.special_icon.as_deref(), building.icon_frame) {
+                (Some(sprite), _) => Cell::Art(dataset::art::sprite(sprite, &**spelling)),
+                (None, Some(frame)) => strip().map_or(Cell::Empty, |sprite| Cell::Art(dataset::art::sprite_frame(&sprite, frame, &**spelling))),
+                (None, None) => Cell::Empty,
+            };
             (Cell::Text(names.text(&building.name_key)), art)
         }
         Ok(None) => (Cell::Text(names.text(spelling)), Cell::Empty),
@@ -195,6 +231,20 @@ fn place_cell(names: &Names, definitions: &Definitions, key: &NameKey) -> Option
     })
 }
 
+fn kept_bound(before: &Cell, now: &Cell) -> Cell {
+    match (before, now) {
+        (Cell::Value(was), Cell::Value(Value::Partial { value, reason, bound })) => match was.measured().filter(|was| was > value) {
+            Some(was) => Cell::Value(Value::partial(was, reason.clone(), *bound)),
+            None => now.clone(),
+        },
+        (Cell::Value(was @ (Value::Known(_) | Value::Partial { .. })), Cell::Empty) => Cell::Value(match was {
+            Value::Known(_) => Value::partial(was.measured().unwrap_or(Fixed::ZERO), reason(OUTPUT_SINCE_READ), widget_data::Bound::AtLeast),
+            _ => was.clone(),
+        }),
+        _ => now.clone(),
+    }
+}
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [building, place] = key?.list() else { return None };
     let (building, art) = building_cells(&facts.names, &facts.definitions, building)?;
@@ -206,7 +256,8 @@ pub struct ConstructionLog {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     holding: Holding,
-    columns: [usize; 18],
+    most_factories: Option<i64>,
+    columns: [usize; 29],
     literal: usize,
     open: Kept<u64, Project>,
     stale: bool,
@@ -221,6 +272,7 @@ impl ConstructionLog {
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
             holding: Holding::default(),
+            most_factories: facts.definitions.define_i32("NProduction", "MAX_CIV_FACTORIES_PER_LINE").ok().filter(|&most| most > 0).map(i64::from),
             columns: FIELDS.map(|name| fold::column(TableId::ConstructionProjects, name)),
             literal: fold::column(TableId::LexicalTokens, "literal"),
             open: Kept::new(),
@@ -322,7 +374,40 @@ impl ConstructionLog {
             (true, Some(count)) => Cell::Int(count),
             (true, None) => Cell::Value(Value::NotRecorded(reason(NO_FACTORIES))),
         };
-        (vec![date, building, art, owner, place, self.levels(rows, row, live), factories, self.status(rows, row)], NameKey::List(vec![building_key, place_key]))
+        let mut cells = vec![date, building, art, owner, place, self.levels(rows, row, live), factories, self.status(rows, row)];
+        cells.extend(self.facts(rows, row, live));
+        (cells, NameKey::List(vec![building_key, place_key]))
+    }
+
+    fn facts(&self, rows: &In<'_>, row: u32, live: bool) -> [Cell; 8] {
+        let n = |field| self.number(rows, field, row);
+        let whole = n(21) == Some(1);
+        let output = |raw: Option<i64>| match raw.and_then(|raw| Fixed::from_i64(raw, OUTPUT_DECIMALS).ok()) {
+            Some(amount) if whole => Cell::Value(Value::known(amount)),
+            Some(amount) => Cell::Value(Value::partial(amount, reason(OUTPUT_SINCE_READ), widget_data::Bound::AtLeast)),
+            None => Cell::Empty,
+        };
+        let railway = n(0) == Some(i64::from(P::RAILWAY));
+        let ended = if live { None } else { n(25).or_else(|| n(26)) };
+        let most = match (live, railway, n(9)) {
+            (false, ..) | (true, true, Some(..=0) | None) => None,
+            _ => self.most_factories,
+        };
+        let census = n(27).is_some();
+        let levels = match (railway && census, n(23), n(24)) {
+            (true, Some(from), Some(to)) => words(&format!("{from} \u{2192} {to}")),
+            _ => Cell::Empty,
+        };
+        [
+            ended.map_or(Cell::Empty, Cell::Int),
+            most.map_or(Cell::Empty, Cell::Int),
+            n(18).and_then(|raw| Fixed::from_i64(raw, OUTPUT_DECIMALS).ok()).map_or(Cell::Empty, |cost| Cell::Value(Value::known(cost))),
+            output(n(19)),
+            output(n(20).filter(|&raw| raw != 0 || n(28).is_some())),
+            n(22).filter(|_| railway && census).map_or(Cell::Empty, Cell::Int),
+            levels,
+            Cell::Int(i64::from(railway)),
+        ]
     }
 
     fn owner(&self, rows: &In<'_>, row: u32) -> (Cell, Option<u64>) {
@@ -345,6 +430,7 @@ impl ConstructionLog {
                 if let Cell::Value(Value::Known(_)) | Cell::Int(_) = project.cells[FACTORIES] {
                     project.cells[FACTORIES] = Cell::Value(Value::NotApplicable(reason(OUT_OF_QUEUE)));
                 }
+                project.cells[MOST_FACTORIES] = Cell::Empty;
                 self.out.amend(Amendment { index: Vec::new(), born, id, cells: project.cells, children: Vec::new() });
             }
             self.out.close(born, id);
@@ -400,7 +486,10 @@ impl Stream for ConstructionLog {
             let id = key as u64;
             match self.open.get(&id) {
                 Some(project) => {
-                    let (cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
+                    let (mut cells, named) = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
+                    for at in [CONSTRUCTION_OUTPUT, REPAIR_OUTPUT] {
+                        cells[at] = kept_bound(&project.cells[at], &cells[at]);
+                    }
                     if cells != project.cells || project.named.as_ref() != Some(&named) {
                         let born = project.born;
                         self.keyed.set(&RowKey::new(id.to_string()), named.clone());

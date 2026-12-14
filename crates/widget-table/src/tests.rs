@@ -5620,6 +5620,27 @@ fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag()
 
 
 #[test]
+fn a_name_column_is_as_wide_as_its_widest_name_however_many_rows_repeat_a_longer_spelling() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(1);
+    let building = t.who("building", "Building").id();
+    let count = t.figure("count", "Count", Format::Integer).id();
+    let art = Art::new("sprite:0/GFX_zq_strip", "zq");
+    for i in 0..200 {
+        t.row(&format!("f{i}")).who(building, Who::named("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}").art(art.clone())).value(count, known(i));
+    }
+    t.row("n").who(building, Who::named("Zeqq Dockyard").art(art)).value(count, known(1));
+    let m = t.build().unwrap().into_model();
+    let st = &kit.styles.table;
+    let l = draw(&kit, &m, None, &TableState::default(), body(1400.0, 300.0)).layout;
+    let col = l.fit.cols.iter().find(|x| x.column == building.index()).unwrap();
+    let name = cx.ty(st.name_font);
+    let widest = cx.text.width("Zeqq Dockyard", &name).max(cx.text.width("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}", &name)) + st.flag_w + st.flag_gap;
+    assert!(col.width - col.lead - col.trail + 0.5 >= widest + st.cell_pad_x + st.cell_pad_x, "the column is {} wide for {widest} of name: each distinct name is measured once, so two hundred repeats of one spelling cannot crowd out another", col.width);
+}
+
+#[test]
 fn a_sparse_table_sizes_its_columns_to_their_content_and_leaves_the_spare_room_after_them() {
     let kit = Kit::new();
     let cx = kit.cx();
