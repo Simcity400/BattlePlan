@@ -147,6 +147,7 @@ pub struct Parent {
     pub hour: Hour,
     pub evidence: Evidence,
     pub carried: bool,
+    pub rereads: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -126,7 +126,8 @@ pub(crate) struct Plan {
 }
 
 fn group_first(placed: &Placed, run: RunId) -> Hour {
-    placed.line.line.stretches.iter().find(|stretch| stretch.run == run).map_or(Hour::MIN, |stretch| stretch.first)
+    let line = &placed.line.line;
+    line.stretches.iter().position(|stretch| stretch.run == run).map_or(Hour::MIN, |index| line.readings_from(index))
 }
 
 fn readable(standing: &Standing, through_dark: bool, held: &TableInfo) -> bool {
@@ -456,11 +457,12 @@ pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, plan: Plan, planes: &[Result<Arc<Pl
         for &index in &walk.stretches {
             let stretch = stretches[index];
             let last = stretch.last.min(at.hour);
-            if stretch.first > last {
+            let first = plan.placed.line.line.readings_from(index);
+            if first > last {
                 continue;
             }
             ctx.admit()?;
-            let born = ctx.inner.source.births(stretch.run, table, stretch.first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
+            let born = ctx.inner.source.births(stretch.run, table, first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
             rows.push((stretch, born));
         }
         return Ok(CarriedAt { at: *at, form: plan.form, carry: plan.carry, standing: plan.standing, note: plan.note, body: Carried::Log { rows } });

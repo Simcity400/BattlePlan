@@ -158,7 +158,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 15,
+    version: 16,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -2084,6 +2084,11 @@ impl Stream for FeedLog {
             self.look.update_parties(parties);
         }
         let events = at.input(OWN);
+        if !events.complete() && self.holding.refused().is_none() && self.joined.is_some_and(|seam| seam.rereads(at.hour)) {
+            self.light(at.hour);
+            self.settle();
+            return;
+        }
         let why = self.holding.refused().map(str::to_owned).or_else(|| (!events.complete()).then(|| events.refused("Events are")));
         if let Some(why) = why {
             self.darken(at.hour, Dark::Blind(Arc::from(why)));
@@ -2232,6 +2237,10 @@ impl Stream for FeedLog {
         self.out.begin(hour);
         self.lose_track(STOPPED);
         true
+    }
+
+    fn takes_up_load_hour(&self) -> bool {
+        self.which == Which::Choices
     }
 
     fn joined(&mut self, seam: dataset::fold::Seam) {

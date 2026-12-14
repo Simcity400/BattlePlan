@@ -16,7 +16,7 @@ use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
     name: "intelligence.operations-log",
-    version: 5,
+    version: 6,
     title: "Espionage operations",
     shape: Shape::Log,
     key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions, amended as its preparation, execution, completion or disappearance is recorded, across a load too by the game's operation id, which the save keeps",
@@ -612,6 +612,10 @@ impl Stream for OperationsLog {
         self.joined = Some(seam);
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -651,9 +655,10 @@ impl Stream for OperationsLog {
         }
         self.out.lit();
         let joined = self.joined.take();
+        let rereads = joined.is_some_and(|seam| seam.rereads(at.hour));
 
         let comps_complete = comps.complete();
-        if !comps_complete {
+        if !comps_complete && !rereads {
             self.comps_complete = false;
             let ids: Vec<u64> = self.open.iter().filter(|(_, ep)| ep.completions_complete).map(|(&op_id, _)| op_id).collect();
             for op_id in ids {
@@ -664,7 +669,7 @@ impl Stream for OperationsLog {
         }
 
         let mut completed_ops: BTreeSet<u64> = BTreeSet::new();
-        if comps_complete {
+        if comps_complete && !rereads {
             let mut comp_rows = if !self.comps_complete || comps.whole || comps.moved { comps.rows() } else { comps.touched() };
             self.comps_complete = true;
             comp_rows.sort_unstable_by_key(|&(_, key)| key);

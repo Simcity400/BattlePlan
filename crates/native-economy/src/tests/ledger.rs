@@ -330,3 +330,43 @@ fn a_contract_open_at_a_load_goes_on_in_its_own_occurrence_when_the_loaded_game_
         want.cells[ledger::STATUS]
     );
 }
+
+#[test]
+fn a_session_that_read_its_parents_last_hour_again_takes_up_the_parents_events_of_that_hour() {
+    let recording = dataset::testing::recording_runs(&[(0, 5), (4, 4)], |synthetic, run, ordinal| {
+        let hour = ordinal + if run == 0 { 0 } else { 4 };
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
+        snapshot(synthetic, TableId::MarketContractTerms, &if hour >= 1 { vec![terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[])] } else { Vec::new() });
+        let h = i32::try_from(hour).unwrap();
+        let sale = |id, kind| event(id, h, SALE, KRR, MNN, kind);
+        if run == 1 && hour == 4 {
+            synthetic.unavailable_unwritten(&[TableId::MarketEvents], b"event ledger first/branch/recovery interval is partial").expect("the partial interval is written");
+            return;
+        }
+        let events = match hour {
+            1 => vec![sale(1, 11)],
+            4 => vec![MarketEventRow { variant: SUFFIXED, amount_raw: 100_000, ..sale(2, 20) }],
+            5 => vec![MarketEventRow { variant: SUFFIXED, amount_raw: 50_000, ..sale(3, 20) }],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::MarketEvents, &events);
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 4), (1, 5, 7)], span: Span::new(0, 7).unwrap(), witnessed: Default::default() };
+    let mut baked = dataset_fixtures::log_across_a_reread(&campaign, Registration::Stream(&DATASET), &instance(), (0, 0), (1, 4, 7));
+    let page = baked.page(7, all());
+    assert!(page.gaps.is_empty(), "the hour the session read again is no gap: {:?}", page.gaps);
+    assert_eq!(page.total, 1, "the contract goes on in its own occurrence");
+    let sale = &page.rows[0].occurrence;
+    let paused = format!("Deliveries and payments may be missed while the game was paused on {}", widget_data::date::format_day(4));
+    assert!(
+        matches!(value(&sale.cells[ledger::DELIVERED]), Value::Partial { value, bound: Bound::AtLeast, reason } if *value == Fixed::from_i64(150_000, 5).unwrap() && reason.as_str() == paused),
+        "the parent's delivery in the hour of the load and the session's after it, each once, bounded only by what was done while paused there: {:?}",
+        sale.cells[ledger::DELIVERED]
+    );
+    assert_eq!(named(&sale.cells[ledger::STATUS]), Some(ledger::CONTRACT_STARTED));
+}

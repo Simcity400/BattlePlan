@@ -1,4 +1,4 @@
-use recording_format::{Field, OwnedCell, RecordingFile, RunDir, scan};
+use recording_format::{Field, OwnedCell, RecordingFile, RunDir, RunStart, scan};
 use replay_columnar::store::Store;
 use replay_data::rows::{ClockRow, TableId};
 use replay_data::{BranchId, Hour};
@@ -156,6 +156,32 @@ impl Extent {
     }
 }
 
+pub struct Rereading {
+    pub parent_through: Hour,
+    pub join_hour: Hour,
+    pub first: Hour,
+    pub loaded: Option<Hour>,
+}
+
+impl Rereading {
+    pub fn of(parent: &RunDir, child: &RunStart, join_hour: Hour) -> Self {
+        Self { parent_through: parent.through, join_hour, first: child.first, loaded: child.loaded }
+    }
+
+    pub fn possible(&self) -> bool {
+        self.first == self.join_hour && self.parent_through == self.first && self.loaded.is_none_or(|hour| hour == self.first)
+    }
+
+    pub fn confirmed(&self, parent: Option<&Counters>, child: Option<&Counters>) -> bool {
+        self.possible() && parent.zip(child).is_some_and(|(parent, child)| follows(parent, child))
+    }
+}
+
+pub fn rereads(file: &RecordingFile, parent: &RunDir, child: &RunDir, join_hour: Hour) -> bool {
+    let rereading = Rereading::of(parent, &child.start, join_hour);
+    rereading.possible() && rereading.confirmed(run_counters(file, parent, join_hour).as_ref(), run_counters(file, child, join_hour).as_ref())
+}
+
 pub fn join_hour(start: &BranchStart, first_recorded: Hour) -> Hour {
     start.loaded_hour.filter(|hour| *hour < first_recorded).map_or(first_recorded, |hour| hour + 1)
 }
@@ -284,7 +310,7 @@ pub fn found_link(
 
 #[cfg(test)]
 mod tests {
-    use super::{ClockRow, Counters, Field, RecordingFile, TableId, Verdict, clock_column, counters, run_counters, verdict};
+    use super::{ClockRow, Counters, Field, RecordingFile, Rereading, TableId, Verdict, clock_column, counters, run_counters, verdict};
     use recording_format::{Cell, Class, ColumnKind, FileWriter, Refresh, RunId, RunStart, StartReason, TableSpec};
     use std::sync::Arc;
 
@@ -307,6 +333,19 @@ mod tests {
         assert_eq!(verdict(&unread, &clock(1, 1)), Verdict::Unknown);
         unread[3] = Some(5);
         assert_eq!(verdict(&unread, &clock(4, 1)), Verdict::Contradicts);
+    }
+
+    #[test]
+    fn a_session_reads_its_parents_hour_again_only_from_a_save_of_the_last_hour_the_parent_read() {
+        let at = |parent_through, first, loaded| Rereading { parent_through, join_hour: 10, first, loaded };
+        let read = clock(100, 5);
+        assert!(at(10, 10, None).confirmed(Some(&read), Some(&clock(104, 9))), "a session begun from the save of the parent's last hour");
+        assert!(at(10, 10, Some(10)).possible(), "a load witnessed at that same hour");
+        assert!(!at(12, 10, None).possible(), "a parent that read later hours may have saved before its read of the join hour");
+        assert!(!at(10, 10, Some(9)).possible(), "a load of the hour before joins the hour after it, which the parent played in another history");
+        assert!(!at(10, 11, None).possible(), "a session begun after the join hour read no copy of it");
+        assert!(!at(10, 10, None).confirmed(Some(&read), Some(&clock(99, 9))), "a counter behind the parent's reading shows the save came before it");
+        assert!(!at(10, 10, None).confirmed(Some(&read), None), "an unread clock confirms nothing");
     }
 
     #[test]

@@ -304,6 +304,12 @@ impl LogWriter {
         self.inherit = Some(Inherit { given, parent: ParentLog::Recording(read_at), amended: BTreeMap::new() });
     }
 
+    pub(crate) fn handed_through(&mut self, read: Hour) {
+        if let Some(inherit) = &mut self.inherit {
+            inherit.given.read = read;
+        }
+    }
+
     pub(crate) fn inherit_known(&mut self, parent: RunId, read: Hour, table: u32, known: KnownLogs) {
         self.inherit = Some(Inherit { given: Inherited { parent, read, form: FormId(0), table }, parent: ParentLog::Known(known), amended: BTreeMap::new() });
     }

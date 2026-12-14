@@ -12100,6 +12100,7 @@ dependencies = [
 name = "recording"
 version = "0.1.0"
 dependencies = [
+ "branch-links",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-regions",

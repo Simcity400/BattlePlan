@@ -17,7 +17,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 6,
+    version: 7,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events",
@@ -936,6 +936,10 @@ impl Stream for Ledger {
         self.joined = Some(seam);
     }
 
+    fn takes_up_load_hour(&self) -> bool {
+        true
+    }
+
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
     }
@@ -955,14 +959,15 @@ impl Stream for Ledger {
         self.designs.changes(at, changed);
         let events = at.input(OWN);
         let terms = at.input(OWN + 1);
-        if !events.complete() {
+        let rereads = self.joined.is_some_and(|seam| seam.rereads(at.hour));
+        if !events.complete() && !rereads {
             let why = events.refused("Market events are");
             self.darken(at.hour, Dark::Blind(Arc::from(why)));
             self.settle();
             return;
         }
         self.light(at.hour);
-        let mut rows = if events.whole { events.rows() } else { events.touched() };
+        let mut rows = if rereads { Vec::new() } else if events.whole { events.rows() } else { events.touched() };
         rows.sort_unstable_by_key(|&(_, key)| key);
         for (slot, _) in rows {
             if let Some(event) = self.read(&events, slot) {

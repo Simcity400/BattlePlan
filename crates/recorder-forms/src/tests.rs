@@ -3005,7 +3005,7 @@ fn air_losses_taken(writing: &Writing<'_>) -> Cell {
 }
 
 #[test]
-fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty_at_a_load() {
+fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty_at_a_load_and_the_carried_logs() {
     let facts = Facts::default();
     let taking: BTreeSet<&str> = crate::registrations()
         .filter(|registration| crate::instances(registration.descriptor()).iter().any(|instance| Folding::open(*registration, instance, &facts).takes_up_load_hour()))
@@ -3015,14 +3015,19 @@ fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty
         "air.bombing",
         "air.bombing-totals",
         "air.losses",
+        "economy.market-ledger",
+        "intelligence.operations-log",
+        "intelligence.raid-log",
         "land.leader-career",
         "land.leader-choices",
         "land.losses-months",
         "naval.losses",
         "naval.refit-history",
         "naval.sunk-classes",
+        "politics.event-choices",
         "politics.power-spending",
         "production.construction",
+        "production.construction-log",
         "production.conversions",
         "production.lines",
         "production.losses",
@@ -3034,7 +3039,7 @@ fn the_folds_that_take_up_the_hour_of_a_load_are_those_whose_ledgers_start_empty
         "production.spending-months",
         "wars.scoreboard",
     ]);
-    assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and so does the army losses' month so far, which carries the month's unplayed hours across it; no other fold that reads its ledger again does");
+    assert_eq!(taking, want, "every fold summing a ledger the collector starts empty at a load takes up the parent's reading of the hour of the load, and so does the army losses' month so far, which carries the month's unplayed hours across it, and every carried log, whose rows born in that hour are on the line; no other fold that reads its ledger again does");
 }
 
 #[test]

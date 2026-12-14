@@ -253,6 +253,7 @@ impl Recorded {
 pub(crate) struct AtLoad {
     fold: Folding,
     parent: branch_links::Counters,
+    hour: Hour,
 }
 
 pub struct RecordedForms {
@@ -464,9 +465,9 @@ impl RecordedForms {
         }
     }
 
-    pub(crate) fn prepare_at_load(dataset: &Recorded, (file, parent): (&RecordingFile, &Replayer), first: Hour, read: Hour, facts: &Facts) -> Option<AtLoad> {
-        let through = parent.dir().through;
-        if through != first || read == first || !dataset.fold.takes_up_load_hour() {
+    pub(crate) fn prepare_at_load(dataset: &Recorded, (file, parent): (&RecordingFile, &Replayer), rereading: &branch_links::Rereading, facts: &Facts) -> Option<AtLoad> {
+        let (through, first) = (rereading.parent_through, rereading.first);
+        if !rereading.possible() || !dataset.fold.takes_up_load_hour() {
             return None;
         }
         let counters = branch_links::run_counters(file, parent.dir(), first)?;
@@ -480,7 +481,7 @@ impl RecordedForms {
             }
         }
         fold.joined(dataset::fold::Seam { last: through, first, handed: hour });
-        Some(AtLoad { fold, parent: counters })
+        Some(AtLoad { fold, parent: counters, hour })
     }
 
     pub(crate) fn take_up_at_load(dataset: &mut Recorded, seen: Option<branch_links::Counters>) {
@@ -488,6 +489,9 @@ impl RecordedForms {
             && seen.is_some_and(|seen| branch_links::follows(&at.parent, &seen))
         {
             dataset.fold = at.fold;
+            if let Writer::Log(log) = &mut dataset.writer {
+                log.handed_through(at.hour);
+            }
         }
     }
 
@@ -500,9 +504,10 @@ impl RecordedForms {
         }
     }
 
-    fn join_parent(dataset: &mut Recorded, (file, parent): (&RecordingFile, &Replayer), first: Hour, read: Hour, facts: &Facts) {
+    fn join_parent(dataset: &mut Recorded, (file, parent): (&RecordingFile, &Replayer), rereading: &branch_links::Rereading, read: Hour, facts: &Facts) {
+        let first = rereading.first;
         dataset.fold.joined(dataset::fold::Seam { last: parent.dir().through, first, handed: read });
-        dataset.at_load = Self::prepare_at_load(dataset, (file, parent), first, read, facts);
+        dataset.at_load = Self::prepare_at_load(dataset, (file, parent), rereading, facts);
         for hour in carry::gaps(read, first) {
             dataset.fold.gap(hour);
         }
@@ -1007,7 +1012,7 @@ impl Forms for RecordedForms {
                     for &idx in &carried_indices {
                         if let Some(Ok(read)) = outcomes[idx] {
                             let dataset = &mut self.datasets[idx];
-                            Self::join_parent(dataset, (file, &parent), begin.start.first, read, facts);
+                            Self::join_parent(dataset, (file, &parent), &branch_links::Rereading::of(parent.dir(), begin.start, join.hour), read, facts);
                             if let Some(series_name) = Self::series_name(dataset) {
                                 series_asks.push((idx, series_name, read));
                             } else if let Err(why) = Self::inherit_non_series(dataset, tables, (file, &parent), join, read, begin.start.first) {

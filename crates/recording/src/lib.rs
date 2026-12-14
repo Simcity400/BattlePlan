@@ -101,6 +101,24 @@ pub struct Join {
     pub parent: RunId,
     pub child: RunId,
     pub carried: bool,
+    pub rereads: bool,
+}
+
+impl Line {
+    pub fn readings_from(&self, index: usize) -> Hour {
+        let stretch = self.stretches[index];
+        self.joins.iter().find(|join| join.rereads && join.child == stretch.run && join.first_of_child() == stretch.first).map_or(stretch.first, |join| join.hour)
+    }
+}
+
+impl Join {
+    pub fn last_of_parent(&self) -> Hour {
+        if self.rereads { self.hour } else { self.hour.saturating_sub(1) }
+    }
+
+    pub fn first_of_child(&self) -> Hour {
+        if self.rereads { self.hour.saturating_add(1) } else { self.hour }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

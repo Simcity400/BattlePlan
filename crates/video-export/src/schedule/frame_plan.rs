@@ -1686,7 +1686,7 @@ mod tests {
         let joins: Vec<Join> = stretches
             .windows(2)
             .filter(|pair| pair[0].run != pair[1].run)
-            .map(|pair| Join { hour: pair[1].first, parent: pair[0].run, child: pair[1].run, carried: false })
+            .map(|pair| Join { hour: pair[1].first, parent: pair[0].run, child: pair[1].run, carried: false, rereads: false })
             .collect();
         Line { id: LineId(id), stretches: stretches.into(), joins: joins.into() }
     }

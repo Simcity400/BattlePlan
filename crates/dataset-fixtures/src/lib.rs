@@ -358,6 +358,35 @@ pub fn log(campaign: &Campaign, registration: Registration, instance: &Instance)
     Log(Streams::new(campaign, registration, instance, Kind::Log))
 }
 
+pub fn log_across_a_reread(campaign: &Campaign, registration: Registration, instance: &Instance, (parent, first): (u32, i32), (child, load, last): (u32, i32, i32)) -> Log {
+    assert_eq!(registration.streams(), Some(Kind::Log));
+    let chunks = dataset::chunks(campaign.span);
+    let mut hours: Vec<Entries> = vec![Vec::new(); chunks.len()];
+    let identities = &campaign.facts.identities;
+    let mut fed = |fold: &mut feed::Folding, run: u32, from: i32, through: i32, hours: &mut Vec<Entries>| {
+        let mut holders = dataset::fold::Holders::default();
+        let mut cursor = campaign.recording.cursor(run, registration.inputs());
+        for hour in from..=through {
+            fold.fed(&cursor.at(hour, hour == from), &mut holders, registration, identities, hour);
+            let index = chunks.partition_point(|chunk| chunk.last() < hour);
+            let bytes = fold.stream_bytes(hour == chunks[index].first());
+            if run == parent || hour != load {
+                hours[index].push((hour, bytes));
+            }
+        }
+    };
+    let mut parent_fold = feed::Folding::open(registration, instance, campaign);
+    fed(&mut parent_fold, parent, first, load, &mut hours);
+    let mut records = Vec::new();
+    assert!(parent_fold.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{instance} hands its state over whole");
+    let mut fold = feed::Folding::open(registration, instance, campaign);
+    fold.import(&records).unwrap_or_else(|why| panic!("{instance} takes the hand-over: {why}"));
+    fold.joined(dataset::fold::Seam { last: load, first: load, handed: load });
+    fed(&mut fold, child, load, last, &mut hours);
+    let levels = chunks.iter().zip(&hours).map(|(&chunk, entries)| dataset::log::build(chunk, entries).expect("fixture log")).collect();
+    Log(Streams { chunks, hours, levels })
+}
+
 struct Lcg(u64);
 
 impl Lcg {
