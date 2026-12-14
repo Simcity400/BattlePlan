@@ -2061,6 +2061,7 @@ struct Families {
     shared: Vec<bool>,
     printed: Vec<String>,
     columns: usize,
+    name: Option<usize>,
 }
 
 impl Families {
@@ -2103,7 +2104,8 @@ impl Families {
                 }
             }
         }
-        Self { parent, kids, shown, shared, printed, columns }
+        let name = (crate::model::INFO + 1..columns).find(|&column| matches!(model.look(column).kind, Kind::Who | Kind::Text));
+        Self { parent, kids, shown, shared, printed, columns, name }
     }
 
     fn repeats(&self, model: &TableModel, row: usize, column: usize) -> bool {
@@ -2113,7 +2115,7 @@ impl Families {
         }
         let said = |row: usize| self.printed[row * self.columns + column].as_str();
         let filler = |text: &str| text.is_empty() || text == crate::facts::NONE || text == "\u{2014}";
-        let named = model.look(column).kind == Kind::Text && column != crate::model::INFO + 1 && said(row) == self.printed[row * self.columns + crate::model::INFO + 1];
+        let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.printed[row * self.columns + name]);
         let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
         self.shared[p * self.columns + column] || (filler(said(row)) && !filler(said(p))) || (!cell.applies() && above.applies()) || named
     }
@@ -2219,7 +2221,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let placed = cells::place(&mut cc);
     let CellCx { mut marks, mut areas, partial, .. } = cc;
-    if !tree_cell && g.families.repeats(model, row, c.column) {
+    if (!tree_cell || r.open.is_none()) && g.families.repeats(model, row, c.column) {
         marks.retain(Mark::is_shown);
     }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));

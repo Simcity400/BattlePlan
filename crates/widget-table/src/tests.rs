@@ -1981,6 +1981,19 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     assert!(cell("g1", last.index()).is_some_and(|marks| marks > 0), "but keeps one that tells it from its siblings, even where it equals its parent's");
     assert!(cell("g1", held.index()).is_some_and(|marks| marks > 0), "and draws the facts it adds");
 
+    let mut t = TableBuilder::log(60_759_360, None);
+    let date = t.date("date", "Date").id();
+    let name = t.text("decision", "Decision").id();
+    let status = t.text("status", "Status").id();
+    t.row("d").at(date, 60_759_300).label(name, "Trade ball bearings").label(status, "Taken").branch();
+    t.row("d/1").at(date, 60_759_300).label(name, "Cancellation effect").label(status, "Cancellation effect").parent("d");
+    let log = t.build().unwrap().into_model();
+    let d = draw(&kit, &log, None, &TableState { open: std::sync::Arc::new([(RowKey::from("d"), true)].into_iter().collect()), ..TableState::default() }, page);
+    let drawn = |key: &str, column: usize| d.layout.placed(&RowKey::from(key)).unwrap().outs.iter().find(|o| o.column == column).map(|o| o.marks.iter().filter(|m| !m.is_shown()).count());
+    assert_eq!(drawn("d/1", date.index()), Some(0), "a log's child repeats no date it shares with its event, though the date leads the row");
+    assert_eq!(drawn("d/1", status.index()), Some(0), "nor a word its own name already says");
+    assert!(drawn("d/1", name.index()).is_some_and(|marks| marks > 0), "and keeps its name");
+
     let mut t = TableBuilder::new(10);
     let name = t.text("name", "Spent On").id();
     let spent = t.figure("spent", "Spent", Format::Integer).id();
