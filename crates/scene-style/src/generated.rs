@@ -1181,13 +1181,11 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "heatMatrix.selectedEdgeMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatMatrix.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
-        Pairing { name: "heatMatrix.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.emptyMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatMatrix.ownMark", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatMatrix.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "heatLanes.nameInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "heatLanes.mutedInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
-        Pairing { name: "heatLanes.hoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "meter.partialMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.track", ink: Ink::Role(ColourRole::DataTrack), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "meter.thresholdTick", ink: Ink::Role(ColourRole::TextTertiary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
@@ -3465,7 +3463,6 @@ pub struct TableStyle {
     pub share_track_width: f32,
     pub share_figure_slot: f32,
     pub two_way_slot: f32,
-    pub two_way_bar_height: f32,
     pub track_width: f32,
     pub track_min_width: f32,
     pub track_height: f32,
@@ -3607,7 +3604,6 @@ impl TableStyle {
         share_track_width: 56.0,
         share_figure_slot: 52.0,
         two_way_slot: 72.0,
-        two_way_bar_height: 12.0,
         track_width: 56.0,
         track_min_width: 24.0,
         track_height: 4.0,
@@ -3749,7 +3745,6 @@ impl TableStyle {
             share_track_width: scale.px(d.share_track_width),
             share_figure_slot: scale.px(d.share_figure_slot),
             two_way_slot: scale.px(d.two_way_slot),
-            two_way_bar_height: scale.px(d.two_way_bar_height),
             track_width: scale.px(d.track_width),
             track_min_width: scale.px(d.track_min_width),
             track_height: scale.px(d.track_height),
@@ -3823,7 +3818,7 @@ impl TableStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("table", &["rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarMinWidth", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "twoWayBarHeight", "trackWidth", "trackMinWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarMark", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
+        let t = r.family("table", &["rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarMinWidth", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "trackWidth", "trackMinWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarMark", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
         Ok(Self {
             row_height: t.density("rowHeight")?,
             column_head_height: t.real("columnHeadHeight")?,
@@ -3893,7 +3888,6 @@ impl TableStyle {
             share_track_width: t.real("shareTrackWidth")?,
             share_figure_slot: t.real("shareFigureSlot")?,
             two_way_slot: t.real("twoWaySlot")?,
-            two_way_bar_height: t.real("twoWayBarHeight")?,
             track_width: t.real("trackWidth")?,
             track_min_width: t.real("trackMinWidth")?,
             track_height: t.real("trackHeight")?,
@@ -5530,7 +5524,6 @@ pub struct HeatMatrixStyle {
     pub cell_text_min_width: f32,
     pub cell_text_min_height: f32,
     pub cell_font_min_height: f32,
-    pub hover_mark_opacity: f32,
     pub name_font: TypeRole,
     pub head_font: TypeRole,
     pub cell_font: TypeRole,
@@ -5545,7 +5538,6 @@ pub struct HeatMatrixStyle {
     pub muted_ink: ColourRole,
     pub fill_ink_dark: ColourRole,
     pub fill_ink_light: ColourRole,
-    pub hover_mark: ColourRole,
     pub track_ground: ColourRole,
     pub empty_mark: ColourRole,
     pub blank_ground: ColourRole,
@@ -5588,7 +5580,6 @@ impl HeatMatrixStyle {
         cell_text_min_width: 12.0,
         cell_text_min_height: 10.0,
         cell_font_min_height: 20.0,
-        hover_mark_opacity: 1.0,
         name_font: TypeRole::Ui,
         head_font: TypeRole::Key,
         cell_font: TypeRole::LabelStrong,
@@ -5603,7 +5594,6 @@ impl HeatMatrixStyle {
         muted_ink: ColourRole::TextSecondary,
         fill_ink_dark: ColourRole::FillInkDark,
         fill_ink_light: ColourRole::FillInkLight,
-        hover_mark: ColourRole::TextPrimary,
         track_ground: ColourRole::BarTrack,
         empty_mark: ColourRole::TextTertiary,
         blank_ground: ColourRole::Grid,
@@ -5646,7 +5636,6 @@ impl HeatMatrixStyle {
             cell_text_min_width: scale.px(d.cell_text_min_width),
             cell_text_min_height: scale.px(d.cell_text_min_height),
             cell_font_min_height: scale.px(d.cell_font_min_height),
-            hover_mark_opacity: d.hover_mark_opacity,
             name_font: d.name_font,
             head_font: d.head_font,
             cell_font: d.cell_font,
@@ -5661,7 +5650,6 @@ impl HeatMatrixStyle {
             muted_ink: d.muted_ink,
             fill_ink_dark: d.fill_ink_dark,
             fill_ink_light: d.fill_ink_light,
-            hover_mark: d.hover_mark,
             track_ground: d.track_ground,
             empty_mark: d.empty_mark,
             blank_ground: d.blank_ground,
@@ -5671,7 +5659,7 @@ impl HeatMatrixStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "squareLeastCount", "rampMidWidth", "ownDot", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "hoverMarkOpacity", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "marginRule", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "hoverMark", "trackGround", "emptyMark", "blankGround", "ownMark", "partialMark"])?;
+        let t = r.family("heatMatrix", &["wideMin", "mediumMin", "compressedMin", "nameWidth", "nameWidthMedium", "nameWidthCompressed", "nameWidthTiny", "nameGrowWidth", "cellMax", "cellGrowMax", "rowHeight", "cellGap", "cellRadius", "columnHeadHeight", "flagMinWidth", "legendRampRadius", "legendStepWidth", "pad", "flagW", "flagH", "flagGap", "headGap", "marginGap", "marginMaxWidth", "figureDigits", "squareLeastCount", "rampMidWidth", "ownDot", "hoverStroke", "cellTextPad", "cellTextMinWidth", "cellTextMinHeight", "cellFontMinHeight", "nameFont", "headFont", "cellFont", "cellCompactFont", "marginFont", "hoverBand", "selectedBand", "selectedEdge", "marginRule", "selectedEdgeMark", "nameInk", "mutedInk", "fillInkDark", "fillInkLight", "trackGround", "emptyMark", "blankGround", "ownMark", "partialMark"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5706,7 +5694,6 @@ impl HeatMatrixStyle {
             cell_text_min_width: t.real("cellTextMinWidth")?,
             cell_text_min_height: t.real("cellTextMinHeight")?,
             cell_font_min_height: t.real("cellFontMinHeight")?,
-            hover_mark_opacity: t.real("hoverMarkOpacity")?,
             name_font: t.role("nameFont", &TypeRole::ALL, TypeRole::name)?,
             head_font: t.role("headFont", &TypeRole::ALL, TypeRole::name)?,
             cell_font: t.role("cellFont", &TypeRole::ALL, TypeRole::name)?,
@@ -5721,7 +5708,6 @@ impl HeatMatrixStyle {
             muted_ink: t.colour("mutedInk")?,
             fill_ink_dark: t.colour("fillInkDark")?,
             fill_ink_light: t.colour("fillInkLight")?,
-            hover_mark: t.colour("hoverMark")?,
             track_ground: t.colour("trackGround")?,
             empty_mark: t.colour("emptyMark")?,
             blank_ground: t.colour("blankGround")?,
@@ -5756,7 +5742,6 @@ pub struct HeatLanesStyle {
     pub playhead_width: f32,
     pub hover_stroke: f32,
     pub legend_step_width: f32,
-    pub hover_mark_opacity: f32,
     pub score_column: f32,
     pub score_column_gap: f32,
     pub score_min: f32,
@@ -5766,7 +5751,6 @@ pub struct HeatLanesStyle {
     pub hover_band: ColourRole,
     pub name_ink: ColourRole,
     pub muted_ink: ColourRole,
-    pub hover_mark: ColourRole,
     pub track_ground: ColourRole,
     pub axis_rule: ColourRole,
     pub grid_rule: ColourRole,
@@ -5797,7 +5781,6 @@ impl HeatLanesStyle {
         playhead_width: 1.0,
         hover_stroke: 1.5,
         legend_step_width: 14.0,
-        hover_mark_opacity: 1.0,
         score_column: 3.0,
         score_column_gap: 1.0,
         score_min: 48.0,
@@ -5807,7 +5790,6 @@ impl HeatLanesStyle {
         hover_band: ColourRole::RowHover,
         name_ink: ColourRole::TextPrimary,
         muted_ink: ColourRole::TextSecondary,
-        hover_mark: ColourRole::TextPrimary,
         track_ground: ColourRole::BarTrack,
         axis_rule: ColourRole::Hairline,
         grid_rule: ColourRole::Grid,
@@ -5838,7 +5820,6 @@ impl HeatLanesStyle {
             playhead_width: scale.px(d.playhead_width),
             hover_stroke: scale.px(d.hover_stroke),
             legend_step_width: scale.px(d.legend_step_width),
-            hover_mark_opacity: d.hover_mark_opacity,
             score_column: scale.px(d.score_column),
             score_column_gap: scale.px(d.score_column_gap),
             score_min: scale.px(d.score_min),
@@ -5848,7 +5829,6 @@ impl HeatLanesStyle {
             hover_band: d.hover_band,
             name_ink: d.name_ink,
             muted_ink: d.muted_ink,
-            hover_mark: d.hover_mark,
             track_ground: d.track_ground,
             axis_rule: d.axis_rule,
             grid_rule: d.grid_rule,
@@ -5856,7 +5836,7 @@ impl HeatLanesStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("heatLanes", &["wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "trackInset", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "hoverMarkOpacity", "scoreColumn", "scoreColumnGap", "scoreMin", "tipLaneCount", "crosshair", "playheadRule", "hoverBand", "nameInk", "mutedInk", "hoverMark", "trackGround", "axisRule", "gridRule"])?;
+        let t = r.family("heatLanes", &["wideMin", "mediumMin", "compressedMin", "labelHeight", "removeSize", "leadFloorOpacity", "statusWarnRatio", "rowHeight", "rowGap", "tileRadius", "axisHeight", "legendRampRadius", "pad", "plotTopPad", "rowMin", "trackInset", "flagW", "flagH", "flagGap", "sectionHeight", "playheadWidth", "hoverStroke", "legendStepWidth", "scoreColumn", "scoreColumnGap", "scoreMin", "tipLaneCount", "crosshair", "playheadRule", "hoverBand", "nameInk", "mutedInk", "trackGround", "axisRule", "gridRule"])?;
         Ok(Self {
             wide_min: t.real("wideMin")?,
             medium_min: t.real("mediumMin")?,
@@ -5881,7 +5861,6 @@ impl HeatLanesStyle {
             playhead_width: t.real("playheadWidth")?,
             hover_stroke: t.real("hoverStroke")?,
             legend_step_width: t.real("legendStepWidth")?,
-            hover_mark_opacity: t.real("hoverMarkOpacity")?,
             score_column: t.real("scoreColumn")?,
             score_column_gap: t.real("scoreColumnGap")?,
             score_min: t.real("scoreMin")?,
@@ -5891,7 +5870,6 @@ impl HeatLanesStyle {
             hover_band: t.colour("hoverBand")?,
             name_ink: t.colour("nameInk")?,
             muted_ink: t.colour("mutedInk")?,
-            hover_mark: t.colour("hoverMark")?,
             track_ground: t.colour("trackGround")?,
             axis_rule: t.colour("axisRule")?,
             grid_rule: t.colour("gridRule")?,

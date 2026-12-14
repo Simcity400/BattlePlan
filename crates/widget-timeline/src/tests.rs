@@ -1270,6 +1270,17 @@ fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
     let run = d.layout.hit_rects().into_iter().find_map(|(t, _)| matches!(t, TimelineTarget::Run(..)).then_some(t)).expect("the run is a target");
     let card = crate::tooltip(&m, &d.layout, &run).unwrap();
     assert!(card.lines().iter().all(|r| r.value.printed().0 != "Active since 22 May 1940"), "and a run's card in the lane does not repeat it either: {:?}", card.lines());
+
+    let (start, end) = (FIRST + 120 * DAY, FIRST + 146 * DAY);
+    let dates = format!("{} \u{2013} {}", widget_core::date::format_day(start), widget_core::date::format_day(end - 1));
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("cw", text("Congo-Stanleyville")).pair(text("Belgian Congo"), None).sub(text(&dates)).outcome(text("Ended without annexation of either side"));
+    b.run("cw", "r", start, Some(end)).paint(Paint::Series(1));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 720.0, 200.0);
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
+    let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+    assert!(tip.title_seen && !said.contains(&dates) && tip.heading().1.is_none(), "a pair drawn whole beside its dates is neither titled nor dated again, though its outcome is cut: {:?} {said:?}", tip.heading());
 }
 
 #[test]
@@ -2074,8 +2085,8 @@ fn an_event_is_a_diamond_the_axis_starts_just_before_the_first_bar_and_a_tone_li
     assert_eq!(war.points.len(), 1, "the capitulation is one diamond on the war's row");
     assert!(matches!(war.points[0].marks.as_slice(), [Mark::Own(Some(TimelineTarget::Run(..))), Mark::Diamond { .. }]), "the diamond is the event's own hit");
     let rule = war.live.iter().find_map(|mk| if let Mark::Rect { ink, rect, .. } = mk { Some((*ink, rect.from.height())) } else { None }).unwrap();
-    assert_ne!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's bar is a neutral rule, never its lead's colour");
-    assert!(rule.1 < kit.styles.timeline.bar_height);
+    assert_eq!(rule.0, Paint::Series(0).resolve(&kit.tokens), "a group's painted run keeps its colour");
+    assert!(rule.1 < kit.styles.timeline.bar_height, "and draws as a rule thinner than a lane's bar");
     let member = d.layout.placed(&RowKey::from("member")).unwrap();
     let ink = member.live.iter().find_map(|mk| if let Mark::Rect { ink, .. } = mk { Some(*ink) } else { None }).unwrap();
     assert!(ink.a() < Paint::Series(0).resolve(&kit.tokens).a(), "a light tone draws an open run lighter");

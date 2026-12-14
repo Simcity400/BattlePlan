@@ -100,8 +100,8 @@ fn row(k: &str) -> Piece {
 }
 
 fn path_said(p: &Panel<Breakdown>) -> Option<String> {
-    let foot = p.body_rect().map_or(0.0, |b| b.centre().y);
-    p.semantics().into_iter().filter(|n| n.bounds.y0 > foot).filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
+    let below_header = p.body_rect().map_or(0.0, |b| b.y0);
+    p.semantics().into_iter().filter(|n| n.bounds.y0 >= below_header).filter_map(|n| n.value.map(|v| v.printed)).find(|v| v.contains('\u{203a}'))
 }
 
 #[test]
@@ -602,16 +602,26 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
 fn a_part_whose_split_is_not_recorded_says_so_on_its_card_rather_than_repeating_its_figure() {
     let kit = Kit::new();
     let why = "This recording holds no split of these factories by line";
-    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
-    b.unit("Factory-Days").whole(known(203_302));
-    b.part("build", plain("Construction"), known(122_412));
-    b.child("build", "unsplit", Who::unpainted(TextValue::NotRecorded(reason(why))), known(122_412));
-    b.part("trade", plain("Trade Imports"), known(80_890));
-    let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
-    let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
-    let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
-    assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded(reason(why)))), "the card says the part's breakdown is not recorded, with why: {said:?}");
-    assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "and repeats no figure its row shows: {:?}", tip.lines());
+    let make = |detail: bool| {
+        let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+        b.unit("Factory-Days").whole(known(203_302));
+        b.part("build", plain("Construction"), known(122_412));
+        b.child("build", "unsplit", Who::unpainted(TextValue::NotRecorded(reason(why))), known(122_412));
+        b.part("trade", plain("Trade Imports"), known(80_890));
+        if detail {
+            b.detail(Some("build"), Detail::Pair(Pair { left: "New".into(), right: "Repairs".into(), taken: known(100_000), dealt: known(22_412) }));
+        }
+        b.build().unwrap()
+    };
+    for (detail, size) in [(false, (640.0, 320.0)), (false, (1600.0, 900.0)), (true, (640.0, 320.0)), (true, (1600.0, 900.0))] {
+        let p = panel(&kit, make(detail), size);
+        let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
+        let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
+        assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded(reason(why)))), "{size:?}, detail {detail}: the card says the part's breakdown is not recorded, with why: {said:?}");
+        assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "{size:?}, detail {detail}: and repeats no figure its row shows: {:?}", tip.lines());
+        let build = p.layout().unwrap().level.parts.iter().find(|s| s.row.is_some_and(|i| p.model().unwrap().rows.rows()[i].key.as_str() == "build")).cloned().expect("Construction");
+        assert!(!build.open && build.own.is_empty(), "{size:?}, detail {detail}: a part whose one part is its whole opens on nothing that would repeat its amount and share: {:?}", build.own.iter().map(|o| &o.name).collect::<Vec<_>>());
+    }
 }
 
 #[test]
@@ -814,8 +824,8 @@ fn each_earlier_crumb_in_the_foot_steps_back_to_its_level() {
     click(&mut p, &kit, &row("land"));
     click(&mut p, &kit, &Piece::Row(RowKey::from(child_key("land", "heavy").as_str())));
     let crumbs = |p: &Panel<Breakdown>| -> Vec<(String, scene_marks::Point)> {
-        let foot = p.body_rect().unwrap().centre().y;
-        p.semantics().into_iter().filter(|n| n.name.starts_with(widget_core::frame::BACK_TO) && n.bounds.y0 > foot).map(|n| (n.name, n.bounds.centre())).collect()
+        let below_header = p.body_rect().unwrap().y0;
+        p.semantics().into_iter().filter(|n| n.name.starts_with(widget_core::frame::BACK_TO) && n.bounds.y0 >= below_header).map(|n| (n.name, n.bounds.centre())).collect()
     };
     let names: Vec<String> = crumbs(&p).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["Back To Military Factory Spending", "Back To Land"], "the widget title and Land are crumbs; the level shown is not");
@@ -1304,6 +1314,9 @@ fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clea
             scene_style::Srgb8::new(c.r(), c.g(), c.b())
         }).collect();
         assert!(shaded.len() >= 3, "{mode:?}: a part shows at least three of its own parts in its colour: {}", shaded.len());
+        let parent = crate::breakdown::layout::colour_of(l.parts.iter().find(|p| p.name == "Guns").unwrap(), &cx);
+        let parent = scene_style::Srgb8::new(parent.r(), parent.g(), parent.b());
+        assert!(scene_style::delta_e(shaded[0], parent, scene_style::Vision::Normal) >= 6.0 - 0.01, "{mode:?}: the first shade {} stands apart from its part's own {}, the entry above it", shaded[0].to_hex(), parent.to_hex());
         for (n, a) in shaded.iter().enumerate() {
             assert!(kit.tokens.marks.contrast(*a) >= scene_style::mark_floor() - 0.01, "{mode:?}: shade {n} {} clears the mark floor", a.to_hex());
             for b in &shaded[n + 1..] {

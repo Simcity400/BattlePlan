@@ -285,15 +285,15 @@ fn an_end_label_name_takes_plot_width_before_it_is_cut() {
     assert!(label.name.as_ref().is_some_and(|n| !n.truncated && glyphs(n) == "Command Power"), "a short name beside its value is whole while the plot keeps its room: {:?}", label.name.as_ref().map(glyphs));
 
     let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
-    b.line("army", who("Army", 0)).readings([(H1936, known(0)), (play, known(222))]);
+    b.line("army", who("Land Forces", 0)).readings([(H1936, known(0)), (play, known(222))]);
     b.line("navy", who("Navy", 1)).readings([(H1936, known(0)), (play, known(0))]);
     b.line("air", who("Air", 2)).readings([(H1936, known(0)), (play, known(0))]);
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 560.0, 300.0);
     let said: Vec<(String, usize)> = d.layout.labels.iter().map(|e| (e.full_name.clone(), e.also.len())).collect();
-    assert_eq!(said, [("Army".to_owned(), 0), ("Navy \u{b7} Air".to_owned(), 1)], "two series ending on one figure share one label that names both and keys both colours");
+    assert_eq!(said, [("Land Forces".to_owned(), 0), ("Navy \u{b7} Air".to_owned(), 1)], "two series ending on one figure share one label that names both and keys both colours, where it fits the column the labels hold");
     let mut b = TimeChartBuilder::lines(H1936, play, "Experience", Format::Integer);
-    for (k, name) in [("army", "Army"), ("navy", "Navy"), ("air", "Air")] {
+    for (k, name) in [("army", "Land Forces"), ("navy", "Navy"), ("air", "Air")] {
         let value = if k == "army" { 222 } else { 0 };
         b.line(k, who(name, 0).art(Art::new(format!("GFX_{k}_experience"), name))).readings([(H1936, known(0)), (play, known(value))]);
     }
@@ -324,11 +324,22 @@ fn tied_end_labels_merge_where_the_names_allow_and_otherwise_keep_their_order() 
     assert_eq!(named.len(), 4, "with room for names each tied country keeps its own named label: {named:?}");
     let tied: Vec<&str> = wide.layout.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect();
     let body = Rect::new(0.0, 0.0, 800.0, 320.0);
-    let next = TimeChart::relayout(&capped(["WIN", "BRA", "KAS"]), None, &ChartState::default(), body, &kit.cx(), widget_core::Previous { model: &capped(["BRA", "KAS", "WIN"]), next: None, state: &ChartState::default(), body, layout: wide.layout.clone() });
+    let settled = crate::family::settle(&capped(["BRA", "KAS", "WIN"]), &wide.layout, &ChartState::default());
+    let next = TimeChart::relayout(&capped(["WIN", "BRA", "KAS"]), None, &settled, body, &kit.cx(), widget_core::Previous { model: &capped(["BRA", "KAS", "WIN"]), next: None, state: &settled, body, layout: wide.layout.clone() });
+    let fresh = TimeChart::layout(&capped(["WIN", "BRA", "KAS"]), None, &settled, body, &kit.cx());
+    assert_eq!(fresh.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect::<Vec<_>>(), tied, "the held order lives in the settled state, so a full rebuild keeps it too");
     let held: Vec<&str> = next.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.key.as_str()).collect();
     assert_eq!(held, tied, "ties keep the order they had when the series reorder");
     let anchors: Vec<f32> = next.labels.iter().filter(|e| e.drawn == "2,000").map(|e| e.anchor.from).collect();
     assert!(anchors.windows(2).all(|w| w[0] == w[1]), "tied labels share one anchor, so only their held order places them: {anchors:?}");
+    let plot_of = |tie: bool| {
+        let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
+        for (i, tag) in ["AAA", "BBB", "CCC"].into_iter().enumerate() {
+            b.line(tag, who(&format!("Country {tag}"), i as u8)).readings([(H1936, known(0)), (play, known(if tie { 2_000 } else { 2_000 + 300 * i as i64 }))]);
+        }
+        draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0).layout.plot.x1
+    };
+    assert_eq!(plot_of(true), plot_of(false), "a tie never widens the label column, so the plot keeps its width while lines print one figure");
     let narrow = draw(&kit, &capped(["BRA", "KAS", "WIN"]), None, &ChartState::default(), 300.0, 200.0);
     let merged = narrow.layout.labels.iter().find(|e| e.drawn == "2,000").expect("a tied label");
     assert!(merged.name.is_none() && merged.flags.len() == 2 && merged.with.len() == 2, "flags standing alone merge a tie into one label with every flag: {merged:?}");
@@ -507,7 +518,7 @@ fn parted_hiding(split: bool, hidden: &[&str]) -> TimeChartModel {
     for (tag, name, parts) in [("ITA", "Italy", [20, 5, 15]), ("GER", "German Reich", [60, 10, 30])] {
         let total: i64 = parts.iter().sum();
         let left = if tag == "GER" { total - parts[1] } else { total };
-        b.line(tag, who(name, 0).art(Art::new(format!("flag:{tag}"), tag))).readings([(H1936, known(total)), (PART_LEFT, known(left)), (end, known(left))]);
+        b.line(tag, who(name, 0).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag))).readings([(H1936, known(total)), (PART_LEFT, known(left)), (end, known(left))]);
         for (k, (part, v)) in ["Military", "Naval", "Civilian"].into_iter().zip(parts).enumerate() {
             let later = if tag == "GER" && k == 1 { Value::NotApplicable(reason("No row for this part at this hour")) } else { known(v) };
             b.line(&format!("{tag}~{k}"), who(part, k as u8).role(crate::Role::Part)).readings([(H1936, known(v)), (PART_LEFT, later)]);
@@ -2263,6 +2274,9 @@ fn summary(l: &ChartLayout) -> String {
     if let Some(r) = &mut l.readout {
         r.stamp = one;
     }
+    if let Some(more) = &mut l.label_more {
+        more.stamp = one;
+    }
     format!("{l:?}")
 }
 
@@ -3447,6 +3461,7 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     assert_eq!(value(&tip, "German Reich"), Some(TipValue::Figure("184 – 199".into())), "until the hour arrives the column's range stays: {tip:?}");
     assert_eq!(tip.note.as_deref(), Some(crate::RANGES), "and is marked as a range");
+    assert_eq!((tip.hour, tip.rows.iter().find_map(|r| tip.row_hour(r))), (Some(at), None), "a column's range is dated at the guide's hour, never at the column's first hour: {tip:?}");
     assert!(d.layout.hover.as_ref().is_some_and(|h| h.dots.is_empty()), "no point is placed on a range");
 
     let read = read_at(at, &[("GER", "German Reich", crate::Role::Primary, 191), ("GER~0", "Military", crate::Role::Part, 65), ("ITA", "Italy", crate::Role::Primary, 75)]);
@@ -3539,7 +3554,7 @@ fn hovering_before_the_first_recorded_hour_finds_nothing() {
     assert_eq!((settled.hover, settled.cursor), (None, None), "an hour before the first recorded hour is not inside the chart");
     let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(first + 3)).unwrap();
     let row = tip.rows.iter().find(|r| r.label == "Country 0").unwrap();
-    assert_eq!(row.hour, Some(first), "the held bucket is labelled from the first recorded hour");
+    assert_eq!((tip.hour, row.hour), (Some(first + 3), None), "a held bucket is dated at the guide's hour, which settles inside the chart, never at the bucket's start before the first recorded hour");
     assert_eq!(tip.note, None);
 }
 
@@ -3670,7 +3685,7 @@ fn an_edge_only_key_preserves_the_tooltip_dates_of_adjacent_partial_buckets() {
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 80)).unwrap();
     let hour = |name: &str| tip.rows.iter().find(|r| r.label == name).and_then(|r| r.hour);
-    assert_eq!((hour("Country 7"), hour("Country 9")), (Some(H1936 + 64), Some(H1936 + 64)), "both rows date the summary from 64, never from 0: {tip:?}");
+    assert_eq!((tip.hour, hour("Country 7"), hour("Country 9")), (Some(H1936 + 80), None, None), "the card is dated at the guide's hour and neither summary row claims an hour of its own, never 0: {tip:?}");
 }
 
 #[test]
@@ -4288,4 +4303,21 @@ fn a_compact_chart_names_two_years_beside_its_resting_date_chip() {
         let years: Vec<&str> = l.time_ticks.iter().filter(|(t, _)| l.tick_shown(t.hour)).filter_map(|(t, _)| t.label.as_deref()).filter(|label| label.chars().all(|c| c.is_ascii_digit() || c == '\'')).collect();
         assert!(years.len() >= 2, "at {w} px the axis names two years beside its chip: {years:?}");
     }
+}
+
+#[test]
+fn the_card_at_the_shown_hour_says_nothing_an_end_label_prints_though_its_reading_is_older() {
+    let kit = Kit::new();
+    let day = H1936 + 400 * 24;
+    let shown = day + 19;
+    let mut b = TimeChartBuilder::lines(H1936, shown, "Popularity", Format::Integer);
+    b.line("dem", who("Democratic", 0)).readings([(H1936, known(80)), (day, known(84))]);
+    b.line("fas", who("Fascist", 1)).readings([(H1936, known(12)), (day, known(9))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState::default(), 800.0, 320.0);
+    let printed: Vec<String> = d.layout.labels.iter().filter(|e| !e.value.truncated && e.name.as_ref().is_some_and(|n| !n.truncated)).map(|e| e.full_name.clone()).collect();
+    assert_eq!(printed.len(), 2, "both end labels print their name and value whole: {:?}", d.layout.labels.iter().map(|e| &e.full_name).collect::<Vec<_>>());
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(shown)).expect("a card at the shown hour");
+    let said: Vec<String> = tip.lines().into_iter().map(|r| r.label).collect();
+    assert!(said.iter().all(|label| !printed.contains(label)), "the card at the hour the chart shows repeats no figure its end labels print, though both were read {} hours before: {said:?}", shown - day);
 }

@@ -317,6 +317,7 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
     s.over = s.over.take().filter(|t| drawn(l, t));
     let years = game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0;
     s.drill = s.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years.contains(year)).or(s.root);
+    s.labels = l.labels.iter().flat_map(|e| std::iter::once(&e.key).chain(&e.with)).cloned().collect();
     s
 }
 
@@ -640,6 +641,7 @@ fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) ->
         .filter(|key| col.missing.contains(key) || crate::layout::drawn_in(model, key, l.window))
         .filter_map(|key| {
             let value = match col.parts.iter().find(|p| &p.key == key) {
+                Some(p) if p.value.is_zero() && col.whole() && col.missing.is_empty() => return None,
                 Some(p) => p.value.clone(),
                 None if col.missing.contains(key) => unread(YEAR_PART_UNREAD),
                 None => return None,
@@ -689,7 +691,9 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     for row in &mut rows {
         row.hour = None;
     }
-    Some(Tooltip::new(title, None, rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)))
+    let drawn: Vec<&str> = s.labels.iter().map(|label| label.text.as_str()).collect();
+    let title_seen = drawn.contains(&title.as_str()) || drawn.join(" ") == title;
+    Some(Tooltip { title_seen, ..Tooltip::new(title, None, rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)) })
 }
 
 fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Option<&Exactly>) -> Option<Tooltip> {
@@ -731,6 +735,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
                 Some(share) => with_share(s.row(), share),
                 None => s.row(),
             };
+            let row = if s.span.is_some() { TipRow { hour: None, ..row } } else { row };
             row.swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())
         })
         .collect();
@@ -764,7 +769,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let at = read.unwrap_or(h);
     let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
     let tip = if ranged { tip.note(Some(RANGES.to_owned())) } else { tip };
-    let labelled = l.labels.iter().filter(|_| at == model.hour()).filter(|e| !e.value.truncated).map(|e| format!("{} {}", e.full_name, e.drawn));
+    let labelled = l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated).map(|e| format!("{} {}", e.full_name, e.drawn));
     Some(Tooltip { title_seen: true, ..tip }.beyond(&widget_core::tooltip::Seen::of(labelled)))
 }
 

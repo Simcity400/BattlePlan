@@ -168,6 +168,7 @@ pub struct MatrixLayout {
     pub whole: f32,
     pub cols: (usize, usize),
     pub compact: Vec<bool>,
+    pub form: Option<widget_core::format::Shared>,
     pub rows_window: (usize, usize),
     pub census: Census,
     pub next_census: Option<Census>,
@@ -730,7 +731,9 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
     }
     let max_w = fits(rect.width() - cell_padding(frame.geo.narrow_figures, cx));
     let (Said::Figure(f), CellLook::Ramp { t }) = (&cf.said, look) else { return None };
-    let text = cell_figure(f.value(), &frame.model.spec.0.scale.format, compact, frame.geo.narrow_figures, cx);
+    let format = &frame.model.spec.0.scale.format;
+    let shared = frame.form.filter(|_| compact && !(frame.geo.narrow_figures && *format == widget_core::Format::Integer)).zip(f.value().measured()).and_then(|(form, n)| widget_core::format::format_shared(n, format, &form).ok());
+    let text = shared.unwrap_or_else(|| cell_figure(f.value(), format, compact, frame.geo.narrow_figures, cx));
     let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
         st.cell_font
     } else if cx.text.width(&text, &cx.ty(st.cell_compact_font)) <= max_w {
@@ -753,6 +756,7 @@ struct Frame<'a> {
     census: &'a Census,
     next_census: Option<&'a Census>,
     compact: &'a [bool],
+    form: Option<widget_core::format::Shared>,
     series: &'a Dealt<Arc<str>>,
 }
 
@@ -931,6 +935,22 @@ struct Context {
     geo: Geo,
     slots: Vec<(usize, f32)>,
     compact: Vec<bool>,
+    form: Option<widget_core::format::Shared>,
+}
+
+fn cell_form(m: &MatrixModel, rows: (usize, usize), slots: &[(usize, f32)]) -> Option<widget_core::format::Shared> {
+    let values: Vec<widget_core::Fixed> = (rows.0..rows.1.min(m.rows.len()))
+        .flat_map(|i| {
+            slots.iter().filter_map(move |&(c, _)| {
+                let cf = facts::cell(m, i, &m.columns.rows()[c].key.0);
+                match &cf.said {
+                    Said::Figure(f) if !cf.own && !cf.empty => f.value().measured(),
+                    _ => None,
+                }
+            })
+        })
+        .collect();
+    widget_core::format::set_forms(&values, &m.spec.0.scale.format).into_iter().find(widget_core::format::Shared::compacted)
 }
 
 pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> MatrixLayout {
@@ -1045,7 +1065,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let axes = axis_words(m, &geo, cx);
     let shortened = !slots.iter().all(|&(c, _)| full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx));
     let compact: Vec<bool> = vec![shortened; slots.len()];
-    let ctx = Context { geo, slots: slots.clone(), compact: compact.clone() };
+    let form = cell_form(m, rows_window, &slots);
+    let ctx = Context { geo, slots: slots.clone(), compact: compact.clone(), form };
     let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());
     let mut keep_ctx = false;
@@ -1057,7 +1078,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         if squared_reuse {
             prev_shown.clone_from(&pl.shown);
         }
-        let same_ctx = Context { geo: pl.geo, slots: pl.columns.iter().filter_map(|c| m.columns.position(&RowKey(c.key.clone())).map(|at| (at, c.x))).collect(), compact: pl.compact.clone() } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
+        let same_ctx = Context { geo: pl.geo, slots: pl.columns.iter().filter_map(|c| m.columns.position(&RowKey(c.key.clone())).map(|at| (at, c.x))).collect(), compact: pl.compact.clone(), form: pl.form } == ctx && pl.census.span == census.span && pl.next_census.as_ref().map(|c| &c.span) == next_census.as_ref().map(|c| &c.span);
         keep_ctx = same_ctx && p.model.spec == model.spec && pl.columns == columns;
         if keep_ctx && pl.legend == legend && pl.margin_head == margin_head && pl.rest_head == rest_head && pl.axes == axes && pl.legend_marks == legend_marks {
             stamps.0 = pl.chrome;
@@ -1071,7 +1092,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_next = p.next;
     }
     let prev_model: Option<&MatrixModel> = if squared_reuse { prev_shown.as_deref() } else { prev_model };
-    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact, series: &series };
+    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact, form, series: &series };
     let mut visible = Vec::with_capacity(row_slots.len());
     for &(i, y, held) in &row_slots {
         let key = &m.rows.rows()[i].key;
@@ -1103,6 +1124,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         whole,
         cols,
         compact,
+        form,
         rows_window,
         census,
         next_census,

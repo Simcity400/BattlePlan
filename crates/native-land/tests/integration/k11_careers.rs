@@ -8,11 +8,11 @@ use dataset::definitions::{
 use dataset::fold::{Dataset, Facts, Fold, Hour};
 use dataset::stream::Decoder;
 use dataset::stream_out::HistoryOut;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Instance, Names, Registration, State};
 use game_model::leader_career::{
     COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY,
-    LAND_SKILL_ICONS, LEADERS_NOT_RECORDED_BEFORE, NAVY_SKILL_ICONS, TRAIT_LIST_FACTOR, TRAIT_LIST_TRAINING,
+    LAND_SKILL_ICONS, LEADERS_NOT_RECORDED_BEFORE, LEADERS_TRUNCATED_BEFORE, NAVY_SKILL_ICONS, TRAIT_LIST_FACTOR, TRAIT_LIST_TRAINING,
 };
 use native_land::career_views::{self, DOSSIER, TIMELINE};
 use native_land::generals::LAND;
@@ -183,6 +183,10 @@ fn career_campaign(hours: u32) -> Campaign {
 }
 
 fn career_campaign_with(hours: u32, moving: bool) -> Campaign {
+    career_campaign_shaped(hours, moving, false)
+}
+
+fn career_campaign_shaped(hours: u32, moving: bool, in_part: bool) -> Campaign {
     let recording = recording(hours.div_ceil(720), |s, h| {
         let hi = i32::try_from(h).unwrap();
         let unheld = moving && (18..22).contains(&h);
@@ -206,7 +210,12 @@ fn career_campaign_with(hours: u32, moving: bool) -> Campaign {
         if h >= 50 {
             rows.push(four);
         }
-        if !(moving && (36..38).contains(&h)) {
+        if in_part && h >= 38 {
+            rows.push(make_leader(6, COUNTRY, KIND_ARMY, 1, 13, 3, 2_000_000));
+        }
+        if in_part && (36..38).contains(&h) {
+            snapshot_in_part(s, TableId::UnitLeaders, &rows);
+        } else if !(moving && (36..38).contains(&h)) {
             snapshot(s, TableId::UnitLeaders, &rows);
         }
 
@@ -459,6 +468,15 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
 
     assert!(states[&20].table.position(&RowKey::from(handle(5).to_string().as_str())).is_none(), "a commander the game's zero country owns is no country's commander and is not listed");
     dataset_fixtures::shapes::property(&camp, reg, &inst, 16).unwrap();
+}
+
+#[test]
+fn a_leader_first_seen_after_leaders_were_only_partly_recorded_says_so() {
+    let camp = career_campaign_shaped(70, false, true);
+    let states = dataset_fixtures::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
+    let six = handle(6).to_string();
+    assert_eq!(cell_of(&states[&40], &six, DATE_KIND.key).text().and_then(TextValue::text).map(|t| t.as_str()), Some(SERVICE_UNKNOWN));
+    assert!(matches!(cell_of(&states[&40], &six, DATE_HOUR.key), Cell::Value(Value::NotRecorded(why)) if why.as_str() == LEADERS_TRUNCATED_BEFORE), "the hour before it held the leaders only in part, which is why its start is not known: {:?}", cell_of(&states[&40], &six, DATE_HOUR.key));
 }
 
 #[test]

@@ -5,7 +5,7 @@ use scene_style::{RadiusRole, TypeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::out::Out;
-use crate::tooltip::{TipRow, Tone, Tooltip};
+use crate::tooltip::{PAIR, TipRow, Tone, Tooltip};
 
 enum Mark {
     Text(ShapedText, Point, Color),
@@ -49,8 +49,14 @@ fn row(laid: &mut Laid, tip: &Tooltip, row: &TipRow, (x0, x1): (f32, f32), top: 
         laid.marks.push(Mark::Swatch(Rect::from_size(lead, (top + f32::midpoint(line, -d.swatch_size)).round(), d.swatch_size, d.swatch_size), sample));
         lead += d.swatch_size + d.mark_gap;
     }
-    if let Some(art) = &row.art {
-        laid.marks.push(Mark::Art(Rect::from_size(lead, (top + f32::midpoint(line, -d.row_art_height)).round(), d.row_art_width, d.row_art_height), art.clone()));
+    let art_at = |x: f32| Rect::from_size(x, (top + f32::midpoint(line, -d.row_art_height)).round(), d.row_art_width, d.row_art_height);
+    let pair = match (&row.art, &row.pair_art, row.label.split_once(PAIR)) {
+        (Some(from), Some(to), Some((a, b))) => Some((from, cx.shape(a, d.label_font, None), cx.shape(PAIR.trim(), d.label_font, None), to, cx.shape(b, d.label_font, None))),
+        _ => None,
+    };
+    let paired = pair.as_ref().map(|(_, a, arrow, _, b)| d.row_art_width * 2.0 + a.width + arrow.width + b.width + d.mark_gap * 4.0).filter(|&w| w <= x1 - lead);
+    if let Some(art) = row.art.as_ref().filter(|_| paired.is_none()) {
+        laid.marks.push(Mark::Art(art_at(lead), art.clone()));
         lead += d.row_art_width + d.mark_gap;
     }
     let room = (x1 - lead).max(0.0);
@@ -65,7 +71,28 @@ fn row(laid: &mut Laid, tip: &Tooltip, row: &TipRow, (x0, x1): (f32, f32), top: 
     let label_ink = cx.ink(if row.strong { d.value_ink } else { d.label_ink });
     let hour = tip.row_hour(row).map(crate::date::format_date_time);
     let right = |t: &ShapedText| x1 - t.width;
-    let mut bottom = if text.is_empty() {
+    let mut bottom = if let (Some((from, a, arrow, to, b)), Some(width)) = (pair, paired) {
+        let mut x = lead;
+        laid.marks.push(Mark::Art(art_at(x), from.clone()));
+        x += d.row_art_width + d.mark_gap;
+        for (t, ink) in [(a, label_ink), (arrow, cx.ink(d.sub_ink))] {
+            let (w, at) = (t.width, Point::new(x.round(), baseline(top, line, &t)));
+            laid.marks.push(Mark::Text(t, at, ink));
+            x += w + d.mark_gap;
+        }
+        laid.marks.push(Mark::Art(art_at(x), to.clone()));
+        x += d.row_art_width + d.mark_gap;
+        let at = Point::new(x.round(), baseline(top, line, &b));
+        laid.marks.push(Mark::Text(b, at, label_ink));
+        let value = cx.shape(&text, value_role, None);
+        if text.is_empty() {
+            top + line
+        } else if width + d.value_gap + value.width <= room {
+            column(laid, vec![value], right, top, value_role, cx.ink(value_ink), cx)
+        } else {
+            column(laid, lines(&text, value_role, room, 4, cx), |_| lead, top + line, value_role, cx.ink(value_ink), cx)
+        }
+    } else if text.is_empty() {
         column(laid, lines(&row.label, d.label_font, room, 3, cx), |_| lead, top, d.label_font, label_ink, cx)
     } else if row.label.is_empty() {
         column(laid, lines(&text, value_role, room, 4, cx), |_| lead, top, value_role, cx.ink(value_ink), cx)
@@ -249,5 +276,23 @@ mod tests {
         let flowed = said.iter().filter(|t| t.starts_with("Row ")).count();
         assert!(flowed > drawn && wide.right > 360.0, "a band wider than one reading flows the rows that fall below into the next column: {said:?}");
         assert_eq!(said.iter().find(|t| t.starts_with('+')).cloned(), (flowed < 14).then(|| crate::tooltip::more(14 - flowed)), "and still draws or counts each row once");
+    }
+
+    #[test]
+    fn a_docked_pair_names_each_country_after_its_flag_beside_its_value() {
+        use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+        let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), crate::testing::MonoMeasure { em: 0.55 });
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let flag = |tag: &str| crate::Art::new(format!("{}{tag}", crate::art::FLAG_PREFIX), tag);
+        let mut back = figure("Imperial Japan \u{2192} United States", "17,351").art(Some(flag("JAP")));
+        back.pair_art = Some(flag("USA"));
+        let tip = Tooltip::new("United States \u{2192} Imperial Japan", None, vec![figure("Casualties", "73,653"), back], Rect::new(0.0, 0.0, 1.0, 1.0));
+        let laid = lay(&tip, Rect::new(0.0, 0.0, 360.0, 400.0), &cx);
+        let said = |t: &ShapedText| t.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>();
+        let at = |words: &str| laid.marks.iter().find_map(|mark| if let Mark::Text(t, p, _) = mark && said(t) == words { Some((p.x, p.y, t.width)) } else { None }).unwrap_or_else(|| panic!("{words} is drawn"));
+        let (from, to, value) = (at("Imperial Japan"), at("United States"), at("17,351"));
+        assert!(from.1 == to.1 && to.1 == value.1 && to.0 > from.0 + from.2 && value.0 >= to.0 + to.2, "the pair reads on one line before its value: {from:?} {to:?} {value:?}");
+        let row_arts: Vec<Rect> = laid.marks.iter().filter_map(|mark| if let Mark::Art(r, _) = mark { Some(*r) } else { None }).collect();
+        assert!(row_arts.len() == 2 && row_arts[0].x1 <= from.0 && row_arts[1].x0 >= from.0 + from.2 && row_arts[1].x1 <= to.0, "a flag stands before each name: {row_arts:?}");
     }
 }

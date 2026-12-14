@@ -748,7 +748,7 @@ fn log_count_json(count: u64, gaps: &[dataset::log::Run], reasons: &mut Reasons)
     if gaps.is_empty() {
         json!(count)
     } else if gaps.iter().all(|gap| matches!(gap.dark, Dark::Blind(_))) {
-        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were read only in part, so occurrences born in them may be missing"))
+        envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were only partly recorded, so occurrences born in them may be missing"))
     } else {
         envelope::cell(CellState::AtLeast, Some(json!(count)), reasons.index("Some hours asked were not recorded, so occurrences born in them are not known"))
     }
@@ -1177,7 +1177,7 @@ pub fn stream_csv(
             let (shown, st) = if bounds.gaps.is_empty() {
                 (count.to_string(), "recorded".to_owned())
             } else if bounds.gaps.iter().all(|gap| matches!(gap.dark, Dark::Blind(_))) {
-                (count.to_string(), "atLeast: Some hours asked were read only in part, so occurrences born in them may be missing".to_owned())
+                (count.to_string(), "atLeast: Some hours asked were only partly recorded, so occurrences born in them may be missing".to_owned())
             } else {
                 (count.to_string(), "atLeast: Some hours asked were not recorded, so occurrences born in them are not known".to_owned())
             };

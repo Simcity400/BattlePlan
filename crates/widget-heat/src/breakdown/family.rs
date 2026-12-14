@@ -395,7 +395,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             let rest: Vec<String> = own.iter().skip(layout.tip_parts).map(|o| o.name.to_string()).collect();
             if let Some(mut at) = s.row {
                 let tree = Tree::of(&model.rows);
-                while let Some(k) = level::lone(model, &tree, at) {
+                while let Some(k) = level::sole(model, &tree, at) {
                     at = k;
                     if let Some(widget_core::TextValue::NotRecorded(why)) = level::name_of(&model.rows, k) {
                         rows.push(TipRow::new(BREAKDOWN, TipValue::NotRecorded(why.clone())));

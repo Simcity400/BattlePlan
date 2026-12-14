@@ -113,7 +113,7 @@ fn battle_counts_carry_across_a_load() {
     let career = dataset_fixtures::states(&missed, Registration::Chain(&crate::leader_career::DATASET), &crate::leader_career::LEADER_CAREER.instance(crate::leader_career::LEADER_CAREER.defaults()));
     let fought = cell(&career[&19], &one, "fought").value().cloned().unwrap();
     let day = widget_data::date::format_day;
-    let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was read only in part, so anything in it may not be counted", day(9), day(10));
+    let missed_words = format!("An hour on {} was not recorded, so anything in it is not counted. An hour on {} was only partly recorded, so anything in it may not be counted", day(9), day(10));
     assert!(matches!(&fought, Value::Partial { value, bound: widget_data::Bound::AtLeast, reason } if *value == Fixed::integer(19) && reason.as_str() == missed_words), "hours missed at the load make the carried count a lower bound naming them: {fought:?}");
 }
 

@@ -299,7 +299,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
-    let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
+    let note = model.spec.0.caption.as_ref().filter(|_| !l.caption_text.as_ref().is_some_and(|c| !c.cut)).map(|c| name_of(c).spoken);
     let flag = |art| cell(t, i, art).art().filter(|a| a.is_flag());
     let (main, pair) = match target {
         BarTarget::Opponent(..) => (flag(c.opp_art), None),

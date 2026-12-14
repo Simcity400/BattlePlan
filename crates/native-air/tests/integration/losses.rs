@@ -490,7 +490,7 @@ fn air_losses_keep_the_gap_when_events_were_read_without_country_links() {
     let by_hour = states(&campaign, reg, &instance);
     let stream = series(&campaign, reg, &instance);
     assert_eq!(stream.at(2, part_key(0, TAKEN_PART)), Held::Value(200_000), "an empty event list needs no country links");
-    let why = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(3));
+    let why = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(3));
     let partial = Cell::Value(Value::partial(Fixed::new(200_000, 5).unwrap(), dataset::rows::reason(&why), Bound::AtLeast));
     assert_eq!(cell(&by_hour[&4], "KRR#0", TAKEN_COL.key), &partial);
     assert_eq!(cell(&by_hour[&4], "KRR#0", "cause:1"), &partial);
@@ -516,7 +516,7 @@ fn air_losses_carry_across_a_load() {
     let partial = loaded_losses(Load::PartialFirstHour);
     let read = states(&partial, Registration::Chain(&losses::DATASET), &instance);
     assert_eq!(taken(&read[&4]), Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())), "before the load every event was read");
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(5));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(5));
     assert_eq!(taken(&read[&9]), Cell::Value(Value::partial(Fixed::new(1_000_000, 5).unwrap(), dataset::rows::reason(&in_part), Bound::AtLeast)), "a run that starts an hour after its parent's last read misses that hour's update, so the losses from it on are a lower bound naming it");
     assert_eq!(series(&partial, Registration::Chain(&losses::DATASET), &instance).at(9, part_key(0, TAKEN_PART)), Held::AtLeast(1_000_000, Arc::from(in_part.as_str())), "and so is the line");
 }

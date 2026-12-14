@@ -193,7 +193,7 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
     assert_eq!(cell(t5, "QRR#0/building:zq_airstrip/state:42", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Southvale").unwrap())));
 
     assert!(taken[&6].missing.as_deref().is_some_and(|why| why.contains("Bombing damage is")));
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", format_day(6));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", format_day(6));
     assert!(matches!(
         cell(&taken[&7], "QRR#0", parts::VALUE),
         Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().starts_with(&in_part)

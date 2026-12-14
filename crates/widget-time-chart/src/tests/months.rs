@@ -324,6 +324,9 @@ fn yearly_columns_sum_each_parts_months_and_a_part_with_any_unrecorded_month_is_
     );
     assert!(l.legend.as_ref().is_none_or(|(_, entries, _)| entries.iter().all(|e| e.label != "Tactical")), "the legend leaves out the series drawn nowhere, as the card does");
     assert_eq!(tip.note, None, "a hover says no more than the data");
+    assert!(tip.title_seen, "the axis already names 1941 under the column, so the card does not say it again");
+    let whole = crate::tooltip(&m, &l, &ChartTarget::Hour(at(1940, 6, 1, 1))).expect("a year has a hover");
+    assert!(whole.title_seen && tip_rows(&whole).iter().all(|(_, v)| v != "0"), "a whole year leaves out the parts it holds none of, which its column already shows by drawing nothing: {:?}", tip_rows(&whole));
     let open = crate::tooltip(&m, &l, &ChartTarget::Hour(head)).unwrap();
     assert_eq!(open.title, "1942 \u{b7} So Far");
     assert_eq!(tip_rows(&open)[0], ("Total".to_owned(), "460".to_owned()), "the open year sums January to the chart's hour: 4 \u{d7} 115");

@@ -203,10 +203,10 @@ fn known_text(text: &str) -> Cell {
     }
 }
 
-fn prior_from_refusal(refusal: &str) -> PriorLeaders {
-    if refusal.contains("read only in part") {
+fn prior_of(leaders: &In<'_>) -> PriorLeaders {
+    if leaders.truncated() {
         PriorLeaders::Truncated
-    } else if refusal.contains("not available") {
+    } else if leaders.unavailable() {
         PriorLeaders::Unavailable
     } else {
         PriorLeaders::NotRecorded
@@ -1059,7 +1059,7 @@ impl Fold for LeaderCareerFold {
             self.step_starts(at.hour, &mut dirty, &deleted, &touched, whole && !fast_import);
             self.set_prior(PriorLeaders::Complete);
         } else {
-            self.set_prior(prior_from_refusal(&leaders.refusal()));
+            self.set_prior(prior_of(&leaders));
             self.forget_starts();
             self.forget_leaders();
         }

@@ -48,7 +48,7 @@ pub fn shades(base: Colour, rules: Rules, tokens: &scene_style::Tokens) -> Vec<s
         Colour::Other => rules.other,
         Colour::Hatch => return Vec::new(),
     };
-    tokens.marks.steps(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
+    tokens.marks.steps_beside(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
 }
 
 pub const OTHER: &str = "Other";
@@ -194,12 +194,16 @@ pub fn drills(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
     !tree.kids[end].is_empty() || has_detail(m, end)
 }
 
-pub fn lone(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
+pub fn sole(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
     let t = &m.rows;
     match tree.kids[i].as_slice() {
-        &[k] if kind_of(t, i) == Kind::Part && kind_of(t, k) == Kind::Part && value_of(t, k) == value_of(t, i) && !has_detail(m, i) => Some(k),
+        &[k] if kind_of(t, i) == Kind::Part && kind_of(t, k) == Kind::Part && value_of(t, k) == value_of(t, i) => Some(k),
         _ => None,
     }
+}
+
+pub fn lone(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
+    sole(m, tree, i).filter(|_| !has_detail(m, i))
 }
 
 pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
@@ -559,7 +563,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
         let s = share(amount(&value_of(t, i)), base);
         let was = memory.opened.contains(&t.rows()[i].key);
-        tree.kids[i].len() >= rules.open_parts && s.is_some_and(|s| s as f32 >= rules.opens || (was && s as f32 >= rules.closes)) && steps_of(colour_at(i)) >= rules.open_parts
+        tree.kids[i].len() >= rules.open_parts && sole(m, tree, i).is_none() && s.is_some_and(|s| s as f32 >= rules.opens || (was && s as f32 >= rules.closes)) && steps_of(colour_at(i)) >= rules.open_parts
     });
     let open_cut = dominant.map(|d| {
         let kids = &tree.kids[d];
@@ -590,7 +594,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
             _ => {
                 let end = chain_end(m, tree, i);
-                let kids = &tree.kids[end];
+                let kids: &[usize] = if sole(m, tree, end).is_some() { &[] } else { &tree.kids[end] };
                 let steps = if kids.is_empty() { 0 } else { steps_of(snapshot.colour) };
                 p.own = own_parts(m, tree, &Shown { row: Some(end), ..snapshot }, base, &split(t, kids, named_past_other(t, kids, steps)), steps);
                 p.listed = room.small && level_parts <= rules.small && !p.own.is_empty();
@@ -603,7 +607,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         distinguish(t, &mut p.own);
         let Some(mut at) = p.row else { continue };
         let mut said = vec![plain_name(t, at)];
-        while let Some(k) = lone(m, tree, at) {
+        while let Some(k) = sole(m, tree, at) {
             at = k;
             let Some(kid) = name_of(t, k).filter(|n| crate::breakdown::facts::unnamed(n).is_none()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
             if !said.contains(&kid) {

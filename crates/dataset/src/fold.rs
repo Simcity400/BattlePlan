@@ -391,6 +391,14 @@ impl<'a> In<'a> {
         self.src.status() == Status::NotRecorded
     }
 
+    pub fn truncated(&self) -> bool {
+        matches!(self.src.status(), Status::Truncated { .. })
+    }
+
+    pub fn unavailable(&self) -> bool {
+        matches!(self.src.status(), Status::Unavailable { .. })
+    }
+
     pub fn unrecorded(&self) -> bool {
         match self.src.status() {
             Status::NotRecorded => true,

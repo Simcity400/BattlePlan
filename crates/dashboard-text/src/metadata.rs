@@ -81,7 +81,7 @@ impl<R> RecordedRows<'_, R> {
         match self {
             Self::Complete(_) => None,
             Self::Truncated { missing, .. } => {
-                Some(format!("{what}: read only in part ({missing} rows not read)"))
+                Some(crate::scope::partly_recorded(&what, missing))
             }
             Self::Unavailable { reason } => Some(unavailable_reason(&what, reason)),
             Self::NotRecorded { mode } => Some(not_recorded(hour, table, mode)),
@@ -94,7 +94,7 @@ impl<R> RecordedRows<'_, R> {
             Self::Complete(rows) => Ok((rows, None)),
             Self::Truncated { rows, missing } => Ok((
                 rows,
-                Some(format!("{what}: read only in part ({missing} rows not read)")),
+                Some(crate::scope::partly_recorded(&what, missing)),
             )),
             Self::Unavailable { reason } => Err(unavailable_reason(&what, reason)),
             Self::NotRecorded { mode } => Err(not_recorded(hour, table, mode)),

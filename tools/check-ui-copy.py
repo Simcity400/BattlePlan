@@ -28,7 +28,7 @@ or `title` field), an attribute, and the text of a panic, assertion, log line or
 reasons and are not read.
 
 The same sentences and labels, and those of the widget crates in WIDGET_SCANNED, may not carry the
-recording's own vocabulary (VOCABULARY: a stretch, read in part, between reads, a dataset,
+recording's own vocabulary (VOCABULARY: a stretch, read (only) in part, partly read, between reads, a dataset,
 an observation): missing data reads Not Recorded with its span. tools/ui-copy.allow lists the
 sentences that still do, one `<file> <word>` per line, so a new one is refused and a listed one
 that no longer appears fails as stale.
@@ -73,7 +73,7 @@ DOC_TYPES = frozenset({"ColumnSpec", "Descriptor", "ParamSpec"})
 DOC_FIELDS = frozenset({"key", "missing", "meaning", "title"})
 PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 IDENTIFIER = re.compile(r"\b(?:[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*_[a-z0-9_]+|[A-Z][A-Z0-9]*_[A-Z0-9_]+)\b")
-VOCABULARY = re.compile(r"\b(?:stretch(?:es)?|read in part|between reads?|datasets?|observations?)\b", re.IGNORECASE)
+VOCABULARY = re.compile(r"\b(?:stretch(?:es)?|read (?:only )?in part|(?:only )?partly read|between reads?|datasets?|observations?)\b", re.IGNORECASE)
 WIDGET_SCANNED = ("crates/widget-data/src", "crates/widget-core/src")
 ALLOW = "tools/ui-copy.allow"
 

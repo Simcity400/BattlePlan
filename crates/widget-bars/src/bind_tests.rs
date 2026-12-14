@@ -138,6 +138,10 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQA#2", "KQB#3", "ZZD#1"], "every row is listed without a top, and the nameless one loses the tie at zero");
     bind.top = Some(3);
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4"], "with nothing below zero, a zero is none and holds no place in a top");
+    let navies = table(&[("ZZD#1", name("Zedd"), 0), ("KQA#2", name("Korr"), 4), ("KQB#3", name("Vexx"), 0), ("KQC#4", name("Qarr"), 5)]);
+    let one = Bind { top: Some(1), summed: true, ..bind.clone() };
+    let m = project(&one, &navies, 1).unwrap();
+    assert_eq!(m.spec.0.counted, Some((1, 2)), "a top counts the countries that hold any, never those at zero: Top 1 Of 2");
     bind.followed = Some(RowKey::from("KQB#3"));
     assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQB#3"], "a followed country at zero is still shown");
     bind.followed = None;

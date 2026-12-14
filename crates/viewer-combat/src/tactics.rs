@@ -4466,7 +4466,7 @@ mod tests {
         ] {
             let reason = weigh_at(9, trigger).unwrap_err();
             assert!(
-                reason.contains(why) && reason.contains("country links: read only in part"),
+                reason.contains(why) && reason.contains("country links: only partly recorded"),
                 "{trigger}: {reason}"
             );
         }

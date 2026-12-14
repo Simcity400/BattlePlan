@@ -229,9 +229,26 @@ fn panned(model: &TimelineModel, l: &TimelineLayout, state: &TimelineState, by: 
 pub const ONGOING_SINCE: &str = "Ongoing since";
 
 fn lane_seen(p: &layout::Placed) -> widget_core::tooltip::Seen {
-    let whole = !p.head.iter().any(|m| matches!(m, layout::Mark::Text { text, .. } if text.truncated));
-    let shows = |fact: &str| whole && p.head.iter().any(|m| matches!(m, layout::Mark::Shown { fact: f, shown: widget_core::Shown::Exact, .. } if f == fact));
-    widget_core::tooltip::Seen::of([shows("name").then(|| p.spoken.0.clone()), shows("sub").then(|| p.spoken.1.clone())].into_iter().flatten())
+    let (titled, sub) = drawn_whole(p);
+    widget_core::tooltip::Seen::of([titled.then(|| p.spoken.0.clone()), sub.map(str::to_owned)].into_iter().flatten())
+}
+
+fn drawn_whole(p: &layout::Placed) -> (bool, Option<&str>) {
+    let mut whole_since = true;
+    let mut drawn: Vec<(&str, bool)> = Vec::new();
+    for m in &p.head {
+        match m {
+            layout::Mark::Text { text, .. } => whole_since &= !text.truncated,
+            layout::Mark::Shown { fact, shown, .. } => {
+                drawn.push((fact.as_str(), whole_since && *shown == widget_core::Shown::Exact));
+                whole_since = true;
+            }
+            _ => {}
+        }
+    }
+    let whole = |fact: &str| drawn.iter().any(|&(f, whole)| f == fact && whole);
+    let titled = whole("name") && drawn.iter().all(|&(f, whole)| f != "pair" || whole);
+    (titled, whole("sub").then_some(p.spoken.1.as_str()))
 }
 
 pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
@@ -302,7 +319,9 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
                 };
                 rows.push(TipRow::new(label.as_deref().unwrap_or(ONGOING_SINCE), value));
             }
-            let span = first.filter(|_| runs.len() > 1 || last.is_some()).map(|start| facts::span_said(start, last));
+            let placed = l.placed(key);
+            let dated = |start: i32| placed.and_then(|p| drawn_whole(p).1).is_some_and(|sub| sub.contains(&widget_core::date::format_day(start)) && last.is_none_or(|last| sub.contains(&widget_core::date::format_day(last))));
+            let span = first.filter(|&start| (runs.len() > 1 || last.is_some()) && !dated(start)).map(|start| facts::span_said(start, last));
             let tip = Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned));
             Some(match l.placed(key) {
                 Some(p) => tip.beyond(&lane_seen(p)),
