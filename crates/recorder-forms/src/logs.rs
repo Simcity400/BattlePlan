@@ -234,7 +234,7 @@ impl Inherit {
         let at = At { revision: reader.revision(), line: line.id, hour: self.given.read };
         let generation = Generation::new(0);
         let mut batch = reader.batch(&generation);
-        let births = batch.born(&line, TableId::Form(self.given.form), born..=born);
+        let births = batch.born(&line, TableId::Form(self.given.form), born..=born.saturating_add(1));
         let mut answers = batch.run(None);
         let births = answers.take(births).map_err(refused)?;
         drop(answers);
@@ -250,7 +250,7 @@ impl Inherit {
             };
             for (at, row) in page.rows.iter().enumerate() {
                 let cells = &page.cells[at * page.columns..(at + 1) * page.columns];
-                if number(cells.get(usize::from(ID))).and_then(|held| u64::try_from(held).ok()) != Some(id) {
+                if row.born != born || number(cells.get(usize::from(ID))).and_then(|held| u64::try_from(held).ok()) != Some(id) {
                     continue;
                 }
                 let index = match cells.get(usize::from(INDEX)) {
