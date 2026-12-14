@@ -147,9 +147,13 @@ impl Cache {
             self.forget(item, old.bytes);
         }
         if self.held().saturating_add(bytes) > self.cap {
-            let mut order: Vec<(u64, Item, u64)> = store.entries.iter().map(|(item, entry)| (entry.tick.load(Ordering::Relaxed), *item, entry.bytes)).collect();
-            order.sort_unstable_by_key(|&(tick, ..)| tick);
-            for (_, oldest, size) in order {
+            let mut order: Vec<(bool, u64, Item, u64)> = store
+                .entries
+                .iter()
+                .map(|(item, entry)| (directory(item), entry.tick.load(Ordering::Relaxed), *item, entry.bytes))
+                .collect();
+            order.sort_unstable_by_key(|&(dir, tick, ..)| (dir, tick));
+            for (_, _, oldest, size) in order {
                 if self.held().saturating_add(bytes) <= self.cap {
                     break;
                 }
@@ -185,9 +189,13 @@ impl Cache {
             store.entries.insert(item, Entry { tick: AtomicU64::new(tick), bytes, held });
         }
         if self.held() > self.cap {
-            let mut order: Vec<(u64, Item, u64)> = store.entries.iter().map(|(item, entry)| (entry.tick.load(Ordering::Relaxed), *item, entry.bytes)).collect();
-            order.sort_unstable_by_key(|&(tick, ..)| tick);
-            for (_, oldest, size) in order {
+            let mut order: Vec<(bool, u64, Item, u64)> = store
+                .entries
+                .iter()
+                .map(|(item, entry)| (directory(item), entry.tick.load(Ordering::Relaxed), *item, entry.bytes))
+                .collect();
+            order.sort_unstable_by_key(|&(dir, tick, ..)| (dir, tick));
+            for (_, _, oldest, size) in order {
                 if self.held() <= self.cap {
                     break;
                 }

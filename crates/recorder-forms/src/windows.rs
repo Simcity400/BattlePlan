@@ -373,37 +373,15 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             let mut answers = batch.run(None);
             slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
         };
-        if matched.len() > 64 {
-            let chunk_size = (matched.len() / 8).max(16);
-            let chunks: Vec<&[(u64, usize, RunId, u64)]> = matched.chunks(chunk_size).collect();
-            let parts = reader.spread(chunks, |slice| -> Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal> {
-                let mut local = Vec::with_capacity(slice.len());
-                for &(r, stretch_idx, run, row_id) in slice {
-                    let pos = stretches.binary_search_by_key(&stretch_idx, |&(s, _)| s).map_err(|_| damaged(form.name, "a matched row outside stretch groups"))?;
-                    let held = logs.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside stretch logs"))?;
-                    let at_row = held
-                        .rows
-                        .binary_search_by_key(&row_id, |row| row.row)
-                        .map_err(|_| damaged(form.name, "a matched row missing from its log rows"))?;
-                    let (row, cells) = held.row(at_row).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                    local.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
-                }
-                Ok(local)
-            });
-            for part in parts {
-                ranked.extend(part?);
-            }
-        } else {
-            for &(r, stretch_idx, run, row_id) in &matched {
-                let pos = stretches.binary_search_by_key(&stretch_idx, |&(s, _)| s).map_err(|_| damaged(form.name, "a matched row outside stretch groups"))?;
-                let held = logs.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside stretch logs"))?;
-                let at_row = held
-                    .rows
-                    .binary_search_by_key(&row_id, |row| row.row)
-                    .map_err(|_| damaged(form.name, "a matched row missing from its log rows"))?;
-                let (row, cells) = held.row(at_row).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                ranked.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
-            }
+        for &(r, stretch_idx, run, row_id) in &matched {
+            let pos = stretches.binary_search_by_key(&stretch_idx, |&(s, _)| s).map_err(|_| damaged(form.name, "a matched row outside stretch groups"))?;
+            let held = logs.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside stretch logs"))?;
+            let at_row = held
+                .rows
+                .binary_search_by_key(&row_id, |row| row.row)
+                .map_err(|_| damaged(form.name, "a matched row missing from its log rows"))?;
+            let (row, cells) = held.row(at_row).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+            ranked.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
         }
     }
     let mut found: Vec<(u64, RunId, u64, Occurrence)> = ranked.into_iter().map(|(rank, run, row, occurrence)| (total - 1 - rank, run, row, occurrence)).collect();

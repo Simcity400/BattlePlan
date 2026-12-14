@@ -217,28 +217,16 @@ impl Fold {
         self.edges_dirty = true;
     }
 
-    fn settle_province(&mut self, id: u32, rows: Option<&Table>) {
-        let columns = self.columns;
+    fn apply_province(&mut self, id: u32, read: Option<Province>) {
         let largest = self.content.cells.largest();
-        let read = rows.and_then(|rows| {
-            let slot = rows.slot(u128::from(id))?;
-            let byte = |column| match rows.number(column, slot) {
-                Cell::Value(value) => value,
-                _ => 0,
-            };
-            let snow = match rows.number(columns.snow, slot) {
-                Cell::Value(value) => Some(value),
-                _ => Some(0),
-            };
-            Some(Province { display: [byte(columns.display_snow), byte(columns.display_mud)], snow })
-        });
         if id > largest {
             if read.is_some() {
-                self.beyond.insert(id);
-            } else {
-                self.beyond.remove(&id);
+                if self.beyond.insert(id) {
+                    self.changed_rest = true;
+                }
+            } else if self.beyond.remove(&id) {
+                self.changed_rest = true;
             }
-            self.changed_rest = true;
             return;
         }
         let old = self.provinces[id as usize];
@@ -267,6 +255,27 @@ impl Fold {
             self.changed_provinces.push(id);
             self.mark_volumes_of(id);
         }
+    }
+
+    fn read_province_at(columns: Columns, rows: &Table, slot: u32) -> Province {
+        let byte = |column| match rows.number(column, slot) {
+            Cell::Value(value) => value,
+            _ => 0,
+        };
+        let snow = match rows.number(columns.snow, slot) {
+            Cell::Value(value) => Some(value),
+            _ => Some(0),
+        };
+        Province { display: [byte(columns.display_snow), byte(columns.display_mud)], snow }
+    }
+
+    fn settle_province(&mut self, id: u32, rows: Option<&Table>) {
+        let columns = self.columns;
+        let read = rows.and_then(|rows| {
+            let slot = rows.slot(u128::from(id))?;
+            Some(Self::read_province_at(columns, rows, slot))
+        });
+        self.apply_province(id, read);
     }
 
     fn settle_cell(&mut self, cell: usize) {
@@ -312,30 +321,96 @@ impl Fold {
             }
         });
         let edge_cells = content.boundary.len();
-        self.boundary_error = decoded.as_ref().is_some_and(|display| [display.width, display.height] != [width, height] || display.edges.len() != edge_cells * 2);
-        self.display = decoded.filter(|_| !self.boundary_error).map(|display| (Refresh { interval: display.refresh_interval, identity: display.refresh_identity }, display.edges));
-        let edges: Vec<[u8; 2]> = (0..content.boundary.len()).map(|edge| self.display.as_ref().map_or([0; 2], |(_, edges)| [edges[edge], edges[edge_cells + edge]])).collect();
-        for (&cell, [snow, mud]) in content.boundary.iter().zip(edges) {
-            self.set_cell(cell as usize, [mud, snow, snow, mud], 0);
+        let new_boundary_error = decoded.as_ref().is_some_and(|display| [display.width, display.height] != [width, height] || display.edges.len() != edge_cells * 2);
+        let new_display = decoded.filter(|_| !new_boundary_error).map(|display| (Refresh { interval: display.refresh_interval, identity: display.refresh_identity }, display.edges));
+        if self.boundary_error == new_boundary_error && self.display == new_display && self.built.is_some() {
+            return;
         }
+        self.boundary_error = new_boundary_error;
+        if let Some((_, edges)) = &new_display {
+            for (edge, &cell) in content.boundary.iter().enumerate() {
+                let (snow, mud) = (edges[edge], edges[edge_cells + edge]);
+                self.set_cell(cell as usize, [mud, snow, snow, mud], 0);
+            }
+        } else {
+            for &cell in &content.boundary {
+                self.set_cell(cell as usize, [0; 4], 0);
+            }
+        }
+        self.display = new_display;
         self.changed_rest = true;
     }
 
     pub(super) fn reset(&mut self, columns: Columns, table: Option<&Table>) {
         self.columns = columns;
         self.frame += 1;
-        self.mark_all();
-        if let Some(rows) = held(table) {
-            let largest = self.content.cells.largest();
-            for slot in rows.rows() {
-                if let Some(key) = rows.key(slot) {
-                    let id = key as u32;
-                    if id > largest {
-                        self.province_dirty.mark(id, self.frame);
+        let provinces = self.content.cells.provinces();
+        let rows = held(table);
+        let complete = table.is_some_and(Table::complete);
+        if self.provinces.len() != provinces {
+            self.usable = rows.is_some();
+            self.complete = complete;
+            self.mark_all();
+            if let Some(rows) = rows {
+                let largest = self.content.cells.largest();
+                for slot in rows.rows() {
+                    if let Some(key) = rows.key(slot) {
+                        let id = key as u32;
+                        if id > largest {
+                            self.province_dirty.mark(id, self.frame);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        // Single linear pass over the new WeatherProvinces table, diffing directly
+        // against `self.provinces` without 13,000 `rows.slot()` hash lookups.
+        let flipped = complete != self.complete;
+        if rows.is_some() != self.usable || flipped {
+            self.usable = rows.is_some();
+            self.complete = complete;
+            self.changed_rest = true;
+            if flipped {
+                for cell in 0..self.content.cells.cells() as u32 {
+                    if !self.content.on_boundary[cell as usize] {
+                        self.cell_dirty.mark(cell, self.frame);
                     }
                 }
             }
         }
+        self.province_dirty.clear();
+        let mut seen = vec![false; provinces];
+        let mut seen_beyond = BTreeSet::new();
+        let largest = self.content.cells.largest();
+        if let Some(rows) = rows {
+            for slot in rows.rows() {
+                let Some(key) = rows.key(slot) else { continue };
+                let id = key as u32;
+                let read = Self::read_province_at(columns, rows, slot);
+                if id <= largest {
+                    seen[id as usize] = true;
+                    if self.provinces[id as usize] != Some(read) {
+                        self.apply_province(id, Some(read));
+                    }
+                } else {
+                    seen_beyond.insert(id);
+                    if self.beyond.insert(id) {
+                        self.changed_rest = true;
+                    }
+                }
+            }
+        }
+        for id in 0..provinces {
+            if !seen[id] && self.provinces[id].is_some() {
+                self.apply_province(id as u32, None);
+            }
+        }
+        if self.beyond != seen_beyond {
+            self.beyond = seen_beyond;
+            self.changed_rest = true;
+        }
+        self.edges_dirty = true;
     }
 
     pub(super) fn apply(&mut self, delta: &Delta, table: &Table) {

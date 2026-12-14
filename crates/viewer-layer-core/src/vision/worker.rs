@@ -365,10 +365,6 @@ impl Work {
     }
 }
 
-fn shapes(columns: &Columns) -> Vec<Shape> {
-    shapes_for(columns, true)
-}
-
 fn shapes_for(columns: &Columns, fog: bool) -> Vec<Shape> {
     use TableId as T;
     let shape = Shape::new;

@@ -474,7 +474,7 @@ impl EquipmentDesigns {
             let definitions_ref = &definitions;
             let extra_ref = &extra;
             let stats_ref = &stats;
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(ordered.len());
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).min(ordered.len());
             let chunk = ordered.len().div_ceil(threads);
             let (rows, scripted_chunks): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
                 let handles: Vec<_> = ordered

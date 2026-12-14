@@ -724,25 +724,113 @@ impl Designs {
         (entry, digest, token, slots)
     }
 
+    fn resolve_design_readonly(&self, query: &DesignQuery) -> Design {
+        let (name_query, picked) = match query {
+            DesignQuery::Missing(why) => return Design::missing(why),
+            DesignQuery::Read { name, picture } => (name, picture),
+        };
+        let cache = self.definitions.design_cache();
+        let name = {
+            let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.matches_names(&self.names)
+                && let Some(cached) = guard.name_cache.get(name_query)
+            {
+                cached.clone()
+            } else {
+                drop(guard);
+                name_query.text(&self.names)
+            }
+        };
+        let short = shown_text(&name).unwrap_or("Equipment").to_owned();
+        let (picture, entry) = match picked {
+            Picked::Asked(query) => (self.definitions.variant_icon(query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
+            Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
+        };
+        let category = match picked {
+            Picked::Asked(query) => {
+                if query.capital {
+                    Ok(Some(Category::CapitalShips))
+                } else {
+                    let key = (query.equipment.clone(), false);
+                    let hit = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).category_cache.get(&key).cloned();
+                    hit.unwrap_or_else(|| category_of(&self.definitions, &query.equipment, false))
+                }
+            }
+            Picked::Unpictured { equipment, capital, .. } => {
+                if *capital {
+                    Ok(Some(Category::CapitalShips))
+                } else {
+                    let key = (equipment.clone(), false);
+                    let hit = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).category_cache.get(&key).cloned();
+                    hit.unwrap_or_else(|| category_of(&self.definitions, equipment, false))
+                }
+            }
+            Picked::Unasked { why, .. } => Err(why.clone()),
+        };
+        let art = match picture {
+            Ok(Ok(Picture::Sprite(name))) => art::equipment(EquipmentIcon::Sprite(&name), short),
+            Ok(Ok(Picture::Path(path))) => art::equipment(EquipmentIcon::Path(&path), short),
+            Ok(Err(none)) => art::equipment(EquipmentIcon::Unresolved(&none), short),
+            Err(why) => match entry {
+                RecordedIcon::Sprite(name) if usable(name) => art::equipment(EquipmentIcon::Sprite(name), short),
+                RecordedIcon::Path(path) if usable(path) => art::equipment(EquipmentIcon::Path(path), short),
+                _ => art::equipment(EquipmentIcon::Unresolved(&why), short),
+            },
+        };
+        Design { name, art, category }
+    }
+
     pub fn design_batch(&mut self, at: &Hour<'_>, holders: &Holders, variants: &[u64]) -> Vec<Design> {
         if variants.len() < 128 {
             return variants.iter().map(|&v| self.design(at, holders, v)).collect();
         }
         let missing: Vec<u64> = variants.iter().copied().filter(|v| !self.memo.contains_key(v)).collect();
         if !missing.is_empty() {
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(missing.len());
+            // Pre-populate designer_cache and owner_cache for the small set of unique (creator, origin)
+            // pairs before spawning workers so workers do zero contended write locks on SharedDesignCache.
+            let defs = self.input(at, DEFINITIONS);
+            let cache = self.definitions.design_cache();
+            if self.facts.is_ok() {
+                let mut creators = HashSet::new();
+                let mut pairs = HashSet::new();
+                for &v in &missing {
+                    if let Some(slot) = defs.find(u128::from(v)) {
+                        let creator = defs.number(self.variant[1], slot).unwrap_or(0) as u32;
+                        let origin = defs.number(self.variant[2], slot).unwrap_or(0) as u32;
+                        if creators.insert(creator) {
+                            let _ = cache.designer_for(&self.facts, creator);
+                        }
+                        if pairs.insert((creator, origin)) {
+                            let _ = cache.owner_for(&self.facts, creator, origin);
+                        }
+                    }
+                }
+            }
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).min(missing.len());
             let chunk = missing.len().div_ceil(threads);
             let this: &Self = self;
-            let resolved: Vec<(u64, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>)> = std::thread::scope(|scope| {
+            type BatchItem = (u64, Option<DesignQuery>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
+            let resolved: Vec<BatchItem> = std::thread::scope(|scope| {
                 let handles: Vec<_> = missing
                     .chunks(chunk)
                     .map(|slice| {
                         scope.spawn(move || {
+                            let cache = this.definitions.design_cache();
                             slice
                                 .iter()
                                 .map(|&variant| {
-                                    let (entry, digest, token, slots) = this.resolve_entry(at, holders, variant);
-                                    (variant, entry, digest, token, slots)
+                                    let (query, token, slots, designer_id, owner_id) = this.query(at, holders, variant);
+                                    let digest = query_digest(&query);
+                                    if let Some(hit) = cache.get_resolved(&this.names, &query) {
+                                        (variant, None, hit, digest, token, slots)
+                                    } else {
+                                        let design = this.resolve_design_readonly(&query);
+                                        let designer_k = designer_id.and_then(|id| cache.designer_key_for(&this.facts, id));
+                                        let owner_k = owner_id.and_then(|id| cache.owner_key_for(&this.facts, id));
+                                        let shared = SharedKey::new(query.key_with(designer_k, owner_k));
+                                        let entry = Arc::new(ResolvedDesign { design, shared });
+                                        (variant, Some(query), entry, digest, token, slots)
+                                    }
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -750,8 +838,21 @@ impl Designs {
                     .collect();
                 handles.into_iter().flat_map(|h| h.join().expect("design batch worker panicked")).collect()
             });
+            // Batch-insert all newly resolved entries under ONE single write lock.
+            {
+                let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.ensure_names(&self.names);
+                for (_, query_opt, entry, _, _, _) in &resolved {
+                    if let Some(query) = query_opt {
+                        if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
+                            guard.resolved.clear();
+                        }
+                        guard.resolved.entry(query.clone()).or_insert_with(|| Arc::clone(entry));
+                    }
+                }
+            }
             self.memo.reserve(resolved.len());
-            for (variant, entry, digest, token, slots) in resolved {
+            for (variant, _, entry, digest, token, slots) in resolved {
                 self.index_variant(variant, token, slots);
                 self.memo.insert(variant, (entry, digest));
             }
@@ -1008,6 +1109,10 @@ pub fn design_of_cached(names: &Arc<Names>, definitions: &Definitions, query: &D
 
 pub fn design_of_key(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Design> {
     DesignQuery::of_key(key).map(|query| design_of(names, definitions, &query))
+}
+
+pub fn design_of_key_cached(names: &Arc<Names>, definitions: &Definitions, key: &NameKey) -> Option<Design> {
+    DesignQuery::of_key(key).map(|query| design_of_cached(names, definitions, &query))
 }
 
 pub fn design_and_equipment_of_key(names: &Arc<Names>, definitions: &Definitions, key: &NameKey) -> Option<(Design, TextValue)> {

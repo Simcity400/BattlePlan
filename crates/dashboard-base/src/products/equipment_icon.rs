@@ -295,15 +295,22 @@ impl LazyGeography {
             Self::Ready(content) => Ok(content),
             Self::Deferred { cell, layers, default_map } => cell
                 .get_or_init(|| {
-                    let (provinces, defines) = std::thread::scope(|inner| {
-                        use content_reader_layers::parallel::{join, spawn};
-                        let tp = spawn(inner, || content_reader_map::map::load_definitions(layers));
-                        let td = crate::catalogue::defines_for_layers(layers);
-                        (join(tp), td)
-                    });
-                    let provinces = provinces.map_err(|e| e.to_string())?;
-                    let defines = defines.map_err(|e| e.to_string())?;
-                    equipment_graphics::context::Content::load(layers, default_map, &provinces, &defines)
+                    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                    hasher.update_str("equipment_graphics_context/v1");
+                    hasher.update_fixed(&layers.context_digest());
+                    let key = hasher.finish();
+                    layers
+                        .cached_serde("equipment-graphics", "context", 1, key, |layers| {
+                            let (provinces, defines) = std::thread::scope(|inner| {
+                                use content_reader_layers::parallel::{join, spawn};
+                                let tp = spawn(inner, || content_reader_map::map::load_definitions(layers));
+                                let td = crate::catalogue::defines_for_layers(layers);
+                                (join(tp), td)
+                            });
+                            let provinces = provinces?;
+                            let defines = defines?;
+                            equipment_graphics::context::Content::load(layers, default_map, &provinces, &defines)
+                        })
                         .map_err(|e| e.to_string())
                 })
                 .as_ref()
@@ -1088,7 +1095,194 @@ pub fn variant_icon(
 }
 
 pub fn query_icon(content: &IconContent, query: &VariantIconQuery) -> Result<Option<Icon>, String> {
-    query_choice(content, query).walk(|probe| content.answer(probe))
+    match query_icon_fast(content, query) {
+        FastOutcome::Decided(res) => res,
+        FastOutcome::Ambiguous => query_choice(content, query).walk(|probe| content.answer(probe)),
+    }
+}
+
+enum FastOutcome {
+    Decided(Result<Option<Icon>, String>),
+    Ambiguous,
+}
+
+fn check_pool_fast(
+    content: &IconContent,
+    key: &str,
+    place: Option<&Place>,
+    ideology: Option<&str>,
+    culture: Option<&str>,
+) -> FastOutcome {
+    let mut unknowns = Vec::new();
+    let mut probes = Vec::new();
+    let mut mode = PoolMode::Discover {
+        unknowns: &mut unknowns,
+        probes: &mut probes,
+    };
+    if let Err(err) = pool(content, key, place, ideology, culture, &mut mode) {
+        return FastOutcome::Decided(Err(err));
+    }
+    if !unknowns.is_empty() {
+        return FastOutcome::Ambiguous;
+    }
+    for probe in &probes {
+        match content.answer(probe) {
+            Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+            Ok(None) => {}
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        }
+    }
+    FastOutcome::Decided(Ok(None))
+}
+
+fn fallback_fast(
+    content: &IconContent,
+    key: &str,
+    names: &Names<'_>,
+    capital: bool,
+    place: Option<&Place>,
+    visited: &mut BTreeSet<String>,
+) -> FastOutcome {
+    let model = match type_model(&content.units, key) {
+        Ok(m) => m,
+        Err(err) => return FastOutcome::Decided(Err(err)),
+    };
+    if !visited.insert(key.to_owned()) {
+        return FastOutcome::Decided(Ok(None));
+    }
+    let suffixes = icon_suffixes(capital);
+    for suffix in suffixes {
+        for name in [Some(key), model.archetype].into_iter().flatten() {
+            match &names.tag {
+                Ok(Some(tag)) => match content.answer(&Probe::Sprite(format!("GFX_{tag}_{name}{suffix}"))) {
+                    Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                    Ok(None) => {}
+                    Err(err) => return FastOutcome::Decided(Err(err)),
+                },
+                Ok(None) => {}
+                Err(err) => return FastOutcome::Decided(Err(err.clone())),
+            }
+            match content.answer(&Probe::Sprite(format!("GFX_{name}{suffix}"))) {
+                Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                Ok(None) => {}
+                Err(err) => return FastOutcome::Decided(Err(err)),
+            }
+        }
+    }
+    for name in [Some(key), model.archetype].into_iter().flatten() {
+        let enabler = match content.enablers.single(name) {
+            Ok(Some(e)) => e,
+            Ok(None) => continue,
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        };
+        for suffix in suffixes {
+            for technology in [
+                Ok(Some(enabler.id.as_str())),
+                enabler.parent.as_ref().map(Option::as_deref),
+            ] {
+                let technology = match technology {
+                    Ok(Some(t)) => t,
+                    Ok(None) => continue,
+                    Err(err) => return FastOutcome::Decided(Err(err.clone())),
+                };
+                match &names.technology_tag {
+                    Ok(Some(tag)) => match content.answer(&Probe::Sprite(format!("GFX_{tag}_{technology}{suffix}"))) {
+                        Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                        Ok(None) => {}
+                        Err(err) => return FastOutcome::Decided(Err(err)),
+                    },
+                    Ok(None) => {}
+                    Err(err) => return FastOutcome::Decided(Err(err.clone())),
+                }
+                match &names.culture_2d {
+                    Ok(Some(culture)) => match content.answer(&Probe::Sprite(format!("GFX_{culture}_{technology}{suffix}"))) {
+                        Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                        Ok(None) => {}
+                        Err(err) => return FastOutcome::Decided(Err(err)),
+                    },
+                    Ok(None) => {}
+                    Err(err) => return FastOutcome::Decided(Err(err.clone())),
+                }
+                match content.answer(&Probe::Sprite(format!("GFX_{technology}{suffix}"))) {
+                    Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+                    Ok(None) => {}
+                    Err(err) => return FastOutcome::Decided(Err(err)),
+                }
+            }
+        }
+    }
+    if let Some(family) = model.family {
+        match fallback_fast(content, family, names, capital, place, visited) {
+            FastOutcome::Decided(Ok(None)) => {}
+            other => return other,
+        }
+    }
+    check_pool_fast(content, key, place, None, None)
+}
+
+fn query_icon_fast(content: &IconContent, query: &VariantIconQuery) -> FastOutcome {
+    let unit = match content.units.named(&query.equipment) {
+        Some(u) => u,
+        None => return FastOutcome::Decided(Err(missing_type(&content.units, &query.equipment))),
+    };
+    let key = match unit.name_str() {
+        Ok(k) => k,
+        Err(err) => return FastOutcome::Decided(Err(err.to_string())),
+    };
+    match &query.entry {
+        RecordedIcon::Pool => {
+            let designer = match query.designer.as_ref() {
+                Ok(d) => d,
+                Err(err) => return FastOutcome::Decided(Err(err.clone())),
+            };
+            let res = match designer {
+                None => check_pool_fast(content, key, None, None, None),
+                Some(designer) => check_pool_fast(
+                    content,
+                    key,
+                    Some(&designer.place),
+                    designer.ideology.as_deref(),
+                    Some(&designer.culture),
+                ),
+            };
+            match res {
+                FastOutcome::Decided(Ok(None)) => {}
+                other => return other,
+            }
+        }
+        RecordedIcon::Sprite(name) => match content.answer(&Probe::Sprite(name.clone())) {
+            Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+            Ok(None) => {}
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        },
+        RecordedIcon::Path(path) => match content.answer(&Probe::File(path.clone())) {
+            Ok(Some(icon)) => return FastOutcome::Decided(Ok(Some(icon))),
+            Ok(None) => {}
+            Err(err) => return FastOutcome::Decided(Err(err)),
+        },
+        RecordedIcon::Inactive => {}
+        RecordedIcon::Refused(why) => return FastOutcome::Decided(Err(why.clone())),
+    }
+    let owner = match query.owner.as_ref() {
+        Ok(o) => o.as_ref(),
+        Err(err) => return FastOutcome::Decided(Err(err.clone())),
+    };
+    let names = match owner {
+        Some(owner) => Names {
+            tag: owner.tag.as_deref().map(Some).map_err(Clone::clone),
+            technology_tag: owner.technology_tag.as_deref().map(Some).map_err(Clone::clone),
+            culture_2d: owner.culture_2d.as_ref().map(Option::as_deref).map_err(Clone::clone),
+        },
+        None => Names { tag: Ok(None), technology_tag: Ok(None), culture_2d: Ok(None) },
+    };
+    fallback_fast(
+        content,
+        key,
+        &names,
+        query.capital,
+        owner.map(|owner| &owner.place),
+        &mut BTreeSet::new(),
+    )
 }
 
 pub fn icon_choice(

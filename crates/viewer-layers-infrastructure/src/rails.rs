@@ -910,14 +910,7 @@ impl Rails {
         }
         if held.edges {
             let mut changed_edges: Vec<u128> = Vec::new();
-            for (&from, neighbours) in &self.network.graph {
-                for (&to, &have) in neighbours {
-                    let key = (u64::from(from) << 32) | u64::from(to);
-                    if self.edge_level(mirrors, key) != Some(have) {
-                        changed_edges.push(u128::from(key));
-                    }
-                }
-            }
+            let mut seen_edges: HashSet<(u32, u32)> = HashSet::with_capacity(self.network.graph.len() * 4);
             if let Some(edges) = mirrors.get(TableId::RailEdges) {
                 let level_col = self.columns().level;
                 for slot in edges.rows() {
@@ -925,9 +918,19 @@ impl Rails {
                     let (from, to) = ((key >> 32) as u32, key as u32);
                     let level = edges.number(level_col, slot).value();
                     let want = level.filter(|&l| l > 0 && from != to);
+                    if want.is_some() {
+                        seen_edges.insert((from, to));
+                    }
                     let have = self.network.graph.get(&from).and_then(|n| n.get(&to)).copied();
                     if want != have {
                         changed_edges.push(key);
+                    }
+                }
+            }
+            for (&from, neighbours) in &self.network.graph {
+                for &to in neighbours.keys() {
+                    if !seen_edges.contains(&(from, to)) {
+                        changed_edges.push((u128::from(from) << 32) | u128::from(to));
                     }
                 }
             }

@@ -93,84 +93,54 @@ pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
     Ok(out)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ScriptedTriggerIndex {
-    /// Folded name -> (first original name, last defining file index in `body_paths`).
-    names: BTreeMap<Vec<u8>, (Vec<u8>, Option<usize>)>,
-    body_paths: Vec<Vec<u8>>,
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let nlen = needle_lower.len();
+    if nlen == 0 {
+        return true;
+    }
+    if haystack.len() < nlen {
+        return false;
+    }
+    let first_lo = needle_lower[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let last = haystack.len() - nlen;
+    let mut i = 0;
+    while i <= last {
+        let b = haystack[i];
+        if (b == first_lo || b == first_hi)
+            && haystack[i..i + nlen].eq_ignore_ascii_case(needle_lower)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
-/// On-demand scripted trigger loader: indexes trigger names across `common/scripted_triggers/`
-/// once (~4 ms, disk-cached) and parses individual files on first lookup of a trigger they define.
+/// On-demand scripted trigger loader: lists `common/scripted_triggers/*.txt` in load order
+/// without parsing any files upfront, then locates and parses only the winning file for each
+/// looked-up trigger name.
 pub struct LazyScriptedTriggers {
-    names: BTreeMap<Vec<u8>, (Vec<u8>, Option<usize>)>,
-    known: BTreeSet<Vec<u8>>,
     body_paths: Vec<content_reader_layers::script_files::ScriptPath>,
     parsed_files: Mutex<HashMap<usize, HashMap<Vec<u8>, Arc<Template>>>>,
+    lookup_cache: Mutex<HashMap<Vec<u8>, Option<Arc<Template>>>>,
 }
 
 impl LazyScriptedTriggers {
     pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("scripted_trigger_index/v1");
-        hasher.update_fixed(&layers.context_digest());
-        let key = hasher.finish();
-        let index: ScriptedTriggerIndex = layers.cached_serde(
-            "combat",
-            "scripted_trigger_index",
-            1,
-            key,
-            Self::build_index,
-        )?;
-        let known: BTreeSet<Vec<u8>> = index.names.keys().cloned().collect();
-        let body_paths = index
-            .body_paths
-            .into_iter()
-            .map(content_reader_layers::script_files::ScriptPath::new)
-            .collect();
-        Ok(Self {
-            names: index.names,
-            known,
-            body_paths,
-            parsed_files: Mutex::new(HashMap::new()),
-        })
-    }
-
-    fn build_index(layers: &ResolvedLayers) -> io::Result<ScriptedTriggerIndex> {
         let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;
-        let body_path_bytes: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
+        let body_paths = content_reader_defines::defines::load_order_paths(
             DIRECTORY.as_bytes(),
             b".txt",
             listed.iter().map(Vec::as_slice),
-        );
-        let body_paths: Vec<content_reader_layers::script_files::ScriptPath> = body_path_bytes
-            .iter()
-            .cloned()
-            .map(content_reader_layers::script_files::ScriptPath::new)
-            .collect();
-        let parsed: Vec<io::Result<Vec<Vec<u8>>>> =
-            content_reader_layers::parallel::map(&body_paths, |path| {
-                let bytes = path.read(layers)?;
-                let read = ScriptedTriggers::parse_names(&bytes);
-                Ok(read
-                    .items
-                    .iter()
-                    .map(|item| c_string(item.key.as_deref().unwrap_or_default()).to_vec())
-                    .collect())
-            });
-        let mut names: BTreeMap<Vec<u8>, (Vec<u8>, Option<usize>)> = BTreeMap::new();
-        for (file_idx, read) in parsed.into_iter().enumerate() {
-            for key in read? {
-                let folded = key.to_ascii_lowercase();
-                names
-                    .entry(folded)
-                    .and_modify(|(_, last_file)| *last_file = Some(file_idx))
-                    .or_insert((key, Some(file_idx)));
-            }
-        }
-        Ok(ScriptedTriggerIndex {
-            names,
-            body_paths: body_path_bytes,
+        )
+        .into_iter()
+        .map(content_reader_layers::script_files::ScriptPath::new)
+        .collect();
+        Ok(Self {
+            body_paths,
+            parsed_files: Mutex::new(HashMap::new()),
+            lookup_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -180,45 +150,86 @@ impl LazyScriptedTriggers {
         text: &[u8],
     ) -> io::Result<Option<Arc<Template>>> {
         let folded = c_string(text).to_ascii_lowercase();
-        let Some((orig_name, file_idx)) = self.names.get(&folded) else {
-            return Ok(None);
-        };
-        let Some(file_idx) = *file_idx else {
-            return Ok(Some(Arc::new(Template {
-                name: orig_name.clone(),
-                body: Ok(Vec::new()),
-            })));
-        };
         {
-            let guard = self.parsed_files.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(file_map) = guard.get(&file_idx) {
-                return Ok(file_map.get(&folded).cloned());
+            let cache = self.lookup_cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(hit) = cache.get(&folded) {
+                return Ok(hit.clone());
             }
         }
-        let key_names = layers.key_names()?;
-        let path = &self.body_paths[file_idx];
-        let bytes = path.read(layers)?;
-        let read = ScriptedTriggers::parse_bodies_for_known(&self.known, &bytes, &key_names);
-        let mut mini = ScriptedTriggers::default();
-        for item in &read.items {
-            let key = c_string(item.key.as_deref().unwrap_or_default()).to_vec();
-            let key_folded = key.to_ascii_lowercase();
-            if let Some((canonical, _)) = self.names.get(&key_folded) {
-                mini.templates.entry(key_folded).or_insert(Template {
-                    name: canonical.clone(),
-                    body: Ok(Vec::new()),
-                });
-            }
-        }
-        mini.apply_bodies(&path.text(), read, false);
-        let file_map: HashMap<Vec<u8>, Arc<Template>> = mini
-            .templates
+        // Fast parallel byte filter across common/scripted_triggers/*.txt: any file defining
+        // `folded` at top level must contain its ASCII bytes case-insensitively.
+        let candidates: Vec<io::Result<Option<(usize, content_reader_layers::content::Bytes)>>> =
+            content_reader_layers::parallel::map(&self.body_paths, |path| {
+                let bytes = path.read(layers)?;
+                if contains_ascii_ci(&bytes, &folded) {
+                    Ok(Some(bytes))
+                } else {
+                    Ok(None)
+                }
+            })
             .into_iter()
-            .map(|(k, v)| (k, Arc::new(v)))
+            .enumerate()
+            .map(|(idx, res)| res.map(|opt| opt.map(|bytes| (idx, bytes))))
             .collect();
-        let found = file_map.get(&folded).cloned();
-        let mut guard = self.parsed_files.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.entry(file_idx).or_insert(file_map);
+
+        let mut winning: Option<(usize, content_reader_layers::content::Bytes, BTreeMap<Vec<u8>, Vec<u8>>)> = None;
+        let mut first_orig_name: Option<Vec<u8>> = None;
+        for cand in candidates {
+            let Some((file_idx, bytes)) = cand? else { continue };
+            let read = ScriptedTriggers::parse_names(&bytes);
+            let mut file_names: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+            for item in &read.items {
+                let key = c_string(item.key.as_deref().unwrap_or_default()).to_vec();
+                let kf = key.to_ascii_lowercase();
+                file_names.entry(kf).or_insert(key);
+            }
+            if let Some(orig) = file_names.get(&folded) {
+                if first_orig_name.is_none() {
+                    first_orig_name = Some(orig.clone());
+                }
+                winning = Some((file_idx, bytes, file_names));
+            }
+        }
+
+        let found = match winning {
+            None => None,
+            Some((file_idx, bytes, file_names)) => {
+                let cached_in_file = {
+                    let guard = self.parsed_files.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.get(&file_idx).and_then(|m| m.get(&folded).cloned())
+                };
+                if let Some(hit) = cached_in_file {
+                    Some(hit)
+                } else {
+                    let key_names = layers.key_names()?;
+                    let path = &self.body_paths[file_idx];
+                    let known: BTreeSet<Vec<u8>> = file_names.keys().cloned().collect();
+                    let read = ScriptedTriggers::parse_bodies_for_known(&known, &bytes, &key_names);
+                    let mut mini = ScriptedTriggers::default();
+                    for (kf, orig) in file_names {
+                        let name = if kf == folded {
+                            first_orig_name.clone().unwrap_or(orig)
+                        } else {
+                            orig
+                        };
+                        mini.templates.insert(kf, Template { name, body: Ok(Vec::new()) });
+                    }
+                    mini.apply_bodies(&path.text(), read, false);
+                    let file_map: HashMap<Vec<u8>, Arc<Template>> = mini
+                        .templates
+                        .into_iter()
+                        .map(|(k, v)| (k, Arc::new(v)))
+                        .collect();
+                    let hit = file_map.get(&folded).cloned();
+                    let mut guard = self.parsed_files.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.entry(file_idx).or_insert(file_map);
+                    hit
+                }
+            }
+        };
+
+        let mut cache = self.lookup_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.insert(folded, found.clone());
         Ok(found)
     }
 }
