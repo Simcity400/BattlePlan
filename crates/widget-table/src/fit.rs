@@ -632,9 +632,10 @@ pub(crate) fn tree_offset(model: &TableModel, row: usize, column: usize, cx: &Ct
     offset
 }
 
-fn tree_lanes(model: &TableModel, placed: &[usize], column: Option<usize>, cx: &Ctx<'_>) -> f32 {
+fn tree_lanes(model: &TableModel, (placed, shown): (&[usize], &[usize]), column: Option<usize>, cx: &Ctx<'_>) -> f32 {
     let Some(column) = column.filter(|_| treed(model, placed)) else { return 0.0 };
-    placed.iter().map(|&row| tree_offset(model, row, column, cx) + cx.styles.table.tree_indent).fold(0.0, f32::max)
+    let lane = cx.styles.table.tree_indent;
+    shown.iter().map(|&row| tree_offset(model, row, column, cx) + lane).fold(lane, f32::max)
 }
 
 fn give_way(sized: &mut [(usize, f32)], least: &[Option<f32>], over: f32) -> bool {
@@ -666,10 +667,10 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
 
 pub type Held = std::collections::BTreeMap<std::sync::Arc<str>, Shared>;
 
-pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, placed: &[usize], (choices, held): (&Choices, &Held), cx: &Ctx<'_>) -> Fit {
+pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), cx: &Ctx<'_>) -> Fit {
     let mut hide = Vec::new();
     loop {
-        let fit = fit_with(model, room, sorted, placed, (choices, held), &hide, cx);
+        let fit = fit_with(model, room, sorted, (placed, shown), (choices, held), &hide, cx);
         if fit.content <= fit.room + 0.5 || model.spec().narrow != NarrowMode::Hide {
             return fit;
         }
@@ -710,8 +711,8 @@ fn logged_name(model: &TableModel, candidates: &[usize]) -> Option<usize> {
     model.spec().log.and_then(|_| candidates.iter().skip(1).copied().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)))
 }
 
-fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, placed: &[usize], (choices, held): (&Choices, &Held), hide: &[usize], cx: &Ctx<'_>) -> Fit {
-    let fit_in = |width: f32| fit_in(model, width, sorted, placed, (choices, held), hide, cx);
+fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, rows: (&[usize], &[usize]), (choices, held): (&Choices, &Held), hide: &[usize], cx: &Ctx<'_>) -> Fit {
+    let fit_in = |width: f32| fit_in(model, width, sorted, rows, (choices, held), hide, cx);
     let base = fit_in(width);
     if base.hidden.is_empty() || !model.spec().head || full <= 0.0 {
         return base;
@@ -777,7 +778,7 @@ pub(crate) fn kept(model: &TableModel, choices: &Choices) -> (Vec<usize>, Vec<us
     (kept, idle, folded)
 }
 
-fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize], (choices, held): (&Choices, &Held), hide: &[usize], cx: &Ctx<'_>) -> Fit {
+fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), hide: &[usize], cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (ranked, markers) = rank_width(model, choices, cx);
     let rank = std::cell::Cell::new(ranked);
@@ -787,7 +788,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let identity = candidates.first().copied();
     let logged = logged_name(model, &candidates);
     let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
-    let lanes = tree_lanes(model, placed, tree, cx);
+    let lanes = tree_lanes(model, (placed, shown), tree, cx);
     let acting = crate::layout::acts_in(model, candidates.iter().copied());
     let acts = if acting.is_some() { crate::layout::actions_room(model, placed, cx) } else { 0.0 };
     let named = |c: usize| choices.names(model, c);

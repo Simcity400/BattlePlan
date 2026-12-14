@@ -513,6 +513,11 @@ fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> boo
     })
 }
 
+fn depth(model: &TableModel, rows: &[usize]) -> usize {
+    let store = &model.rows;
+    rows.iter().map(|&row| std::iter::successors(store.info(row).parent.as_ref(), |key| store.position(key).and_then(|at| store.info(at).parent.as_ref())).take(store.len()).count()).max().unwrap_or(0)
+}
+
 fn with_descendants(model: &TableModel, rows: &[usize]) -> Vec<usize> {
     let store = &model.rows;
     let mut out = rows.to_vec();
@@ -1025,13 +1030,13 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
         .collect();
     let mut fitted = with_descendants(model, &measured);
-    let reusable = |fitted: &[usize]| same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted);
-    let mut fit_reused = reusable(&fitted);
+    let reusable = |fitted: &[usize], measured: &[usize]| same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted && (spec.log.is_none() || depth(model, &o.measured) == depth(model, measured)));
+    let mut fit_reused = reusable(&fitted, &measured);
     let mut side_fit = None;
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
         _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
-            let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), (0.0, 0.0)), sorted, &fitted, (&state.choices, &state.forms), cx);
+            let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), (0.0, 0.0)), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx);
             let whole = heads_whole(model, &beside, sorted, cx);
             side_fit = whole.then_some(beside);
             !whole
@@ -1102,7 +1107,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 let lines: Vec<usize> = panes[0].pick.as_ref().map_or_else(|| panes[0].lines.clone().collect(), |pick| pick.iter().map(|&l| l as usize).collect());
                 measured = lines.into_iter().filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize)).collect();
                 fitted = with_descendants(model, &measured);
-                fit_reused = reusable(&fitted);
+                fit_reused = reusable(&fitted, &measured);
                 break;
             }
             more -= 1;
@@ -1112,7 +1117,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, &state.forms), cx),
+        _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
     let figures = fit.cols.iter().any(|c| model.look(c.column).kind.numeric());

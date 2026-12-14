@@ -834,7 +834,7 @@ fn a_tree_column_keeps_room_for_each_level_of_the_rows_it_is_fitted_with() {
     t.row("a/b").label(name, "Mountaineers").value(n, known(2)).parent("a");
     t.row("a/b/c").label(name, "Mountaineers").value(n, known(1)).parent("a/b");
     let m = t.build().unwrap().into_model();
-    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), placed, (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
+    let width = |placed: &[usize]| crate::fit::fit(&m, (1.0, (0.0, 0.0)), Some(2), (placed, placed), (&crate::choices::Choices::default(), &crate::fit::Held::new()), &cx).cols.iter().find(|c| c.column == 1).unwrap().width;
     let lane = cx.styles.table.tree_indent;
     assert_eq!(width(&[0, 1, 2]) - width(&[0]), lane + lane, "each level among the rows fitted holds a lane, and levels outside them hold none");
 }
@@ -2801,6 +2801,29 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
             assert!(named.is_empty() || name.starts_with(named.trim_end_matches('\u{2026}')), "at {w} px row {key} names its unit by its opening words or leaves it to its picture, never a word from its middle: {named:?}");
         }
     }
+}
+
+#[test]
+fn a_closed_log_reserves_no_child_indent_and_an_open_one_does() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::log(60_823_986, None);
+    let date = t.date("d", "Date").keep().id();
+    let name = t.who("n", "Decision").keep().id();
+    let state = t.status("s", "Status").keep().id();
+    let word = |w: &str| Status { word: TextValue::Known(Text::new(w).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
+    for k in 0..3 {
+        let at = 60_823_000 - k * 400;
+        t.row(&format!("d{k}")).hour(at).at(date, at).who(name, Who::named("Trade ball bearings")).status(state, word("Taken")).branch();
+        t.row(&format!("d{k}/0")).parent(&format!("d{k}")).hour(at).at(date, at + 30).who(name, Who::named("Duration changed")).status(state, word("Changed"));
+    }
+    let m = t.build().unwrap().into_model();
+    let width = |open: bool| {
+        let state = TableState { open: std::sync::Arc::new([(RowKey::from("d0"), open)].into_iter().collect()), ..TableState::default() };
+        let d = draw(&kit, &m, None, &state, body(900.0, 400.0));
+        d.layout.fit.cols.iter().find(|c| c.column == date.index()).map(|c| c.width).unwrap()
+    };
+    let lane = kit.styles.table.tree_indent;
+    assert!((width(true) - width(false) - lane).abs() < 0.5, "an open row's children take one indent lane beside the disclosure, which a closed log does not reserve: {} closed, {} open", width(false), width(true));
 }
 
 fn placed_row<'a>(d: &'a Drawn, key: &str) -> &'a Placed {
