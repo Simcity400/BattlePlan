@@ -599,6 +599,22 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
 }
 
 #[test]
+fn a_part_whose_split_is_not_recorded_says_so_on_its_card_rather_than_repeating_its_figure() {
+    let kit = Kit::new();
+    let why = "This recording holds no split of these factories by line";
+    let mut b = BreakdownBuilder::new(1, Form::Parts, "Used", Format::Integer);
+    b.unit("Factory-Days").whole(known(203_302));
+    b.part("build", plain("Construction"), known(122_412));
+    b.child("build", "unsplit", Who::unpainted(TextValue::NotRecorded(reason(why))), known(122_412));
+    b.part("trade", plain("Trade Imports"), known(80_890));
+    let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("build")).unwrap();
+    let said: Vec<(String, widget_core::TipValue)> = tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect();
+    assert!(said.contains(&("Breakdown".to_owned(), widget_core::TipValue::NotRecorded(reason(why)))), "the card says the part's breakdown is not recorded, with why: {said:?}");
+    assert!(!tip.lines().iter().any(|r| r.value == widget_core::TipValue::Figure("122,412".into())), "and repeats no figure its row shows: {:?}", tip.lines());
+}
+
+#[test]
 fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
     let kit = Kit::new();
     for form in [Form::Parts, Form::Ring, Form::Mosaic] {

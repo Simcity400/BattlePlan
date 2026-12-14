@@ -348,6 +348,8 @@ fn row_seen(layout: &BreakdownLayout, _: &Piece, s: &Shown) -> widget_core::tool
     widget_core::tooltip::Seen::of(drawn_texts(layout, s).into_iter().chain(children))
 }
 
+const BREAKDOWN: &str = "Breakdown";
+
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
     let spec = &model.spec.0;
     let anchor = layout.anchor(target);
@@ -391,6 +393,16 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
             own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
             let rest: Vec<String> = own.iter().skip(layout.tip_parts).map(|o| o.name.to_string()).collect();
+            if let Some(mut at) = s.row {
+                let tree = Tree::of(&model.rows);
+                while let Some(k) = level::lone(model, &tree, at) {
+                    at = k;
+                    if let Some(widget_core::TextValue::NotRecorded(why)) = level::name_of(&model.rows, k) {
+                        rows.push(TipRow::new(BREAKDOWN, TipValue::NotRecorded(why.clone())));
+                        break;
+                    }
+                }
+            }
             for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
                 let f = facts::figure(&o.value, &spec.format, false);
                 let mut row = TipRow::of(o.name.clone(), &f);
