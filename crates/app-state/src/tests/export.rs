@@ -525,3 +525,34 @@ fn a_framing_s_thumbnail_is_a_still_of_that_camera_at_its_date() {
     assert_eq!(still.framed.layout.template, Template::MapOnly);
     assert_eq!(still.config.check(still.extent), Ok(()));
 }
+
+#[test]
+fn continuous_seeking_lets_a_running_preview_finish_and_coalesces_to_the_latest_hour() {
+    let mut export = Export::default();
+    export.step(configure(0));
+    export.step(ExportEvent::Seek(20));
+    let [ExportEffect::RenderPreview { token: first, ref job }] = export.step(ExportEvent::Preview).effects()[..] else { panic!("first preview") };
+    assert_eq!(job.preview_hour(), 20);
+
+    for hour in [40, 80, 120] {
+        assert_eq!(export.step(ExportEvent::Seek(hour)), Outcome::none());
+        assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Rendering(token), .. } if *token == first), "seeking to {hour} keeps the compatible in-flight render");
+    }
+
+    let [ExportEffect::RenderPreview { token: second, ref job }] = export.step(ExportEvent::PreviewShown { token: first }).effects()[..] else {
+        panic!("finishing the first render accepts it and immediately starts one coalesced render for the latest hour")
+    };
+    assert_ne!(second, first);
+    assert_eq!(job.preview_hour(), 120);
+
+    export.step(ExportEvent::Seek(200));
+    export.step(ExportEvent::Seek(120));
+    assert_eq!(export.step(ExportEvent::PreviewShown { token: second }), Outcome::none(), "seeking away and back to the rendered hour finishes without a redundant render");
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Shown, .. }));
+
+    export.step(ExportEvent::Seek(260));
+    let [ExportEffect::RenderPreview { token: third, .. }] = export.step(ExportEvent::Preview).effects()[..] else { panic!("third preview") };
+    export.step(ExportEvent::Edit(ExportConfig { fps: Fps::Thirty, ..ExportConfig::new(EXTENT) }));
+    assert!(matches!(export.state(), Exporting::Configuring { preview: Preview::Stale, .. }), "an incompatible edit invalidates the running render");
+    assert_eq!(export.step(ExportEvent::PreviewShown { token: third }), Outcome::Ignored(Ignored::Stale));
+}
