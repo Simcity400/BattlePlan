@@ -10,10 +10,10 @@ use crate::{
 };
 use content_reader_layers::content::diagnostics::Observed;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Deref,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -479,6 +479,7 @@ impl EventRead {
 pub struct LazyEvents {
     layers: EventLayers,
     cache: Mutex<Cache>,
+    hidden_cache: RwLock<HashMap<Vec<u8>, Result<bool, String>>>,
 }
 
 enum EventLayers {
@@ -511,9 +512,15 @@ struct EventRef {
     ordinal: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct IndexedEvent {
+    reference: EventRef,
+    hidden: bool,
+}
+
 #[derive(Default)]
 struct Index {
-    events: BTreeMap<Vec<u8>, Vec<EventRef>>,
+    events: BTreeMap<Vec<u8>, Vec<IndexedEvent>>,
     options: BTreeMap<Vec<u8>, Vec<(EventRef, usize)>>,
     namespaces: BTreeSet<Vec<u8>>,
     refused: Vec<String>,
@@ -568,7 +575,7 @@ fn read_headers(bytes: &[u8]) -> native::Read {
                 }
             }
             Header::Event => {
-                if field.keyword_is("id") {
+                if field.keyword_is("id") || field.keyword_is("hidden") {
                     Shape::One
                 } else if field.keyword_is("option") {
                     Shape::Object(Header::Option)
@@ -612,7 +619,11 @@ impl Index {
                 ordinal,
             };
             if let Ok(key) = identifier_key(string_field(fields, "id")) {
-                self.events.entry(key).or_default().push(reference.clone());
+                let hidden = crate::parser::read_bool_field(fields, "hidden", false);
+                self.events.entry(key).or_default().push(IndexedEvent {
+                    reference: reference.clone(),
+                    hidden,
+                });
             }
             if item.keyword_is("state_event") {
                 continue;
@@ -637,6 +648,7 @@ impl LazyEvents {
         Self {
             layers: EventLayers::Layers(layers),
             cache: Mutex::default(),
+            hidden_cache: RwLock::default(),
         }
     }
 
@@ -644,6 +656,7 @@ impl LazyEvents {
         Self {
             layers: EventLayers::Content(content),
             cache: Mutex::default(),
+            hidden_cache: RwLock::default(),
         }
     }
 
@@ -655,42 +668,90 @@ impl LazyEvents {
         if cache.index.is_none() {
             let mut files = BTreeMap::new();
             let built = Observed::new(|| {
-                let mut index = Index::default();
-                for path in self
+                let paths: Vec<ScriptPath> = self
                     .layers
                     .directory_files("events", ".txt")
-                    .map_err(|error| error.to_string())?
-                {
+                    .map_err(|error| error.to_string())?;
+                enum HeaderRead {
+                    Headers(Observed<Result<EventRead, String>>),
+                    Dynamic(Observed<Result<content_reader_layers::content::Bytes, String>>),
+                }
+                let read_one = |path: &ScriptPath| -> (usize, HeaderRead) {
+                    if cancelled.load(Ordering::Acquire) {
+                        return (0, HeaderRead::Headers(Observed::new(|| Err("event index read cancelled".into()))));
+                    }
+                    let mut reads = 0usize;
+                    let raw = Observed::new(|| {
+                        reads += 1;
+                        path.read(&self.layers)
+                            .map_err(|error| format!("{path}: {error}"))
+                    });
+                    let is_dynamic = raw.peek().as_ref().is_ok_and(|bytes| dynamic_headers(bytes));
+                    if is_dynamic {
+                        (reads, HeaderRead::Dynamic(raw))
+                    } else {
+                        let parsed = raw.map(|res| {
+                            res.map(|bytes| EventRead {
+                                read: read_headers(&bytes),
+                                lines: Vec::new(),
+                                event_items: Vec::new(),
+                            })
+                        });
+                        (reads, HeaderRead::Headers(parsed))
+                    }
+                };
+                let workers = std::thread::available_parallelism()
+                    .map(std::num::NonZeroUsize::get)
+                    .unwrap_or(1)
+                    .min(paths.len());
+                let pre_reads: Vec<(usize, HeaderRead)> = if workers > 1 && paths.len() >= 4 {
+                    let chunk_size = paths.len().div_ceil(workers);
+                    std::thread::scope(|scope| {
+                        let handles: Vec<_> = paths
+                            .chunks(chunk_size)
+                            .map(|chunk| {
+                                scope.spawn(move || {
+                                    chunk.iter().map(read_one).collect::<Vec<_>>()
+                                })
+                            })
+                            .collect();
+                        let mut all = Vec::with_capacity(paths.len());
+                        for handle in handles {
+                            all.extend(handle.join().expect("event header worker panicked"));
+                        }
+                        all
+                    })
+                } else {
+                    paths.iter().map(read_one).collect()
+                };
+                let mut index = Index::default();
+                for (path, (file_reads, pre)) in paths.into_iter().zip(pre_reads) {
                     if cancelled.load(Ordering::Acquire) {
                         return Ok(None);
                     }
-                    let file = Observed::new(|| {
-                        #[cfg(feature = "test-support")]
-                        EVENT_FILE_READS.with(|reads| reads.set(reads.get() + 1));
-                        let bytes = path
-                            .read(&self.layers)
-                            .map_err(|error| format!("{path}: {error}"))?;
-                        if dynamic_headers(&bytes) {
-                            let names =
-                                self.layers.key_names().map_err(|error| error.to_string())?;
-                            Ok::<_, String>((read_events(&bytes, &names, None), true))
-                        } else {
-                            Ok((
-                                EventRead {
-                                    read: read_headers(&bytes),
-                                    lines: Vec::new(),
-                                    event_items: Vec::new(),
-                                },
-                                false,
-                            ))
+                    #[cfg(feature = "test-support")]
+                    if file_reads > 0 {
+                        EVENT_FILE_READS.with(|reads| reads.set(reads.get() + file_reads));
+                    }
+                    #[cfg(not(feature = "test-support"))]
+                    let _ = file_reads;
+                    match pre {
+                        HeaderRead::Headers(observed) => {
+                            let read = observed.get().as_ref().map_err(Clone::clone)?;
+                            index.add(&read.read, &path, false);
                         }
-                    });
-                    file.get().as_ref().map_err(Clone::clone)?;
-                    let file = file.map(Result::unwrap);
-                    let (read, full) = file.get();
-                    index.add(&read.read, &path, *full);
-                    if *full {
-                        files.insert(path, file.map(|(read, _)| read));
+                        HeaderRead::Dynamic(raw) => {
+                            let file = Observed::new(|| {
+                                let bytes = raw.get().as_ref().map_err(Clone::clone)?;
+                                let names =
+                                    self.layers.key_names().map_err(|error| error.to_string())?;
+                                Ok::<_, String>(read_events(bytes, &names, None))
+                            });
+                            file.get().as_ref().map_err(Clone::clone)?;
+                            let file = file.map(Result::unwrap);
+                            index.add(&file.get().read, &path, true);
+                            files.insert(path, file);
+                        }
                     }
                 }
                 Ok(Some(index))
@@ -822,13 +883,13 @@ impl LazyEvents {
                 ));
             }
             let references = index.events.get(&key).cloned().unwrap_or_default();
-            let reference = references.last().ok_or_else(|| {
+            let entry = references.last().ok_or_else(|| {
                 format!(
                     "event {} indexed but not resolved by its native reader",
                     String::from_utf8_lossy(id)
                 )
             })?;
-            let event = self.event(&mut cache, reference)?;
+            let event = self.event(&mut cache, &entry.reference)?;
             if identifier_key(&event.id)? != key {
                 return Err(format!(
                     "{}: event index differs from its native reader",
@@ -849,6 +910,77 @@ impl LazyEvents {
         let value = result.get().clone();
         cache.events.insert(key, result);
         value
+    }
+
+    pub fn try_is_hidden_cached(&self, id: &[u8]) -> Option<Result<bool, String>> {
+        let key = match identifier_key(id) {
+            Ok(key) => key,
+            Err(why) => return Some(Err(why)),
+        };
+        self.hidden_cache
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+            .cloned()
+    }
+
+    pub fn is_hidden(&self, id: &[u8]) -> Result<bool, String> {
+        let key = identifier_key(id)?;
+        if let Some(hit) = self
+            .hidden_cache
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            return hit;
+        }
+        let computed = {
+            let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(event) = cache.events.get(&key) {
+                event
+                    .get()
+                    .as_ref()
+                    .map(|event| event.refused.is_none() && event.hidden)
+                    .map_err(Clone::clone)
+            } else {
+                self.index(&mut cache)?;
+                let index = cache.index.as_ref().unwrap().get().as_ref().unwrap();
+                let dot = key.iter().rposition(|byte| *byte == b'.').unwrap();
+                if !index.namespaces.contains(&key[..dot]) {
+                    Err(format!(
+                        "event {} namespace is not registered through add_namespace",
+                        String::from_utf8_lossy(id)
+                    ))
+                } else {
+                    let references = index.events.get(&key).cloned().unwrap_or_default();
+                    match references.as_slice() {
+                        [] => Err(format!(
+                            "event {} indexed but not resolved by its native reader",
+                            String::from_utf8_lossy(id)
+                        )),
+                        [only] if !only.hidden => Ok(false),
+                        [_] => {
+                            let event = self.event(&mut cache, &references[0].reference)?;
+                            if identifier_key(&event.id)? != key {
+                                Err(format!(
+                                    "{}: event index differs from its native reader",
+                                    event.source
+                                ))
+                            } else {
+                                Ok(event.refused.is_none() && event.hidden)
+                            }
+                        }
+                        _ => Ok(false),
+                    }
+                }
+            }
+        };
+        self.hidden_cache
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key, computed.clone());
+        computed
     }
 
     pub fn prefetch<'i>(&self, ids: impl IntoIterator<Item = &'i [u8]>, cancelled: &AtomicBool) {
@@ -874,11 +1006,11 @@ impl LazyEvents {
                 if !registered || cache.events.contains_key(&key) {
                     continue;
                 }
-                if let Some(reference) = index.events.get(&key).and_then(|found| found.last()) {
+                if let Some(entry) = index.events.get(&key).and_then(|found| found.last()) {
                     files
-                        .entry(reference.path.clone())
+                        .entry(entry.reference.path.clone())
                         .or_default()
-                        .push(reference.clone());
+                        .push(entry.reference.clone());
                 }
             }
         }

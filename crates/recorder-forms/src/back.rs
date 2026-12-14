@@ -819,15 +819,29 @@ pub struct ReadyRows<'r> {
 impl<'r> ReadyRows<'r> {
     pub fn run(self, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
         let ReadyRows { jobs, revision, line, run, before, hour } = self;
+        let prof_on = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
         let made = reader.spread(jobs, |(plan, read)| {
+            let t0 = Instant::now();
             let mut spent = Work::default();
             let Plan { registration, instance, kept, way, .. } = plan;
+            let inst_label = if prof_on { Some(instance.to_string()) } else { None };
+            let way_label = match way {
+                Way::Reuse => "reuse",
+                Way::Step { .. } => "step",
+                Way::Fresh => "fresh",
+            };
             let made = Rows::made(reader, generation, deadline, facts, (revision, line, run, before, hour), (registration, instance, kept, way), &read, &mut spent);
             if let Ok(ref followed) = made {
                 if let Folding::Chain(fold) = &followed.fold
                     && fold.fault().is_none()
                 {
                     let _ = fold.state();
+                }
+            }
+            if let Some(label) = inst_label {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 5.0 {
+                    eprintln!("[PROF rows] {:.1}ms way={} h={} inst={}", ms, way_label, hour, label);
                 }
             }
             (made, spent)
@@ -1426,6 +1440,8 @@ fn form_rows_keyed(
 
 const FOCUS_STATIC_CACHE: &str = "politics.focus.static";
 const ACTIVE_IDEAS_STATIC_CACHE: &str = native_politics::ideas::ACTIVE_IDEAS_STATIC_CACHE;
+const IDEA_NAMES_STATIC_CACHE: &str = "politics.idea-names.static";
+const FACTION_NAMES_STATIC_CACHE: &str = "wars.faction-names.static";
 const LEADER_CAREER_STATIC_CACHE: &str = "land.leader-career.static";
 const PRODUCTION_LINES_STATIC_CACHE: &str = "production.lines.static";
 
@@ -1443,6 +1459,8 @@ enum RawCacheMode {
     Pure,
     Focus,
     ActiveIdeas,
+    IdeaNames,
+    FactionNames,
     LeaderCareer,
     ProductionLines,
 }
@@ -1453,6 +1471,10 @@ impl RawCacheMode {
             (Self::Focus, Some(FOCUS_STATIC_CACHE))
         } else if name == "politics.active-ideas" {
             (Self::ActiveIdeas, Some(ACTIVE_IDEAS_STATIC_CACHE))
+        } else if name == "politics.idea-names" {
+            (Self::IdeaNames, Some(IDEA_NAMES_STATIC_CACHE))
+        } else if name == "wars.faction-names" {
+            (Self::FactionNames, Some(FACTION_NAMES_STATIC_CACHE))
         } else if name == "land.leader-career" {
             (Self::LeaderCareer, Some(LEADER_CAREER_STATIC_CACHE))
         } else if name == "production.lines" {
@@ -1463,6 +1485,18 @@ impl RawCacheMode {
             (Self::None, None)
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct ResolveCtx<'a> {
+    name: &'a str,
+    hour: i32,
+    naming: Option<&'static Naming>,
+    named: &'a [Option<usize>],
+    lookup: Option<&'a Countries<'a>>,
+    filled: Option<&'a (&'static Naming, NamedColumns)>,
+    facts: &'a Facts,
+    cache_mode: RawCacheMode,
 }
 
 enum RowUpdate {
@@ -1484,7 +1518,14 @@ impl FormedRead {
     }
 
     pub fn uses_identities(&self) -> bool {
-        self.naming.is_some_and(|naming| naming.country.is_some() || naming.resolver.is_some_and(|resolver| resolver.varies))
+        self.naming.is_some_and(|naming| {
+            naming.country.is_some()
+                || (naming.resolver.is_some_and(|resolver| resolver.varies)
+                    && !matches!(
+                        RawCacheMode::of(self.registration.name(), self.naming).0,
+                        RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::LeaderCareer | RawCacheMode::ProductionLines
+                    ))
+        })
     }
 
     pub fn standing(&self) -> Standing {
@@ -1500,6 +1541,7 @@ impl FormedRead {
     }
 
     pub fn assemble_with_cache(self, reader: &Reader, run: RunId, countries: Option<&State>, facts: &Facts) -> Result<(Arc<State>, FormCache, Standing), Refusal> {
+        let prof_t0 = std::time::Instant::now();
         let name = self.registration.name();
         let text = |id: u32| reader.text(run, StringId(id));
         if self.attrs.is_log() {
@@ -1517,11 +1559,14 @@ impl FormedRead {
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
         let mut ordered = form_rows_keyed(name, self.decl, self.registration, self.naming, self.totals, self.cells.width(), |row| self.cells.for_each_row(row), &columns)?;
+        let prof_after_unpack = std::time::Instant::now();
+        let prof_nrows = ordered.len();
         if self.by_key {
             ordered.sort_by(|(_, _, a, ..), (_, _, b, ..)| a.as_ref().map(RowKey::as_str).cmp(&b.as_ref().map(RowKey::as_str)));
         } else {
             ordered.sort_by_key(|(_, rank, ..)| *rank);
         }
+        let prof_after_sort = std::time::Instant::now();
         let named: Vec<Option<usize>> = COUNTRY_CELLS.iter().map(|key| at_column.get(key).copied().filter(|_| copies_countries(self.decl, self.registration))).collect();
         let lookup = match (named.iter().any(Option::is_some) || self.naming.is_some_and(Naming::needs_countries), countries) {
             (false, _) => None,
@@ -1530,21 +1575,80 @@ impl FormedRead {
         };
         let keys: Vec<&str> = columns.iter().map(|column| &*column.key).collect();
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
-        let shared = lookup.as_ref().map(|lookup| lookup as &dyn Shared);
         let (cache_mode, raw_cache_ds) = RawCacheMode::of(name, self.naming);
-        let mut raw_cache = raw_cache_ds.map(|ds| facts.resolved.raw_reader(ds));
-        let mut rows_out: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
-        let mut varying: Vec<Key> = Vec::new();
-        for (form_key, rank, key, mut held, raw_name_key) in ordered {
-            let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
-            if let Some(is_varying) = self.resolve_one(name, &key, &mut held, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, cache_mode, raw_cache_ds, &mut raw_cache)? {
-                if is_varying {
-                    varying.push(form_key);
-                }
-                rows_out.push((form_key, rank, key, held));
+        let raw_shard = raw_cache_ds.map(|ds| facts.resolved.raw_shard(ds));
+        let ctx = ResolveCtx {
+            name,
+            hour: self.hour,
+            naming: self.naming,
+            named: &named,
+            lookup: lookup.as_ref(),
+            filled: filled.as_ref(),
+            facts,
+            cache_mode,
+        };
+        let (rows_out, varying) = if ordered.len() > 64 {
+            let chunk_size = ordered.len().div_ceil(8).max(32);
+            let mut chunks: Vec<Vec<FormKeyRowRaw>> = Vec::with_capacity(ordered.len().div_ceil(chunk_size));
+            let mut rest = ordered;
+            while !rest.is_empty() {
+                let take = rest.len().min(chunk_size);
+                let tail = rest.split_off(take);
+                chunks.push(rest);
+                rest = tail;
             }
-        }
-        drop(raw_cache);
+            let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
+                let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
+                let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+                let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                let mut rows_out: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::with_capacity(chunk.len());
+                let mut varying: Vec<Key> = Vec::new();
+                for (form_key, rank, key, mut held, raw_name_key) in chunk {
+                    let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
+                    if let Some(is_varying) = resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
+                        if is_varying {
+                            varying.push(form_key);
+                        }
+                        rows_out.push((form_key, rank, key, held));
+                    }
+                }
+                Ok((rows_out, varying, pending))
+            });
+            let mut all_rows: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::new();
+            let mut all_varying: Vec<Key> = Vec::new();
+            let mut all_pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+            for part in parts {
+                let (rows_part, var_part, pend_part) = part?;
+                all_rows.extend(rows_part);
+                all_varying.extend(var_part);
+                all_pending.extend(pend_part);
+            }
+            if let Some(shard) = &raw_shard {
+                shard.insert_batch(all_pending);
+            }
+            (all_rows, all_varying)
+        } else {
+            let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
+            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+            let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+            let mut rows_out: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
+            let mut varying: Vec<Key> = Vec::new();
+            for (form_key, rank, key, mut held, raw_name_key) in ordered {
+                let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
+                if let Some(is_varying) = resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
+                    if is_varying {
+                        varying.push(form_key);
+                    }
+                    rows_out.push((form_key, rank, key, held));
+                }
+            }
+            drop(raw_guard);
+            if let Some(shard) = &raw_shard {
+                shard.insert_batch(pending);
+            }
+            (rows_out, varying)
+        };
+        let prof_after_resolve = std::time::Instant::now();
         let has_finish = crate::named::finish_of(name).is_some();
         let mut table = Table::new(columns);
         let mut by_key: HashMap<Key, (u64, usize), crate::chain::FastHash> = HashMap::with_capacity_and_hasher(rows_out.len(), crate::chain::FastHash);
@@ -1561,6 +1665,21 @@ impl FormedRead {
                 by_key.insert(form_key, (rank, at));
                 slots.push((form_key, rank));
             }
+        }
+        let prof_total = prof_t0.elapsed().as_secs_f64() * 1000.0;
+        if prof_total >= 15.0 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+            eprintln!(
+                "[PROF form-detail] {:.1}ms (unpack={:.1} sort={:.1} resolve={:.1} push={:.1}) n={} var={} h={} inst={}",
+                prof_total,
+                prof_after_unpack.duration_since(prof_t0).as_secs_f64() * 1000.0,
+                prof_after_sort.duration_since(prof_after_unpack).as_secs_f64() * 1000.0,
+                prof_after_resolve.duration_since(prof_after_sort).as_secs_f64() * 1000.0,
+                prof_after_resolve.elapsed().as_secs_f64() * 1000.0,
+                prof_nrows,
+                varying.len(),
+                self.hour,
+                name
+            );
         }
         let incremental = !has_finish
             && (matches!(cache_mode, RawCacheMode::Focus | RawCacheMode::ActiveIdeas | RawCacheMode::LeaderCareer | RawCacheMode::ProductionLines)
@@ -1669,13 +1788,26 @@ impl FormedRead {
         };
         let keys: Vec<&str> = columns.iter().map(|column| &*column.key).collect();
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
-        let shared = lookup.as_ref().map(|lookup| lookup as &dyn Shared);
         let (cache_mode, raw_cache_ds) = RawCacheMode::of(name, self.naming);
-        let mut raw_cache = raw_cache_ds.map(|ds| facts.resolved.raw_reader(ds));
+        let raw_shard = raw_cache_ds.map(|ds| facts.resolved.raw_shard(ds));
+        let ctx = ResolveCtx {
+            name,
+            hour: self.hour,
+            naming: self.naming,
+            named: &named,
+            lookup: lookup.as_ref(),
+            filled: filled.as_ref(),
+            facts,
+            cache_mode,
+        };
+        let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
+        let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+        let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
         let mut updates: HashMap<Key, RowUpdate, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
         if !self.totals {
             let descriptor = self.registration.descriptor();
             let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
+            let mut unpacked_rows: Vec<(Key, Option<(u64, RowKey, Vec<Shown>, Option<Vec<u8>>)>)> = Vec::with_capacity(dirty.len());
             for form_key in dirty {
                 let mut unpacked: Option<(u64, RowKey, Vec<Shown>, Option<Vec<u8>>)> = None;
                 self.cells.visit_row(form_key, |held| -> Result<(), Refusal> {
@@ -1685,16 +1817,57 @@ impl FormedRead {
                     unpacked = Some((rank, key, cells, name_key));
                     Ok(())
                 })?;
-                let update = match unpacked {
-                    Some((rank, key, mut held, raw_name_key)) => {
-                        match self.resolve_one(name, &key, &mut held, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, cache_mode, raw_cache_ds, &mut raw_cache)? {
-                            Some(varying) => RowUpdate::Alive { rank, key, cells: held, varying },
+                unpacked_rows.push((form_key, unpacked));
+            }
+            if unpacked_rows.len() > 64 {
+                drop(raw_guard);
+                let chunk_size = unpacked_rows.len().div_ceil(8).max(32);
+                let mut chunks = Vec::with_capacity(unpacked_rows.len().div_ceil(chunk_size));
+                let mut rest = unpacked_rows;
+                while !rest.is_empty() {
+                    let take = rest.len().min(chunk_size);
+                    let tail = rest.split_off(take);
+                    chunks.push(rest);
+                    rest = tail;
+                }
+                let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
+                    let guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
+                    let mut local: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+                    let mut pend: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                    let mut out: Vec<(Key, RowUpdate)> = Vec::with_capacity(chunk.len());
+                    for (form_key, unpacked) in chunk {
+                        let update = match unpacked {
+                            Some((rank, key, mut held, raw_name_key)) => {
+                                match resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), guard.as_ref(), &mut local, &mut pend)? {
+                                    Some(varying) => RowUpdate::Alive { rank, key, cells: held, varying },
+                                    None => RowUpdate::Dead,
+                                }
+                            }
                             None => RowUpdate::Dead,
-                        }
+                        };
+                        out.push((form_key, update));
                     }
-                    None => RowUpdate::Dead,
-                };
-                updates.insert(form_key, update);
+                    Ok((out, pend))
+                });
+                for part in parts {
+                    let (out, pend) = part?;
+                    updates.extend(out);
+                    pending.extend(pend);
+                }
+            } else {
+                for (form_key, unpacked) in unpacked_rows {
+                    let update = match unpacked {
+                        Some((rank, key, mut held, raw_name_key)) => {
+                            match resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
+                                Some(varying) => RowUpdate::Alive { rank, key, cells: held, varying },
+                                None => RowUpdate::Dead,
+                            }
+                        }
+                        None => RowUpdate::Dead,
+                    };
+                    updates.insert(form_key, update);
+                }
+                drop(raw_guard);
             }
         } else {
             let by_id: HashMap<u32, usize, crate::chain::FastHash> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
@@ -1757,15 +1930,18 @@ impl FormedRead {
                     RowUpdate::Dead
                 } else {
                     let key = row_key.ok_or_else(|| damaged(name, "a row with no key"))?;
-                    match self.resolve_one(name, &key, &mut cells, raw_name_key.as_deref(), &named, lookup.as_ref(), filled.as_ref(), shared, facts, cache_mode, raw_cache_ds, &mut raw_cache)? {
+                    match resolve_one_row(&ctx, &key, &mut cells, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
                         Some(varying) => RowUpdate::Alive { rank, key, cells, varying },
                         None => RowUpdate::Dead,
                     }
                 };
                 updates.insert(rid, update);
             }
+            drop(raw_guard);
         }
-        drop(raw_cache);
+        if let Some(shard) = &raw_shard {
+            shard.insert_batch(pending);
+        }
         let in_place = !rank_moved
             && updates.iter().all(|(form_key, upd)| match (upd, prev_cache.by_key.get(form_key)) {
                 (RowUpdate::Alive { rank, key, .. }, Some(&(prev_rank, prev_idx))) => {
@@ -1846,138 +2022,190 @@ impl FormedRead {
         ))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "shared row resolution helper for full and incremental form assembly")]
-    fn resolve_one<'f>(
-        &self,
-        name: &str,
-        key: &RowKey,
-        held: &mut [Shown],
-        raw_name_key: Option<&[u8]>,
-        named: &[Option<usize>],
-        lookup: Option<&Countries<'_>>,
-        filled: Option<&(&'static Naming, NamedColumns)>,
-        shared: Option<&dyn Shared>,
-        facts: &'f Facts,
-        cache_mode: RawCacheMode,
-        raw_cache_ds: Option<&'static str>,
-        raw_cache: &mut Option<dataset::keyed::RawResolved<'f>>,
-    ) -> Result<Option<bool>, Refusal> {
-        #[cfg(test)]
-        RESOLVE_ONE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let (Some(ds), Some(bytes), Some((naming, filled))) = (raw_cache_ds, raw_name_key, filled) {
-            if let Some(lookup) = lookup.filter(|_| named.iter().any(Option::is_some)) {
-                if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, self.hour, &facts.identities)) {
-                    return Ok(None);
-                }
-                lookup.into_row(key, named, held);
-            }
-            if filled.holds_no_country(naming, key.as_str(), held, self.hour, &facts.identities) {
+}
+
+fn lookup_raw_cache<'a>(
+    raw_guard: Option<&'a dataset::keyed::RawResolved<'_>>,
+    local_cache: &'a HashMap<Box<[u8]>, Option<Arc<[Shown]>>>,
+    bytes: &[u8],
+) -> Option<Option<&'a Arc<[Shown]>>> {
+    if let Some(hit) = raw_guard.and_then(|cache| cache.get(bytes)) {
+        return Some(hit);
+    }
+    local_cache.get(bytes).map(Option::as_ref)
+}
+
+fn cache_insert(
+    local_cache: &mut HashMap<Box<[u8]>, Option<Arc<[Shown]>>>,
+    pending: &mut Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>,
+    bytes: &[u8],
+    value: Option<Arc<[Shown]>>,
+) {
+    let boxed: Box<[u8]> = bytes.into();
+    local_cache.insert(boxed.clone(), value.clone());
+    pending.push((boxed, value));
+}
+
+#[expect(clippy::too_many_arguments, reason = "shared row resolution helper for full and incremental form assembly")]
+fn resolve_one_row(
+    ctx: &ResolveCtx<'_>,
+    key: &RowKey,
+    held: &mut [Shown],
+    raw_name_key: Option<&[u8]>,
+    raw_guard: Option<&dataset::keyed::RawResolved<'_>>,
+    local_cache: &mut HashMap<Box<[u8]>, Option<Arc<[Shown]>>>,
+    pending: &mut Vec<(Box<[u8]>, Option<Arc<[Shown]>>)>,
+) -> Result<Option<bool>, Refusal> {
+    #[cfg(test)]
+    RESOLVE_ONE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let shared = ctx.lookup.map(|lookup| lookup as &dyn Shared);
+    if ctx.cache_mode != RawCacheMode::None
+        && let (Some(bytes), Some((naming, filled))) = (raw_name_key, ctx.filled)
+    {
+        if let Some(lookup) = ctx.lookup.filter(|_| ctx.named.iter().any(Option::is_some)) {
+            if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, ctx.hour, &ctx.facts.identities)) {
                 return Ok(None);
             }
-            if let Some(hit) = raw_cache.as_ref().and_then(|cache| cache.get(bytes)) {
-                if cache_mode == RawCacheMode::ActiveIdeas && hit.is_none() {
-                    if !facts.show_hidden {
+            lookup.into_row(key, ctx.named, held);
+        }
+        if filled.holds_no_country(naming, key.as_str(), held, ctx.hour, &ctx.facts.identities) {
+            return Ok(None);
+        }
+        if ctx.cache_mode == RawCacheMode::FactionNames {
+            let faction: Option<u64> = key
+                .as_str()
+                .strip_prefix("faction#")
+                .and_then(|rest| rest.split('/').next())
+                .and_then(|id| id.parse::<u64>().ok());
+            if let Some(faction) = faction {
+                let mut stack_buf = [0u8; 256];
+                let mut heap_buf: Vec<u8> = Vec::new();
+                let cache_key: &[u8] = if 8 + bytes.len() <= stack_buf.len() {
+                    stack_buf[..8].copy_from_slice(&faction.to_le_bytes());
+                    stack_buf[8..8 + bytes.len()].copy_from_slice(bytes);
+                    &stack_buf[..8 + bytes.len()]
+                } else {
+                    heap_buf.reserve(8 + bytes.len());
+                    heap_buf.extend_from_slice(&faction.to_le_bytes());
+                    heap_buf.extend_from_slice(bytes);
+                    &heap_buf
+                };
+                if let Some(hit) = lookup_raw_cache(raw_guard, local_cache, cache_key) {
+                    filled.fill_pure_cached(naming, key.as_str(), hit.map(|arc| &**arc), held, ctx.hour, ctx.facts, shared);
+                    return Ok(Some(false));
+                }
+                let decoded = NameKey::of(bytes).map_err(|why| damaged(ctx.name, format!("a name key that does not read: {why:?}")))?;
+                let cells_arc: Option<Arc<[Shown]>> = dataset::faction_names::of_key(&ctx.facts.definitions, faction, &decoded)
+                    .map(|text| Arc::from(vec![Shown::Text(text)]));
+                cache_insert(local_cache, pending, cache_key, cells_arc.clone());
+                filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
+                return Ok(Some(false));
+            }
+        } else {
+            if let Some(hit) = lookup_raw_cache(raw_guard, local_cache, bytes) {
+                if ctx.cache_mode == RawCacheMode::ActiveIdeas && hit.is_none() {
+                    if !ctx.facts.show_hidden {
                         return Ok(None);
                     }
                 } else {
-                    filled.fill_pure_cached(naming, key.as_str(), hit.map(|arc| &**arc), held, self.hour, facts, shared);
+                    filled.fill_pure_cached(naming, key.as_str(), hit.map(|arc| &**arc), held, ctx.hour, ctx.facts, shared);
                     return Ok(Some(false));
                 }
             }
-            drop(raw_cache.take());
-            let decoded = NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?;
+            let decoded = NameKey::of(bytes).map_err(|why| damaged(ctx.name, format!("a name key that does not read: {why:?}")))?;
             let resolver = naming.resolver.expect("cached dataset has resolver");
-            match cache_mode {
+            match ctx.cache_mode {
                 RawCacheMode::Focus => {
-                    let (cells_arc, is_scripted) = match native_politics::focus::resolve_focus(facts, &decoded, self.hour) {
+                    let (cells_arc, is_scripted) = match native_politics::focus::resolve_focus(ctx.facts, &decoded, ctx.hour) {
                         Some((found, scripted)) => (Some(Arc::from(found)), scripted),
                         None => (None, false),
                     };
                     if !is_scripted {
-                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                        cache_insert(local_cache, pending, bytes, cells_arc.clone());
                     }
-                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
-                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
                     return Ok(Some(is_scripted));
                 }
                 RawCacheMode::ActiveIdeas => {
-                    if naming.hidden(facts, Some(&decoded)) {
-                        if !facts.show_hidden {
-                            facts.resolved.insert_raw(ds, bytes, None);
-                            *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    if naming.hidden(ctx.facts, Some(&decoded)) {
+                        if !ctx.facts.show_hidden {
+                            cache_insert(local_cache, pending, bytes, None);
                         }
                         return Ok(None);
                     }
-                    let (cells_arc, is_scripted) = match native_politics::ideas::resolve_active_idea(facts, &decoded, self.hour) {
+                    let (cells_arc, is_scripted) = match native_politics::ideas::resolve_active_idea(ctx.facts, &decoded, ctx.hour) {
                         Some((found, scripted)) => (Some(Arc::from(found)), scripted),
                         None => (None, false),
                     };
                     if !is_scripted && cells_arc.is_some() {
-                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                        cache_insert(local_cache, pending, bytes, cells_arc.clone());
                     }
-                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
-                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
                     return Ok(Some(is_scripted));
                 }
+                RawCacheMode::IdeaNames => {
+                    let cells_arc: Option<Arc<[Shown]>> = native_politics::ideas::resolve_active_idea(ctx.facts, &decoded, ctx.hour)
+                        .map(|(found, _)| Arc::from(found));
+                    cache_insert(local_cache, pending, bytes, cells_arc.clone());
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
+                    return Ok(Some(false));
+                }
                 RawCacheMode::LeaderCareer => {
-                    let out = (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour);
+                    let out = (resolver.resolve)(ctx.facts, key.as_str(), Some(&decoded), ctx.hour);
                     let cells_arc = match out {
                         Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
                         _ => None,
                     };
                     let pure = native_land::leader_career::is_pure_key(&decoded);
                     if pure {
-                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                        cache_insert(local_cache, pending, bytes, cells_arc.clone());
                     }
-                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
-                    *raw_cache = Some(facts.resolved.raw_reader(ds));
-                    return Ok(Some(false));
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
+                    return Ok(Some(!pure));
                 }
                 RawCacheMode::ProductionLines => {
-                    let (cells_arc, is_scripted) = match native_production::lines::resolve_line(facts, &decoded, self.hour) {
+                    let (cells_arc, is_scripted) = match native_production::lines::resolve_line(ctx.facts, &decoded, ctx.hour) {
                         Some((found, scripted)) => (Some(Arc::from(found)), scripted),
                         None => (None, false),
                     };
                     if !is_scripted && cells_arc.is_some() {
-                        facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
+                        cache_insert(local_cache, pending, bytes, cells_arc.clone());
                     }
-                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
-                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, ctx.hour, ctx.facts, shared);
                     return Ok(Some(is_scripted));
                 }
-                RawCacheMode::Pure | RawCacheMode::None => {
-                    let made = facts.resolved.cells(ds, &decoded, || match (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour) {
-                        Some(dataset::keyed::Named::Cells(found)) => Some(found),
+                RawCacheMode::Pure | RawCacheMode::None | RawCacheMode::FactionNames => {
+                    let made: Option<Arc<[Shown]>> = match (resolver.resolve)(ctx.facts, key.as_str(), Some(&decoded), ctx.hour) {
+                        Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
                         _ => None,
-                    });
-                    facts.resolved.insert_raw(ds, bytes, made.clone());
-                    filled.fill_pure_cached(naming, key.as_str(), made.as_deref(), held, self.hour, facts, shared);
-                    *raw_cache = Some(facts.resolved.raw_reader(ds));
+                    };
+                    cache_insert(local_cache, pending, bytes, made.clone());
+                    filled.fill_pure_cached(naming, key.as_str(), made.as_deref(), held, ctx.hour, ctx.facts, shared);
                     return Ok(Some(false));
                 }
             }
         }
-        let name_key = raw_name_key
-            .map(|bytes| NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}"))))
-            .transpose()?;
-        if self.naming.is_some_and(|naming| naming.hidden(facts, name_key.as_ref())) {
+    }
+    let name_key = raw_name_key
+        .map(|bytes| NameKey::of(bytes).map_err(|why| damaged(ctx.name, format!("a name key that does not read: {why:?}"))))
+        .transpose()?;
+    if ctx.naming.is_some_and(|naming| naming.hidden(ctx.facts, name_key.as_ref())) {
+        return Ok(None);
+    }
+    if let Some(lookup) = ctx.lookup.filter(|_| ctx.named.iter().any(Option::is_some)) {
+        if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, ctx.hour, &ctx.facts.identities)) {
             return Ok(None);
         }
-        if let Some(lookup) = lookup.filter(|_| named.iter().any(Option::is_some)) {
-            if key.as_str().split('/').next().is_some_and(|part| crate::named::vacant(part, self.hour, &facts.identities)) {
-                return Ok(None);
-            }
-            lookup.into_row(key, named, held);
-        }
-        if let Some((naming, filled)) = filled {
-            if filled.holds_no_country(naming, key.as_str(), held, self.hour, &facts.identities) {
-                return Ok(None);
-            }
-            filled.fill(naming, key.as_str(), name_key.as_ref(), held, self.hour, facts, shared);
-        }
-        let varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| r.varies));
-        Ok(Some(varying))
+        lookup.into_row(key, ctx.named, held);
     }
+    if let Some((naming, filled)) = ctx.filled {
+        if filled.holds_no_country(naming, key.as_str(), held, ctx.hour, &ctx.facts.identities) {
+            return Ok(None);
+        }
+        filled.fill(naming, key.as_str(), name_key.as_ref(), held, ctx.hour, ctx.facts, shared);
+    }
+    let varying = ctx.naming.is_some_and(|n| n.resolver.is_some_and(|r| r.varies));
+    Ok(Some(varying))
 }
 
 struct Countries<'s> {

@@ -517,6 +517,8 @@ impl OnReader {
     }
 
     fn hour(&self, asks: &[Ask], ways: &[Option<(Registration, Way)>], at: &[usize], hour: i32, asked: &Generation, generation: u64, deadline: Option<Instant>) -> Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> {
+        let prof_on = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let prof_t0 = Instant::now();
         let gen_before = self.release_gen.load(Ordering::Acquire);
         let reading = self.at(hour);
         let before = self.before(hour);
@@ -728,6 +730,14 @@ impl OnReader {
             (None, None, Some(Vec::new()))
         };
 
+        let prof_after_batch = Instant::now();
+        if prof_on {
+            let ms = prof_t0.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 5.0 {
+                let names: Vec<String> = at.iter().map(|&i| asks[i].instance.to_string()).collect();
+                eprintln!("[PROF tbl-batch] {:.1}ms h={} n={} insts={:?}", ms, hour, names.len(), names);
+            }
+        }
         let mut out: Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> = at.iter().map(|_| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}")))).collect();
         let mut countries_state: Option<Arc<State>> = distinct
             .iter()
@@ -799,6 +809,8 @@ impl OnReader {
                 let tables = self.tables;
                 let countries_ref = countries_state.as_deref();
                 let results = self.reader.spread(to_assemble, |(positions, instance, read, prev, prev_dedup)| {
+                    let t_f = Instant::now();
+                    let was_inc = prev.is_some();
                     let needs = read.needs_countries();
                     let res = tables
                         .run(|| {
@@ -815,6 +827,10 @@ impl OnReader {
                             };
                             (state, cache, standing)
                         });
+                    let f_ms = t_f.elapsed().as_secs_f64() * 1000.0;
+                    if prof_on && f_ms >= 3.0 {
+                        eprintln!("[PROF form] {:.1}ms inc={} h={} inst={}", f_ms, was_inc, hour, instance);
+                    }
                     (positions, instance, needs, res)
                 });
                 let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1124,6 +1140,14 @@ impl OnReader {
             for (position, registration) in series {
                 let instance = &asks[at[position]].instance;
                 out[position] = guarded(|| self.series(registration, instance, hour, asked)).unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+            }
+        }
+        if prof_on {
+            let total_ms = prof_t0.elapsed().as_secs_f64() * 1000.0;
+            let post_ms = prof_after_batch.elapsed().as_secs_f64() * 1000.0;
+            if total_ms >= 5.0 {
+                let names: Vec<String> = at.iter().map(|&i| asks[i].instance.to_string()).collect();
+                eprintln!("[PROF tbl-total] {:.1}ms (post_batch={:.1}ms) h={} insts={:?}", total_ms, post_ms, hour, names);
             }
         }
         out

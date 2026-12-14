@@ -561,6 +561,23 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
     Some(Named::Cells(vec![Cell::Int(i64::from(context.date(date)?)), Cell::Text(text), art]))
 }
 
+pub fn date_of(facts: &Facts, key: &NameKey) -> Option<i32> {
+    let [date, _] = key.list() else { return None };
+    match date.list() {
+        [NameKey::Hour(hour)] => Some(*hour),
+        _ => {
+            let context = Context { names: &facts.names, scripted: &facts.scripted, definitions: &facts.definitions, tenures: &facts.tenures };
+            context.date(date)
+        }
+    }
+}
+
+pub fn news_dispatch_token(key: &NameKey) -> Option<&str> {
+    let [_, event] = key.list() else { return None };
+    let [NameKey::Code(words::EVENT), token, ..] = event.list() else { return None };
+    token.text()
+}
+
 pub fn named_shallow(facts: &Facts, cells: &[Cell], key: Option<&NameKey>) -> Option<Vec<Cell>> {
     let is_news = matches!(cells.get(column::KIND), Some(Cell::Text(text)) if text.text().map(Text::as_str) == Some("News event"));
     let [date, event] = key?.list() else { return None };

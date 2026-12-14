@@ -200,7 +200,6 @@ impl Content {
     fn localised(&self) -> Result<Arc<Localisation>, String> {
         self.localisation.get_or_init(|| {
             let opened = self.opened()?;
-            let _heavy = crate::definitions::heavy_parse_lock();
             let result = executable_tables::scope(opened.tables, || {
                 localisation::read_shared(&opened.content.layers, self.language(), localisation::read_packed)
             })
@@ -323,7 +322,6 @@ impl Holder for Content {
         if let Some(existing) = heavy.static_ideas.get() {
             return existing.clone();
         }
-        let _heavy = crate::definitions::heavy_parse_lock();
         heavy.static_ideas.get_or_init(|| {
             let opened = self.opened()?;
             let layers = &opened.content.layers;
@@ -344,7 +342,6 @@ impl Holder for Content {
         let heavy = self.heavy();
         heavy.static_characters.get_or_init(|| {
             let opened = self.opened()?;
-            let _heavy = crate::definitions::heavy_parse_lock();
             let layers = &opened.content.layers;
             let result = executable_tables::scope(opened.tables, || {
                 crate::definitions::registries().map_err(std::io::Error::other)?;
