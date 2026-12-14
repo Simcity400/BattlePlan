@@ -710,7 +710,7 @@ where
 
 
     fn refused_beside(&self, reason: &widget_core::missing::Missing) -> Option<Body> {
-        self.refused.iter().flatten().find(|(why, body)| reason.why().is(why) && matches!(body, Body::NotShown { .. } | Body::NotOverTime { .. } | Body::NotUpToDate { .. })).map(|(_, body)| body.clone())
+        self.refused.iter().flatten().find(|(why, body)| (reason.why().is(why) || reason.as_str() == &**why) && matches!(body, Body::NotShown { .. } | Body::NotOverTime { .. } | Body::NotUpToDate { .. })).map(|(_, body)| body.clone())
     }
 
     fn clear(&mut self) {
