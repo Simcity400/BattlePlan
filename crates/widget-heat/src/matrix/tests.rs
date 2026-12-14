@@ -1351,14 +1351,14 @@ fn hovering_a_cell_lights_its_row_and_column_and_gives_its_card() {
     assert_eq!(tip.title, "GER#1 \u{2192} SOV#3");
     assert_eq!(tip.art.as_ref().map(|a| a.short.as_ref()), Some("GER"));
     assert_eq!(tip.pair_art.as_ref().map(|a| a.short.as_ref()), Some("SOV"));
-    let lit = p.scene().painted_bounds(scene_marks::Key::of(("heat-matrix", "hover-band")).child("head-lit")).map(|(r, _)| r);
-    assert!(lit.is_some_and(|r| r.x0 >= cell.x0 - 1.0 && r.x1 <= cell.x1 + 1.0 && r.y1 <= p.layout().unwrap().geo.grid.y0), "the column's head lights over its own column: {lit:?} for {cell:?}");
     let grid = p.layout().unwrap().geo.grid;
-    let rule = |part: &'static str, side: &'static str| p.scene().painted_bounds(scene_marks::Key::of(("heat-matrix", part, side))).map(|(r, _)| r);
-    let edges = [rule("lit-column", "left"), rule("lit-column", "right")];
-    assert!(edges.iter().all(|r| r.is_some_and(|r| r.x0 >= cell.x0 - 1.0 && r.x1 <= cell.x1 + 1.0 && r.height() > cell.height() * 2.0)), "the lit column is ruled down both edges over its filled cells, so it reads on a full matrix: {edges:?} for {cell:?} in {grid:?}");
-    let edges = [rule("lit-row", "top"), rule("lit-row", "bottom")];
-    assert!(edges.iter().all(|r| r.is_some_and(|r| r.y0 >= cell.y0 - 1.0 && r.y1 <= cell.y1 + 1.0 && r.width() > cell.width() * 2.0)), "and the lit row along both edges alike: {edges:?}");
+    let band = |part: &'static str| p.scene().painted_bounds(scene_marks::Key::of(("heat-matrix", part))).map(|(r, _)| r);
+    let column = band("lit-column");
+    assert!(column.is_some_and(|r| (r.x0 - cell.x0).abs() <= 1.0 && (r.x1 - cell.x1).abs() <= 1.0 && r.height() > cell.height() * 2.0), "the lit column carries the hover band down over its filled cells, so it reads on a full matrix: {column:?} for {cell:?} in {grid:?}");
+    let row = band("lit-row");
+    assert!(row.is_some_and(|r| (r.y0 - cell.y0).abs() <= 1.0 && (r.y1 - cell.y1).abs() <= 1.0 && r.width() > cell.width() * 2.0), "and the lit row along its cells alike: {row:?}");
+    let white = [scene_marks::Key::of(("heat-matrix", "hover-band")).child("head-lit"), scene_marks::Key::of(("heat-matrix", "outline")), scene_marks::Key::of(("heat-matrix", "lit-column", "left")), scene_marks::Key::of(("heat-matrix", "lit-row", "top"))];
+    assert!(white.iter().all(|k| p.scene().painted_bounds(*k).is_none()), "the hover is the shared grey band alone, with no white rule, bar or outline");
 
     let followed = big_following(6, Some("C0002"));
     let p = panel_of(followed, (900.0, 420.0), &cx);
