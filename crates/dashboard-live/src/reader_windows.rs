@@ -555,7 +555,7 @@ impl FromReader<'_> {
                 let told = cells.series.parts.iter().map(|part| Told { unrecorded: Arc::from(part.unrecorded()), said: Vec::new() }).collect();
                 let mut state = State { cells, told, rows: std::mem::take(&mut held_cursor.rows), holding: std::mem::take(&mut held_cursor.holding) };
                 let mut moved: Vec<(u64, Held)> = Vec::new();
-                let mut slots: BTreeSet<u32> = BTreeSet::new();
+                let mut slots: Vec<u32> = Vec::new();
                 let mut rows: Vec<u128> = Vec::new();
                 let mut next = 0;
                 let mut emitted_first = start_from == from;
@@ -570,7 +570,11 @@ impl FromReader<'_> {
                     rows.clear();
                     while next < changes.len() && changes[next].0 == hour {
                         match &changes[next].1 {
-                            Change::Holder(key, alive) => state.holding.keyed(*key, *alive, &mut slots),
+                            Change::Holder(key, alive) => {
+                                let mut holder_slots = BTreeSet::new();
+                                state.holding.keyed(*key, *alive, &mut holder_slots);
+                                slots.extend(holder_slots);
+                            }
                             Change::Alive(key, alive) => {
                                 state.put(*key, *alive);
                                 rows.push(state.row(*key));
@@ -594,6 +598,8 @@ impl FromReader<'_> {
                             for &row in &rows {
                                 slots.extend(state.holding.slots_of_id(row as u32));
                             }
+                            slots.sort_unstable();
+                            slots.dedup();
                             for &slot in &slots {
                                 state.slot(slot, &mut moved);
                             }
@@ -655,7 +661,7 @@ impl FromReader<'_> {
         let mut state = State { cells, told, rows: HashMap::new(), holding: Holding::default() };
         let mut changes: Vec<(i32, Change)> = Vec::new();
         let mut moved: Vec<(u64, Held)> = Vec::new();
-        let mut slots: BTreeSet<u32> = BTreeSet::new();
+        let mut slots: Vec<u32> = Vec::new();
         let mut last_run: Option<u32> = None;
         for ((first, _, kinds), asked) in pieces.iter().zip(planned) {
             let Some((alive, values, held, moves)) = asked else {
@@ -692,10 +698,10 @@ impl FromReader<'_> {
                     Ok(held) => held,
                     Err(why) => return refused(why),
                 };
+                let mut holder_slots = BTreeSet::new();
                 for (key, _) in held.keys.iter() {
-                    state.holding.keyed(key, true, &mut slots);
+                    state.holding.keyed(key, true, &mut holder_slots);
                 }
-                slots.clear();
             }
             timeline.whole(*first, state.whole());
             let Some((asked, held)) = moves else { continue };
@@ -733,7 +739,11 @@ impl FromReader<'_> {
                 rows.clear();
                 while next < changes.len() && changes[next].0 == hour {
                     match &changes[next].1 {
-                        Change::Holder(key, alive) => state.holding.keyed(*key, *alive, &mut slots),
+                        Change::Holder(key, alive) => {
+                            let mut holder_slots = BTreeSet::new();
+                            state.holding.keyed(*key, *alive, &mut holder_slots);
+                            slots.extend(holder_slots);
+                        }
                         Change::Alive(key, alive) => {
                             state.put(*key, *alive);
                             rows.push(state.row(*key));
@@ -757,6 +767,8 @@ impl FromReader<'_> {
                         for &row in &rows {
                             slots.extend(state.holding.slots_of_id(row as u32));
                         }
+                        slots.sort_unstable();
+                        slots.dedup();
                         for &slot in &slots {
                             state.slot(slot, &mut moved);
                         }

@@ -442,12 +442,113 @@ impl EquipmentDesigns {
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
         let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
-        let mut rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len());
-        for (country_slot, variant, slot_row) in ordered {
-            if let Some((row_key, cells)) = self.build_row(at, &definitions, &extra, &lexical, &stats, &orgs, &links, &speed_index, &mut equip_cache, &mut org_cache, country_slot, variant, slot_row) {
-                rows.push(((country_slot, variant), row_key, cells));
+        let rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = if ordered.len() >= 128 {
+            // Pre-populate equip_cache and org_cache once for the small set of unique tokens/MIOs.
+            for &(_, variant, slot_row) in &ordered {
+                let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
+                equip_cache.entry(token_id).or_insert_with(|| equipment_type(&self.names, &lexical, self.literal_col, token_id));
+                if stats.complete()
+                    && let Some(id) = stats.find(u128::from(variant)).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64)
+                    && id != 0
+                {
+                    org_cache.entry(id).or_insert_with(|| {
+                        let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, &links, self.link_col, &lexical, self.literal_col, &orgs, &self.org_cols, id);
+                        (found.name, found.art, found.scripted)
+                    });
+                }
             }
-        }
+            let variants: Vec<u64> = ordered.iter().map(|&(_, variant, _)| variant).collect();
+            let resolved_designs = self.designs.design_batch(at, holders, &variants);
+            let names_ref = &self.names;
+            let equip_col = self.equipment_col;
+            let obsolete_col = self.obsolete_col;
+            let design_col = self.design_col;
+            let stat_cols = self.stat_cols;
+            let organisation_col = self.organisation_col;
+            let module_keys = &self.module_keys;
+            let upgrade_keys = &self.upgrade_keys;
+            let customised_err = &self.customised_err;
+            let equip_cache_ref = &equip_cache;
+            let org_cache_ref = &org_cache;
+            let speed_ref = &speed_index;
+            let definitions_ref = &definitions;
+            let extra_ref = &extra;
+            let stats_ref = &stats;
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(ordered.len());
+            let chunk = ordered.len().div_ceil(threads);
+            let (rows, scripted_chunks): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
+                let handles: Vec<_> = ordered
+                    .chunks(chunk)
+                    .zip(resolved_designs.chunks(chunk))
+                    .map(|(ord_slice, des_slice)| {
+                        scope.spawn(move || {
+                            let mut out_rows = Vec::with_capacity(ord_slice.len());
+                            let mut out_scripted = Vec::new();
+                            for (&(country_slot, variant, slot_row), design) in ord_slice.iter().zip(des_slice) {
+                                let Some(country) = holders.country(country_slot) else { continue };
+                                let key = u128::from(variant);
+                                let token_id = definitions_ref.number(equip_col, slot_row).unwrap_or(0) as u32;
+                                let equipment = equip_cache_ref[&token_id].clone();
+                                let obsolete = extra_ref.find(key).and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
+                                let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
+                                let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
+                                let mut cells = Vec::with_capacity(14);
+                                cells.push(design.name_cell());
+                                cells.push(design.art_cell());
+                                cells.push(Cell::Text(equipment));
+                                cells.extend(design.category_cells(names_ref));
+                                cells.push(Cell::Text(state));
+                                cells.push(Cell::Value(match customised_err {
+                                    None => {
+                                        let has = module_keys.contains_variant(variant) || upgrade_keys.contains_variant(variant);
+                                        Value::known(Fixed::integer(i128::from(has)))
+                                    }
+                                    Some(why) => Value::NotRecorded(reason(why)),
+                                }));
+                                let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
+                                for (lane, column) in stat_cols.into_iter().enumerate() {
+                                    cells.push(Cell::Value(if ship && lane == SPEED_LANE { ship_speed(extra_ref, design_col, key, speed_ref) } else { stat_value(stats_ref, column, variant) }));
+                                }
+                                let organisation = if stats_ref.complete() { stats_ref.find(key).map(|slot| stats_ref.number(organisation_col, slot).unwrap_or(0) as u64) } else { None };
+                                let (mio, mio_art, mio_scripted) = match organisation {
+                                    None if !stats_ref.complete() => (TextValue::NotRecorded(reason(&stats_ref.refusal())), None, false),
+                                    None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None, false),
+                                    Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None, false),
+                                    Some(id) => org_cache_ref[&id].clone(),
+                                };
+                                if mio_scripted {
+                                    out_scripted.push(variant);
+                                }
+                                cells.push(Cell::Text(mio));
+                                cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
+                                cells.push(country.cells[COUNTRY_TAG].clone());
+                                cells.push(country.cells[COUNTRY_FLAG].clone());
+                                out_rows.push(((country_slot, variant), row_key, cells));
+                            }
+                            (out_rows, out_scripted)
+                        })
+                    })
+                    .collect();
+                let mut all_rows = Vec::with_capacity(ordered.len());
+                let mut all_scripted = Vec::new();
+                for handle in handles {
+                    let (r, s) = handle.join().expect("designs rebuild worker panicked");
+                    all_rows.extend(r);
+                    all_scripted.extend(s);
+                }
+                (all_rows, all_scripted)
+            });
+            self.scripted_variants.extend(scripted_chunks);
+            rows
+        } else {
+            let mut rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len());
+            for (country_slot, variant, slot_row) in ordered {
+                if let Some((row_key, cells)) = self.build_row(at, &definitions, &extra, &lexical, &stats, &orgs, &links, &speed_index, &mut equip_cache, &mut org_cache, country_slot, variant, slot_row) {
+                    rows.push(((country_slot, variant), row_key, cells));
+                }
+            }
+            rows
+        };
         let prof_t2 = prof_t0.map(|_| std::time::Instant::now());
         self.shown.clear();
         self.shown.set_sorted(rows);

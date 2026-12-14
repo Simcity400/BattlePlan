@@ -129,6 +129,8 @@ fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Arc
 
 fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: &[Arc<Plane>], read: Option<&Plane>, standing: &Standing) -> io::Result<TableView> {
     let mut keyed: Vec<(u128, u32)> = Vec::with_capacity(alive.len());
+    let mut sorted = true;
+    let mut prev_key = 0u128;
     for ordinal in 0..alive.len() {
         if alive.state(ordinal) != VALUE {
             continue;
@@ -139,10 +141,16 @@ fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: 
             continue;
         }
         if let Some(key) = keys.key(ordinal) {
+            if !keyed.is_empty() && key < prev_key {
+                sorted = false;
+            }
+            prev_key = key;
             keyed.push((key, ordinal as u32));
         }
     }
-    keyed.sort_unstable();
+    if !sorted {
+        keyed.sort_unstable();
+    }
     let format = replay_data::FORMAT_VERSION;
     let keys: Vec<u128> = keyed.iter().map(|&(key, _)| key).collect();
     let table = planned.recorded;

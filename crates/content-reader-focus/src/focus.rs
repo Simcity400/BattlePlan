@@ -681,7 +681,7 @@ pub fn read_database(layers: &ResolvedLayers, database: Database) -> io::Result<
 pub fn read_static(layers: &ResolvedLayers, database: Database) -> io::Result<StaticFocuses> {
     let paths = database_paths(layers, Some(database))?;
     let names = layers.key_names()?;
-    let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 4);
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 16);
     let (definitions, _) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
     Ok(definitions.to_static_lookup(database))
 }

@@ -643,7 +643,10 @@ impl SpriteSet {
 }
 
 pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
-    Ok(SpriteSet::new(&sprites::read_layers(layers)?))
+    let cached = layers.product("sprite set", 1, &[], |layers| {
+        Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?))
+    })?;
+    Ok((*cached).clone())
 }
 
 #[cfg(test)]

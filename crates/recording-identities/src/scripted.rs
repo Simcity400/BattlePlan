@@ -405,7 +405,7 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
     let pre_ms = t_pre.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
     let at = At { revision: reader.revision(), line: line.id, hour: held.hour };
     let mut read_ms = 0.0f64;
-    let mut read_tables: Vec<Recorded> = Vec::new();
+    let mut read_tables: Vec<(Recorded, f64)> = Vec::new();
     let mut eval_ms = 0.0f64;
     loop {
         let mut loaded = std::mem::take(&mut held.loaded);
@@ -427,8 +427,11 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
                 }
             }
             if let Some(t) = t_r {
-                read_ms += t.elapsed().as_secs_f64() * 1000.0;
-                read_tables.extend_from_slice(needed);
+                let dt = t.elapsed().as_secs_f64() * 1000.0;
+                read_ms += dt;
+                for &tbl in needed {
+                    read_tables.push((tbl, (dt * 10.0).round() / 10.0));
+                }
             }
             Ok(())
         };

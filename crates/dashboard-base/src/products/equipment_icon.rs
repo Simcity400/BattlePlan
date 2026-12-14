@@ -379,23 +379,36 @@ impl IconContent {
         units: Arc<Database>,
         base_definitions: Arc<dataset::definitions::Definitions>,
     ) -> io::Result<Self> {
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
-        let provinces = content_reader_map::map::load_definitions(&layers)?;
-        let defines = crate::catalogue::defines_for_layers(&layers)?;
-        let mut warnings = Vec::new();
-        let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
-        let (enablers, pools, geography) = std::thread::scope(|scope| {
+        let (enablers, pools_and_warnings, geography, timings) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
-            let t_pools = spawn(scope, || equipment_graphics::Content::load(&layers, &names));
+            let t_pools = spawn(scope, || {
+                let t0 = std::time::Instant::now();
+                let mut warnings = Vec::new();
+                let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
+                let pools = equipment_graphics::Content::load(&layers, &names)?;
+                Ok::<_, io::Error>((pools, warnings, t0.elapsed().as_secs_f64() * 1000.0))
+            });
             let t_geo = spawn(scope, || {
-                equipment_graphics::context::Content::load(
+                let t0 = std::time::Instant::now();
+                let (provinces, defines) = std::thread::scope(|inner| {
+                    let tp = spawn(inner, || content_reader_map::map::load_definitions(&layers));
+                    let td = crate::catalogue::defines_for_layers(&layers);
+                    (join(tp), td)
+                });
+                let provinces = provinces?;
+                let defines = defines?;
+                let geo = equipment_graphics::context::Content::load(
                     &layers,
                     &default_map,
                     &provinces,
                     &defines,
-                )
+                )?;
+                Ok::<_, io::Error>((geo, t0.elapsed().as_secs_f64() * 1000.0))
             });
+            let t_en0 = std::time::Instant::now();
             let scripted_cell = std::cell::OnceCell::new();
             let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
                 let scripted = scripted_cell
@@ -412,11 +425,18 @@ impl IconContent {
                     .evaluate(limit, crate::triggers::Scopes::empty())
                     .decided()
             });
-            (enablers, join(t_pools), join(t_geo))
+            let en_ms = t_en0.elapsed().as_secs_f64() * 1000.0;
+            (enablers, join(t_pools), join(t_geo), en_ms)
         });
         let enablers = enablers?;
-        let pools = pools?;
-        let geography = geography?;
+        let (pools, warnings, pools_ms) = pools_and_warnings?;
+        let (geography, geo_ms) = geography?;
+        if let Some(t0) = prof_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 15.0 {
+                eprintln!("[PROF equip-icon] {:.1}ms (pools={:.1} geo={:.1} enablers={:.1})", ms, pools_ms, geo_ms, timings);
+            }
+        }
         let dlc = layers.dlc_names()?;
         Ok(Self {
             catalogue: None,

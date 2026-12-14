@@ -676,7 +676,7 @@ impl Designs {
         (entry.design.clone(), Arc::clone(&entry.shared))
     }
 
-    fn resolve_design(&mut self, query: &DesignQuery) -> Design {
+    fn resolve_design(&self, query: &DesignQuery) -> Design {
         let (name_query, picked) = match query {
             DesignQuery::Missing(why) => return Design::missing(why),
             DesignQuery::Read { name, picture } => (name, picture),
@@ -706,29 +706,69 @@ impl Designs {
         Design { name, art, category }
     }
 
+    fn resolve_entry(&self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>) {
+        let (query, token, slots, designer_id, owner_id) = self.query(at, holders, variant);
+        let digest = query_digest(&query);
+        let entry = match self.definitions.design_cache().get_resolved(&self.names, &query) {
+            Some(entry) => entry,
+            None => {
+                let design = self.resolve_design(&query);
+                let cache = self.definitions.design_cache();
+                let designer_k = designer_id.and_then(|id| cache.designer_key_for(&self.facts, id));
+                let owner_k = owner_id.and_then(|id| cache.owner_key_for(&self.facts, id));
+                let shared = SharedKey::new(query.key_with(designer_k, owner_k));
+                let fresh = Arc::new(ResolvedDesign { design, shared });
+                cache.put_resolved(&self.names, query, fresh)
+            }
+        };
+        (entry, digest, token, slots)
+    }
+
+    pub fn design_batch(&mut self, at: &Hour<'_>, holders: &Holders, variants: &[u64]) -> Vec<Design> {
+        if variants.len() < 128 {
+            return variants.iter().map(|&v| self.design(at, holders, v)).collect();
+        }
+        let missing: Vec<u64> = variants.iter().copied().filter(|v| !self.memo.contains_key(v)).collect();
+        if !missing.is_empty() {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(missing.len());
+            let chunk = missing.len().div_ceil(threads);
+            let this: &Self = self;
+            let resolved: Vec<(u64, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = missing
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || {
+                            slice
+                                .iter()
+                                .map(|&variant| {
+                                    let (entry, digest, token, slots) = this.resolve_entry(at, holders, variant);
+                                    (variant, entry, digest, token, slots)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles.into_iter().flat_map(|h| h.join().expect("design batch worker panicked")).collect()
+            });
+            self.memo.reserve(resolved.len());
+            for (variant, entry, digest, token, slots) in resolved {
+                self.index_variant(variant, token, slots);
+                self.memo.insert(variant, (entry, digest));
+            }
+        }
+        variants.iter().map(|v| self.memo[v].0.design.clone()).collect()
+    }
+
     fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &ResolvedDesign {
         if !self.memo.contains_key(&variant) {
-            let (query, token, slots, designer_id, owner_id) = self.query(at, holders, variant);
-            let digest = query_digest(&query);
-            let entry = match self.definitions.design_cache().get_resolved(&self.names, &query) {
-                Some(entry) => entry,
-                None => {
-                    let design = self.resolve_design(&query);
-                    let cache = self.definitions.design_cache();
-                    let designer_k = designer_id.and_then(|id| cache.designer_key_for(&self.facts, id));
-                    let owner_k = owner_id.and_then(|id| cache.owner_key_for(&self.facts, id));
-                    let shared = SharedKey::new(query.key_with(designer_k, owner_k));
-                    let fresh = Arc::new(ResolvedDesign { design, shared });
-                    cache.put_resolved(&self.names, query, fresh)
-                }
-            };
+            let (entry, digest, token, slots) = self.resolve_entry(at, holders, variant);
             self.index_variant(variant, token, slots);
             self.memo.insert(variant, (entry, digest));
         }
         &self.memo[&variant].0
     }
 
-    fn query(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
+    fn query(&self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
         let definitions = self.input(at, DEFINITIONS);
         if !definitions.complete() {
             return (DesignQuery::Missing(definitions.refusal()), None, None, None, None);
@@ -759,7 +799,7 @@ impl Designs {
         (DesignQuery::Read { name, picture }, Some(token), slots, designer_id, owner_id)
     }
 
-    fn picture_with(&mut self, equipment: Result<String, String>, variant: &Variant<'_>) -> (Picked, Option<u32>, Option<(u32, u32)>) {
+    fn picture_with(&self, equipment: Result<String, String>, variant: &Variant<'_>) -> (Picked, Option<u32>, Option<(u32, u32)>) {
         let entry = variant_icons::recorded_icon(variant.id, variant.active, variant.kind, variant.icon);
         let equipment = match equipment {
             Ok(equipment) => equipment,
