@@ -761,19 +761,22 @@ fn omens(hour: u32) -> Vec<FeedEventRow> {
             FeedEventRow { window: Recorded::NotRecorded, instance: Some(92), ..edge(3, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
             FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::ExistingInstance), instance: Some(93), ..edge(4, h, feed_logs::SCRIPT_EVENT, KRR, KRR, "synth_event_omen") },
         ],
-        2 => vec![FeedEventRow {
-            generation: FeedEventRow::DERIVED,
-            sequence: 7,
-            kind: FeedEventRow::WINDOW_PRESENTED,
-            instance: Some(91),
-            presentation: Recorded::Value(Some(replay_data::event_feed_rows::EventPresentation {
-                instance: 91,
-                token: Recorded::Value(b"synth_event_omen".to_vec()),
-                description: Recorded::Value(b"The omen is read aloud in the Korran court.".to_vec()),
-                ..Default::default()
-            })),
-            ..edge(7, h, FeedEventRow::WINDOW_PRESENTED, KRR, 0, "synth_event_omen")
-        }],
+        2 => vec![
+            FeedEventRow { window: verdict(replay_data::event_feed_rows::WindowVerdict::AiControlled), instance: Some(90), ..edge(5, h, feed_logs::SCRIPT_EVENT, MNN, MNN, "synth_event_omen") },
+            FeedEventRow {
+                generation: FeedEventRow::DERIVED,
+                sequence: 7,
+                kind: FeedEventRow::WINDOW_PRESENTED,
+                instance: Some(91),
+                presentation: Recorded::Value(Some(replay_data::event_feed_rows::EventPresentation {
+                    instance: 91,
+                    token: Recorded::Value(b"synth_event_omen".to_vec()),
+                    description: Recorded::Value(b"The omen is read aloud in the Korran court.".to_vec()),
+                    ..Default::default()
+                })),
+                ..edge(7, h, FeedEventRow::WINDOW_PRESENTED, KRR, 0, "synth_event_omen")
+            },
+        ],
         _ => Vec::new(),
     }
 }
@@ -804,6 +807,10 @@ fn a_description_the_game_picks_by_triggers_is_the_shown_window_or_was_never_wri
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let row = (0..model.rows().len()).find(|&row| widget_models::table::exact_text(&model, row, model.column("description").unwrap()) == feed_logs::NOT_WRITTEN_WORD);
     assert!(row.is_some(), "the table says the column's word for a description never written");
+    let child = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).expect(key), model.column("event").unwrap());
+    assert_eq!(child("1-1/0"), "Country event fired", "a firing the game made a new pending event for reads as fired");
+    assert_eq!(child("1-3/0"), feed_logs::FIRED_AGAIN, "a firing whose window gate found the pending event the country already held reads as fired again");
+    assert_eq!((page.total, child("1-0/0"), child("1-0/1")), (4, "Country event fired".to_owned(), feed_logs::FIRED_AGAIN.to_owned()), "a second firing on the event its country still holds joins that occurrence and reads as fired again, whatever its window verdict");
 }
 
 #[test]
