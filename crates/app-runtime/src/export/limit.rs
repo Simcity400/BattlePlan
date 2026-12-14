@@ -160,7 +160,7 @@ pub(super) fn planned(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Option<Rec
     }
     watch.note(&format!("Estimate {}", estimate.label()));
     let mut inputs = run.recipe.inputs.clone();
-    let size = estimate.size();
+    let size = if config.auto_size { super::admission::fitting(&super::ask(run.recipe).at(estimate.size())) } else { estimate.size() };
     (inputs.job.config.width, inputs.job.config.height) = (size[0], size[1]);
     let mut recipe = freeze(inputs, run.reader).map_err(Stopped::failed)?;
     match (&mut recipe.media, estimate) {
