@@ -587,31 +587,11 @@ impl<F: Family> Panel<F> {
         if !self.docks_details() {
             return;
         }
-        let pointed = self.shown().and_then(|(model, layout)| self.pointed_docks(model, layout));
+        let pointed = self.shown().and_then(|(model, layout)| F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some_and(|tip| crate::details::docks(&tip, self.dock_least))));
         if pointed.is_some() && pointed != self.detailed {
             self.detailed = pointed;
             self.dirty = true;
         }
-    }
-
-    fn pointed_docks(&self, model: &F::Model, layout: &F::Layout) -> Option<F::Target> {
-        F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some_and(|tip| crate::details::docks(&tip, self.dock_least)))
-    }
-
-    fn docked(&self, model: &F::Model, layout: &F::Layout) -> Option<Tooltip> {
-        let keyed_target = match self.keyed {
-            Some(KeyStop::Body(at)) => F::stops(model, layout).into_iter().nth(usize::from(at)).map(|(target, _)| target),
-            _ => None,
-        };
-        let shown = keyed_target.as_ref().or(self.detailed.as_ref());
-        let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
-        let tip = F::details(model, layout, &self.state, shown, self.dock_least)?;
-        Some(Tooltip { click: if pointed { self.click } else { None }, ..tip })
-    }
-
-    pub fn details(&self) -> Option<Tooltip> {
-        let (model, layout) = self.shown().filter(|_| self.docks_details() && self.band.is_some())?;
-        self.docked(model, layout)
     }
 
     fn relaid(&mut self) {
@@ -951,13 +931,16 @@ impl<F: Family> Panel<F> {
         match (laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
-                if self.pointer.is_some()
-                    && self.docks_details()
-                    && let Some(pointed) = self.pointed_docks(model, &layout)
-                {
-                    self.detailed = Some(pointed);
-                }
-                let docked = band.filter(|_| self.docks_details()).and_then(|band| Some((band, self.docked(model, &layout)?)));
+                let docked = band.filter(|_| self.docks_details()).and_then(|band| {
+                    let keyed_target = match keyed {
+                        Some(KeyStop::Body(at)) => F::stops(model, &layout).into_iter().nth(usize::from(at)).map(|(target, _)| target),
+                        _ => None,
+                    };
+                    let shown = keyed_target.as_ref().or(self.detailed.as_ref());
+                    let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
+                    let tip = F::details(model, &layout, &self.state, shown, self.dock_least)?;
+                    Some((band, Tooltip { click: if pointed { self.click } else { None }, ..tip }))
+                });
                 if let Some((_, tip)) = &docked {
                     crate::details::selected(tip.anchor, &body_cx, &mut self.out);
                 }

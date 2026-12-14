@@ -1613,34 +1613,34 @@ fn a_reading_the_shown_decimals_would_cut_to_a_bound_prints_its_exact_figure_in_
 
 #[test]
 fn the_hover_card_leads_with_the_lane_under_the_pointer_floating_or_docked() {
-    use widget_core::natural::{Pane, Plate, Reserve};
     let kit = Kit::new();
     let cx = kit.cx();
+    let least = kit.styles.details.pane_least_lines_count as usize;
     let s = jan_1936();
-    let mut b = LanesBuilder::new(s + 140, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
-    for (k, n, v) in [("1", "Northern France", 70), ("2", "Belarus", 40), ("3", "Novgorod", 55), ("4", "Karelia", 20)] {
-        b.lane(k, LaneHead::named(n));
-        b.run(k, s, None, level(known(v)));
-    }
-    let distinct = b.build().unwrap();
-    for docked in [false, true] {
+    for readings in [[70, 40, 55, 20], [70, 70, 40, 70]] {
+        let mut b = LanesBuilder::new(s + 140, window(), Scale::sequential(Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100)).unit("%"));
+        for ((k, n), v) in [("1", "Northern France"), ("2", "Belarus"), ("3", "Novgorod"), ("4", "Karelia")].into_iter().zip(readings) {
+            b.lane(k, LaneHead::named(n));
+            b.run(k, s, None, level(known(v)));
+        }
         let mut p = Panel::<HeatLanes>::new(widget_core::FrameContent::default(), widget_core::body::Subject { subject: "s".into(), things: "t".into(), loading_label: None, pinned: false }, (1100.0, 300.0));
         p.set_body(widget_core::Body::Picture);
-        p.set_model(distinct.clone(), None);
-        if docked {
-            p.set_plate(Some(Plate::Pane(Reserve::Beside(320.0), Pane::Details)));
-        }
+        p.set_model(b.build().unwrap(), None);
         p.rebuild(&cx, Fades::NONE);
         p.pose(&cx, &widget_core::Clock::still(0.0));
         let l = p.layout().unwrap();
-        assert_ne!(l.visible.first().map(|lane| lane.key.clone()), Some(RowKey::from("3")), "the pointed lane is not the first");
         let lane = l.placed(&RowKey::from("3")).unwrap();
         let tile = lane.done.first().or(lane.live.first()).unwrap().rect.to;
         let at = Point::new(tile.centre().x, tile.centre().y + lane.top + l.geo.rows_top - l.scroll);
         let _ = p.pointer_move(&cx, at);
         p.rebuild(&cx, Fades::NONE);
         p.pose(&cx, &widget_core::Clock::still(0.0));
-        let tip = if docked { p.details().expect("a docked card") } else { p.tooltip().expect("a hover card") };
-        assert_eq!((tip.rows[0].label.as_str(), tip.rows[0].strong), ("Novgorod", true), "docked {docked}: the lane under the pointer leads the card, marked as the hovered lane: {:?}", tip.rows);
+        let floating = p.tooltip().expect("a hover card");
+        let held = LaneTarget::Lane(RowKey::from("1"));
+        let docked = HeatLanes::details(p.model().unwrap(), p.layout().unwrap(), p.state(), Some(&held), least).expect("a docked card");
+        for (how, tip) in [("floating", floating), ("docked over a card held from the first lane", docked)] {
+            assert_eq!((tip.rows[0].label.as_str(), tip.rows[0].strong), ("Novgorod", true), "{readings:?} {how}: the lane under the pointer leads the card, marked as the hovered lane: {:?}", tip.rows);
+            assert_eq!(tip.rows[0].value, TipValue::Figure(format!("{} %", readings[2])), "and its figure carries the view's unit");
+        }
     }
 }

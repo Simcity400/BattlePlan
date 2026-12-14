@@ -149,7 +149,13 @@ impl RegionTemperatures {
         let (column, definitions) = (self.content_column, &self.definitions);
         self.weather
             .get_or_insert_with(|| {
-                let content = if held.complete() { recorded_content(held, column)? } else { definitions.temperature_content().map_err(|_| held.refusal())? };
+                let content = if held.complete() {
+                    recorded_content(held, column)?
+                } else if held.never_recorded() {
+                    definitions.temperature_content().map_err(|_| held.refusal())?
+                } else {
+                    return Err(held.refusal());
+                };
                 let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
                 for (province, held) in content.provinces.iter().enumerate() {
                     if let (Some(region), Ok(province)) = (held.region, u32::try_from(province)) {
@@ -186,12 +192,12 @@ impl Fold for RegionTemperatures {
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
         let (provinces, held) = (at.input(0), at.input(1));
+        if held.whole || held.moved || !held.touched().is_empty() {
+            self.weather = None;
+        }
         if !provinces.complete() {
             self.refuse(&provinces.refusal());
             return;
-        }
-        if held.whole || !held.touched().is_empty() {
-            self.weather = None;
         }
         if at.fresh || self.weather.is_none() {
             self.branch = self.branch.wrapping_add(1);
