@@ -2660,6 +2660,8 @@ fn a_partly_known_caption_is_plain_and_keeps_its_reason_in_the_data() {
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("German Reich") && !n.name.contains("older hour")), "the list speaks it without its reason");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("civ"))).unwrap();
     assert!(tip.note.as_deref().is_none_or(|n| !n.contains("older hour")), "{:?}", tip.note);
+    assert_eq!(tip.shown_note(), None, "a caption drawn whole above the bars is not said again on a row's card");
+    assert!(!tip.adds(), "so a row whose figure and name are drawn whole has no card, only its band: {tip:?}");
 }
 
 #[test]
