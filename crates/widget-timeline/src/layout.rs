@@ -272,6 +272,7 @@ pub struct TimelineLayout {
     pub index: Index,
     pub axis: Decor,
     pub axis_step: Option<(i32, widget_core::date_axis::Step)>,
+    pub sliding: bool,
     pub gaps: Decor,
     pub legend: Option<(Rect, Vec<LegendEntry>, Stamp)>,
     pub legend_stops: Vec<(TimelineTarget, Rect)>,
@@ -879,7 +880,8 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         placed.push(place(&ctx, line, prior.as_ref(), before));
     }
     let chip = date_chip(&ctx, prior.as_ref().and_then(|p| p.layout.chip.as_ref()));
-    let same_view = prior.as_ref().is_some_and(|p| p.layout.window == window && p.layout.scale == scale && p.layout.extent == extent && p.layout.scroll == scroll && p.layout.chip.as_ref().map(|c| c.rect) == chip.as_ref().map(|c| c.rect));
+    let sliding = state.zoom.is_none() && matches!(model.spec.0.scope, crate::model::Scope::Trailing(_));
+    let same_view = prior.as_ref().is_some_and(|p| p.layout.window == window && p.layout.scale == scale && p.layout.sliding == sliding && p.layout.extent == extent && p.layout.scroll == scroll && p.layout.chip.as_ref().map(|c| c.rect) == chip.as_ref().map(|c| c.rect));
     let before = prior.map(|p| (p.layout.axis, p.layout.gaps, p.layout.legend, p.layout.playhead, p.layout.empty, p.layout.focus));
     let (axis_b, gaps_b, legend_b, playhead_b, empty_b, focus_b) = match before {
         Some((a, g, l, p, e, f)) => (Some(a), Some(g), l, Some(p), e, Some(f)),
@@ -888,7 +890,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let axis_step = scale.map(|s| (s.bucket, crate::axis::step_for(window, geo.plot, geo.compact, cx)));
     let axis = match axis_b {
         Some(a) if same_view => a,
-        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(widget_core::date_axis::Step::new(widget_core::date_axis::Unit::Month, 1), |(_, k)| k), chip.as_ref().map(|c| c.clearance(cx))), a),
+        a => Decor::keep(axis_marks(&ctx, axis_step.map_or(widget_core::date_axis::Step::new(widget_core::date_axis::Unit::Month, 1), |(_, k)| k), sliding, chip.as_ref().map(|c| c.clearance(cx))), a),
     };
     let gaps = Decor::keep(gap_marks(&ctx, whole, scroll, &placed), gaps_b);
     let playhead = Decor::keep(playhead_marks(&ctx, chip.as_ref(), &placed, scroll), playhead_b);
@@ -901,7 +903,7 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
     let empty = lines.is_empty().then(|| Decor::keep(empty_marks(), empty_b));
     let focus = Decor::keep(focus_marks(&ctx, &lines, &vis, whole, scroll), focus_b);
     let legend_stops = legend.as_ref().map(|(r, e, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, None, geo.placed, cx), |id| TimelineTarget::Legend(RowKey(id)))).unwrap_or_default();
-    TimelineLayout { legend_stops, body, hour: model.hour, origin, room, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
+    TimelineLayout { legend_stops, body, hour: model.hour, origin, room, window, next_window, next_hour: next.map(|n| n.hour), scale, axis_step, sliding, lines, vis, extent, scroll, whole, placed, index, axis, gaps, legend, playhead, chip, focus, empty, geo, natural, series, alike }
 }
 
 struct Context<'a, 'c> {
@@ -1858,7 +1860,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
     out
 }
 
-fn axis_marks(c: &Context<'_, '_>, step: widget_core::date_axis::Step, chip: Option<(f32, f32)>) -> Vec<Mark> {
+fn axis_marks(c: &Context<'_, '_>, step: widget_core::date_axis::Step, sliding: bool, chip: Option<(f32, f32)>) -> Vec<Mark> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
     if c.scale.is_none() {
@@ -1866,7 +1868,6 @@ fn axis_marks(c: &Context<'_, '_>, step: widget_core::date_axis::Step, chip: Opt
     }
     let geo = c.geo;
     let mut out = Vec::new();
-    let sliding = c.state.zoom.is_none() && matches!(c.model.spec.0.scope, crate::model::Scope::Trailing(_));
     let all: Vec<Tick> = ticks(c.window, step, geo.plot, (geo.compact, sliding), cx);
     let hair = cx.hairline();
     let minor = faded(cx.ink(st.tick_grid), st.minor_grid_opacity);
