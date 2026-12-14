@@ -16,22 +16,24 @@
 
 BattlePlan records Hearts of Iron IV campaigns on Windows and lets you replay and analyse them in the desktop app on Windows or Linux. Scrub to any hour, follow the front on a map drawn the way the game draws it, and dig into a campaign's military, economic and political history in a dashboard you arrange yourself.
 
+BattlePlan is in early alpha, so expect bugs.
+
 ## What you get
 
 - **Your whole campaign, hour by hour.** Rewind, pause or fast-forward through every recorded hour.
 - **The game's map, redrawn.** Units, fronts, battles, weather, day and night, and over a dozen map modes, from any country's point of view and with its fog of war.
 - **A dashboard you build.** Charts, races, tables, timelines and breakdowns for armies, economies, research, diplomacy and more. Tooltips and popups show the detail behind each value.
-- **Mod Compatibility.** I can't guarantee that all mods will work but I'm trying hard to make sure they do.
+- **Mods.** Mod support is experimental. Not every mod or combination of mods will work.
 - **Read-only.** The recorder only reads the game. It never pauses, saves or controls it.
-- **Open.** Completely free and Open Source. Always 
+- **Open.** Free and open source.
 
 ## Important to Know
-- **Game and artwork.** Use your own copy of Hearts of Iron IV. BattlePlan reads artwork from your installed game, DLC and mods. Missing artwork appears as a labelled placeholder.
-- **Performance and storage.** Recording adds work at high game speeds. The slowdown and recording size depend on your hardware, campaign length and mods.
+- **Game and artwork.** Use your own copy of Hearts of Iron IV. BattlePlan doesn’t ship HOI4 code or game or mod assets. It uses the game, DLC and mod files on your computer.
+- **Performance and storage.** In my tests, recording slowed fast games by about 15% and added almost no slowdown late in the war. I measured up to 800 MB of extra RAM in vanilla and up to 1.5 GB with heavy mods like Millennium Dawn. A 15-year vanilla campaign came out to about 1.5 GB on disk. Your results will vary.
 - **Recording compatibility.** Format 1 is the first released format. Later releases open these recordings using their recorded facts, even after a game or mod update. BattlePlan may refresh the analytics the first time you open a recording after an update. Campaigns from earlier development formats need a new recording.
-- **Multiplayer Compatibility** The recorder does work in multiplayer games. Please note that it cannot be played back while recording.
+- **Multiplayer.** Only one player needs to record, and they don’t have to host. You can’t watch a recording while it’s being made.
+- **HOI4 patches.** Every HOI4 patch needs a BattlePlan update before you can record again.
 - **Platforms.** Record on Windows. Watch replays on Windows or Linux.
-
 
 ## Install
 
@@ -46,21 +48,9 @@ Updates arrive in the app. Choose the **stable** or **nightly** channel in **Set
 
 ## How it works
 
-```mermaid
-flowchart LR
-    game["Hearts of Iron IV<br/>(your game)"] -->|reads memory, every game hour| collector["collector.dll"]
-    collector --> spool["Recoverable spool"]
-    spool -->|written as hours arrive| file[".battleplan recording"]
-    file --> app["BattlePlan app"]
-    app --> map["Campaign map"]
-    app --> dash["Dashboard"]
-```
-
-1. **Attach.** The recorder finds the running game, checks the version and loads `collector.dll`.
-2. **Observe.** Every game hour the collector reads the game's state, and hooks catch events between hours. It only reads.
-3. **Write.** Readings are copied out straight away and encoded in the background into a spool file that survives crashes.
-4. **Publish.** The recorder writes the indexed, compressed `.battleplan` file as hours arrive and trims the spool as it goes. Stopping finishes the file.
-5. **Replay.** The app opens the recording and reads every chart and map hour straight from it.
+1. Run **BattlePlan Recorder** while you play HOI4. It needs the game running and can’t turn a save file into a replay.
+2. Stop and save to get a `.battleplan` recording.
+3. Open the recording in the **BattlePlan desktop app** to replay the campaign and explore it with widgets.
 
 ## Record a campaign
 
@@ -73,7 +63,7 @@ The replay app starts it for you. You can also run `battleplan-recorder.exe` on 
 3. Play normally. Closing the panel or the replay app doesn't stop recording.
 4. Press **Stop**, then **Save** to publish the replay or **Discard** to throw away the current campaign's session. With **Auto save** on, quitting the game saves automatically; otherwise the campaign waits under **Not saved yet**.
 
-Recordings go to `%LOCALAPPDATA%\BattlePlan\captures` by default, which is also the replay app's library. Later sessions of the same campaign continue the same file. Choose **Next time it loads: New file** to start a fresh one.
+Recordings go to `%LOCALAPPDATA%\BattlePlan\captures` by default, which is also the replay app's library. Later sessions of the same campaign continue the same file. Loading an older save creates a branch without overwriting the original timeline. Choose **Next time it loads: New file** to start a fresh recording instead.
 
 ### With the command line
 
@@ -110,7 +100,7 @@ tool_timeout_sec = 600
 
 - Under **Campaigns** in the sidebar, press **+** to open a `.battleplan` file. **Archive** lists the other recordings in your library.
 - In **Settings > Folders**, choose your game and Paradox user folders.
-- Use the playback clock to play, pause, step, change speed and seek. Switch branches under **Map settings > History**. You can line up several recordings at once.
+- Use the playback clock to play, pause, step, change speed and seek. Use **Campaign History** in the top bar to switch branches. You can line up several recordings at once.
 - Press **Edit** to add, move, resize or remove widgets, then **Save** the layout.
 
 Damaged recordings open up to their last intact save point, with a notice about what's missing.
@@ -137,7 +127,7 @@ Tooltips and popups show the detail behind each value.
 
 ## Mods
 
-- A recording remembers the exact base game, DLC and mod list it was made with, and playback uses that list, not whatever your launcher has selected. Install the same mods for full detail.
+- A recording remembers the exact base game, DLC and mod list it was made with, and playback uses that list, not whatever your launcher has selected. For an older replay, keep the game and mod versions you played with. If either has updated since then and you no longer have the matching files, some things in the replay may look wrong.
 - You can pick visual mods for artwork, interface, fonts and models. They change how things look, never the recorded facts.
 - A recording carries the game facts it needs (definitions, localisation, executable tables, map layout), read from the game, DLC and mods. It names that content by identity and hash, not by where it's installed, but the content itself is copied as is. Sharing a recording shares that content, including from unpublished mods.
 - Recordings from other people are treated as untrusted. Readers check every size and count, and damaged parts become named gaps.
