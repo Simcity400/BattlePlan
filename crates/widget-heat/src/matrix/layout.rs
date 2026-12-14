@@ -987,7 +987,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let series = legend::categories(&base.spec.0.categories, cx.tokens);
     let legend = Legend { open: state.legend_open, ..legend_of(base, &census, &series, cx) };
     let (geo, legend_marks) = geometry(base, body, &legend, &sums, cx);
-    let (shown, sums, held, census, legend, geo, legend_marks, squared) = match squared_fit(base, &geo, state, body, cx) {
+    let (shown, sums, held, census, legend, geo, legend_marks, squared) = match squared_fit(base, &census, &geo, state, body, cx) {
         Some(fit) => {
             let n = u32::try_from(fit.model.rows.len()).ok();
             let same = prior_squared.as_ref() == Some(&fit.sums);
@@ -1172,7 +1172,7 @@ pub fn squared(m: &MatrixModel, n: usize) -> Option<MatrixModel> {
     Some(MatrixModel { hour: m.hour, spec: m.spec.clone(), columns, rows })
 }
 
-fn squared_fit(base: &MatrixModel, geo: &Geo, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> Option<Squared> {
+fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> Option<Squared> {
     if whole_in(geo) || geo.size == Some(Size::Wide) || state.dragging() || geo.cw <= 0.0 || geo.ch <= 0.0 {
         return None;
     }
@@ -1180,7 +1180,7 @@ fn squared_fit(base: &MatrixModel, geo: &Geo, state: &MatrixState, body: Rect, c
     let fit = |n: usize| -> Option<Squared> {
         let model = squared(base, n)?;
         let sums = Sums::of(&model, cx);
-        let census = sums.tally.census(&model.spec.0.scale);
+        let census = Census { span: whole.span.clone(), ..sums.tally.census(&model.spec.0.scale) };
         let series = legend::categories(&model.spec.0.categories, cx.tokens);
         let legend = Legend { open: state.legend_open, ..legend_of(&model, &census, &series, cx) };
         let (geo, placed) = geometry(&model, body, &legend, &sums, cx);

@@ -2536,7 +2536,7 @@ fn a_withheld_ranking_draws_no_dash_and_the_list_says_nothing_about_why() {
     assert!(!d.layout.geo.ranked && !texts(&d.layout, "a").contains(&"\u{2014}".to_owned()), "a ranking withheld for every row reserves no rank column and draws no dash");
     assert!(d.scene.semantics().iter().all(|n| !n.name.contains("not recorded") && !n.name.contains("incomplete")), "nothing says why");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Rank" && matches!(r.value, TipValue::NotRecorded(_))), "a withheld rank is not known, never None: {:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Rank"), "a ranking withheld for the whole set is no fact of the row: its card says nothing of rank rather than Not Recorded on every row: {:?}", tip.rows);
     let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
     b.row("a", who("Alpha", 1), known(10));
     b.row("c", who("Gamma", 3), Value::NotApplicable(reason("no army")));

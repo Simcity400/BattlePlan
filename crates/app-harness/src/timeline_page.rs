@@ -1,6 +1,6 @@
 use scene_marks::{ArtId, Fades, Patch, Point, RampId, Rect};
 use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
@@ -288,15 +288,6 @@ impl TimelineLive {
         self.panel.pose(cx, clock);
         (self.panel.patch(), rebuilt)
     }
-}
-
-pub fn single(kind: TimelineKind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let s = Scale::new(scale).expect("scale");
-    let tokens = Tokens::resolve(Theme::built_in(mode), s);
-    let styles = FamilyStyles::at(s);
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = TimelineLive::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }
 
 pub struct TimelinePage {

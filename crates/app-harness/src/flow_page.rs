@@ -1,6 +1,4 @@
 use scene_marks::{Fades, Patch};
-use scene_style::{Mode, Scale, Theme, Tokens};
-use scene_text::TextSystem;
 use widget_core::body::Subject;
 use widget_core::model::{Paint, Refusal, Valid};
 use widget_core::legend_at::LegendAt;
@@ -8,7 +6,7 @@ use widget_core::value::Reason;
 use widget_core::{Art, Body, Clock, CountryChip, Ctx, Fixed, Format, FrameContent, NumberFormat, Panel, Target, Text, TextValue, TimeChip, Value, ViewSwitch};
 use widget_flow::{End, Flow, FlowBuilder, FlowModel, FlowTarget, Side, Tint, Who};
 
-use crate::family_page::{Flags, JAN_1936, NAMES, TAGS, wave};
+use crate::family_page::{JAN_1936, NAMES, TAGS, wave};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -334,15 +332,6 @@ impl FlowLive {
         self.panel.pose(cx, clock);
         (self.panel.patch(), rebuilt)
     }
-}
-
-pub fn single(shape: Shape, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let s = Scale::new(scale).expect("scale");
-    let tokens = Tokens::resolve(Theme::built_in(mode), s);
-    let styles = scene_style::FamilyStyles::at(s);
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = FlowLive::new(shape, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }
 
 pub fn hour() -> i32 {

@@ -38,7 +38,8 @@ pub const READS: &[Read] = &[
     Read { dataset: &THEATRES, params: &[] },
     Read { dataset: &THEATRE_REGIONS, params: &[] },
 ];
-pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, ORDER, COUNTRY];
+const VIEWPOINT_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(views::When::equal(MODE.name, "viewpoint")), ..COUNTRY };
+pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, ORDER, VIEWPOINT_COUNTRY];
 
 pub(crate) fn strategic_name(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
     match beside.of(&STRATEGIC_REGIONS) {
@@ -618,5 +619,14 @@ mod tests {
         inactive_sides(&mut parts, ["f:7", "c:SIA"].into_iter());
         assert_eq!(parts.len(), 2);
         assert!(matches!(&parts[1], (key, Value::NotApplicable(why)) if &**key == "c:SIA" && why.as_str() == NOT_ACTIVE_HERE), "{parts:?}");
+    }
+
+    #[test]
+    fn the_country_chip_shows_only_where_a_country_changes_the_ranking() {
+        let country = OPTIONS.iter().find(|spec| spec.name == COUNTRY.name).expect("a country option");
+        let when = country.kind.when().expect("the country shows by a rule");
+        assert_eq!(when.option, MODE.name);
+        assert!(!when.holds(&MODE.default_value()), "per side, the default, the regions rank the same whichever country the header names, so it shows no country");
+        assert!(when.holds(&views::OptionValue::Choice(Arc::from("viewpoint"))), "a country's viewpoint is chosen by country");
     }
 }

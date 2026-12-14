@@ -3,7 +3,7 @@ use std::sync::Arc;
 use widget_core::model::Valid;
 use scene_marks::{ArtId, Fades, Patch, Point, Rect, RampId, Scene};
 use scene_render::{Layer, Placement};
-use scene_style::{FamilyStyles, Mode, RampKind, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, RampKind, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_bars::{AxisChoice, Bars, BarsBuilder, BarsModel, PartSpec, Readout, Who};
 use widget_core::body::{Choice, EmptyReason, Failure, LoadingLabel, Refusal, Retry, Span, Subject};
@@ -485,12 +485,4 @@ impl FamilyPage {
 pub fn flags(styles: &FamilyStyles, tokens: &Tokens) -> Vec<(ArtId, u32, u32, Vec<u8>)> {
     let (w, h) = ((styles.bars.flag_w * 2.0).round() as u32, (styles.bars.flag_h * 2.0).round() as u32);
     (0..NAMES.len()).map(|i| (ArtId(i as u32 + FLAG_BASE), w, h, flag_pixels(i, w, h, tokens))).collect()
-}
-
-pub fn single(kind: Kind, hour: i32, size: (f32, f32), mode: Mode, scale: f32, text: &TextSystem) -> Patch {
-    let tokens = Tokens::resolve(Theme::built_in(mode), Scale::new(scale).expect("scale"));
-    let styles = FamilyStyles::at(Scale::new(scale).expect("scale"));
-    let cx = Ctx::new(&tokens, &styles, text, crate::ctx_revision(mode, scale)).with_art(&Flags);
-    let mut live = Live::new(kind, size);
-    live.step(&cx, f64::from(hour), &Clock::still(0.0), Fades::NONE, false).0
 }

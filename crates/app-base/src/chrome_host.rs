@@ -55,6 +55,10 @@ pub fn grid_width(view_width: f32, metrics: app_state::layout::GridMetrics) -> f
     (view_width - inset(metrics) - inset(metrics)).max(0.0).round()
 }
 
+pub fn tooltip_id(at: usize) -> egui::Id {
+    egui::Id::new(("tooltip", at))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Encoders {
     pub media_foundation: Option<String>,
