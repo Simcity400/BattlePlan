@@ -1189,6 +1189,13 @@ fn strategic_frame() -> DecodedFrame {
             ..Default::default()
         }],
     );
+    set::<tables::LexicalTokens>(
+        &mut frame,
+        vec![replay_data::rows::LexicalTokenRow {
+            token: engine_executable::fixed_tokens::FixedToken::RailwayBuildingTemplate.id(),
+            literal: b"rail_way".to_vec(),
+        }],
+    );
     frame
 }
 
