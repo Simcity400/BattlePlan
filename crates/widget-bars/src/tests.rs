@@ -122,6 +122,19 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
 }
 
 #[test]
+fn every_figure_of_a_column_is_printed_in_one_form() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Damage", Format::Number(NumberFormat::new(2)));
+    b.row("FRA", who("Free France", 0), Value::known(Fixed::new(1231, 2).unwrap()));
+    b.row("POL", who("Polish Republic", 1), Value::known(Fixed::new(2, 2).unwrap()));
+    b.row("GER", who("German Reich", 2), Value::Zero);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 260.0));
+    let drawn: Vec<Vec<String>> = ["FRA", "POL", "GER"].iter().map(|key| texts(&d.layout, key).into_iter().filter(|t| t.starts_with(|c: char| c.is_ascii_digit())).collect()).collect();
+    assert_eq!(drawn, [vec!["12.31".to_owned()], vec!["0.02".to_owned()], vec!["0.00".to_owned()]], "a zero beside figures with two decimals is printed with two decimals too");
+}
+
+#[test]
 fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country() {
     let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
     b.unit("Factories").top(2);
@@ -2225,7 +2238,7 @@ fn share_tooltips_give_each_count_and_each_share_its_own_state() {
     assert_eq!(alpha.value, TipValue::Figure("40".into()), "a known count beside an unread whole stays exact");
     let m = shares_of(known(100), partial(40), known(60));
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
-    assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { figure, .. } if figure.contains("40%"))), "a partial count keeps its qualified share: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == "Alpha" && matches!(&r.value, TipValue::Partial { figure, reason } if figure == "40" && reason == "2 days unread")), "a partial count keeps its qualification, and the share the row prints leaves the card: {:?}", tip.rows);
     let m = shares_of(Value::partial(Fixed::ZERO, reason("3 days unread"), Bound::Partial), Value::Zero, Value::Zero);
     let tip = tip_of(&m, "r", BarTarget::Row(RowKey::from("r")));
     let said: String = tip.rows.iter().map(|r| format!("{:?}", r.value)).collect();
@@ -2773,7 +2786,7 @@ fn a_row_whose_click_acts_shows_the_drill_cue_at_rest_and_a_row_that_does_nothin
     let withheld = ["detail:VXX"];
     let l = at(&kit.cx().withholding(&withheld));
     assert!(!["KRR#0", "VXX#3", "pair"].iter().any(|key| cued(&l, key)), "a detail this host does not offer is no click, so no cue");
-    assert!(l.geo.right > offered.geo.right, "and no row reserves the cue's room");
+    assert!(l.geo.right + l.geo.held > offered.geo.right + offered.geo.held, "and no row reserves the cue's room before the bars are held to their reading length");
     let l = at(&widget_core::Ctx { country_history: Some(("history", "countries")), ..kit.cx() });
     assert_eq!((cued(&l, "KRR#0"), cued(&l, "VXX#3"), cued(&l, "pair")), (true, true, false), "a country row the frame drills into its history shows the cue as a row with its own detail does");
 
@@ -3582,7 +3595,7 @@ fn ranked_values_are_never_cut_narrow_widths_print_compact_figures_and_the_top_v
             let (text, rect) = value_label(l, key);
             assert!(rect.x1 <= l.geo.right + 0.5, "at {w} px {key}'s {text} ends inside the widget: {rect:?} past {}", l.geo.right);
         }
-        assert_eq!(value_label(l, "SPR").0, if short { "17.9K" } else { "17,900" });
+        assert_eq!(value_label(l, "SPR").0, if short { "17.90K" } else { "17,900" }, "compact figures keep their own suffix and share the set's decimal count with 2.96M");
         let plot = l.geo.plot_right - l.geo.plot_left;
         assert!(plot >= kit.styles.frame.plot_least - 1.0, "at {w} px the bars keep at least their least width: {plot} px");
         let spr = l.placed(&RowKey::from("SPR")).unwrap();

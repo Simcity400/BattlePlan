@@ -547,6 +547,42 @@ pub struct Geo {
     pub gap: f32,
     pub names: FlagSet,
     pub held: f32,
+    pub forms: Vec<(Format, widget_core::format::Shared)>,
+}
+
+impl Geo {
+    pub fn figure(&self, v: &Value, format: &Format) -> Formatted {
+        let full = formatted(v, format);
+        let form = self.forms.iter().find(|(f, _)| f == format).map(|(_, form)| form);
+        let figure = v.measured().or_else(|| v.is_zero().then_some(Fixed::ZERO)).filter(|n| !full.look.is_missing() && widget_core::format::format_shown(*n, format).is_ok_and(|shown| shown == full.drawn));
+        match (form, figure) {
+            (Some(form), Some(n)) => widget_core::format::format_shared(n, format, form).map_or_else(|_| shown_value(v, format, self.short), |drawn| Formatted { drawn, ..full }),
+            _ => shown_value(v, format, self.short),
+        }
+    }
+}
+
+fn column_forms(t: &Table, cols: &Cols, rows: &[usize], short: bool) -> Vec<(Format, widget_core::format::Shared)> {
+    let figured = [cols.value, cols.whole, cols.left, cols.right, cols.opp_value, cols.inflow, cols.outflow].into_iter().flatten();
+    let mut sets: Vec<(Format, Vec<Fixed>)> = Vec::new();
+    for c in figured {
+        let format = &t.columns()[c].format;
+        let values = rows.iter().filter_map(|&i| t.cell(i, c).value()).filter_map(|v| v.measured().or_else(|| v.is_zero().then_some(Fixed::ZERO)));
+        match sets.iter_mut().find(|(f, _)| f == format) {
+            Some((_, held)) => held.extend(values),
+            None => sets.push((format.clone(), values.collect())),
+        }
+    }
+    let decimals = |text: &str| text.rsplit_once('.').map_or(0, |(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count());
+    sets.into_iter()
+        .filter_map(|(format, values)| {
+            let forms = widget_core::format::set_forms(&values, &format);
+            let shown = values.iter().filter_map(|v| widget_core::format::format_shown(*v, &format).ok()).map(|t| decimals(&t)).max().unwrap_or(0);
+            let within = |form: &&widget_core::format::Shared| values.iter().filter_map(|v| widget_core::format::format_shared(*v, &format, form).ok()).all(|t| decimals(&t) <= shown);
+            let form = if short { forms.iter().find(|f| f.compacted()) } else { forms.iter().filter(|f| !f.compacted()).find(within) };
+            form.copied().map(|form| (format, form))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -916,6 +952,7 @@ fn scale_of(a: &AxisPlace) -> (f32, f32, f32, f32) {
 #[derive(Clone, Copy)]
 struct Span0 {
     rect: Rect,
+    origin: f32,
     per_unit: f32,
     colour: Color,
     gone: bool,
@@ -946,8 +983,6 @@ type Drawn = (Arc<str>, Rect, Color);
 fn spans_of(l: &BarsLayout, same_model: bool) -> Spans {
     let mut out = HashMap::new();
     let (origin, per_unit) = l.axes.first().map_or((0.0, 1.0), |a| (a.origin, a.sign * a.scale()));
-    let on_screen = |r: Rect| Rect::new(origin + r.x0 * per_unit, r.y0, origin + r.x1 * per_unit, r.y1);
-    let drill_on_screen = |d: Drill| Drill { from: on_screen(d.from), via: on_screen(d.via), ..d };
     for p in &l.visible {
         let mut owner: Option<(&Arc<str>, bool, Option<Drill>)> = None;
         for m in &p.marks {
@@ -965,7 +1000,7 @@ fn spans_of(l: &BarsLayout, same_model: bool) -> Spans {
                     continue;
                 }
                 Mark::From(d) => {
-                    owner = owner.map(|(part, gone, _)| (part, gone, Some(drill_on_screen(*d)).filter(|_| same_model)));
+                    owner = owner.map(|(part, gone, _)| (part, gone, Some(*d).filter(|_| same_model)));
                     continue;
                 }
                 Mark::Bar { axis: 0, rect, colour, .. } => (rect, *colour),
@@ -973,7 +1008,7 @@ fn spans_of(l: &BarsLayout, same_model: bool) -> Spans {
                 _ => continue,
             };
             if let Some((part, gone, drill)) = owner {
-                out.insert((p.key.clone(), Arc::clone(part)), Span0 { rect: on_screen(rect.from), per_unit, colour, gone, drill });
+                out.insert((p.key.clone(), Arc::clone(part)), Span0 { rect: rect.from, origin, per_unit, colour, gone, drill });
             }
         }
     }
@@ -993,15 +1028,22 @@ type Gone = (Arc<str>, Rect, Option<Drill>, Color);
 fn drills(before: &Before, row: &RowKey, now: &[Drawn], origin: f32) -> (HashMap<Arc<str>, Drill>, Vec<Gone>) {
     let mut drills = HashMap::new();
     let Some(whole) = union(now.iter().map(|d| d.1)) else { return (drills, Vec::new()) };
-    let here = |r: Rect, per_unit: f32| {
-        let (a, b) = if per_unit == 0.0 { (r.x0, r.x1) } else { ((r.x0 - origin) / per_unit, (r.x1 - origin) / per_unit) };
+    let here = |r: Rect, s: &Span0| {
+        let (a, b) = match s.per_unit {
+            0.0 => (s.origin, s.origin),
+            _ if s.origin == origin => (r.x0, r.x1),
+            per_unit => {
+                let shift = (s.origin - origin) / per_unit;
+                (r.x0 + shift, r.x1 + shift)
+            }
+        };
         Rect::new(a.min(b), r.y0, a.max(b), r.y1)
     };
     let all: Vec<(&Arc<str>, Span0)> = before
         .spans
         .iter()
         .filter(|((r, _), _)| r == row)
-        .map(|((_, k), s)| (k, Span0 { rect: here(s.rect, s.per_unit), drill: s.drill.map(|d| Drill { from: here(d.from, s.per_unit), via: here(d.via, s.per_unit), ..d }), ..*s }))
+        .map(|((_, k), s)| (k, Span0 { rect: here(s.rect, s), drill: s.drill.map(|d| Drill { from: here(d.from, s), via: here(d.via, s), ..d }), ..*s }))
         .collect();
     let old: Vec<(&Arc<str>, Span0)> = all.iter().copied().filter(|(_, s)| !s.gone).collect();
     let had = |k: &str| old.iter().any(|(o, _)| ***o == *k);
@@ -2041,6 +2083,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         held_to_reading_width(&mut g, st.track_max_width);
     }
     g.names = FlagSet::all(cx.names && flag_least <= g.name_w);
+    g.forms = column_forms(t, cols, rows, g.short);
     g
 }
 
@@ -2404,7 +2447,7 @@ fn place(
                     r.readout(&facts.readout, g);
                     r.shows_as(Field::Readout, facts.readout.shown());
                 } else {
-                    let drawn = shown_value(value.value(), value.format(), g.short).drawn;
+                    let drawn = g.figure(value.value(), value.format()).drawn;
                     let text = cx.shape(&drawn, value_style, None);
                     let label_w = text.width;
                     let end_px = a.px(end.from);
@@ -2560,7 +2603,7 @@ fn place(
             match (g.show_readout, facts.readout.primary.is_some()) {
                 (true, true) => r.side_readout(&facts.readout, g, TypeRole::Data, ink),
                 (true, false) => {
-                    let drawn = shown_value(whole.value(), whole.format(), g.short).drawn;
+                    let drawn = g.figure(whole.value(), whole.format()).drawn;
                     let shaped = cx.shape(&drawn, st.share_total_font, Some(g.readout_w.max(0.0)));
                     let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
                     r.text(None, Tween::from((x1 - w).round()), shaped, if wf.look.is_missing() { cx.ink(st.missing_ink) } else { ink }, (x1 - w, x1));
@@ -2584,7 +2627,7 @@ fn place(
                 for (side, axis, fact, now, later, paint) in [(Side::Left, 0usize, left, l_now, l_later, SWATCH_LEFT), (Side::Right, 1usize, right, r_now, r_later, SWATCH_RIGHT)] {
                     let field = if side == Side::Left { Field::Left } else { Field::Right };
                     let right_side = side == Side::Right;
-                    let f = shown_value(fact.value(), fact.format(), g.short);
+                    let f = g.figure(fact.value(), fact.format());
                     if !f.look.is_missing() {
                         let min = axes[axis].data(st.min_bar);
                         let len = |x: f32| if x > 0.0 { x.max(min) } else { 0.0 };
@@ -2720,7 +2763,7 @@ fn place(
         }
         Shape::Net { value, inflow, outflow, .. } => {
             let a = axes[0];
-            let f = shown_value(value.value(), value.format(), g.short);
+            let f = g.figure(value.value(), value.format());
             let (rising, falling) = if spec.balance { (cx.ink(st.surplus_mark), cx.ink(st.shortage_mark)) } else { (bar_colour, cx.ink(st.negative_mark)) };
             if f.look.is_missing() {
                 r.missing(Rect::new(g.plot_left, 0.0, g.plot_right, height), &f, false);
@@ -2761,7 +2804,7 @@ fn place(
                 let col_w = f32::midpoint(g.pair_w - st.net_gap, 0.0);
                 for (fact, x1, field) in [(inflow, g.pair_x + col_w, Field::Inflow), (outflow, g.pair_x + g.pair_w, Field::Outflow)] {
                     let Some(pf) = fact else { continue };
-                    let shown = shown_value(pf.value(), pf.format(), g.short);
+                    let shown = g.figure(pf.value(), pf.format());
                     let vt = cx.shape(&shown.drawn, TypeRole::Data, None);
                     let x0 = x1 - vt.width;
                     let ink = if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted };
