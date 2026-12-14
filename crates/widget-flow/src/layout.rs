@@ -80,6 +80,7 @@ pub struct FlowState {
     pub legend_open: bool,
     pub others: Option<(Side, u16)>,
     pub order: Option<Order>,
+    pub playing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,8 +150,6 @@ pub struct FlowLayout {
     pub striped_parts: Vec<RowKey>,
     pub plan: Plan,
     pub natural: Vec<End>,
-    pub ahead: Option<Vec<End>>,
-    pub readings: u32,
     pub stops: Vec<Stop>,
     pub content_top: f32,
     pub viewport: f32,
@@ -230,6 +229,7 @@ struct Columns {
     centre: f32,
     left_label: f32,
     right_label: f32,
+    cued: (bool, bool),
 }
 
 impl Columns {
@@ -261,6 +261,8 @@ impl Columns {
             }
         };
 
+        let side_cued = |side: Side| plan.entries.iter().any(|e| e.side == side && drills(model, &e.end));
+        let cued = (side_cued(Side::Left), side_cued(Side::Right));
         let (mut want_left, mut want_right) = (0.0f32, 0.0f32);
         let (mut bare_left, mut bare_right) = (0.0f32, 0.0f32);
         let mut left_indices = Vec::new();
@@ -274,7 +276,9 @@ impl Columns {
             };
             let (flag_w, fig_w, drawn, held, flag) = entry_info(i);
             let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
-            let need = flag_w + fig_w + st.label_gap + st.label_gap + name_w;
+            let side_has_cue = if e.side == Side::Left { cued.0 } else { cued.1 };
+            let cue = if side_has_cue { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+            let need = flag_w + fig_w + st.label_gap + st.label_gap + cue + name_w;
             *want = want.max(need);
             *bare = bare.max(if flag { need - name_w } else { need });
             if flag {
@@ -323,7 +327,7 @@ impl Columns {
         let right = (x0 + total + st.node_bar_width - spare - right_label).max(left + st.node_bar_width);
         let centre = (f32::midpoint(left + st.node_bar_width, right) - f32::midpoint(st.centre_bar_width, 0.0)).round();
         let names = |side: Side, room: f32| FlagSet::all(fits_side(side, room));
-        Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label }
+        Columns { named, names: (names(Side::Left, left_label), names(Side::Right, right_label)), left, right, centre, left_label, right_label, cued }
     }
 
     fn bar(&self, side: Side) -> f32 {
@@ -338,6 +342,14 @@ impl Columns {
         if side == Side::Right { self.names.1 } else { self.names.0 }
     }
 
+    fn cued(&self, side: Side) -> bool {
+        match side {
+            Side::Left => self.cued.0,
+            Side::Right => self.cued.1,
+            Side::Centre => false,
+        }
+    }
+
     fn label_room(&self, side: Side) -> f32 {
         match side {
             Side::Left => self.left_label,
@@ -345,6 +357,10 @@ impl Columns {
             Side::Centre => 0.0,
         }
     }
+}
+
+fn drills(model: &FlowModel, end: &End) -> bool {
+    matches!(end, End::Node(k) if model.spec.0.drill.as_ref().is_some_and(|d| d.part(k.as_str()).is_some()))
 }
 
 fn width_of(side: Side, cx: &Ctx<'_>) -> f32 {
@@ -408,13 +424,17 @@ struct Label<'a> {
     named: bool,
     names: FlagSet,
     counted: Option<usize>,
+    drills: bool,
+    slot: bool,
 }
 
 fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f32, l: &Label<'_>) {
     let cx = pen.cx;
     let st = &cx.styles.flow;
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let avail = (room - flag - st.label_gap - st.label_gap).max(0.0);
+    let cue = l.drills.then(|| widget_core::paint::drill_cue(cx));
+    let cue_w = if l.slot || l.drills { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let avail = (room - flag - st.label_gap - st.label_gap - cue_w).max(0.0);
     let min_name = st.name_min_width.min(avail);
     let fig_max = (avail - min_name).max(0.0);
     let room_beside = |figure: &ShapedText| (avail - figure.width).max(0.0);
@@ -468,7 +488,10 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
         }
         pen.text(x, row, name, name_ink);
     }
-    pen.text(end - figure.width, row, figure, fig_ink);
+    if let Some((text, ink)) = cue {
+        pen.text(end - text.width, row, text, ink);
+    }
+    pen.text(end - cue_w - figure.width, row, figure, fig_ink);
     pen.shows("name", Shown::of(l.name.look));
     pen.shows("figure", Shown::of(l.figure.look));
 }
@@ -601,7 +624,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()) },
+            &Label { name: name.clone(), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing(), strong, named: c.columns.named || matches!(e.end, End::Others(_)), names: c.columns.names(e.side), counted: matches!(e.end, End::Others(_)).then_some(e.members.len()), drills: drills(m, &e.end), slot: c.columns.cued(e.side) },
         );
     }
     pen.marks.push(Mark::Follow(None));
@@ -1108,7 +1131,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
             let nplan = fold(n, &nc, &nix, &nreads, slots(viewport, cx), top, state.others);
             (n, nc, nreads, nplan)
         });
-        let order = (ends_of(&natural), folded_next.as_ref().map(|f| ends_of(&f.3)));
+        let order = ends_of(&natural);
         let plan = match &state.order {
             Some(held) => in_order(natural, &held.ends, model, &cols),
             None => natural,
@@ -1141,7 +1164,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     };
     let guess = if parts || model.spec.0.tint == Tint::Sender || unsure(&model.nodes) || unsure(&model.edges) { (cx.styles.legend.row_height, 0.0) } else { (0.0, 0.0) };
     let first = pass(guess);
-    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts, (natural, ahead)) = if first.6 == guess { first } else { pass(first.6) };
+    let (plan, geo, columns, mut all_links, mut all_nodes, entries, legend_wh, plot, legend_rect, striped_parts, natural) = if first.6 == guess { first } else { pass(first.6) };
     let legend_rect = match at {
         LegendAt::Side => Rect::new(legend_rect.x0, legend_rect.y0, legend_rect.x1, (legend_rect.y0 + entries.len() as f32 * cx.styles.legend.row_height).min(body.y1)),
         _ => legend_rect,
@@ -1207,7 +1230,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         };
         (pen.marks, stamp)
     });
-    FlowLayout { body: plot, cols, striped_parts, plan, natural, ahead, readings: cx.tokens.followers.rank_follower.interval_count, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
+    FlowLayout { body: plot, cols, striped_parts, plan, natural, stops, content_top, viewport, extent, fixed: Fixed { legend_stops: legend.as_ref().map(|(r, e, n, _)| widget_core::legend_toggle::stops(e, &widget_core::paint::legend_places(e, *r, n.as_deref(), at, cx), FlowTarget::Legend)).unwrap_or_default(), legend, legend_at: at, headers, none }, links: all_links, nodes: all_nodes, present, size }
 }
 
 pub fn drawn(layout: &FlowLayout) -> Vec<Drawn> {

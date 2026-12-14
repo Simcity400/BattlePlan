@@ -3197,6 +3197,7 @@ pub struct RankedRowStyle {
     pub rank_width: f32,
     pub rank_cue_width: f32,
     pub flag_gap: f32,
+    pub pass_text_opacity: f32,
 }
 
 impl RankedRowStyle {
@@ -3204,6 +3205,7 @@ impl RankedRowStyle {
         rank_width: 20.0,
         rank_cue_width: 14.0,
         flag_gap: 8.0,
+        pass_text_opacity: 0.3,
     };
 
     fn at(d: &Self, scale: Scale) -> Self {
@@ -3211,15 +3213,17 @@ impl RankedRowStyle {
             rank_width: scale.px(d.rank_width),
             rank_cue_width: scale.px(d.rank_cue_width),
             flag_gap: scale.px(d.flag_gap),
+            pass_text_opacity: d.pass_text_opacity,
         }
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("rankedRow", &["rankWidth", "rankCueWidth", "flagGap"])?;
+        let t = r.family("rankedRow", &["rankWidth", "rankCueWidth", "flagGap", "passTextOpacity"])?;
         Ok(Self {
             rank_width: t.real("rankWidth")?,
             rank_cue_width: t.real("rankCueWidth")?,
             flag_gap: t.real("flagGap")?,
+            pass_text_opacity: t.real("passTextOpacity")?,
         })
     }
 }

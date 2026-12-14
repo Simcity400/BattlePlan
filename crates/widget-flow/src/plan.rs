@@ -210,17 +210,13 @@ pub fn in_order(plan: Plan, order: &[End], m: &FlowModel, cols: &Cols) -> Plan {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Order {
     pub ends: Vec<End>,
-    pub held: Option<(i32, u32)>,
 }
 
-pub fn settled_order(was: Option<&Order>, natural: &[End], ahead: Option<&[End]>, hour: i32, readings: u32) -> Order {
-    let fresh = || Order { ends: natural.to_vec(), held: None };
-    let Some(was) = was.filter(|o| o.ends.as_slice() != natural && same_set(&o.ends, natural)) else { return fresh() };
-    let age = was.held.map_or(1, |(at, age)| age + u32::from(at != hour));
-    if ahead.is_none_or(|a| a == natural) || age >= readings {
-        return fresh();
+pub fn settled_order(was: Option<&Order>, natural: &[End], playing: bool) -> Order {
+    match was.filter(|o| playing && same_set(&o.ends, natural)) {
+        Some(was) => was.clone(),
+        None => Order { ends: natural.to_vec() },
     }
-    Order { ends: was.ends.clone(), held: Some((hour, age)) }
 }
 
 #[derive(Clone, Debug, PartialEq)]

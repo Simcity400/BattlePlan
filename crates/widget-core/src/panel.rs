@@ -1023,6 +1023,7 @@ impl<F: Family> Panel<F> {
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
         self.playing = clock.playing;
+        self.dirty |= F::running(&mut self.state, clock.playing);
         self.dirty |= self.held(cx) != before || self.reduced != clock.reduced;
         self.reduced = clock.reduced;
         let frame = &cx.styles.frame;
@@ -1043,7 +1044,7 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.scene.advance(clock.dt);
-        self.pose.pass_text(cx.styles.time_chart.follow_rest_opacity);
+        self.pose.pass_text(cx.styles.ranked_row.pass_text_opacity);
         let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
         self.dirty |= self.pose.take_reordered();
         self.rested = (clock.dt > 0.0 && !moved && self.scene.is_settled()).then_some(rest);

@@ -84,8 +84,6 @@ pub const REMOVE: &str = "Remove";
 pub const COMPARE: &str = "Compare";
 pub const COMPARING: &str = "Comparing";
 
-pub const CHOOSE_COLUMNS: &str = "Choose columns in Widget Settings";
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct More {
     pub rect: Rect,
@@ -97,8 +95,12 @@ pub struct More {
 
 impl More {
     pub fn text_label(&self) -> String {
-        widget_core::paint::more_label(self.count)
+        columns_label(self.count)
     }
+}
+
+pub fn columns_label(count: usize) -> String {
+    format!("+{count} {}", if count == 1 { "Column" } else { "Columns" })
 }
 
 fn terse_label(count: usize) -> String {
@@ -106,7 +108,7 @@ fn terse_label(count: usize) -> String {
 }
 
 fn chip_label(count: usize, terse: bool) -> String {
-    if terse { terse_label(count) } else { widget_core::paint::more_label(count) }
+    if terse { terse_label(count) } else { columns_label(count) }
 }
 
 fn chip_width(text: f32, cx: &Ctx<'_>) -> f32 {
@@ -317,7 +319,7 @@ pub struct Head {
     pub ink: Color,
     pub sorted: Option<Direction>,
     pub sortable: bool,
-    pub rest: Option<Direction>,
+    pub cue: Option<Direction>,
     pub parts: Vec<(f32, ShapedText)>,
     pub scrolled: bool,
     pub whole: bool,
@@ -1010,7 +1012,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
         _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
-            let beside = fit::fit(model, (side_w, (0.0, 0.0)), sorted, &fitted, (&state.choices, &state.forms), cx);
+            let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), (0.0, 0.0)), sorted, &fitted, (&state.choices, &state.forms), cx);
             let whole = heads_whole(model, &beside, sorted, cx);
             side_fit = whole.then_some(beside);
             !whole
@@ -1090,7 +1092,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w, if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, &state.forms), cx),
+        _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, &fitted, (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
     let base = if feed.is_none() && !spec.media && (!fit.stacked.is_empty() || names_cut(model, &fit, &fitted, cx)) {
@@ -1148,7 +1150,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall + rail).growing(grows),
+        None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * pane_count as f32 + gutter * (pane_count - 1) as f32, tall + rail).growing(grows),
     };
     let max_scroll_x = (fit.content - fit.room).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
@@ -1285,6 +1287,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
+        cued: any_acts(model, &fitted, cx),
         page,
         cx,
     };
@@ -1416,22 +1419,18 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };
-    let rest = (sortable && sorted.is_none()).then_some(first).filter(|_| {
-        let label = crate::fit::head_label(model, c.column, (x1 - x0 - arrow).max(0.0), cx);
-        cx.text.width(label, &cx.ty(st.head_font)) + arrow <= x1 - x0
-    });
-    let lead = if sorted.is_some() || rest.is_some() { arrow } else { 0.0 };
-    let room = (x1 - x0 - lead).max(0.0);
+    let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
     let drawn = crate::fit::head_label(model, c.column, room, cx);
     let text = cx.fit_whole(drawn, st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let x = if c.end { x1 - text.width } else { x0 + lead };
+    let x = if c.end { x1 - text.width } else { x0 };
     let unit = head_unit(&col.label, look.unit.as_deref()).and_then(|u| cx.fit_entire(u, TypeRole::Label, room)).map(|t| {
-        let ux = if c.end { x1 - t.width } else { x0 + lead };
+        let ux = if c.end { x1 - t.width } else { x0 };
         (ux.round(), t)
     });
     let block = unit.as_ref().map_or(text.width, |(_, t)| t.width.max(text.width));
-    let arrow_x = (if c.end { x1 - block } else { x0 + lead } - f32::midpoint(arrow, 0.0)).round();
+    let cue = (sortable && sorted.is_none() && !text.glyphs.is_empty() && block + arrow <= x1 - x0).then_some(first);
+    let arrow_x = (if c.end { x1 - block - f32::midpoint(arrow, 0.0) } else { x0 + block + f32::midpoint(arrow, 0.0) }).round();
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
         let labels: Vec<String> = match group {
@@ -1452,7 +1451,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
     let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && (unit.is_some() || head_unit(&col.label, look.unit.as_deref()).is_none());
-    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, rest, parts, scrolled: !c.pinned, whole }
+    Head { column: c.column, rect, text, x: x.round(), unit, arrow_x, ink, sorted, sortable, cue, parts, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";
@@ -1463,6 +1462,24 @@ pub fn opens_label(detail: &crate::model::Detail) -> String {
 
 pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
     model.rows.info(row).detail.as_ref().is_some_and(|d| cx.offers(&d.detail))
+}
+
+pub fn row_acts(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
+    opens(model, row, cx) && !model.rows.info(row).branch
+}
+
+fn eyed(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
+    let info = model.rows.info(row);
+    opens(model, row, cx) && (info.branch || info.collect.is_some())
+}
+
+fn any_acts(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> bool {
+    rows.iter().any(|&row| row_acts(model, row, cx))
+}
+
+pub(crate) fn cue_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
+    let slotted = acts_in(model, 0..model.columns().len()).is_some();
+    if !slotted && any_acts(model, rows, cx) { widget_core::paint::drill_cue_width(cx) } else { 0.0 }
 }
 
 pub fn view_width(cx: &Ctx<'_>) -> f32 {
@@ -1548,8 +1565,9 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
 
 pub fn actions_width(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let count = usize::from(opens(model, row, cx)) + usize::from(model.rows.info(row).collect.is_some());
-    if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 }
+    let count = usize::from(eyed(model, row, cx)) + usize::from(model.rows.info(row).collect.is_some());
+    let buttons = if count == 0 { 0.0 } else { view_width(cx) * count as f32 + st.action_gap * (count - 1) as f32 };
+    if row_acts(model, row, cx) { buttons.max(widget_core::paint::drill_cue_width(cx)) } else { buttons }
 }
 
 pub(crate) fn actions_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
@@ -1576,26 +1594,28 @@ fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Opt
     let quiet = cx.ink(if hot { st.primary_ink } else { st.tertiary_ink });
     let x0 = end - span;
     let mut x = x0;
-    let mut button = |icon: widget_core::icons::Icon, ink: Color, target: TableTarget, marks: &mut Vec<(u16, Mark)>| {
+    let mut button = |icon: widget_core::icons::Icon, ink: Color, target: TableTarget, shown: bool, marks: &mut Vec<(u16, Mark)>| {
         let room = Rect::new(x, 0.0, x + w, height);
         let glyph = Rect::from_size((room.x0 + f32::midpoint(w, -s)).round(), f32::midpoint(height, -s).round(), s, s);
-        let ink = if pointed == Some(&target) {
-            let plate = st.action_height.min(height);
-            marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::from_size(room.x0, f32::midpoint(height, -plate).round(), w, plate)), colour: cx.ink(st.control_hover_band), radius: cx.radius(scene_style::RadiusRole::Control), is_bar: false }));
-            cx.ink(st.primary_ink)
-        } else {
-            ink
-        };
-        marks.push((ROW, Mark::Icon { rect: glyph, icon, ink }));
+        if shown {
+            let ink = if pointed == Some(&target) {
+                let plate = st.action_height.min(height);
+                marks.push((ROW, Mark::Fill { rect: Tween::from(Rect::from_size(room.x0, f32::midpoint(height, -plate).round(), w, plate)), colour: cx.ink(st.control_hover_band), radius: cx.radius(scene_style::RadiusRole::Control), is_bar: false }));
+                cx.ink(st.primary_ink)
+            } else {
+                ink
+            };
+            marks.push((ROW, Mark::Icon { rect: glyph, icon, ink }));
+        }
         areas.push((target, room));
         x += w + st.action_gap;
         room
     };
     let collect_rect = collect.map(|on| {
         let (icon, ink) = if on { (widget_core::icons::Icon::Check, cx.ink(st.accent_ink)) } else { (widget_core::icons::Icon::Plus, quiet) };
-        button(icon, ink, TableTarget::Collect(key.clone()), marks)
+        button(icon, ink, TableTarget::Collect(key.clone()), hot || on, marks)
     });
-    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, quiet, TableTarget::View(key.clone()), marks));
+    let view_rect = view.then(|| button(widget_core::icons::Icon::Eye, quiet, TableTarget::View(key.clone()), hot, marks));
     (view_rect, collect_rect)
 }
 
@@ -1659,6 +1679,7 @@ struct Step<'a, 'b> {
     tree: Option<usize>,
     treed: bool,
     acting: Option<usize>,
+    cued: bool,
     page: bool,
     cx: &'a Ctx<'b>,
 }
@@ -1847,7 +1868,7 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.row = Some(row);
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
-            crate::feed::row_marks(model, g.order, line, start, hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
+            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
             p.view = p.areas.iter().find_map(|(t, r)| matches!(t, TableTarget::View(_)).then_some(*r));
         }
         LineKind::Group(_) => {}
@@ -1992,16 +2013,31 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     }
     let hot = r.hovered || r.focused;
     let collect = info.collect.as_ref().map(|c| cx.collects(&c.into, &c.option, l.key.as_str()));
-    let view = opens(model, row, cx);
+    let view = eyed(model, row, cx);
+    let cue = row_acts(model, row, cx).then(|| widget_core::paint::drill_cue(cx));
+    let buttons = view || collect.is_some();
+    let cue_at = |end: f32, text: &ShapedText| Point::new((end - cx.space(scene_style::SpaceRole::Xs) - text.width).round(), baseline(0.0, height, text));
     match actions_end(g, x0) {
-        Some((end, pinned)) if view || collect.is_some() => {
+        Some((end, pinned)) if buttons || cue.is_some() => {
             let own = if pinned { &mut p.marks } else { &mut p.scrolled };
-            let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), (hot, r.pointed.as_ref()), cx, own, &mut p.areas);
-            p.view = view_rect;
-            p.collect = collect_rect.zip(collect);
+            if buttons {
+                let (view_rect, collect_rect) = action_marks(&l.key, end, height, (view, collect), (hot, r.pointed.as_ref()), cx, own, &mut p.areas);
+                p.view = view_rect;
+                p.collect = collect_rect.zip(collect);
+            }
+            if let Some((text, ink)) = cue.filter(|_| !(hot && buttons)) {
+                own.push((ROW, Mark::Text { origin: cue_at(end, &text), text, ink }));
+            }
         }
-        _ if view && hot => p.view = Some(view_marks(&l.key, x1, (0.0, height), cx, &mut p.marks, &mut p.areas)),
-        _ => {}
+        _ => {
+            let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+            if view && hot {
+                p.view = Some(view_marks(&l.key, x1 - cue_w, (0.0, height), cx, &mut p.marks, &mut p.areas));
+            }
+            if let Some((text, ink)) = cue {
+                p.marks.push((ROW, Mark::Text { origin: cue_at(x1, &text), text, ink }));
+            }
+        }
     }
     if r.unranked {
         let text = cx.shape(widget_core::missing::DASH, st.rank_font, None);

@@ -70,7 +70,7 @@ impl Family for Flow {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (FlowState { list, legend_open, others, order: state.order.clone() }, intents)
+        (FlowState { list, legend_open, others, ..state.clone() }, intents)
     }
 
     fn hover(state: &FlowState) -> Option<FlowTarget> {
@@ -91,8 +91,12 @@ impl Family for Flow {
         state.list.pointed(&layout.rows(model))
     }
 
+    fn running(state: &mut FlowState, on: bool) -> bool {
+        std::mem::replace(&mut state.playing, on) != on
+    }
+
     fn settle(model: &FlowModel, layout: &FlowLayout, state: &FlowState) -> FlowState {
-        let order = crate::plan::settled_order(state.order.as_ref(), &layout.natural, layout.ahead.as_deref(), model.hour, layout.readings);
+        let order = crate::plan::settled_order(state.order.as_ref(), &layout.natural, state.playing);
         FlowState { list: state.list.settled(&layout.rows(model)), order: Some(order), ..state.clone() }
     }
 

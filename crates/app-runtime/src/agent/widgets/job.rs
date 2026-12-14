@@ -26,7 +26,7 @@ const CARD_FRAMES: u32 = 2;
 const PAD: f32 = 6.0;
 const MARGIN: f32 = 16.0;
 
-pub(crate) fn run<F: Frames>(op: &mut Operator<F>, request: &Request) -> Result<Value, Failure> {
+pub(crate) fn run(op: &mut Operator<'_>, request: &Request) -> Result<Value, Failure> {
     if op.frames.window() {
         return Err(Failure::refused("widgets.window", "A `dev widgets` job runs only in the headless session `dev widgets` started for it."));
     }

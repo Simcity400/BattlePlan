@@ -60,4 +60,5 @@ pub enum Intent {
     Drill(crate::drill::Into),
     Rows { option: Arc<str>, keys: Vec<Arc<str>> },
     Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
+    ChooseColumns,
 }
