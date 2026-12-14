@@ -104,7 +104,7 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::update::sidebar_button(ui, c, &kit.tokens, shown.glyph, &shown.name, availability));
     let notes = app.update().release_notes();
     let button = if !shown.failed && matches!(shown.step, Some(Step::Download | Step::Restart)) && !notes.is_empty() {
-        release_popover(&button, notes);
+        release_popover(&button, kit, notes);
         button
     } else {
         kit_ui::on_hover_tooltip(button, kit, shown.tip(), false)
@@ -131,12 +131,13 @@ struct ReleaseHover {
     link_focus: bool,
 }
 
-fn release_popover(button: &egui::Response, notes: &[app_state::update::ReleaseNote]) {
+fn release_popover(button: &egui::Response, kit: &Kit, notes: &[app_state::update::ReleaseNote]) {
     let ctx = &button.ctx;
+    let c = &kit.c;
     let id = button.id.with("update release notes");
     let mut hover = ctx.data(|data| data.get_temp::<ReleaseHover>(id)).unwrap_or_default();
     let over_button = button.hovered() || ctx.pointer_hover_pos().is_some_and(|at| button.rect.contains(at));
-    let over_panel = hover.panel.is_some_and(|rect| ctx.pointer_hover_pos().is_some_and(|at| rect.expand(2.0).contains(at)));
+    let over_panel = hover.panel.is_some_and(|rect| ctx.pointer_hover_pos().is_some_and(|at| rect.expand(c.popover_gap).contains(at)));
     let focused = button.has_focus() && chrome_controls::focus::keyboard_led(ctx);
     if !over_button && !over_panel && !focused && !hover.link_focus {
         ctx.data_mut(|data| data.remove::<ReleaseHover>(id));
@@ -152,8 +153,8 @@ fn release_popover(button: &egui::Response, notes: &[app_state::update::ReleaseN
     }
     if !hover.suppressed {
         let viewport = ctx.content_rect();
-        let width = (viewport.width() - 24.0).clamp(1.0, 416.0);
-        let list_height = (viewport.height() - 100.0).clamp(1.0, 360.0);
+        let width = (viewport.width() - c.popover_edge - c.popover_edge).clamp(1.0, c.tooltip_max_width);
+        let list_height = (viewport.height() - c.modal_pad_y - c.modal_pad_y).clamp(1.0, c.tooltip_max_width);
         if let Some(shown) = egui::Popup::from_response(button)
             .id(id.with("card"))
             .open(true)
@@ -163,7 +164,7 @@ fn release_popover(button: &egui::Response, notes: &[app_state::update::ReleaseN
             .show(|ui| {
                 ui.set_max_width(width);
                 ui.heading("What’s New");
-                ui.add_space(6.0);
+                ui.add_space(c.tooltip_head_gap);
                 let mut link_focus = false;
                 egui::ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
                     for (index, note) in notes.iter().enumerate() {
@@ -192,7 +193,7 @@ fn release_popover(button: &egui::Response, notes: &[app_state::update::ReleaseN
                         if !note.version.is_empty() && note.version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')) {
                             link_focus |= ui.hyperlink_to("Full Changelog on GitHub", format!("https://github.com/Simcity400/BattlePlan/releases/tag/{version}")).has_focus();
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(c.tooltip_head_gap);
                     }
                 });
                 link_focus
