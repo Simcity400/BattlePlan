@@ -48,6 +48,15 @@ fn a_matrix_reads_its_cells_by_key_and_says_each_state() {
     assert_eq!(tip.title, "German Reich → France");
     let words = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("GER"), Arc::from("ENG"))).unwrap();
     assert_eq!(words.rows[0].value, TipValue::Text("No relation".into()));
+    let figure = |l: &MatrixLayout| l.placed(&RowKey::from("ENG")).and_then(|p| p.cells.iter().find(|c| &*c.column == "FRA")).and_then(|c| c.said.clone());
+    let drawn = figure(&d.layout).expect("a cell wide enough prints its figure");
+    let cell = crate::matrix::family::tooltip(&m, &d.layout, &MatrixTarget::Cell(RowKey::from("ENG"), Arc::from("FRA"))).unwrap();
+    assert!(!cell.lines().iter().any(|row| row.value.printed().0 == drawn), "a cell's card never repeats the figure the cell prints: {drawn} in {:?}", cell.lines());
+    let tiny = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(120.0, 80.0));
+    if figure(&tiny.layout).is_none() {
+        let cell = crate::matrix::family::tooltip(&m, &tiny.layout, &MatrixTarget::Cell(RowKey::from("ENG"), Arc::from("FRA"))).unwrap();
+        assert!(!cell.lines().is_empty(), "a cell too small for its figure leaves it to the card");
+    }
     let nodes = d.scene.semantics();
     let cell = nodes.iter().find(|n| n.role == Role::Cell && n.name == "German Reich → France").expect("the cell is a node");
     assert_eq!(cell.value.as_ref().map(|v| v.spoken.as_str()), Some("Not recorded"));

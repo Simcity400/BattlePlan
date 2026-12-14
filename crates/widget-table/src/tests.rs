@@ -312,7 +312,7 @@ fn a_column_with_a_sort_key_sorts_by_the_key_and_shows_its_text() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     assert!(d.layout.fit.cols.iter().all(|c| c.column != 2), "the key column is never drawn");
     assert!(d.layout.placed.iter().all(|p| p.rank == 0), "an unread key withholds every rank");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).is_none(), "nor listed in a row's tooltip: a row that shows every column whole has no card");
+    assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).unwrap().adds(), "nor listed in a row's tooltip: a row that shows every column whole has no card, only its action plate if it acts");
     let mut t = TableBuilder::new(1);
     let a = t.figure("a", "A", Format::Integer).id();
     let b = t.text("b", "B").sort_by(a).id();
@@ -2058,6 +2058,10 @@ fn an_expanded_table_opens_every_group_for_display_and_its_chevrons_still_close_
     let expanded = draw(&kit, &m, None, &state, page);
     assert_eq!(rows(&expanded), 2, "expanded, every group opens");
     assert_eq!(expanded.layout.placed(&RowKey::from("a")).unwrap().open, Some(true), "and its chevron says so");
+    let previous = widget_core::family::Previous { model: &m, next: None, state: &state, body: body(400.0, 200.0), layout: tile.layout };
+    let grown = TableFamily::relayout(&m, None, &state, page, &cx, previous);
+    let placed = grown.placed.iter().filter(|p| !p.ghost && p.kind == crate::layout::PlacedKind::Row).count();
+    assert_eq!(placed, 2, "a tile that grows into a page opens every group too, its children laid in, not only a fresh layout");
     let toggle = TableTarget::Toggle(RowKey::from("a"));
     let hit = || Some(widget_core::Hit { target: toggle.clone(), rect: Rect::default(), local: Point::default() });
     let at = Point::default();
@@ -5427,6 +5431,55 @@ fn a_name_cut_for_room_drops_its_note_first() {
             assert!(!drawn.iter().any(|t| t.contains("REAL")), "at {w} px the name is cut but its note is drawn: {drawn:?}");
         }
     }
+}
+
+#[test]
+fn a_pair_of_countries_under_an_arrow_head_reads_as_one_line_with_both_flags() {
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut t = TableBuilder::new(1);
+    let ship = t.text("ship", "Ship").id();
+    let pair = t.flags("pair", "Sunk By \u{2192} Owner").id();
+    let crowd = t.flags("crowd", "Countries").id();
+    t.row("s").label(ship, "RSmg Serpente").flags(pair, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]).flags(crowd, vec![Who::named("United Kingdom").art(flag("ENG")), Who::named("Greater Italy").art(flag("ITA"))]);
+    let m = t.build().unwrap().into_model();
+    let row = crate::family::pair_row(&crate::facts::compose(&m, 0, pair.index(), None)).expect("a two-country cell under an arrow head is a pair");
+    assert_eq!(row.value.printed().0, "United Kingdom \u{2192} Greater Italy");
+    assert_eq!((row.art.map(|a| a.short.to_string()), row.pair_art.map(|a| a.short.to_string())), (Some("ENG".to_owned()), Some("ITA".to_owned())), "with each country's flag");
+    assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None)).is_none(), "a list under a plain head stays a list");
+
+    let mut t = TableBuilder::new(1);
+    let giver = t.who("giver", "Giver").id();
+    let receiver = t.who("receiver", "Receiver").keep().id();
+    let delivered = t.figure("delivered", "Delivered", Format::Integer).id();
+    t.row("l").who(giver, Who::named("United States").art(flag("USA"))).who(receiver, Who::named("United Kingdom").art(flag("ENG"))).value(delivered, known(22_227_332));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&Kit::new(), &m, None, &TableState::default(), body(900.0, 300.0));
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("l"))).unwrap();
+    assert_eq!(tip.title, "United States \u{2192} United Kingdom", "a country beside its partner country is one pair in the heading");
+    assert_eq!((tip.art.as_ref().map(|a| a.short.to_string()), tip.pair_art.as_ref().map(|a| a.short.to_string())), (Some("USA".to_owned()), Some("ENG".to_owned())));
+    assert!(!tip.title_seen && tip.lines().iter().all(|r| r.label != "Receiver"), "and the partner is not said again below it: {:?}", tip.lines());
+}
+
+#[test]
+fn a_feed_card_leaves_out_the_title_answer_and_hour_its_row_draws_whole() {
+    let kit = Kit::new();
+    let hour = 60_759_360;
+    let mut t = TableBuilder::log(hour, None);
+    t.feed(widget_models::table::Feed::Day);
+    let title = t.who(widget_models::table::feed::TITLE, "Event").id();
+    let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
+    let chosen = t.text(widget_models::table::feed::CHOSEN, "Chosen").id();
+    t.row("strike").hour(hour).who(title, Who::named("The Naval Faction Demands we Strike South")).who(actor, Who::named("Imperial Japan")).label(chosen, "Preparations must be made with haste!");
+    let m = t.build().unwrap().into_model();
+    let wide = draw(&kit, &m, None, &TableState::default(), body(1100.0, 300.0));
+    let tip = tooltip(&m, &wide.layout, &TableTarget::Row(RowKey::from("strike"))).unwrap();
+    assert!(tip.title_seen, "the row shows the event's title whole");
+    assert!(tip.lines().iter().all(|row| row.label != "Chosen"), "nor repeats the answer the row shows whole: {:?}", tip.lines());
+    assert_eq!(tip.heading().2, None, "nor the hour the row prints beside it");
+    assert_eq!(tip.heading().1.as_deref(), Some("Imperial Japan"), "while the actor the row shows only as a flag is named");
+    let narrow = draw(&kit, &m, None, &TableState::default(), body(330.0, 300.0));
+    let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("strike"))).unwrap();
+    assert!(tip.lines().iter().any(|row| row.label == "Chosen"), "a row too narrow for the answer leaves it to the card: {:?}", tip.lines());
 }
 
 #[test]

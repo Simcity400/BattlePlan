@@ -139,7 +139,7 @@ impl Family for Flow {
     }
 
     fn resting(model: &FlowModel, layout: &FlowLayout, _: &FlowState) -> Option<FlowTarget> {
-        layout.nodes.iter().map(|node| node.target.clone()).find(|target| tooltip(model, layout, target).is_some())
+        layout.nodes.iter().map(|node| node.target.clone()).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 }
 
@@ -157,7 +157,8 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
     let plan = &l.plan;
     let format = format_of(model, cols);
     let unshown = |t: &FlowTarget| l.placed(t).map(|p| p.unshown.clone()).unwrap_or_default();
-    let card = |title: String, rows| Tooltip::new(title, Some(model.hour), rows, anchor(l, target));
+    let seen = widget_core::tooltip::Seen::of(l.placed(target).map_or(&[][..], |p| &p.said));
+    let card = |title: String, rows| Tooltip::new(title, Some(model.hour), rows, anchor(l, target)).shown_at(model.hour).beyond(&seen);
     match target {
         FlowTarget::Node(End::Node(k)) => {
             let i = model.nodes.position(k)?;

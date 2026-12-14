@@ -35,7 +35,7 @@ fn moved(kit: &Kit, panel: &mut widget_core::Panel<TimeChart>, at: Point) {
 }
 
 #[test]
-fn a_click_on_a_gap_keeps_the_hover_and_pins_nothing() {
+fn a_click_on_a_gap_hides_its_card_until_the_pointer_comes_back_and_pins_nothing() {
     let kit = Kit::new();
     let end = H1936 + 24 * 365 * 3;
     let mut b = TimeChartBuilder::lines(H1936, end, "Factories", Format::Integer);
@@ -50,7 +50,10 @@ fn a_click_on_a_gap_keeps_the_hover_and_pins_nothing() {
     assert_eq!(hovered.title, format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_date_range(H1936 + 5000, H1936 + 5000)), "the gap says Recording gap and its dates: {hovered:?}");
     assert_eq!(hovered.note, None);
     click(&kit, &mut panel, mid);
-    assert_eq!(panel.tooltip(), Some(hovered), "a click pins nothing");
+    assert_eq!(panel.tooltip(), None, "a click hides the card until the pointer reaches another target");
+    moved(&kit, &mut panel, Point::new(mid.x, l.plot.y1 + 400.0));
+    moved(&kit, &mut panel, mid);
+    assert_eq!(panel.tooltip(), Some(hovered), "and pins nothing: back on the gap, its card is as before");
 }
 
 fn branch(origin: i32, hour: i32) -> TimeChartModel {

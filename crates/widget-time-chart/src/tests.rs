@@ -726,8 +726,8 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     b.follow(&format!("c{}", most + 3));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
-    let (shown, folded) = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
-    assert!(folded > 0 && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never folded into the count: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
+    let shown = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
+    assert!(shown.len() <= most && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never cut by its cap: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1809,6 +1809,8 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     for (line, sample) in d.layout.lines.iter().zip([widget_core::paint::Pattern::Stroke, widget_core::paint::Pattern::Dashed]) {
         let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Label(line.key.clone())).unwrap();
         assert_eq!(tip.rows[0].swatch, Some(widget_core::paint::Swatch::Legend(line.colour, sample)));
+        let label = d.layout.labels.iter().find(|e| e.key == line.key).expect("the line's end label");
+        assert!(tip.lines().iter().all(|r| r.value.printed().0 != label.drawn), "an end label's card never repeats the figure the label prints: {} in {:?}", label.drawn, tip.lines());
     }
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);

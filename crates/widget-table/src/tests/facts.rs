@@ -135,7 +135,7 @@ fn a_cell_the_row_shows_whole_is_listed_for_what_the_row_cannot_say_and_a_whole_
     assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread")]);
     let early = row_tip(&m, &d, "early");
     assert_eq!(early.lines(), [TipRow::new("Actions", TipValue::NotRecorded(reason("Before recording")))], "a value missing for a reason of a few words is listed, to say it");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).is_none(), "a row that shows every cell whole and exact has no card");
+    assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).unwrap().adds(), "a row that shows every cell whole and exact has no card, only its action plate if it acts");
 }
 
 #[test]
@@ -522,6 +522,13 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
             (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
         }
         (TipValue::NotRecorded(r), Look::NotRecorded) | (TipValue::NotApplicable(r), Look::NotApplicable) | (TipValue::Pending(r), Look::Pending) => f.reason.as_ref() == Some(r),
+        (TipValue::Text(list), Look::Figure | Look::Zero) if f.reason.is_none() => {
+            let counted = list.rsplit_once(" +").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            list.split(", ").any(|item| {
+                let named = item.split(" +").next().unwrap_or(item);
+                named == f.unabbreviated || named == f.drawn || named.split(" \u{d7}").next() == Some(f.drawn.as_str())
+            }) || counted || (!f.exact.is_empty() && *list == f.exact)
+        }
         _ => false,
     }
 }

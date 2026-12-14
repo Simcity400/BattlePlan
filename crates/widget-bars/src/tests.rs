@@ -410,6 +410,9 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
     };
     let arrow = |p: &widget_core::Panel<Bars>| p.layout().expect("layout").heads.iter().find_map(|h| h.arrow.map(|(_, d)| (h.head, d)));
     assert_eq!(shown(&p), ["B", "C", "A"]);
+    let tip = crate::tooltip(&m, p.layout().expect("layout"), &BarTarget::Row(RowKey::from("B"))).expect("a card");
+    let printed = &p.layout().expect("layout").visible.iter().find(|r| r.key.as_str() == "B").expect("row").spoken.printed;
+    assert!(tip.lines().is_empty() && tip.title_seen, "a butterfly row's card repeats neither its name, its two sides nor its ratio: {printed} against {:?}", tip.lines());
     assert_eq!(arrow(&p), Some((Some(Head::Left), Direction::Descending)), "the head the rows are ranked by carries the arrow");
     let heads = &p.layout().expect("layout").heads;
     let cue = |head: Head| heads.iter().find(|h| h.head == Some(head)).and_then(|h| h.cue).map(|(_, d)| d);
@@ -665,7 +668,7 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     assert!(texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "a wide segment shows its share");
     let tip = crate::tooltip(&shares, &l, &BarTarget::Row(RowKey::from("big"))).unwrap();
     let other = tip.rows.iter().find(|r| r.label == "Other").expect("Other is one part in the hover");
-    assert!(matches!(&other.value, TipValue::Figure(f) if f.starts_with("3 (")), "{other:?}");
+    assert!(matches!(&other.value, TipValue::Figure(f) if f.starts_with("3 (")), "a share the narrow segment does not print stays beside its count: {other:?}");
     let reach = |l: &BarsLayout, i: usize| bar_rects(&l.visible[i]).iter().map(|r| r.from.x1).fold(0.0, f32::max);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (1.0, 1.0), "as shares every bar fills the track");
     let counted = model(&|b| {
@@ -2705,6 +2708,9 @@ fn a_country_bar_drills_only_with_an_over_time_view_and_a_detail_comes_first() {
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     p.pose(&cx, &widget_core::Clock::still(0.0));
+    assert_eq!(p.tooltip(), None, "a click hides the card, and a drill clears it, until the pointer reaches another target");
+    let _ = p.pointer_move(&cx, Point::new(at.x, at.y + 500.0));
+    let _ = p.pointer_move(&cx, at);
     assert_eq!(p.tooltip().and_then(|tip| tip.click), Some(widget_core::tooltip::Click::OverTime), "the same row now offers history instead of the old breakdown");
 }
 
@@ -3380,7 +3386,7 @@ fn a_hatched_part_is_drawn_hatched_in_its_own_colour_keyed_in_the_legend_named_i
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Part(RowKey::from("GER"), Arc::from("part:mil.damaged"))).unwrap();
     let row = tip.rows.iter().find(|r| r.label == "Damaged Military").unwrap_or_else(|| panic!("the hover names the hatched part: {:?}", tip.rows));
     assert_eq!(row.swatch, Some(widget_core::paint::Swatch::Paint(Paint::Series(2), Pattern::Hatched)));
-    assert!(matches!(&row.value, TipValue::Figure(f) if f.starts_with("20 (")) && row.strong && row.tone == widget_core::tooltip::Tone::Default, "its count and share, lit as the hovered part in weight, never in the good-news colour: {:?}", tip.rows);
+    assert!(matches!(&row.value, TipValue::Figure(f) if f == "20") && row.strong && row.tone == widget_core::tooltip::Tone::Default, "its count (the row prints its share), lit as the hovered part in weight, never in the good-news colour: {:?}", tip.rows);
 
     let mut ghost = m.clone();
     ghost.spec.0.hatched = Arc::from([Arc::from("part:nuclear")]);

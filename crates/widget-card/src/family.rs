@@ -153,7 +153,7 @@ impl Family for Card {
     }
 
     fn resting(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<CardTarget> {
-        layout.visible.iter().map(|p| CardTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some())
+        layout.visible.iter().map(|p| CardTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 }
 
@@ -180,7 +180,11 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let hour = (facts.look == crate::model::HeroLook::Figure).then_some(model.hour);
             let mut rows = facts.tip_rows();
             rows.extend(crate::facts::tip_rows(&model.tips, &crate::model::tip::hero(key)));
-            Some(Tooltip::new(facts.title(), hour, rows, l.hero_rect(key)?).art(facts.art.cloned()))
+            let tip = Tooltip::new(facts.title(), hour, rows, l.hero_rect(key)?).art(facts.art.cloned());
+            Some(match l.head.heroes.iter().find(|h| &h.key == key) {
+                Some(h) => tip.beyond(&widget_core::tooltip::Seen::of(&h.drawn.said).at(model.hour)),
+                None => tip,
+            })
         }
         CardTarget::Row(key) => {
             let i = model.rows.position(key)?;
@@ -228,7 +232,11 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             rows.extend(crate::facts::tip_rows(&model.tips, key.as_str()));
             let sub = sub.or(note);
             let hour = exact.filter(|_| rows.is_empty() && sub.is_none());
-            Some(Tooltip::new(title, hour, rows, anchor).art(art).sub(sub))
+            let tip = Tooltip::new(title, hour, rows, anchor).art(art).sub(sub);
+            Some(match l.placed(key) {
+                Some(p) => tip.beyond(&widget_core::tooltip::Seen::of(&p.said)),
+                None => tip,
+            })
         }
     }
 }

@@ -187,7 +187,7 @@ impl Family for Breakdown {
             (crate::breakdown::Form::Ring, Some(d)) if *target != Piece::Whole => d,
             _ => posed.unwrap_or(tip.anchor),
         };
-        Some(Tooltip { anchor, ..tip })
+        Some(Tooltip { anchor, ..tip }.shown_at(model.hour))
     }
 
     fn resting(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<Piece> {
@@ -326,6 +326,28 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
     layout.level.parts.iter().find(|p| p.own.iter().any(|o| o.piece == *piece))
 }
 
+fn drawn_texts(layout: &BreakdownLayout, s: &Shown) -> Vec<String> {
+    let piece = &s.piece;
+    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return Vec::new() };
+    let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
+    let value = row.marks.iter().find_map(|m| match m {
+        Mark::Said { value, .. } => Some(value.as_str()),
+        _ => None,
+    });
+    let share = layout::share_drawn(s);
+    let amount = value.map(|said| share.as_deref().and_then(|share| said.strip_suffix(share)).map_or(said, str::trim_end).to_owned());
+    [drew("name").then(|| s.name.clone()), amount.filter(|_| drew("amount")), share.filter(|_| drew("share"))].into_iter().flatten().collect()
+}
+
+fn row_seen(layout: &BreakdownLayout, _: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
+    let children = s.own.iter().flat_map(|child| {
+        let texts = drawn_texts(layout, child);
+        let named = texts.first().is_some_and(|name| *name == child.name);
+        texts.into_iter().skip(usize::from(named)).map(move |figure| format!("{} {figure}", child.name)).collect::<Vec<_>>()
+    });
+    widget_core::tooltip::Seen::of(drawn_texts(layout, s).into_iter().chain(children))
+}
+
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
     let spec = &model.spec.0;
     let anchor = layout.anchor(target);
@@ -368,7 +390,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
             own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
-            let more = own.len().saturating_sub(layout.tip_parts);
+            let rest: Vec<String> = own.iter().skip(layout.tip_parts).map(|o| o.name.to_string()).collect();
             for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
                 let f = facts::figure(&o.value, &spec.format, false);
                 let mut row = TipRow::of(o.name.clone(), &f);
@@ -376,15 +398,13 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 row.divider = n == 0;
                 rows.push(row);
             }
-            if more > 0 {
-                let mut row = TipRow::new(format!("{more} {}", facts::MORE), TipValue::Text(String::new()));
-                row.indent = true;
-                rows.push(row);
+            if !rest.is_empty() {
+                rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::Text(rest.join(", "))) });
             }
             let said = notes(model, s);
             let art = layout::art_of_row(model, s);
             let note = (!said.is_empty()).then(|| said.join("\n"));
-            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note))
+            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note).beyond(&row_seen(layout, target, s)))
         }
     }
 }

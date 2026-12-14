@@ -346,6 +346,8 @@ pub struct Panel<F: Family> {
     band: Option<Rect>,
     click: Option<crate::tooltip::Click>,
     detailed: Option<F::Target>,
+    hushed: Option<(Point, Option<Target<F::Target>>)>,
+    dock_least: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -419,6 +421,8 @@ impl<F: Family> Panel<F> {
             band: None,
             click: None,
             detailed: None,
+            hushed: None,
+            dock_least: usize::MAX,
         }
     }
 
@@ -515,7 +519,7 @@ impl<F: Family> Panel<F> {
         let whole = self.whole.filter(|_| !self.loading())?;
         let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some());
         let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
-        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None)).map_or(0, |reading| reading.lines().len());
+        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len() + reading.shown_note().map_or(0, |note| note.lines().count()));
         let details = room.details.filter(|details| details.holds(lines));
         Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
     }
@@ -583,7 +587,7 @@ impl<F: Family> Panel<F> {
         if !self.docks_details() {
             return;
         }
-        let pointed = self.shown().and_then(|(model, layout)| F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some()));
+        let pointed = self.shown().and_then(|(model, layout)| F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some_and(|tip| crate::details::docks(&tip, self.dock_least))));
         if pointed.is_some() && pointed != self.detailed {
             self.detailed = pointed;
             self.dirty = true;
@@ -798,6 +802,7 @@ impl<F: Family> Panel<F> {
         }
         self.dirty = false;
         self.rested = None;
+        self.dock_least = cx.styles.details.pane_least_lines_count as usize;
         if self.pointer.is_some() && self.laid.as_ref().is_none_or(|laid| laid.inputs.is_some()) {
             self.picked = None;
             self.click = None;
@@ -926,18 +931,22 @@ impl<F: Family> Panel<F> {
         match (laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
-                F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
-                if let Some(band) = band.filter(|_| self.docks_details()) {
+                let docked = band.filter(|_| self.docks_details()).and_then(|band| {
                     let keyed_target = match keyed {
                         Some(KeyStop::Body(at)) => F::stops(model, &layout).into_iter().nth(usize::from(at)).map(|(target, _)| target),
                         _ => None,
                     };
                     let shown = keyed_target.as_ref().or(self.detailed.as_ref());
                     let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
-                    if let Some(tip) = F::details(model, &layout, &self.state, shown) {
-                        let click = if pointed { self.click } else { None };
-                        crate::details::marks(&Tooltip { click, ..tip }, band, &body_cx, &mut self.out);
-                    }
+                    let tip = F::details(model, &layout, &self.state, shown, self.dock_least)?;
+                    Some((band, Tooltip { click: if pointed { self.click } else { None }, ..tip }))
+                });
+                if let Some((_, tip)) = &docked {
+                    crate::details::selected(tip.anchor, &body_cx, &mut self.out);
+                }
+                F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
+                if let Some((band, tip)) = docked {
+                    crate::details::marks(&tip, band, &body_cx, &mut self.out);
                 }
                 if let (Some(stop @ KeyStop::Body(at)), Some(fl)) = (keyed, self.frame_layout.as_ref())
                     && let Some(&(_, rect)) = F::stops(model, &layout).get(usize::from(at))
@@ -1242,7 +1251,7 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn tooltip(&self) -> Option<Tooltip> {
-        if self.rail_drag.is_some() {
+        if self.rail_drag.is_some() || self.hushed.is_some() {
             return None;
         }
         if matches!(self.hover, Some(FrameControl::Title | FrameControl::Scope))
@@ -1291,17 +1300,21 @@ impl<F: Family> Panel<F> {
             return None;
         }
         let (model, layout) = self.shown()?;
+        if F::empty(model, layout) {
+            return None;
+        }
+        let inside = self.frame.expand == Some(crate::Expand::Restore);
         if let Some(KeyStop::Body(at)) = self.keyed
             && let Some((target, rect)) = F::stops(model, layout).into_iter().nth(usize::from(at))
         {
-            return F::tooltip(model, layout, &target, Some(rect));
+            return F::tooltip(model, layout, &target, Some(rect)).map(|tip| Tooltip { inside, ..tip });
         }
         if self.scroll_due.is_some() {
             return None;
         }
         let target = F::pointed(model, &self.state, layout)?;
         let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
-        Some(Tooltip { click: self.click, ..tip })
+        Some(Tooltip { click: self.click, inside, ..tip })
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
@@ -1466,6 +1479,9 @@ impl<F: Family> Panel<F> {
         }
         self.dirty |= self.pointer.is_none();
         let over = self.pick(at);
+        if self.hushed.as_ref().is_some_and(|(from, on)| *from != at && *on != over.as_ref().map(|hit| hit.target.clone())) {
+            self.hushed = None;
+        }
         self.pointer = Some(at);
         let refresh = self.point_at(over.as_ref());
         let over = over.and_then(body);
@@ -1497,6 +1513,7 @@ impl<F: Family> Panel<F> {
         self.pointer = None;
         self.under = None;
         self.click = None;
+        self.hushed = None;
         if self.detailed.take().is_some() {
             self.dirty = true;
         }
@@ -1518,6 +1535,9 @@ impl<F: Family> Panel<F> {
         }
         let over = self.pick(at);
         *self.pressed.of(button) = Some(Press { target: over.as_ref().map(|h| h.target.clone()), lost: false });
+        if button == Button::Primary {
+            self.hushed = Some((at, over.as_ref().map(|h| h.target.clone())));
+        }
         self.relight();
         match over {
             Some(Hit { target: Target::Body(_), .. }) | None => self.body_input(cx, Input::Press { at, over: over.and_then(body), button }),

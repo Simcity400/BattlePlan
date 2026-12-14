@@ -225,6 +225,7 @@ pub struct Row {
     pub marks: Vec<Mark>,
     pub spoken: Spoken,
     pub unshown: Vec<Arc<str>>,
+    pub said: Vec<String>,
 }
 
 impl Row {
@@ -246,6 +247,7 @@ struct Pen<'a, 'b> {
     height: f32,
     marks: Vec<Mark>,
     names: FlagSet,
+    said: Vec<String>,
 }
 
 pub fn name_room(t: &TextValue, width: f32, cx: &Ctx<'_>) -> (String, f32) {
@@ -296,6 +298,9 @@ impl Pen<'_, '_> {
         let partial = f.reason.is_some() && !f.look.is_missing();
         let dot = if partial { st.partial_dot + st.partial_dot_gap } else { 0.0 };
         let shaped = self.cx.fit_name(&f.drawn, font, (width - dot).max(0.0), flag, self.names);
+        if !shaped.truncated && !shaped.glyphs.is_empty() {
+            self.said.push(f.drawn.clone());
+        }
         let end = x + shaped.width;
         self.text(x, dy, shaped, ink);
         if partial {
@@ -312,7 +317,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let st = &cx.styles.meter;
     let height = columns.height;
     let mid = f32::midpoint(height, 0.0);
-    let mut pen = Pen { cx, height, marks: Vec::new(), names: columns.names };
+    let mut pen = Pen { cx, height, marks: Vec::new(), names: columns.names, said: Vec::new() };
     let mut unshown_names = Vec::new();
     let (x0, x1) = span;
     let mut x = x0;
@@ -381,6 +386,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         let tail = facts.note.zip(facts.short_note).filter(|_| columns.joined).map(|((label, _), s)| (text_of(s, label), cx.shape(&format!("{JOIN}{}", text_of(s, label).drawn), st.note_font, None)));
         let end = match tail {
             Some((f, t)) => {
+                pen.said.push(f.drawn.clone());
                 let x = text_x1 - t.width;
                 pen.text(x, 0.0, t, cx.ink(st.note_ink));
                 pen.shows(Field::Note, Shown::of(f.look));
@@ -389,6 +395,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             None => text_x1,
         };
         let text = cx.shape(&printed.drawn, st.figure_font, None);
+        pen.said.push(printed.drawn.clone());
         let left = end - text.width;
         pen.text(left, 0.0, text, cx.ink(st.figure_ink));
         match fraction(&facts.fill) {
@@ -433,9 +440,11 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     if room > 0.0 && let Some((label, n)) = facts.note {
         let f = text_of(n, label);
         let shorter = facts.short_note.map(|s| text_of(s, label));
-        let short = || shorter.as_ref().and_then(|s| cx.fit_entire(&s.drawn, st.note_font, room));
-        let fitted = if columns.short { short().or_else(|| cx.fit_entire(&f.drawn, st.note_font, room)) } else { cx.fit_entire(&f.drawn, st.note_font, room).or_else(short) };
-        if let Some(shaped) = fitted {
+        let short = || shorter.as_ref().and_then(|s| cx.fit_entire(&s.drawn, st.note_font, room).map(|t| (s.drawn.clone(), t)));
+        let whole = || cx.fit_entire(&f.drawn, st.note_font, room).map(|t| (f.drawn.clone(), t));
+        let fitted = if columns.short { short().or_else(whole) } else { whole().or_else(short) };
+        if let Some((said, shaped)) = fitted {
+            pen.said.push(said);
             let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
             let left = x1 - shaped.width;
             pen.text(left, 0.0, shaped, ink);
@@ -445,7 +454,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     facts.unshown = unshown_names.clone();
     let speech = facts.speech();
     let spoken = Spoken { name: facts.identity(), printed: printed.drawn, spoken: speech };
-    Row { marks: pen.marks, spoken, unshown: unshown_names }
+    Row { marks: pen.marks, spoken, unshown: unshown_names, said: pen.said }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -481,7 +490,7 @@ pub fn chip_width(target: Option<&TextValue>, said: Option<(&str, &TextValue)>, 
 
 pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), columns: &Columns, spec: &MeterSpec, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
-    let mut pen = Pen { cx, height: columns.height, marks: Vec::new(), names: columns.chip_names };
+    let mut pen = Pen { cx, height: columns.height, marks: Vec::new(), names: columns.chip_names, said: Vec::new() };
     let mut unshown_names = Vec::new();
     let radius = if spec.media == Media::Picture { st.art_radius } else { widget_core::art::flag_radius(cx) };
     let media_room = if columns.media.0 > 0.0 { columns.media.0 + st.media_gap } else { 0.0 };
@@ -520,12 +529,12 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
     }
     facts.unshown = unshown_names.clone();
     let printed = facts.printed();
-    Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names }
+    Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names, said: pen.said }
 }
 
 pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Option<bool>, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
-    let mut pen = Pen { cx, height, marks: Vec::new(), names: FlagSet::Named };
+    let mut pen = Pen { cx, height, marks: Vec::new(), names: FlagSet::Named, said: Vec::new() };
     let (x0, x1) = span;
     let top_gap = (height - st.section_height - st.section_after).max(0.0);
     let dy = f32::midpoint(top_gap, -st.section_after);
@@ -554,7 +563,7 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Opt
         pen.marks.push(Mark::Icon { rect: chevron, icon, ink: cx.ink(st.chevron_ink) });
     }
     let name = h.title.map(|t| name_of(t).spoken).unwrap_or_default();
-    Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new() }
+    Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new(), said: pen.said }
 }
 
 pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Option<Key>, cx: &Ctx<'_>) {

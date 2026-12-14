@@ -597,11 +597,12 @@ fn gap_hours_have_no_run_target() {
     let x = f32::midpoint(l.x(FIRST + 4), l.x(FIRST + 6));
     let at = Point::new(x, y);
     let _ = p.pointer_move(&cx, at);
+    let tip = p.tooltip().unwrap();
     let mut intents = p.press(&cx, at, widget_core::Button::Primary);
     intents.extend(p.release(&cx, at, widget_core::Button::Primary));
     assert!(intents.is_empty(), "a gap has no action: {intents:?}");
     assert!(matches!(p.state().list.hover, Some(TimelineTarget::Gap(_, h)) if h == FIRST + 4), "the gap hour is the gap target, not the run: {:?}", p.state().list.hover);
-    let tip = p.tooltip().unwrap();
+    assert_eq!(p.tooltip(), None, "a click hides the card until the pointer reaches another target");
     let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
     assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span, never its reason");
     let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
@@ -631,11 +632,12 @@ fn clicking_a_recording_gap_between_runs_never_seeks() {
     for y in [band.centre().y, band.y0 + 1.0, band.y1 - 2.0] {
         let at = Point::new(x, y);
         let _ = p.pointer_move(&cx, at);
+        let tip = p.tooltip().unwrap();
         let mut intents = p.press(&cx, at, widget_core::Button::Primary);
         intents.extend(p.release(&cx, at, widget_core::Button::Primary));
         assert!(intents.is_empty(), "a click on the hatched gap at {at:?} has no action: {intents:?}");
         assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
-        let tip = p.tooltip().unwrap();
+        let _ = p.pointer_leave(&cx);
         let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
         assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span at {at:?}, never its reason");
         assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Text(t) if t.contains(paused))));
@@ -1250,6 +1252,24 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("cw"))).unwrap();
     let said: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).collect();
     assert!(!said.contains(&crate::facts::OUTCOME), "an outcome its detail already says is said once: {said:?}");
+}
+
+#[test]
+fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.lane("gold", text("Expand the Axis Gold Trade")).sub(text("Active since 22 May 1940"));
+    b.run("gold", "r", FIRST + 100 * DAY, None).paint(Paint::Series(1));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 840.0, 300.0);
+    assert_eq!(shown_as(&d.layout, "gold", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("gold"))).unwrap();
+    let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
+    assert!(!said.iter().any(|v| v == "Active since 22 May 1940"), "the card never repeats the detail its row shows whole: {said:?}");
+    assert!(tip.title_seen, "and knows its row shows the name whole");
+    let run = d.layout.hit_rects().into_iter().find_map(|(t, _)| matches!(t, TimelineTarget::Run(..)).then_some(t)).expect("the run is a target");
+    let card = crate::tooltip(&m, &d.layout, &run).unwrap();
+    assert!(card.lines().iter().all(|r| r.value.printed().0 != "Active since 22 May 1940"), "and a run's card in the lane does not repeat it either: {:?}", card.lines());
 }
 
 #[test]
