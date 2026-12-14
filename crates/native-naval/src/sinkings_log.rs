@@ -706,7 +706,7 @@ mod tests {
         let reg = Registration::Stream(&DATASET);
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
         let mut baked = dataset_fixtures::log(&campaign, reg, &instance);
-        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
+        let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None, sift: Default::default() });
         let ships: Vec<&Cell> = at9.rows.iter().map(|row| &row.occurrence.cells[COL_SHIP]).collect();
         let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
         assert_eq!(ships, [&named("KNS Tarn"), &named("BNS Alden"), &named("KNS Solvik")], "the reload's table repeats the first run's sinkings; only the one sunk since is new");

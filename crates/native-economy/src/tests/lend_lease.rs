@@ -194,6 +194,10 @@ fn lend_lease_view_filters_the_chosen_countries_by_the_side_the_direction_names(
         keys.sort();
         (keys, model.spec().empty.as_ref().map(|empty| empty.message.to_string()))
     };
+    let why = |tag: &str, direction: &str| {
+        let options = LEND_LEASE_VIEW.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from(tag)])), (DIRECTION.name.to_owned(), OptionValue::Choice(Arc::from(direction)))]).unwrap();
+        program(&options, state, &state.population, &beside, 0).unwrap().spec().empty.as_ref().and_then(|empty| empty.why.clone())
+    };
     let menn_sends = [format!("{}:{ORIGIN}", key(MNN, 0x31)), format!("{}:{OWN_NAME}", key(MNN, 0x31))];
     let menn_receives = [format!("{}:{SUFFIXED}", key(KRR, 0x30)), format!("{}:fuel", key(KRR, 0x30))];
     let sorted = |mut keys: Vec<String>| {
@@ -205,5 +209,6 @@ fn lend_lease_view_filters_the_chosen_countries_by_the_side_the_direction_names(
     assert_eq!(rows("MNN", "both").0, sorted(menn_sends.iter().chain(&menn_receives).cloned().collect()));
     assert_eq!(rows("ZZZ", "sent"), (Vec::new(), Some("No Lend-Lease Sent".to_owned())), "the empty title names the direction");
     assert_eq!(rows("ZZZ", "received").1.as_deref(), Some("No Lend-Lease Received"));
+    assert_eq!(why("ZZZ", "sent"), None, "agreements the filter left out are not \"no country gives lend-lease\"");
 
 }
