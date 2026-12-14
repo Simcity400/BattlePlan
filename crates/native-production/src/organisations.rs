@@ -107,14 +107,14 @@ pub(crate) fn spell_token(lexical: &In<'_>, col: usize, token: u32) -> Result<Op
     std::str::from_utf8(bytes).map(|s| Some(s.to_owned())).map_err(|_| "This name could not be read from the recording".to_owned())
 }
 
-pub(crate) fn localise_for(names: &Names, held: (&Scripted, i32), owner: Option<&str>, key: &str) -> TextValue {
+pub(crate) fn localise_for(names: &Names, held: (&Scripted, i32), owner: Option<&str>, key: &str) -> (TextValue, bool) {
     let (scripted, hour) = held;
-    let Some(tag) = owner else { return names.text(key) };
+    let Some(tag) = owner else { return (names.text(key), false) };
     let own = format!("{tag}_{key}");
     if names.get(&own).is_ok_and(|text| text.is_some()) || names.is_scripted(&own) {
-        return names.text_in(&own, scripted, Scope::Tag(tag), hour);
+        return (names.text_in(&own, scripted, Scope::Tag(tag), hour), names.is_scripted(&own));
     }
-    names.text_in(key, scripted, Scope::Tag(tag), hour)
+    (names.text_in(key, scripted, Scope::Tag(tag), hour), names.is_scripted(key))
 }
 
 pub(crate) struct OrgColumns {
@@ -139,6 +139,7 @@ pub(crate) struct OrgIdentity {
     pub name: TextValue,
     pub art: Option<Art>,
     pub key: NameKey,
+    pub scripted: bool,
 }
 
 const ORG_ART: u8 = 0;
@@ -193,7 +194,7 @@ pub(crate) fn org_of_key(names: &Names, definitions: &Definitions, held: (&Scrip
         [NameKey::Code(ORG_UNREAD), why] => Some(OrgOfKey { name: Some(TextValue::NotRecorded(reason(why.text()?))), art: None }),
         [NameKey::Code(ORG_NAMED), name, NameKey::List(explicit), NameKey::List(candidates)] => {
             let name = match name.list() {
-                [NameKey::Code(NAME_KEYED), key, NameKey::List(owner)] => localise_for(names, held, single(owner)?, key.text()?),
+                [NameKey::Code(NAME_KEYED), key, NameKey::List(owner)] => localise_for(names, held, single(owner)?, key.text()?).0,
                 [NameKey::Code(NAME_UNREAD), why] => TextValue::NotRecorded(reason(why.text()?)),
                 _ => return None,
             };
@@ -266,9 +267,9 @@ pub(crate) fn organisation_identity(
             Err(why) => Err(why.clone()),
         }
     };
-    let name = match &source {
+    let (name, scripted) = match &source {
         Ok((key, owner)) => localise_for(names, held, *owner, key),
-        Err(why) => TextValue::NotRecorded(reason(why)),
+        Err(why) => (TextValue::NotRecorded(reason(why)), false),
     };
     let short = name.text().map_or("MIO", |t| t.as_str()).to_owned();
     let icon_name = orgs.text(cols.icon, slot).and_then(|b| std::str::from_utf8(b).ok()).filter(|s| !s.is_empty());
@@ -285,7 +286,7 @@ pub(crate) fn organisation_identity(
         candidates.push(format!("GFX_{spelled}"));
     }
     let art = org_art(definitions, &short, icon_name, &candidates);
-    OrgIdentity { name, art, key: org_key(&source, icon_name, &candidates) }
+    OrgIdentity { name, art, key: org_key(&source, icon_name, &candidates), scripted }
 }
 
 pub(crate) fn lookup_organisation(
@@ -303,10 +304,10 @@ pub(crate) fn lookup_organisation(
 ) -> OrgIdentity {
     if !orgs.complete() {
         let why = orgs.refusal();
-        return OrgIdentity { name: TextValue::NotRecorded(reason(&why)), art: None, key: unread_org_key(&why) };
+        return OrgIdentity { name: TextValue::NotRecorded(reason(&why)), art: None, key: unread_org_key(&why), scripted: false };
     }
     let Some(slot) = orgs.find(u128::from(id)) else {
-        return OrgIdentity { name: TextValue::NotRecorded(reason(ORG_NOT_FOUND)), art: None, key: unread_org_key(ORG_NOT_FOUND) };
+        return OrgIdentity { name: TextValue::NotRecorded(reason(ORG_NOT_FOUND)), art: None, key: unread_org_key(ORG_NOT_FOUND), scripted: false };
     };
     organisation_identity(names, definitions, held, holders, links, link_col, lexical, literal_col, orgs, cols, slot)
 }
@@ -390,7 +391,9 @@ pub struct Organisations {
     shown: Shown<(u32, u64)>,
     refused: bool,
     has_cooldown: bool,
+    has_scripted: bool,
     last_day: Option<i32>,
+    last_hour: Option<i32>,
 }
 
 impl Organisations {
@@ -408,7 +411,9 @@ impl Organisations {
             shown: Shown::new(table_columns()),
             refused: true,
             has_cooldown: false,
+            has_scripted: false,
             last_day: None,
+            last_hour: None,
         }
     }
 
@@ -418,7 +423,9 @@ impl Organisations {
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
         self.has_cooldown = false;
+        self.has_scripted = false;
         self.last_day = None;
+        self.last_hour = None;
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
@@ -428,6 +435,7 @@ impl Organisations {
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>)> = BTreeMap::new();
         let mut unplaced: BTreeSet<u64> = BTreeSet::new();
         let mut has_cooldown = false;
+        let mut has_scripted = false;
         let today = at.hour.div_euclid(HOURS_A_DAY);
         for (slot_row, key) in orgs.rows() {
             let org_id = key as u64;
@@ -453,6 +461,7 @@ impl Organisations {
                 &self.org_cols,
                 slot_row,
             );
+            has_scripted |= identity.scripted;
             let (size, funds, traits, policy, points, cooldown) = if let Some(why) = details_refusal.as_deref() {
                 let missing = || Cell::Value(Value::NotRecorded(reason(why)));
                 (missing(), missing(), missing(), Cell::Text(TextValue::NotRecorded(reason(why))), missing(), missing())
@@ -484,9 +493,9 @@ impl Organisations {
                     .map_or_else(|| Value::NotRecorded(reason(DETAILS_ABSENT)), |v| Value::known(Fixed::from(v)));
                 let cooldown = match details.number(d.cooldown, detail_slot).and_then(|h| i32::try_from(h).ok()) {
                     Some(until) => {
+                        has_cooldown = true;
                         let days = until.div_euclid(HOURS_A_DAY) - today;
                         if days > 0 {
-                            has_cooldown = true;
                             Value::known(Fixed::from(i64::from(days)))
                         } else {
                             Value::NotApplicable(reason(NO_COOLDOWN))
@@ -511,7 +520,9 @@ impl Organisations {
         let refused = (unplaced > 0).then(|| reason(&holders.holding().unresolved().unwrap_or_else(|| ORG_UNPLACED.to_owned())));
         self.shown.populate(Population { unplaced, refused, ..Population::default() });
         self.has_cooldown = has_cooldown;
+        self.has_scripted = has_scripted;
         self.last_day = Some(today);
+        self.last_hour = Some(at.hour);
     }
 }
 
@@ -533,8 +544,9 @@ impl Fold for Organisations {
         }
         let today = at.hour.div_euclid(HOURS_A_DAY);
         let day_rolled = self.has_cooldown && self.last_day != Some(today);
+        let scripted_step = self.has_scripted && self.last_hour != Some(at.hour);
         let moved = [LINKS, LEXICAL, ORGS, DETAILS].iter().any(|&i| stirred(&at.input(i)));
-        if !(self.refused || at.fresh || held || moved || day_rolled) {
+        if !(self.refused || at.fresh || held || moved || day_rolled || scripted_step) {
             return;
         }
         if self.refused {

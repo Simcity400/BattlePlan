@@ -140,17 +140,13 @@ fn collect_customisable_keys(input: &In<'_>) -> HashMap<u64, BTreeSet<u128>> {
     map
 }
 
-fn apply_customisable_deltas(input: &In<'_>, map: &mut HashMap<u64, BTreeSet<u128>>, dirty: &mut BTreeSet<u64>) {
-    if input.quiet() {
-        return;
-    }
-    for (_, key) in input.touched() {
-        let variant = (key >> 32) as u64;
-        if map.entry(variant).or_default().insert(key) {
-            dirty.insert(variant);
-        }
-    }
-    for &(_, key) in input.deleted() {
+fn apply_customisable_keys(
+    deleted: impl IntoIterator<Item = u128>,
+    touched: impl IntoIterator<Item = u128>,
+    map: &mut HashMap<u64, BTreeSet<u128>>,
+    dirty: &mut BTreeSet<u64>,
+) {
+    for key in deleted {
         let variant = (key >> 32) as u64;
         if let Some(set) = map.get_mut(&variant)
             && set.remove(&key)
@@ -161,6 +157,24 @@ fn apply_customisable_deltas(input: &In<'_>, map: &mut HashMap<u64, BTreeSet<u12
             dirty.insert(variant);
         }
     }
+    for key in touched {
+        let variant = (key >> 32) as u64;
+        if map.entry(variant).or_default().insert(key) {
+            dirty.insert(variant);
+        }
+    }
+}
+
+fn apply_customisable_deltas(input: &In<'_>, map: &mut HashMap<u64, BTreeSet<u128>>, dirty: &mut BTreeSet<u64>) {
+    if input.quiet() {
+        return;
+    }
+    apply_customisable_keys(
+        input.deleted().iter().map(|&(_, key)| key),
+        input.touched().into_iter().map(|(_, key)| key),
+        map,
+        dirty,
+    );
 }
 
 fn ship_speed(extra: &In<'_>, design_col: usize, key: u128, index: &Result<u32, String>) -> Value {
@@ -206,6 +220,8 @@ pub struct EquipmentDesigns {
     scripted: Arc<Scripted>,
     variant_owner: HashMap<u64, u32>,
     unplaced: BTreeSet<u64>,
+    scripted_variants: BTreeSet<u64>,
+    last_hour: Option<i32>,
     module_keys: HashMap<u64, BTreeSet<u128>>,
     upgrade_keys: HashMap<u64, BTreeSet<u128>>,
     customised_err: Option<String>,
@@ -232,6 +248,8 @@ impl EquipmentDesigns {
             stat_cols: [STAT_FIELDS[0], STAT_FIELDS[1], STAT_FIELDS[2]].map(|field| fold::column(TableId::VariantStats, field)),
             variant_owner: HashMap::new(),
             unplaced: BTreeSet::new(),
+            scripted_variants: BTreeSet::new(),
+            last_hour: None,
             module_keys: HashMap::new(),
             upgrade_keys: HashMap::new(),
             customised_err: None,
@@ -262,6 +280,8 @@ impl EquipmentDesigns {
         self.designs.forget();
         self.variant_owner.clear();
         self.unplaced.clear();
+        self.scripted_variants.clear();
+        self.last_hour = None;
         self.module_keys.clear();
         self.upgrade_keys.clear();
         self.customised_err = None;
@@ -280,7 +300,7 @@ impl EquipmentDesigns {
         links: &In<'_>,
         speed_index: &Result<u32, String>,
         equip_cache: &mut HashMap<u32, TextValue>,
-        org_cache: &mut HashMap<u64, (TextValue, Option<Art>)>,
+        org_cache: &mut HashMap<u64, (TextValue, Option<Art>, bool)>,
         country_slot: u32,
         variant: u64,
         slot_row: u32,
@@ -312,18 +332,23 @@ impl EquipmentDesigns {
             cells.push(Cell::Value(if ship && lane == SPEED_LANE { ship_speed(extra, self.design_col, key, speed_index) } else { stat_value(stats, column, variant) }));
         }
         let organisation = if stats.complete() { stats.find(key).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64) } else { None };
-        let (mio, mio_art) = match organisation {
-            None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal())), None),
-            None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None),
-            Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None),
+        let (mio, mio_art, mio_scripted) = match organisation {
+            None if !stats.complete() => (TextValue::NotRecorded(reason(&stats.refusal())), None, false),
+            None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None, false),
+            Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None, false),
             Some(id) => org_cache
                 .entry(id)
                 .or_insert_with(|| {
                     let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, links, self.link_col, lexical, self.literal_col, orgs, &self.org_cols, id);
-                    (found.name, found.art)
+                    (found.name, found.art, found.scripted)
                 })
                 .clone(),
         };
+        if mio_scripted {
+            self.scripted_variants.insert(variant);
+        } else {
+            self.scripted_variants.remove(&variant);
+        }
         cells.push(Cell::Text(mio));
         cells.push(mio_art.map_or(Cell::Empty, Cell::Art));
         cells.push(country.cells[COUNTRY_TAG].clone());
@@ -364,10 +389,11 @@ impl EquipmentDesigns {
         }
         let speed_index = self.speed_index();
         let mut equip_cache: HashMap<u32, TextValue> = HashMap::new();
-        let mut org_cache: HashMap<u64, (TextValue, Option<Art>)> = HashMap::new();
+        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool)> = HashMap::new();
         let mut ordered: Vec<(u32, u64, u32)> = Vec::new();
         self.variant_owner.clear();
         self.unplaced.clear();
+        self.scripted_variants.clear();
         for (slot_row, key) in definitions.rows() {
             let variant = key as u64;
             let creator = definitions.number(self.creator_col, slot_row).unwrap_or(0) as u32;
@@ -395,6 +421,7 @@ impl EquipmentDesigns {
         self.shown.clear();
         self.shown.set_sorted(rows);
         self.update_population(holders);
+        self.last_hour = Some(at.hour);
     }
 
     fn update_variants(&mut self, at: &Hour<'_>, dirty: &BTreeSet<u64>) {
@@ -406,7 +433,7 @@ impl EquipmentDesigns {
         let (orgs, links) = (at.input(ORGS), at.input(LINKS));
         let speed_index = self.speed_index();
         let mut equip_cache: HashMap<u32, TextValue> = HashMap::new();
-        let mut org_cache: HashMap<u64, (TextValue, Option<Art>)> = HashMap::new();
+        let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool)> = HashMap::new();
         for &variant in dirty {
             self.unplaced.remove(&variant);
             let placed = definitions.find(u128::from(variant)).and_then(|slot_row| {
@@ -435,6 +462,7 @@ impl EquipmentDesigns {
                     }
                 }
                 None => {
+                    self.scripted_variants.remove(&variant);
                     if let Some(old_slot) = self.variant_owner.remove(&variant) {
                         self.shown.remove((old_slot, variant));
                     }
@@ -442,6 +470,7 @@ impl EquipmentDesigns {
             }
         }
         self.update_population(holders);
+        self.last_hour = Some(at.hour);
     }
 }
 
@@ -514,7 +543,11 @@ impl Fold for EquipmentDesigns {
             apply_customisable_deltas(&modules, &mut self.module_keys, &mut dirty);
             apply_customisable_deltas(&upgrades, &mut self.upgrade_keys, &mut dirty);
         }
+        if self.last_hour != Some(at.hour) && !self.scripted_variants.is_empty() {
+            dirty.extend(self.scripted_variants.iter().copied());
+        }
         if dirty.is_empty() {
+            self.last_hour = Some(at.hour);
             return;
         }
         if dirty.len().saturating_mul(8) >= self.variant_owner.len().max(32) {
@@ -537,9 +570,7 @@ impl Fold for EquipmentDesigns {
 
 
     fn settle(&mut self) -> bool {
-
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -564,5 +595,22 @@ impl Fold for EquipmentDesigns {
 
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_last_module_key_in_same_tick_preserves_customisable() {
+        let variant = 5001u64;
+        let key = (u128::from(variant) << 32) | 1;
+        let mut map = HashMap::from([(variant, BTreeSet::from([key]))]);
+        let mut dirty = BTreeSet::new();
+        // When a module row moves to a new physical slot, the same key appears in both deleted and touched.
+        apply_customisable_keys([key], [key], &mut map, &mut dirty);
+        assert!(map.contains_key(&variant), "deleting before touching keeps the moved module key and Customisable = 1");
+        assert!(map[&variant].contains(&key));
     }
 }

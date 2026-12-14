@@ -192,6 +192,12 @@ impl Occurrence {
 
 pub trait ScriptedSource: Send + Sync {
     fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String>;
+
+    fn cache_bytes(&self) -> usize {
+        0
+    }
+
+    fn release_caches(&self) {}
 }
 
 const NOT_SCRIPTED: &str = "Scripted text is evaluated only from a written recording's tables, and none were given here";
@@ -227,6 +233,19 @@ impl Scripted {
         match &self.0 {
             Ok(source) => source.expand(scope, hour, key, text),
             Err(why) => Err(format!("localisation {key}: {why}")),
+        }
+    }
+
+    pub fn cache_bytes(&self) -> usize {
+        match &self.0 {
+            Ok(source) => source.cache_bytes(),
+            Err(_) => 0,
+        }
+    }
+
+    pub fn release_caches(&self) {
+        if let Ok(source) = &self.0 {
+            source.release_caches();
         }
     }
 }

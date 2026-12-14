@@ -304,6 +304,7 @@ impl Reader {
             priors.bytes = 0;
         }
         self.inner.cache.trim_to(1 << 20);
+        self.inner.source.release_inactive_caches();
         self.facts().release_deferred();
         crate::release_scratch();
         replay_columnar::unit::reader::release_spare();
@@ -316,7 +317,7 @@ impl Reader {
             let lanes = locked(&self.inner.lanes);
             (lanes.held(), lanes.own(), lanes.decoders(), lanes.kept())
         };
-        let cache = cache.held().saturating_sub(directory) + decoders;
+        let cache = cache.held().saturating_sub(directory) + decoders + self.inner.source.cache_bytes() as u64;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();

@@ -25,10 +25,10 @@ struct Counting {
     work: Mutex<Work>,
 }
 
-const FOLLOWED_BYTES: usize = 64 << 20;
+const FOLLOWED_BYTES: usize = 10 << 20;
 const FORMED_KEPT: usize = 64;
-const FORMED_BYTES: usize = 64 << 20;
-const FORMED_CACHE_BYTES: usize = 16 << 20;
+const FORMED_BYTES: usize = 8 << 20;
+const FORMED_CACHE_BYTES: usize = 2 << 20;
 
 struct KeptForm {
     instance: Instance,
@@ -44,9 +44,7 @@ struct KeptForm {
 }
 
 fn state_bytes(state: &State) -> usize {
-    let rows = state.table.rows().len();
-    let cells: usize = state.table.rows().iter().map(|r| r.cells.len()).sum();
-    rows * 96 + cells * std::mem::size_of::<widget_data::model::Cell>()
+    back::state_bytes(state)
 }
 
 #[derive(Default)]
@@ -165,21 +163,29 @@ impl OnReader {
 
     pub fn formed_stats(&self) -> (usize, usize) {
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        let bytes: usize = kept.formed.iter().map(|entry| entry.bytes).sum();
+        let bytes: usize = kept.formed.iter().map(|entry| entry.bytes + entry.cache.as_ref().map_or(0, FormCache::bytes)).sum();
         (kept.formed.len(), bytes)
     }
 
     pub fn release_inactive_caches(&self) {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         kept.followed.clear();
+        kept.followed.shrink_to_fit();
         kept.formed.clear();
+        kept.formed.shrink_to_fit();
         kept.countries = None;
+        drop(kept);
         self.walks.clear_walks();
+        self.facts.scripted.release_caches();
     }
 
     pub fn standings_bytes(&self) -> usize {
         let cache = self.standings.lock().unwrap_or_else(PoisonError::into_inner);
         cache.iter().map(|(_, s)| s.runs.capacity() * std::mem::size_of::<recording::StandingRun>()).sum()
+    }
+
+    pub fn scripted_bytes(&self) -> usize {
+        self.facts.scripted.cache_bytes()
     }
 
     fn take_kept(&self, asked: &[(Registration, &Instance)]) -> Vec<Option<Followed>> {
@@ -196,12 +202,22 @@ impl OnReader {
         for followed in followed {
             let bytes = followed.bytes();
             kept.followed.retain(|(held, ..)| held.instance() != followed.instance());
-            kept.followed.push((followed, tick, bytes));
+            if bytes <= FOLLOWED_BYTES {
+                kept.followed.push((followed, tick, bytes));
+            }
         }
         let mut held: usize = kept.followed.iter().map(|(_, _, bytes)| *bytes).sum();
         while held > FOLLOWED_BYTES {
-            let Some(oldest) = kept.followed.iter().enumerate().filter(|(_, (_, used, _))| *used != tick).min_by_key(|(_, (_, used, _))| *used).map(|(at, _)| at) else { break };
-            held -= kept.followed.swap_remove(oldest).2;
+            let victim = kept
+                .followed
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, used, _))| *used != tick)
+                .min_by_key(|(_, (_, used, _))| *used)
+                .map(|(at, _)| at)
+                .or_else(|| kept.followed.iter().enumerate().max_by_key(|(_, (_, _, bytes))| *bytes).map(|(at, _)| at));
+            let Some(at) = victim else { break };
+            held = held.saturating_sub(kept.followed.swap_remove(at).2);
         }
     }
 
@@ -599,29 +615,33 @@ impl OnReader {
                             let cached_countries = needs.then(|| countries_state.clone()).flatten();
                             let held_cache = (cache.bytes() <= FORMED_CACHE_BYTES).then_some(cache);
                             let bytes = state_bytes(&state);
-                            if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
-                                entry.revision = reading.revision;
-                                entry.run = run;
-                                entry.hour = hour;
-                                entry.state = Arc::clone(&state);
-                                entry.standing = standing.clone();
-                                entry.countries = cached_countries;
-                                entry.cache = held_cache;
-                                entry.tick = tick;
-                                entry.bytes = bytes;
+                            if bytes <= FORMED_BYTES {
+                                if let Some(entry) = kept.formed.iter_mut().find(|entry| entry.instance == instance) {
+                                    entry.revision = reading.revision;
+                                    entry.run = run;
+                                    entry.hour = hour;
+                                    entry.state = Arc::clone(&state);
+                                    entry.standing = standing.clone();
+                                    entry.countries = cached_countries;
+                                    entry.cache = held_cache;
+                                    entry.tick = tick;
+                                    entry.bytes = bytes;
+                                } else {
+                                    kept.formed.push(KeptForm {
+                                        instance,
+                                        revision: reading.revision,
+                                        run,
+                                        hour,
+                                        state: Arc::clone(&state),
+                                        standing: standing.clone(),
+                                        countries: cached_countries,
+                                        cache: held_cache,
+                                        tick,
+                                        bytes,
+                                    });
+                                }
                             } else {
-                                kept.formed.push(KeptForm {
-                                    instance,
-                                    revision: reading.revision,
-                                    run,
-                                    hour,
-                                    state: Arc::clone(&state),
-                                    standing: standing.clone(),
-                                    countries: cached_countries,
-                                    cache: held_cache,
-                                    tick,
-                                    bytes,
-                                });
+                                kept.formed.retain(|entry| entry.instance != instance);
                             }
                             Ok((state, standing))
                         }
@@ -632,14 +652,37 @@ impl OnReader {
                     }
                 }
                 let mut total_bytes: usize = kept.formed.iter().map(|e| e.bytes).sum();
-                while kept.formed.len() > FORMED_KEPT || (kept.formed.len() > 1 && total_bytes > FORMED_BYTES) {
-                    let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
-                    total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(oldest).bytes);
+                while kept.formed.len() > FORMED_KEPT || total_bytes > FORMED_BYTES {
+                    let victim = kept
+                        .formed
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| e.tick != tick)
+                        .min_by_key(|(_, e)| e.tick)
+                        .map(|(idx, _)| idx)
+                        .or_else(|| kept.formed.iter().enumerate().max_by_key(|(_, e)| e.bytes).map(|(idx, _)| idx));
+                    let Some(idx) = victim else { break };
+                    total_bytes = total_bytes.saturating_sub(kept.formed.swap_remove(idx).bytes);
                 }
                 let mut cache_bytes: usize = kept.formed.iter().filter_map(|e| e.cache.as_ref().map(FormCache::bytes)).sum();
                 while cache_bytes > FORMED_CACHE_BYTES {
-                    let Some(oldest) = kept.formed.iter().enumerate().filter(|(_, e)| e.cache.is_some() && e.tick != tick).min_by_key(|(_, e)| e.tick).map(|(idx, _)| idx) else { break };
-                    if let Some(dropped) = kept.formed[oldest].cache.take() {
+                    let victim = kept
+                        .formed
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| e.cache.is_some() && e.tick != tick)
+                        .min_by_key(|(_, e)| e.tick)
+                        .map(|(idx, _)| idx)
+                        .or_else(|| {
+                            kept.formed
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(idx, e)| e.cache.as_ref().map(|c| (idx, c.bytes())))
+                                .max_by_key(|&(_, bytes)| bytes)
+                                .map(|(idx, _)| idx)
+                        });
+                    let Some(idx) = victim else { break };
+                    if let Some(dropped) = kept.formed[idx].cache.take() {
                         cache_bytes = cache_bytes.saturating_sub(dropped.bytes());
                     }
                 }

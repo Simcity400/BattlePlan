@@ -298,6 +298,38 @@ fn has_rows(read: &Took<'_>) -> Option<bool> {
     }
 }
 
+pub fn state_bytes(state: &State) -> usize {
+    let mut bytes = size_of::<State>()
+        + state.table.columns().len() * size_of::<Column>()
+        + state.table.rows().len() * size_of::<widget_data::model::Row>();
+    for row in state.table.rows() {
+        bytes += row.key.as_str().len();
+        bytes += row.cells.len() * size_of::<Shown>();
+        for cell in &row.cells {
+            match cell {
+                Shown::Text(text) => match text {
+                    TextValue::Known(t) => bytes += t.as_str().len(),
+                    TextValue::Partial { text: t, reason, .. } => bytes += t.as_str().len() + reason.as_str().len(),
+                    TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => bytes += r.as_str().len(),
+                },
+                Shown::Value(val) => {
+                    if let Some(r) = val.reason() {
+                        bytes += r.as_str().len();
+                    }
+                }
+                Shown::Art(art) => {
+                    bytes += art.handle.len() + art.short.len();
+                }
+                Shown::Key(key) => {
+                    bytes += key.as_str().len();
+                }
+                Shown::Empty | Shown::Paint(_) | Shown::Int(_) => {}
+            }
+        }
+    }
+    bytes
+}
+
 impl Followed {
     pub fn instance(&self) -> &Instance {
         &self.instance
@@ -313,7 +345,12 @@ impl Followed {
 
     pub fn bytes(&self) -> usize {
         let tables: usize = self.driver.tables().iter().filter_map(|(table, ..)| self.store.table_state(table.index())).map(|state| state.bytes().total()).sum();
-        tables + self.store.strings().bytes() + self.slots.iter().map(|slots| slots.capacity() * 4).sum::<usize>()
+        let fold_bytes = match &self.fold {
+            Folding::Chain(fold) if fold.fault().is_none() => state_bytes(fold.shown()),
+            Folding::Stream(_) => self.settled.population.state.len() * (size_of::<u64>() + size_of::<Held>() + 32),
+            _ => 0,
+        };
+        tables + self.store.strings().bytes() + self.slots.iter().map(|slots| slots.capacity() * 4).sum::<usize>() + fold_bytes
     }
 
     pub fn assembled(&self) -> Assembled {
@@ -1353,9 +1390,7 @@ fn form_rows_keyed(
 }
 
 const FOCUS_STATIC_CACHE: &str = "politics.focus.static";
-const FOCUS_SCRIPTED_CACHE: &str = "politics.focus.scripted";
 const ACTIVE_IDEAS_STATIC_CACHE: &str = native_politics::ideas::ACTIVE_IDEAS_STATIC_CACHE;
-const ACTIVE_IDEAS_SCRIPTED_CACHE: &str = native_politics::ideas::ACTIVE_IDEAS_SCRIPTED_CACHE;
 const LEADER_CAREER_STATIC_CACHE: &str = "land.leader-career.static";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1712,7 +1747,7 @@ impl FormedRead {
         for (idx, &(form_key, prev_rank)) in prev_cache.slots.iter().enumerate() {
             if !updates.contains_key(&form_key) {
                 let rank = if rank_moved {
-                    self.cells.column_number(form_key, usize::from(PACKED_RANK)).map_or(prev_rank, |r| r as u64)
+                    self.cells.column_number(form_key, usize::from(PACKED_RANK)).ok_or_else(|| damaged(name, "a rank with no number"))? as u64
                 } else {
                     prev_rank
                 };
@@ -1792,11 +1827,9 @@ impl FormedRead {
             let resolver = naming.resolver.expect("cached dataset has resolver");
             match cache_mode {
                 RawCacheMode::Focus => {
-                    let out = (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour);
-                    let is_scripted = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, &decoded, || None).is_some();
-                    let cells_arc = match out {
-                        Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
-                        _ => None,
+                    let (cells_arc, is_scripted) = match native_politics::focus::resolve_focus(facts, &decoded, self.hour) {
+                        Some((found, scripted)) => (Some(Arc::from(found)), scripted),
+                        None => (None, false),
                     };
                     if !is_scripted {
                         facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
@@ -1813,11 +1846,9 @@ impl FormedRead {
                         }
                         return Ok(None);
                     }
-                    let out = (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour);
-                    let is_scripted = facts.resolved.cells(ACTIVE_IDEAS_SCRIPTED_CACHE, &decoded, || None).is_some();
-                    let cells_arc = match out {
-                        Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
-                        _ => None,
+                    let (cells_arc, is_scripted) = match native_politics::ideas::resolve_active_idea(facts, &decoded, self.hour) {
+                        Some((found, scripted)) => (Some(Arc::from(found)), scripted),
+                        None => (None, false),
                     };
                     if !is_scripted && cells_arc.is_some() {
                         facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
@@ -1832,12 +1863,13 @@ impl FormedRead {
                         Some(dataset::keyed::Named::Cells(found)) => Some(Arc::from(found)),
                         _ => None,
                     };
-                    if native_land::leader_career::is_pure_key(&decoded) {
+                    let pure = native_land::leader_career::is_pure_key(&decoded);
+                    if pure {
                         facts.resolved.insert_raw(ds, bytes, cells_arc.clone());
                     }
                     filled.fill_pure_cached(naming, key.as_str(), cells_arc.as_deref(), held, self.hour, facts, shared);
                     *raw_cache = Some(facts.resolved.raw_reader(ds));
-                    return Ok(Some(false));
+                    return Ok(Some(!pure));
                 }
                 RawCacheMode::Pure | RawCacheMode::None => {
                     let made = facts.resolved.cells(ds, &decoded, || match (resolver.resolve)(facts, key.as_str(), Some(&decoded), self.hour) {

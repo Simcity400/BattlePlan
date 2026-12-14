@@ -102,6 +102,12 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
+    fn cache_bytes(&self) -> usize {
+        0
+    }
+
+    fn release_inactive_caches(&self) {}
+
     fn appended(&self, run: RunId, table: TableId, hour: Hour) -> io::Result<LogRows> {
         let rows = self.births(run, table, hour..=hour)?;
         self.log(run, table, rows)

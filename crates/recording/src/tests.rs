@@ -2568,4 +2568,19 @@ fn log_amended_checks_exact_hours_inside_an_amendment_block() {
     assert_eq!((read_val(15, 0), read_val(15, 1)), (33, 10));
     assert_eq!((read_val(19, 0), read_val(19, 1)), (33, 10));
     assert_eq!((read_val(20, 0), read_val(20, 1)), (33, 22));
+
+    // Finding 10: oversized log ranges must not panic on Vec::with_capacity.
+    {
+        let mut batch = reader.batch(&Generation::new(0));
+        let slot = batch.log(&reader_at(&reader, &line, 20), table, 0..u64::MAX);
+        let held = batch.run(None).take(slot).expect("oversized range reads actual rows");
+        assert_eq!(held.rows.len(), 2);
+    }
+
+    // Finding 2: File log/amendment LRUs report bytes in Reader::memory().cache and release on inactive release.
+    let before_release = reader.memory().cache;
+    assert!(before_release > 0, "decoded log and amendment blocks are charged to reader memory");
+    reader.release_inactive_caches();
+    let after_release = reader.memory().cache;
+    assert!(after_release < before_release, "release_inactive_caches drops cached log and amendment blocks ({before_release} -> {after_release})");
 }

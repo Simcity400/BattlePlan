@@ -184,25 +184,9 @@ fn focus_key(token: &str, continuous: bool, tag: Option<&str>) -> NameKey {
 const FOCUS_STATIC_CACHE: &str = "politics.focus.static";
 const FOCUS_SCRIPTED_CACHE: &str = "politics.focus.scripted";
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
-    let key = key?;
-    let (name, art) = match key.list() {
+pub fn resolve_focus(facts: &Facts, key: &NameKey, asked: i32) -> Option<(Vec<Cell>, bool)> {
+    match key.list() {
         [NameKey::Code(FOCUS_KEY), NameKey::Spelling(token), NameKey::Code(continuous), tag] => {
-            if let Some(cached) = facts.resolved.cells(FOCUS_STATIC_CACHE, key, || {
-                let look = focus_look(&facts.names, &facts.definitions, (&facts.scripted, asked), token, *continuous != 0, tag.text());
-                if look.scripted {
-                    if let Ok(Some(details)) = facts.definitions.focus_details(token, *continuous != 0, tag.text()) {
-                        let art = look.art.map_or(Cell::Empty, Cell::Art);
-                        let name_key = widget_data::Text::new(details.name_key).map(TextValue::Known).unwrap_or_else(|_| TextValue::NotRecorded(reason(UNREAD)));
-                        let _ = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, key, || Some(vec![Cell::Text(name_key), art]));
-                    }
-                    None
-                } else {
-                    Some(vec![Cell::Text(look.name), look.art.map_or(Cell::Empty, Cell::Art)])
-                }
-            }) {
-                return Some(Named::Cells(cached.to_vec()));
-            }
             if let Some(cached) = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, key, || None)
                 && let [Cell::Text(TextValue::Known(name_key)), art] = &*cached
             {
@@ -210,16 +194,34 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Optio
                     Some(tag) => facts.names.text_in(name_key.as_str(), &facts.scripted, Scope::Tag(tag), asked),
                     None => facts.names.text(name_key.as_str()),
                 };
-                return Some(Named::Cells(vec![Cell::Text(name), art.clone()]));
+                return Some((vec![Cell::Text(name), art.clone()], true));
             }
             let look = focus_look(&facts.names, &facts.definitions, (&facts.scripted, asked), token, *continuous != 0, tag.text());
-            (look.name, look.art.map_or(Cell::Empty, Cell::Art))
+            let art = look.art.map_or(Cell::Empty, Cell::Art);
+            if look.scripted
+                && let Ok(Some(details)) = facts.definitions.focus_details(token, *continuous != 0, tag.text())
+            {
+                let name_key = widget_data::Text::new(details.name_key).map(TextValue::Known).unwrap_or_else(|_| TextValue::NotRecorded(reason(UNREAD)));
+                let _ = facts.resolved.cells(FOCUS_SCRIPTED_CACHE, key, || Some(vec![Cell::Text(name_key), art.clone()]));
+            }
+            Some((vec![Cell::Text(look.name), art], look.scripted))
         }
-        [NameKey::Code(NONE_KEY)] => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), Cell::Empty),
-        [NameKey::Code(UNREAD_KEY)] => (TextValue::NotRecorded(reason(UNREAD)), Cell::Empty),
-        _ => return None,
-    };
-    Some(Named::Cells(vec![Cell::Text(name), art]))
+        [NameKey::Code(NONE_KEY)] => Some((vec![Cell::Text(TextValue::NotApplicable(reason(NONE_IN_PROGRESS))), Cell::Empty], false)),
+        [NameKey::Code(UNREAD_KEY)] => Some((vec![Cell::Text(TextValue::NotRecorded(reason(UNREAD))), Cell::Empty], false)),
+        _ => None,
+    }
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
+    let key = key?;
+    if let Some(cached) = facts.resolved.cells(FOCUS_STATIC_CACHE, key, || {
+        let (cells, scripted) = resolve_focus(facts, key, asked)?;
+        (!scripted).then_some(cells)
+    }) {
+        return Some(Named::Cells(cached.to_vec()));
+    }
+    let (cells, _) = resolve_focus(facts, key, asked)?;
+    Some(Named::Cells(cells))
 }
 const DATED: u8 = handover::OWN + 1;
 const TRACK: u8 = handover::OWN + 2;

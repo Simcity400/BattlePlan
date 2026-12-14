@@ -3466,3 +3466,361 @@ fn frozen_writer_spill_round_trips_save_and_thaw() {
     }
     assert_eq!(after.bytes, before.bytes, "thawed writer matches original");
 }
+
+#[test]
+fn a_log_cursor_drops_rows_pushed_below_window_by_hidden_births_matching_fresh_pages() {
+    use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use native_politics::feed_logs::SCRIPT_EVENT;
+    use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCoverage, EventFeedHistoryRow};
+    use replay_data::rows::{FeedEventRow, Recorded as Held, TableId as Raw, TagNameRow};
+
+    struct HiddenDefs;
+    impl DefinitionSource for HiddenDefs {
+        fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> { Ok(None) }
+        fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
+            match token {
+                "shown_ev" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: false })),
+                "hidden_ev" => Ok(Some(definitions::Event { title_key: Ok(None), description_key: Ok(None), picture: Ok(None), option_keys: Vec::new(), hidden: true })),
+                _ => Ok(None),
+            }
+        }
+        fn digest(&self, hash: &mut Hasher) { hash.update(b"hidden-defs"); }
+    }
+
+    let source = recording_runs(&[(0, 4)], |synthetic, _, ordinal| {
+        let hour = ordinal as i32;
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        let mut feed = Vec::new();
+        let ev = |seq: u64, inst: u32, actor: u32, token: &[u8]| FeedEventRow {
+            generation: 1,
+            sequence: seq,
+            hour,
+            read_hour: hour,
+            kind: SCRIPT_EVENT,
+            instance: Some(inst),
+            actor_id: Held::Value(actor),
+            target_id: Held::Value(actor),
+            token: Held::Value(token.to_vec()),
+            ..Default::default()
+        };
+        match hour {
+            0 => {
+                feed.push(ev(1, 10, 100, b"shown_ev"));
+                feed.push(ev(2, 11, 101, b"shown_ev"));
+            }
+            1 => {
+                feed.push(ev(3, 12, 100, b"shown_ev"));
+            }
+            2 => {
+                feed.push(ev(4, 13, 100, b"hidden_ev"));
+                feed.push(ev(5, 14, 101, b"hidden_ev"));
+            }
+            3 => {
+                feed.push(ev(6, 15, 100, b"hidden_ev"));
+                feed.push(ev(7, 16, 100, b"shown_ev"));
+            }
+            _ => {}
+        }
+        snapshot(synthetic, Raw::EventFeedHistory, &[EventFeedHistoryRow {
+            generation: 1,
+            read_hour: hour,
+            coverage: EventFeedCoverage::Complete,
+            counts: Some(EventFeedCounts { acquired: 0, settled: 0, failed: 0, rejected: 0 }),
+            outstanding: 0,
+            failure: None,
+            script_refusals: 0,
+            events: Vec::new(),
+            script_tokens: Vec::new(),
+            script_scopes: Vec::new(),
+            windows: Default::default(),
+        }]);
+        snapshot(synthetic, Raw::FeedEvents, &feed);
+    });
+
+    let mut facts = taken_up_facts();
+    facts.definitions = Arc::new(Definitions::with_source(Arc::new(HiddenDefs)));
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+    let mut cursor = source.cursor(0, &[]);
+    for hour in 0..4 {
+        cursor.at(hour, hour == 0);
+        writing.seen(cursor.store(), 0, hour, true);
+    }
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader opens");
+    let line = reader.line(0, &recording::Choices::default()).expect("line");
+    let name = "politics.event-choices";
+    let reg = registration(name).expect("registered");
+    let decl = crate::decl::written_of(name).expect("written");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let form = crate::windows::log_form(&reader, decl, reg, &instance, &facts).expect("log form");
+    let generation = recording::Generation::new(0);
+    let country_col = reg.descriptor().columns.iter().position(|c| c.key == "country").expect("country col") as u8;
+
+    for filter in [None, Some(dataset::log::Filter::one(country_col, 0))] {
+        let ask = dataset::log_read::Ask { offset: 0, limit: 2, filter: filter.clone() };
+        let next_ask = dataset::log_read::Ask { offset: 2, limit: 2, filter: filter.clone() };
+        let mut held: Option<crate::windows::LogCursor> = None;
+        for hour in 0..4 {
+            let next = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hour, &ask, held.as_ref()).expect("cursor page");
+            let fresh = crate::windows::page(&reader, &line, &generation, &form, hour, &ask).expect("fresh page");
+            assert_eq!(next.page, fresh, "filter={filter:?} hour={hour}: cursor page must match fresh page");
+            let page2 = crate::windows::page(&reader, &line, &generation, &form, hour, &next_ask).expect("page 2");
+            let p1_pos: BTreeSet<u64> = next.page.rows.iter().map(|r| r.position).collect();
+            let p2_pos: BTreeSet<u64> = page2.rows.iter().map(|r| r.position).collect();
+            assert!(p1_pos.is_disjoint(&p2_pos), "filter={filter:?} hour={hour}: page 1 {p1_pos:?} and page 2 {p2_pos:?} must not repeat positions");
+            held = Some(next);
+        }
+    }
+}
+
+#[test]
+fn a_carried_log_amendment_invalidates_tally_and_never_numbers_zero() {
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use replay_data::rows::{CountryLinkRow, LandBattleEndRow, LandBattleRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, ProvinceRow, StateRow, TableId as Raw, TagNameRow, VariantStatsRow};
+
+    let source = recording_runs(&[(0, 2), (2, 2)], |synthetic, run, _ordinal| {
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, Raw::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        if run == 0 {
+            synthetic.unavailable_unwritten(&[Raw::Provinces], b"provinces unavailable").expect("unavailable");
+        } else {
+            snapshot(synthetic, Raw::Provinces, &[ProvinceRow { id: 10, state: 1, ..ProvinceRow::default() }]);
+        }
+        snapshot(synthetic, Raw::ProvinceNames, &[] as &[replay_data::rows::ProvinceNameRow]);
+        snapshot(synthetic, Raw::States, &[StateRow { id: 1, ..StateRow::default() }]);
+        snapshot(synthetic, Raw::VariantStats, &[] as &[VariantStatsRow]);
+        snapshot(synthetic, Raw::LandBattles, &[LandBattleRow { combat: 1, start_hour: 0, ..LandBattleRow::default() }]);
+        snapshot(synthetic, Raw::LandCombats, &[LandCombatRow { id: 1, province: 10, attackers: vec![1], defenders: vec![2], ..LandCombatRow::default() }]);
+        snapshot(synthetic, Raw::LandCombatSides, &[LandCombatSideRow { combat: 1, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() }]);
+        snapshot(synthetic, Raw::LandCombatProgress, &[] as &[LandCombatProgressRow]);
+        snapshot(synthetic, Raw::LandBattleEnds, &[] as &[LandBattleEndRow]);
+    });
+
+    let mut names = dataset::Names::default();
+    names.insert("VICTORY_POINTS_10", "Vorn Crossing");
+    let facts = Facts { names: Arc::new(names), ..Facts::default() };
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writer = FileWriter::create(Vec::new()).expect("writer").with_codec(recording_format::Codec::Packed);
+    writer.set_parallel_compression(false);
+    let mut writing = Writing::with_writer(&facts, &raw, None, (Some(true), RecordedForms::new(facts.clone())), writer);
+    for (run, first, count) in [(0u32, 0i32, 2i32), (1, 2, 2)] {
+        let mut cursor = source.cursor(run, &[]);
+        for ord in 0..count {
+            let hour = first + ord;
+            cursor.at(hour, ord == 0);
+            writing.seen(cursor.store(), run, hour, true);
+        }
+    }
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(1, &recording::Choices::default()).expect("line");
+    let name = native_land::battles_log::BATTLES_LOG.name;
+    let reg = registration(name).expect("reg");
+    let decl = crate::decl::written_of(name).expect("decl");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let form = crate::windows::log_form(&reader, decl, reg, &instance, &facts).expect("form");
+    let generation = recording::Generation::new(0);
+    let ask = dataset::log_read::Ask { offset: 0, limit: 10, filter: None };
+
+    let c1 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 1, &ask, None).expect("hour 1");
+    let c2 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 2, &ask, Some(&c1)).expect("hour 2");
+    let fresh2 = crate::windows::page(&reader, &line, &generation, &form, 2, &ask).expect("fresh hour 2");
+    assert_eq!(c2.page, fresh2, "carried companion amendment at run boundary must match fresh page");
+    assert_eq!(
+        c2.page.rows[0].occurrence.cells[native_land::battles_log::NUMBER],
+        Cell::Value(widget_data::Value::known(widget_data::Fixed::integer(1))),
+        "carried battle whose place is amended in child run must be numbered 1, never 0"
+    );
+}
+
+#[test]
+fn scripted_active_idea_is_never_frozen_as_static_across_cache_rollover() {
+    use dataset::definitions::{self, DefinitionSource, Definitions, Hasher, TokenOf};
+    use dataset::testing::{holder, recording_runs, snapshot};
+    use replay_data::rows::{ActiveIdeaRow, CharacterRow, CountryAppearanceRow, HiredAdvisorRow, LexicalTokenRow, TableId as Raw, TagNameRow};
+
+    struct IdeaDefs;
+    impl DefinitionSource for IdeaDefs {
+        fn idea(&self, token: &str) -> Result<Option<definitions::Idea>, String> {
+            if token == "idea_dyn" {
+                Ok(Some(definitions::Idea {
+                    name_key: Some("IDEA_DYN_NAME".to_owned()),
+                    law: false,
+                    slot: "laws".to_owned(),
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<definitions::Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> { Ok(None) }
+        fn event(&self, _: &str) -> Result<Option<definitions::Event>, String> { Ok(None) }
+        fn digest(&self, hash: &mut Hasher) { hash.update(b"idea-dyn"); }
+    }
+
+    struct HourScripted;
+    impl dataset::ScriptedSource for HourScripted {
+        fn expand(&self, _scope: dataset::Scope<'_>, hour: i32, _key: &str, text: &str) -> Result<String, String> {
+            let rep = if hour == 0 { "Early Idea" } else { "Late Idea" };
+            Ok(text.replace("[GetDyn]", rep))
+        }
+    }
+
+    let source = recording_runs(&[(0, 2)], |synthetic, _, _ordinal| {
+        snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
+        snapshot(synthetic, Raw::ActiveIdeas, &[ActiveIdeaRow { country: 100, ordinal: 0, token: b"idea_dyn".to_vec() }]);
+        snapshot::<HiredAdvisorRow>(synthetic, Raw::HiredAdvisors, &[]);
+        snapshot(synthetic, Raw::CountryAppearance, &[CountryAppearanceRow { country: 100, ..Default::default() }]);
+        snapshot::<CharacterRow>(synthetic, Raw::Characters, &[]);
+        snapshot::<LexicalTokenRow>(synthetic, Raw::LexicalTokens, &[]);
+    });
+
+    struct DynIdeaNames;
+    impl dataset::NameSource for DynIdeaNames {
+        fn lookup(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+            (key == "IDEA_DYN_NAME").then(|| "[GetDyn]".to_owned())
+        }
+        fn digest(&self, hash: &mut blake3::Hasher) { hash.update(b"dyn-idea-names"); }
+    }
+
+    let mut facts = taken_up_facts();
+    facts.names = Arc::new(dataset::Names::with_source(Arc::new(DynIdeaNames)));
+    facts.definitions = Arc::new(Definitions::with_source(Arc::new(IdeaDefs)));
+    facts.scripted = Arc::new(dataset::Scripted::with_source(Arc::new(HourScripted)));
+    let raw = recording_writer::recorded_tables(replay_data::scope::CaptureMode::Full);
+    let mut writing = Writing::new(&facts, &raw, None, (None, RecordedForms::new(facts.clone())));
+    let mut cursor = source.cursor(0, &[]);
+    for hour in 0..2 {
+        cursor.at(hour, hour == 0);
+        writing.seen(cursor.store(), 0, hour, true);
+    }
+
+    let reader = recording::Reader::open_with(Arc::new(writing.into_bytes()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(0, &recording::Choices::default()).expect("line");
+    let name = "politics.active-ideas";
+    let reg = registration(name).expect("reg");
+    let decl = crate::decl::written_of(name).expect("decl");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let generation = recording::Generation::new(0);
+
+    let read_form = |hour: i32| {
+        let at = reader_at(&reader, &line, hour);
+        let mut batch = reader.batch(&generation);
+        let ask = crate::back::plan_form(&mut batch, &reader, &line, &at, decl, reg, &instance).expect("plan_form");
+        let mut answers = batch.run(None);
+        ask.take(&mut answers).expect("take")
+    };
+
+    let (state0, cache0, _) = read_form(0).assemble_with_cache(&reader, RunId(0), None, &facts).expect("hour 0");
+    let name_col = state0.table.column("name").expect("name col");
+    assert_eq!(state0.table.rows()[0].cells[name_col], Cell::Text(widget_data::TextValue::Known(widget_data::Text::new("Early Idea").unwrap())));
+
+    let (state1, _, _) = read_form(1).assemble_incremental(&state0, cache0, 0, &reader, RunId(0), None, &facts).expect("hour 1 inc");
+    let (fresh1, _) = read_form(1).assemble(&reader, RunId(0), None, &facts).expect("hour 1 fresh");
+    assert_eq!(state1.table.rows()[0].cells[name_col], Cell::Text(widget_data::TextValue::Known(widget_data::Text::new("Late Idea").unwrap())));
+    assert_eq!(*state1, *fresh1, "incremental active-ideas assembly must match fresh read across hour change");
+}
+
+#[test]
+fn incremental_form_assembly_refuses_missing_packed_rank_like_fresh_read() {
+    use crate::chain::{PACKED_RANK, PACKED_ROW};
+
+    let name = "production.type-names";
+    let decl = crate::decl::written_of(name).expect("decl");
+    let reg = registration(name).expect("reg");
+    let instance = reg.descriptor().instance(reg.descriptor().defaults());
+    let specs = reg.descriptor().columns;
+    let kept_at: Vec<usize> = (0..specs.len()).filter(|&at| kept(decl, &specs[at])).collect();
+    let stored_cols: Vec<Column> = kept_at.iter().map(|&at| Column::new(specs[at].key, specs[at].key)).collect();
+    let cols_bytes = crate::cells::columns(&stored_cols);
+    let pop_bytes = crate::cells::population(&dataset::rows::Population::default());
+
+    let mut forms = RecordedForms::keeping(Facts::default(), |d, _| d.name == name);
+    let ds = forms.datasets.first_mut().expect("air.aces dataset");
+    let mut writer = packed_writer();
+    let run = RunId(0);
+    writer.begin_run(run, start(0)).unwrap();
+    let (t_form, t_attr) = {
+        let (registry, run_w) = writer.run_with_forms(run).unwrap();
+        let mut ft = recording_writer::forms::FormTables::new(registry, run_w);
+        RecordedForms::declare(ds, &mut ft);
+        (ds.tables[0].0, ds.tables[1].0)
+    };
+
+    let cells_a: Vec<Cell> = kept_at.iter().map(|_| Cell::Empty).collect();
+    let p1 = packed_row("KRR:1", None, &cells_a);
+    let p2 = packed_row("KRR:2", None, &cells_a);
+    let k1 = crate::chain::row_id("KRR:1");
+    let k2 = crate::chain::row_id("KRR:2");
+
+    // Hour 0: both rows have valid ranks 1 and 2
+    {
+        let r = writer.run(run).unwrap();
+        let a = r.state(t_attr).unwrap();
+        a.standing(Standing::Complete);
+        let ar = a.born(ATTR_KEY);
+        a.set(ar, ATTR_COLUMNS, recording_format::Cell::bytes(&cols_bytes));
+        a.set(ar, ATTR_MISSING, recording_format::Cell::Absent);
+        a.set(ar, ATTR_POPULATION, recording_format::Cell::bytes(&pop_bytes));
+        a.set(ar, ATTR_LABELS, recording_format::Cell::bytes(&crate::named::labels_bytes(&[])));
+
+        let f = r.state(t_form).unwrap();
+        f.standing(Standing::Complete);
+        let r1 = f.born(k1);
+        f.set(r1, PACKED_RANK, recording_format::Cell::number(1));
+        f.set(r1, PACKED_ROW, recording_format::Cell::bytes(&p1));
+        let r2 = f.born(k2);
+        f.set(r2, PACKED_RANK, recording_format::Cell::number(2));
+        f.set(r2, PACKED_ROW, recording_format::Cell::bytes(&p2));
+    }
+    writer.end_hour(run, 0).unwrap();
+
+    // Hour 1: row 1's rank becomes Absent (corrupt/missing) while row 1's payload stays unchanged, and row 2's rank moves to 3
+    {
+        let r = writer.run(run).unwrap();
+        r.state(t_attr).unwrap().standing(Standing::Complete);
+        let f = r.state(t_form).unwrap();
+        f.standing(Standing::Complete);
+        let r1 = f.ordinal(k1).unwrap();
+        f.set(r1, PACKED_RANK, recording_format::Cell::Absent);
+        let r2 = f.ordinal(k2).unwrap();
+        f.set(r2, PACKED_RANK, recording_format::Cell::number(3));
+    }
+    writer.end_hour(run, 1).unwrap();
+    writer.finish_run(run).unwrap();
+
+    let reader = recording::Reader::open_with(Arc::new(writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
+    let line = reader.line(0, &recording::Choices::default()).expect("line");
+    let facts = taken_up_facts();
+    let generation = recording::Generation::new(0);
+
+    let read_form = |hour: i32| {
+        let at = reader_at(&reader, &line, hour);
+        let mut batch = reader.batch(&generation);
+        let ask = crate::back::plan_form(&mut batch, &reader, &line, &at, decl, reg, &instance).expect("plan_form");
+        let mut answers = batch.run(None);
+        ask.take(&mut answers).expect("take")
+    };
+
+    let (state0, cache0, _) = read_form(0).assemble_with_cache(&reader, run, None, &facts).expect("hour 0 valid");
+    let fresh1 = read_form(1).assemble(&reader, run, None, &facts);
+    let inc1 = read_form(1).assemble_incremental(&state0, cache0, 0, &reader, run, None, &facts);
+    assert!(fresh1.is_err(), "fresh read must refuse missing packed rank");
+    assert!(inc1.is_err(), "incremental read must also refuse missing packed rank instead of reusing old rank");
+}

@@ -16,9 +16,82 @@ use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Ki
 use recording_format::marks::{READ, READS, WHOLE};
 
 const LOG_BLOCK_CACHE_CAP: usize = 64;
+const LOG_BLOCK_CACHE_BYTES: usize = 4 << 20;
 const AMENDMENT_CACHE_CAP: usize = 64;
+const AMENDMENT_CACHE_BYTES: usize = 2 << 20;
 
 type BlockKey = (RunId, TableId, u64);
+
+fn log_rows_bytes(rows: &recording_format::LogRows) -> usize {
+    let planes: usize = rows
+        .fields
+        .iter()
+        .map(|p| p.numbers.capacity() * std::mem::size_of::<i64>() + p.states.as_ref().map_or(0, Vec::capacity))
+        .sum();
+    std::mem::size_of::<recording_format::LogRows>()
+        + rows.born.capacity() * std::mem::size_of::<Hour>()
+        + rows.keys.capacity() * std::mem::size_of::<Key>()
+        + rows.kinds.capacity() * std::mem::size_of::<ColumnKind>()
+        + rows.fields.capacity() * std::mem::size_of::<recording_format::log::Plane>()
+        + planes
+        + rows.heap.capacity()
+        + rows.spans.capacity() * std::mem::size_of::<(u32, u32)>()
+}
+
+fn amendments_bytes(a: &recording_format::Amendments) -> usize {
+    std::mem::size_of::<recording_format::Amendments>()
+        + a.hours.capacity() * std::mem::size_of::<Hour>()
+        + a.rows.capacity() * std::mem::size_of::<u64>()
+        + a.fields.capacity() * std::mem::size_of::<u16>()
+        + a.states.as_ref().map_or(0, Vec::capacity)
+        + a.numbers.capacity() * std::mem::size_of::<i64>()
+        + a.kinds.capacity() * std::mem::size_of::<ColumnKind>()
+        + a.heap.capacity()
+        + a.spans.capacity() * std::mem::size_of::<(u32, u32)>()
+}
+
+struct BlockLru<T> {
+    entries: Vec<(BlockKey, Arc<T>, usize)>,
+    bytes: usize,
+}
+
+impl<T> Default for BlockLru<T> {
+    fn default() -> Self {
+        Self { entries: Vec::new(), bytes: 0 }
+    }
+}
+
+impl<T> BlockLru<T> {
+    fn get(&mut self, key: BlockKey) -> Option<Arc<T>> {
+        let pos = self.entries.iter().position(|(k, ..)| *k == key)?;
+        let entry = self.entries.remove(pos);
+        let value = Arc::clone(&entry.1);
+        self.entries.push(entry);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: BlockKey, value: Arc<T>, size: usize, cap_entries: usize, cap_bytes: usize) {
+        if let Some(pos) = self.entries.iter().position(|(k, ..)| *k == key) {
+            let removed = self.entries.remove(pos);
+            self.bytes = self.bytes.saturating_sub(removed.2);
+        }
+        if size > cap_bytes {
+            return;
+        }
+        while !self.entries.is_empty() && (self.entries.len() >= cap_entries || self.bytes.saturating_add(size) > cap_bytes) {
+            let removed = self.entries.remove(0);
+            self.bytes = self.bytes.saturating_sub(removed.2);
+        }
+        self.bytes = self.bytes.saturating_add(size);
+        self.entries.push((key, value, size));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.bytes = 0;
+    }
+}
 
 pub(crate) struct File {
     file: Arc<RecordingFile>,
@@ -26,8 +99,8 @@ pub(crate) struct File {
     runs: Vec<RunInfo>,
     dirs: Vec<RunDir>,
     facts: Facts,
-    log_blocks: Mutex<Vec<(BlockKey, Arc<recording_format::LogRows>)>>,
-    amendments: Mutex<Vec<(BlockKey, Arc<recording_format::Amendments>)>>,
+    log_blocks: Mutex<BlockLru<recording_format::LogRows>>,
+    amendments: Mutex<BlockLru<recording_format::Amendments>>,
 }
 
 fn refused(error: recording_format::Refused) -> Refused {
@@ -306,8 +379,8 @@ impl File {
             runs,
             dirs,
             facts,
-            log_blocks: Mutex::new(Vec::new()),
-            amendments: Mutex::new(Vec::new()),
+            log_blocks: Mutex::new(BlockLru::default()),
+            amendments: Mutex::new(BlockLru::default()),
         })
     }
 
@@ -331,8 +404,8 @@ impl File {
             runs,
             dirs,
             facts,
-            log_blocks: Mutex::new(Vec::new()),
-            amendments: Mutex::new(Vec::new()),
+            log_blocks: Mutex::new(BlockLru::default()),
+            amendments: Mutex::new(BlockLru::default()),
         })
     }
 
@@ -355,28 +428,13 @@ impl File {
         let mut out = Vec::with_capacity(wanted.len());
         for block in wanted {
             let key = (run, table, block.extent.offset);
-            let cached = {
-                let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
-                    let entry = cache.remove(pos);
-                    let rows = Arc::clone(&entry.1);
-                    cache.push(entry);
-                    Some(rows)
-                } else {
-                    None
-                }
-            };
+            let cached = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key);
             let rows = match cached {
                 Some(rows) => rows,
                 None => {
                     let rows = Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?);
-                    let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
-                        cache.remove(pos);
-                    } else if cache.len() >= LOG_BLOCK_CACHE_CAP {
-                        cache.remove(0);
-                    }
-                    cache.push((key, Arc::clone(&rows)));
+                    let size = log_rows_bytes(&rows);
+                    self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&rows), size, LOG_BLOCK_CACHE_CAP, LOG_BLOCK_CACHE_BYTES);
                     rows
                 }
             };
@@ -387,23 +445,12 @@ impl File {
 
     fn amendments_block(&self, run: RunId, table: TableId, entry: &AmendEntry, column_kinds: &[ColumnKind]) -> io::Result<Arc<recording_format::Amendments>> {
         let key = (run, table, entry.extent.offset);
-        {
-            let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
-                let held = cache.remove(pos);
-                let decoded = Arc::clone(&held.1);
-                cache.push(held);
-                return Ok(decoded);
-            }
+        if let Some(decoded) = self.amendments.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
+            return Ok(decoded);
         }
         let decoded = Arc::new(self.file.amendments(entry, column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?);
-        let mut cache = self.amendments.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
-            cache.remove(pos);
-        } else if cache.len() >= AMENDMENT_CACHE_CAP {
-            cache.remove(0);
-        }
-        cache.push((key, Arc::clone(&decoded)));
+        let size = amendments_bytes(&decoded);
+        self.amendments.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&decoded), size, AMENDMENT_CACHE_CAP, AMENDMENT_CACHE_BYTES);
         Ok(decoded)
     }
 }
@@ -1097,7 +1144,14 @@ impl Source for File {
             .iter()
             .filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start && block.first <= through)
             .collect();
-        let cap = usize::try_from(rows.end - rows.start).unwrap_or(0);
+        let cap: usize = wanted
+            .iter()
+            .map(|block| {
+                let start = block.first_row.max(rows.start);
+                let end = (block.first_row + u64::from(block.rows)).min(rows.end);
+                usize::try_from(end.saturating_sub(start)).unwrap_or(0)
+            })
+            .sum();
         let mut out_rows = Vec::with_capacity(cap);
         let mut out_cells = Vec::with_capacity(cap.saturating_mul(columns));
         for decoded in self.blocks(run, table, &wanted)? {
@@ -1230,6 +1284,16 @@ impl Source for File {
 
     fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, Refused> {
         Ok(Arc::new(File::open_from_previous(self, file)?))
+    }
+
+    fn cache_bytes(&self) -> usize {
+        self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).bytes
+            + self.amendments.lock().unwrap_or_else(PoisonError::into_inner).bytes
+    }
+
+    fn release_inactive_caches(&self) {
+        self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.amendments.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 

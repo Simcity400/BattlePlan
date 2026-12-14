@@ -15,6 +15,7 @@ use replay_frame::frame::DecodedFrame;
 
 const CACHE_CAP: usize = 1024;
 const RESULT_CACHE_HALF_CAP: usize = 4096;
+const RESULT_CACHE_HALF_BYTES: usize = 1 << 20;
 const HELD_FRAMES_CAP: usize = 4;
 const HELD_FRAME_SPAN: i32 = 240;
 
@@ -240,7 +241,7 @@ impl HeldFrame {
         let mut batch = reader.batch(&generation);
         batch.follow(recording::Follow::Own);
         let asked = batch.table_changes(&from, &to, &query_watched);
-        let changes = batch.run(None).take(asked).map_err(refused)?;
+        let changes = recording::run_inline(|| batch.run(None)).take(asked).map_err(refused)?;
         let branch = changes.branch();
         let same_branch = self.branch.is_none_or(|held| held == branch);
         self.branch = Some(branch);
@@ -321,7 +322,7 @@ fn load_tables(reader: &Reader, line: &Line, hour: i32, needed: &[Recorded], hel
     let mut batch = reader.batch(&generation);
     batch.follow(recording::Follow::Own);
     let asked = batch.rows(&at, &tables);
-    let rows = batch.run(None).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
+    let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
     scoped::merge(&mut held.frame, &missing, rows.frame());
     held.branch = Some(held.frame.branch);
     held.loaded.extend(missing.into_iter().map(|table| (table, table_full_mask(table))));
@@ -349,7 +350,7 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
             let mut batch = reader.batch(&generation);
             batch.follow(recording::Follow::Own);
             let asked = batch.rows(&at, &tables);
-            let rows = batch.run(None).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
+            let rows = recording::run_inline(|| batch.run(None)).take(asked).map_err(|refusal| io::Error::other(refused(refusal)))?;
             scoped::merge(frame, needed, rows.frame());
             for &table in needed {
                 let full = table_full_mask(table);
@@ -400,23 +401,54 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
 
 type ResultKey = (i32, OwnedScope, String, String);
 
+fn result_entry_bytes(key: &ResultKey, value: &Result<String, String>) -> usize {
+    let scope_bytes = match &key.1 {
+        OwnedScope::Country(_) | OwnedScope::Faction(_) => 0,
+        OwnedScope::Tag(tag) => tag.capacity(),
+        OwnedScope::Occurrence(o) => o.scopes.len() * 64,
+    };
+    let val_bytes = match value {
+        Ok(s) | Err(s) => s.capacity(),
+    };
+    std::mem::size_of::<ResultKey>() + std::mem::size_of::<Result<String, String>>() + scope_bytes + key.2.capacity() + key.3.capacity() + val_bytes
+}
+
 struct ResultCache {
     revision: recording::Revision,
     current: HashMap<ResultKey, Result<String, String>>,
     previous: HashMap<ResultKey, Result<String, String>>,
+    current_bytes: usize,
+    previous_bytes: usize,
 }
 
 impl ResultCache {
     fn new(revision: recording::Revision) -> Self {
-        Self { revision, current: HashMap::new(), previous: HashMap::new() }
+        Self { revision, current: HashMap::new(), previous: HashMap::new(), current_bytes: 0, previous_bytes: 0 }
     }
 
     fn reset_if_stale(&mut self, revision: recording::Revision) {
         if self.revision != revision {
             self.revision = revision;
-            self.current.clear();
-            self.previous.clear();
+            self.clear();
         }
+    }
+
+    fn bytes(&self) -> usize {
+        self.current_bytes.saturating_add(self.previous_bytes)
+    }
+
+    fn clear(&mut self) {
+        self.current.clear();
+        self.current.shrink_to_fit();
+        self.previous.clear();
+        self.previous.shrink_to_fit();
+        self.current_bytes = 0;
+        self.previous_bytes = 0;
+    }
+
+    fn rollover(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+        self.previous_bytes = std::mem::take(&mut self.current_bytes);
     }
 
     fn get(&mut self, revision: recording::Revision, key: &ResultKey) -> Option<Result<String, String>> {
@@ -425,11 +457,16 @@ impl ResultCache {
             return Some(hit.clone());
         }
         if let Some(hit) = self.previous.remove(key) {
+            let entry_bytes = result_entry_bytes(key, &hit);
+            self.previous_bytes = self.previous_bytes.saturating_sub(entry_bytes);
             let result = hit.clone();
-            if self.current.len() >= RESULT_CACHE_HALF_CAP {
-                self.previous = std::mem::take(&mut self.current);
+            if entry_bytes <= RESULT_CACHE_HALF_BYTES {
+                if self.current.len() >= RESULT_CACHE_HALF_CAP || self.current_bytes.saturating_add(entry_bytes) > RESULT_CACHE_HALF_BYTES {
+                    self.rollover();
+                }
+                self.current_bytes = self.current_bytes.saturating_add(entry_bytes);
+                self.current.insert(key.clone(), hit);
             }
-            self.current.insert(key.clone(), hit);
             return Some(result);
         }
         None
@@ -437,10 +474,17 @@ impl ResultCache {
 
     fn insert(&mut self, revision: recording::Revision, key: ResultKey, value: Result<String, String>) {
         self.reset_if_stale(revision);
-        if self.current.len() >= RESULT_CACHE_HALF_CAP {
-            self.previous = std::mem::take(&mut self.current);
+        let entry_bytes = result_entry_bytes(&key, &value);
+        if entry_bytes > RESULT_CACHE_HALF_BYTES {
+            return;
         }
-        self.current.insert(key, value);
+        if self.current.len() >= RESULT_CACHE_HALF_CAP || self.current_bytes.saturating_add(entry_bytes) > RESULT_CACHE_HALF_BYTES {
+            self.rollover();
+        }
+        if let Some(prev) = self.current.insert(key.clone(), value) {
+            self.current_bytes = self.current_bytes.saturating_sub(result_entry_bytes(&key, &prev));
+        }
+        self.current_bytes = self.current_bytes.saturating_add(entry_bytes);
     }
 }
 
@@ -480,6 +524,25 @@ impl FramePool {
 
     fn get_mut(&mut self, index: usize) -> &mut HeldFrame {
         &mut self.frames[index]
+    }
+
+    fn bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|held| {
+                std::mem::size_of::<HeldFrame>()
+                    + held.loaded.capacity() * std::mem::size_of::<(Recorded, u64)>()
+                    + held.seen_fields.capacity() * std::mem::size_of::<(Recorded, u64)>()
+                    + held.watched.capacity() * std::mem::size_of::<(TableId, u64)>()
+                    + held.cache.len() * (std::mem::size_of::<CacheKey>() + std::mem::size_of::<CachedExpansion>() + 64)
+                    + held.loaded.len() * 4096
+            })
+            .sum()
+    }
+
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.frames.shrink_to_fit();
     }
 }
 
@@ -540,13 +603,26 @@ impl ScriptedSource for OnLine {
             probed
         } else {
             let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-            let slot = guard.pick(revision, hour);
-            let held = guard.get_mut(slot);
-            held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-            expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+            recording::run_inline(|| {
+                let slot = guard.pick(revision, hour);
+                let held = guard.get_mut(slot);
+                held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+                expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+            })
         };
         self.results.lock().unwrap_or_else(PoisonError::into_inner).insert(revision, result_key, answer.clone());
         answer
+    }
+
+    fn cache_bytes(&self) -> usize {
+        let frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner).bytes();
+        let results = self.results.lock().unwrap_or_else(PoisonError::into_inner).bytes();
+        frames.saturating_add(results)
+    }
+
+    fn release_caches(&self) {
+        self.frames.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.results.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 
@@ -596,6 +672,17 @@ mod tests {
         }
         assert_eq!(cache.get(rev1, &hot), Some(Ok("Germany".to_owned())), "hot entry survives rollover into previous generation");
         assert_eq!(cache.get(rev2, &hot), None, "revision change invalidates cached results");
+
+        // Byte cap skips oversized entries and clear() releases all tracked bytes.
+        let huge = (300, OwnedScope::Country(3), "k".to_owned(), "x".repeat(RESULT_CACHE_HALF_BYTES + 1));
+        cache.insert(rev2, huge.clone(), Ok("big".to_owned()));
+        assert_eq!(cache.get(rev2, &huge), None, "oversized entry is skipped rather than retained");
+        cache.insert(rev2, hot.clone(), Ok("Germany".to_owned()));
+        assert!(cache.current_bytes > 0);
+        cache.clear();
+        assert_eq!(cache.current_bytes, 0);
+        assert_eq!(cache.previous_bytes, 0);
+        assert_eq!(cache.get(rev2, &hot), None);
     }
 
     #[test]
@@ -612,5 +699,108 @@ mod tests {
         assert_eq!(pool.get_mut(near_hist).hour, 60_811_000);
         let back_live = pool.pick(rev, 60_812_000);
         assert_eq!(pool.get_mut(back_live).hour, 60_812_000, "live hour frame stays intact");
+    }
+
+    #[test]
+    fn load_tables_runs_reader_batches_inline_to_prevent_rayon_mutex_deadlock() {
+        use std::ops::{Range, RangeInclusive};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::thread::ThreadId;
+
+        use recording::source::{Changes, Chunks, Epoch, EpochEntry, EpochParts, Lexicon, LogRows, Plane, Refresh, RunInfo, Segment, Source, TableInfo, YearPage, state_fields};
+        use recording::{Carry, ColumnId, Facts, Kind, Limits, Revision, RunId, Standing};
+        use replay_data::scope::CaptureMode;
+
+        struct SpySource {
+            facts: Facts,
+            runs: Vec<RunInfo>,
+            caller: ThreadId,
+            calls: AtomicUsize,
+            off_thread: AtomicBool,
+        }
+
+        impl Source for SpySource {
+            fn revision(&self) -> Revision {
+                Revision { number: 1, length: 0, root: [0; 16] }
+            }
+            fn facts(&self) -> &Facts {
+                &self.facts
+            }
+            fn runs(&self) -> &[RunInfo] {
+                &self.runs
+            }
+            fn year(&self, _: RunId, _: ColumnId, _: u32) -> io::Result<YearPage> {
+                Ok(YearPage { epochs: vec![EpochEntry { first: 1, last: 10, closed: true, keys: 1, changes: 0, parts: EpochParts::default() }] })
+            }
+            fn epoch(&self, _: RunId, _: ColumnId, _: &EpochEntry, _: Chunks) -> io::Result<Epoch> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if std::thread::current().id() != self.caller {
+                    self.off_thread.store(true, Ordering::Relaxed);
+                }
+                Ok(Epoch { first: 1, last: 10, snapshot: Plane::new(Kind::I32), changes: Changes::new(Kind::I32) })
+            }
+            fn keys(&self, _: RunId, _: TableId) -> io::Result<Vec<recording::Key>> {
+                Ok(vec![0])
+            }
+            fn lexicon(&self, _: RunId) -> io::Result<Lexicon> {
+                Ok(Lexicon::default())
+            }
+            fn log(&self, _: RunId, _: TableId, _: Range<u64>) -> io::Result<LogRows> {
+                unreachable!()
+            }
+            fn births(&self, _: RunId, _: TableId, _: RangeInclusive<i32>) -> io::Result<Range<u64>> {
+                unreachable!()
+            }
+        }
+
+        let wanted = [Recorded::Countries, Recorded::CountryLinks, Recorded::States];
+        let mut tables: Vec<TableInfo> = wanted
+            .iter()
+            .map(|&rec| {
+                let schema = rec.schema();
+                let kinds = vec![Kind::I32; schema.len()];
+                let fields = state_fields(false, schema.len());
+                TableInfo {
+                    table: TableId::from(rec),
+                    title: Arc::from(format!("{rec:?}")),
+                    kinds,
+                    fields,
+                    owner: None,
+                    log: false,
+                    truncatable: false,
+                    capture: CaptureMode::Full,
+                    carry: Carry::None,
+                    added: Vec::new(),
+                    refresh: Refresh::Hourly,
+                    standing: vec![(1, Standing::Complete)],
+                    years: 1,
+                    refused: None,
+                }
+            })
+            .collect();
+        tables.sort_by_key(|t| t.table);
+        let run = RunInfo {
+            id: RunId(0),
+            first: 1,
+            last: 10,
+            live: false,
+            loaded: None,
+            segments: vec![Segment { first: 1, last: 10, gap_after: None }],
+            parent: None,
+            candidates: Vec::new(),
+            spool_branch: None,
+            tables,
+        };
+        let spy = Arc::new(SpySource { facts: Facts::default(), runs: vec![run], caller: std::thread::current().id(), calls: AtomicUsize::new(0), off_thread: AtomicBool::new(false) });
+        let reader = Reader::from_source(Arc::clone(&spy) as Arc<dyn Source>, Limits::default());
+        let line = reader.line(0, &recording::Choices::default()).unwrap();
+        let mut held = HeldFrame::unread(reader.revision(), 1);
+        let res = load_tables(&reader, &line, 1, &wanted, &mut held);
+        assert!(res.is_ok(), "load_tables failed: {res:?} (calls={})", spy.calls.load(Ordering::Relaxed));
+        assert!(spy.calls.load(Ordering::Relaxed) > 16, "wanted tables have enough lanes to trigger Rayon fan-out (calls={})", spy.calls.load(Ordering::Relaxed));
+        assert!(
+            !spy.off_thread.load(Ordering::Relaxed),
+            "scripted table loads run while holding OnLine::frames and must execute reader batches inline so they cannot deadlock Rayon workers waiting on that mutex"
+        );
     }
 }

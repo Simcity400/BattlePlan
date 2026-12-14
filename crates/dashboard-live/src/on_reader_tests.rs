@@ -1823,3 +1823,61 @@ fn a_named_form_read_hour_after_hour_reads_as_each_hour_reads_alone() {
     }
     assert!(read > 48, "the form reads at most hours, so stepping was exercised: {read}");
 }
+
+#[test]
+fn cache_accounting_charges_output_and_indexes_enforces_hard_bounds_and_releases_on_switch() {
+    use std::sync::atomic::AtomicBool;
+
+    struct DummyScripted {
+        released: Arc<AtomicBool>,
+    }
+    impl dataset::ScriptedSource for DummyScripted {
+        fn expand(&self, _: dataset::Scope<'_>, _: i32, _: &str, text: &str) -> Result<String, String> {
+            Ok(text.to_owned())
+        }
+        fn cache_bytes(&self) -> usize {
+            if self.released.load(Counted::Relaxed) { 0 } else { 4096 }
+        }
+        fn release_caches(&self) {
+            self.released.store(true, Counted::Relaxed);
+        }
+    }
+
+    let released = Arc::new(AtomicBool::new(false));
+    let registration = catalogue::dataset("production.losses").expect("production.losses");
+    let form_instance = registration.descriptor().instance(registration.descriptor().defaults());
+    let factories = catalogue::dataset(dataset::factories::DATASET.descriptor.name).expect("factories");
+    let followed_instance = factories.descriptor().instance(factories.descriptor().defaults());
+    let plan = Plan::new(vec![RunPlan::new((0..8).map(|_| HourPlan::recorded(Vec::new())).collect())]);
+    let dual = dual(&plan, 11, false);
+    let (reader, line) = dual.reader(None);
+    let mut facts = dual.old.facts.clone();
+    facts.scripted = Arc::new(dataset::Scripted::with_source(Arc::new(DummyScripted { released: Arc::clone(&released) })));
+    let on = Arc::new(OnReader::new(reader, line, facts));
+    let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
+    let hour = dual.old.span.first();
+
+    let answers = live.answer(
+        &[
+            Ask { instance: form_instance, at: live.at(hour), sort: None, rows: None },
+            Ask { instance: followed_instance, at: live.at(hour), sort: None, rows: None },
+        ],
+        &Generation::new(1),
+    );
+    assert!(answers.iter().all(Result::is_ok), "both reads succeed: {:?}", answers.iter().map(|r| r.as_ref().err()).collect::<Vec<_>>());
+
+    let mem = live.memory();
+    assert!(mem.formed_count >= 1 && mem.formed_bytes > 0, "formed cache charges retained state and form cache indexes: {mem:?}");
+    assert!(mem.followed_bytes > 0, "followed cache charges store and folded output state: {mem:?}");
+    assert_eq!(mem.scripted_bytes, 4096, "scripted cache bytes are reported in LiveMemory");
+    assert!(mem.followed_bytes <= super::FOLLOWED_BYTES, "followed cache respects hard budget");
+    assert!(mem.formed_bytes <= super::FORMED_BYTES + super::FORMED_CACHE_BYTES, "formed cache respects hard budget");
+
+    live.release_inactive_caches();
+    let after = live.memory();
+    assert_eq!(after.followed_bytes, 0, "release_inactive_caches drops followed cache");
+    assert_eq!(after.formed_count, 0, "release_inactive_caches drops formed cache");
+    assert_eq!(after.formed_bytes, 0, "release_inactive_caches zeroes formed bytes");
+    assert_eq!(after.scripted_bytes, 0, "release_inactive_caches clears scripted caches");
+    assert!(released.load(Counted::Relaxed), "scripted.release_caches was called");
+}

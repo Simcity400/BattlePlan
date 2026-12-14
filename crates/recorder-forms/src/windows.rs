@@ -422,6 +422,38 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             let key_field = form.key_at.map(|k| FIRST_CELL + k);
             let mut valid = true;
             if lo < hi
+                && let Some(amended) = form.amended
+            {
+                let amended_table = TableId::Form(amended);
+                let mut any_held = false;
+                let mut any_missing = false;
+                for s in line.stretches.iter() {
+                    if s.last <= lo || s.first > hi {
+                        continue;
+                    }
+                    if reader.run_holds(s.run, amended_table) {
+                        any_held = true;
+                    } else {
+                        any_missing = true;
+                    }
+                }
+                if any_held && any_missing {
+                    valid = false;
+                } else if any_held {
+                    if reader.log_amended(line, amended_table, (lo + 1)..=hi) {
+                        valid = false;
+                    } else {
+                        let mut batch = reader.batch(generation);
+                        let slot = batch.born(line, amended_table, (lo + 1)..=hi);
+                        let births_am = batch.run(None).take(slot)?;
+                        if births_am.stretches.iter().any(|(_, rows)| rows.start < rows.end) {
+                            valid = false;
+                        }
+                    }
+                }
+            }
+            if valid
+                && lo < hi
                 && let Some(key_field) = key_field
             {
                 match reader.log_amended_rows(line, index, (lo + 1)..=hi) {
@@ -517,12 +549,13 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             }
             }
             if valid {
+                let mut assigned: Vec<(usize, widget_data::model::Cell)> = Vec::new();
                 if let Some((_, first_run, first_row, _)) = found.first()
                     && let Some(first_pos) = find_source_pos(births, *first_run, *first_row)
                 {
                     let suffix = pieces(births, first_pos, total_rows);
                     let mut running = counts.clone();
-                    for piece in suffix.iter().rev() {
+                    'suffix: for piece in suffix.iter().rev() {
                         let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
                         let mut end = piece.rows.end;
                         while end > piece.rows.start {
@@ -539,23 +572,34 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                                 let number = match form.counted_as(cells, numbering.by)? {
                                     Some(place) => {
-                                        let current = running.get(&place).copied().unwrap_or(0);
-                                        if let Some(count) = running.get_mut(&place) {
-                                            *count = count.saturating_sub(1);
+                                        let Some(count) = running.get_mut(&place) else {
+                                            valid = false;
+                                            break 'suffix;
+                                        };
+                                        if *count == 0 {
+                                            valid = false;
+                                            break 'suffix;
                                         }
+                                        let current = *count;
+                                        *count -= 1;
                                         widget_data::model::Cell::Value(Value::known(Fixed::integer(i128::from(current))))
                                     }
                                     None => widget_data::model::Cell::Value(Value::NotRecorded(dataset::rows::reason(numbering.missing))),
                                 };
                                 if let Some(&owner) = owners.get(&(piece.stretch.run, row.row)) {
-                                    *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
+                                    assigned.push((owner, number));
                                 }
                             }
                             end = start;
                         }
                     }
                 }
-                return Ok(Some(Tally { hour, births: births.to_vec(), counts }));
+                if valid {
+                    for (owner, number) in assigned {
+                        *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
+                    }
+                    return Ok(Some(Tally { hour, births: births.to_vec(), counts }));
+                }
             }
         }
     }
@@ -862,11 +906,8 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                                 total += 1;
                             }
                         }
-                        let limit = usize::try_from(ask.limit).unwrap_or(usize::MAX);
-                        if found.len() > limit {
-                            let drop_n = found.len() - limit;
-                            found.drain(..drop_n);
-                        }
+                        let lo = total.saturating_sub(u64::from(ask.limit));
+                        found.retain(|&(position, ..)| position >= lo);
                     }
                     if !found.is_empty() && !new_child_stretches.is_empty() {
                         apply_children(reader, line, generation, form, hour, &new_child_stretches, &mut found)?;

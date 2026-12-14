@@ -426,7 +426,8 @@ impl Fold for DesignStats {
             || extra.moved
             || stats.whole
             || stats.moved
-            || stirred(&lexical);
+            || stirred(&lexical)
+            || stirred(&at.input(FIRST + 3));
         if full {
             if self.refused {
                 self.shown.refuse(None);
