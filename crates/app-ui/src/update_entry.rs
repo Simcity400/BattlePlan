@@ -104,7 +104,8 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::update::sidebar_button(ui, c, &kit.tokens, shown.glyph, &shown.name, availability));
     let notes = app.update().release_notes();
     let button = if !shown.failed && matches!(shown.step, Some(Step::Download | Step::Restart)) && !notes.is_empty() {
-        release_popover(&button, kit, notes);
+        let title = if shown.step == Some(Step::Restart) { "Ready to restart" } else { "Update available" };
+        release_popover(&button, kit, title, notes);
         button
     } else {
         kit_ui::on_hover_tooltip(button, kit, shown.tip(), false)
@@ -131,7 +132,7 @@ struct ReleaseHover {
     link_focus: bool,
 }
 
-fn release_popover(button: &egui::Response, kit: &Kit, notes: &[app_state::update::ReleaseNote]) {
+fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app_state::update::ReleaseNote]) {
     let ctx = &button.ctx;
     let c = &kit.c;
     let id = button.id.with("update release notes");
@@ -163,37 +164,41 @@ fn release_popover(button: &egui::Response, kit: &Kit, notes: &[app_state::updat
             .width(width)
             .show(|ui| {
                 ui.set_max_width(width);
-                ui.heading("What’s New");
+                ui.heading(title);
+                if let Some(latest) = notes.first() {
+                    ui.label(egui::RichText::new(release_caption(latest)).small().weak());
+                }
                 ui.add_space(c.tooltip_head_gap);
                 let mut link_focus = false;
                 egui::ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
                     for (index, note) in notes.iter().enumerate() {
-                        if index != 0 {
-                            ui.separator();
-                        }
-                        let version = format!("v{}", note.version.trim_start_matches('v'));
-                        let date = note.date.as_deref().and_then(|date| date.get(..10)).unwrap_or("");
-                        ui.label(egui::RichText::new(if date.is_empty() { version.clone() } else { format!("{version} · {date}") }).strong());
-                        if let Some(highlights) = &note.highlights {
-                            for highlight in highlights {
-                                ui.label(egui::RichText::new(&highlight.label).strong());
-                                ui.label(&highlight.detail);
-                            }
-                            if highlights.is_empty() && note.changes > 0 {
-                                ui.label("See the full changelog for details.");
-                            }
+                        if index == 0 {
+                            ui.strong("What’s changed");
                         } else {
-                            for (_, title) in &note.pulls {
-                                ui.label(format!("• {title}"));
+                            ui.add_space(c.tooltip_head_gap);
+                            ui.separator();
+                            ui.label(egui::RichText::new(release_caption(note)).small().weak());
+                        }
+                        ui.add_space(c.popover_gap);
+                        let highlights = note.highlights.as_deref().unwrap_or_default();
+                        if !highlights.is_empty() {
+                            for highlight in highlights {
+                                release_bullet(ui, kit, Some(&highlight.label), &highlight.detail);
                             }
+                        } else if !note.pulls.is_empty() {
+                            for (_, title) in &note.pulls {
+                                release_bullet(ui, kit, None, title);
+                            }
+                        } else if note.changes > 0 {
+                            ui.label("See the release notes for details.");
+                        } else {
+                            ui.label("No changes listed.");
                         }
-                        if note.changes == 0 {
-                            ui.label("No changes in these release notes.");
+                        let version = note.version.trim_start_matches('v');
+                        if !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')) {
+                            ui.add_space(c.tooltip_head_gap);
+                            link_focus |= ui.hyperlink_to("View release on GitHub ↗", format!("https://github.com/Simcity400/BattlePlan/releases/tag/v{version}")).has_focus();
                         }
-                        if !note.version.is_empty() && note.version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')) {
-                            link_focus |= ui.hyperlink_to("Full Changelog on GitHub", format!("https://github.com/Simcity400/BattlePlan/releases/tag/{version}")).has_focus();
-                        }
-                        ui.add_space(c.tooltip_head_gap);
                     }
                 });
                 link_focus
@@ -204,6 +209,29 @@ fn release_popover(button: &egui::Response, kit: &Kit, notes: &[app_state::updat
         }
     }
     ctx.data_mut(|data| data.insert_temp(id, hover));
+}
+
+fn release_caption(note: &app_state::update::ReleaseNote) -> String {
+    let version = format!("v{}", note.version.trim_start_matches('v'));
+    match note.date.as_deref().and_then(|date| date.get(..10)) {
+        Some(date) => format!("{version} · {date}"),
+        None => version,
+    }
+}
+
+fn release_bullet(ui: &mut egui::Ui, kit: &Kit, lead: Option<&str>, detail: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.horizontal_top(|ui| {
+        ui.label(egui::RichText::new("•").weak());
+        let mut row = egui::text::LayoutJob::default();
+        if let Some(lead) = lead {
+            let lead = lead.trim_end_matches(['.', ':']);
+            row.append(&format!("{lead}. "), 0.0, egui::TextFormat::simple(font.clone(), ui.visuals().strong_text_color()));
+        }
+        row.append(detail, 0.0, egui::TextFormat::simple(font, ui.visuals().text_color()));
+        ui.add(egui::Label::new(row).wrap());
+    });
+    ui.add_space(kit.c.popover_gap);
 }
 
 #[cfg(test)]
