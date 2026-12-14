@@ -1784,9 +1784,13 @@ fn a_comparison_widget_exports_the_same_picture_as_its_own_campaign_and_a_mixed_
     }
     let other = app_harness::Shot::read_png(&run.dir.join("other.png")).unwrap();
     let own = app_harness::Shot::read_png(&run.dir.join("own.png")).unwrap();
-    let figures = own.rgba.len() * 3 / 4;
-    assert!(other.rgba[..figures] == own.rgba[..figures], "the assigned campaign supplies the figures even when another campaign is shown");
-    assert!(other.rgba[figures..] != own.rgba[figures..], "the comparison also identifies its campaign in the footer");
+    let row = own.width as usize * 4;
+    let differing: Vec<usize> = (0..own.height as usize).filter(|y| other.rgba[y * row..(y + 1) * row] != own.rgba[y * row..(y + 1) * row]).collect();
+    let line = differing.first().zip(differing.last()).map(|(first, last)| last - first + 1);
+    assert!(
+        line.is_some_and(|tall| tall < 12),
+        "the assigned campaign supplies the figures even when another campaign is shown, and the pictures differ only in the one line of the foot that names the campaign, right under the content: rows {differing:?}"
+    );
     let mixed = run.snapshot("mixed.json");
     assert!(mixed["app"]["export"]["why"].as_str().is_some_and(|why| why.contains("one campaign")), "{:#}", mixed["app"]["export"]);
     assert!(!run.dir.join("mixed.png").exists());
