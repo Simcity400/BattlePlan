@@ -50,7 +50,7 @@ Entry detours copy inputs while their objects are live. Interior taps identify a
 | `REGISTER` | Preserves all six original integer or pointer arguments. The native instance occupies the low word of RAX. |
 | `DELAYED_FIRE_BOUNDARY` | Runs after a decrement reaches fire evaluation. RSI is ordinal, RBX timer and RDI owner. Quiet timers bypass it. |
 | `ERASE_FIRED` | Runs when replacement unlinks a fired node. RSI names the world and RDI names the live old definition. A no-match route bypasses the count store. The witness is published by `REPLACE_EVENT_RETIREMENT_CALL`. |
-| `MISSION_APPENDED`, `MISSION_REACTIVATED` | Append is observed after the original return, with RBP status, RSI definition and R12D days. Reactivation stages a witness for `AUTO_MISSION_ACTIVATION` before duration and active-state stores. |
+| `MISSION_APPENDED`, `MISSION_REACTIVATED` | Append is observed after the original return, with RBP status, RSI definition and R12D days. Reactivation would stage a witness for `AUTO_MISSION_ACTIVATION` before duration and active-state stores, but the game never reaches it (below). |
 | `TARGETED_MISSION_REENABLED`, `TARGETED_DECISION_REENABLED` | Timed cooldown expiry supplies RBX instance and RBP status before reenable. Ordinary expiry has RSI status, RBX instance and zero in R12D. Its store and terminal jump form one admitted span. |
 | `MISSION_COMPLETED` | RSI status and RBX timed instance supply the stored result before effects, which may reactivate the mission. |
 | `DECISION_COOLDOWN_FINISHED`, `REFRESH_COOLDOWN_FINISHED` | The selected cooldown in R8 is still live immediately after membership removal. RBP names ordinary status and R14 names refresh status. |
@@ -61,13 +61,25 @@ Entry detours copy inputs while their objects are live. Interior taps identify a
 | `TARGETED_MISSION_COMPLETED`, `TARGETED_MISSION_TIMED_OUT` | RBX instance and RBP status remain live before effects. ECX supplies the admitted completed or timed-out state. |
 | `EXTEND_MISSION_TIMEOUT`, `EXTEND_DECISION_REMOVAL` | The retired pre-add descriptors held mission, scope and signed days in RDI, R15 and EAX, or removal timer, scope and effect in RAX, RSI and RBX. The enclosing call descriptors now supply publication. |
 
+### Which script reaches each timed lifecycle route
+
+Several timed routes need script that vanilla seldom has, so a campaign without it records no calls there. That is the game's behaviour, not a lost observation.
+
+- After a timed or targeted timed entry completes or times out, the game checks `cancel_trigger` only for a definition that is not a mission. The decision parser marks a definition both as timed and as a mission for `days_mission_timeout`, and only as timed for `days_decision_timeout`. So `DecisionTimedCancelCut` and `DecisionTargetedTimedCancelCut` belong to timed decisions declared with `days_decision_timeout`. A mission's cancel trigger stops applying once it completes.
+- `DecisionTimedRemoveCut` and `DecisionTargetedTimedRemoveCut` run when `remove_trigger` turns true during that post-completion countdown. `TargetedMissionRemoved` is the shared exit of the targeted timed countdown, cancel and removal.
+- These passes run on the day boundary, not every hour.
+- `DecisionRefreshReenableBegin` opens every decision refresh outside the hourly update. The game runs one for each country that leaves a faction or whose faction is dismantled, except while loading. That refresh also takes one day off each of the country's re-enable timers, which the recording keeps.
+- `MissionReactivated` cannot run. Automatic activation looks for the mission in the timed list, and if the mission is absent it evaluates the activation trigger and timeout, then scans the same list with the same getter before appending. Nothing between the two scans writes the list, so the second scan never finds a match. The tap stays published: removing a key changes every build's relocation evidence and gains nothing at run time.
+
+Game 1.20.2 (build `1ca0`) has the same structure for all of these. A probe mod drove each route under the recorder CLI, and a save at the following hour matched every country's recorded decision containers.
+
 ### Enclosing decision writers
 
 `decisions::call_span_len` stops a selected call's span at the boundary of the adjacent patch where applicable.
 
 | Symbol | Operand and commit contract |
 |---|---|
-| `AUTO_MISSION_ACTIVATION` | RCX is status. It can skip, append or reactivate each retained mission, with reached duration and active-state stores complete before returning. |
+| `AUTO_MISSION_ACTIVATION` | RCX is status. It skips or appends each retained mission, with reached duration and active-state stores complete before returning. Its reactivation branch is unreachable. |
 | `TIMED_SELECTION` | Takes status and definition. It stores the selected timed instance's active state and days before returning the zero-extended result in RAX. |
 | `TARGETED_IGNORE_COMMAND`, `IGNORE_ALL_COMMAND` | RCX names the command. The original completes the selected or admitted ignore stores before returning. |
 | `TARGETED_REMOVAL_REQUEST` | RCX effect and RDX scope select either lookup. Both lead to the same committed removal-request store. |
