@@ -1686,12 +1686,12 @@ mod tests {
     #[test]
     fn a_request_ended_within_the_hour_publishes_its_copied_terms_between_its_birth_and_removal() {
         let mut state = State::new(0);
-        let request = |kind, flags, ordinal| MarketEventRow { agreement: 81, flags, ordinal, variant: 0x1234, amount_raw: 1_500_000, ..event(kind, u64::from(ordinal) + 1) };
+        let request = |kind, occurrence, ordinal| MarketEventRow { agreement: 81, flags: 0, ordinal, variant: 0x1234, amount_raw: 1_500_000, ..event(kind, occurrence) };
         let rows = [
-            MarketEventRow { variant: 0, amount_raw: 0, ..request(REQUEST_CREATED, 0, 0) },
-            request(REQUEST_TERMS, 0, 1),
-            request(REQUEST_TERMS, 0, 2),
-            MarketEventRow { variant: 0, amount_raw: 0, ..request(CONTRACT_REMOVED, 0, 3) },
+            MarketEventRow { variant: 0, amount_raw: 0, ..request(REQUEST_CREATED, 1, 0) },
+            request(REQUEST_TERMS, 2, 0),
+            request(REQUEST_TERMS, 2, 1),
+            MarketEventRow { variant: 0, amount_raw: 0, ..request(CONTRACT_REMOVED, 2, 0) },
         ];
         let mut observed = Vec::new();
         observe_interval(&mut state, &rows, 7, false, &mut observed);
