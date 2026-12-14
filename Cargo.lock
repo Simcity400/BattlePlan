@@ -1276,19 +1276,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "branch-links"
-version = "0.1.0"
-dependencies = [
- "engine-allocation",
- "recording-format",
- "replay-columnar",
- "replay-data",
- "replay-frame",
- "replay-identity",
- "test-unify",
-]
-
-[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5659,7 +5646,6 @@ name = "dev-dylib-base"
 version = "0.1.0"
 dependencies = [
  "app-state",
- "branch-links",
  "content-reader-script",
  "engagement-fold",
  "engine-fuel",
@@ -9888,7 +9874,6 @@ name = "recorder-forms"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "branch-links",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",
@@ -12100,7 +12085,6 @@ dependencies = [
 name = "recording"
 version = "0.1.0"
 dependencies = [
- "branch-links",
  "content-reader-key-names",
  "content-reader-map",
  "content-reader-regions",
@@ -12292,7 +12276,6 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "replay"
 version = "0.1.0"
 dependencies = [
- "branch-links",
  "content-reader-division-names",
  "content-reader-equipment-graphics",
  "content-reader-events",

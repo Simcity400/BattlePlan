@@ -167,7 +167,7 @@ fn mark_rereads(file: &RecordingFile, runs: &mut [RunInfo], dirs: &[RunDir], at:
     let child = &dirs[at];
     let rereads = |parent: &Parent| {
         let found = runs.binary_search_by_key(&parent.run, |held| held.id).ok();
-        found.is_some_and(|parent_at| branch_links::rereads(file, &dirs[parent_at], child, parent.hour))
+        found.is_some_and(|parent_at| crate::links::rereads(file, &dirs[parent_at], child, parent.hour))
     };
     let parent = runs[at].parent.as_ref().map(rereads);
     let candidates: Vec<bool> = runs[at].candidates.iter().map(rereads).collect();

@@ -644,7 +644,7 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
         let Some(join) = dir.start.join.filter(|join| join.carried) else { continue };
         let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
         let read = (join.hour - 1).min(parent_dir.through);
-        let load_hour_follows = branch_links::rereads(src, parent_dir, dir, join.hour);
+        let load_hour_follows = recording::links::rereads(src, parent_dir, dir, join.hour);
         if read >= parent_dir.start.first {
             let need = capture_hours.entry(join.parent).or_default().entry(read).or_default();
             need.regular_uses += 1;
