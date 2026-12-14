@@ -380,6 +380,7 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("military-factory-spending", &["parts", "ring", "mosaic", "months"]),
     ("naval-losses", &["race", "lines", "mix"]),
     ("naval-supremacy", &["shares", "timeline"]),
+    ("weather-by-region", &["default", "temperature", "modifiers"]),
     ("navy-size", &["race", "lines", "mix"]),
     ("ships-produced", &["race", "lines", "mix", "table"]),
     ("nuclear-arsenal", &["race", "lines", "mix"]),

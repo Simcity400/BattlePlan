@@ -1476,6 +1476,11 @@ fn a_clicked_region_drills_into_its_scores_as_mirrored_columns_with_its_peak_and
     let hover = (s + 10, d.layout.geo.x(s + 10));
     let card = crate::lanes::family::tooltip(&top, &crate::LanesLayout { hover: Some(hover), ..d.layout }, &LaneTarget::Lane(RowKey::from("10"))).unwrap();
     assert!(matches!(&card.rows[0].value, TipValue::Text(t) if t == "70 % · 3,896 : 1,200"), "the hover card adds both scores: {:?}", card.rows);
+    let control = crate::lanes::model::Score { lane: RowKey::from("10"), start: s, end: None, friendly: known(1_200), enemy: known(3_896) };
+    assert_eq!(crate::lanes::scores::leading(&control).as_deref(), Some("Enemy 76%"), "a control cell names the side ahead and its share of the score");
+    let fixed = |raw: i64| widget_core::Value::known(Fixed::from_i64(raw, 5).unwrap());
+    assert_eq!(crate::lanes::scores::leading(&crate::lanes::model::Score { friendly: fixed(250_000), enemy: fixed(0), ..control.clone() }).as_deref(), Some("Friendly 100%"), "a one-sided score of mixed decimals still gives its share");
+    assert_eq!(crate::lanes::scores::leading(&crate::lanes::model::Score { friendly: known(0), enemy: known(0), ..control }), None, "no score, no share");
 
     let m = scored(140, true);
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 260.0));

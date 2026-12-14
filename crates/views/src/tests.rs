@@ -1705,11 +1705,12 @@ fn share_scale() -> widget_models::heat::Scale {
     widget_models::heat::Scale::sequential(widget_data::Format::Integer).fixed(Fixed::ZERO, Fixed::integer(100))
 }
 
-const SHARE_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook { tiles: crate::lanes::Tiles::Level(share_scale), decimals: 0, names: &REGIONS };
+const SHARE_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook { tiles: crate::lanes::Tiles::Level(share_scale), decimals: 0, names: &REGIONS, lane: crate::lanes::as_keyed };
 const WEATHER_LANES: crate::lanes::LanesLook = crate::lanes::LanesLook {
     tiles: crate::lanes::Tiles::Category(&[crate::lanes::Code { value: 10, key: "calm", label: "Calm", swatch: crate::lanes::Swatch::Plain }, crate::lanes::Code { value: 30, key: "storm", label: "Storm", swatch: crate::lanes::Swatch::Plain }]),
     decimals: 0,
     names: &REGIONS,
+    lane: crate::lanes::as_keyed,
 };
 
 fn regions() -> Hours {
@@ -1844,7 +1845,7 @@ pub(crate) fn holders_state(rows: &[(&str, u32, i32, Option<i32>, &str, u8)]) ->
 fn heat_lanes_over_countries_give_each_country_its_own_hours_of_a_slot() {
     use crate::lanes::{LanesLook, Tiles, lanes};
     use widget_models::heat::Tile;
-    const COUNTRY_LANES: LanesLook = LanesLook { tiles: Tiles::Level(share_scale), decimals: 0, names: &dataset::holders::HOLDERS };
+    const COUNTRY_LANES: LanesLook = LanesLook { tiles: Tiles::Level(share_scale), decimals: 0, names: &dataset::holders::HOLDERS, lane: crate::lanes::as_keyed };
     let mut source = series_hours(0, 47, |hour, out| {
         out.lit();
         out.set(3, Stored::Value(if hour < 24 { 20 } else { 60 }));
