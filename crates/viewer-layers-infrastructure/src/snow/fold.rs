@@ -173,17 +173,15 @@ impl Fold {
     }
 
     fn mark_cells_of(&mut self, id: u32) {
-        let content = Arc::clone(&self.content);
-        for &cell in content.cells.province_cells(id) {
-            if !content.on_boundary[cell as usize] && self.cell_dirty.mark(cell, self.frame) {
+        for &cell in self.content.cells.province_cells(id) {
+            if !self.content.on_boundary[cell as usize] && self.cell_dirty.mark(cell, self.frame) {
                 self.marked[1] += 1;
             }
         }
     }
 
     fn mark_volumes_of(&mut self, id: u32) {
-        let content = Arc::clone(&self.content);
-        for &volume in content.volumes.get(id as usize).into_iter().flatten() {
+        for &volume in self.content.volumes.get(id as usize).into_iter().flatten() {
             if self.volume_dirty.mark(volume, self.frame) {
                 self.marked[2] += 1;
             }
@@ -191,19 +189,20 @@ impl Fold {
     }
 
     fn mark_all(&mut self) {
-        let content = Arc::clone(&self.content);
-        let provinces = content.cells.provinces();
+        let provinces = self.content.cells.provinces();
+        let cells = self.content.cells.cells();
+        let volumes = self.content.winter.records.len();
         if self.provinces.len() != provinces {
             self.provinces = vec![None; provinces];
-            self.texels = vec![[0; 4]; content.cells.cells()];
-            self.unknown = vec![1; content.cells.cells()];
-            self.factors = vec![None; content.winter.records.len()];
-            for cell in 0..content.cells.cells() as u32 {
-                if !content.on_boundary[cell as usize] {
+            self.texels = vec![[0; 4]; cells];
+            self.unknown = vec![1; cells];
+            self.factors = vec![None; volumes];
+            for cell in 0..cells as u32 {
+                if !self.content.on_boundary[cell as usize] {
                     self.cell_dirty.mark(cell, self.frame);
                 }
             }
-            for volume in 0..content.winter.records.len() as u32 {
+            for volume in 0..volumes as u32 {
                 self.volume_dirty.mark(volume, self.frame);
             }
             self.built = None;
@@ -279,11 +278,9 @@ impl Fold {
     }
 
     fn settle_cell(&mut self, cell: usize) {
-        let content = Arc::clone(&self.content);
-        let provinces = &self.provinces;
-        let [snow, mud] = content.cells.cell_bytes(cell, |province| provinces.get(province as usize).copied().flatten().map_or([0; 2], |province| province.display));
+        let [snow, mud] = self.content.cells.cell_bytes(cell, |province| self.provinces.get(province as usize).copied().flatten().map_or([0; 2], |province| province.display));
         let complete = self.complete;
-        let unknown = content.cells.cell_unknown(cell, |province| complete || provinces.get(province as usize).is_some_and(Option::is_some));
+        let unknown = self.content.cells.cell_unknown(cell, |province| complete || self.provinces.get(province as usize).is_some_and(Option::is_some));
         self.set_cell(cell, [mud, snow, snow, mud], unknown);
     }
 
@@ -296,9 +293,7 @@ impl Fold {
     }
 
     fn settle_volume(&mut self, volume: usize) {
-        let content = Arc::clone(&self.content);
-        let provinces = &self.provinces;
-        let factor = map_snow::winter::snow_factor_with(&content.winter.records[volume], |province| provinces.get(province as usize).copied().flatten().and_then(|province| province.snow), content.winter.defines);
+        let factor = map_snow::winter::snow_factor_with(&self.content.winter.records[volume], |province| self.provinces.get(province as usize).copied().flatten().and_then(|province| province.snow), self.content.winter.defines);
         if self.factors[volume].map(f32::to_bits) != factor.map(f32::to_bits) {
             self.factors[volume] = factor;
             self.changed_volumes.push(volume as u32);
@@ -463,10 +458,56 @@ impl Fold {
             self.settle_edges(rows);
         }
         let mut dirty = std::mem::take(&mut self.cell_dirty);
-        let _ = dirty.settle(|cell| {
-            self.settle_cell(cell as usize);
-            Ok(())
-        });
+        if dirty.len() >= 4096 {
+            let mut cells: Vec<u32> = Vec::with_capacity(dirty.len());
+            let _ = dirty.settle(|cell| {
+                cells.push(cell);
+                Ok(())
+            });
+            let workers = std::thread::available_parallelism().map(std::num::NonZero::get).unwrap_or(2).clamp(2, 8);
+            let chunk = cells.len().div_ceil(workers);
+            let content = &*self.content;
+            let provinces = &self.provinces;
+            let complete = self.complete;
+            let texels = &self.texels;
+            let unknown_prev = &self.unknown;
+            let updates: Vec<Vec<(u32, [u8; 4], u8)>> = std::thread::scope(|scope| {
+                cells
+                    .chunks(chunk)
+                    .map(|part| {
+                        scope.spawn(move || {
+                            let mut changed = Vec::new();
+                            for &cell in part {
+                                let idx = cell as usize;
+                                let [snow, mud] = content.cells.cell_bytes(idx, |province| provinces.get(province as usize).copied().flatten().map_or([0; 2], |province| province.display));
+                                let unknown = content.cells.cell_unknown(idx, |province| complete || provinces.get(province as usize).is_some_and(Option::is_some));
+                                let texel = [mud, snow, snow, mud];
+                                if (texels[idx], unknown_prev[idx]) != (texel, unknown) {
+                                    changed.push((cell, texel, unknown));
+                                }
+                            }
+                            changed
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
+            for part in updates {
+                for (cell, texel, unknown) in part {
+                    let idx = cell as usize;
+                    self.texels[idx] = texel;
+                    self.unknown[idx] = unknown;
+                    self.changed_cells.push(cell);
+                }
+            }
+        } else {
+            let _ = dirty.settle(|cell| {
+                self.settle_cell(cell as usize);
+                Ok(())
+            });
+        }
         self.cell_dirty = dirty;
         let mut dirty = std::mem::take(&mut self.volume_dirty);
         let _ = dirty.settle(|volume| {

@@ -51,6 +51,29 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         Ok(Self::read_files(files(layers)?, terrain, &|_| None, names))
     }
 
+    pub fn load_detached_cached(
+        layers: &ResolvedLayers,
+        terrain_key: u64,
+        terrain: &dyn Fn(&str) -> Option<String>,
+    ) -> io::Result<Self> {
+        let key_bytes = terrain_key.to_le_bytes();
+        let cache_name = format!("unit_leaders_detached-{terrain_key:016x}");
+        let cached = layers.product("unit leaders detached", 1, &key_bytes, |layers| {
+            layers.cached_content("key-names", &cache_name, 1, |layers| {
+                let loaded = Self::load_detached(layers, terrain)?;
+                Ok((loaded.traits, loaded.skills))
+            })
+        })?;
+        let (traits, skills) = cached.as_ref().clone();
+        Ok(Self {
+            traits,
+            skills,
+            misreads: Vec::new(),
+            files: Vec::new(),
+            names: Arc::default(),
+        })
+    }
+
     pub fn load_detached(
         layers: &ResolvedLayers,
         terrain: &dyn Fn(&str) -> Option<String>,

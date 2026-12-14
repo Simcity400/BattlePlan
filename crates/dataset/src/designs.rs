@@ -784,26 +784,31 @@ impl Designs {
         Design { name, art, category }
     }
 
-    fn raw_fingerprint(
+    #[allow(clippy::too_many_arguments)]
+    fn raw_fingerprint_fast<'a>(
         &self,
-        at: &Hour<'_>,
+        definitions: &In<'a>,
+        lexical: &In<'a>,
         holders: &Holders,
-        variant: u64,
-        designer_hashes: &FastMap<u32, [u8; 16]>,
-        owner_hashes: &FastMap<(u32, u32), [u8; 16]>,
+        slot: Option<u32>,
+        links_map: Option<&FastMap<u32, u32>>,
+        designer_map: &FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])>,
+        owner_map: &FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])>,
+        token_bytes: &mut FastMap<u32, Option<&'a [u8]>>,
     ) -> Option<(u128, u32, Option<(Option<u32>, Option<u32>)>)> {
-        let definitions = self.input(at, DEFINITIONS);
-        let lexical = self.input(at, LEXICAL);
-        let links = self.input(at, LINKS);
-        if !definitions.complete() || !lexical.complete() || !links.complete() {
+        let links_map = links_map?;
+        if !definitions.complete() || !lexical.complete() {
             return None;
         }
-        let slot = definitions.find(u128::from(variant))?;
+        let slot = slot?;
         let variant_cols = self.variant;
         let number = |field: usize| definitions.number(variant_cols[field], slot).unwrap_or(0);
         let bytes = |field: usize| definitions.text(variant_cols[field], slot).unwrap_or_default();
         let token = number(0) as u32;
-        let equip_bytes = lexical.find(u128::from(token)).and_then(|s| lexical.text(self.literal, s)).filter(|b| !b.is_empty())?;
+        let equip_bytes = *token_bytes
+            .entry(token)
+            .or_insert_with(|| lexical.find(u128::from(token)).and_then(|s| lexical.text(self.literal, s)).filter(|b| !b.is_empty()));
+        let equip_bytes = equip_bytes?;
         let creator = number(1) as u32;
         let origin = number(2) as u32;
         let append = number(3) != 0;
@@ -817,7 +822,7 @@ impl Designs {
             if (raw as i32) <= 0 {
                 Some(None)
             } else {
-                links.find(u128::from(raw)).and_then(|s| links.number(self.link, s)).and_then(|s| u32::try_from(s).ok()).map(Some)
+                links_map.get(&raw).copied().map(Some)
             }
         };
         let slot_a = resolve_slot(creator)?;
@@ -871,14 +876,145 @@ impl Designs {
             feed!(1u8);
             let pool = kind == 1 && icon == b".";
             if pool {
-                feed!(designer_hashes.get(&creator)?);
+                feed!(&designer_map.get(&creator)?.2);
             }
-            feed!(owner_hashes.get(&(creator, origin))?);
+            feed!(&owner_map.get(&(creator, origin))?.2);
         } else {
             feed!(0u8);
         }
         let fp = (u128::from(h1.finish()) << 64) | u128::from(h2.finish());
         Some((fp, token, slots))
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn query_fast(
+        &self,
+        at: &Hour<'_>,
+        definitions: &In<'_>,
+        holders: &Holders,
+        variant: u64,
+        slot: Option<u32>,
+        links_map: Option<&FastMap<u32, u32>>,
+        designer_map: &FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])>,
+        owner_map: &FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])>,
+        token_local: &mut FastMap<u32, Result<String, String>>,
+        naming_tag_local: &mut FastMap<(u32, u32), Result<Option<String>, String>>,
+    ) -> (DesignQuery, Option<u32>, Option<(Option<u32>, Option<u32>)>, Option<u32>, Option<(u32, u32)>) {
+        if !definitions.complete() {
+            return (DesignQuery::Missing(definitions.refusal()), None, None, None, None);
+        }
+        let Some(slot) = slot else {
+            return (DesignQuery::Missing(NOT_NAMED.to_owned()), None, None, None, None);
+        };
+        let variant_cols = self.variant;
+        let number = |field: usize| definitions.number(variant_cols[field], slot).unwrap_or(0);
+        let bytes = |field: usize| definitions.text(variant_cols[field], slot).unwrap_or_default();
+        let token = number(0) as u32;
+        let creator = number(1) as u32;
+        let origin = number(2) as u32;
+        let equipment = token_local.entry(token).or_insert_with(|| self.token_cached(at, token)).clone();
+        let own = bytes(4);
+        let name = 'name: {
+            let base = if own.is_empty() {
+                let token_str = match &equipment {
+                    Ok(t) => t.clone(),
+                    Err(why) => break 'name NameQuery::Failed(why.clone()),
+                };
+                let tag_res = naming_tag_local.entry((creator, origin)).or_insert_with(|| match links_map {
+                    Some(map) => match naming_country(creator, origin) {
+                        NamingCountry::Origin(raw) => {
+                            let canonical = map.get(&raw).copied().ok_or_else(|| "This country is not known at this hour".to_owned())?;
+                            tag_of(holders, canonical).map(Some)
+                        }
+                        NamingCountry::Creator(0) => Ok(None),
+                        NamingCountry::Creator(raw) => {
+                            let canonical = map.get(&raw).copied().ok_or_else(|| "This country is not known at this hour".to_owned())?;
+                            let originals = self.originals.as_ref().as_ref().map_err(Clone::clone)?;
+                            match originals.get(&canonical) {
+                                Some(tag) if !tag.is_empty() => std::str::from_utf8(tag)
+                                    .map(|tag| Some(tag.to_owned()))
+                                    .map_err(|_| "The equipment creator's original tag is not UTF-8".to_owned()),
+                                Some(_) => tag_of(holders, canonical).map(Some),
+                                None => Err(format!("Country appearance lacks the equipment creator's row (country slot {canonical})")),
+                            }
+                        }
+                    },
+                    None => self.naming_tag(at, holders, creator, origin),
+                });
+                match tag_res {
+                    Ok(tag) => Base::Localised { tag: tag.clone(), token: token_str },
+                    Err(why) => break 'name NameQuery::Failed(why.clone()),
+                }
+            } else {
+                match std::str::from_utf8(own) {
+                    Ok(own) => Base::Own(own.to_owned()),
+                    Err(_) => break 'name NameQuery::Failed("The design's own name is not UTF-8".to_owned()),
+                }
+            };
+            let Ok(suffix) = std::str::from_utf8(bytes(5)) else {
+                break 'name NameQuery::Failed("The design's variant name is not UTF-8".to_owned());
+            };
+            NameQuery::Made { base, append: number(3) != 0, suffix: suffix.to_owned() }
+        };
+        let resolve_slot = |raw: u32| -> Result<Option<u32>, ()> {
+            if (raw as i32) <= 0 {
+                Ok(None)
+            } else if let Some(map) = links_map {
+                map.get(&raw).copied().map(Some).ok_or(())
+            } else {
+                Err(())
+            }
+        };
+        let slots = match (resolve_slot(creator), resolve_slot(origin)) {
+            (Ok(a), Ok(b)) => Some((a, b)),
+            _ => None,
+        };
+        let active = number(6) as u8;
+        let kind = number(7) as u32;
+        let icon = bytes(8);
+        let flags = number(9) as u64;
+        let entry = variant_icons::recorded_icon(variant, active, kind, icon);
+        let (picture, designer_id, owner_id) = match equipment {
+            Err(why) => (Picked::Unasked { why, entry }, None, None),
+            Ok(equipment) => match self.facts.as_ref() {
+                Ok(_) => {
+                    let pool = entry == RecordedIcon::Pool;
+                    let (designer, designer_id) = if pool {
+                        let d = designer_map
+                            .get(&creator)
+                            .map(|(v, _, _)| v.clone())
+                            .unwrap_or_else(|| self.definitions.design_cache().designer_for(&self.facts, creator));
+                        (d, Some(creator))
+                    } else {
+                        (Ok(None), None)
+                    };
+                    let owner_key_id = (creator, origin);
+                    let owner = owner_map
+                        .get(&owner_key_id)
+                        .map(|(v, _, _)| v.clone())
+                        .unwrap_or_else(|| self.definitions.design_cache().owner_for(&self.facts, creator, origin));
+                    let query = VariantIconQuery {
+                        equipment,
+                        entry,
+                        capital: flags & variant_icons::CAPITAL_FLAG != 0,
+                        designer,
+                        owner,
+                    };
+                    (Picked::Asked(Box::new(query)), designer_id, Some(owner_key_id))
+                }
+                Err(_) => (
+                    Picked::Unpictured {
+                        why: "Equipment icons are not known at this hour".to_owned(),
+                        entry,
+                        equipment,
+                        capital: flags & variant_icons::CAPITAL_FLAG != 0,
+                    },
+                    None,
+                    None,
+                ),
+            },
+        };
+        (DesignQuery::Read { name, picture }, Some(token), slots, designer_id, owner_id)
     }
 
     pub fn design_batch(&mut self, at: &Hour<'_>, holders: &Holders, variants: &[u64]) -> Vec<Design> {
@@ -887,17 +1023,38 @@ impl Designs {
         }
         let missing: Vec<u64> = variants.iter().copied().filter(|v| !self.memo.contains_key(v)).collect();
         if !missing.is_empty() {
-            // Pre-populate designer_cache and owner_cache for the small set of unique (creator, origin)
-            // pairs before spawning workers so workers do zero contended write locks on SharedDesignCache.
+            // Snapshot links, variant slots, designer_cache, and owner_cache ONCE before spawning
+            // workers so workers do zero contended locks and zero repeated table finds.
             let defs = self.input(at, DEFINITIONS);
+            let lexical = self.input(at, LEXICAL);
+            let links = self.input(at, LINKS);
+            let links_map: Option<FastMap<u32, u32>> = if links.complete() {
+                let rows = links.rows();
+                let mut map = HashMap::with_capacity_and_hasher(rows.len(), FastHash);
+                for (slot, key) in rows {
+                    if let (Ok(raw), Some(canon)) = (u32::try_from(key), links.number(self.link, slot).and_then(|n| u32::try_from(n).ok())) {
+                        map.insert(raw, canon);
+                    }
+                }
+                Some(map)
+            } else {
+                None
+            };
+            let defs_complete = defs.complete();
+            let missing_slots: Vec<(u64, Option<u32>)> = if defs_complete {
+                missing.iter().map(|&v| (v, defs.find(u128::from(v)))).collect()
+            } else {
+                missing.iter().map(|&v| (v, None)).collect()
+            };
             let cache = self.definitions.design_cache();
-            let mut designer_hashes: FastMap<u32, [u8; 16]> = HashMap::with_hasher(FastHash);
-            let mut owner_hashes: FastMap<(u32, u32), [u8; 16]> = HashMap::with_hasher(FastHash);
+            let mut designer_map: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
+            let mut owner_map: FastMap<(u32, u32), (Result<Option<IconOwner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
+            let has_fast;
             if self.facts.is_ok() {
                 let mut creators = HashSet::with_hasher(FastHash);
                 let mut pairs = HashSet::with_hasher(FastHash);
-                for &v in &missing {
-                    if let Some(slot) = defs.find(u128::from(v)) {
+                for &(_, slot_opt) in &missing_slots {
+                    if let Some(slot) = slot_opt {
                         let creator = defs.number(self.variant[1], slot).unwrap_or(0) as u32;
                         let origin = defs.number(self.variant[2], slot).unwrap_or(0) as u32;
                         if creators.insert(creator) {
@@ -909,50 +1066,78 @@ impl Designs {
                     }
                 }
                 let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                has_fast = guard.matches_names(&self.names) && !guard.fast_resolved.is_empty();
                 if guard.matches_facts(&self.facts) {
-                    for (&creator, (d, _)) in &guard.designer_cache {
-                        designer_hashes.insert(creator, query_digest(d));
+                    designer_map.reserve(guard.designer_cache.len());
+                    for (&creator, (d, k)) in &guard.designer_cache {
+                        designer_map.insert(creator, (d.clone(), k.clone(), query_digest(d)));
                     }
-                    for (&pair, (o, _)) in &guard.owner_cache {
-                        owner_hashes.insert(pair, query_digest(o));
+                    owner_map.reserve(guard.owner_cache.len());
+                    for (&pair, (o, k)) in &guard.owner_cache {
+                        owner_map.insert(pair, (o.clone(), k.clone(), query_digest(o)));
                     }
                 }
+            } else {
+                let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                has_fast = guard.matches_names(&self.names) && !guard.fast_resolved.is_empty();
             }
             use rayon::prelude::*;
-            let chunk = missing.len().div_ceil(12).max(64);
+            let chunk = missing_slots.len().div_ceil(12).max(64);
             let this: &Self = self;
-            let designer_hashes_ref = &designer_hashes;
-            let owner_hashes_ref = &owner_hashes;
+            let links_map_ref = links_map.as_ref();
+            let designer_map_ref = &designer_map;
+            let owner_map_ref = &owner_map;
             type BatchItem = (u64, Option<DesignQuery>, Option<u128>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
-            let chunks_out: Vec<(Vec<BatchItem>, Vec<(NameQuery, TextValue)>, Vec<(String, Result<Option<Category>, String>)>)> = missing
+            let chunks_out: Vec<(Vec<BatchItem>, Vec<(NameQuery, TextValue)>, Vec<(String, Result<Option<Category>, String>)>)> = missing_slots
                 .par_chunks(chunk)
                 .map(|slice| {
                     let cache = this.definitions.design_cache();
                     let mut out = Vec::with_capacity(slice.len());
-                    let mut slow_variants: Vec<(u64, Option<u128>)> = Vec::new();
-                    {
+                    let mut slow_variants: Vec<(u64, Option<u32>, Option<u128>)> = Vec::new();
+                    let mut token_bytes_local: FastMap<u32, Option<&[u8]>> = HashMap::with_hasher(FastHash);
+                    if has_fast {
                         let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let names_ok = guard.matches_names(&this.names);
-                        let has_fast = names_ok && !guard.fast_resolved.is_empty();
-                        for &variant in slice {
-                            let fp_info = this.raw_fingerprint(at, holders, variant, designer_hashes_ref, owner_hashes_ref);
-                            if has_fast
+                        let fast_ok = guard.matches_names(&this.names) && !guard.fast_resolved.is_empty();
+                        for &(variant, slot) in slice {
+                            let fp_info = this.raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_map_ref, owner_map_ref, &mut token_bytes_local);
+                            if fast_ok
                                 && let Some((fp, token, slots)) = fp_info
                                 && let Some((hit, digest)) = guard.fast_resolved.get(&(variant, fp))
                             {
                                 out.push((variant, None, None, Arc::clone(hit), *digest, Some(token), slots));
                             } else {
-                                slow_variants.push((variant, fp_info.map(|(fp, ..)| fp)));
+                                slow_variants.push((variant, slot, fp_info.map(|(fp, ..)| fp)));
                             }
+                        }
+                    } else {
+                        slow_variants.reserve(slice.len());
+                        for &(variant, slot) in slice {
+                            let fp_opt = this
+                                .raw_fingerprint_fast(&defs, &lexical, holders, slot, links_map_ref, designer_map_ref, owner_map_ref, &mut token_bytes_local)
+                                .map(|(fp, ..)| fp);
+                            slow_variants.push((variant, slot, fp_opt));
                         }
                     }
                     if slow_variants.is_empty() {
                         return (out, Vec::new(), Vec::new());
                     }
+                    let mut token_local: FastMap<u32, Result<String, String>> = HashMap::with_hasher(FastHash);
+                    let mut naming_tag_local: FastMap<(u32, u32), Result<Option<String>, String>> = HashMap::with_hasher(FastHash);
                     let queries: Vec<_> = slow_variants
                         .into_iter()
-                        .map(|(variant, fp_opt)| {
-                            let (query, token, slots, designer_id, owner_id) = this.query(at, holders, variant);
+                        .map(|(variant, slot, fp_opt)| {
+                            let (query, token, slots, designer_id, owner_id) = this.query_fast(
+                                at,
+                                &defs,
+                                holders,
+                                variant,
+                                slot,
+                                links_map_ref,
+                                designer_map_ref,
+                                owner_map_ref,
+                                &mut token_local,
+                                &mut naming_tag_local,
+                            );
                             let digest = query_digest(&query);
                             (variant, fp_opt, query, digest, token, slots, designer_id, owner_id)
                         })
@@ -998,8 +1183,18 @@ impl Designs {
                             continue;
                         }
                         let design = this.resolve_design_with_locals(&query, &mut name_local, &mut cat_local);
-                        let designer_k = designer_id.and_then(|id| cache.designer_key_for(&this.facts, id));
-                        let owner_k = owner_id.and_then(|id| cache.owner_key_for(&this.facts, id));
+                        let designer_k = designer_id.and_then(|id| {
+                            designer_map_ref
+                                .get(&id)
+                                .map(|(_, k, _)| k.clone())
+                                .or_else(|| cache.designer_key_for(&this.facts, id))
+                        });
+                        let owner_k = owner_id.and_then(|id| {
+                            owner_map_ref
+                                .get(&id)
+                                .map(|(_, k, _)| k.clone())
+                                .or_else(|| cache.owner_key_for(&this.facts, id))
+                        });
                         let shared = SharedKey::new(query.key_with(designer_k, owner_k));
                         let entry = Arc::new(ResolvedDesign { design, shared });
                         query_local.insert(query.clone(), Arc::clone(&entry));

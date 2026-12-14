@@ -165,19 +165,72 @@ impl Table {
 
     pub fn from_mirror(mirror: &Mirror, shape: &Shape) -> Self {
         let slots = mirror.slots();
-        let mut table = Self {
-            live: vec![false; slots],
-            keys: vec![0; slots],
-            standing: Standing::of(mirror),
-            numbers: shape.numbers.iter().map(|&column| (column, vec![0; slots], vec![UNRECORDED; slots])).collect(),
-            lists: shape.lists.iter().map(|&(column, first)| (column, first, vec![Box::default(); slots], vec![UNRECORDED; slots])).collect(),
-            texts: shape.texts.iter().map(|&column| (column, vec![0; slots], vec![UNRECORDED; slots])).collect(),
-            ..Self::default()
-        };
+        let mut live = vec![false; slots];
+        let mut keys = vec![0u128; slots];
+        let mut live_slots: Vec<u32> = Vec::new();
         for slot in mirror.rows() {
-            table.put(mirror, slot, mirror.key(slot).unwrap_or(0));
+            let at = slot as usize;
+            if at < slots {
+                live[at] = true;
+                keys[at] = mirror.key(slot).unwrap_or(0);
+                live_slots.push(slot);
+            }
         }
-        table
+        let numbers = shape
+            .numbers
+            .iter()
+            .map(|&column| {
+                let mut values = vec![0u64; slots];
+                let mut states = vec![UNRECORDED; slots];
+                let col = mirror.resolve(column);
+                for &slot in &live_slots {
+                    let at = slot as usize;
+                    (values[at], states[at]) = split(col.bits(slot));
+                }
+                (column, values, states)
+            })
+            .collect();
+        let lists = shape
+            .lists
+            .iter()
+            .map(|&(column, first)| {
+                let mut values = vec![Box::default(); slots];
+                let mut states = vec![UNRECORDED; slots];
+                let col = mirror.resolve(column);
+                for &slot in &live_slots {
+                    let at = slot as usize;
+                    (values[at], states[at]) = kept(col.list(slot), first);
+                }
+                (column, first, values, states)
+            })
+            .collect();
+        let texts = shape
+            .texts
+            .iter()
+            .map(|&column| {
+                let mut values = vec![0u32; slots];
+                let mut states = vec![UNRECORDED; slots];
+                let col = mirror.resolve(column);
+                for &slot in &live_slots {
+                    let at = slot as usize;
+                    (values[at], states[at]) = match col.bits(slot) {
+                        Cell::Value(id) => named(mirror.string(id as u32), id as u32),
+                        Cell::Missing => (0, MISSING),
+                        Cell::Unrecorded => (0, UNRECORDED),
+                    };
+                }
+                (column, values, states)
+            })
+            .collect();
+        Self {
+            standing: Standing::of(mirror),
+            live,
+            keys,
+            index: OnceLock::new(),
+            numbers,
+            lists,
+            texts,
+        }
     }
 
     fn grow(&mut self, slot: usize) {
@@ -197,26 +250,6 @@ impl Table {
                 values.resize(slots, 0);
                 states.resize(slots, UNRECORDED);
             }
-        }
-    }
-
-    fn put(&mut self, mirror: &Mirror, slot: u32, key: u128) {
-        let at = slot as usize;
-        self.grow(at);
-        self.live[at] = true;
-        self.keys[at] = key;
-        for (column, values, states) in &mut self.numbers {
-            (values[at], states[at]) = split(mirror.cell(*column, slot));
-        }
-        for (column, first, values, states) in &mut self.lists {
-            (values[at], states[at]) = kept(mirror.list_cell(*column, slot), *first);
-        }
-        for (column, values, states) in &mut self.texts {
-            (values[at], states[at]) = match mirror.cell(*column, slot) {
-                Cell::Value(id) => named(mirror.string(id as u32), id as u32),
-                Cell::Missing => (0, MISSING),
-                Cell::Unrecorded => (0, UNRECORDED),
-            };
         }
     }
 
@@ -428,15 +461,46 @@ pub struct Tables {
 
 impl Tables {
     pub fn from_mirrors(mirrors: &Mirrors, shapes: &[Shape]) -> Self {
+        let present: Vec<(&Mirror, &Shape)> = shapes
+            .iter()
+            .filter_map(|shape| mirrors.get(shape.table).map(|mirror| (mirror, shape)))
+            .collect();
+        let total_slots: usize = present.iter().map(|(m, _)| m.slots()).sum();
         let mut tables = Self::default();
-        for shape in shapes {
-            if let Some(mirror) = mirrors.get(shape.table) {
-                let at = shape.table.index();
-                if tables.tables.len() <= at {
-                    tables.tables.resize_with(at + 1, || None);
+        if let Some(max_idx) = present.iter().map(|(_, s)| s.table.index()).max() {
+            tables.tables.resize_with(max_idx + 1, || None);
+        }
+        if present.len() >= 2 && total_slots >= 4096 {
+            let workers = job_priority::usable_processors().min(8).min(present.len());
+            if workers > 1 {
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let present_ref = &present;
+                let built: Vec<Vec<(usize, Table)>> = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for _ in 0..workers {
+                        let next = &next;
+                        handles.push(job_priority::spawn_in(scope, move || {
+                            let mut out = Vec::new();
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(&(mirror, shape)) = present_ref.get(i) else { break };
+                                out.push((shape.table.index(), Table::from_mirror(mirror, shape)));
+                            }
+                            out
+                        }));
+                    }
+                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                });
+                for chunk in built {
+                    for (at, table) in chunk {
+                        tables.tables[at] = Some(table);
+                    }
                 }
-                tables.tables[at] = Some(Table::from_mirror(mirror, shape));
+                return tables;
             }
+        }
+        for (mirror, shape) in present {
+            tables.tables[shape.table.index()] = Some(Table::from_mirror(mirror, shape));
         }
         tables
     }

@@ -5,7 +5,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_parser::{crt::{Scanned, scan_i32}, fields::invalid, parser::Item};
 use content_reader_script::{modifiers, native::{self, Shape}};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TerrainCategory {
     pub name: Vec<u8>,
     pub control_weight: Option<i32>,
@@ -30,7 +30,7 @@ impl TerrainCategory {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TerrainAdjuster {
     pub movement: i64,
     pub attack: i64,
@@ -53,7 +53,7 @@ impl TerrainAdjuster {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TerrainType {
     pub name: String,
     pub category: Option<usize>,
@@ -62,7 +62,7 @@ pub struct TerrainType {
     pub spawn_city: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TerrainDefinitions {
     pub categories: Vec<TerrainCategory>,
     pub palette: BTreeMap<u8, TerrainType>,
@@ -517,7 +517,10 @@ pub fn definition_paths(
 }
 
 pub fn read_definitions(layers: &ResolvedLayers) -> io::Result<TerrainDefinitions> {
-    layers.retained_product("terrain database", 1, &[], read_terrain_definitions)
+    layers
+        .product("terrain definitions", 1, &[], |layers| {
+            layers.cached_content("key-names", "terrain_definitions", 1, read_terrain_definitions)
+        })
         .map(|definitions| definitions.as_ref().clone())
 }
 

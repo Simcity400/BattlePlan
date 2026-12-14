@@ -429,7 +429,38 @@ impl Mirror {
     }
 
     #[expect(clippy::too_many_arguments, reason = "the table's kinds, its answers at the hour, what each lane move touched, the span and the shared text and mark tables are one step")]
+    pub(crate) fn step_shared(
+        &self,
+        kinds: &[Kind],
+        alive: &AliveAt<'_>,
+        columns: &[ColumnAt<'_>],
+        touched: &Touched<'_>,
+        from: Hour,
+        hour: Hour,
+        names: &std::sync::Mutex<Names>,
+        marks: &mut Marks,
+    ) -> io::Result<(Changes, Visited)> {
+        self.step_with(kinds, alive, columns, touched, from, hour, marks, |f| {
+            let mut guard = names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            f(&mut guard)
+        })
+    }
+
     pub(crate) fn step(&self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], touched: &Touched<'_>, from: Hour, hour: Hour, names: &mut Names, marks: &mut Marks) -> io::Result<(Changes, Visited)> {
+        self.step_with(kinds, alive, columns, touched, from, hour, marks, |f| f(names))
+    }
+
+    fn step_with(
+        &self,
+        kinds: &[Kind],
+        alive: &AliveAt<'_>,
+        columns: &[ColumnAt<'_>],
+        touched: &Touched<'_>,
+        from: Hour,
+        hour: Hour,
+        marks: &mut Marks,
+        mut with_names: impl FnMut(&mut dyn FnMut(&mut Names) -> io::Result<()>) -> io::Result<()>,
+    ) -> io::Result<(Changes, Visited)> {
         let mut made = Changes::made(self.table, hour);
         let mut visited = Visited { held: self.live.count() as u64, ..Visited::default() };
         if !matches!(alive.standing, Standing::Complete) {
@@ -482,11 +513,50 @@ impl Mirror {
         for ((column, answer), touched) in self.columns.iter().zip(columns).zip(&touched.columns) {
             let shape = shape(kinds.get(column.index).copied());
             let mut written = Written::made(column.index, kinds.get(column.index).copied().unwrap_or(Kind::U64));
+            if shape == Shape::Text {
+                with_names(&mut |names: &mut Names| {
+                    let mut put = |ordinal: u32, compare: bool| -> io::Result<()> {
+                        visited.cells += 1;
+                        let cell = answer.values.at(ordinal);
+                        let value = match &cell {
+                            Read::Value(Scalar::Bytes(bytes)) => Value::Text(names.id(bytes)),
+                            Read::Value(scalar) => Value::Number(bits(scalar)),
+                            Read::Missing(_) => Value::Missing,
+                            Read::Unrecorded | Read::Absent => Value::Unrecorded,
+                        };
+                        if !(compare && column.holds(ordinal as usize, &value)) {
+                            written.put(ordinal, value)?;
+                        }
+                        Ok(())
+                    };
+                    for &(ordinal, _) in &marks.rows {
+                        put(ordinal, false)?;
+                    }
+                    let live = |ordinal: u32| alive.keys.born(ordinal).is_some() && !marks.marked(ordinal);
+                    match touched {
+                        Some(ordinals) => {
+                            let mut seen: Vec<u32> = ordinals.iter().copied().filter(|&ordinal| live(ordinal)).collect();
+                            seen.sort_unstable();
+                            seen.dedup();
+                            for ordinal in seen {
+                                put(ordinal, true)?;
+                            }
+                        }
+                        None => {
+                            for ordinal in (0..alive.keys.ordinals() as u32).filter(|&ordinal| live(ordinal)) {
+                                put(ordinal, true)?;
+                            }
+                        }
+                    }
+                    write_column(&mut made, written.clone(), shape, names);
+                    Ok(())
+                })?;
+                continue;
+            }
             let mut put = |ordinal: u32, compare: bool| -> io::Result<()> {
                 visited.cells += 1;
                 let cell = answer.values.at(ordinal);
                 let value = match (&cell, shape) {
-                    (Read::Value(Scalar::Bytes(bytes)), Shape::Text) => Value::Text(names.id(bytes)),
                     (Read::Value(Scalar::Bytes(bytes)), Shape::List) => Value::List(&bytes[..]),
                     (Read::Value(Scalar::Bytes(_)), Shape::Number) => Value::Unrecorded,
                     (Read::Value(_), Shape::List) => Value::List(&[]),
@@ -518,7 +588,7 @@ impl Mirror {
                     }
                 }
             }
-            write_column(&mut made, written, shape, names);
+            made.written(written);
         }
         Ok((made, visited))
     }

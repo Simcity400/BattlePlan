@@ -524,8 +524,22 @@ impl Decoded {
         loaded(from, &self.leaders, || {
             let layers = from.layers()?;
             let terrain = self.terrains(from).ok();
+            let terrain_key = {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                if let Some(t) = terrain {
+                    1u8.hash(&mut h);
+                    t.categories.len().hash(&mut h);
+                    for c in &t.categories {
+                        c.name.hash(&mut h);
+                    }
+                } else {
+                    0u8.hash(&mut h);
+                }
+                h.finish()
+            };
             let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
-            scripted(from, || Leaders::<String>::load_detached(&layers, &terrain))?
+            scripted(from, || Leaders::<String>::load_detached_cached(&layers, terrain_key, &terrain))?
                 .map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
         })
     }

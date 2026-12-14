@@ -730,6 +730,10 @@ impl Mirror {
         self.live.0.len() * 64
     }
 
+    pub(crate) fn columns_count(&self) -> usize {
+        self.columns.len()
+    }
+
     #[inline]
     pub fn live(&self, slot: u32) -> bool {
         #[cfg(any(test, feature = "test-support"))]

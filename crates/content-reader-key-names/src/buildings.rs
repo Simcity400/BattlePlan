@@ -792,13 +792,15 @@ fn resolve(buildings: &mut Buildings) {
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
     let direct = layers.product("building types direct", 1, &[], |layers| {
-        if !layers.paths()?.any(is_building_file) {
-            return Err(invalid("no common/buildings file declares any building"));
-        }
-        match read_with_opt(layers, None) {
-            Ok(buildings) => Ok(Some(buildings)),
-            Err(_) => Ok(None),
-        }
+        layers.cached_content("key-names", "buildings_direct", 1, |layers| {
+            if !layers.paths()?.any(is_building_file) {
+                return Err(invalid("no common/buildings file declares any building"));
+            }
+            match read_with_opt(layers, None) {
+                Ok(buildings) => Ok(Some(buildings)),
+                Err(_) => Ok(None),
+            }
+        })
     })?;
     if let Some(buildings) = direct.as_ref() {
         return Ok(buildings.clone());

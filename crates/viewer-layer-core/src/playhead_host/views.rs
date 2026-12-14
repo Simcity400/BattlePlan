@@ -617,6 +617,12 @@ impl Kept {
         self.view_with_failure(table, columns, mirror, order, made).0
     }
 
+    fn needs_build(&self, columns: u64) -> bool {
+        let Some(at) = self.set(columns) else { return false };
+        let held = lock(&self.views[at].made);
+        held.built.as_ref().is_none_or(|(stamp, _)| *stamp != held.stamp)
+    }
+
     fn view_with_failure(&self, table: usize, columns: u64, mirror: Option<&Mirror>, order: &mut Vec<(u128, u32)>, made: &mut Made) -> (SharedView, Option<view::HeadFailure>) {
         let Some(at) = self.set(columns) else { return (not_declared(TableId::ALL[table]), None) };
         let set = &self.views[at];
@@ -2004,10 +2010,77 @@ impl RowsAt<'_> {
 }
 
 fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[usize], (hour, branch, epoch): (Hour, BranchId, u64), republishing: bool) {
+    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     let (mut order, mut made) = (Vec::new(), Made::default());
     let mut readers = lock(&shared.readers);
     let mut published = false;
     let rows_at = |table| if table == SCRIPT_VALUES.index() { RowsAt::Exact(&shared.script_values, hour, epoch) } else { RowsAt::Mirror(mirrors.get(TableId::ALL[table])) };
+    let is_written_fn = |table: usize| matches!(shared.written[table], playhead::pages::TableWritten::Written);
+    let mut to_build: Vec<(usize, u64)> = Vec::new();
+    for &place in places {
+        let Some(reading) = readers.get(place).filter(|reading| reading.open) else { continue };
+        let same_head = reading.stands() == Some((hour, epoch)) && reading.frame().is_some_and(|frame| frame.branch == branch);
+        if republishing && same_head && !reading.keys_moved() {
+            continue;
+        }
+        let home = |&(table, columns): &(usize, u64)| !is_written_fn(table) || kept[table].as_ref().is_some_and(|kept| rows_at(table).ready(kept, columns, hour));
+        let ready = reading
+            .tables
+            .iter()
+            .copied()
+            .chain(reading.keyed.iter().map(|keyed| (keyed.table, u64::MAX)))
+            .all(|set| home(&set));
+        if !ready {
+            continue;
+        }
+        for &(table, columns) in &reading.tables {
+            if table != SCRIPT_VALUES.index()
+                && is_written_fn(table)
+                && kept[table].as_ref().is_some_and(|k| k.needs_build(columns))
+            {
+                to_build.push((table, columns));
+            }
+        }
+    }
+    to_build.sort_unstable();
+    to_build.dedup();
+    let prebuilt_count = to_build.len();
+    if to_build.len() >= 4 {
+        to_build.sort_unstable_by(|a, b| {
+            let sa = mirrors.get(TableId::ALL[a.0]).map_or(0, Mirror::slots);
+            let sb = mirrors.get(TableId::ALL[b.0]).map_or(0, Mirror::slots);
+            sb.cmp(&sa)
+        });
+        let workers = job_priority::usable_processors().min(12).min(to_build.len());
+        if workers > 1 {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let work_ref = &to_build;
+            let origin = made.origin;
+            let merged: Vec<Made> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    let next = &next;
+                    handles.push(job_priority::spawn_in(scope, move || {
+                        let mut local_order = Vec::new();
+                        let mut local_made = Made::since(origin);
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(table, columns)) = work_ref.get(i) else { break };
+                            if let Some(kept_table) = kept[table].as_ref() {
+                                let _ = kept_table.view_with_failure(table, columns, mirrors.get(TableId::ALL[table]), &mut local_order, &mut local_made);
+                            }
+                        }
+                        local_made
+                    }));
+                }
+                handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+            for local in merged {
+                made.merge(local);
+            }
+        }
+    }
+    let prof_t1 = prof_t0.map(|_| Instant::now());
     for &place in places {
         let Some(reading) = readers.get(place).filter(|reading| reading.open) else { continue };
         let same_head = reading.stands() == Some((hour, epoch)) && reading.frame().is_some_and(|frame| frame.branch == branch);
@@ -2142,6 +2215,20 @@ fn publish(shared: &Shared, kept: &[Option<Kept>], mirrors: &Mirrors, places: &[
         }
     }
     drop(readers);
+    if let (Some(t0), Some(t1)) = (prof_t0, prof_t1) {
+        let total = t0.elapsed().as_secs_f64() * 1000.0;
+        if total >= 5.0 {
+            eprintln!(
+                "[PROF publish] {:.1}ms (par={:.1} rest={:.1}) prebuilt={} places={} h={}",
+                total,
+                t1.duration_since(t0).as_secs_f64() * 1000.0,
+                t1.elapsed().as_secs_f64() * 1000.0,
+                prebuilt_count,
+                places.len(),
+                hour,
+            );
+        }
+    }
     shared.made.notify_all();
     if published {
         if let Some(entry) = shared.origin.entry() {

@@ -203,7 +203,7 @@ fn nothing() -> Arc<Placements> {
     Arc::new(Placements { generation: next_generation(), ..Placements::default() })
 }
 
-const PLACERS: usize = 2;
+const PLACERS: usize = 6;
 
 struct Placing {
     slot: u32,
@@ -767,7 +767,8 @@ impl Model {
             return Vec::new();
         }
         self.kept_marks = 0;
-        let jobs: Vec<Placing> = std::mem::take(&mut self.places).into_iter().filter_map(|slot| self.placing(slot)).collect();
+        let mut jobs: Vec<Placing> = std::mem::take(&mut self.places).into_iter().filter_map(|slot| self.placing(slot)).collect();
+        jobs.sort_unstable_by(|a, b| b.members.len().cmp(&a.members.len()));
         let mut times = Vec::with_capacity(jobs.len());
         for done in placers.place(&*self.content, jobs) {
             times.push(done.ns);

@@ -2815,16 +2815,46 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn settle_makers(&mut self) -> io::Result<bool> {
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         self.step_makers(false)?;
+        let prof_t1 = prof_t0.map(|_| Instant::now());
         self.doing.set(Doing::WHOLE);
         self.post_makers();
         self.views.made();
+        let prof_t2 = prof_t0.map(|_| Instant::now());
+        let mut slow_layers: Vec<(&'static str, f64)> = Vec::new();
         if let Some(mirrors) = self.mirrors.as_deref().filter(|_| !self.superseded) {
+            let mut joins = vec![false; self.layers.len()];
             for at in 0..self.layers.len() {
                 if self.reads[at].is_ok() && self.ready[at] {
+                    let t_l = prof_t0.map(|_| Instant::now());
                     let (before, rest) = self.layers.split_at_mut(at);
-                    rest[0].settle_with(mirrors, &Upstream::new(before), Settling::Whole)?;
+                    let upstream = Upstream::new(before);
+                    joins[at] = rest[0].ask(mirrors, &upstream)? || self.upstream[at].iter().any(|&upper| joins[upper]);
+                    if !joins[at] {
+                        rest[0].settle_with(mirrors, &upstream, Settling::Whole)?;
+                        self.standing.settled_whole(at, rest[0].published());
+                    }
+                    if let Some(t) = t_l {
+                        let ms = t.elapsed().as_secs_f64() * 1000.0;
+                        if ms >= 5.0 {
+                            slow_layers.push((self.names[at], ms));
+                        }
+                    }
+                }
+            }
+            for at in 0..self.layers.len() {
+                if joins[at] {
+                    let t_l = prof_t0.map(|_| Instant::now());
+                    let (before, rest) = self.layers.split_at_mut(at);
+                    rest[0].join(mirrors, &Upstream::new(before), Settling::Whole)?;
                     self.standing.settled_whole(at, rest[0].published());
+                    if let Some(t) = t_l {
+                        let ms = t.elapsed().as_secs_f64() * 1000.0;
+                        if ms >= 5.0 {
+                            slow_layers.push((self.names[at], ms));
+                        }
+                    }
                 }
             }
             let applied = self.applied;
@@ -2840,7 +2870,23 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         self.doing.set(Doing::IDLE);
-        Ok(self.applied.is_none_or(|hour| self.exact_for_request(hour)))
+        let ok = self.applied.is_none_or(|hour| self.exact_for_request(hour));
+        if let (Some(t0), Some(t1), Some(t2)) = (prof_t0, prof_t1, prof_t2) {
+            let total = t0.elapsed().as_secs_f64() * 1000.0;
+            if total >= 15.0 {
+                slow_layers.sort_by(|a, b| b.1.total_cmp(&a.1));
+                eprintln!(
+                    "[PROF settle-makers] {:.1}ms (step={:.1} post={:.1} layers={:.1}) ok={} top={:?}",
+                    total,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    ok,
+                    slow_layers,
+                );
+            }
+        }
+        Ok(ok)
     }
 
     pub fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {

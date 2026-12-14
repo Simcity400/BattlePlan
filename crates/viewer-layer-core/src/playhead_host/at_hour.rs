@@ -836,6 +836,19 @@ impl HourTables {
         let mut seen = Visited::default();
         let mut first = hour;
         let mut parallel_fills: Vec<(TableId, Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)> = Vec::new();
+        struct PendingStep<'a> {
+            index: usize,
+            mirror: Box<Mirror>,
+            alive: AliveAt<'a>,
+            held_columns: Vec<ColumnAt<'a>>,
+            from_hour: Hour,
+            one_hour: bool,
+            hourly: bool,
+            fast_skip_hourly: bool,
+            built_events: Option<Vec<Changes>>,
+            walk: Option<Walk>,
+        }
+        let mut parallel_steps: Vec<PendingStep<'_>> = Vec::new();
         for (index, (((((table, answer), from), any_from), &taken), walk)) in declared.iter_mut().zip(answered).zip(&froms).zip(&from_any).zip(&taken).zip(walks).enumerate() {
             let Some(Answer { table: answer, columns }) = answer.filter(|_| taken) else { continue };
             table.at = Some(at);
@@ -945,22 +958,20 @@ impl HourTables {
                     }
                     continue;
                 }
-                let touched = match &walk {
-                    Some(walk) => walk.touched(),
-                    None => Touched::of(alive, &held_columns, from.hour),
-                };
-                if let Ok((mut made, counted)) = mirror.step(table_kinds, alive, &held_columns, &touched, from.hour, hour, names, marks) {
-                    (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
-                    if fast_skip_hourly && table.read.hourly {
-                        made.mark_undated(from.hour + 1);
-                    }
-                    match (built_events, walk) {
-                        (Some(built), _) => hours.extend(built),
-                        (None, Some(walk)) => hours.extend(walk.hours),
-                        (None, None) if one_hour && table.read.hourly && has_row_changes(&made) => hours.push(made.clone()),
-                        (None, None) => {}
-                    }
-                    tables.push(made);
+                if mirror.columns_count() == held_columns.len() {
+                    let owned = filling.remove(table.table.index()).expect("mirror checked above");
+                    parallel_steps.push(PendingStep {
+                        index,
+                        mirror: owned,
+                        alive: alive.clone(),
+                        held_columns,
+                        from_hour: from.hour,
+                        one_hour,
+                        hourly: table.read.hourly,
+                        fast_skip_hourly,
+                        built_events,
+                        walk,
+                    });
                     continue;
                 }
             }
@@ -1011,15 +1022,101 @@ impl HourTables {
                 }
             }
         }
+        if !parallel_steps.is_empty() {
+            let workers = job_priority::usable_processors().min(12).min(parallel_steps.len());
+            if parallel_steps.len() <= 2 || workers <= 1 {
+                for job in parallel_steps {
+                    let table_kinds = kinds.get(job.mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                    let touched = match &job.walk {
+                        Some(walk) => walk.touched(),
+                        None => Touched::of(&job.alive, &job.held_columns, job.from_hour),
+                    };
+                    if let Ok((mut made, counted)) = job.mirror.step(table_kinds, &job.alive, &job.held_columns, &touched, job.from_hour, hour, &mut *names_guard, marks) {
+                        (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
+                        if job.fast_skip_hourly && job.hourly {
+                            made.mark_undated(job.from_hour + 1);
+                        }
+                        match (job.built_events, job.walk) {
+                            (Some(built), _) => hours.extend(built),
+                            (None, Some(walk)) => hours.extend(walk.hours),
+                            (None, None) if job.one_hour && job.hourly && has_row_changes(&made) => hours.push(made.clone()),
+                            (None, None) => {}
+                        }
+                        tables.push(made);
+                    }
+                    filling.insert(job.mirror);
+                }
+            } else {
+                parallel_steps.sort_unstable_by(|a, b| b.alive.keys.ordinals().cmp(&a.alive.keys.ordinals()));
+                drop(names_guard);
+                let slots: Vec<std::sync::Mutex<Option<PendingStep<'_>>>> =
+                    parallel_steps.into_iter().map(|job| std::sync::Mutex::new(Some(job))).collect();
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let shared_names: &std::sync::Mutex<Names> = names_mutex;
+                let kinds_ref: &[Vec<Kind>] = kinds;
+                let stepped: Vec<Vec<(usize, Box<Mirror>, Option<(Changes, Visited, Vec<Changes>)>)>> = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for _ in 0..workers {
+                        let slots = &slots;
+                        let next = &next;
+                        handles.push(job_priority::spawn_in(scope, move || {
+                            let mut local_marks = Marks::default();
+                            let mut done = Vec::new();
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(slot) = slots.get(i) else { break };
+                                let Some(job) = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { continue };
+                                let table_kinds = kinds_ref.get(job.mirror.table().index()).map_or(&[][..], Vec::as_slice);
+                                let touched = match &job.walk {
+                                    Some(walk) => walk.touched(),
+                                    None => Touched::of(&job.alive, &job.held_columns, job.from_hour),
+                                };
+                                let res = job
+                                    .mirror
+                                    .step_shared(table_kinds, &job.alive, &job.held_columns, &touched, job.from_hour, hour, shared_names, &mut local_marks)
+                                    .ok()
+                                    .map(|(mut made, counted)| {
+                                        if job.fast_skip_hourly && job.hourly {
+                                            made.mark_undated(job.from_hour + 1);
+                                        }
+                                        let extra_hours = match (job.built_events, job.walk) {
+                                            (Some(built), _) => built,
+                                            (None, Some(walk)) => walk.hours,
+                                            (None, None) if job.one_hour && job.hourly && has_row_changes(&made) => vec![made.clone()],
+                                            (None, None) => Vec::new(),
+                                        };
+                                        (made, counted, extra_hours)
+                                    });
+                                done.push((job.index, job.mirror, res));
+                            }
+                            done
+                        }));
+                    }
+                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                });
+                let mut flat: Vec<_> = stepped.into_iter().flatten().collect();
+                flat.sort_unstable_by_key(|(idx, ..)| *idx);
+                for (_, mirror, res) in flat {
+                    if let Some((made, counted, extra_hours)) = res {
+                        (seen.rows, seen.cells, seen.held) = (seen.rows + counted.rows, seen.cells + counted.cells, seen.held + counted.held);
+                        hours.extend(extra_hours);
+                        tables.push(made);
+                    }
+                    filling.insert(mirror);
+                }
+                names_guard = names_mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
         let parallel_fills_count = parallel_fills.len();
         if !parallel_fills.is_empty() {
+            parallel_fills.sort_unstable_by(|a, b| b.2.keys.ordinals().cmp(&a.2.keys.ordinals()));
             let workers = job_priority::usable_processors()
                 .min(12)
                 .min(parallel_fills.len());
             if parallel_fills.len() <= 2 || workers <= 1 {
                 for (_, mut mirror, alive, held_columns) in parallel_fills {
                     let table_kinds = kinds.get(mirror.table().index()).map_or(&[][..], Vec::as_slice);
-                    mirror.fill(table_kinds, &alive, &held_columns, hour, names);
+                    mirror.fill(table_kinds, &alive, &held_columns, hour, &mut *names_guard);
                     filling.insert(mirror);
                 }
             } else {

@@ -668,66 +668,77 @@ impl<'r> Ctx<'r> {
                 need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
             }
         } else {
-            // Collect unique (run, column, initial_year) pages to decode lock-free in parallel,
-            // then batch-insert into cache under ONE write lock instead of N contended locks.
-            let mut page_keys: Vec<(RunId, ColumnId, u32)> = Vec::with_capacity(missing_entries.len());
-            {
+            // Resolve every missing (run, table, column, hour) entry in parallel across all
+            // fallback years (year..=0) while sharing one read view of the cache, then
+            // batch-insert all newly decoded YearPages under ONE single write lock.
+            let mut unique_queries: Vec<(RunId, TableId, ColumnId, Hour)> = Vec::with_capacity(missing_entries.len());
+            for &at in &missing_entries {
+                let need = &needs[at];
+                unique_queries.push((need.run, need.table, need.column, need.hour));
+            }
+            unique_queries.sort_unstable();
+            unique_queries.dedup();
+            let (resolved_entries, all_new_pages): (
+                Vec<((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>)>,
+                Vec<(Item, Held, u64)>,
+            ) = {
                 let view = self.inner.cache().read();
-                for &at in &missing_entries {
-                    let need = &needs[at];
-                    if let Ok((run, table)) = self.table(need.run, need.table)
-                        && table.years > 0
-                    {
-                        let year = run.year_of(need.hour).min(table.years - 1);
-                        if view.get(&Item::Page { run: need.run, column: need.column, year }).is_none() {
-                            page_keys.push((need.run, need.column, year));
-                        }
-                    }
+                let view_ref = &view;
+                let parts: Vec<(((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>), Vec<(Item, Held, u64)>)> =
+                    self.inner.threads.run(|| {
+                        unique_queries
+                            .par_iter()
+                            .with_max_len(4)
+                            .map(|&(run_id, table_id, column, hour)| {
+                                let mut local_pages: Vec<(Item, Held, u64)> = Vec::new();
+                                let res = self.table(run_id, table_id).and_then(|(run, table)| {
+                                    let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
+                                    if table.years == 0 {
+                                        return Err(none());
+                                    }
+                                    let mut year = run.year_of(hour).min(table.years - 1);
+                                    loop {
+                                        let page = match view_ref.get(&Item::Page { run: run_id, column, year }) {
+                                            Some(Held::Page(page)) => page,
+                                            _ => {
+                                                self.admit()?;
+                                                let decoded = self.inner.decode_page(run_id, column, year).map_err(|error| Refusal::from(unreadable(&error)))?;
+                                                local_pages.push((Item::Page { run: run_id, column, year }, Held::Page(Arc::clone(&decoded)), decoded.held() as u64));
+                                                decoded
+                                            }
+                                        };
+                                        if let Some(at) = holding(&page.epochs, hour) {
+                                            return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
+                                        }
+                                        if year == 0 {
+                                            return Err(none());
+                                        }
+                                        year -= 1;
+                                    }
+                                });
+                                (((run_id, table_id, column, hour), res), local_pages)
+                            })
+                            .collect()
+                    });
+                let mut entries = Vec::with_capacity(parts.len());
+                let mut pages = Vec::new();
+                for (entry, local) in parts {
+                    entries.push(entry);
+                    pages.extend(local);
                 }
-            }
-            page_keys.sort_unstable();
-            page_keys.dedup();
-            let decoded_pages: Vec<((RunId, ColumnId, u32), Result<Arc<YearPage>, Refusal>)> = if page_keys.is_empty() {
-                Vec::new()
-            } else {
-                self.inner.threads.run(|| {
-                    page_keys
-                        .par_iter()
-                        .with_max_len(4)
-                        .map(|&(run, column, year)| {
-                            let res = self.admit().and_then(|()| self.inner.decode_page(run, column, year).map_err(|error| unreadable(&error).into()));
-                            ((run, column, year), res)
-                        })
-                        .collect()
-                })
+                (entries, pages)
             };
-            let mut to_cache: Vec<(Item, Held, u64)> = Vec::with_capacity(decoded_pages.len());
-            for &((run, column, year), ref res) in &decoded_pages {
-                if let Ok(page) = res {
-                    to_cache.push((Item::Page { run, column, year }, Held::Page(Arc::clone(page)), page.held() as u64));
-                }
+            if !all_new_pages.is_empty() {
+                self.inner.cache().insert_many(all_new_pages);
             }
-            self.inner.cache().insert_many(to_cache);
             for at in missing_entries {
                 let need = &mut needs[at];
-                let entry = self.table(need.run, need.table).and_then(|(run, table)| {
-                    let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {}", table.title, need.hour));
-                    if table.years == 0 {
-                        return Err(none());
-                    }
-                    let year = run.year_of(need.hour).min(table.years - 1);
-                    if let Ok(idx) = decoded_pages.binary_search_by_key(&(need.run, need.column, year), |&(k, _)| k) {
-                        let page = decoded_pages[idx].1.clone()?;
-                        if let Some(pos) = holding(&page.epochs, need.hour) {
-                            return if page.epochs[pos].last >= need.hour { Ok(EntryRef { page, at: pos }) } else { Err(none()) };
-                        }
-                        if year == 0 {
-                            return Err(none());
-                        }
-                    }
-                    self.entry(run, table, need.column, need.hour)
-                });
-                need.entry = Some(entry);
+                let key = (need.run, need.table, need.column, need.hour);
+                if let Ok(idx) = resolved_entries.binary_search_by_key(&key, |&(k, _)| k) {
+                    need.entry = Some(resolved_entries[idx].1.clone());
+                } else {
+                    need.entry = Some(self.table(need.run, need.table).and_then(|(run, table)| self.entry(run, table, need.column, need.hour)));
+                }
             }
         }
         let mut missing_keys: Vec<(RunId, TableId)> = needs
