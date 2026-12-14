@@ -770,7 +770,7 @@ fn a_plane_shows_supply_use_as_its_subunits_wing_size_times_the_air_supply_need_
         b"sub_units = { fighter = { type = fighter need = { small_plane_airframe = 1 } land_air_wing_size = 100 } cv_fighter = { type = fighter need = { cv_small_plane_airframe = 1 } carrier_air_wing_size = 10 land_air_wing_size = 100 } }",
     )
     .unwrap();
-    fs::write(dir.join("common").join("defines").join("00_defines.lua"), b"NDefines = { NAir = { SUPPLY_NEED_FACTOR = 0.28 } }").unwrap();
+    fs::write(dir.join("common").join("defines").join("00_defines.lua"), b"NDefines = { NAir = { SUPPLY_NEED_FACTOR = 0.36 } }").unwrap();
     let layers = ResolvedLayers::from_folders(&[(&dir, &[][..])]).unwrap();
     let db = Database::load(&layers).unwrap();
     let lexical = [
@@ -782,12 +782,12 @@ fn a_plane_shows_supply_use_as_its_subunits_wing_size_times_the_air_supply_need_
         let definition = VariantDefinitionRow { id: 9, creator_link: 4, archetype_token, classifier_flags: 0b10, ..Default::default() };
         subunit_figures(DesignerKind::Plane, SubunitInputs { definition: &definition, design_state: None, designs: &designs, modules: &[], lexical: &lexical, equipment_db: &db }, &layers)
     };
-    assert_eq!(supply(70), Some(SubunitFigures { max_strength: None, supply_consumption: 28_000 }), "a land wing of 100 at 0.28 per 100 planes, as the FW 190 shows in game");
-    assert_eq!(supply(71).map(|figures| figures.supply_consumption), Some(2_800), "a carrier-capable airframe uses its carrier wing size");
+    assert_eq!(supply(70), Some(SubunitFigures { max_strength: None, supply_consumption: 36_000 }), "a land wing of 100 at 0.36 per 100 planes");
+    assert_eq!(supply(71).map(|figures| figures.supply_consumption), Some(3_600), "a carrier-capable airframe uses its carrier wing size");
     assert_eq!(supply(72).map(|figures| figures.supply_consumption), Some(0), "no sub-unit takes the design");
     let columns = build_stat_columns(DesignerKind::Plane, &RecordedStats::MissingRow { residuals: no_residuals() }, supply(70), None, None);
     let line = columns.base.iter().chain(&columns.combat).chain(&columns.misc).find(|line| line.label_key == "STAT_ARMY_SUPPLY_CONSUMPTION").unwrap();
-    assert_eq!((line.value.as_deref(), line.detail.as_deref()), (Some("0.28"), None));
+    assert_eq!((line.value.as_deref(), line.detail.as_deref()), (Some("0.36"), None));
     let _ = fs::remove_dir_all(&dir);
 }
 
