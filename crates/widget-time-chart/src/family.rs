@@ -769,6 +769,11 @@ fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRo
     Some(TipRow::of(said.name.drawn, &said.text).swatch(l.paints.line(model, k)).art(model.art(k).filter(|a| a.is_flag()).cloned()).at(said.at))
 }
 
+fn label_seen(e: &crate::layout::EndLabel) -> widget_core::tooltip::Seen {
+    let name = e.name.as_ref().filter(|name| !name.truncated && !name.glyphs.is_empty()).map(|_| e.full_name.clone());
+    widget_core::tooltip::Seen::of(name.into_iter().chain((!e.value.truncated).then(|| e.drawn.clone())))
+}
+
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     match target {
         ChartTarget::Hour(h) if l.months.is_some() => month_tooltip(model, l, l.months.as_ref()?, *h),
@@ -782,13 +787,17 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
         ChartTarget::Label(k) if l.labels.iter().any(|e| &e.key == k && !e.with.is_empty()) => {
             let e = l.labels.iter().find(|e| &e.key == k)?;
             let rows: Vec<TipRow> = std::iter::once(k).chain(&e.with).filter_map(|k| said_row(model, l, k)).collect();
-            Some(Tooltip::new(e.full_name.clone(), None, rows, l.plot))
+            Some(Tooltip::new(e.full_name.clone(), None, rows, l.plot).beyond(&label_seen(e)))
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
             let rows = vec![TipRow::of(said.label, &said.text).swatch(l.paints.line(model, k)).at(said.at)];
             let key = l.legend.as_ref().filter(|_| matches!(target, ChartTarget::Legend(_))).and_then(|(_, entries, hits)| hits.iter().find(|(t, _)| t == target).and_then(|(_, rect)| widget_core::paint::legend_tip(entries, k.0.as_ref(), *rect)));
             let tip = Tooltip::new(said.name.drawn, Some(said.at), rows, key.as_ref().map_or(l.plot, |k| k.anchor)).art(model.art(k).filter(|a| a.is_flag()).cloned());
+            let tip = match l.labels.iter().find(|e| &e.key == k).filter(|_| matches!(target, ChartTarget::Label(_))) {
+                Some(e) => tip.beyond(&label_seen(e)),
+                None => tip,
+            };
             Some(Tooltip { click: key.and_then(|k| k.click), ..tip })
         }
         ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),

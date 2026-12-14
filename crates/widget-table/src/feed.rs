@@ -227,10 +227,18 @@ pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density
 
 struct Pen<'a, 'b> {
     marks: &'a mut Vec<(u16, Mark)>,
+    said: &'a mut Vec<String>,
     cx: &'a Ctx<'b>,
 }
 
 impl Pen<'_, '_> {
+    fn said(&mut self, words: String, text: ShapedText) -> ShapedText {
+        if !text.truncated && !text.glyphs.is_empty() {
+            self.said.push(words);
+        }
+        text
+    }
+
     fn text(&mut self, x: f32, top: f32, height: f32, text: ShapedText, ink: Color) -> f32 {
         let w = text.width;
         let y = baseline(top, height, &text);
@@ -267,7 +275,7 @@ impl Pen<'_, '_> {
 }
 
 #[expect(clippy::too_many_arguments, reason = "a feed row is drawn from its line, its place and its look")]
-pub fn row_marks(model: &TableModel, order: &Ordered, line: usize, start: usize, hovered: bool, x0: f32, width: f32, viewport_top: f32, density: Density, cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) {
+pub fn row_marks(model: &TableModel, order: &Ordered, line: usize, start: usize, hovered: bool, x0: f32, width: f32, viewport_top: f32, density: Density, cx: &Ctx<'_>, (marks, areas, said): (&mut Vec<(u16, Mark)>, &mut Vec<(TableTarget, Rect)>, &mut Vec<String>)) {
     let Some(feed) = of(model) else { return };
     let st = &cx.styles.table;
     let c = Cols::of(model);
@@ -276,7 +284,7 @@ pub fn row_marks(model: &TableModel, order: &Ordered, line: usize, start: usize,
     let m = moment(model, c, r);
     let x1 = x0 + width;
     let lead = lead(model, order, line, start);
-    let mut pen = Pen { marks, cx };
+    let mut pen = Pen { marks, said, cx };
     let mut top = 0.0;
     if let (Feed::Day, Some(year)) = (feed, lead.year) {
         let h = st.group_head_height;
@@ -358,6 +366,7 @@ fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f3
     let title = m.title();
     let dot = partial(&title).map_or(0.0, |_| pen.cx.styles.card.partial_dot + pen.cx.styles.card.partial_dot_gap);
     let t = pen.cx.fit_label(&words(&title), st.name_font, (room - dot).max(0.0));
+    let t = pen.said(words(&title), t);
     let ink = if title.text().is_some() { pen.cx.ink(st.primary_ink) } else { pen.cx.ink(st.missing_ink) };
     let end = x + pen.text(x, top, height, t, ink);
     if dot > 0.0 {
@@ -375,6 +384,7 @@ fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f
     let tx = x + tick + f32::midpoint(st.feed_part_gap, 0.0);
     let dot = partial(chosen).map_or(0.0, |_| pen.cx.styles.card.partial_dot + pen.cx.styles.card.partial_dot_gap);
     let t = pen.cx.fit_label(&words(chosen), TypeRole::Label, (room - tick - f32::midpoint(st.feed_part_gap, 0.0) - dot).max(0.0));
+    let t = pen.said(words(chosen), t);
     let w = t.width;
     pen.text(tx, top, height, t, pen.cx.ink(st.secondary_ink));
     if dot > 0.0 {
@@ -400,6 +410,7 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, opens): (bool, Option<bool>), pen
     let mut right = band.x1;
     if size == Size::Wide {
         let t = cx.shape(&hour_words(m.hour), TypeRole::Label, None);
+        let t = pen.said(hour_words(m.hour), t);
         right -= t.width;
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
@@ -483,9 +494,11 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
     let label_lh = line_h(TypeRole::Label, cx);
     let mut right = band.x1;
     let date = date_texts(m.hour, width, cx);
-    if let Some((day, hour)) = &date {
-        let day = cx.shape(day, TypeRole::Label, None);
-        let hour = cx.shape(hour, TypeRole::Label, None);
+    if let Some((day_said, hour_said)) = &date {
+        let day = cx.shape(day_said, TypeRole::Label, None);
+        let hour = cx.shape(hour_said, TypeRole::Label, None);
+        let hour = pen.said(hour_said.clone(), hour);
+        let day = pen.said(day_said.clone(), day);
         let date_width = day.width.max(hour.width);
         pen.text(right - day.width, top, title_lh, day, cx.ink(st.secondary_ink));
         pen.text(right - hour.width, top + title_lh, label_lh, hour, cx.ink(st.tertiary_ink));
@@ -496,6 +509,9 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
     let title = m.title();
     let dot = partial(&title).map_or(0.0, |_| cx.styles.card.partial_dot + cx.styles.card.partial_dot_gap);
     let lines = cx.wrap_clamped(&words(&title), st.feed_title_font, (room - dot).max(0.0), title_lines(density, cx));
+    if lines.last().is_some_and(|last| !last.truncated) {
+        pen.said.push(words(&title));
+    }
     let mut y = top;
     let multiple = lines.len() > 1;
     let ink = if title.text().is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.missing_ink) };
@@ -538,7 +554,9 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
         let available = (right - wx).max(0.0);
         let needed = cx.text.width(&who, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
         if available - needed >= st.feed_chosen_min_width {
-            pen.text(wx, y, label_lh, cx.shape(&who, TypeRole::Label, None), cx.ink(st.tertiary_ink));
+            let wt = cx.shape(&who, TypeRole::Label, None);
+            let wt = pen.said(who, wt);
+            pen.text(wx, y, label_lh, wt, cx.ink(st.tertiary_ink));
             wx += needed;
         }
         if right - wx > st.feed_tick {
@@ -546,6 +564,7 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
         }
     } else {
         let wt = cx.fit_label(&who, TypeRole::Label, (right - wx).max(0.0));
+        let wt = pen.said(who, wt);
         pen.text(wx, y, label_lh, wt, cx.ink(st.tertiary_ink));
         if !compact && !multiple {
             chosen_marks(pen, m, x, (band.x1 - x).max(0.0), y + label_lh, label_lh);
@@ -565,7 +584,7 @@ pub fn gap_marks(words: &str, x0: f32, width: f32, height: f32, cx: &Ctx<'_>, ma
     }
 }
 
-pub fn tooltip(model: &TableModel, target: &TableTarget, anchor: Rect) -> Option<Tooltip> {
+pub fn tooltip(model: &TableModel, target: &TableTarget, anchor: Rect, said: &[String]) -> Option<Tooltip> {
     let r = model.rows.position(target.row()?)?;
     let columns = Cols::of(model);
     let m = moment(model, columns, r);
@@ -592,5 +611,7 @@ pub fn tooltip(model: &TableModel, target: &TableTarget, anchor: Rect) -> Option
             }
         }
     }
-    Some(tip)
+    let seen = widget_core::tooltip::Seen::of(said);
+    let seen = if said.contains(&hour_words(m.hour)) { seen.at(m.hour) } else { seen };
+    Some(tip.beyond(&seen))
 }

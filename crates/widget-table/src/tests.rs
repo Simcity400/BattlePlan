@@ -5042,6 +5042,28 @@ fn a_name_cut_for_room_drops_its_note_first() {
 }
 
 #[test]
+fn a_feed_card_leaves_out_the_title_answer_and_hour_its_row_draws_whole() {
+    let kit = Kit::new();
+    let hour = 60_759_360;
+    let mut t = TableBuilder::log(hour, None);
+    t.feed(widget_models::table::Feed::Day);
+    let title = t.who(widget_models::table::feed::TITLE, "Event").id();
+    let actor = t.who(widget_models::table::feed::ACTOR, "Country").id();
+    let chosen = t.text(widget_models::table::feed::CHOSEN, "Chosen").id();
+    t.row("strike").hour(hour).who(title, Who::named("The Naval Faction Demands we Strike South")).who(actor, Who::named("Imperial Japan")).label(chosen, "Preparations must be made with haste!");
+    let m = t.build().unwrap().into_model();
+    let wide = draw(&kit, &m, None, &TableState::default(), body(1100.0, 300.0));
+    let tip = tooltip(&m, &wide.layout, &TableTarget::Row(RowKey::from("strike"))).unwrap();
+    assert!(tip.title_seen, "the row shows the event's title whole");
+    assert!(tip.lines().iter().all(|row| row.label != "Chosen"), "nor repeats the answer the row shows whole: {:?}", tip.lines());
+    assert_eq!(tip.heading().2, None, "nor the hour the row prints beside it");
+    assert_eq!(tip.heading().1.as_deref(), Some("Imperial Japan"), "while the actor the row shows only as a flag is named");
+    let narrow = draw(&kit, &m, None, &TableState::default(), body(330.0, 300.0));
+    let tip = tooltip(&m, &narrow.layout, &TableTarget::Row(RowKey::from("strike"))).unwrap();
+    assert!(tip.lines().iter().any(|row| row.label == "Chosen"), "a row too narrow for the answer leaves it to the card: {:?}", tip.lines());
+}
+
+#[test]
 fn a_feed_flag_stands_without_its_country_name_so_a_failed_one_carries_its_tag() {
     let kit = Kit::new();
     let failed = |tag: &str| Who::named(tag).art(Art::missing(tag, widget_core::flag::NOT_RECORDED));

@@ -114,6 +114,7 @@ pub struct Placed {
     pub row: Option<RowKey>,
     pub edge: bool,
     pub unshown: Vec<Arc<str>>,
+    pub said: Vec<String>,
     pub enter: Option<Enter>,
     pub receded: bool,
     pub stamp: Stamp,
@@ -368,6 +369,7 @@ struct Pen<'a, 'b> {
     cx: &'a Ctx<'b>,
     marks: Vec<Mark>,
     unshown: Vec<Arc<str>>,
+    said: Vec<String>,
 }
 
 impl Pen<'_, '_> {
@@ -419,6 +421,7 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let figure = {
         let raw = cx.shape(&figure_text(&l.figure), st.figure_font, None);
         if raw.width <= fig_max || l.figure.look.is_missing() {
+            pen.said.push(figure_text(&l.figure));
             raw
         } else {
             let mut shortest = raw;
@@ -460,6 +463,9 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
         x += st.flag_w + st.flag_gap;
     }
     if name.width > 0.0 {
+        if !name.truncated && l.counted.is_none() {
+            pen.said.push(l.name.drawn.clone());
+        }
         pen.text(x, row, name, name_ink);
     }
     pen.text(end - figure.width, row, figure, fig_ink);
@@ -496,7 +502,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     let x = c.columns.bar(e.side);
     let w = width_of(e.side, cx);
     let target = FlowTarget::Node(e.end.clone());
-    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: Vec::new() };
     let radius = cx.radius(RadiusRole::Mark).min(f32::midpoint(w, 0.0));
     let (ink, muted) = match (&e.end, e.side) {
         (End::Others(_), _) => (cx.ink(st.others_mark), true),
@@ -581,6 +587,9 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
     if e.side == Side::Centre {
         let room = (c.columns.right - c.columns.left - st.node_bar_width).max(0.0);
         let text = cx.fit_whole(&name.drawn, st.name_strong_font, room);
+        if !text.truncated && !text.glyphs.is_empty() {
+            pen.said.push(name.drawn.clone());
+        }
         let tx = x + f32::midpoint(w, 0.0) - f32::midpoint(text.width, 0.0);
         let ink = ink_of(&name, cx.ink(st.name_ink), cx);
         pen.text(tx, (g.bar.0 - st.centre_label_gap - st.centre_label_height, st.centre_label_height), text, ink);
@@ -624,6 +633,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         row: row_key,
         edge: false,
         unshown: pen.unshown,
+        said: pen.said,
         enter: None,
         receded: false,
         stamp: Stamp::fresh(),
@@ -718,7 +728,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let others = matches!(link.from, End::Others(_)) || matches!(link.to, End::Others(_));
     let unfollowed = lens(c.state).is_none() && !c.followed.is_empty() && !c.followed.iter().any(|f| *f == &link.from || *f == &link.to);
     let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 } * if unfollowed { st.unfollowed_opacity } else { 1.0 };
-    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: Vec::new() };
     let now = Ends { a: g.a, b: g.b, width: g.band };
     let then = c.then.filter(|(_, r)| glides(value, &r.links[l])).map(|(t, _)| t.links[l]).map(|t| Ends { a: t.a, b: t.b, width: t.band });
     let single = (link.edges.len() == 1 && !others).then(|| c.model.edges.position(&link.edges[0])).flatten();
@@ -795,6 +805,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         let said = if unit.is_empty() { format!("{t} \u{b7} {figure}") } else { format!("{t} \u{b7} {figure} {unit}") };
         let (x0, x1) = (c.columns.left - c.columns.left_label, c.columns.right + st.node_bar_width + c.columns.right_label);
         if let Some(shaped) = cx.fit_entire(&said, st.name_font, x1 - x0) {
+            pen.said.push(said.clone());
             let x = (bounds.centre().x - f32::midpoint(shaped.width, 0.0)).clamp(x0, (x1 - shaped.width).max(x0));
             pen.text(x, (bounds.y1 + st.label_gap, cx.ty(st.name_font).line_height), shaped, cx.ink(st.figure_ink));
         }
@@ -815,6 +826,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         row: single.map(|e| c.model.edges.rows()[e].key.clone()),
         edge: true,
         unshown: Vec::new(),
+        said: pen.said,
         enter: None,
         receded: false,
         stamp: Stamp::fresh(),
@@ -906,7 +918,7 @@ fn headers(model: &FlowModel, body: Rect, top: f32, columns: &Columns, size: Siz
     if left.is_empty() && right.is_empty() && unit.is_none() {
         return None;
     }
-    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+    let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: Vec::new() };
     let row = (top, st.header_height);
     let ink = cx.ink(st.header_ink);
     let half = f32::midpoint(body.width(), 0.0);
@@ -1187,7 +1199,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         (marks, stamp)
     });
     let none = plan.entries.is_empty().then(|| {
-        let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
+        let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: Vec::new() };
         pen.shows("flows", Shown::Exact);
         let stamp = match fixed_prev.and_then(|f| f.none.as_ref()) {
             Some((m, s)) if *m == pen.marks => *s,

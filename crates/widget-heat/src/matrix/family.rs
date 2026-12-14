@@ -409,5 +409,9 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         MatrixTarget::Column(_) | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
     };
     pending_name(model, i, &mut rows);
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(rf.head.art, pair).shown_at(model.hour))
+    let drawn = match target {
+        MatrixTarget::Cell(_, c) => layout.placed(row).and_then(|p| p.cells.iter().find(|cell| cell.column == *c)).and_then(|cell| cell.said.clone()),
+        _ => None,
+    };
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(rf.head.art, pair).shown_at(model.hour).beyond(&widget_core::tooltip::Seen::of(drawn)))
 }

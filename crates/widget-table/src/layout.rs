@@ -281,6 +281,7 @@ pub struct Placed {
     pub selected: Option<Rect>,
     pub view: Option<Rect>,
     pub collect: Option<(Rect, bool)>,
+    pub said: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1714,6 +1715,7 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
         selected: None,
         view: None,
         collect: None,
+        said: Vec::new(),
     };
     if crate::feed::of(g.model).is_some() && kind != PlacedKind::Group {
         feed_line(g, pane, line, &mut p);
@@ -1844,7 +1846,7 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.row = Some(row);
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
-            crate::feed::row_marks(model, g.order, line, start, hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, &mut p.marks, &mut p.areas);
+            crate::feed::row_marks(model, g.order, line, start, hovered, pane.x, pane.width, g.scroll_y - p.top, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
             p.view = p.areas.iter().find_map(|(t, r)| matches!(t, TableTarget::View(_)).then_some(*r));
         }
         LineKind::Group(_) => {}

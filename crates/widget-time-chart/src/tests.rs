@@ -1798,6 +1798,8 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     for (line, sample) in d.layout.lines.iter().zip([widget_core::paint::Pattern::Stroke, widget_core::paint::Pattern::Dashed]) {
         let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Label(line.key.clone())).unwrap();
         assert_eq!(tip.rows[0].swatch, Some(widget_core::paint::Swatch::Legend(line.colour, sample)));
+        let label = d.layout.labels.iter().find(|e| e.key == line.key).expect("the line's end label");
+        assert!(tip.lines().iter().all(|r| r.value.printed().0 != label.drawn), "an end label's card never repeats the figure the label prints: {} in {:?}", label.drawn, tip.lines());
     }
 
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "Air Kills & Losses", Format::Integer);

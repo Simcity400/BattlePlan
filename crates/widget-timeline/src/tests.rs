@@ -1264,6 +1264,9 @@ fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
     let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
     assert!(!said.iter().any(|v| v == "Active since 22 May 1940"), "the card never repeats the detail its row shows whole: {said:?}");
     assert!(tip.title_seen, "and knows its row shows the name whole");
+    let run = d.layout.hit_rects().into_iter().find_map(|(t, _)| matches!(t, TimelineTarget::Run(..)).then_some(t)).expect("the run is a target");
+    let card = crate::tooltip(&m, &d.layout, &run).unwrap();
+    assert!(card.lines().iter().all(|r| r.value.printed().0 != "Active since 22 May 1940"), "and a run's card in the lane does not repeat it either: {:?}", card.lines());
 }
 
 #[test]

@@ -272,7 +272,11 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
                 row.swatch = l.swatch(paint);
             }
             let tip = Tooltip::new(title, None, rows, anchor).sub(Some(f.span()));
-            Some(if named { tip.pictures(lane.flag.or(f.icon).or(lane.icon), lane.pair_flag) } else { tip.art(f.icon.cloned()) })
+            let tip = if named { tip.pictures(lane.flag.or(f.icon).or(lane.icon), lane.pair_flag) } else { tip.art(f.icon.cloned()) };
+            Some(match l.placed(target.lane()) {
+                Some(p) => tip.beyond(&lane_seen(p)),
+                None => tip,
+            })
         }
         TimelineTarget::Lane(key) => {
             let title = lane.title();

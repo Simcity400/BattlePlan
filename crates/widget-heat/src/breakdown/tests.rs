@@ -582,7 +582,7 @@ fn a_design_shows_units_beside_its_figure_and_its_average_cost_on_hover() {
     assert!(rows.contains(&("Average Production Cost".to_owned(), widget_core::TipValue::Figure("19.8 IC".into()))), "{rows:?}");
     let tip = crate::breakdown::tooltip(p.model().unwrap(), p.layout().unwrap(), &row("old")).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Average Production Cost" && r.value == widget_core::TipValue::Text("Not Recorded".into())));
-    assert_eq!(tip.lines().len(), tip.rows.len(), "no reason sentence is added under the figure");
+    assert!(tip.lines().len() <= tip.rows.len(), "no reason sentence is added under the figure: {:?}", tip.lines());
     assert!(tip.shown_note().is_none_or(|n| !n.contains("no production cost")), "and not again in the note");
 }
 
@@ -940,6 +940,14 @@ fn a_part_whose_name_is_not_recorded_says_so_and_why_never_a_dash() {
     let drawn = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row("w2")).unwrap();
     let name = crate::breakdown::layout::key("name", &row("w2"));
     assert!(drawn.marks.iter().any(|m| matches!(m, crate::breakdown::Mark::Text { key, ink, .. } if *key == name && *ink == tertiary)), "drawn in the Not Recorded ink");
+    let winter = crate::breakdown::tooltip(p.model().unwrap(), l, &row("w1")).expect("a hover");
+    let said = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row("w1")).and_then(|r| r.marks.iter().find_map(|m| match m {
+        crate::breakdown::Mark::Said { value, .. } => Some(value.clone()),
+        _ => None,
+    })).expect("the row says its figures");
+    let lines: Vec<String> = winter.lines().iter().map(|r| r.value.printed().0).collect();
+    assert!(said.split(' ').all(|figure| !lines.contains(&figure.to_owned())), "a part's card never repeats the amount and share its row prints: {said} in {lines:?}");
+    assert!(winter.title_seen, "nor its name");
 }
 
 #[test]

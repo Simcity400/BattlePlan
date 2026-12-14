@@ -326,6 +326,18 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
     layout.level.parts.iter().find(|p| p.own.iter().any(|o| o.piece == *piece))
 }
 
+fn row_seen(layout: &BreakdownLayout, piece: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
+    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return widget_core::tooltip::Seen::of(None::<&str>) };
+    let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
+    let value = row.marks.iter().find_map(|m| match m {
+        Mark::Said { value, .. } => Some(value.as_str()),
+        _ => None,
+    });
+    let share = layout::share_drawn(s);
+    let amount = value.map(|said| share.as_deref().and_then(|share| said.strip_suffix(share)).map_or(said, str::trim_end).to_owned());
+    widget_core::tooltip::Seen::of([drew("name").then(|| s.name.clone()), amount.filter(|_| drew("amount")), share.filter(|_| drew("share"))].into_iter().flatten())
+}
+
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
     let spec = &model.spec.0;
     let anchor = layout.anchor(target);
@@ -382,7 +394,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             let said = notes(model, s);
             let art = layout::art_of_row(model, s);
             let note = (!said.is_empty()).then(|| said.join("\n"));
-            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note))
+            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note).beyond(&row_seen(layout, target, s)))
         }
     }
 }

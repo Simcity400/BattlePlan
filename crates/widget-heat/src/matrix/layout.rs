@@ -97,6 +97,7 @@ pub struct PlacedCell {
     pub name: String,
     pub printed: String,
     pub spoken: String,
+    pub said: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -721,7 +722,7 @@ fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &
     })
 }
 
-fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>, compact: bool, cx: &Ctx<'_>) -> Option<(f32, ShapedText, Color)> {
+fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>, compact: bool, cx: &Ctx<'_>) -> Option<((f32, ShapedText, Color), String)> {
     let st = &cx.styles.heat_matrix;
     if rect.width() < st.cell_text_min_width || rect.height() < st.cell_text_min_height {
         return None;
@@ -740,7 +741,7 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
     let ink = readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
     let shaped = cx.shape(&text, font, None);
     let tx = (rect.x0 + f32::midpoint(rect.width(), -shaped.width)).round();
-    Some((tx, shaped, ink))
+    Some(((tx, shaped, ink), text))
 }
 
 struct Frame<'a> {
@@ -782,11 +783,11 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let nf = next_row.filter(|(n, _)| n.columns.position(&RowKey(column.clone())).is_some()).map(|(n, j)| facts::cell(n, j, &column));
         let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), f.series, cx);
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
-        let label = cell_label(&cf, &look, rect, f, f.compact.get(k).copied().unwrap_or(true), cx);
+        let (label, said) = cell_label(&cf, &look, rect, f, f.compact.get(k).copied().unwrap_or(true), cx).map_or((None, None), |(label, said)| (Some(label), Some(said)));
         let col_name = facts::column_head(m, c).name.drawn;
         let drills = m.spec.0.drill.is_some() && !cf.parts.is_empty();
         let partial = !cf.own && matches!(&cf.said, Said::Figure(f) if matches!(f.value(), Value::Partial { .. }));
-        cells.push(PlacedCell { column, rect, look, label, drills, partial, shown, name: format!("{} \u{2192} {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken() });
+        cells.push(PlacedCell { column, rect, look, label, drills, partial, shown, name: format!("{} \u{2192} {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken(), said });
     }
     let margin = g.margin.map(|r| {
         let shown = rf.margin_shown().unwrap_or(Shown::Exact);

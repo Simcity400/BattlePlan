@@ -475,7 +475,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
     if crate::feed::of(model).is_some() {
-        return crate::feed::tooltip(model, target, anchor);
+        return crate::feed::tooltip(model, target, anchor, l.placed(key).map_or(&[][..], |p| &p.said));
     }
     let row = model.rows.position(key)?;
     let info = model.rows.info(row);
