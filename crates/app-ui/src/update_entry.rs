@@ -179,14 +179,21 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
                             ui.separator();
                             ui.label(egui::RichText::new(release_caption(note)).small().weak());
                         }
+                        if note.changes != 0 {
+                            let count = note.changes;
+                            let unit = if count == 1 { "change" } else { "changes" };
+                            ui.label(egui::RichText::new(format!("{count} {unit} in this release")).small().weak());
+                        }
                         ui.add_space(c.popover_gap);
-                        let highlights = note.highlights.as_deref().unwrap_or_default();
-                        if !highlights.is_empty() {
+                        if let Some(highlights) = &note.highlights {
                             for highlight in highlights {
                                 release_bullet(ui, kit, Some(&highlight.label), &highlight.detail);
                             }
+                            if highlights.is_empty() && release_more(note) == 0 {
+                                ui.label("No user-facing highlights listed.");
+                            }
                         } else if !note.pulls.is_empty() {
-                            for (_, title) in &note.pulls {
+                            for (_, title) in note.pulls.iter().take(FALLBACK_HIGHLIGHTS) {
                                 release_bullet(ui, kit, None, title);
                             }
                         } else if note.changes > 0 {
@@ -197,7 +204,7 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
                         let version = note.version.trim_start_matches('v');
                         if !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')) {
                             ui.add_space(c.tooltip_head_gap);
-                            link_focus |= ui.hyperlink_to("View release on GitHub ↗", format!("https://github.com/Simcity400/BattlePlan/releases/tag/v{version}")).has_focus();
+                            link_focus |= ui.hyperlink_to(release_link_label(release_more(note)), format!("https://github.com/Simcity400/BattlePlan/releases/tag/v{version}")).has_focus();
                         }
                     }
                 });
@@ -209,6 +216,24 @@ fn release_popover(button: &egui::Response, kit: &Kit, title: &str, notes: &[app
         }
     }
     ctx.data_mut(|data| data.insert_temp(id, hover));
+}
+
+const FALLBACK_HIGHLIGHTS: usize = 5;
+
+fn release_more(note: &app_state::update::ReleaseNote) -> u32 {
+    if note.highlights.is_some() {
+        note.more.unwrap_or(0)
+    } else {
+        note.changes.saturating_sub(note.pulls.len().min(FALLBACK_HIGHLIGHTS) as u32)
+    }
+}
+
+fn release_link_label(more: u32) -> String {
+    match more {
+        0 => "View release on GitHub ↗".into(),
+        1 => "1 more change on GitHub ↗".into(),
+        _ => format!("{more} more changes on GitHub ↗"),
+    }
 }
 
 fn release_caption(note: &app_state::update::ReleaseNote) -> String {
@@ -237,6 +262,26 @@ fn release_bullet(ui: &mut egui::Ui, kit: &Kit, lead: Option<&str>, detail: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_changelog_link_counts_unlisted_changes_without_counting_highlights_twice() {
+        let mut note = app_state::update::ReleaseNote {
+            version: "0.2.0".into(),
+            date: None,
+            changes: 62,
+            more: Some(59),
+            highlights: Some(Vec::new()),
+            pulls: (1..=62).map(|number| (number, format!("Change {number}"))).collect(),
+        };
+        assert_eq!(release_link_label(release_more(&note)), "59 more changes on GitHub ↗");
+        note.highlights = None;
+        assert_eq!(release_more(&note), 57);
+        note.changes = 1;
+        note.pulls.clear();
+        assert_eq!(release_link_label(release_more(&note)), "1 more change on GitHub ↗");
+        note.changes = 0;
+        assert_eq!(release_link_label(release_more(&note)), "View release on GitHub ↗");
+    }
 
     #[test]
     fn the_update_button_is_always_there_while_updates_are_on_and_offers_the_next_step_as_t3_code_does() {
