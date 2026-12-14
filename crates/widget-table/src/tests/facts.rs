@@ -291,6 +291,27 @@ fn a_tip_line_that_restates_the_cards_subtitle_or_its_rows_note_is_said_once() {
     let tip = row_tip(&m, &d, "r");
     assert_eq!(tip.sub.as_deref(), Some("Fighter III"), "a cut name gives its subtitle on the card");
     assert!(!tip.lines().iter().any(|r| r.label == "Equipment"), "so a line restating the subtitle is left out: {}", rows_said(&tip));
+
+    let media = |who: Who, tip: TipLine| {
+        let mut t = TableBuilder::new(1);
+        let first = t.who("first", "Name").pinned().id();
+        let cost = t.figure("c", "Cost", Format::Integer).id();
+        t.media_rows();
+        t.row("r").who(first, who).value(cost, known(25)).tips(vec![tip]);
+        let m = t.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
+        let whole = placed(&d, "r").outs.iter().any(|o| o.column == first.index() && !o.partial);
+        (whole, row_tip(&m, &d, "r"))
+    };
+    let (whole, tip) = media(Who::named("Bf 109 G-6").sub(tv("Fighter III")), TipLine::text("Equipment", tv("Fighter III")).of_sub());
+    assert!(whole && tip.sub.is_none(), "a wide media row draws the name and its subtitle whole, so the card has no subtitle");
+    assert!(!tip.lines().iter().any(|r| r.label == "Equipment"), "and a line restating the subtitle the row draws is left out: {}", rows_said(&tip));
+    let (whole, tip) = media(Who::named("Marseille").note(nickname), TipLine::text("Nickname", tv(nickname)).of_note("first"));
+    assert!(whole, "a wide media row draws the name and its note whole");
+    assert!(!tip.lines().iter().any(|r| r.value.printed().0 == nickname), "so the card does not say the note again: {}", rows_said(&tip));
+    let (whole, tip) = media(Who::named("Bf 109 G-6").sub(tv("Fighter III")).note(nickname), TipLine::text("Nickname", tv(nickname)).of_note("first"));
+    assert!(!whole, "a row that draws the subtitle leaves out its note, so it does not draw the name whole");
+    assert_eq!(tip.lines().iter().filter(|r| r.value.printed().0 == nickname).count(), 1, "and the card says the note once: {}", rows_said(&tip));
 }
 
 #[test]

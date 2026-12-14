@@ -523,6 +523,14 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             for item in cell.items() {
                 seen.shows(crate::facts::item_fact(cell.key, item.field), item.text().drawn.clone());
             }
+            let sub_drawn = out(column).is_some_and(|o| o.marks.iter().any(|m| matches!(m, crate::layout::Mark::Shown { field: crate::facts::Field::Sub, shown: Shown::Exact })));
+            if column == crate::model::INFO + 1
+                && sub_drawn
+                && let crate::model::TableCell::Who(w) = model.rows().cell(row, column)
+                && let Some(sub) = &w.sub
+            {
+                seen.shows(widget_core::tooltip::Of::sub(), name_of(sub).drawn);
+            }
         }
         if !shown_whole && let Some(pair) = pair_row(&cell, look.led) {
             listed.push(pair);

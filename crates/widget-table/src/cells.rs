@@ -579,7 +579,8 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
             let sub_ink = cc.ink(st.tertiary_ink);
             cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
         }
-        cc.shown(Field::Note, facts::shown(&sub));
+        cc.shown(Field::Sub, facts::shown(&sub));
+        cc.partial |= note.is_some();
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
