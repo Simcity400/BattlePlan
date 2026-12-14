@@ -1175,12 +1175,12 @@ impl Session {
                 drag_frame_ms.push(frame_start.elapsed().as_secs_f64() * 1000.0);
                 if let Exporting::Configuring { job, .. } = shell.app.export().state() {
                     let h = job.preview_hour();
-                    if seen_preview_hours.last() != Some(&h) {
+                    if !seen_preview_hours.contains(&h) {
                         seen_preview_hours.push(h);
                     }
                 }
                 if let Some((shown, _)) = shell.export_preview_shown()
-                    && seen_shown_hours.last() != Some(&shown)
+                    && !seen_shown_hours.contains(&shown)
                 {
                     seen_shown_hours.push(shown);
                 }
