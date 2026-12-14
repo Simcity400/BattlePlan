@@ -297,7 +297,7 @@ impl Map {
         }
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
-        card.set_backdrop(crate::style::backdrop(&tokens, inputs.backdrop.clone()));
+        card.set_backdrop(inputs.backdrop.spec(&tokens, 1.0));
         card.set_tier(GlassTier::Full);
         let widget = card.add_widget(Placement { rect, layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let output_seconds = match &run.recipe.media {

@@ -1,6 +1,7 @@
 use app_base::chrome_host::{InspectAsk, Inspected, Paint, UsageAsk, Use};
 use app_state::app::{App, AppEvent};
-use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Half, Panels, Pattern, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
+use app_state::files::ImageUse;
+use app_state::settings::{Backdrop, Corner, CornerRole, FontRole, Ground, Half, ImageLook, Panels, Pattern, Settings, StoredImage, Theme, ThemeEditor, ThemeEvent, ThemeHalf};
 use egui::{Pos2, Rect, Sense, Vec2};
 use scene_style::{ColourRole, FloatingSurface, Hsv, SpaceRole, Srgb8, TypeRole};
 use taffy::prelude::*;
@@ -39,6 +40,19 @@ pub const COLOUR_BLIND_SAFE: &str = "Every pair stays apart for colour-blind vie
 pub const BACK_TO_DERIVED: &str = "Back To Derived";
 pub const STYLE: &str = "Style";
 pub const BACKDROP: &str = "Backdrop";
+pub const MAIN_VIEW: &str = "Main View Backdrop";
+pub const AMBIENT: &str = "Ambient";
+pub const SOLID: &str = "Solid";
+pub const IMAGE: &str = "Image";
+pub const SAME: &str = "Same";
+pub const SAME_TIP: &str = "The main view shows the window's backdrop.";
+pub const DIM: &str = "Dim";
+pub const BLUR: &str = "Blur";
+pub const BACKDROP_IMAGE: &str = "Backdrop Image";
+pub const ADD_IMAGE: &str = "Add Image…";
+pub const REMOVE_IMAGE: &str = "Delete Image";
+pub const REMOVE_IMAGE_TITLE: &str = "Delete this image from BattlePlan? Themes that show it draw a solid backdrop until you choose another.";
+pub const IMAGES_STORED: &str = "PNG images are kept in BattlePlan's data folder, on this computer only.";
 pub const CLEAR_NOT_YET: &str = "Not Available Yet";
 pub const PATTERN: &str = "Pattern";
 pub const PANELS: &str = "Panels";
@@ -53,6 +67,12 @@ pub const HEX: &str = "HEX";
 pub const HUE: &str = "Hue";
 pub const MODE: &str = "Mode";
 pub const HALF: &str = "Light Or Dark";
+pub const LIGHT: &str = "Light";
+pub const DARK: &str = "Dark";
+pub const ADD: &str = "Add";
+pub const ADD_VARIANT_TIP: &str = "Add this variant, starting from the other variant's accent and glow.";
+pub const DISCARD: &str = "Discard Changes";
+pub const DISCARD_UNNAMED: &str = "Discard this theme's changes?";
 pub const SATURATION: &str = "Saturation";
 pub const VALUE: &str = "Value";
 const DEGREES_HIGH: f64 = chrome_controls::access::DEGREES;
@@ -150,7 +170,29 @@ pub fn asks(ctx: &egui::Context) -> Asks {
 }
 
 fn half_of(theme: &Theme, half: Half) -> &ThemeHalf {
-    theme.half(half)
+    theme.half(half).or_else(|| theme.half(half.other())).unwrap_or_else(|| reference_half(half))
+}
+
+fn reference_half(half: Half) -> &'static ThemeHalf {
+    static HALVES: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
+    let reference = HALVES.get_or_init(|| app_state::look::built_in_theme(app_state::look::reference()));
+    match half {
+        Half::Dark => reference.dark.as_deref(),
+        Half::Light => reference.light.as_deref(),
+    }
+    .unwrap_or_else(|| unreachable!("every built-in theme has both variants"))
+}
+
+/// A new variant for `half`: the reference theme's canvas for that scheme, with the other variant's accent and glow.
+pub fn new_variant(theme: &Theme, half: Half) -> Theme {
+    let mut values = reference_half(half).clone();
+    if let Some(other) = theme.half(half.other()) {
+        values.accent.clone_from(&other.accent);
+        values.glow.clone_from(&other.glow);
+    }
+    values.colours.clear();
+    values.series.clear();
+    theme.with_half(half, Some(values))
 }
 
 fn input_text(half: &ThemeHalf, pick: Pick) -> Option<&str> {
@@ -217,7 +259,7 @@ pub fn paints(tokens: &scene_style::Tokens, half: &ThemeHalf, pick: Pick) -> Vec
 
 fn with_colour(theme: &Theme, half: Half, pick: Pick, colour: Option<scene_style::Colour>) -> Theme {
     let mut next = theme.clone();
-    let target = next.half_mut(half);
+    let Some(target) = next.half_mut(half) else { return next };
     let text = colour.map(app_state::look::colour_text);
     match (pick, text) {
         (Pick::Background, Some(text)) => target.canvas = text,
@@ -589,6 +631,8 @@ fn gate(m: &mut Menu<'_>, refused: Option<&str>, acts: &mut Vec<Act>) {
 fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme, Half, Option<&str>), acts: &mut Vec<Act>) {
     let c = m.kit.c;
     m.space(m.kit.space(SpaceRole::Sm));
+    remove_variant(m, theme, half, acts);
+    m.space(m.kit.space(SpaceRole::Sm));
     let modes = [SIMPLE, ADVANCED];
     if let Some(at) = m.segments(egui::Id::new("theme editor mode"), &Segments::new(MODE, &modes, Some(usize::from(state.advanced))).full().sliding()) {
         state.advanced = at == 1;
@@ -613,7 +657,9 @@ fn colours(m: &mut Menu<'_>, state: &mut State, (theme, half, refused): (&Theme,
                 && value.round() as u8 != values.contrast
             {
                 let mut next = theme.clone();
-                next.half_mut(half).contrast = value.round() as u8;
+                if let Some(target) = next.half_mut(half) {
+                    target.contrast = value.round() as u8;
+                }
                 edit(acts, next);
             }
         });
@@ -687,7 +733,161 @@ fn choice<T: PartialEq + Copy>(m: &mut Menu<'_>, id: &str, current: T, options: 
     }
 }
 
-fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&[scene_text::InstalledFamily]>, acts: &mut Vec<Act>) {
+#[derive(Clone, Copy, PartialEq)]
+enum GroundKind {
+    Same,
+    Ambient,
+    Solid,
+    Image,
+    Clear,
+}
+
+fn kind_of(backdrop: Option<&Backdrop>) -> GroundKind {
+    match backdrop {
+        None => GroundKind::Same,
+        Some(Backdrop::Ambient) => GroundKind::Ambient,
+        Some(Backdrop::Solid) => GroundKind::Solid,
+        Some(Backdrop::Image(_)) => GroundKind::Image,
+        Some(Backdrop::Clear) => GroundKind::Clear,
+    }
+}
+
+/// Which backdrop a control edits: the whole window's, or the main view's own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Place {
+    Window,
+    Main,
+}
+
+impl Place {
+    fn image_use(self) -> ImageUse {
+        match self {
+            Place::Window => ImageUse::Backdrop,
+            Place::Main => ImageUse::MainBackdrop,
+        }
+    }
+
+    fn ground(self, theme: &Theme) -> Option<Ground> {
+        match self {
+            Place::Window => Some(app_state::look::ground(theme)),
+            Place::Main => theme.style.main.clone(),
+        }
+    }
+
+    fn with(self, theme: &Theme, ground: Option<Ground>) -> Theme {
+        let mut next = theme.clone();
+        match (self, ground) {
+            (Place::Window, Some(ground)) => {
+                next.style.backdrop = ground.backdrop;
+                next.style.image = ground.image;
+            }
+            (Place::Window, None) => {}
+            (Place::Main, ground) => next.style.main = ground,
+        }
+        next
+    }
+}
+
+fn ground_controls(m: &mut Menu<'_>, place: Place, theme: &Theme, settings: &Settings, acts: &mut Vec<Act>) {
+    let library = settings.backdrops.as_slice();
+    let current = place.ground(theme);
+    let kind = kind_of(current.as_ref().map(|ground| &ground.backdrop));
+    let (kinds, labels, tips): (&[GroundKind], &[&str], &[&str]) = match place {
+        Place::Window => (&[GroundKind::Ambient, GroundKind::Solid, GroundKind::Image, GroundKind::Clear], &[AMBIENT, SOLID, IMAGE, "Clear"], &["", "", "", CLEAR_NOT_YET]),
+        Place::Main => (&[GroundKind::Same, GroundKind::Ambient, GroundKind::Solid, GroundKind::Image], &[SAME, AMBIENT, SOLID, IMAGE], &[SAME_TIP, "", "", ""]),
+    };
+    let held: Vec<usize> = kinds.iter().position(|kind| *kind == GroundKind::Clear).into_iter().collect();
+    let title = match place {
+        Place::Window => BACKDROP,
+        Place::Main => MAIN_VIEW,
+    };
+    let picked = m.segments(egui::Id::new(("theme editor ground", place)), &Segments::new(title, labels, kinds.iter().position(|at| *at == kind)).full().tips(tips).held(&held));
+    let image = current.as_ref().map_or_else(ImageLook::default, |ground| ground.image);
+    let ground = |backdrop: Backdrop| Some(Ground { backdrop, image });
+    match picked.map(|at| kinds[at]).filter(|picked| *picked != kind) {
+        Some(GroundKind::Same) => edit(acts, place.with(theme, None)),
+        Some(GroundKind::Ambient) => edit(acts, place.with(theme, ground(Backdrop::Ambient))),
+        Some(GroundKind::Solid) => edit(acts, place.with(theme, ground(Backdrop::Solid))),
+        Some(GroundKind::Image) => match library.last() {
+            Some(last) => edit(acts, place.with(theme, ground(Backdrop::Image(last.name.clone())))),
+            None => acts.push(Act::PickImage(place.image_use())),
+        },
+        Some(GroundKind::Clear) | None => {}
+    }
+    let Some(Ground { backdrop: Backdrop::Image(chosen), image }) = current else { return };
+    m.space(m.kit.space(SpaceRole::Xs));
+    images(m, place, theme, (settings, &chosen), acts);
+    let with_image = |image: ImageLook| place.with(theme, Some(Ground { backdrop: Backdrop::Image(chosen.clone()), image }));
+    labelled(m, DIM, |m| {
+        let range = f32::from(*app_state::look::DIM.start())..=f32::from(*app_state::look::DIM.end());
+        if let Some(value) = slider(m, egui::Id::new(("theme editor dim", place)), DIM, f32::from(image.dim), range, &crate::settings_page::percent_readout)
+            && value.round() as u8 != image.dim
+        {
+            edit(acts, with_image(ImageLook { dim: value.round() as u8, ..image }));
+        }
+    });
+    labelled(m, BLUR, |m| {
+        let range = f32::from(*app_state::look::BLUR.start())..=f32::from(*app_state::look::BLUR.end());
+        if let Some(value) = slider(m, egui::Id::new(("theme editor blur", place)), BLUR, f32::from(image.blur), range, &|value: f64| format!("{} px", value.round()))
+            && value.round() as u8 != image.blur
+        {
+            edit(acts, with_image(ImageLook { blur: value.round() as u8, ..image }));
+        }
+    });
+}
+
+fn images(m: &mut Menu<'_>, place: Place, theme: &Theme, (settings, chosen): (&Settings, &str), acts: &mut Vec<Act>) {
+    let library = settings.backdrops.as_slice();
+    let c = m.kit.c;
+    let gap = m.kit.space(SpaceRole::Xs);
+    let (w, h) = (c.builder_thumb_width, c.builder_thumb_height);
+    let radius = m.kit.tokens.radius.get(c.control_radius);
+    let columns = ((m.kit.c.builder_width - c.builder_pad_x - c.builder_pad_x + gap) / (w + gap)).floor().max(1.0) as usize;
+    let mut tiles: Vec<Option<&StoredImage>> = library.iter().map(Some).collect();
+    tiles.push(None);
+    for row in tiles.chunks(columns) {
+        m.row(gap, |m| {
+            for tile in row {
+                let tile_style = Style { size: build::sq(w, h), flex_shrink: 0.0, padding: build::pad(c.control_stroke, c.control_stroke), ..build::centred(build::column(gap)) };
+                match tile {
+                    Some(image) => {
+                        let id = egui::Id::new(("backdrop image", place, image.name.as_str()));
+                        let selected = image.name == chosen;
+                        let (response, ()) = m.hit(id, Look::Tile { selected, filled: false }, Sense::click(), tile_style, |m, _| {
+                            m.add(Style { size: build::sq(w - c.control_stroke * 4.0, h - c.control_stroke * 4.0), ..Default::default() }, Mark::Art { art: app_base::art::stored(&image.name, &image.label), radius });
+                        });
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, format!("{BACKDROP_IMAGE}: {}", image.label)));
+                        let response = kit_ui::on_hover_tooltip(response, &m.kit, &image.label, true);
+                        if response.clicked() && !selected {
+                            let mut ground = place.ground(theme).unwrap_or_else(|| app_state::look::ground(theme));
+                            ground.backdrop = Backdrop::Image(image.name.clone());
+                            edit(acts, place.with(theme, Some(ground)));
+                        }
+                        let remove = m.icon_button(id.with("remove"), Icon::Trash, &format!("{REMOVE_IMAGE}: {}", image.label), true, chrome_controls::Availability::Open);
+                        if crate::settings_page::confirm_from(m, id.with("confirm"), &remove, remove.clicked(), REMOVE_IMAGE_TITLE, REMOVE_IMAGE) {
+                            crate::settings_page::change(acts, settings.without_backdrop(&image.name));
+                            acts.push(Act::ForgetImage(image.name.clone()));
+                        }
+                    }
+                    None => {
+                        let id = egui::Id::new(("backdrop add image", place));
+                        let (response, ()) = m.hit(id, Look::Tile { selected: false, filled: false }, Sense::click(), tile_style, |m, _| {
+                            m.icon(Icon::Image, c.popover_small_icon_size, c.quiet_ink, false);
+                            m.text(ADD_IMAGE, TypeRole::Label, c.quiet_ink);
+                        });
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, ADD_IMAGE));
+                        if response.clicked() {
+                            acts.push(Act::PickImage(place.image_use()));
+                        }
+                    }
+                }
+            }
+        });
+    }
+    m.text(IMAGES_STORED, TypeRole::Label, c.quiet_ink);
+}
+
+fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, (installed, settings): (Option<&[scene_text::InstalledFamily]>, &Settings), acts: &mut Vec<Act>) {
     let s = &theme.style;
     m.space(m.kit.space(SpaceRole::Sm));
     let with = |edit: &dyn Fn(&mut Theme)| {
@@ -695,31 +895,8 @@ fn style(m: &mut Menu<'_>, state: &mut State, theme: &Theme, installed: Option<&
         edit(&mut next);
         next
     };
-    #[derive(Clone, Copy, PartialEq)]
-    enum Ground {
-        Ambient,
-        Solid,
-        Image,
-        Clear,
-    }
-    let backdrop = match s.backdrop {
-        Backdrop::Ambient => Ground::Ambient,
-        Backdrop::Solid => Ground::Solid,
-        Backdrop::Image(_) => Ground::Image,
-        Backdrop::Clear => Ground::Clear,
-    };
-    above(m, BACKDROP, |m| {
-        let kinds = [Ground::Ambient, Ground::Solid, Ground::Image, Ground::Clear];
-        let tips = ["", "", "", CLEAR_NOT_YET];
-        let held = [kinds.len() - 1];
-        let picked = m.segments(egui::Id::new(("theme editor choice", BACKDROP)), &Segments::new(BACKDROP, &["Ambient", "Solid", "Image", "Clear"], kinds.iter().position(|kind| *kind == backdrop)).full().tips(&tips).held(&held));
-        match picked.map(|at| kinds[at]).filter(|kind| *kind != backdrop) {
-            Some(Ground::Ambient) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Ambient)),
-            Some(Ground::Solid) => edit(acts, with(&|t| t.style.backdrop = Backdrop::Solid)),
-            Some(Ground::Image) => acts.push(Act::PickImage),
-            Some(Ground::Clear) | None => {}
-        }
-    });
+    above(m, BACKDROP, |m| ground_controls(m, Place::Window, theme, settings, acts));
+    above(m, MAIN_VIEW, |m| ground_controls(m, Place::Main, theme, settings, acts));
     above(m, PATTERN, |m| {
         choice(m, PATTERN, s.pattern, &[(Pattern::None, "None"), (Pattern::Grid, "Grid"), (Pattern::Grain, "Grain"), (Pattern::Contours, "Contours"), (Pattern::Scanlines, "Scan")], |pattern| edit(acts, with(&|t| t.style.pattern = pattern)));
     });
@@ -834,6 +1011,54 @@ fn fonts(m: &mut Menu<'_>, theme: &Theme, installed: Option<&[scene_text::Instal
                 edit(acts, next);
             }
         });
+    }
+}
+
+/// Leave the editor from `button`: at once when nothing is unsaved, after a confirmation otherwise.
+fn leave(m: &mut Menu<'_>, button: &egui::Response, (app, theme): (&App, &Theme), acts: &mut Vec<Act>) {
+    let cancel = || Act::app(AppEvent::Theme(ThemeEvent::Cancel));
+    if app.theme().unsaved().is_none() {
+        if button.clicked() {
+            acts.push(cancel());
+        }
+        return;
+    }
+    let name = theme.name.trim();
+    let title = if name.is_empty() { DISCARD_UNNAMED.to_owned() } else { format!("Discard changes to “{name}”?") };
+    if crate::settings_page::confirm_from(m, button.id.with("discard"), button, button.clicked(), &title, DISCARD) {
+        acts.push(cancel());
+    }
+}
+
+fn variant_label(theme: &Theme, half: Half) -> String {
+    let word = if half == Half::Light { LIGHT } else { DARK };
+    if theme.has(half) { word.to_owned() } else { format!("{ADD} {word}") }
+}
+
+fn variants(m: &mut Menu<'_>, theme: &Theme, half: Half, acts: &mut Vec<Act>) {
+    let order = [Half::Light, Half::Dark];
+    let labels = order.map(|at| variant_label(theme, at));
+    let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let tips = order.map(|at| if theme.has(at) { "" } else { ADD_VARIANT_TIP });
+    let at = order.iter().position(|at| *at == half);
+    let Some(picked) = m.segments(egui::Id::new(("theme editor choice", "half")), &Segments::new(HALF, &names, at).tips(&tips)).map(|at| order[at]).filter(|picked| *picked != half) else { return };
+    if !theme.has(picked) {
+        edit(acts, new_variant(theme, picked));
+    }
+    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked))));
+}
+
+fn remove_variant(m: &mut Menu<'_>, theme: &Theme, half: Half, acts: &mut Vec<Act>) {
+    if !theme.has(half.other()) {
+        return;
+    }
+    let word = if half == Half::Light { LIGHT } else { DARK };
+    let label = format!("Remove {word} Variant");
+    let id = egui::Id::new("theme editor remove variant");
+    let button = m.button_as(id, Kind::Quiet, Size::Small, Some(Icon::Trash), &label, true);
+    let title = format!("Remove the {} variant? When you save, the theme keeps only its {} colours.", half.word(), half.other().word());
+    if crate::settings_page::confirm_from(m, id.with("confirm"), &button, button.clicked(), &title, &label) {
+        edit(acts, theme.with_half(half, None));
     }
 }
 
@@ -1059,9 +1284,7 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                 }
                 let close = m.icon_button(id().with("close"), Icon::Close, CLOSE, false, chrome_controls::Availability::Open);
                 buttons.push(close.rect);
-                if close.clicked() {
-                    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
-                }
+                leave(m, &close, (app, theme), acts);
             });
             let spoken = match (count, state.minimised) {
                 (Some((pick, uses)), false) => format!("{title} · {} · {}", pick.label(), uses_label(uses)),
@@ -1088,22 +1311,21 @@ pub fn panel(ctx: &egui::Context, kit: &Kit, app: &App, seen: &Seen<'_>, acts: &
                     next.name = name;
                     edit(acts, next);
                 }
-                crate::settings_page::choice(m, egui::Id::new(("theme editor choice", "half")), HALF, half, &[(Half::Light, "Light"), (Half::Dark, "Dark")], |picked| acts.push(Act::app(AppEvent::Theme(ThemeEvent::Half(picked)))));
+                variants(m, theme, half, acts);
             });
             m.boxed(Style { padding: build::pad(c.builder_pad_x, 0.0), flex_shrink: 0.0, ..build::column(0.0) }, |m| tabs(m, &mut state));
             let body_most = (most - c.builder_header_height - c.builder_header_height - c.builder_header_height - c.builder_tab_height).max(0.0);
             m.scroll(id().with("body"), body_most, |m| {
                 m.boxed(Style { padding: taffy::Rect { left: length(c.builder_pad_x), right: length(c.builder_pad_x), top: length(0.0), bottom: length(c.builder_section_gap) }, ..build::column(xs) }, |m| match state.tab {
                     Tab::Colours => colours(m, &mut state, (theme, half, refusal), acts),
-                    Tab::Style => style(m, &mut state, theme, seen.fonts, acts),
+                    Tab::Style => style(m, &mut state, theme, (seen.fonts, app.settings().value()), acts),
                 });
             });
             hairline(m);
             let foot = Style { size: taffy::Size { width: auto(), height: length(c.builder_header_height) }, padding: build::pad(c.builder_pad_x, 0.0), justify_content: JustifyContent::FLEX_END, flex_shrink: 0.0, ..build::row(c.button_gap) };
             m.boxed(foot, |m| {
-                if m.button_as(id().with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true).clicked() {
-                    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Cancel)));
-                }
+                let cancel = m.button_as(id().with("cancel"), Kind::Secondary, Size::Small, None, CANCEL, true);
+                leave(m, &cancel, (app, theme), acts);
                 let save = if base.is_some() { SAVE_CHANGES } else { CREATE_THEME };
                 if m.button_as(id().with("save"), Kind::Primary, Size::Small, None, save, true).clicked() {
                     acts.push(Act::app(AppEvent::Theme(ThemeEvent::Save)));
@@ -1140,7 +1362,7 @@ mod tests {
     #[test]
     fn advanced_probes_the_selected_role_and_simple_every_role_holding_the_input_value() {
         let theme = app_state::look::built_in_theme(app_state::look::reference());
-        let half = theme.half(Half::Dark);
+        let half = theme.half(Half::Dark).expect("a built-in theme has a dark variant");
         let live = tokens();
         assert_eq!(paints(&live, half, Pick::Role(ColourRole::AccentSoft)), vec![Paint::Role(ColourRole::AccentSoft)]);
         assert_eq!(paints(&live, half, Pick::Series(3)), vec![Paint::Series(3)]);

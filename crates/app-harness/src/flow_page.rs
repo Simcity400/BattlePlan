@@ -268,6 +268,7 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
+        icon_ink: None,
         summary: None,
         country: Some(CountryChip { label: "Top 10".into(), art: Some(widget_core::Icon::Globe.art()), count: Some(10), shown: None, pinned: false }),
         views: trade.then(|| ViewSwitch { label: format!("{title} view"), choices: vec!["Flows".into(), "Table".into(), "Matrix".into()], ids: Vec::new(), current: 0, icon }),

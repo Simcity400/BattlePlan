@@ -77,6 +77,7 @@ enum PageAction {
     MoveDown,
     Delete,
     Reset,
+    Icon(crate::icon_style::Choice),
 }
 
 pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
@@ -87,7 +88,11 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
     };
     let label = app.pages().label(&document.pages[index]).to_owned();
     let delete_title = format!("Delete “{label}”?");
-    let entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
+    let target = crate::icon_style::Target::Sidebar(crate::icon_style::page(page));
+    let mut entries = page_menu(index, document.pages.len(), &delete_title, !app.pages().at_defaults());
+    let at = entries.iter().position(|(action, _)| *action == PageAction::Delete).unwrap_or(entries.len());
+    let icons = crate::icon_style::entries(app.settings().value(), &target).into_iter().map(|(choice, item)| (PageAction::Icon(choice), item));
+    entries.splice(at..at, icons);
     let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
     let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
     let out = kit_ui::context_menu(ctx, kit, id, anchor, crate::chrome::PAGE_ACTIONS, &items);
@@ -102,6 +107,7 @@ pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id
                 acts.push(pages(PagesEvent::Confirm));
             }
             PageAction::Reset => acts.push(pages(PagesEvent::ResetPages)),
+            PageAction::Icon(choice) => crate::icon_style::choose(ctx, app.settings().value(), (target, &label), anchor.rect, choice, acts),
         }
     }
     if out.closed {
@@ -403,11 +409,13 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
 #[derive(Clone, Copy)]
 enum IconAction {
     Settings,
+    Style(crate::icon_style::Choice),
     Remove,
 }
 
-fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
+fn icon_menu_entries(can_remove: bool, styles: Vec<(crate::icon_style::Choice, MenuItem<'static>)>) -> Vec<(IconAction, MenuItem<'static>)> {
     let mut entries = vec![(IconAction::Settings, MenuItem::new(crate::shell::WIDGET_SETTINGS).icon(Icon::Sliders))];
+    entries.extend(styles.into_iter().map(|(choice, item)| (IconAction::Style(choice), item)));
     if can_remove {
         entries.push((IconAction::Remove, MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
     }
@@ -416,11 +424,13 @@ fn icon_menu_entries(can_remove: bool) -> Vec<(IconAction, MenuItem<'static>)> {
 
 fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
     let can_remove = editing(app).is_some();
-    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove).into_iter().unzip();
+    let target = crate::icon_style::Target::Widget(menu.view.kind.clone());
+    let (actions, items): (Vec<IconAction>, Vec<MenuItem<'_>>) = icon_menu_entries(can_remove, crate::icon_style::entries(app.settings().value(), &target)).into_iter().unzip();
     let out = kit_ui::context_menu(ctx, kit, Id::new(("widget icon menu", menu.placement.0)), AnchorRect::at(menu.anchor), &format!("{} icon", menu.title), &items);
     if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied()) {
         match action {
             IconAction::Settings => acts.push(frames(FramesEvent::Open(menu.placement, Popover::Settings))),
+            IconAction::Style(choice) => crate::icon_style::choose(ctx, app.settings().value(), (target, &menu.title), egui::Rect::from_min_size(menu.anchor, egui::Vec2::ZERO), choice, acts),
             IconAction::Remove if can_remove => acts.push(pages(PagesEvent::Remove(menu.placement))),
             IconAction::Remove => {}
         }
@@ -2602,9 +2612,15 @@ pub(crate) mod tests {
 
     #[test]
     fn the_widget_icon_menu_offers_only_what_it_can_do_and_no_disabled_custom_icon_entries() {
-        let labels = |can_remove| super::icon_menu_entries(can_remove).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
-        assert_eq!(labels(false), [(crate::shell::WIDGET_SETTINGS, false)]);
-        assert_eq!(labels(true), [(crate::shell::WIDGET_SETTINGS, false), (REMOVE, false)], "Remove only while editing the page");
+        use crate::icon_style::{CHANGE_COLOUR, CHANGE_ICON, RESET_ICON, UPLOAD_IMAGE};
+        let settings = app_state::settings::Settings::default();
+        let target = crate::icon_style::Target::Widget("bars".into());
+        let labels = |can_remove, settings: &app_state::settings::Settings| super::icon_menu_entries(can_remove, crate::icon_style::entries(settings, &target)).into_iter().map(|(_, item)| (item.label, item.disabled)).collect::<Vec<_>>();
+        let styling = [(CHANGE_ICON, false), (UPLOAD_IMAGE, false), (CHANGE_COLOUR, false)];
+        assert_eq!(labels(false, &settings), [[(crate::shell::WIDGET_SETTINGS, false)].as_slice(), &styling].concat());
+        assert_eq!(labels(true, &settings), [[(crate::shell::WIDGET_SETTINGS, false)].as_slice(), &styling, &[(REMOVE, false)]].concat(), "Remove only while editing the page");
+        let styled = target.with(&settings, |style| style.colour = Some("#336699".into()));
+        assert_eq!(labels(false, &styled).last(), Some(&(RESET_ICON, false)), "Reset appears once the kind is styled");
     }
 }
 

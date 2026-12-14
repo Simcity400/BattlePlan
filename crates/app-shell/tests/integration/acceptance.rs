@@ -2457,7 +2457,9 @@ fn themes_import_export_and_images_store_with_every_failure_named() {
     let imported = run.snapshot("imported.json");
     let theme = themes.iter().find(|t| t["name"] == "Dusk").unwrap_or_else(|| panic!("the imported theme is the user's: editor {} files {} failure {} notices {:?} themes {themes:?}", imported["app"]["theme_editor"], imported["app"]["files"], imported["fileFailure"], notices(&end))).clone();
     assert_eq!(theme["dark"]["canvas"], "#08090b");
-    assert!(failed("stored.json").contains(app_state::files::NO_THEME_OPEN), "an image chosen with no theme open is kept but not used: {}", failed("stored.json"));
+    assert_eq!(failed("stored.json"), "", "an image chosen with no theme open is stored");
+    let kept = &end["documents"]["settings"]["backdrops"];
+    assert_eq!(kept[0]["label"], image.file_stem().unwrap().to_string_lossy().as_ref(), "and kept in the backdrop images, unused: {kept}");
     let export = |to: &Path, name: &str| step(json!({ "ExportTheme": { "theme": theme, "to": path(to) } }), name);
     run.play(script([export(&refused, "refused.json"), export(&exported, "exported.json")]), &["--library", library.to_str().unwrap()]);
     assert!(failed("refused.json").contains(app_shell::io::RECORDING_DESTINATION), "{}", failed("refused.json"));
@@ -2648,8 +2650,8 @@ fn a_refused_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
     let mut dim = app_state::look::built_in_theme(app_state::look::reference());
     dim.id = "too-dim".into();
     dim.name = "Too dim".into();
-    dim.dark.canvas = "#101820".into();
-    dim.dark.colours.insert("text-primary".into(), "#202830".into());
+    dim.dark.as_deref_mut().unwrap().canvas = "#101820".into();
+    dim.dark.as_deref_mut().unwrap().colours.insert("text-primary".into(), "#202830".into());
     let mut changed = Settings::default().with_theme(dim, None);
     changed.appearance.theme = "too-dim".into();
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(3)]]), &[]);
@@ -3257,8 +3259,8 @@ enum Driven {
 
 fn probe_theme() -> app_state::settings::Theme {
     let mut probe = app_state::settings::Theme { id: "probe".into(), name: "Probe".into(), ..app_state::look::built_in_theme(app_state::look::reference()) };
-    probe.dark.glow = "#ff8800".into();
-    probe.light.glow = "#ff8800".into();
+    probe.dark.as_deref_mut().unwrap().glow = "#ff8800".into();
+    probe.light.as_deref_mut().unwrap().glow = "#ff8800".into();
     probe
 }
 
@@ -3375,7 +3377,7 @@ fn light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop() {
     let mut low = app_state::look::built_in_theme(app_state::look::reference());
     low.id = "theme-1".into();
     low.name = "Low".into();
-    low.light.contrast = *app_state::look::CONTRAST.start();
+    low.light.as_deref_mut().unwrap().contrast = *app_state::look::CONTRAST.start();
     let mut settings = Settings::default().with_theme(low, None);
     settings.appearance.theme = "theme-1".into();
     settings.appearance.scheme = Scheme::Light;

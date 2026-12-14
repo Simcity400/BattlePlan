@@ -30,23 +30,35 @@ pub struct Light {
 pub struct BackdropSpec {
     pub canvas: Color,
     pub lights: Vec<Light>,
+    pub lit: bool,
     pub light_blur: f32,
     pub saturation: f32,
     pub pattern: Option<Pattern>,
     pub image: Option<BackdropImage>,
+    pub main: Option<MainGround>,
 }
 
+/// The ground behind the main view, drawn inside `rect` (physical pixels) in place of the window's own.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MainGround {
+    pub rect: [f32; 4],
+    pub lit: bool,
+    pub image: Option<BackdropImage>,
+}
+
+/// A picture drawn over the canvas, covering the window. `rgba` is premultiplied; `dim` mixes it toward the canvas and `blur` is a Gaussian sigma in physical pixels.
 #[derive(Clone, Debug)]
 pub struct BackdropImage {
     pub name: String,
     pub size: [u32; 2],
     pub rgba: std::sync::Arc<[u8]>,
-    pub veil: f32,
+    pub dim: f32,
+    pub blur: f32,
 }
 
 impl PartialEq for BackdropImage {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.size == other.size && self.veil == other.veil
+        self.name == other.name && self.size == other.size && self.dim == other.dim && self.blur == other.blur
     }
 }
 
@@ -78,10 +90,12 @@ impl BackdropSpec {
         BackdropSpec {
             canvas: backdrop.canvas.into(),
             lights: vec![Light { rect: GLOW_A, color: a.into() }, Light { rect: GLOW_B, color: b.into() }],
+            lit: true,
             light_blur: backdrop.bake_blur,
             saturation,
             pattern: (backdrop.pattern != scene_style::Pattern::None).then(|| Pattern { kind: backdrop.pattern, ink: backdrop.pattern_ink.into(), scale: backdrop.scale }),
             image: None,
+            main: None,
         }
     }
 }
@@ -142,6 +156,7 @@ pub(crate) struct Chain {
     copy: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     lights: wgpu::Buffer,
+    blank: wgpu::TextureView,
 }
 
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -178,6 +193,16 @@ impl Chain {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -228,11 +253,16 @@ impl Chain {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            blank: texture(device, "scene backdrop blank", 1, 1, SHARP_FORMAT, wgpu::TextureUsages::empty()).create_view(&Default::default()),
             layout,
         }
     }
 
     fn bind(&self, device: &wgpu::Device, count: &mut Counters, pass: &wgpu::Buffer, src: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.bind_two(device, count, pass, src, &self.blank)
+    }
+
+    fn bind_two(&self, device: &wgpu::Device, count: &mut Counters, pass: &wgpu::Buffer, src: &wgpu::TextureView, second: &wgpu::TextureView) -> wgpu::BindGroup {
         count.allocated(1);
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene backdrop"),
@@ -242,6 +272,7 @@ impl Chain {
                 wgpu::BindGroupEntry { binding: 1, resource: pass.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(src) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(second) },
             ],
         })
     }
@@ -385,8 +416,29 @@ pub(crate) struct Backdrop {
     blurred: Option<Blur>,
     sharp_bind: Option<wgpu::BindGroup>,
     placeholder: wgpu::Texture,
-    image: Option<(String, wgpu::Texture)>,
+    images: [Option<Picture>; 2],
     pub count: Counters,
+}
+
+struct Picture {
+    name: String,
+    size: [u32; 2],
+    texture: wgpu::Texture,
+    blurred: Option<Blur>,
+}
+
+impl Picture {
+    fn bytes(&self) -> u64 {
+        bytes_of(&self.texture) + self.blurred.as_ref().map_or(0, Blur::bytes)
+    }
+
+    fn targets(&self) -> usize {
+        1 + self.blurred.as_ref().map_or(0, |blur| blur.textures.len())
+    }
+
+    fn view(&self) -> wgpu::TextureView {
+        self.blurred.as_ref().map_or(&self.texture, Blur::out).create_view(&Default::default())
+    }
 }
 
 impl Backdrop {
@@ -400,7 +452,7 @@ impl Backdrop {
             blurred: None,
             sharp_bind: None,
             placeholder: texture(device, "scene placeholder", 1, 1, SHARP_FORMAT, wgpu::TextureUsages::empty()),
-            image: None,
+            images: [None, None],
             count: Counters::default(),
         }
     }
@@ -419,11 +471,11 @@ impl Backdrop {
     }
 
     pub fn bytes(&self) -> u64 {
-        self.sharp.as_ref().map_or(0, bytes_of) + self.blurred.as_ref().map_or(0, Blur::bytes) + self.image.as_ref().map_or(0, |(_, image)| bytes_of(image))
+        self.sharp.as_ref().map_or(0, bytes_of) + self.blurred.as_ref().map_or(0, Blur::bytes) + self.images.iter().flatten().map(Picture::bytes).sum::<u64>()
     }
 
     pub fn targets(&self) -> usize {
-        usize::from(self.sharp.is_some()) + self.blurred.as_ref().map_or(0, |b| b.textures.len()) + usize::from(self.image.is_some())
+        usize::from(self.sharp.is_some()) + self.blurred.as_ref().map_or(0, |b| b.textures.len()) + self.images.iter().flatten().map(Picture::targets).sum::<usize>()
     }
 
     pub fn placeholder(&self) -> &wgpu::Texture {
@@ -457,17 +509,23 @@ impl Backdrop {
     fn generate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, size: (u32, u32), spec: &BackdropSpec) {
         self.dirty = false;
         self.size = size;
+        let aspect = |image: &BackdropImage| image.size[0].max(1) as f32 / image.size[1].max(1) as f32;
+        let page = [size.0.max(1) as f32, size.1.max(1) as f32];
+        let main_image = spec.main.as_ref().and_then(|main| main.image.as_ref());
         let mut lights = LightsGpu {
-            page: [size.0 as f32, size.1 as f32],
+            page,
             count: spec.lights.len().min(4) as u32,
             sigma: spec.light_blur,
             canvas: rgba(spec.canvas),
             pattern: spec.pattern.map_or([0.0; 4], |pattern| [Pattern::code(pattern.kind), pattern.scale, 0.0, 0.0]),
             ink: spec.pattern.map_or([0.0; 4], |pattern| rgba(pattern.ink)),
-            image: spec.image.as_ref().map_or([0.0; 4], |image| [1.0, image.veil.clamp(0.0, 1.0), image.size[0].max(1) as f32 / image.size[1].max(1) as f32, 0.0]),
+            image: [f32::from(u8::from(spec.image.is_some())), spec.image.as_ref().map_or(0.0, |image| image.dim.clamp(0.0, 1.0)), spec.image.as_ref().map_or(1.0, aspect), f32::from(u8::from(spec.lit))],
+            main_rect: spec.main.as_ref().map_or([0.0; 4], |main| [main.rect[0] / page[0], main.rect[1] / page[1], main.rect[2] / page[0], main.rect[3] / page[1]]),
+            main: spec.main.as_ref().map_or([0.0; 4], |main| [if main.lit { 2.0 } else { 1.0 }, main_image.map_or(0.0, |image| image.dim.clamp(0.0, 1.0)), f32::from(u8::from(main_image.is_some())), main_image.map_or(1.0, aspect)]),
             ..LightsGpu::default()
         };
-        let source = self.image_view(device, queue, spec.image.as_ref());
+        let source = self.picture(device, queue, encoder, 0, spec.image.as_ref(), page);
+        let main_source = self.picture(device, queue, encoder, 1, main_image, page);
         for (i, l) in spec.lights.iter().take(4).enumerate() {
             lights.rects[i] = l.rect;
             lights.colours[i] = rgba(l.color);
@@ -477,19 +535,19 @@ impl Backdrop {
         let sharp = texture(device, "scene backdrop", (size.0 / 2).max(1), (size.1 / 2).max(1), SHARP_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
         self.count.allocated(1);
         let pb = Chain::pass_buffer(device, queue, &mut self.count, PassGpu::default());
-        let bind = self.chain.bind(device, &mut self.count, &pb, &source);
+        let bind = self.chain.bind_two(device, &mut self.count, &pb, &source, &main_source);
         self.chain.run(encoder, &mut self.count, &self.chain.generate, &bind, &sharp.create_view(&Default::default()));
         self.sharp_bind = Some(self.chain.bind(device, &mut self.count, &pb, &sharp.create_view(&Default::default())));
         self.sharp = Some(sharp);
         self.blurred = None;
     }
 
-    fn image_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, wanted: Option<&BackdropImage>) -> wgpu::TextureView {
+    fn picture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, slot: usize, wanted: Option<&BackdropImage>, page: [f32; 2]) -> wgpu::TextureView {
         let Some(wanted) = wanted else {
-            self.image = None;
+            self.images[slot] = None;
             return self.placeholder.create_view(&Default::default());
         };
-        let held = self.image.as_ref().is_some_and(|(name, image)| *name == wanted.name && [image.width(), image.height()] == wanted.size);
+        let held = self.images[slot].as_ref().is_some_and(|held| held.name == wanted.name && held.size == wanted.size);
         if !held {
             let [w, h] = wanted.size;
             let image = texture(device, "scene backdrop image", w, h, SHARP_FORMAT, wgpu::TextureUsages::COPY_DST);
@@ -501,9 +559,19 @@ impl Backdrop {
             );
             self.count.allocated(1);
             self.count.writes.count(wanted.rgba.len() as u64);
-            self.image = Some((wanted.name.clone(), image));
+            self.images[slot] = Some(Picture { name: wanted.name.clone(), size: wanted.size, texture: image, blurred: None });
         }
-        self.image.as_ref().map_or(&self.placeholder, |(_, image)| image).create_view(&Default::default())
+        let Some(picture) = self.images[slot].as_mut() else { return self.placeholder.create_view(&Default::default()) };
+        let cover = (page[0] / picture.size[0].max(1) as f32).max(page[1] / picture.size[1].max(1) as f32).max(f32::MIN_POSITIVE);
+        let shape = (wanted.blur > 0.0).then(|| BlurShape::of(wanted.blur / cover, 1.0, false));
+        if picture.blurred.as_ref().map(|blur| blur.shape) != shape {
+            picture.blurred = shape.map(|shape| {
+                let blurred = Blur::new(&self.chain, device, queue, &mut self.count, &picture.texture, shape);
+                blurred.encode(&self.chain, encoder, &mut self.count);
+                blurred
+            });
+        }
+        picture.view()
     }
 
     pub fn draw_sharp(&self, pass: &mut wgpu::RenderPass<'_>) {

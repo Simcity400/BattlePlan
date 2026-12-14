@@ -72,13 +72,22 @@ pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Setting
 
 pub const DUPLICATE: &str = "Duplicate Theme";
 pub const EDIT: &str = "Edit Theme";
+pub const COPY_JSON: &str = "Copy Theme As JSON";
 pub const EXPORT: &str = "Export Theme";
 pub const DELETE: &str = "Delete Theme";
+pub const PASTE_HERE: &str = "Paste A Theme Here";
+pub const PASTE_HINT: &str = "Click here, then press Ctrl+V to paste a theme’s JSON.";
+pub const IMPORT_HINT: &str = "BattlePlan themes and VS Code colour themes (.json). A VS Code theme sets the background, accent and glow; BattlePlan derives the rest. You can also drop a theme file anywhere on the window.";
+pub const CHOOSE_FILE: &str = "Choose A File…";
+pub const THEME_NOT_READ: &str = "Theme Not Read";
+pub const PASTED: &str = "Pasted Theme";
+pub const ONE_VARIANT: &str = "This theme has only a {have} variant, so BattlePlan stays {have} while it is chosen.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardAct {
     Duplicate,
     Edit,
+    Copy,
     Export,
     Delete,
 }
@@ -88,9 +97,81 @@ impl CardAct {
         match self {
             CardAct::Duplicate => DUPLICATE,
             CardAct::Edit => EDIT,
+            CardAct::Copy => COPY_JSON,
             CardAct::Export => EXPORT,
             CardAct::Delete => DELETE,
         }
+    }
+}
+
+/// Read a theme the user pasted, as an imported file is read.
+pub fn pasted(text: &str, settings: &Settings) -> Result<Theme, String> {
+    let theme = app_base::theme_file::read_text(text.trim().as_bytes(), PASTED)?;
+    if let Some(saved) = settings.themes.iter().find(|saved| saved.id == theme.id) {
+        return Err(format!("{} “{}”; edit that one instead.", app_base::theme_file::ALREADY_SAVED, saved.name));
+    }
+    Ok(theme)
+}
+
+fn import_id() -> egui::Id {
+    egui::Id::new("import theme popover")
+}
+
+/// The Import button's popover: paste a theme, choose a file, or drop one on the window.
+pub fn import(m: &mut Menu<'_>, opener: &egui::Response, app: &app_state::app::App, acts: &mut Vec<Act>) {
+    let ctx = m.ctx();
+    let id = import_id();
+    if opener.clicked() {
+        kit_ui::popover_toggle(&ctx, id, Some(opener.id));
+        ctx.data_mut(|data| data.remove::<String>(id.with("refused")));
+    }
+    if !kit_ui::popover_is_open(&ctx, id) {
+        return;
+    }
+    let settings = app.settings().value();
+    let c = m.kit.c;
+    let config = kit_ui::PopoverConfig::new(id, kit_ui::AnchorRect::of(opener.rect), page::IMPORT_THEME).align(kit_ui::PopoverAlign::End).width(c.settings_import_width).opener(kit_ui::popover_opener(&ctx, id));
+    let out = crate::menu::popover(&ctx, &m.kit, config, |m| {
+        let gap = m.kit.space(SpaceRole::Sm);
+        m.column(gap, |m| {
+            m.wrapped(IMPORT_HINT, TypeRole::Label, c.quiet_ink);
+            let zone = Style { size: Size { width: auto(), height: length(c.settings_import_drop_height) }, padding: build::pad(gap, gap), ..build::centred(build::column(m.kit.space(SpaceRole::Xs))) };
+            let (target, ()) = m.hit(id.with("paste"), Look::Tile { selected: false, filled: false }, Sense::click(), zone, |m, response| {
+                m.icon(Icon::Copy, c.popover_small_icon_size, if response.has_focus() { c.overlay_ink } else { c.quiet_ink }, false);
+                m.text(PASTE_HERE, TypeRole::BodyStrong, c.overlay_ink);
+                m.text(PASTE_HINT, TypeRole::Label, c.quiet_ink);
+            });
+            target.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, PASTE_HERE));
+            if target.clicked() {
+                target.request_focus();
+            }
+            let text = target.has_focus().then(|| ctx.input(|input| input.events.iter().find_map(|event| if let egui::Event::Paste(text) = event { Some(text.clone()) } else { None }))).flatten();
+            if let Some(text) = text {
+                let finished = !matches!(app.theme(), app_state::settings::ThemeEditor::Closed);
+                match pasted(&text, settings).and_then(|theme| if finished { Err(app_state::app::FINISH_THEME.to_owned()) } else { Ok(theme) }) {
+                    Ok(theme) => {
+                        acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: None, draft: theme, half: page::editing_half(&m.kit) })));
+                        m.scope.close();
+                    }
+                    Err(why) => {
+                        ctx.data_mut(|data| data.insert_temp(id.with("refused"), why));
+                    }
+                }
+            }
+            if let Some(why) = ctx.data(|data| data.get_temp::<String>(id.with("refused"))) {
+                let shown = chrome_controls::status::failure(THEME_NOT_READ, "", &why);
+                m.status(id.with("refused status"), &shown);
+            }
+            m.boxed(Style { justify_content: JustifyContent::FLEX_END, ..build::row(gap) }, |m| {
+                if m.button_as(id.with("choose"), crate::components::Kind::Secondary, crate::components::Size::Small, Some(Icon::Folder), CHOOSE_FILE, true).clicked() {
+                    acts.push(Act::PickTheme);
+                    m.scope.close();
+                }
+            });
+        });
+    });
+    if out.closed {
+        kit_ui::popover_close(&ctx, id, true);
     }
 }
 
@@ -171,7 +252,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
             if !card.built_in {
                 m.filler();
             }
-            let actions: &[(Icon, CardAct, bool)] = if card.built_in { &[(Icon::Copy, CardAct::Duplicate, false)] } else { &[(Icon::Copy, CardAct::Duplicate, false), (Icon::Edit, CardAct::Edit, false), (Icon::Upload, CardAct::Export, false), (Icon::Trash, CardAct::Delete, true)] };
+            let actions: &[(Icon, CardAct, bool)] = if card.built_in { &[(Icon::Copy, CardAct::Duplicate, false), (Icon::Link, CardAct::Copy, false)] } else { &[(Icon::Copy, CardAct::Duplicate, false), (Icon::Edit, CardAct::Edit, false), (Icon::Link, CardAct::Copy, false), (Icon::Upload, CardAct::Export, false), (Icon::Trash, CardAct::Delete, true)] };
             for &(icon, act, danger) in actions {
                 let label = act.label();
                 let button = m.icon_button(id.with(label), icon, &format!("{label}: {}", theme.name), danger, crate::components::Availability::Open);
@@ -194,6 +275,11 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
             out.push(next);
         }
         Some(CardAct::Export) => acts.push(Act::PickExport(theme.clone())),
+        Some(CardAct::Copy) => {
+            if let Ok(text) = app_base::theme_file::text(theme) {
+                acts.push(Act::CopyText(text));
+            }
+        }
         _ if delete => out.push(settings.without_theme(&theme.id)),
         _ if response.clicked() && !chosen => {
             let mut next = settings.clone();

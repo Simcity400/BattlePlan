@@ -138,7 +138,8 @@ fn gui(job: &Job, document: &PagesDocument, recording: &Recording, reader: &app_
         profile: ValidationProfile::Gui,
         folders: settings.folders.clone(),
         map: app_shell::map_settings::resolve(&Default::default(), &settings.map.choices),
-        backdrop: None,
+        backdrop: &[],
+        data: None,
     };
     app_shell::export::freeze(Inputs::of(job, &chosen)?, reader)
 }

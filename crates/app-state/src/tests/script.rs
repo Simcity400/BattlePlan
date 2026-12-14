@@ -35,7 +35,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
     let id = PlacementId(3);
     let role = Role(1);
     let mut theme = Theme { id: "dusk".into(), name: "Dusk".into(), ..crate::look::built_in_theme(crate::look::reference()) };
-    theme.dark.accent = "#336699".into();
+    theme.dark.as_deref_mut().unwrap().accent = "#336699".into();
     let camera = Camera { mode: CameraMode::Fly, overlays: true, aircraft: Some("bomber".into()) };
     let recording = recording(&path, 2);
     let shown = crate::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: 1 };

@@ -18,6 +18,23 @@ pub const UNLOADED_ONE: &str = "A picture could not be loaded from the game inst
 pub const UNLOADED_MANY: &str = "pictures could not be loaded from the game installation; the facts beside them are still shown";
 pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
+pub const STORED_PREFIX: &str = "stored-image/1/";
+
+/// An image the user gave BattlePlan (an icon or a backdrop), drawn from its images folder whatever recording is open.
+pub fn stored(name: &str, short: &str) -> widget_core::art::Art {
+    widget_core::art::Art::new(format!("{STORED_PREFIX}{name}"), short)
+}
+
+pub fn stored_name(handle: &str) -> Option<&str> {
+    handle.strip_prefix(STORED_PREFIX)
+}
+
+pub fn load_stored(data: &Path, name: &str, size: ArtSize) -> Result<Image, Unavailable> {
+    let largest = size[0].max(size[1]).max(1).saturating_mul(16).min(8192);
+    let ([width, height], rgba) = crate::theme_file::stored_rgba(data, name, largest).map_err(unavailable)?;
+    let image = Image { name: name.to_owned(), width, height, rgba, fallback: None };
+    Ok(if width > size[0] || height > size[1] { image.sized(contained([width, height], size)) } else { image })
+}
 
 fn unplaced(error: scene_render::ArtError) -> String {
     format!("The picture couldn’t be drawn: {error}.")
@@ -51,6 +68,15 @@ pub trait Loader: Send + Sync {
 
     fn take_caches(&self) -> Option<Arc<dyn Send + Sync>> {
         None
+    }
+}
+
+/// Load a handle: a stored image from the data folder, anything else through the recording's loader.
+pub fn load(loader: Option<&dyn Loader>, data: &Path, handle: &str, size: ArtSize) -> Result<Image, Unavailable> {
+    match (stored_name(handle), loader) {
+        (Some(name), _) => load_stored(data, name, size),
+        (None, Some(loader)) => dispatch(loader, handle, size),
+        (None, None) => Err(unavailable(NO_GAME_FOLDER)),
     }
 }
 
@@ -338,7 +364,7 @@ impl ArtAtlas for Art {
             return Some(id);
         }
         let held = self.sprites.get(handle).and_then(|list| list.iter().find(|held| held.size == size).or_else(|| list.iter().max_by_key(|held| (held.scale, held.pass))));
-        held.map(|held| held.id).or(self.refused.as_ref().map(|(id, _)| *id))
+        held.map(|held| held.id).or(self.refused.as_ref().filter(|_| stored_name(handle).is_none()).map(|(id, _)| *id))
     }
 
     fn shown(&self, handle: &str) -> bool {
@@ -564,17 +590,20 @@ impl Art {
         if fresh.is_empty() {
             return fresh;
         }
+        let (mut own, fresh): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(handle, _)| stored_name(handle).is_some());
+        self.asked.extend(own.iter().cloned());
         if let Some((_, why)) = self.refused.clone() {
             for (handle, _) in fresh {
                 self.withhold(handle, why.clone());
             }
-            return Vec::new();
+            return own;
         }
         if self.loader.is_none() {
-            return Vec::new();
+            return own;
         }
         self.asked.extend(fresh.iter().cloned());
-        fresh
+        own.extend(fresh);
+        own
     }
 
     pub fn reserve(&mut self) -> ArtId {

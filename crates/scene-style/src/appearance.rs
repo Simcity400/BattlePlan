@@ -30,6 +30,8 @@ pub struct Appearance {
     pub pattern: Pattern,
     pub chart_motion: ChartMotion,
     pub smooth_numbers: bool,
+    /// Draw the colours the game recorded exactly, instead of moving each in lightness as far as the mark floor needs.
+    pub raw_recorded: bool,
 }
 
 impl Appearance {
@@ -53,6 +55,7 @@ impl Appearance {
             pattern: style.pattern,
             chart_motion,
             smooth_numbers: true,
+            raw_recorded: false,
         }
     }
 

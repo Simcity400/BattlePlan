@@ -1140,34 +1140,37 @@ impl App {
                 self.files.step(FilesEvent::StartUnder(job, under)).map(AppEffect::Files)
             }
             AppEvent::Files(FilesEvent::Stored { token, image }) if self.files.awaiting().contains(&token) => {
-                let Some(Job::StoreImage { use_for, .. }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
-                if self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for, self.theme.draft())) {
-                    let notice = Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&image), dismissal: crate::notice::Dismissal::ByUser };
-                    let outcome = self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files);
-                    self.notices.step(NoticeEvent::Raise(notice));
-                    return outcome;
-                }
-                if use_for == crate::files::ImageUse::Backdrop {
-                    let Some(mut draft) = self.theme.draft().cloned() else {
-                        return self.files.step(FilesEvent::NotDone { token, why: crate::files::NO_THEME_OPEN.into() }).map(AppEffect::Files);
-                    };
-                    draft.style.backdrop = crate::settings::Backdrop::Image(image.clone());
-                    let mut out: Vec<AppEffect> = match self.files.step(FilesEvent::Stored { token, image }).split() {
-                        Ok(effects) => effects.into_iter().map(AppEffect::Files).collect(),
-                        Err(outcome) => return outcome,
-                    };
-                    out.extend(self.theme_step(ThemeEvent::Edit(draft)).unwrap_or_default());
-                    return Outcome::Applied(out);
-                }
-                let next = self.settings.value().with_image(image.clone(), &use_for);
+                let Some(Job::StoreImage { use_for, from }) = self.files.job().cloned() else { return self.files.step(FilesEvent::Stored { token, image }).map(AppEffect::Files) };
+                let label = crate::files::label(&from);
+                let backdrop = matches!(use_for, crate::files::ImageUse::Backdrop | crate::files::ImageUse::MainBackdrop);
+                let moved = self.files.under().is_some_and(|under| *under != self.settings.value().choice(&use_for, self.theme.draft()));
+                let next = if backdrop || !moved { self.settings.value().with_image(image.clone(), &label, &use_for) } else { self.settings.value().clone() };
                 if let Err(refusal) = Document::check(&next) {
                     return self.files.step(FilesEvent::NotDone { token, why: refusal.0 }).map(AppEffect::Files);
                 }
+                let draft = self.theme.draft().cloned().filter(|_| backdrop && !moved).map(|mut draft| {
+                    let chosen = crate::settings::Backdrop::Image(image.clone());
+                    let same = crate::look::ground(&draft);
+                    match use_for {
+                        crate::files::ImageUse::MainBackdrop => draft.style.main.get_or_insert(same).backdrop = chosen,
+                        _ => draft.style.backdrop = chosen,
+                    }
+                    draft
+                });
+                let unused = (moved || (backdrop && draft.is_none())).then(|| Notice { about: crate::notice::About::Fact(format!("kept image {image}")), text: crate::files::not_chosen(&label, backdrop), dismissal: crate::notice::Dismissal::ByUser });
                 let mut out: Vec<AppEffect> = match self.files.step(FilesEvent::Stored { token, image }).split() {
                     Ok(effects) => effects.into_iter().map(AppEffect::Files).collect(),
                     Err(outcome) => return outcome,
                 };
-                out.extend(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings));
+                if next != *self.settings.value() {
+                    out.extend(self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings));
+                }
+                if let Some(draft) = draft {
+                    out.extend(self.theme_step(ThemeEvent::Edit(draft)).unwrap_or_default());
+                }
+                if let Some(notice) = unused {
+                    self.notices.step(NoticeEvent::Raise(notice));
+                }
                 Outcome::Applied(out)
             }
             AppEvent::Files(event) => {

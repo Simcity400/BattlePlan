@@ -59,6 +59,9 @@ impl Paint {
 }
 
 pub fn floored(c: Color, tokens: &scene_style::Tokens) -> Color {
+    if tokens.appearance.raw_recorded {
+        return c;
+    }
     let srgb = tokens.marks.floored(scene_style::Srgb8::new(c.r(), c.g(), c.b()));
     Color::rgba(srgb.r, srgb.g, srgb.b, c.a())
 }

@@ -372,6 +372,11 @@ impl Theme {
         self
     }
 
+    pub fn with_raw_recorded(mut self, raw: bool) -> Self {
+        self.appearance.raw_recorded = raw;
+        self
+    }
+
     pub(crate) fn tints(&self) -> [[f32; 2]; GlassSurface::COUNT] {
         self.tints
     }

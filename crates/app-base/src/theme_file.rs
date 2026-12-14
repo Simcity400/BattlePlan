@@ -1,22 +1,21 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use app_state::settings::{Backdrop, Corner, CornerRole, Corners, Half, Panels, Pattern, SurfaceOpacity, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
-use scene_style::Mode;
+use app_state::settings::{Backdrop, Corner, CornerRole, Corners, Ground, Half, ImageLook, Panels, Pattern, SurfaceOpacity, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
 use serde::{Deserialize, Serialize};
 
 use crate::pool::off_frame;
 use crate::publish::{Published, publish};
 
-pub const NOT_A_THEME: &str = "This file isn’t a BattlePlan theme: it needs dark and light, each with canvas, accent and glow as #rrggbb colours";
+pub const NOT_A_THEME: &str = "This isn’t a BattlePlan or VS Code theme: a BattlePlan theme has a dark or a light variant, each with canvas, accent and glow as #rrggbb colours";
 pub const NOT_A_PNG: &str = "This file isn’t a PNG image BattlePlan can read";
 pub const IMAGES: &str = "images";
-pub const THEME_BYTES: u64 = 64 << 10;
-pub const TOO_LARGE: &str = "This file is larger than 64 KiB, far more than a theme needs, so it wasn’t read";
+pub const THEME_BYTES: u64 = 512 << 10;
+pub const TOO_LARGE: &str = "This theme is larger than 512 KiB, far more than a theme needs, so it wasn’t read";
 pub const NOT_DRAWABLE: &str = "This image is larger than this computer’s graphics can draw";
 pub const ALREADY_SAVED: &str = "This theme is already saved as";
 pub const FORMAT: &str = "battleplan-theme";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const ROUND: &str = "round";
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
@@ -61,10 +60,32 @@ struct FileFonts {
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct FileGround {
+    backdrop: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    #[serde(default = "dim_default")]
+    dim: u8,
+    #[serde(default)]
+    blur: u8,
+}
+
+fn dim_default() -> u8 {
+    app_state::look::DIM_DEFAULT
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct FileStyle {
     backdrop: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image: Option<String>,
+    #[serde(default = "dim_default")]
+    dim: u8,
+    #[serde(default)]
+    blur: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main: Option<FileGround>,
     pattern: String,
     panels: String,
     glass: u8,
@@ -80,8 +101,10 @@ struct File {
     format: String,
     version: u32,
     name: String,
-    dark: FileHalf,
-    light: FileHalf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dark: Option<FileHalf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    light: Option<FileHalf>,
     style: FileStyle,
 }
 
@@ -135,24 +158,35 @@ fn file_corner(corner: Corner) -> FileCorner {
     }
 }
 
-fn to_file(theme: &Theme) -> File {
-    let s = &theme.style;
-    let (backdrop, image) = match &s.backdrop {
+fn file_backdrop(backdrop: &Backdrop) -> (String, Option<String>) {
+    let (word, image) = match backdrop {
         Backdrop::Ambient => ("ambient", None),
         Backdrop::Solid => ("solid", None),
         Backdrop::Image(name) => ("image", Some(name.clone())),
         Backdrop::Clear => ("clear", None),
     };
+    (word.to_owned(), image)
+}
+
+fn to_file(theme: &Theme) -> File {
+    let s = &theme.style;
+    let (backdrop, image) = file_backdrop(&s.backdrop);
     let c = s.corners;
     File {
         format: FORMAT.to_owned(),
         version: VERSION,
         name: theme.name.clone(),
-        dark: file_half(&theme.dark),
-        light: file_half(&theme.light),
+        dark: theme.dark.as_deref().map(file_half),
+        light: theme.light.as_deref().map(file_half),
         style: FileStyle {
-            backdrop: backdrop.to_owned(),
+            backdrop,
             image,
+            dim: s.image.dim,
+            blur: s.image.blur,
+            main: s.main.as_ref().map(|main| {
+                let (backdrop, image) = file_backdrop(&main.backdrop);
+                FileGround { backdrop, image, dim: main.image.dim, blur: main.image.blur }
+            }),
             pattern: words(&PATTERNS, s.pattern),
             panels: words(&PANELS, s.panels),
             glass: s.glass,
@@ -180,20 +214,31 @@ fn corner_from(corner: FileCorner, role: CornerRole) -> Result<Corner, String> {
     }
 }
 
+fn backdrop_from(word: &str, image: Option<String>) -> Result<Backdrop, String> {
+    match (word, image) {
+        ("ambient", _) => Ok(Backdrop::Ambient),
+        ("solid", _) => Ok(Backdrop::Solid),
+        ("clear", _) => Err(format!("This theme can’t be used: {}", app_state::settings::CLEAR_NOT_AVAILABLE)),
+        ("image", Some(name)) => Ok(Backdrop::Image(name)),
+        (other, _) => Err(format!("{NOT_A_THEME}: its backdrop is “{other}”, and it is ambient, solid, or image with an image")),
+    }
+}
+
 fn from_file(file: File) -> Result<Theme, String> {
     if file.format != FORMAT {
         return Err(format!("{NOT_A_THEME}: its format is “{}”", file.format));
     }
-    if file.version != VERSION {
-        return Err(format!("This theme file is version {}, and this BattlePlan reads version {VERSION}. Update BattlePlan to read it.", file.version));
+    if !(1..=VERSION).contains(&file.version) {
+        return Err(format!("This theme file is version {}, and this BattlePlan reads up to version {VERSION}. Update BattlePlan to read it.", file.version));
+    }
+    if file.version == 1 && (file.dark.is_none() || file.light.is_none()) {
+        return Err(format!("{NOT_A_THEME}: a version 1 theme has both dark and light"));
     }
     let s = file.style;
-    let backdrop = match (s.backdrop.as_str(), s.image) {
-        ("ambient", _) => Backdrop::Ambient,
-        ("solid", _) => Backdrop::Solid,
-        ("clear", _) => return Err(format!("This theme can’t be used: {}", app_state::settings::CLEAR_NOT_AVAILABLE)),
-        ("image", Some(name)) => Backdrop::Image(name),
-        (other, _) => return Err(format!("{NOT_A_THEME}: its backdrop is “{other}”, and it is ambient, solid, or image with an image")),
+    let backdrop = backdrop_from(&s.backdrop, s.image)?;
+    let main = match s.main {
+        Some(main) => Some(Ground { backdrop: backdrop_from(&main.backdrop, main.image)?, image: ImageLook { dim: main.dim, blur: main.blur } }),
+        None => None,
     };
     let c = s.corners;
     let corners = Corners {
@@ -207,6 +252,8 @@ fn from_file(file: File) -> Result<Theme, String> {
     };
     let style = ThemeStyle {
         backdrop,
+        image: ImageLook { dim: s.dim, blur: s.blur },
+        main,
         pattern: word(&PATTERNS, &s.pattern, "pattern")?,
         panels: word(&PANELS, &s.panels, "panels")?,
         glass: s.glass,
@@ -214,14 +261,19 @@ fn from_file(file: File) -> Result<Theme, String> {
         corners,
         fonts: ThemeFonts { titles: s.fonts.titles, text: s.fonts.text, figures: s.fonts.figures },
     };
-    Ok(Theme { id: String::new(), name: file.name, dark: Box::new(half_from(file.dark, "dark")?), light: Box::new(half_from(file.light, "light")?), style: Box::new(style) })
+    let dark = file.dark.map(|half| half_from(half, "dark")).transpose()?.map(Box::new);
+    let light = file.light.map(|half| half_from(half, "light")).transpose()?.map(Box::new);
+    if dark.is_none() && light.is_none() {
+        return Err(format!("{NOT_A_THEME}: it has neither"));
+    }
+    Ok(Theme { id: String::new(), name: file.name, dark, light, style: Box::new(style) })
 }
 
 fn from_old(file: OldFile, stem: String) -> Theme {
     let mut theme = app_state::look::built_in_theme(app_state::look::reference());
     theme.name = file.name.filter(|name| !name.trim().is_empty()).unwrap_or(stem);
     for (half, inputs) in [(Half::Dark, file.inputs.dark), (Half::Light, file.inputs.light)] {
-        let target = theme.half_mut(half);
+        let Some(target) = theme.half_mut(half) else { continue };
         target.canvas = inputs.canvas;
         target.accent = inputs.accent;
         target.glow = inputs.glow;
@@ -231,10 +283,119 @@ fn from_old(file: OldFile, stem: String) -> Theme {
 
 fn checked(theme: &Theme) -> Result<(), String> {
     app_state::look::check_style(&theme.style).map_err(|why| format!("This theme can’t be used: {why}"))?;
-    for mode in [Mode::Dark, Mode::Light] {
-        app_state::look::derive(theme, mode, app_state::settings::ChartMotion::Smooth).map_err(|why| format!("This theme’s {} colours can’t be used: {why}", if mode == Mode::Dark { "dark" } else { "light" }))?;
+    for half in Half::ALL.into_iter().filter(|half| theme.has(*half)) {
+        app_state::look::derive(theme, app_state::look::mode(half), app_state::settings::ChartMotion::Smooth).map_err(|why| format!("This theme’s {} colours can’t be used: {why}", half.word()))?;
     }
     Ok(())
+}
+
+pub fn jsonc(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let bytes = &chars;
+    let mut out = String::with_capacity(text.len());
+    let mut comma: Option<usize> = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        let c = bytes[at];
+        let next = bytes.get(at + 1).copied();
+        if c == '"' {
+            out.push(c);
+            at += 1;
+            while at < bytes.len() && bytes[at] != '"' {
+                if bytes[at] == '\\' && at + 1 < bytes.len() {
+                    out.push(bytes[at]);
+                    at += 1;
+                }
+                out.push(bytes[at]);
+                at += 1;
+            }
+            if at < bytes.len() {
+                out.push('"');
+            }
+            comma = None;
+        } else if c == '/' && next == Some('/') {
+            while at < bytes.len() && bytes[at] != '\n' {
+                at += 1;
+            }
+            continue;
+        } else if c == '/' && next == Some('*') {
+            at += 2;
+            while at < bytes.len() && !(bytes[at] == '*' && bytes.get(at + 1) == Some(&'/')) {
+                at += 1;
+            }
+            at += 1;
+        } else {
+            if (c == '}' || c == ']')
+                && let Some(held) = comma.take()
+            {
+                out.replace_range(held..=held, " ");
+            }
+            if c == ',' {
+                comma = Some(out.len());
+            } else if !c.is_whitespace() {
+                comma = None;
+            }
+            out.push(c);
+        }
+        at += 1;
+    }
+    out
+}
+
+fn vs_colour(value: Option<&serde_json::Value>, under: Option<scene_style::Srgb8>) -> Option<scene_style::Srgb8> {
+    let text = value?.as_str()?.trim().strip_prefix('#')?;
+    let digits: Vec<u8> = text.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
+    let (rgb, alpha) = match digits.len() {
+        3 | 4 => (std::array::from_fn::<u8, 3, _>(|at| digits[at] * 17), digits.get(3).map_or(255, |a| a * 17)),
+        6 | 8 => (std::array::from_fn::<u8, 3, _>(|at| digits[at * 2] * 16 + digits[at * 2 + 1]), if digits.len() == 8 { digits[6] * 16 + digits[7] } else { 255 }),
+        _ => return None,
+    };
+    let colour = scene_style::Srgb8::new(rgb[0], rgb[1], rgb[2]);
+    match (alpha, under) {
+        (255, _) => Some(colour),
+        (_, Some(under)) => Some(under.mixed(colour, f32::from(alpha) / 255.0)),
+        (_, None) => None,
+    }
+}
+
+fn from_vs_code(value: &serde_json::Value, stem: &str) -> Result<Theme, String> {
+    let colours = value.get("colors").and_then(serde_json::Value::as_object).ok_or(NOT_A_THEME)?;
+    let pick = |keys: &[&str], under| keys.iter().find_map(|key| vs_colour(colours.get(*key), under));
+    let canvas = pick(&["editor.background", "sideBar.background", "panel.background"], None).ok_or("This VS Code theme sets no editor background, so it can’t be converted")?;
+    let kind = value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default().to_lowercase();
+    let half = if kind.contains("light") {
+        Half::Light
+    } else if kind.contains("dark") || kind == "hc" {
+        Half::Dark
+    } else if scene_style::contrast_ratio(canvas, scene_style::Srgb8::new(0, 0, 0)) > scene_style::contrast_ratio(canvas, scene_style::Srgb8::new(u8::MAX, u8::MAX, u8::MAX)) {
+        Half::Light
+    } else {
+        Half::Dark
+    };
+    let reference = app_state::look::built_in_theme(app_state::look::reference());
+    let mut values = reference.half(half).cloned().ok_or(NOT_A_THEME)?;
+    let accent = pick(&["button.background", "focusBorder", "activityBarBadge.background", "textLink.foreground", "progressBar.background"], Some(canvas));
+    let glow = pick(&["textLink.foreground", "terminal.ansiCyan", "terminal.ansiMagenta"], Some(canvas)).or(accent);
+    let hex = |colour: scene_style::Srgb8| app_state::look::colour_text(scene_style::Colour::opaque(colour));
+    values.canvas = hex(canvas);
+    values.colours.clear();
+    values.series.clear();
+    let name = value.get("name").and_then(serde_json::Value::as_str).map(str::trim).filter(|name| !name.is_empty()).unwrap_or(stem).to_owned();
+    let empty = Theme { id: String::new(), name, dark: None, light: None, style: reference.style };
+    let (kept_accent, kept_glow) = (values.accent.clone(), values.glow.clone());
+    let tries = [(accent, glow), (accent, accent), (glow, glow), (None, None)];
+    let mut refused = None;
+    for (accent, glow) in tries {
+        let mut tried = values.clone();
+        tried.accent = accent.map_or_else(|| kept_accent.clone(), hex);
+        tried.glow = glow.map_or_else(|| kept_glow.clone(), hex);
+        let theme = empty.with_half(half, Some(tried));
+        match checked(&theme) {
+            Ok(()) => return Ok(theme),
+            Err(why) => refused = refused.or(Some(why)),
+        }
+    }
+    Err(refused.unwrap_or_else(|| NOT_A_THEME.to_owned()))
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -242,8 +403,20 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 pub fn parse(bytes: &[u8], stem: &str) -> Result<Theme, String> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| format!("{NOT_A_THEME} ({error})"))?;
-    let mut theme = if value.get("format").is_some() {
+    read_text(bytes, stem)
+}
+
+/// Read a BattlePlan theme file, an older theme file or a VS Code colour theme, from a file, a drop or a paste.
+pub fn read_text(bytes: &[u8], stem: &str) -> Result<Theme, String> {
+    if bytes.len() as u64 > THEME_BYTES {
+        return Err(TOO_LARGE.to_owned());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{NOT_A_THEME} (it isn’t text)"))?;
+    let value: serde_json::Value = serde_json::from_str(text).or_else(|_| serde_json::from_str(&jsonc(text))).map_err(|error| format!("{NOT_A_THEME} ({error})"))?;
+    let vs_code = value.get("colors").and_then(serde_json::Value::as_object).is_some_and(|colours| colours.keys().any(|key| key.contains('.')));
+    let mut theme = if vs_code {
+        from_vs_code(&value, stem)?
+    } else if value.get("format").is_some() {
         from_file(serde_json::from_value(value).map_err(|error| format!("{NOT_A_THEME} ({error})"))?)?
     } else {
         from_old(serde_json::from_value(value).map_err(|error| format!("{NOT_A_THEME} ({error})"))?, stem.to_owned())
@@ -266,9 +439,6 @@ pub fn read(path: &Path) -> Result<Theme, String> {
     let file = std::fs::File::open(path).map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(THEME_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("Couldn’t read {}: {error}", path.display()))?;
-    if bytes.len() as u64 > THEME_BYTES {
-        return Err(TOO_LARGE.to_owned());
-    }
     let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     parse(&bytes, &stem)
 }
@@ -324,8 +494,38 @@ pub fn backdrop_image(data: &Path, name: &str, largest: u32) -> Result<Pixels, S
     if !path.is_file() {
         return Err(format!("The backdrop image {name} is missing from BattlePlan’s images, so the backdrop is solid."));
     }
-    let (size, rgba) = rgba(&path, largest).map_err(|why| format!("The backdrop image {name} can’t be drawn ({why}), so the backdrop is solid."))?;
+    let (size, mut rgba) = rgba(&path, largest).map_err(|why| format!("The backdrop image {name} can’t be drawn ({why}), so the backdrop is solid."))?;
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = u8::try_from((u16::from(*channel) * alpha + 127) / 255).unwrap_or(u8::MAX);
+        }
+    }
     Ok(Pixels { name: name.to_owned(), size, rgba: rgba.into() })
+}
+
+/// A stored image read as straight RGBA for drawing as art, or why it can’t be.
+pub fn stored_rgba(data: &Path, name: &str, largest: u32) -> Result<([u32; 2], Vec<u8>), String> {
+    off_frame();
+    if !app_state::look::stored_name(name) {
+        return Err(format!("“{name}” isn’t an image BattlePlan stored"));
+    }
+    let path = data.join(IMAGES).join(name);
+    if !path.is_file() {
+        return Err(format!("The image {name} is missing from BattlePlan’s images"));
+    }
+    rgba(&path, largest)
+}
+
+pub fn forget(data: &Path, name: &str) -> Result<(), String> {
+    off_frame();
+    if !app_state::look::stored_name(name) {
+        return Ok(());
+    }
+    match std::fs::remove_file(data.join(IMAGES).join(name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn’t delete the image {name}: {error}")),
+        _ => Ok(()),
+    }
 }
 
 fn rgba(path: &Path, largest: u32) -> Result<([u32; 2], Vec<u8>), String> {
@@ -366,17 +566,19 @@ mod tests {
         }
         let mut theme = app_state::look::built_in_theme(app_state::look::built_in("prism").unwrap());
         theme.name = "Prism Copy".into();
-        theme.dark.colours.insert("negative".into(), "#ff6b78".into());
-        theme.light.series.insert(19, "#a4480a".into());
+        theme.dark.as_deref_mut().unwrap().colours.insert("negative".into(), "#ff6b78".into());
+        theme.light.as_deref_mut().unwrap().series.insert(19, "#a4480a".into());
         theme.style.backdrop = Backdrop::Image("abc.png".into());
+        theme.style.image = ImageLook { dim: 30, blur: 12 };
+        theme.style.main = Some(Ground { backdrop: Backdrop::Solid, image: ImageLook::default() });
         theme.style.opacity = SurfaceOpacity { menus: 91, hovers: 75, popups: 82, dialogs: 100 };
         theme.style.corners = theme.style.corners.with(CornerRole::Mark, Corner::Points(0));
         theme.style.fonts.figures = "IBM Plex Mono".into();
         let text = text(&theme).unwrap();
-        assert!(text.contains("\"format\": \"battleplan-theme\"") && text.contains("\"version\": 1") && text.contains("\"20\": \"#a4480a\""), "{text}");
+        assert!(text.contains("\"format\": \"battleplan-theme\"") && text.contains("\"version\": 2") && text.contains("\"20\": \"#a4480a\""), "{text}");
         let read = parse(text.as_bytes(), "file").unwrap();
         assert_eq!(Theme { id: theme.id.clone(), ..read.clone() }, theme);
-        let drawn = app_state::look::derive(&read, Mode::Dark, app_state::settings::ChartMotion::Smooth).unwrap();
+        let drawn = app_state::look::derive(&read, scene_style::Mode::Dark, app_state::settings::ChartMotion::Smooth).unwrap();
         assert_eq!(drawn.appearance().opacity, [91, 75, 82, 100]);
         assert_eq!(read.id, parse(text.as_bytes(), "other").unwrap().id, "the id comes from the bytes");
     }
@@ -386,7 +588,7 @@ mod tests {
         let theme = app_state::look::built_in_theme(app_state::look::built_in("cobalt").unwrap());
         let good = text(&theme).unwrap();
         let edited = |from: &str, to: &str| parse(good.replacen(from, to, 1).as_bytes(), "file").unwrap_err();
-        assert!(edited("\"version\": 1", "\"version\": 9").contains("version 9"));
+        assert!(edited("\"version\": 2", "\"version\": 9").contains("version 9"));
         assert!(edited("\"pattern\": \"none\"", "\"pattern\": \"stripes\"").contains("its pattern is “stripes”"));
         assert!(edited("\"glass\": 78", "\"glass\": 12").contains("glass runs from 40 to 100"));
         assert!(edited("\"contrast\": 75", "\"contrast\": 30").contains("can’t be used"));
@@ -399,7 +601,47 @@ mod tests {
         assert!(parse(grey.as_bytes(), "file").unwrap_err().contains("series slot 1"), "a chart colour the colour-blind gate refuses is named");
         let old = r##"{"name":"Dusk","themeInputs":{"dark":{"mode":"dark","canvas":"#101010","accent":"#ff8800","glow":"#ff8800"},"light":{"mode":"light","canvas":"#fafafa","accent":"#aa5500","glow":"#aa5500"}}}"##;
         let read = parse(old.as_bytes(), "dusk").unwrap();
-        assert_eq!((read.name.as_str(), read.dark.accent.as_str(), *read.style.clone()), ("Dusk", "#ff8800", ThemeStyle::default()));
+        assert_eq!((read.name.as_str(), read.dark.as_deref().unwrap().accent.as_str(), *read.style.clone()), ("Dusk", "#ff8800", ThemeStyle::default()));
+    }
+
+    #[test]
+    fn a_theme_may_carry_one_variant_from_version_2_and_a_version_1_file_still_needs_both() {
+        let both = app_state::look::built_in_theme(app_state::look::built_in("cobalt").unwrap());
+        let dark = both.with_half(Half::Light, None);
+        let text = text(&dark).unwrap();
+        assert!(!text.contains("\"light\""), "{text}");
+        let read = parse(text.as_bytes(), "file").unwrap();
+        assert_eq!(Theme { id: dark.id.clone(), ..read }, dark);
+        let older = text.replacen("\"version\": 2", "\"version\": 1", 1);
+        assert!(parse(older.as_bytes(), "file").unwrap_err().contains("a version 1 theme has both"), "a version 1 file is read as version 1 files always were");
+        let whole = self::text(&both).unwrap().replacen("\"version\": 2", "\"version\": 1", 1);
+        assert_eq!(Theme { id: both.id.clone(), ..parse(whole.as_bytes(), "file").unwrap() }, both, "a version 1 file with both variants still reads");
+        let neither = serde_json::to_string(&serde_json::json!({ "format": FORMAT, "version": 2, "name": "Empty", "style": serde_json::to_value(to_file(&both).style).unwrap() })).unwrap();
+        assert!(parse(neither.as_bytes(), "file").unwrap_err().contains("neither"));
+    }
+
+    #[test]
+    fn a_vs_code_theme_with_comments_converts_to_one_variant_from_its_background_accent_and_link() {
+        let vs_code = r##"{
+            // A light theme, as VS Code writes them
+            "name": "Morning",
+            "type": "light",
+            "colors": {
+                "editor.background": "#fafafa",
+                "button.background": "#2f6fdd80", /* half see-through, over the background */
+                "textLink.foreground": "#bd4b00",
+            },
+            "tokenColors": [],
+        }"##;
+        let read = read_text(vs_code.as_bytes(), "morning").unwrap();
+        assert_eq!((read.name.as_str(), read.dark.is_none()), ("Morning", true), "the theme's own type picks the one variant");
+        let light = read.light.as_deref().unwrap();
+        assert_eq!((light.canvas.as_str(), light.glow.as_str()), ("#fafafa", "#bd4b00"));
+        assert_eq!(light.accent, "#bd4b00", "a translucent accent laid over the background reads too faintly for BattlePlan's marks, so the link colour stands in for it");
+        let unreadable = r##"{"colors": {"editor.foreground": "#ffffff"}}"##;
+        assert!(read_text(unreadable.as_bytes(), "x").unwrap_err().contains("no editor background"));
+        assert_eq!(jsonc("{\"a\": \"//not a comment\", /* x */ \"b\": [1,],}").replace(' ', ""), "{\"a\":\"//notacomment\",\"b\":[1]}");
+        assert_eq!(read_text(&vec![b' '; (THEME_BYTES + 1) as usize], "big").unwrap_err(), TOO_LARGE);
     }
 
     #[test]
@@ -420,7 +662,7 @@ mod tests {
         };
         assert_eq!(write("rgb.png", png::ColorType::Rgb, &[10, 20, 30, 40, 50, 60], None), Ok(([2, 1], vec![10, 20, 30, 255, 40, 50, 60, 255])));
         assert_eq!(write("grey.png", png::ColorType::Grayscale, &[7, 200], None), Ok(([2, 1], vec![7, 7, 7, 255, 200, 200, 200, 255])));
-        assert_eq!(write("ga.png", png::ColorType::GrayscaleAlpha, &[9, 128, 90, 0], None), Ok(([2, 1], vec![9, 9, 9, 128, 90, 90, 90, 0])));
+        assert_eq!(write("ga.png", png::ColorType::GrayscaleAlpha, &[9, 128, 90, 0], None), Ok(([2, 1], vec![5, 5, 5, 128, 0, 0, 0, 0])), "a backdrop is premultiplied, so blurring it keeps transparent edges clean");
         assert_eq!(write("indexed.png", png::ColorType::Indexed, &[1, 0], Some(&[1, 2, 3, 4, 5, 6])), Ok(([2, 1], vec![4, 5, 6, 255, 1, 2, 3, 255])));
         assert!(backdrop_image(&data, "gone.png", 64).unwrap_err().contains("missing"), "a missing image is named and the backdrop is solid");
         assert!(write("wide.png", png::ColorType::Rgb, &[0; 6], None).is_ok_and(|_| backdrop_image(&data, "wide.png", 1).is_err()), "an image wider than the GPU can hold is refused");

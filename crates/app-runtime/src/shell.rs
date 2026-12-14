@@ -592,6 +592,7 @@ pub enum Done {
     Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<crate::theme_file::Pixels, String> },
+    Forgotten(Result<(), String>),
     Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
@@ -1090,7 +1091,8 @@ pub struct Shell {
     export_preview_gen: u64,
     export_preview_render_ms: Option<f64>,
     paused_analytics_for_export: bool,
-    backdrop_pixels: Option<crate::theme_file::Pixels>,
+    backdrop_pixels: Vec<crate::theme_file::Pixels>,
+    main_rect: Option<scene_marks::Rect>,
     map_still: Option<MapStillHeld>,
     battle_art: Vec<scene_marks::ArtId>,
     picking: bool,
@@ -1805,7 +1807,8 @@ impl Shell {
             export_preview_gen: 0,
             export_preview_render_ms: None,
             paused_analytics_for_export: false,
-            backdrop_pixels: None,
+            backdrop_pixels: Vec::new(),
+            main_rect: None,
             map_still: None,
             battle_art: Vec::new(),
             picking: false,
@@ -1948,8 +1951,8 @@ impl Shell {
         if let Some(text) = shared_notice {
             shell.post(About::Fact(SHARED_FOLDERS.into()), text, Dismissal::ByUser);
         }
-        if let app_state::settings::Backdrop::Image(name) = &shell.look.theme.style.backdrop {
-            shell.check_backdrop(name.clone());
+        for name in shell.look.theme.images().map(str::to_owned).collect::<Vec<_>>() {
+            shell.check_backdrop(name);
         }
         Ok(shell)
     }
@@ -2015,7 +2018,7 @@ impl Shell {
 
     fn dress(&mut self) {
         let mut look = app_capture::look(&self.tokens);
-        look.backdrop = crate::style::backdrop(&self.tokens, crate::style::backdrop_image(&self.look.theme, self.look.mode, self.backdrop_pixels.as_ref()));
+        look.backdrop = self.backdrop_spec();
         look.dress(&mut self.renderer);
         load_ramps(&mut self.renderer, &self.tokens);
     }
@@ -2682,19 +2685,23 @@ impl Shell {
             app_state::settings::ThemeEditor::Editing { .. } => crate::settings_page::DraftRefused { dark: crate::style::theme(&settings, scene_style::Mode::Dark).err(), light: crate::style::theme(&settings, scene_style::Mode::Light).err() },
             _ => crate::settings_page::DraftRefused::default(),
         };
-        if self.look.theme.style.backdrop != look.theme.style.backdrop {
+        let grounds = |theme: &app_state::settings::Theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()));
+        if grounds(&self.look.theme) != grounds(&look.theme) {
             let clear = About::Fact(BACKDROP_CLEAR.into());
-            if look.theme.style.backdrop == app_state::settings::Backdrop::Clear {
+            let cleared = look.theme.style.backdrop == app_state::settings::Backdrop::Clear || look.theme.style.main.as_ref().is_some_and(|main| main.backdrop == app_state::settings::Backdrop::Clear);
+            if cleared {
                 self.post(clear, NO_CLEAR_BACKDROP.into(), Dismissal::BySender);
             } else {
                 self.drain([AppEvent::Notice(NoticeEvent::End(clear))].into());
             }
-            match &look.theme.style.backdrop {
-                app_state::settings::Backdrop::Image(name) => self.check_backdrop(name.clone()),
-                _ => {
-                    self.backdrop_pixels = None;
-                    self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into());
-                }
+            let wanted: Vec<String> = look.theme.images().map(str::to_owned).collect();
+            self.backdrop_pixels.retain(|held| wanted.contains(&held.name));
+            if wanted.is_empty() {
+                self.drain([AppEvent::Notice(NoticeEvent::End(About::Fact(BACKDROP_IMAGE.into())))].into());
+            }
+            let missing: Vec<String> = wanted.into_iter().filter(|name| !self.backdrop_pixels.iter().any(|held| held.name == *name)).collect();
+            for name in missing {
+                self.check_backdrop(name);
             }
         }
         let theme = match crate::style::theme(&settings, look.mode) {
@@ -3249,6 +3256,7 @@ impl Shell {
         self.drawn_zoom = zoom;
         let out = self.chrome.run(&shown, events, self.size, self.window_ppp, zoom, dt, focused);
         self.central = out.central;
+        self.follow_main_ground();
         self.dashboard.scroll((out.scroll * self.pixels_per_point).round(), &mut self.renderer);
         if let Some(delay) = out.repaint {
             self.due_for("chrome repaint", delay);
@@ -3392,10 +3400,17 @@ impl Shell {
                     }
                 }
                 Act::PickTheme => self.pool.run(|| Done::Chosen { job: crate::io::pick_file(crate::settings_page::IMPORT_THEME, "json").map(|from| app_state::files::Job::ImportTheme { from }) }, |why| panicked("file picker", why, Done::Chosen { job: None })),
-                Act::PickImage => self.pool.run(
-                    || Done::Chosen { job: crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png").map(|from| app_state::files::Job::StoreImage { from, use_for: app_state::files::ImageUse::Backdrop }) },
+                Act::PickImage(use_for) => self.pool.run(
+                    move || Done::Chosen { job: crate::io::pick_file(crate::settings_page::STORE_IMAGE, "png").map(|from| app_state::files::Job::StoreImage { from, use_for }) },
                     |why| panicked("file picker", why, Done::Chosen { job: None }),
                 ),
+                Act::ForgetImage(name) => {
+                    let draft = self.app.theme().draft().is_some_and(|draft| draft.images().any(|held| held == name));
+                    if !draft && !self.app.settings().value().uses_image(&name) {
+                        let data = self.folders.data.clone();
+                        self.pool.run(move || Done::Forgotten(crate::theme_file::forget(&data, &name)), |why| Done::Forgotten(Err(why)));
+                    }
+                }
                 Act::PickExport(theme) => {
                     let name = format!("{}.json", theme.name);
                     self.pool.run(move || Done::Chosen { job: crate::io::pick_save(crate::settings_page::EXPORT_THEME, &name).map(|to| app_state::files::Job::ExportTheme { theme, to }) }, |why| panicked("file picker", why, Done::Chosen { job: None }));
@@ -3632,7 +3647,8 @@ impl Shell {
         let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
-        if let Some(loader) = self.art.loader() {
+        let loader = self.art.loader();
+        if loader.is_some() || !wanted.is_empty() {
             let token = self.art.token();
             let sync_first = !self.first_frame_drawn && self.held_pool.is_none() && !wanted.is_empty();
             let mut pending: std::collections::HashSet<(Arc<str>, scene_marks::ArtSize)> = if sync_first {
@@ -3641,10 +3657,10 @@ impl Shell {
                 std::collections::HashSet::new()
             };
             for (handle, size) in wanted {
-                let (loader, failed) = (Arc::clone(&loader), Arc::clone(&handle));
+                let (loader, failed, data) = (loader.clone(), Arc::clone(&handle), self.folders.data.clone());
                 self.pool.run(move || {
                     let started = platform::meter::thread_cpu_ns();
-                    let result = crate::art::dispatch(&*loader, &handle, size);
+                    let result = crate::art::load(loader.as_deref(), &data, &handle, size);
                     Done::Art(crate::art::Done::Loaded { token, handle, size, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
                 }, move |why| Done::Art(crate::art::Done::Loaded { token, handle: failed, size, result: Err(dashboard_base::flags::Unavailable::new(why)), cpu_ns: 0 }));
             }
@@ -4879,6 +4895,7 @@ impl Shell {
         };
         let shown = crate::dashboard::Shown {
             widgets: &catalogue.widgets,
+            icons: &self.app.settings().value().widget_icons,
             country_colours: self.app.notes().value().country_colours(&recording),
             placements: &placements,
             page: self.app.pages().shown(),
@@ -4901,6 +4918,7 @@ impl Shell {
         } else {
             let source = |placement: &app_state::layout::Placement| sources.get(&self.app.role_for(placement.reads));
             let (effective_options, mut presentations, unavailable, waiting) = crate::export::presented(catalogue, &placements, source, editing);
+            crate::export::with_icons(&mut presentations, &placements, &self.app.settings().value().widget_icons);
             for (id, presentation) in presentations.iter_mut().filter(|_| !editing) {
                 let expand = if expanded == Some(*id) { widget_core::Expand::Restore } else { widget_core::Expand::Expand };
                 presentation.expand = Some(expand);
@@ -7661,6 +7679,21 @@ impl Shell {
         }, |_| Done::Held);
     }
 
+    fn backdrop_spec(&self) -> scene_render::BackdropSpec {
+        let spec = crate::style::backdrop(&self.tokens, &app_state::look::ground(&self.look.theme), &self.backdrop_pixels, self.pixels_per_point);
+        crate::style::with_main(spec, &self.look.theme, &self.backdrop_pixels, self.main_rect, self.pixels_per_point)
+    }
+
+    fn follow_main_ground(&mut self) {
+        let rect = (self.look.theme.style.main.is_some() && self.central.is_positive()).then(|| pixels(self.central, self.pixels_per_point));
+        if rect != self.main_rect {
+            self.main_rect = rect;
+            let spec = self.backdrop_spec();
+            self.renderer.set_backdrop(spec);
+            self.redraw = true;
+        }
+    }
+
     fn largest_image(&self) -> u32 {
         self.gpu.device().limits().max_texture_dimension_2d
     }
@@ -7717,7 +7750,8 @@ impl Shell {
             profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
             folders: self.app.folders(),
             map: self.map_settings(),
-            backdrop: self.backdrop_pixels.as_ref(),
+            backdrop: &self.backdrop_pixels,
+            data: Some(&self.folders.data),
         };
         let mut inputs = crate::export::Inputs::of(job, &chosen)?;
         if role != shown && let Some((reference, _)) = self.app.campaigns().shown() {
@@ -9161,14 +9195,16 @@ impl Shell {
             Done::RecorderPanel(Ok(())) => self.act(AppEvent::Notice(NoticeEvent::End(About::Fact(crate::recorder_launch::RECORDER.into())))),
             #[cfg(windows)]
             Done::RecorderPanel(Err(why)) => self.post(About::Fact(crate::recorder_launch::RECORDER.into()), why, Dismissal::ByUser),
+            Done::Forgotten(Ok(())) => {}
+            Done::Forgotten(Err(why)) => self.post(About::Fact(BACKDROP_IMAGE.into()), why, Dismissal::ByUser),
             Done::Backdrop { name, result } => {
                 let about = About::Fact(BACKDROP_IMAGE.into());
-                let shown = self.look.theme.style.backdrop == app_state::settings::Backdrop::Image(name);
+                let shown = self.look.theme.images().any(|held| held == name) && !self.backdrop_pixels.iter().any(|held| held.name == name);
                 match result {
                     _ if !shown => {}
                     Err(why) => self.post(about, why, Dismissal::BySender),
                     Ok(pixels) => {
-                        self.backdrop_pixels = Some(pixels);
+                        self.backdrop_pixels.push(pixels);
                         self.drain([AppEvent::Notice(NoticeEvent::End(about))].into());
                         self.dress();
                         self.redraw = true;
