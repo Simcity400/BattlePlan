@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -711,7 +712,7 @@ impl Catalogue {
                 }
                 next.time = time;
             }
-            Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty() && title != self.built_in_title(&next)),
+            Change::Title(title) => next.title = title.map(|title| title.trim().to_owned()).filter(|title| !title.is_empty() && *title != self.built_in_title(&next)),
             Change::Zoom(zoom) => next.zoom = zoom,
             Change::Reads(reads) => next.reads = reads,
             Change::Table(table) => {
@@ -753,6 +754,11 @@ impl Layout {
     }
 }
 
+fn root_name(placement: &Placement) -> Option<String> {
+    let names: Vec<&str> = placement.root.iter().filter_map(|step| step.strip_prefix(widget_data::drill::LABEL)).collect();
+    (!names.is_empty()).then(|| names.join(widget_data::frame::PATH_STEP))
+}
+
 impl Catalogue {
     pub fn built_in_label(&self, page: &PageId) -> &str {
         self.pages.iter().find(|default| default.id == *page).map_or(NEW_PAGE, |default| default.label.as_str())
@@ -771,16 +777,23 @@ impl Catalogue {
         placement.preset.as_ref().and_then(|id| self.preset(id)).filter(|preset| !preset.recorded).map(|preset| preset.title.as_str())
     }
 
-    pub fn built_in_title<'a>(&'a self, placement: &'a Placement) -> &'a str {
-        self.preset_title(placement).or_else(|| self.view(&placement.view).map(|entry| entry.title.as_str())).unwrap_or(&placement.view.kind)
+    pub fn built_in_title<'a>(&'a self, placement: &'a Placement) -> Cow<'a, str> {
+        let base = self.preset_title(placement).or_else(|| self.view(&placement.view).map(|entry| entry.title.as_str())).unwrap_or(&placement.view.kind);
+        match root_name(placement) {
+            Some(name) => Cow::Owned(format!("{base}{}{name}", widget_data::frame::PATH_STEP)),
+            None => Cow::Borrowed(base),
+        }
     }
 
-    pub fn named_title<'a>(&'a self, placement: &'a Placement) -> Option<&'a str> {
-        placement.title.as_deref().or_else(|| self.preset_title(placement))
+    pub fn named_title<'a>(&'a self, placement: &'a Placement) -> Option<Cow<'a, str>> {
+        match placement.title.as_deref() {
+            Some(title) => Some(Cow::Borrowed(title)),
+            None => (root_name(placement).is_some() || self.preset_title(placement).is_some()).then(|| self.built_in_title(placement)),
+        }
     }
 
-    pub fn title<'a>(&'a self, placement: &'a Placement) -> &'a str {
-        placement.title.as_deref().unwrap_or_else(|| self.built_in_title(placement))
+    pub fn title<'a>(&'a self, placement: &'a Placement) -> Cow<'a, str> {
+        placement.title.as_deref().map_or_else(|| self.built_in_title(placement), Cow::Borrowed)
     }
 
     pub fn own_names(&self, document: &mut PagesDocument) {
@@ -799,7 +812,7 @@ impl Catalogue {
                     {
                         placement.preset = Some(preset.id.clone());
                     }
-                    if title == *self.built_in_title(placement) {
+                    if title == self.built_in_title(placement) {
                         placement.title = None;
                     }
                 }

@@ -814,15 +814,18 @@ fn dragged_order(model: &MatrixModel, state: &MatrixState, geo: &Geo) -> Option<
     Some(order)
 }
 
+pub fn pair_name(model: &MatrixModel, row: &RowKey, column: &str) -> String {
+    let name = |n: Option<String>, key: &str| n.unwrap_or_else(|| key.split_once('#').map_or(key, |(t, _)| t).to_owned());
+    let from = name(model.rows.position(row).map(|i| facts::row_head(model, i).name.drawn), row.as_str());
+    let to = name(model.columns.position(&RowKey::from(column)).map(|c| facts::column_head(model, c).name.drawn), column);
+    format!("{from} \u{2192} {to}")
+}
+
 pub fn drilled_model(model: &MatrixModel, state: &MatrixState) -> Option<Valid<BreakdownModel>> {
     let (row, column) = state.drill.as_ref()?;
     let drill = model.spec.0.drill.as_ref()?;
     let i = model.rows.position(row);
-    let ci = model.columns.position(&RowKey(column.clone()));
-    let name = |n: Option<String>, key: &str| n.unwrap_or_else(|| key.split_once('#').map_or(key, |(t, _)| t).to_owned());
-    let from = name(i.map(|i| facts::row_head(model, i).name.drawn), row.as_str());
-    let to = name(ci.map(|c| facts::column_head(model, c).name.drawn), column);
-    let pair = format!("{from} \u{2192} {to}");
+    let pair = pair_name(model, row, column);
     let (value, parts): (Value, &[Part]) = match i {
         Some(i) => match facts::cell(model, i, column).said {
             Said::Figure(f) => (f.value().clone(), facts::parts_of(model, i, column)),

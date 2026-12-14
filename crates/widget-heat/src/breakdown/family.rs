@@ -241,17 +241,14 @@ impl Family for Breakdown {
 
     fn root_of(model: Option<&BreakdownModel>, state: &BreakdownState) -> Vec<String> {
         let mut out: Vec<String> = state.path.iter().map(token).collect();
-        let label = model.and_then(|m| {
-            let tree = Tree::of(&m.rows);
-            level::crumbs(m, &tree, &state.path).last().map(|(name, _, _)| name.clone())
-        });
-        out.extend(label.map(|l| format!("{LABEL}{l}")));
+        let names = model.map(|m| level::crumbs(m, &Tree::of(&m.rows), &state.path)).unwrap_or_default();
+        out.extend(names.into_iter().map(|(name, _, _)| format!("{LABEL}{name}")));
         out
     }
 
     fn rooted(state: &BreakdownState, root: &[String]) -> BreakdownState {
         let steps: Vec<Step> = root.iter().filter_map(|t| step(t)).collect();
-        let label = root.iter().find_map(|t| t.strip_prefix(LABEL)).map(str::to_owned);
+        let label = root.iter().filter_map(|t| t.strip_prefix(LABEL)).next_back().map(str::to_owned);
         let mut s = state.clone();
         if s.root == steps.len() && s.path.starts_with(&steps) && s.root_label == label {
             return s;

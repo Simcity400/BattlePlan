@@ -50,7 +50,7 @@ fn widget_title(pages: &Pages, page: &app_state::layout::PageId, id: app_state::
         return drill.title.clone();
     }
     let placement = pages.placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == id));
-    placement.map_or_else(|| MISSING.to_owned(), |placement| pages.title(placement).to_owned())
+    placement.map_or_else(|| MISSING.to_owned(), |placement| pages.title(placement).into_owned())
 }
 
 pub fn file_name(pages: &Pages, job: &Job) -> String {

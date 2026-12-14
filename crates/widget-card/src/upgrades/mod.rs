@@ -8,7 +8,7 @@ use scene_marks::Rect;
 use widget_core::fact::Shown;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
+use widget_core::{Bound, Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Upgrade, UpgradesDelta, UpgradesModel};
 
 pub use layout::{Size, UpgradesLayout, UpgradesState, UpgradesTarget, latest, working};
@@ -126,7 +126,7 @@ fn date(value: &Value) -> TipValue {
     };
     let day = widget_core::date::format_day(hour);
     match value {
-        Value::Partial { reason, .. } => TipValue::Partial { figure: format!("By {day}"), reason: reason.clone() },
+        Value::Partial { reason, .. } => TipValue::Partial { figure: format!("By {day}"), reason: reason.clone(), bound: Bound::Partial },
         _ => TipValue::Figure(day),
     }
 }

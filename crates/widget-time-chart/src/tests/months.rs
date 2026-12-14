@@ -344,6 +344,7 @@ fn a_click_on_a_year_drills_into_its_months_and_the_back_chip_or_escape_returns_
     assert_eq!(labels(panel.layout().unwrap())[..3], ["Jan", "Feb", "Mar"]);
     let drill = TimeChart::back(panel.model().map(|m| &**m), panel.state()).expect("a drilled year");
     assert_eq!((drill.title("V"), drill.back("V"), drill.path("V")), ("V In 1941".to_owned(), "Back To V".to_owned(), "V \u{203a} 1941".to_owned()), "the drilled title names the year and the back button steps back to the widget");
+    assert_eq!(panel.drilled_root().map(|(root, _)| root), Some(vec!["y:1941".to_owned(), "n:1941".to_owned()]), "the widget added from the year is rooted at it and names it for its title");
     let crumbs: Vec<String> = panel.semantics().into_iter().filter(|n| n.name == "Back To V").map(|n| n.name).collect();
     assert_eq!(crumbs.len(), 2, "the back button and the foot's first crumb both step back to all years");
     let back = panel.semantics().into_iter().find(|n| n.name == "Back To V").expect("the back button takes the icon's slot");
@@ -419,7 +420,7 @@ fn partial_months_keep_their_bounds_and_reasons_in_tooltip_totals_and_annual_par
             assert_eq!(total.value, Value::partial(Fixed::integer(80), why.clone(), bound));
             crate::tooltip(&model, &l, &ChartTarget::Hour(hour)).unwrap().rows.into_iter().map(|r| r.value).collect::<Vec<_>>()
         };
-        let part = |n| TipValue::Partial { figure: if bound == Bound::AtLeast { format!("At least {n}") } else { format!("{n}") }, reason: why.clone() };
+        let part = |n| TipValue::Partial { figure: if bound == Bound::AtLeast { format!("At least {n}") } else { format!("{n}") }, reason: why.clone(), bound };
         let exact = |n: i32| TipValue::Figure(n.to_string());
         assert_eq!(rows(false, jan), [part(60), part(50), exact(10)]);
         assert_eq!(rows(false, feb), [exact(20), exact(20), exact(0)]);
@@ -446,9 +447,11 @@ fn a_year_missing_months_is_at_least_its_sum_and_months_before_a_country_existed
     };
     assert_eq!(year_tip(&build(true, false)), TipValue::Figure("600".to_owned()), "the months before the country existed are no gap, so its year is whole");
     assert!(
-        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason } if figure.starts_with('\u{2265}') && figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
+        matches!(year_tip(&build(true, true)), TipValue::Partial { figure, reason, bound: Bound::AtLeast } if figure.starts_with('\u{2265}') && figure.contains("400") && reason.as_str() == crate::family::YEAR_PART_UNREAD),
         "a year whose September and October were not read is at least the months it holds, never a plain total"
     );
+    let year = year_tip(&build(true, true));
+    assert!(!year.printed().0.contains('\u{b7}'), "a year shown as at least its months adds no mark that part is missing: {:?}", year.printed());
 
     let monthly = build(false, false);
     let l = draw(&kit, &monthly, None, &ChartState::default(), 900.0, 300.0).layout;
