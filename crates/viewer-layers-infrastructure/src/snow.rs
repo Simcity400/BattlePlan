@@ -298,7 +298,18 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: landed::Sender<Made>, d
             match job {
                 Job::Reset { epoch: next, table, columns, stamp } => {
                     epoch = next;
-                    work = Some((Fold::new(Arc::clone(&content), columns), table.map(|table| *table), [0; 3], stamp));
+                    let table = table.map(|table| *table);
+                    match &mut work {
+                        Some((fold, prev_table, reported, prev_stamp)) => {
+                            fold.reset(columns, table.as_ref());
+                            *prev_table = table;
+                            *reported = fold.marked();
+                            *prev_stamp = stamp;
+                        }
+                        None => {
+                            work = Some((Fold::new(Arc::clone(&content), columns), table, [0; 3], stamp));
+                        }
+                    }
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some((fold, table, _, stamp)) = &mut work else { continue };

@@ -4757,6 +4757,7 @@ impl Viewer {
         }
         self.hover_rows.playing = self.playing && !self.saves_a_frame();
         if !self.hover_rows.playing
+            && !self.for_export()
             && let Some(head) = self.rows_head()
         {
             let mode = self.shown_mode().clone();

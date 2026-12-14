@@ -704,4 +704,8 @@ impl Fold for DesignStats {
     fn pure_snapshot(&self) -> bool {
         true
     }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
 }

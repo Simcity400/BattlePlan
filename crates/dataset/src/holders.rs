@@ -198,4 +198,8 @@ impl Fold for HolderHistory {
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
 }

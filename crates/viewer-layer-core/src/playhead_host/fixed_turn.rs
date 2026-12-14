@@ -1210,6 +1210,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             (self.export.asked, self.export.moved) = (Some(ask), None);
         }
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         if let Err(error) = self.continuing() {
             return failed(error);
         }
@@ -1220,6 +1221,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         }
         self.feed.set_blocking(blocked);
         self.strict(was);
+        let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         if let Err(error) = stepped {
             return failed(error);
         }
@@ -1235,6 +1237,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             Ok(false) => return Exported::Waiting(self.unready(ask.hour, read)),
             Ok(true) => {}
         }
+        let prof_t2 = prof_t0.map(|_| std::time::Instant::now());
         if let Some(next) = ask.next
             && self.export.moved.is_none()
         {
@@ -1244,10 +1247,25 @@ impl<P: PlaybackProducts> MapSide<P> {
                 Err(why) => return Exported::Failed(vec![why]),
             }
         }
+        let prof_t3 = prof_t0.map(|_| std::time::Instant::now());
         match self.overlay_whole(ask.hour) {
             Err(error) => return failed(error),
             Ok(false) => return Exported::Waiting(vec![ExportWait::Overlay { hour: ask.hour }]),
             Ok(true) => {}
+        }
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prof_t0, prof_t1, prof_t2, prof_t3) {
+            let total = t0.elapsed().as_secs_f64() * 1000.0;
+            if total >= 15.0 {
+                eprintln!(
+                    "[PROF export-side] {:.1}ms (step={:.1} makers={:.1} motion={:.1} overlay={:.1}) h={}",
+                    total,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                    ask.hour,
+                );
+            }
         }
         if !self.exact_for_request(ask.hour) {
             return Exported::Waiting(self.unready(ask.hour, read));

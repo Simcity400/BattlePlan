@@ -566,4 +566,12 @@ impl Fold for Trade {
     fn state(&self) -> std::sync::Arc<State> {
         self.shown.state()
     }
+
+    fn pure_snapshot(&self) -> bool {
+        true
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
 }

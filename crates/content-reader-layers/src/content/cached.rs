@@ -73,7 +73,11 @@ impl ResolvedLayers {
             .then(|| self.cache_dir())
             .flatten()
             .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| disk_cache::entry_path(&dir, namespace, name))
+            .map(|dir| {
+                let tag = u64::from_le_bytes(self.context[..8].try_into().unwrap_or([0; 8]));
+                let scoped = format!("{name}-{tag:016x}");
+                disk_cache::entry_path(&dir, namespace, &scoped)
+            })
     }
 
     pub fn cached_entry<T>(

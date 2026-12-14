@@ -156,6 +156,14 @@ impl Fold for StatPanels {
     fn state(&self) -> Arc<State> {
         self.shown.state()
     }
+
+    fn pure_snapshot(&self) -> bool {
+        true
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

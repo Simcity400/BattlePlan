@@ -4644,6 +4644,10 @@ impl Shell {
                             Err(why) => next.items.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
                         }));
                         let dur = started.elapsed().as_secs_f64();
+                        if dur >= 0.015 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+                            let names: Vec<String> = next.items.iter().map(|(i, _)| i.to_string()).collect();
+                            eprintln!("[PROF lane] {:.1}ms lane={} h={} pg={} n={} items={:?}", dur * 1000.0, lane_name, next.hour, next.page_gen, names.len(), names);
+                        }
                         {
                             let mut state = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                             state.ema_sec = if state.ema_sec == 0.0 { dur } else { state.ema_sec * 0.7 + dur * 0.3 };

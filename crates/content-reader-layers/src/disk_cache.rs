@@ -153,9 +153,7 @@ pub(crate) fn read_witnessed(path: &Path, version: u32, key: Digest) -> Option<(
     let length = usize::try_from(u32::from_le_bytes(body.get(..4)?.try_into().ok()?)).ok()?;
     let witnesses = rmp_serde::from_slice(body.get(4..4 + length)?).ok()?;
     let offset = HEADER_LEN + 4 + length;
-    bytes.drain(..offset);
-    bytes.shrink_to_fit();
-    Some((witnesses, std::sync::Arc::new(bytes), 0))
+    Some((witnesses, std::sync::Arc::new(bytes), offset))
 }
 
 pub fn read_verified(path: &Path, version: u32, key: Digest) -> Option<Vec<u8>> {

@@ -879,16 +879,21 @@ impl Map {
         let fraction = sample.pose_fraction;
         let generation = frame.key.generation;
         held.viewer.follow_sample(Sample { branch, position: f64::from(hour) + fraction, playing: false, hours_per_second: 0.0, generation });
+        let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
+        let t_export = std::time::Instant::now();
         let next = sample.next_pose_hour.filter(|_| fraction > 0.0);
         let ask = ExportAsk { generation, hour, next, reset: sample.motion.reset_continuity };
         let side = held.viewer.export_side(ask);
+        let t_side_ms = t_export.elapsed().as_secs_f64() * 1000.0;
         let mut painted_now = false;
+        let mut t_frame_ms = 0.0;
         let stamp = match side {
             None => return picture(),
             Some(Exported::Ready(stamp)) => stamp,
             Some(Exported::Waiting(outstanding))
                 if !outstanding.is_empty() && outstanding.iter().all(|item| matches!(item, crate::playhead_host::fixed_turn::ExportWait::Painted { .. })) =>
             {
+                let t_f = std::time::Instant::now();
                 let held = self.held();
                 held.viewer.chrome_hidden = true;
                 held.viewer.exported = Some((fraction, sample.motion));
@@ -896,6 +901,7 @@ impl Map {
                 let held = self.held();
                 held.viewer.chrome_hidden = false;
                 held.viewer.exported = None;
+                t_frame_ms = t_f.elapsed().as_secs_f64() * 1000.0;
                 painted_now = true;
                 match held.viewer.export_side(ask) {
                     None => return picture(),
@@ -912,6 +918,7 @@ impl Map {
             Some(Exported::Cancelled) => return Readiness::Cancelled,
         };
         if !painted_now {
+            let t_f = std::time::Instant::now();
             let held = self.held();
             held.viewer.chrome_hidden = true;
             held.viewer.exported = Some((fraction, sample.motion));
@@ -919,6 +926,13 @@ impl Map {
             let held = self.held();
             held.viewer.chrome_hidden = false;
             held.viewer.exported = None;
+            t_frame_ms = t_f.elapsed().as_secs_f64() * 1000.0;
+        }
+        if prof {
+            let total_ms = t_export.elapsed().as_secs_f64() * 1000.0;
+            if total_ms >= 5.0 {
+                eprintln!("[PROF export-map] h={} total={:.1}ms side={:.1}ms frame={:.1}ms painted_first={}", hour, total_ms, t_side_ms, t_frame_ms, painted_now);
+            }
         }
         let held = self.held();
         if !held.viewer.export_painted(branch, hour, generation, fraction) {

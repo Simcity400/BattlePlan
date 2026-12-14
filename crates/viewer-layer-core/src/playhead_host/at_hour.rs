@@ -6,7 +6,6 @@ use std::time::Instant;
 use playhead::Step;
 use playhead::changes::Changes;
 use recording::{AliveAt, At, ColumnAt, ColumnId, Field, Generation, Interest, Keys, Line, LogAt, Moves, Reader, Refusal, Slot, Standing};
-use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind;
 use replay_data::{BranchId, Hour, rows::{LOGS, TableId}, scope::CaptureMode};
 use viewer_unit_reads::counter_move::MovedHours;
@@ -602,75 +601,10 @@ impl HourTables {
             *shown = Some(at);
             return Ok(Moved::Same);
         }
-        let mut probe_unchanged: Vec<Option<Option<recording::Sampled>>> = vec![None; declared.len()];
-        let probe_indices: Vec<(usize, At, u64)> = if whole_only {
-            Vec::new()
-        } else {
-            declared
-                .iter()
-                .enumerate()
-                .filter_map(|(i, table)| {
-                    if !wanted[i] || table.log || !table.steps {
-                        return None;
-                    }
-                    let prev = from_any[i]?;
-                    if only.is_some() && prev.hour < hour && hour - prev.hour > MAX_WALK_HOURS && table.read.hourly {
-                        return None;
-                    }
-                    if !mirrors.get(table.table).is_some_and(|m| m.steps_from()) {
-                        return None;
-                    }
-                    if table.read.columns.iter().any(|&c| c >= 64) {
-                        return None;
-                    }
-                    let mask = table.read.columns.iter().fold(0_u64, |acc, &c| acc | (1_u64 << c));
-                    Some((i, prev, mask))
-                })
-                .collect()
-        };
-        if !probe_indices.is_empty() {
-            let mut probe = reader.batch(generation);
-            probe.follow(*follow);
-            let probe_slots: Vec<_> = probe_indices
-                .iter()
-                .map(|&(i, prev, mask)| {
-                    let rec = recorded(declared[i].table);
-                    (i, probe.table_changes(&prev, &at, &[(rec, mask)]))
-                })
-                .collect();
-            let mut probe_answers = probe.run(deadline);
-            for (i, slot) in probe_slots {
-                match probe_answers.take(slot) {
-                    Ok(changes) => {
-                        if changes.changed_fields(declared[i].table) == Some(0) {
-                            probe_unchanged[i] = Some(changes.sampled(declared[i].table));
-                        }
-                    }
-                    Err(Refusal::Outside { first, last }) => {
-                        *shown = None;
-                        declared.iter_mut().for_each(|table| {
-                            table.at = None;
-                            table.log_state = None;
-                        });
-                        return Err(Unread::Outside { first, last });
-                    }
-                    Err(Refusal::Beyond { through }) => {
-                        *shown = None;
-                        declared.iter_mut().for_each(|table| {
-                            table.at = None;
-                            table.log_state = None;
-                        });
-                        return Err(Unread::Beyond { through });
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
-        let read_wanted: Vec<bool> = wanted.iter().zip(&probe_unchanged).map(|(&w, p)| w && p.is_none()).collect();
         let want_hourly_events: Vec<bool> = declared
             .iter()
             .zip(&froms)
-            .zip(&read_wanted)
+            .zip(&wanted)
             .map(|((table, from), &wanted)| {
                 wanted && !table.log && table.read.hourly && table.steps && from.is_some_and(|from| hour - from.hour > 1 && !((sought || only.is_some()) && hour - from.hour > MAX_WALK_HOURS))
             })
@@ -678,89 +612,85 @@ impl HourTables {
         let want_move_table = |table: TableId, from: Option<At>, is_wanted: bool| -> bool {
             !sought && is_wanted && from.is_some_and(|from| hour > from.hour) && moving.iter().any(|held| held.table == table)
         };
-        let mut answered: Vec<Option<Answer<'_>>> = Vec::with_capacity(declared.len());
-        let mut pending_logs: Vec<(usize, u64)> = Vec::new();
-        if read_wanted.contains(&true) {
-            let mut batch = reader.batch(generation);
-            batch.follow(*follow);
-            let kept: Vec<Option<Asked<'_>>> = declared
-                .iter()
-                .enumerate()
-                .map(|(index, table)| {
-                    read_wanted[index].then(|| {
-                        if table.log {
-                            Asked::Log(batch.born(line, recorded(table.table), hour..=hour), batch.standings(line, recorded(table.table), hour..=hour))
-                        } else if want_hourly_events[index] || want_move_table(table.table, froms[index], read_wanted[index]) {
-                            Asked::State(batch.alive_events(&at, recorded(table.table), Keys::All))
+        let mut batch = reader.batch(generation);
+        batch.follow(*follow);
+        let kept: Vec<Option<Asked<'_>>> = declared
+            .iter()
+            .enumerate()
+            .map(|(index, table)| {
+                wanted[index].then(|| {
+                    if table.log {
+                        Asked::Log(batch.born(line, recorded(table.table), hour..=hour), batch.standings(line, recorded(table.table), hour..=hour))
+                    } else if want_hourly_events[index] || want_move_table(table.table, froms[index], wanted[index]) {
+                        Asked::State(batch.alive_events(&at, recorded(table.table), Keys::All))
+                    } else {
+                        Asked::State(batch.alive(&at, recorded(table.table), Keys::All))
+                    }
+                })
+            })
+            .collect();
+        let columns_asked: Vec<Vec<_>> = declared
+            .iter()
+            .enumerate()
+            .map(|(index, table)| {
+                if !wanted[index] || table.log {
+                    return Vec::new();
+                }
+                let move_table = want_move_table(table.table, froms[index], wanted[index]);
+                table
+                    .read
+                    .columns
+                    .iter()
+                    .map(|&column| {
+                        let events = want_hourly_events[index] || (move_table && moving.iter().any(|held| held.table == table.table && held.province == column));
+                        if events {
+                            batch.column_events(&at, column_of(table.table, value(column)), Keys::All)
                         } else {
-                            Asked::State(batch.alive(&at, recorded(table.table), Keys::All))
+                            batch.column(&at, column_of(table.table, value(column)), Keys::All)
                         }
                     })
-                })
-                .collect();
-            let columns_asked: Vec<Vec<_>> = declared
-                .iter()
-                .enumerate()
-                .map(|(index, table)| {
-                    if !read_wanted[index] || table.log {
-                        return Vec::new();
-                    }
-                    let move_table = want_move_table(table.table, froms[index], read_wanted[index]);
-                    table
-                        .read
-                        .columns
-                        .iter()
-                        .map(|&column| {
-                            let events = want_hourly_events[index] || (move_table && moving.iter().any(|held| held.table == table.table && held.province == column));
-                            if events {
-                                batch.column_events(&at, column_of(table.table, value(column)), Keys::All)
-                            } else {
-                                batch.column(&at, column_of(table.table, value(column)), Keys::All)
-                            }
-                        })
-                        .collect()
-                })
-                .collect();
-            let state_tables_asked = declared.iter().enumerate().filter(|(i, table)| read_wanted[*i] && !table.log).count() as u64;
-            let columns_asked_count: u64 = columns_asked.iter().map(|cols| cols.len() as u64).sum();
-            read_work.batches += 1;
-            read_work.state_tables_read += state_tables_asked;
-            read_work.columns_read += columns_asked_count;
-            let _first_read = (*seek == 0 && shown.is_none()).then(|| viewer_runtime::load_record::stage("side.first_read"));
-            let mut answers = batch.run(deadline);
-            drop(_first_read);
-            for (index, (asked, columns)) in kept.into_iter().zip(columns_asked).enumerate() {
-                let entry = match asked {
-                    None => None,
-                    Some(Asked::State(slot)) => Some(Answer {
-                        table: Answered::State(answers.take(slot)),
-                        columns: columns.into_iter().map(|slot| answers.take(slot)).collect(),
-                    }),
-                    Some(Asked::Log(born_slot, standing_slot)) => match (answers.take(born_slot), answers.take(standing_slot)) {
-                        (Err(refusal), _) | (_, Err(refusal)) => Some(Answer { table: Answered::Log(Err(refusal)), columns: Vec::new() }),
-                        (Ok(births), Ok(standings)) => {
-                            let stretch_info = births.stretches.iter().find(|(stretch, _)| stretch.first <= hour && hour <= stretch.last);
-                            let end = stretch_info.map_or(0, |(_, rows)| rows.end);
-                            let stood = standings.runs.iter().find(|run| run.first <= hour && hour <= run.last).map(|run| &run.stood);
-                            let unchanged_empty = !whole_only
-                                && from_any[index].is_some()
-                                && end == 0
-                                && matches!(stood, Some(recording::Stood::Held { run, standing }) if declared[index].log_state.as_ref() == Some(&(*run, 0, standing.clone())));
-                            if unchanged_empty {
-                                Some(Answer { table: Answered::LogUnchanged, columns: Vec::new() })
-                            } else {
-                                pending_logs.push((index, end));
-                                None
-                            }
+                    .collect()
+            })
+            .collect();
+        let state_tables_asked = declared.iter().enumerate().filter(|(i, table)| wanted[*i] && !table.log).count() as u64;
+        let columns_asked_count: u64 = columns_asked.iter().map(|cols| cols.len() as u64).sum();
+        read_work.batches += 1;
+        read_work.state_tables_read += state_tables_asked;
+        read_work.columns_read += columns_asked_count;
+        let _first_read = (*seek == 0 && shown.is_none()).then(|| viewer_runtime::load_record::stage("side.first_read"));
+        let mut answers = batch.run(deadline);
+        drop(_first_read);
+        let mut answered: Vec<Option<Answer<'_>>> = Vec::with_capacity(declared.len());
+        let mut pending_logs: Vec<(usize, u64)> = Vec::new();
+        for (index, (asked, columns)) in kept.into_iter().zip(columns_asked).enumerate() {
+            let entry = match asked {
+                None => None,
+                Some(Asked::State(slot)) => Some(Answer {
+                    table: Answered::State(answers.take(slot)),
+                    columns: columns.into_iter().map(|slot| answers.take(slot)).collect(),
+                }),
+                Some(Asked::Log(born_slot, standing_slot)) => match (answers.take(born_slot), answers.take(standing_slot)) {
+                    (Err(refusal), _) | (_, Err(refusal)) => Some(Answer { table: Answered::Log(Err(refusal)), columns: Vec::new() }),
+                    (Ok(births), Ok(standings)) => {
+                        let stretch_info = births.stretches.iter().find(|(stretch, _)| stretch.first <= hour && hour <= stretch.last);
+                        let end = stretch_info.map_or(0, |(_, rows)| rows.end);
+                        let stood = standings.runs.iter().find(|run| run.first <= hour && hour <= run.last).map(|run| &run.stood);
+                        let unchanged_empty = !whole_only
+                            && from_any[index].is_some()
+                            && end == 0
+                            && matches!(stood, Some(recording::Stood::Held { run, standing }) if declared[index].log_state.as_ref() == Some(&(*run, 0, standing.clone())));
+                        if unchanged_empty {
+                            Some(Answer { table: Answered::LogUnchanged, columns: Vec::new() })
+                        } else {
+                            pending_logs.push((index, end));
+                            None
                         }
-                    },
-                };
-                answered.push(entry);
-            }
-            drop(answers);
-        } else {
-            answered.resize_with(declared.len(), || None);
+                    }
+                },
+            };
+            answered.push(entry);
         }
+        drop(answers);
         let prof_after_batch = prof_t0.map(|_| Instant::now());
         if !pending_logs.is_empty() {
             let mut log_batch = reader.batch(generation);
@@ -838,12 +768,7 @@ impl HourTables {
                 }
             }
         }
-        let taken: Vec<bool> = answered
-            .iter()
-            .zip(&late)
-            .zip(&probe_unchanged)
-            .map(|((answer, &late), probed)| probed.is_some() || (answer.is_some() && !late))
-            .collect();
+        let taken: Vec<bool> = answered.iter().zip(&late).map(|(answer, &late)| answer.is_some() && !late).collect();
         if (whole_only && late.contains(&true)) || (wanted.iter().any(|&wanted| wanted) && !taken.contains(&true)) {
             return Err(Unread::NotReady);
         }
@@ -860,9 +785,6 @@ impl HourTables {
                 if !taken[index] {
                     complete = false;
                     break;
-                }
-                if probe_unchanged[index].is_some() {
-                    continue;
                 }
                 let Some(from) = froms[index].filter(|from| from.hour < hour) else {
                     continue;
@@ -915,33 +837,6 @@ impl HourTables {
         let mut first = hour;
         let mut parallel_fills: Vec<(TableId, Box<Mirror>, AliveAt<'_>, Vec<ColumnAt<'_>>)> = Vec::new();
         for (index, (((((table, answer), from), any_from), &taken), walk)) in declared.iter_mut().zip(answered).zip(&froms).zip(&from_any).zip(&taken).zip(walks).enumerate() {
-            if let Some(sampled_opt) = probe_unchanged[index] {
-                table.at = Some(at);
-                if let Some(from) = from.filter(|_| !gap) {
-                    first = first.min(from.hour + 1);
-                }
-                if let Some(mirror) = filling.get_mut(table.table) {
-                    let sampled = if table.read.columns.is_empty() || !mirror.complete() {
-                        None
-                    } else {
-                        super::mirror::sampled_hour(sampled_opt)
-                    };
-                    if mirror.complete() && sampled != mirror.sampled() {
-                        let mut made = Changes::made(table.table.index(), hour);
-                        made.restate(Status::Complete, sampled);
-                        tables.push(made);
-                    } else {
-                        mirror.set_head(hour);
-                        mirror.reached(hour);
-                        if !mirror.complete()
-                            && let Some(from_hour) = mirror.standing_in()
-                        {
-                            standing_in.push((table.table, from_hour));
-                        }
-                    }
-                }
-                continue;
-            }
             let Some(Answer { table: answer, columns }) = answer.filter(|_| taken) else { continue };
             table.at = Some(at);
             let from = from.filter(|_| !gap);

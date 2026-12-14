@@ -757,6 +757,10 @@ impl Fold for EquipmentDesigns {
     fn pure_snapshot(&self) -> bool {
         self.scripted_variants.is_empty()
     }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

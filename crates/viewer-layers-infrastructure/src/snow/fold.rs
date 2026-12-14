@@ -321,6 +321,23 @@ impl Fold {
         self.changed_rest = true;
     }
 
+    pub(super) fn reset(&mut self, columns: Columns, table: Option<&Table>) {
+        self.columns = columns;
+        self.frame += 1;
+        self.mark_all();
+        if let Some(rows) = held(table) {
+            let largest = self.content.cells.largest();
+            for slot in rows.rows() {
+                if let Some(key) = rows.key(slot) {
+                    let id = key as u32;
+                    if id > largest {
+                        self.province_dirty.mark(id, self.frame);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, delta: &Delta, table: &Table) {
         let columns = self.columns;
         for &key in delta.deleted().keys().unwrap_or_default().iter().chain(delta.inserted().keys().unwrap_or_default()) {

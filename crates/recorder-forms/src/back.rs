@@ -269,6 +269,175 @@ enum Move {
     Delta { touched: Option<Vec<u32>>, cells: Vec<Option<Vec<u32>>>, seed: bool },
 }
 
+fn cached_store_kinds() -> &'static [Vec<Stored>] {
+    static KINDS: std::sync::OnceLock<Vec<Vec<Stored>>> = std::sync::OnceLock::new();
+    KINDS.get_or_init(recording_writer::spec::store_kinds)
+}
+
+struct DirectRead<'a, 'r> {
+    table: RecordedTable,
+    declared: &'a [usize],
+    col_map: Vec<u16>,
+    kinds: &'a [Stored],
+    status: Status,
+    reason: Option<&'a str>,
+    rowed: Option<&'a Rowed<'r>>,
+}
+
+impl<'a, 'r> DirectRead<'a, 'r> {
+    fn new(table: RecordedTable, declared: &'a [usize], read: &'a Took<'r>) -> Self {
+        let kinds = &cached_store_kinds()[table.index()];
+        let max_col = declared.iter().copied().max().map_or(0, |c| c + 1);
+        let mut col_map = vec![u16::MAX; max_col];
+        for (pos, &col) in declared.iter().enumerate() {
+            col_map[col] = pos as u16;
+        }
+        let (status, reason, rowed) = match read {
+            Err(why) => (Status::Unavailable { reason: 0 }, Some(why.as_str()), None),
+            Ok(Read::Log(log)) => match &log.standing {
+                Standing::Complete => (Status::Complete, None, None),
+                Standing::Truncated { missing } => (Status::Truncated { missing: *missing }, None, None),
+                Standing::NotRecorded(_) => (Status::NotRecorded, None, None),
+                Standing::Unavailable(why) | Standing::Withheld(why) => (Status::Unavailable { reason: 0 }, Some(why.as_ref()), None),
+            },
+            Ok(Read::Table(rowed)) => match &rowed.alive.standing {
+                Standing::Complete => (Status::Complete, None, Some(&**rowed)),
+                Standing::Truncated { missing } => (Status::Truncated { missing: *missing }, None, Some(&**rowed)),
+                Standing::NotRecorded(_) => (Status::NotRecorded, None, None),
+                Standing::Unavailable(why) | Standing::Withheld(why) => (Status::Unavailable { reason: 0 }, Some(why.as_ref()), None),
+            },
+        };
+        Self { table, declared, col_map, kinds, status, reason, rowed }
+    }
+
+    #[inline]
+    fn col(&self, column: usize) -> Option<&ColumnAt<'r>> {
+        let pos = *self.col_map.get(column)?;
+        if pos == u16::MAX {
+            return None;
+        }
+        self.rowed?.columns.get(usize::from(pos))
+    }
+}
+
+impl dataset::source::DirectTable for DirectRead<'_, '_> {
+    fn table(&self) -> RecordedTable {
+        self.table
+    }
+
+    fn status(&self) -> Status {
+        self.status
+    }
+
+    fn reason(&self) -> Option<&str> {
+        self.reason
+    }
+
+    fn columns(&self) -> &[usize] {
+        self.declared
+    }
+
+    fn kinds(&self) -> &[Stored] {
+        self.kinds
+    }
+
+    fn rows(&self) -> Vec<(u32, u128)> {
+        let Some(rowed) = self.rowed else { return Vec::new() };
+        let n = rowed.alive.keys.ordinals() as u32;
+        let mut out = Vec::new();
+        for ordinal in 0..n {
+            if rowed.alive.keys.born(ordinal).is_some()
+                && let Some(key) = rowed.alive.keys.key(ordinal)
+            {
+                out.push((ordinal, key));
+            }
+        }
+        out
+    }
+
+    fn slot(&self, key: u128) -> Option<u32> {
+        let rowed = self.rowed?;
+        let ordinal = rowed.alive.keys.ordinal(key)?;
+        rowed.alive.keys.born(ordinal).is_some().then_some(ordinal)
+    }
+
+    fn key(&self, slot: u32) -> Option<u128> {
+        let rowed = self.rowed?;
+        rowed.alive.keys.born(slot)?;
+        rowed.alive.keys.key(slot)
+    }
+
+    fn read_row(&self, slot: u32) -> bool {
+        let Some(rowed) = self.rowed else { return false };
+        if rowed.alive.keys.born(slot).is_none() {
+            return false;
+        }
+        match rowed.columns.first() {
+            Some(first) => first.values.read(slot),
+            None => true,
+        }
+    }
+
+    fn number(&self, column: usize, slot: u32) -> Option<i64> {
+        let kind = *self.kinds.get(column)?;
+        if matches!(kind, Stored::Bytes | Stored::U32List | Stored::U64List | Stored::Opaque) {
+            return None;
+        }
+        let rowed = self.rowed?;
+        rowed.alive.keys.born(slot)?;
+        let col = self.col(column)?;
+        match col.values.at(slot) {
+            Cell::Value(Scalar::Int(v)) => Some(v),
+            Cell::Value(Scalar::Uint(v)) => Some(v as i64),
+            Cell::Value(Scalar::Bool(v)) => Some(i64::from(v)),
+            Cell::Absent => (!optional(kind)).then_some(0),
+            Cell::Missing(_) | Cell::Unrecorded | Cell::Value(Scalar::Bytes(_)) => None,
+        }
+    }
+
+    fn recorded(&self, column: usize, slot: u32) -> bool {
+        let Some(&kind) = self.kinds.get(column) else { return false };
+        let Some(rowed) = self.rowed else { return false };
+        if rowed.alive.keys.born(slot).is_none() {
+            return false;
+        }
+        let Some(col) = self.col(column) else { return false };
+        match col.values.at(slot) {
+            Cell::Unrecorded => false,
+            Cell::Missing(_) => optional(kind),
+            Cell::Absent | Cell::Value(_) => true,
+        }
+    }
+
+    fn text(&self, column: usize, slot: u32) -> Option<&[u8]> {
+        if self.kinds.get(column).copied() != Some(Stored::Bytes) {
+            return None;
+        }
+        let rowed = self.rowed?;
+        rowed.alive.keys.born(slot)?;
+        let col = self.col(column)?;
+        match col.values.at(slot) {
+            Cell::Value(Scalar::Bytes(std::borrow::Cow::Borrowed(bytes))) => Some(bytes),
+            Cell::Absent => Some(&[]),
+            _ => None,
+        }
+    }
+
+    fn list(&self, column: usize, slot: u32) -> Option<&[u8]> {
+        if !matches!(self.kinds.get(column).copied(), Some(Stored::U32List | Stored::U64List | Stored::Opaque)) {
+            return None;
+        }
+        let rowed = self.rowed?;
+        rowed.alive.keys.born(slot)?;
+        let col = self.col(column)?;
+        match col.values.at(slot) {
+            Cell::Value(Scalar::Bytes(std::borrow::Cow::Borrowed(bytes))) => Some(bytes),
+            Cell::Absent => Some(&[]),
+            _ => None,
+        }
+    }
+}
+
 pub struct Followed {
     registration: Registration,
     instance: Instance,
@@ -279,7 +448,7 @@ pub struct Followed {
     driver: Driver,
     fold: Folding,
     settled: Settled,
-    store: Store,
+    store: Option<Store>,
     slots: Vec<Vec<u32>>,
     held: Vec<Option<i32>>,
     seen: Vec<bool>,
@@ -356,7 +525,13 @@ impl Followed {
     }
 
     pub fn bytes(&self) -> usize {
-        let tables: usize = self.driver.tables().iter().filter_map(|(table, ..)| self.store.table_state(table.index())).map(|state| state.bytes().total()).sum();
+        let (tables, strings) = match &self.store {
+            Some(store) => (
+                self.driver.tables().iter().filter_map(|(table, ..)| store.table_state(table.index())).map(|state| state.bytes().total()).sum(),
+                store.strings().bytes(),
+            ),
+            None => (0, 0),
+        };
         let fold_bytes = match &self.fold {
             Folding::Chain(fold) if fold.fault().is_none() => fold.retained_bytes(),
             Folding::Stream(_) => {
@@ -370,7 +545,7 @@ impl Followed {
             _ => 0,
         };
         tables
-            .saturating_add(self.store.strings().bytes())
+            .saturating_add(strings)
             .saturating_add(self.slots.iter().map(|slots| slots.capacity().saturating_mul(size_of::<u32>())).sum::<usize>())
             .saturating_add(fold_bytes)
     }
@@ -399,11 +574,30 @@ impl Followed {
     }
 
     fn feed(&mut self, hour: i32, first: bool, work: &mut Work) -> io::Result<()> {
-        self.store.settle();
+        let store = self.store.as_mut().expect("store-backed fold");
+        store.settle();
         let mut folds = [&mut self.fold];
-        self.driver.hour(hour, first, &self.store, &mut folds)?;
+        self.driver.hour(hour, first, store, &mut folds)?;
         self.settled.hour(&mut self.fold, hour, first)?;
         work.hours_fed += 1;
+        Ok(())
+    }
+
+    fn feed_direct(&mut self, hour: i32, read: &[Took<'_>], work: &mut Work) -> io::Result<()> {
+        let tables = self.driver.tables().to_vec();
+        let direct_owned: Vec<DirectRead<'_, '_>> = tables
+            .iter()
+            .zip(read)
+            .map(|((table, declared, _), took)| DirectRead::new(*table, declared, took))
+            .collect();
+        let direct_refs: Vec<&dyn dataset::source::DirectTable> = direct_owned.iter().map(|d| d as &dyn dataset::source::DirectTable).collect();
+        let mut folds = [&mut self.fold];
+        self.driver.hour_direct(hour, &direct_refs, &mut folds);
+        self.settled.hour(&mut self.fold, hour, true)?;
+        work.hours_fed += 1;
+        self.hour = hour;
+        self.standing = standing_at(self.registration, &tables, read);
+        self.rows = read.iter().map(has_rows).collect();
         Ok(())
     }
 
@@ -416,6 +610,33 @@ impl Followed {
     fn build_with((fold, fresh): (Folding, bool), registration: Registration, instance: Instance, facts: &Facts, (revision, run): (Revision, RunId), hour: i32, read: &[Took<'_>], work: &mut Work) -> io::Result<Followed> {
         let driver = Driver::new(&[registration], facts);
         let tables = driver.tables().len();
+        let is_direct = fresh
+            && matches!(registration, Registration::Chain(ds) if ds.seed == Seed::Hour)
+            && matches!(&fold, Folding::Chain(f) if f.direct_snapshot())
+            && !driver.tables().iter().any(|(table, ..)| LOGS.contains(table));
+        if is_direct {
+            let mut followed = Followed {
+                fold,
+                settled: Settled { log: false, ..Settled::default() },
+                registration,
+                instance,
+                revision,
+                run,
+                built: hour,
+                hour,
+                driver,
+                store: None,
+                slots: Vec::new(),
+                held: Vec::new(),
+                seen: Vec::new(),
+                rows: vec![None; tables],
+                steppable: true,
+                standing: Standing::Complete,
+            };
+            followed.feed_direct(hour, read, work)?;
+            work.built += 1;
+            return Ok(followed);
+        }
         let mut store = store()?;
         store.begin_run(hour);
         for table in driver.keyed() {
@@ -431,7 +652,7 @@ impl Followed {
             built: hour,
             hour,
             driver,
-            store,
+            store: Some(store),
             slots: vec![Vec::new(); tables],
             held: vec![None; tables],
             seen: vec![false; tables],
@@ -440,20 +661,26 @@ impl Followed {
             standing: Standing::Complete,
         };
         followed.fill_hour_fed(hour, read, (true, fresh), work)?;
-        followed.store.clear_run_first();
+        if let Some(store) = &mut followed.store {
+            store.clear_run_first();
+        }
         work.built += 1;
         Ok(followed)
     }
 
     fn fill_hour(&mut self, hour: i32, read: &[Took<'_>], whole: bool, work: &mut Work) -> io::Result<()> {
+        if self.store.is_none() {
+            return self.feed_direct(hour, read, work);
+        }
         self.fill_hour_fed(hour, read, (whole, whole), work)
     }
 
     fn fill_hour_fed(&mut self, hour: i32, read: &[Took<'_>], (whole, fresh): (bool, bool), work: &mut Work) -> io::Result<()> {
         let tables = self.driver.tables().to_vec();
-        self.store.begin_hour(hour, &[])?;
+        let store = self.store.as_mut().expect("store-backed fold");
+        store.begin_hour(hour, &[])?;
         for (at, ((table, declared, _), took)) in tables.iter().zip(read).enumerate() {
-            let filled = fill(&mut self.store, table.index(), declared, took, &mut self.slots[at], whole, work)?;
+            let filled = fill(store, table.index(), declared, took, &mut self.slots[at], whole, work)?;
             if filled.rows {
                 self.held[at] = Some(hour);
                 self.seen[at] = true;
@@ -480,6 +707,35 @@ impl Followed {
     }
 
     fn step_to(&mut self, hour: i32, read: &[Took<'_>], seed: bool, work: &mut Work) -> io::Result<bool> {
+        if self.store.is_none() {
+            let prev = self.hour;
+            let new_standing = standing_at(self.registration, self.driver.tables(), read);
+            let unchanged = !seed
+                && hour > prev
+                && self.pure_snapshot()
+                && !self.driver.identities_changed(prev, hour)
+                && new_standing == self.standing
+                && self.rows.len() == read.len()
+                && self.rows.iter().zip(read).all(|(had, took)| match (had, took) {
+                    (Some(true), Ok(Read::Table(rowed))) => {
+                        rowed.alive.standing == Standing::Complete
+                            && rowed.alive.keys.touched_since(prev) == Some(&[][..])
+                            && rowed.columns.iter().all(|c| c.values.touched_since(prev) == Some(&[][..]))
+                    }
+                    (Some(false), Err(_)) => true,
+                    (Some(false), Ok(Read::Table(rowed))) => !matches!(rowed.alive.standing, Standing::Complete | Standing::Truncated { .. }),
+                    _ => false,
+                });
+            if unchanged {
+                self.hour = hour;
+                self.standing = new_standing;
+                work.stepped += 1;
+                return Ok(true);
+            }
+            self.feed_direct(hour, read, work)?;
+            work.stepped += 1;
+            return Ok(true);
+        }
         let multi = seed || hour != self.hour + 1;
         let Some(moves) = Followed::analyse(self.hour, &self.rows, read, &self.held, &self.seen, multi, work).filter(|moves| Followed::placeable(moves, read)) else { return Ok(false) };
         self.step(hour, &moves, read, work)?;
@@ -538,7 +794,8 @@ impl Followed {
 
     fn step(&mut self, hour: i32, moves: &[Move], dst: &[Took<'_>], work: &mut Work) -> io::Result<()> {
         let tables = self.driver.tables().to_vec();
-        step_store(&mut self.store, &tables, &mut self.slots, &mut self.held, &mut self.seen, hour, moves, dst, work)?;
+        let store = self.store.as_mut().expect("store-backed fold");
+        step_store(store, &tables, &mut self.slots, &mut self.held, &mut self.seen, hour, moves, dst, work)?;
         self.rows = dst.iter().map(has_rows).collect();
         self.feed(hour, false, work)
     }
@@ -695,6 +952,7 @@ impl<'r> Rows<'r> {
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
+                    Some(kept) if kept.store.is_none() && !needs_before => Way::Step { from: kept.hour },
                     Some(kept) if kept.steppable && hour > kept.hour && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
