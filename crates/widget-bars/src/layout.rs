@@ -587,7 +587,10 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
     let ranked = known.filter(|_| countries).map(|_| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let ranked_by = |by: &str| ranked.as_deref().map_or_else(|| format!("By {by}"), |ranked| format!("{ranked} \u{b7} By {by}"));
     let scope = match spec.form {
-        _ if headed => spec.foot.as_deref().map(str::to_owned).or_else(|| known.and(spec.left_header.as_deref()).map(ranked_by)),
+        _ if headed => spec.foot.as_deref().map(|foot| match (spec.counted, grown) {
+            (Some((chosen, _)), Some(drawn)) => foot.replacen(&format!("Top {chosen} "), &format!("Top {drawn} "), 1),
+            _ => foot.to_owned(),
+        }).or_else(|| known.and(spec.left_header.as_deref()).map(ranked_by)),
         Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),
         Form::Race | Form::Stacked | Form::Split if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
         Form::Race if axis_unit => None,

@@ -3425,7 +3425,7 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
 fn a_butterfly_whose_view_counted_its_top_draws_the_leaders_that_fit_and_says_that_count() {
     let kit = Kit::new();
     let mut b = BarsBuilder::butterfly(1, "Losses", "Kills", Format::Integer);
-    b.counted_of(10, 74).follow("R40");
+    b.counted_of(10, 74).follow("R40").foot(&widget_models::bars::top_by(10, "Losses"));
     for i in 0..10i64 {
         b.sides_row(&format!("R{i}"), who(&format!("Country {i}"), u8::try_from(i).unwrap()), known(1000 - i), known(500)).country(&format!("C{i:02}"));
     }
@@ -3440,7 +3440,7 @@ fn a_butterfly_whose_view_counted_its_top_draws_the_leaders_that_fit_and_says_th
     assert!(l.extent <= l.viewport + 0.5, "so nothing scrolls: {} in {}", l.extent, l.viewport);
     assert_eq!(Bars::drawn_view(&m, l).and_then(|d| d.shown), u32::try_from(leaders).ok(), "the chip counts the leaders drawn");
     let foot = Bars::in_view(&m, &BarsState::default(), l).and_then(|f| f.scope).map(|s| s.text).unwrap_or_default();
-    assert!(foot.starts_with(&format!("Top {leaders} ")), "and so does the foot: {foot:?}");
+    assert_eq!(foot, format!("Top {leaders} By Losses"), "and so does the foot the view words");
 }
 
 #[test]

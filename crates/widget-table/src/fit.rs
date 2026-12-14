@@ -165,6 +165,9 @@ fn cell_name(model: &TableModel, row: usize, column: usize) -> Option<&str> {
 }
 
 fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+    if model.spec().log.is_some() {
+        return least_name(model, column, placed, |_, name| first_word(name), cx);
+    }
     let named: Vec<(usize, &str)> = placed.iter().filter_map(|&row| cell_name(model, row, column).map(|name| (row, name))).collect();
     let ends: std::collections::HashMap<usize, usize> = named.iter().map(|&(row, _)| row).zip(widget_core::ctx::unique_ends(named.iter().map(|&(_, name)| name))).collect();
     least_name(model, column, placed, |row, name| {
