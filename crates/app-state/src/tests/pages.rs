@@ -583,7 +583,8 @@ fn a_version_one_pages_document_opens_as_twelfths_of_the_page_exactly_as_it_was_
         }
     }
     let written = serde_json::to_string(&Stored(read.clone())).unwrap();
-    assert!(written.starts_with("{\"version\":2,") && written.contains("\"x\":\"1/3\""), "the converted document is written as version 2 with shares of the page: {written}");
+    let current = format!("{{\"version\":{},", <PagesDocument as crate::document::Document>::VERSION);
+    assert!(written.starts_with(&current) && written.contains("\"x\":\"1/3\""), "the converted document is written at the current version with shares of the page: {written}");
     assert_eq!(serde_json::from_str::<Stored<PagesDocument>>(&written).unwrap().0, read, "and reads back without converting again");
 }
 
