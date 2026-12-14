@@ -899,7 +899,7 @@ fn a_complete_table_does_not_witness_a_deleted_slot() {
 fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_unknown_holders_and_clears_on_a_gap() {
     let held = recording(8, |synthetic, hour| {
         if hour == 7 {
-            synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Snapshot { rows: &[holder("AAA", 1, 3, 70)], partial: Some(1), read: true, sample: replay_journal::synthetic::Sample::FromReadBit });
+            synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Snapshot { rows: &[holder("AAA", 1, 3, 70)], partial: Some(1), read: true, sample: replay_journal::synthetic::Sample::FromReadBit }).expect("a holders read in part is written");
             return;
         }
         if hour == 3 {

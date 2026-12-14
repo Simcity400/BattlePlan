@@ -1280,7 +1280,7 @@ fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
     assert_eq!(shown_as(&d.layout, "gold", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("gold"))).unwrap();
     let said: Vec<String> = tip.lines().iter().map(|r| r.value.printed().0).collect();
-    assert!(!said.iter().any(|v| *v == active), "the card never repeats the detail its row shows whole: {said:?}");
+    assert!(!said.contains(&active), "the card never repeats the detail its row shows whole: {said:?}");
     assert!(!tip.rows.iter().any(|r| r.label == crate::family::ONGOING_SINCE), "nor the start day the detail names, an hour of the same day: {:?}", tip.rows);
     assert!(tip.title_seen, "and knows its row shows the name whole");
     let undated = gold(false);

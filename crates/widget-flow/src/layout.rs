@@ -830,7 +830,7 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
         let (x0, x1) = (c.columns.left - c.columns.left_label, c.columns.right + st.node_bar_width + c.columns.right_label);
         if let Some(shaped) = cx.fit_entire(&said, st.name_font, x1 - x0) {
             pen.said.shows(widget_core::tooltip::Of::name(), t.clone());
-            pen.said.shows(widget_core::tooltip::Of::field(crate::facts::FACT_AMOUNT), if unit.is_empty() { figure.clone() } else { format!("{figure} {unit}") });
+            pen.said.shows(widget_core::tooltip::Of::field(crate::facts::FACT_AMOUNT), if unit.is_empty() { figure } else { format!("{figure} {unit}") });
             let x = (bounds.centre().x - f32::midpoint(shaped.width, 0.0)).clamp(x0, (x1 - shaped.width).max(x0));
             pen.text(x, (bounds.y1 + st.label_gap, cx.ty(st.name_font).line_height), shaped, cx.ink(st.figure_ink));
         }
