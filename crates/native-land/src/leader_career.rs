@@ -403,6 +403,10 @@ fn flag_cell(identities: &dataset::Identities, key: &NameKey, hour: i32) -> Opti
     }
 }
 
+pub fn is_pure_key(key: &NameKey) -> bool {
+    matches!(key.list(), [NameKey::Code(TRAIT_ROW | TRAINING_ROW), ..])
+}
+
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let (names, definitions) = (&*facts.names, &*facts.definitions);
     let cells = match key?.list() {
