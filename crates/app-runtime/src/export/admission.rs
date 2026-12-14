@@ -18,6 +18,7 @@ pub struct Ask {
     pub renderers: u64,
     pub maps: Vec<[u32; 2]>,
     pub graphics: MapGraphics,
+    pub sizes: Vec<[u32; 2]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,7 +47,7 @@ impl Ask {
 
     fn decide(&self, media: ExportMedia) -> AdmissionDecision {
         let estimate = |size| estimate_export(size, media, self.renderers, self.map_bytes(size));
-        check_admission_with_fallback(self.size, &smaller(self.size), EXPORT_MEMORY_BUDGET_BYTES, EXPORT_HEADROOM_BYTES, estimate)
+        check_admission_with_fallback(self.size, &self.sizes, EXPORT_MEMORY_BUDGET_BYTES, EXPORT_HEADROOM_BYTES, estimate)
     }
 }
 
@@ -127,11 +128,11 @@ mod tests {
     const UHD: [u32; 2] = [3840, 2160];
 
     fn page(size: [u32; 2], asked: Asked) -> Ask {
-        Ask { size, asked, renderers: 2, maps: Vec::new(), graphics: MapGraphics::default() }
+        Ask { size, asked, renderers: 2, maps: Vec::new(), graphics: MapGraphics::default(), sizes: smaller(size) }
     }
 
     fn map(size: [u32; 2], asked: Asked) -> Ask {
-        Ask { size, asked, renderers: 3, maps: vec![size], graphics: MapGraphics::default() }
+        Ask { size, asked, renderers: 3, maps: vec![size], graphics: MapGraphics::default(), sizes: smaller(size) }
     }
 
     #[test]
@@ -147,6 +148,9 @@ mod tests {
         }
         let why = admit(&map(UHD, Asked::Video(BackendChoice::MediaFoundation))).expect_err("a 2160p map video is over the budget even through Media Foundation");
         assert!(why.contains("through Windows Media Foundation") && why.ends_with("2560 × 1440 fits"), "{why}");
+        let tall = app_state::export::Shape::Tall.sizes().iter().map(|(_, size)| *size).collect();
+        let why = admit(&Ask { sizes: tall, ..map([2160, 3840], Asked::Video(BackendChoice::MediaFoundation)) }).expect_err("a 2160 × 3840 map video is over the budget");
+        assert!(why.ends_with("1080 × 1920 fits"), "the size named is one the shape offers: {why}");
     }
 
     #[test]

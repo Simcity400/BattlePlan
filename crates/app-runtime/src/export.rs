@@ -1414,9 +1414,7 @@ pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, Stri
 
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     run.control.check()?;
-    if !run.recipe.inputs.job.config.auto_size {
-        admission::admit(&ask(run.recipe)).map_err(|why| run.control.stopped(why))?;
-    }
+    admitted_as_asked(run.recipe).map_err(|why| run.control.stopped(why))?;
     match limit::planned(run, watch)? {
         Some(recipe) => drawn(&Run { recipe: &recipe, reader: run.reader, device: run.device, text: Arc::clone(&run.text), art: run.art.clone(), published: run.published, worker: run.worker.clone(), control: run.control, work: run.work }, watch),
         None => drawn(run, watch),
@@ -1631,6 +1629,13 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
     Ok(Encoded { stage, accepted, backend: finished.backend, selection })
 }
 
+fn admitted_as_asked(recipe: &Recipe) -> Result<(), String> {
+    if recipe.inputs.job.config.auto_size {
+        return Ok(());
+    }
+    admission::admit(&ask(recipe)).map(drop)
+}
+
 fn ask(recipe: &Recipe) -> admission::Ask {
     let size = recipe.size;
     let asked = match &recipe.media {
@@ -1645,7 +1650,10 @@ fn ask(recipe: &Recipe) -> admission::Ask {
         Drawing::Map(None) => (2, vec![size]),
         Drawing::Map(Some(composed)) => (3, std::iter::once(edge(&composed.map)).chain(tiles(&composed.content, &composed.rects)).collect()),
     };
-    admission::Ask { size, asked, renderers, maps, graphics: recipe.inputs.map.graphics }
+    let aspect = |other: &[u32; 2]| u64::from(other[0]) * u64::from(size[1]) == u64::from(other[1]) * u64::from(size[0]);
+    let listed: Vec<[u32; 2]> = recipe.inputs.job.config.shape.sizes().iter().map(|(_, size)| *size).filter(aspect).collect();
+    let sizes = if listed.is_empty() { admission::smaller(size) } else { listed };
+    admission::Ask { size, asked, renderers, maps, graphics: recipe.inputs.map.graphics, sizes }
 }
 
 fn file_bytes(path: &Path) -> Result<f64, Stopped> {
@@ -1968,6 +1976,7 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     if let (Some(fps), Media::Video { schedule, .. }) = (recipe_fps, &mut recipe.media) {
         schedule.fps = fps;
     }
+    admitted_as_asked(&recipe)?;
     let published = Published::default();
     protection.open.push(args.recording.clone());
     published.set(protection);

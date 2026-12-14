@@ -593,6 +593,18 @@ fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_st
     assert!(why.starts_with("A 3840 × 2160 export through FFmpeg needs about ") && why.ends_with("2560 × 1440 fits"), "{why}");
     assert!(stages.reached.is_empty(), "nothing was read, drawn or encoded: {:?}", stages.reached);
     assert_eq!(dir.names(), ["campaign.battleplan"], "nothing was staged or published");
+
+    let data = dir.0.join("data");
+    saved_profile(&data, &document());
+    let config = platform::Folders::under(&data, &data).config().unwrap();
+    let settings = Settings { export_backend: app_state::settings::ExportBackend::Ffmpeg(None), ..Settings::default() };
+    std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+    let (data_text, path_text, out_text) = (data.to_string_lossy().into_owned(), path.to_string_lossy().into_owned(), dir.0.join("cli.mp4").to_string_lossy().into_owned());
+    let args = command(&["export-video", "--recording", &path_text, "--target", "page:alpha", "--from-hour", "10", "--to-hour", "12", "--size", "3840x2160", "--data", &data_text, "--out", &out_text]);
+    let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
+    let refused = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("the command line refuses a 2160p video through FFmpeg");
+    assert!(refused.starts_with("A 3840 × 2160 export through FFmpeg needs about ") && refused.ends_with("2560 × 1440 fits"), "{refused}");
+    assert_eq!((lab.devices, lab.workers), (0, 0), "refused before any graphics device or encoder worker");
 }
 
 #[test]
