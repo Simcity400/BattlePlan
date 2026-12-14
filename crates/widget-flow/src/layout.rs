@@ -275,7 +275,8 @@ impl Columns {
             };
             let (flag_w, fig_w, drawn, held, flag) = entry_info(i);
             let name_w = if named || matches!(plan.entries[i].end, End::Others(_)) { cx.text.width(&drawn, if held { &strong_style } else { &name_style }) } else { 0.0 };
-            let cue = if (if e.side == Side::Left { cued.0 } else { cued.1 }) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+            let side_has_cue = if e.side == Side::Left { cued.0 } else { cued.1 };
+            let cue = if side_has_cue { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
             let need = flag_w + fig_w + st.label_gap + st.label_gap + cue + name_w;
             *want = want.max(need);
             *bare = bare.max(if flag { need - name_w } else { need });
