@@ -309,7 +309,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
     run(options, keep, Headless { shell, driver, scale: options.scale, out, id: options.id.clone() }, gpu_json)
 }
 
-fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) -> Result<(), String> {
+fn run(options: &Options, keep: &Arc<AtomicBool>, mut frames: Headless, gpu: Value) -> Result<(), String> {
     let pipe = sessions::pipe_name(&options.agent, &options.id).map_err(|failure| failure.message)?;
     let listener = Listener::bind(&pipe).map_err(|error| format!("{pipe}: {error}"))?;
     let (asks, asked) = mpsc::channel();
@@ -336,7 +336,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         stop_if_idle: true,
     };
     sessions::write(&folder, &record).map_err(|error| format!("{}: {error}", folder.display()))?;
-    let mut operator = Operator::new(frames);
+    let mut operator = Operator::new(&mut frames);
     let idle = (options.idle > 0).then(|| Duration::from_secs(options.idle.saturating_mul(60)));
     let mut last = Instant::now();
     let mut pipe_lost = false;
@@ -378,11 +378,10 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         reply.session = Some(options.id.clone());
         asked.finish(reply.into_envelope(&command));
         last = Instant::now();
-        if operator.frames.shell.exiting() {
+        if operator.frames.view().exiting() {
             break;
         }
     }
-    let Operator { frames, .. } = operator;
     let Headless { mut shell, .. } = frames;
     let ended = shell.end(Vec::new(), Vec::new());
     shell.shutdown();

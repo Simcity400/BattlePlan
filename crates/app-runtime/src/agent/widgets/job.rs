@@ -12,7 +12,7 @@ use app_state::playback::PlaybackEvent;
 use serde_json::Value;
 
 use super::{HOVER_POINTS, JobReply, PLAYING_AT, Plan, Scheme, Seen, Shot, State};
-use crate::agent::ops::{Frames, Operator, crop};
+use crate::agent::ops::{Operator, crop};
 use crate::measure::Standing;
 
 const OPEN: Duration = Duration::from_secs(180);
@@ -24,7 +24,7 @@ const CARD_FRAMES: u32 = 2;
 const PAD: f32 = 6.0;
 const MARGIN: f32 = 16.0;
 
-pub(crate) fn run<F: Frames>(op: &mut Operator<F>, request: &Request) -> Result<Value, Failure> {
+pub(crate) fn run(op: &mut Operator<'_>, request: &Request) -> Result<Value, Failure> {
     if op.frames.window() {
         return Err(Failure::refused("widgets.window", "A `dev widgets` job runs only in the headless session `dev widgets` started for it."));
     }
@@ -37,8 +37,8 @@ pub(crate) fn run<F: Frames>(op: &mut Operator<F>, request: &Request) -> Result<
     serde_json::to_value(reply).map_err(|error| Failure::internal(error.to_string()))
 }
 
-struct Job<'a, F: Frames> {
-    op: &'a mut Operator<F>,
+struct Job<'a, 'f> {
+    op: &'a mut Operator<'f>,
     plan: &'a Plan,
     out: PathBuf,
     files: Vec<Shot>,
@@ -50,7 +50,7 @@ fn cells(placements: &[Placement]) -> BTreeMap<u32, Cell> {
     placements.iter().map(|placement| (placement.id.0, placement.cell)).collect()
 }
 
-impl<F: Frames> Job<'_, F> {
+impl Job<'_, '_> {
     fn turn(&mut self, app: Vec<AppEvent>) -> Result<(), Failure> {
         self.op.turn(0.0, app, Vec::new())
     }
