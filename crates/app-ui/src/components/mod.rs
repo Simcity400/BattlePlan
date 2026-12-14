@@ -1329,8 +1329,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let outside = !tip.inside;
     let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
     lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
-    let shared_partial = lines.len() > 1 && lines.iter().all(|row| matches!(&row.value, TipValue::Partial { reason, .. } if reason.short().is_none()));
-    let parts = lines.iter().map(|row| row.label.as_str()).filter(|label| !label.is_empty()).collect::<Vec<_>>().join(", ");
+    let partial = |row: &widget_core::TipRow| matches!(&row.value, TipValue::Partial { reason, .. } if reason.short().is_none());
+    let shared_partial = lines.iter().filter(|row| partial(row)).count() > 1;
+    let parts = lines.iter().filter(|row| partial(row)).map(|row| row.label.as_str()).filter(|label| !label.is_empty()).collect::<Vec<_>>().join(", ");
     let state = shared_partial.then(|| format!("{} \u{b7} {parts}", widget_core::tooltip::State::Partial.words()));
     let note = tip.shown_note().filter(|_| lines.is_empty());
     let pictures = tip.art.iter().chain(&tip.pair_art).filter(|_| !tip.title_seen);
@@ -1959,8 +1960,8 @@ mod tests {
         let drawn = |words: &str| texts.iter().filter(|text| text.as_str() == words).count();
         assert_eq!((drawn(casualties), drawn(gap)), (0, 0), "no reason sentence is drawn on the card: {texts:?}");
         assert_eq!((drawn(widget_core::body::STATE_NOT_RECORDED), drawn("Casualties Dealt, Fleet")), (1, 1), "every value not recorded is named on one line: {texts:?}");
-        let part = |figure: &str| format!("{figure} \u{b7} {}", widget_core::tooltip::State::Partial.words());
-        assert_eq!((drawn(&part("171")), drawn(&part("0:08:26"))), (1, 1), "a figure known in part says so beside it: {texts:?}");
+        let shared = format!("{} \u{b7} Actions, Played", widget_core::tooltip::State::Partial.words());
+        assert_eq!((drawn(&shared), drawn("171"), drawn("0:08:26")), (1, 1, 1), "figures known in part say it once, on one line naming them, beside other states: {texts:?}");
         assert!(!texts.iter().any(|text| text.contains("fleet.ships")), "and a reason not written for a reader stays in the log: {texts:?}");
         assert_eq!((drawn(widget_core::format::NOT_APPLICABLE_LABEL), drawn("N/A")), (1, 0), "a reading that does not apply says None, as its row does: {texts:?}");
         assert_eq!(sheet.elevation, Some(kit.c.tooltip_elevation), "a hover card lifts by the tooltip's own, tighter elevation");

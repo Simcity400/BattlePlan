@@ -326,6 +326,10 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
     layout.level.parts.iter().find(|p| p.own.iter().any(|o| o.piece == *piece))
 }
 
+fn drew(layout: &BreakdownLayout, piece: &Piece, kind: &'static str) -> bool {
+    layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)).is_some_and(|row| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated)))
+}
+
 fn row_seen(layout: &BreakdownLayout, piece: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
     let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return widget_core::tooltip::Seen::of(None::<&str>) };
     let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
@@ -354,7 +358,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
         }
         _ => {
             let s = layout.shown(target)?;
-            let mut rows = vec![figure_row(model, &s.value)];
+            let mut rows = vec![figure_row(model, &s.value).seen(drew(layout, target, "amount"))];
             if let (Some(label), Some(i)) = (spec.count_label.as_deref(), s.row)
                 && let Some(units) = model.rows.column(col::COUNT).and_then(|k| model.rows.cell(i, k).value())
             {
