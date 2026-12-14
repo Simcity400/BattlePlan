@@ -9,7 +9,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
 use widget_core::model::Paint;
 use widget_core::series::{Dealt, SeriesColours};
-use widget_core::missing::{NOT_RECORDED, READ_IN_PART, RECORDING_GAP};
+use widget_core::missing::{NOT_RECORDED, PART_NOT_RECORDED, RECORDING_GAP};
 use widget_core::paint::{Pattern, Swatch, draw_swatch, missing_cell_hatch, ramp_id};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
@@ -140,7 +140,7 @@ pub fn states(seen: &Seen, idle: bool) -> Vec<Entry> {
         entries.push(Entry::key(RECORDING_GAP, Sample::Hatch));
     }
     if seen.read_in_part {
-        entries.push(Entry::key(READ_IN_PART, Sample::Hatch));
+        entries.push(Entry::key(PART_NOT_RECORDED, Sample::Hatch));
     }
     entries
 }

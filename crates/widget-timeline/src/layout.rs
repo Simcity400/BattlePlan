@@ -1654,7 +1654,7 @@ fn faded(c: Color, by: f32) -> Color {
 fn tone_ink(c: &Context<'_, '_>, kind: Kind, it: &Item<'_>, first: &RunFacts<'_>) -> Color {
     let st = &c.cx.styles.timeline;
     if kind == Kind::Group && first.paint.is_none() {
-        return faded(c.cx.ink(st.chevron_mark), st.ended_opacity);
+        return c.cx.ink(scene_style::ColourRole::DataTrack);
     }
     let base = ink_of(drawn(c.series, first.paint), c.cx);
     let tone = it.facts.last().and_then(|f| f.tone).unwrap_or(if it.open { Tone::Full } else { Tone::Light });

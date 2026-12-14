@@ -986,11 +986,11 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     assert!(model.spec().title.as_deref().is_some_and(|t| t.contains("200 PP spent") && t.contains("20 PP gained")));
 
     let adv_row = model.rows().position(&RowKey::from("advisors")).unwrap();
-    assert_eq!(model.rows().cell(adv_row, share_col).value().and_then(Value::measured), Some(Fixed::new(750, 1).unwrap()));
+    assert_eq!(model.rows().cell(adv_row, share_col).value().and_then(Value::measured), Some(Fixed::new(750_000, 6).unwrap()));
     assert_eq!(model.rows().cell(adv_row, last_col).value().and_then(Value::measured), Some(Fixed::from(2i64)));
 
     let dec_row = model.rows().position(&RowKey::from("decisions")).unwrap();
-    assert_eq!(model.rows().cell(dec_row, share_col).value().and_then(Value::measured), Some(Fixed::new(250, 1).unwrap()));
+    assert_eq!(model.rows().cell(dec_row, share_col).value().and_then(Value::measured), Some(Fixed::new(250_000, 6).unwrap()));
     assert!(model.columns().iter().all(|c| &*c.key != "art"), "no Artwork column: art is not a reading of its own");
     let item_col = model.columns().iter().position(|c| &*c.key == "item").unwrap();
     assert!(matches!(model.rows().cell(dec_row, item_col), TableCell::Who(who) if who.art == Some(dataset::art::text_icon("decision_icon_small", "Decisions"))), "the category's art sits beside its name in Spent On");
@@ -1011,7 +1011,7 @@ fn political_power_spending_table_view_shows_categories_children_share_last_summ
     let h3_model = program(&with(Some("KRR")), &by_hour[&3], &Population::default(), &Beside::NONE, 3).unwrap();
     let h3_dec = h3_model.rows().position(&RowKey::from("decisions")).unwrap();
     assert!(
-        matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::new(333, 1).unwrap() && reason.as_str() == "A share of the spending counted, not of all spending"),
+        matches!(h3_model.rows().cell(h3_dec, share_col).value(), Some(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::new(333_333, 6).unwrap() && reason.as_str() == "A share of the spending counted, not of all spending"),
         "beside a whole that is a lower bound, a category's share is of the spending counted, as the breakdown beside it shows, and says only that: {:?}",
         h3_model.rows().cell(h3_dec, share_col).value()
     );
@@ -1076,9 +1076,9 @@ fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
             .is_some_and(|t| t.contains("40 CP spent") && t.contains("60 CP gained") && t.contains("12 CP lost at the cap"))
     );
     let abilities = model.rows().position(&RowKey::from("abilities")).unwrap();
-    assert_eq!(model.rows().cell(abilities, share_col).value().and_then(Value::measured), Some(Fixed::new(625, 1).unwrap()));
+    assert_eq!(model.rows().cell(abilities, share_col).value().and_then(Value::measured), Some(Fixed::new(625_000, 6).unwrap()));
     let traits = model.rows().position(&RowKey::from("traits")).unwrap();
-    assert_eq!(model.rows().cell(traits, share_col).value().and_then(Value::measured), Some(Fixed::new(375, 1).unwrap()));
+    assert_eq!(model.rows().cell(traits, share_col).value().and_then(Value::measured), Some(Fixed::new(375_000, 6).unwrap()));
 }
 
 #[test]

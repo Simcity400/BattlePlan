@@ -143,7 +143,7 @@ fn a_months_spending_runs_from_the_months_first_hour_by_purpose_and_names_what_i
     assert_eq!(dock.at(FEB, key(CONVERTED)), Held::Absent, "a purpose with no spending row is absent, never zero");
     assert_eq!(dock.at(FEB, key(UNRECORDED)), Held::Absent);
 
-    assert!(missing(&dock.at(1410, key(NEW)), "began before this stretch"), "February began before the stretch while the recording was counting: {:?}", dock.at(1410, key(NEW)));
+    assert!(missing(&dock.at(1410, key(NEW)), "began before this history"), "February began before the stretch while the recording was counting: {:?}", dock.at(1410, key(NEW)));
     assert_eq!(dock.at(MAR, key(NEW)), Held::Value(1_000), "March is counted from the last hour of February, read inside the stretch");
     assert_eq!(dock.at(1410, key(REPAIR)), Held::Value(60_000), "repairs are counted from the stretch's first hour");
 
@@ -424,6 +424,7 @@ fn the_months_views_draw_each_months_spending_total_as_yearly_columns_from_the_m
     assert_eq!(keys, ["new", "repair"], "the parts the country spent on, in the dataset's order");
     let named: Vec<Option<&str>> = model.keys().map(|k| model.name(k).and_then(TextValue::text).map(|t| t.as_str())).collect();
     assert_eq!(named, [Some("New"), Some("Repairs")]);
+    assert!(model.keys().all(|k| model.paint(k) == Paint::Series(widget_data::series::slot_named(k.as_str()))), "a part takes the slot its key names, so it reads alike for every country whatever it ranks");
     assert_eq!((bar(&model, "new", FEB_LAST), bar(&model, "repair", FEB_LAST)), (Some(672_000), Some(6_720_000)), "February's column is its closing total");
     assert_eq!(bar(&model, "new", hour), Some(5_000), "the month in progress reads its running value at the chart's hour");
     let at_least = |key: &str| matches!(model.answer(&RowKey::new(key.to_owned()), JAN_LAST), Some(widget_models::time_chart::Answer::At { value: widget_data::Value::Partial { .. }, .. }));

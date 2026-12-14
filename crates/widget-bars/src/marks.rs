@@ -219,10 +219,6 @@ fn heads(l: &BarsLayout, h: Rect, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
         if let Some(t) = &head.text {
             out.b.text(key, Point::new(head.x, baseline(band.y0, band.height(), t)), t, head.ink);
         }
-        if let Some((x, t)) = &head.over {
-            let y = baseline(band.y0, band.height(), t) - cx.ty(st.head_font).line_height;
-            out.b.text(key.child("over"), Point::new(*x, y), t, head.ink);
-        }
         if let Some((rect, colour)) = head.swatch {
             out.b.rect(key.child("swatch"), rect, &RectStyle::fill(colour).radius(cx.radius(st.bar_radius).min(f32::midpoint(rect.height(), 0.0))));
         }

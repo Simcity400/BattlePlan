@@ -471,8 +471,8 @@ fn gap_hours_have_no_run_target() {
     let m = b.build().unwrap();
     let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 300.0));
     let tip = crate::lanes::family::tooltip(&m, &d.layout, &LaneTarget::Hole(RowKey::from("a"), s + 4)).unwrap();
-    assert!(tip.rows[0].label == widget_core::missing::READ_IN_PART && matches!(&tip.rows[0].value, TipValue::Text(t) if t.ends_with(part)), "hours read in part are no gap and say why: {:?}", tip.rows[0]);
-    assert_eq!((d.layout.visible[0].spoken.1.as_str(), d.layout.visible[0].spoken.2.clone()), (widget_core::missing::READ_IN_PART, format!("{}. {part}", widget_core::missing::READ_IN_PART)));
+    assert!(tip.rows[0].label == widget_core::missing::PART_NOT_RECORDED && matches!(&tip.rows[0].value, TipValue::Text(t) if t.ends_with(part)), "hours read in part are no gap and say why: {:?}", tip.rows[0]);
+    assert_eq!((d.layout.visible[0].spoken.1.as_str(), d.layout.visible[0].spoken.2.clone()), (widget_core::missing::PART_NOT_RECORDED, format!("{}. {part}", widget_core::missing::PART_NOT_RECORDED)));
 }
 
 #[test]

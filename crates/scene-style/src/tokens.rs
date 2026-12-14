@@ -42,6 +42,21 @@ pub struct Tokens {
     pub materials: [Material; GlassSurface::COUNT],
     pub lens: LiquidGlass,
     pub marks: MarkGround,
+    pub partner: Partner,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Partner {
+    pub series: Palette,
+    pub marks: MarkGround,
+}
+
+impl Partner {
+    fn of(mode: Mode, appearance: &Appearance) -> Self {
+        let theme = Theme::built_in(mode.other());
+        let colour = appearance.panels.applied(theme.colour());
+        Self { series: theme.series().clone(), marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)) }
+    }
 }
 
 impl Tokens {
@@ -106,6 +121,7 @@ impl Tokens {
             materials,
             lens: LiquidGlass::resolve(live.map_or(&LENS, |live| &live.lens), theme.mode(), scale, &colour, &elevation),
             marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)),
+            partner: Partner::of(theme.mode(), &appearance),
         }
     }
 

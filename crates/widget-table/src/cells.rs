@@ -51,6 +51,7 @@ pub struct CellCx<'a, 'b> {
     pub marks: Vec<Mark>,
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
     pub partial: bool,
+    pub drawn_value: Option<String>,
     pub wraps: bool,
 }
 
@@ -119,14 +120,15 @@ impl CellCx<'_, '_> {
     fn whole_figure(&mut self, right: f32, f: &Formatted, value: Option<&Value>, role: TypeRole, ink: Color, room: f32) -> f32 {
         let style = self.cx.ty(role);
         let format = &self.model.columns()[self.column].format;
-        let column = crate::fit::printed(f, value, format, &self.col.form);
+        let column = crate::fit::drawn(self.model, (self.row, self.column), f, value, &self.col.form);
         let shown = if self.cx.text.width(&column, &style) <= room {
             column
         } else {
             let forms = value.and_then(Value::measured).map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
             forms.iter().find(|form| self.cx.text.width(form, &style) <= room).or(forms.last()).cloned().unwrap_or(column)
         };
-        self.partial |= shown != f.unabbreviated;
+        self.partial |= !same_figure(&shown, &f.unabbreviated) && !same_figure(&shown, &f.exact);
+        self.drawn_value = Some(shown.clone());
         let t = self.shape(&shown, role, None);
         let x = right - t.width;
         self.text_at(x, t, ink);
@@ -302,6 +304,18 @@ impl CellCx<'_, '_> {
     }
 }
 
+fn same_figure(a: &str, b: &str) -> bool {
+    let bare = |s: &str| match s.split_once('.') {
+        Some((whole, fraction)) => {
+            let digits = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+            let kept = fraction[..fraction.len() - digits.len()].trim_end_matches('0');
+            if kept.is_empty() { format!("{whole}{digits}") } else { format!("{whole}.{kept}{digits}") }
+        }
+        None => s.to_owned(),
+    };
+    a == b || bare(a) == bare(b)
+}
+
 fn spoken(cc: &CellCx<'_, '_>, printed: String, facts: &CellFacts<'_>) -> Spoken {
     let label = cc.model.columns()[cc.column].label.to_string();
     Spoken { column: cc.column, rect: Rect::default(), label, printed, spoken: facts.speech() }
@@ -472,10 +486,9 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let y = (cc.mid() - f32::midpoint(h, 0.0)).round();
         let later = cc.later(n, f.bar.is_some());
         let colour = match f.mark {
-            None | Some(Tone::Accent) => cc.ink(st.behind_bar_band),
+            None | Some(Tone::Accent | Tone::Grey | Tone::Muted) => cc.ink(st.behind_bar_mark),
             Some(tone) => cc.fill_tone(tone),
-        }
-        .with_alpha(st.behind_bar_opacity);
+        };
         let end = (right_edge - cc.col.slot - st.bar_gap).floor();
         let span = (end - left).clamp(0.0, st.behind_bar_max_width);
         if span >= st.track_min_width {
@@ -491,7 +504,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let role = cc.figure_font();
         let room = if right_edge < right { (right_edge - left).max(0.0) } else { room };
         cc.value_in(Field::Value, v, f.value.value(), right_edge, room, role, ink);
-        v.drawn.clone()
+        cc.drawn_value.take().unwrap_or_else(|| v.drawn.clone())
     };
     format!("{head}{value}{tail}")
 }

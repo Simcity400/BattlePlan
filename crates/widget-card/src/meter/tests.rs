@@ -1008,6 +1008,14 @@ fn a_research_reading_keeps_its_value_and_sign_in_the_figure() {
         assert_eq!(f.printed().drawn, figure, "a live reading of {live} is drawn");
         assert_eq!(f.value.text().exact, exact, "a live reading of {live} is exact in the tooltip");
     }
+    let mut b = MeterBuilder::new(1, "Mastery", Format::Amount);
+    b.figure(widget_models::meter::Figure::OfMax);
+    b.meter("a", Who::named("Grand Battleplan"), Value::known(Fixed::parse("501.5").unwrap()), Value::known(Fixed::integer(500)));
+    b.meter("b", Who::named("Mobile Warfare"), Value::known(Fixed::integer(501)), Value::known(Fixed::integer(500)));
+    let m = b.build().unwrap().into_model();
+    let cols = Cols::of(&m.rows);
+    let drawn: Vec<String> = (0..2).map(|i| compose(&m.rows, &cols, &m.spec.0, i).printed().drawn).collect();
+    assert_eq!(drawn, ["501.5 / 500.0", "501.0 / 500.0"], "the meters of one widget read at one count of decimals (501 / 500 beside 501.5 / 500)");
 }
 
 #[test]

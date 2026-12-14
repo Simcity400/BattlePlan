@@ -248,6 +248,8 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!(said.title.as_deref(), Some(super::STATE_NOT_RECORDED));
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
+    let in_part = refusal(None, &format!("Operatives are {}", crate::missing::AT_HOUR_IN_PART)).text(&plain);
+    assert_eq!(in_part.title.as_deref(), Some(crate::missing::PART_NOT_RECORDED), "an hour read only in part says Part Not Recorded, not Not Recorded");
     let recording = std::sync::Arc::new(unheld::Unheld::default());
     let (none, unavailable) = {
         let _entered = recording.enter();

@@ -190,6 +190,8 @@ fn sorting_puts_missing_last_breaks_ties_by_name_and_shares_ranks() {
     let d = draw(&kit, &read, None, &state, body(700.0, 400.0));
     let ranks: Vec<(String, u32)> = d.layout.placed.iter().map(|p| (p.key.as_str().to_owned(), p.rank)).collect();
     assert_eq!(ranks, [("USA".into(), 1), ("FRA".into(), 2), ("GER".into(), 2), ("LUX".into(), 4), ("TIB".into(), 0)], "with every contender read, ties share a rank");
+    let said: Vec<String> = (0..4).map(|line| crate::layout::ranked(&d.layout.order, line)).collect();
+    assert_eq!(said, ["1", "=2", "=2", "4"], "a tied rank reads =2 in the row, as on the card");
     let up = TableState { sort: Some(("factories".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(sorted_names(&m, &up), ["LUX", "FRA", "GER", "USA", "TIB"], "ascending keeps missing last too");
 }
@@ -594,7 +596,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let model = build();
     let shown = |l: &TableLayout, key: &str| texts(l.placed(&RowKey::from(key)).unwrap()).into_iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).collect::<Vec<_>>();
     let roomy = draw(&kit, &model, None, &TableState::default(), body(600.0, 300.0)).layout;
-    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659".to_owned()], vec!["16,984".to_owned()], vec!["8,000".to_owned()], vec!["0".to_owned()]], "large values use whole amounts");
+    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659.60".to_owned()], vec!["16,984.14".to_owned()], vec!["8,000.00".to_owned()], vec!["0.00".to_owned()]], "a roomy column shows every amount at one count of decimals");
     let tip = tooltip(&model, &roomy, &TableTarget::Row(RowKey::from("A")));
     assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a large figure is shown whole, so the row's card does not repeat it");
     let cx = kit.cx();
@@ -602,7 +604,52 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
-    assert_eq!(compact, [vec!["24.6K".to_owned()], vec!["16.9K".to_owned()], vec!["8K".to_owned()]], "a compacted column shows up to three significant digits");
+    assert_eq!(compact, [vec!["24.65K".to_owned()], vec!["16.98K".to_owned()], vec!["8.00K".to_owned()]], "a column too narrow for its whole figures compacts every row at one count of decimals");
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("type", "Equipment").pinned().id();
+    let held = t.figure("held", "In Divisions", Format::Integer).unit("Items").id();
+    let needed = t.figure("needed", "Needed", Format::Integer).unit("Items").id();
+    t.sort(held, Direction::Descending);
+    for (key, h, n) in [("inf", 96_031, 96_200), ("sup", 2_073, 2_080), ("art", 2_177, 2_184), ("aa", 128, 140)] {
+        t.row(key).who(name, Who::named("Support Equipment")).value(held, known(h)).value(needed, known(n));
+    }
+    let stock = t.build().unwrap().into_model();
+    for width in [220.0, 260.0, 320.0, 600.0] {
+        let l = draw(&kit, &stock, None, &TableState::default(), body(width, 300.0)).layout;
+        let pair = |key: &str| shown(&l, key);
+        let sup = pair("sup");
+        if sup.len() == 2 {
+            assert_ne!(sup[0], sup[1], "at {width} px have and need never print alike while they differ: {sup:?}");
+            let decimals = |t: &str| t.split_once('.').map_or(0, |(_, f)| f.chars().take_while(char::is_ascii_digit).count());
+            assert_eq!(decimals(&sup[0]), decimals(&sup[1]), "at {width} px compared columns share one form: {sup:?}");
+        }
+        assert!(pair("aa").iter().all(|t| !t.contains('K')), "at {width} px a figure under a thousand stays whole: {:?}", pair("aa"));
+    }
+
+    let mut t = TableBuilder::new(1);
+    let name = t.who("battle", "Battle").pinned().id();
+    let ic = t.pair("ic", "IC Lost", Format::Decimal1, ("Attacker", "Defender")).id();
+    for (key, a, d) in [("uk", 17.0, 23.3), ("it", 370.3, 1_237.0)] {
+        t.row(key).who(name, Who::named("Battle Of Tobruk")).pair(ic, amount(a), amount(d), Vec::new());
+    }
+    let battles = t.build().unwrap().into_model();
+    let roomy = draw(&kit, &battles, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "uk"), shown(&roomy, "it")], [vec!["17.0".to_owned(), "23.3".to_owned()], vec!["370.3".to_owned(), "1,237.0".to_owned()]], "a pair's two sides read at the column's one count of decimals (17 opposite 23.3)");
+
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let designs = [t.figure("a", "Light Tank I", Format::Amount).id(), t.figure("b", "Light Tank II", Format::Amount).id()];
+    let own = Format::Number(NumberFormat::new(2));
+    for (key, values) in [("speed", [4.0, 4.0]), ("cost", [0.55, 0.5])] {
+        let mut row = t.row(key).who(stat, Who::named("Max Speed"));
+        for (column, x) in designs.iter().zip(values) {
+            row = row.figure(*column, widget_models::table::Figure::of(amount(x)).formatted(own.clone()));
+        }
+    }
+    let sheet = t.build().unwrap().into_model();
+    let roomy = draw(&kit, &sheet, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "speed"), shown(&roomy, "cost")], [vec!["4".to_owned(), "4".to_owned()], vec!["0.55".to_owned(), "0.50".to_owned()]], "figures that carry their row's own format read as one set across the row, never by the column of other stats beside them (4.00 beside 4.0)");
 
     let mut t = TableBuilder::new(1);
     let name = t.who("giver", "Giver").pinned().id();
@@ -618,7 +665,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
         let shown: Vec<String> = ["A", "B", "C"].iter().flat_map(|k| shown(&l, k)).collect();
         assert!(shown.iter().all(|t| decimals(t) <= 2), "at {width} px no figure exceeds two decimals: {shown:?}");
         if width == 600.0 {
-            assert_eq!(shown, ["8,343,333", "99.55", "20"], "each amount retains only meaningful places");
+            assert_eq!(shown, ["8,343,333.20", "99.55", "20.00"], "every figure shows the column's decimals where they fit");
         }
     }
 }
@@ -646,9 +693,10 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(said.contains(&"9.99M".to_owned()), "the least important figures turn compact: {said:?}");
     assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
     let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
-    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
+    let drawn = |label: &str| crowded.layout.fit.cols.iter().any(|c| &*large.columns()[c.column].label == label);
+    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == if drawn(&r.label) { "9.99M" } else { "9,999,999" })), "the hover gives a drawn figure in its row's form and a folded one whole: {:?} {:?}", tip.rows, crowded.layout.placed(&RowKey::from("A")).unwrap().cells().map(|c| (c.column, c.printed.clone())).collect::<Vec<_>>());
     let listed: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).filter(|l| l.starts_with('V')).collect();
-    assert!(!listed.contains(&"V0") && listed.len() == said.iter().filter(|t| *t == "9.99M").count(), "the hover lists only the figures the row abbreviates, never one it shows whole: {listed:?}");
+    assert!(!listed.contains(&"V0"), "the hover never lists a figure the row shows whole: {listed:?}");
     let mut t = TableBuilder::new(1);
     let name = t.who("item", "Equipment").pinned().id();
     let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("V{i}"), Format::Integer).priority(i + 1).id()).collect();
@@ -931,9 +979,9 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
     assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording Gap", None));
     let part = &d.layout.placed[2];
-    assert_eq!(part.name, format!("Read In Part · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
+    assert_eq!(part.name, format!("Part Not Recorded · {}. {blind}", widget_core::date::format_date_range(base + day * 2, base + day * 2)), "an hour read in part is no gap: it says so and why");
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 2 }).unwrap();
-    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Read In Part", Some(blind)), "its hover gives the reason");
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Part Not Recorded", Some(blind)), "its hover gives the reason");
     assert!(part.height < d.layout.panes[0].geo.base && part.height < gap.height, "an hour read in part is a thin marker between rows, never a row of its own: {} against {}", part.height, d.layout.panes[0].geo.base);
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
@@ -946,7 +994,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     let kinds: Vec<&LineId> = d.layout.placed.iter().map(|p| &p.id).collect();
     assert_eq!(kinds, [&row("e4"), &LineId::Gap { pane: 0, first: base + day * 3 + 10 }, &row("e3"), &row("e2"), &row("e1")], "save loads with no event between them are one marker, in date order");
     let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Save Loaded 4 Times \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
+    assert!(marker.name.starts_with("Save Loaded \u{b7} ") && marker.name.ends_with(blind), "{}", marker.name);
     let tip = tooltip(&loads, &d.layout, &TableTarget::Gap { pane: 0, first: base + day * 3 + 10 }).unwrap();
     assert_eq!((tip.title.as_str(), tip.rows.len(), tip.note.as_deref()), ("Save Loaded", 4, Some(blind)), "its hover lists each load and says the reason once");
     assert!(marker.height < d.layout.panes[0].geo.base, "a save load is a thin marker between rows");
@@ -959,7 +1007,7 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     mixed.spec.0 = spec;
     let d = draw(&kit, &mixed, None, &TableState::default(), body(700.0, 600.0));
     let marker = &d.layout.placed[1];
-    assert!(marker.name.starts_with("Read In Part 4 Times \u{b7} "), "a marker that is not every time a save load says read in part: {}", marker.name);
+    assert!(marker.name.starts_with("Part Not Recorded \u{b7} "), "a marker that is not every time a save load says part not recorded, once, with its span: {}", marker.name);
 }
 
 #[test]
@@ -2318,7 +2366,11 @@ proptest! {
                     continue;
                 };
                 let value = &value;
-                prop_assert_eq!(&cell.printed, &value.drawn);
+                let format = &m.columns()[c].format;
+                let measured = f.item(Field::Value).and_then(|i| i.value().cloned()).and_then(|v| v.measured());
+                let in_form = d.layout.fit.cols.iter().find(|col| col.column == c).zip(measured).and_then(|(col, v)| widget_core::format::format_shared(v, format, &col.form).ok());
+                let shorter = measured.map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
+                prop_assert!(cell.printed == value.drawn || in_form.as_ref() == Some(&cell.printed) || shorter.contains(&cell.printed), "column {} printed {:?}, neither its figure {:?} in the column's form {:?} nor a shorter form", c, cell.printed, value.drawn, in_form);
                 prop_assert_eq!(&cell.spoken, &f.speech());
             }
         }
@@ -2458,7 +2510,6 @@ proptest! {
             let q = plain.layout.placed(&p.key).unwrap();
             for cell in p.cells() {
                 let before = cell_of(q, cell.column);
-                prop_assert_eq!(&cell.printed, &before.printed, "column {} of {:?} printed another value", cell.column, p.key);
                 prop_assert_eq!(&cell.spoken, &before.spoken, "column {} of {:?} spoke another value", cell.column, p.key);
             }
             for c in [2usize, 3].into_iter().filter(|c| shown.contains(c)) {
@@ -5248,6 +5299,30 @@ fn a_pictures_column_gives_way_before_a_sorted_heading_is_clipped() {
 }
 
 #[test]
+fn a_unit_shows_in_its_head_or_in_the_row_card_at_every_width() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("template", "Template").pinned().id();
+    let days = t.figure("training", "Training Time", Format::Integer).unit("Days").id();
+    for (k, n, d) in [("a", "Infantry Division", 120), ("b", "Brigada de Infanter\u{ed}a Motorizada", 180)] {
+        t.row(k).who(name, Who::named(n)).value(days, known(d));
+    }
+    let m = t.build().unwrap().into_model();
+    let mut dropped = false;
+    for w in (120..=600).step_by(20).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        let Some(head) = l.heads.iter().find(|h| h.column == days.index()) else { continue };
+        if glyphs(&head.text).contains("Days") {
+            continue;
+        }
+        dropped = true;
+        let card = tooltip(&m, &l, &TableTarget::Row(RowKey::from("a"))).expect("a row card");
+        assert!(card.rows.iter().any(|r| matches!(&r.value, TipValue::Figure(f) if f == "120 Days")), "at {w} px the head drops its unit, so the row's card gives it: {:?}", card.rows);
+    }
+    assert!(dropped, "somewhere the head is too narrow for its unit");
+}
+
+#[test]
 fn a_picture_in_a_name_cell_gives_way_before_a_sorted_heading_is_clipped_and_a_flag_never_does() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
@@ -5604,6 +5679,28 @@ fn a_flag_column_never_prints_a_countrys_tag_in_place_of_its_name() {
     let said = |k: &str| marks_of(d.layout.placed(&RowKey::from(k)).unwrap(), country.index()).into_iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(glyphs(text)) } else { None }).collect::<Vec<_>>();
     assert!(said("a").is_empty(), "a flag whose only words are its tag stands alone: {:?}", said("a"));
     assert_eq!(said("b"), ["Korrland"], "a flag whose country's name is held is named");
+}
+
+#[test]
+fn a_ranked_foot_names_the_sort_it_shows() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").pinned().id();
+    let s = t.figure("s", "Score", Format::Integer).id();
+    t.sort(s, Direction::Descending).ranked().top(3);
+    for i in 0..40usize {
+        let k = format!("r{i:02}");
+        t.row(&k).who(who, Who::named(&format!("Country {i}"))).value(s, known((40 - i) as i64)).country(&k);
+    }
+    let m = t.build().unwrap().into_model();
+    let said = |state: &TableState| TableFamily::foot(&m, state, &kit.cx()).scope.map(|s| s.text);
+    assert_eq!(said(&TableState::default()).as_deref(), Some("Top 3 Of 40 Rows"));
+    let lowest = TableState { sort: Some(("s".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(said(&lowest).as_deref(), Some("Lowest 3 Of 40 Rows"), "the smallest lead, so the foot never says Top (DC39)");
+    let named = TableState { sort: Some(("c".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(said(&named).as_deref(), Some("Top 3 Of 40 Rows"), "a sort by name keeps the measure's Top");
+    let every = TableState { top: Some(40), ..lowest };
+    assert_eq!(said(&every).as_deref(), Some("40 Rows"), "a whole list sorted ascending names no Top or Lowest, only its count");
 }
 
 #[test]
