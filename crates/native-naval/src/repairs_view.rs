@@ -37,7 +37,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     let waiting = b.figure("waiting", "Ships Waiting", Format::Integer).absent(absent()).id();
     let order = b.figure("priority-order", "Repair Policy", Format::Integer).absent(absent()).hidden().keep().unsortable().id();
     let priority = b.text("priority", "Repair Policy").sort_by(order).id();
-    let dockyards = b.figure("dockyards", "Dockyards", Format::Integer).absent(absent()).unit("Dockyards").id();
+    let dockyards = b.figure("dockyards", "Repair Dockyards", Format::Integer).absent(absent()).unit("Dockyards").id();
     let strength = b.figure("strength", "Strength", Format::Progress).absent(absent()).bars().id();
     b.sort(waiting, Direction::Descending);
     if let Some(why) = withheld(population, "repair port") {

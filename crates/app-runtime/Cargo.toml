@@ -79,6 +79,8 @@ libc.workspace = true
 x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
 
 [dev-dependencies]
+app-details-ui.workspace = true
+app-ui.workspace = true
 dashboard-host.workspace = true
 widget-bars.workspace = true
 widget-card.workspace = true

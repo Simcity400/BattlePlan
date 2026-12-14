@@ -418,6 +418,8 @@ fn a_run_opens_its_linked_popup_and_otherwise_leaves_playback_alone() {
     assert!(intents.is_empty(), "{intents:?}");
     assert_eq!(p.tooltip().and_then(|tip| tip.click), None);
     assert_eq!(p.state().flipped, before);
+    let cued = |p: &widget_core::Panel<Timeline>| p.layout().unwrap().placed.iter().find(|q| q.key == RowKey::from("winter")).is_some_and(|q| q.head.iter().any(|m| matches!(m, crate::layout::Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == widget_core::paint::DRILL_CUE)));
+    assert!(!cued(&p), "a lane whose click does nothing shows no cue");
 
     let mut linked = wars(FIRST + 400 * DAY);
     let lane = linked.lanes.position(&RowKey::from("winter")).unwrap();
@@ -427,6 +429,7 @@ fn a_run_opens_its_linked_popup_and_otherwise_leaves_playback_alone() {
     assert_eq!(crate::detail_of(&linked.lanes.rows()[lane]), Some(("wars:faction", "faction#7")));
     p.set_model(v(linked), None);
     p.rebuild(&cx, Fades::NONE);
+    assert!(cued(&p), "a lane that opens its detail shows the cue at rest");
     let _ = p.pointer_move(&cx, at);
     let mut intents = p.press(&cx, at, widget_core::Button::Primary);
     intents.extend(p.release(&cx, at, widget_core::Button::Primary));
