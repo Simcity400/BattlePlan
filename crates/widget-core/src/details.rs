@@ -165,6 +165,17 @@ fn lay(tip: &Tooltip, band: Rect, cx: &Ctx<'_>) -> Laid {
     laid
 }
 
+pub fn docks(tip: &Tooltip, least: usize) -> bool {
+    tip.lines().len() + tip.shown_note().map_or(0, |note| note.lines().count()) >= least
+}
+
+pub fn selected<T: Hash + Clone>(anchor: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let key = Key::of("details selected");
+    out.group(key, crate::paint::drawn_stamp(crate::paint::rect_bits(anchor)), |out| {
+        out.b.rect(key.child("band"), anchor, &RectStyle::fill(cx.ink(cx.styles.chrome.row_selected_band)).radius(cx.radius(RadiusRole::Control)));
+    });
+}
+
 pub fn marks<T: Hash + Clone>(tip: &Tooltip, band: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
     let d = &cx.styles.details;
     if band.width().min(d.pane_width) <= d.pad_x + d.pad_x || band.height() <= d.pad_y + d.pad_y {
@@ -200,6 +211,19 @@ mod tests {
 
     fn figure(label: &str, value: &str) -> TipRow {
         TipRow::new(label, TipValue::Figure(value.to_owned()))
+    }
+
+    #[test]
+    fn a_reading_docks_only_with_enough_the_row_does_not_show() {
+        let least = scene_style::FamilyStyles::at(scene_style::Scale::ONE).details.least_lines_count as usize;
+        let at = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let rows = |n: usize| (0..n).map(|i| figure(&format!("Row {i}"), &i.to_string())).collect::<Vec<_>>();
+        assert!(!docks(&Tooltip::new("German Reich", None, rows(least - 1), at), least), "fewer lines than the least dock nothing, so the room goes to the content");
+        assert!(docks(&Tooltip::new("German Reich", None, rows(least), at), least));
+        let seen = Tooltip::new("German Reich", None, rows(least), at).beyond(&crate::tooltip::Seen::of(["0", "1"]));
+        assert!(!docks(&seen, least), "a line the row already shows in full does not count toward it");
+        let noted = Tooltip::new("German Reich", None, rows(least - 1), at).note(Some("Joined the Axis".to_owned()));
+        assert!(docks(&noted, least), "a note the card would say counts as its lines");
     }
 
     #[test]

@@ -707,8 +707,8 @@ fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_wh
     b.follow(&format!("c{}", most + 3));
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
-    let (shown, folded) = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
-    assert!(folded > 0 && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never folded into the count: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
+    let shown = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap().summary(most);
+    assert!(shown.len() <= most && shown.iter().any(|r| r.label == format!("C{}", most + 3)), "the followed series stays on a crowded card, never cut by its cap: {:?}", shown.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
 }
 
 #[test]

@@ -1459,6 +1459,7 @@
    "paneWidth",
    "paneLeastWidth",
    "paneLeastHeight",
+   "leastLinesCount",
    "padX",
    "padY",
    "headGap",

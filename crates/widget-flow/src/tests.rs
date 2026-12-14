@@ -603,8 +603,8 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
     let tip = Flow::tooltip(&m, &d.layout, &others, None).unwrap();
     assert_eq!(tip.rows.len(), folded + 1, "the total, then every folded member");
     assert!(tip.rows.iter().any(|r| r.label == "Country 39"));
-    let (summary, more) = tip.summary(3);
-    assert_eq!((summary.len(), more), (3, folded - 2), "the hover counts partners beyond the visible rows");
+    let summary = tip.summary(3);
+    assert_eq!(summary.len(), 3, "the hover keeps its cap of lines and ends in no count it cannot open");
     let centre = inside(p)[0];
     let at = Point::new(centre.x, centre.y + d.layout.offset());
     match d.scene.hit(at).and_then(|k| d.picture.target(k)) {

@@ -187,7 +187,7 @@ impl Family for Breakdown {
             (crate::breakdown::Form::Ring, Some(d)) if *target != Piece::Whole => d,
             _ => posed.unwrap_or(tip.anchor),
         };
-        Some(Tooltip { anchor, ..tip })
+        Some(Tooltip { anchor, ..tip }.shown_at(model.hour))
     }
 
     fn resting(model: &BreakdownModel, layout: &BreakdownLayout, _: &BreakdownState) -> Option<Piece> {
@@ -368,7 +368,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             }
             let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
             own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
-            let more = own.len().saturating_sub(layout.tip_parts);
+            let rest: Vec<String> = own.iter().skip(layout.tip_parts).map(|o| o.name.to_string()).collect();
             for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
                 let f = facts::figure(&o.value, &spec.format, false);
                 let mut row = TipRow::of(o.name.clone(), &f);
@@ -376,10 +376,8 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 row.divider = n == 0;
                 rows.push(row);
             }
-            if more > 0 {
-                let mut row = TipRow::new(format!("{more} {}", facts::MORE), TipValue::Text(String::new()));
-                row.indent = true;
-                rows.push(row);
+            if !rest.is_empty() {
+                rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::Text(rest.join(", "))) });
             }
             let said = notes(model, s);
             let art = layout::art_of_row(model, s);

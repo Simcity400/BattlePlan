@@ -135,7 +135,7 @@ fn a_cell_the_row_shows_whole_is_listed_for_what_the_row_cannot_say_and_a_whole_
     assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread")]);
     let early = row_tip(&m, &d, "early");
     assert_eq!(early.lines(), [TipRow::new("Actions", TipValue::NotRecorded(reason("Before recording")))], "a value missing for a reason of a few words is listed, to say it");
-    assert!(tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).is_none(), "a row that shows every cell whole and exact has no card");
+    assert!(!tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("exact"))).unwrap().adds(), "a row that shows every cell whole and exact has no card, only its action plate if it acts");
 }
 
 #[test]

@@ -2637,6 +2637,9 @@ fn a_country_bar_drills_only_with_an_over_time_view_and_a_detail_comes_first() {
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
     p.pose(&cx, &widget_core::Clock::still(0.0));
+    assert_eq!(p.tooltip(), None, "a click hides the card, and a drill clears it, until the pointer reaches another target");
+    let _ = p.pointer_move(&cx, Point::new(at.x, at.y + 500.0));
+    let _ = p.pointer_move(&cx, at);
     assert_eq!(p.tooltip().and_then(|tip| tip.click), Some(widget_core::tooltip::Click::OverTime), "the same row now offers history instead of the old breakdown");
 }
 

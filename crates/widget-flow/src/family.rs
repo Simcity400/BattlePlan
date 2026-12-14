@@ -153,7 +153,7 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
     let plan = &l.plan;
     let format = format_of(model, cols);
     let unshown = |t: &FlowTarget| l.placed(t).map(|p| p.unshown.clone()).unwrap_or_default();
-    let card = |title: String, rows| Tooltip::new(title, Some(model.hour), rows, anchor(l, target));
+    let card = |title: String, rows| Tooltip::new(title, Some(model.hour), rows, anchor(l, target)).shown_at(model.hour);
     match target {
         FlowTarget::Node(End::Node(k)) => {
             let i = model.nodes.position(k)?;

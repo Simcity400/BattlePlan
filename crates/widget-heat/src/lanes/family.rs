@@ -311,5 +311,5 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         rows.insert(0, TipRow::new("Name", TipValue::NotRecorded(Reason::from(reason.as_str()))));
     }
     let anchor = layout.lane_rect(model, lane).unwrap_or(layout.geo.body);
-    Some(Tooltip::new(name.drawn, Some(model.hour), rows, anchor).art(facts::lane_art(model, i).cloned()))
+    Some(Tooltip::new(name.drawn, Some(model.hour), rows, anchor).art(facts::lane_art(model, i).cloned()).shown_at(model.hour))
 }

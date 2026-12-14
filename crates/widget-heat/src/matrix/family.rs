@@ -373,7 +373,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         if let Some(TextValue::Pending(reason)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
             rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
         }
-        return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?).art(head.art.cloned()));
+        return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?).art(head.art.cloned()).shown_at(model.hour));
     }
     let row = target.row()?;
     let i = model.rows.position(row)?;
@@ -409,5 +409,5 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         MatrixTarget::Column(_) | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
     };
     pending_name(model, i, &mut rows);
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(rf.head.art, pair))
+    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(rf.head.art, pair).shown_at(model.hour))
 }

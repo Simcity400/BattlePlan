@@ -228,6 +228,12 @@ fn panned(model: &TimelineModel, l: &TimelineLayout, state: &TimelineState, by: 
 
 pub const ONGOING_SINCE: &str = "Ongoing since";
 
+fn lane_seen(p: &layout::Placed) -> widget_core::tooltip::Seen {
+    let whole = !p.head.iter().any(|m| matches!(m, layout::Mark::Text { text, .. } if text.truncated));
+    let shows = |fact: &str| whole && p.head.iter().any(|m| matches!(m, layout::Mark::Shown { fact: f, shown: widget_core::Shown::Exact, .. } if f == fact));
+    widget_core::tooltip::Seen::of([shows("name").then(|| p.spoken.0.clone()), shows("sub").then(|| p.spoken.1.clone())].into_iter().flatten())
+}
+
 pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarget) -> Option<Tooltip> {
     if let TimelineTarget::Legend(id) = target {
         return l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::legend_tip(entries, id.as_str(), l.legend_stops.iter().find(|(t, _)| t == target).map_or(*rect, |(_, r)| *r)));
@@ -293,7 +299,11 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
                 rows.push(TipRow::new(label.as_deref().unwrap_or(ONGOING_SINCE), value));
             }
             let span = first.filter(|_| runs.len() > 1 || last.is_some()).map(|start| facts::span_said(start, last));
-            Some(Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned)))
+            let tip = Tooltip::new(title, None, rows, band).sub(span).pictures(art, lane.pair_flag).note(lane.note().map(str::to_owned));
+            Some(match l.placed(key) {
+                Some(p) => tip.beyond(&lane_seen(p)),
+                None => tip,
+            })
         }
     }
 }

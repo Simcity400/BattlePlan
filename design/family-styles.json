@@ -1946,6 +1946,7 @@
   "paneWidth": 360,
   "paneLeastWidth": 280,
   "paneLeastHeight": 140,
+  "leastLinesCount": 3,
   "padX": 14,
   "padY": 12,
   "headGap": 8,

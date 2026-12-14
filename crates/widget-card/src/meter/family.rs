@@ -110,7 +110,7 @@ impl Family for Meters {
     }
 
     fn resting(model: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<MeterTarget> {
-        layout.visible.iter().filter(|p| !p.heading).map(|p| MeterTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some())
+        layout.visible.iter().filter(|p| !p.heading).map(|p| MeterTarget::Row(p.key.clone())).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 }
 
@@ -142,5 +142,10 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
         (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
     };
     let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
-    Some(Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub))
+    let seen = l.placed(target.row()).filter(|p| !p.row.shortened()).map(|p| widget_core::tooltip::Seen::of([p.row.spoken.name.as_str(), p.row.spoken.printed.as_str()]).at(model.hour));
+    let tip = Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub);
+    Some(match seen {
+        Some(seen) => tip.beyond(&seen),
+        None => tip,
+    })
 }

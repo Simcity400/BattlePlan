@@ -649,8 +649,8 @@ mod tests {
         let many = entries.iter().cycle().take(limit + 7).cloned().collect();
         let kept = legend_fold(many, width, Fold { lines: 1, open: false, named: limit + 4 }, Some(0), None, LegendAt::Top, &cx);
         let tip = super::more_tip(&kept, scene_marks::Rect::default()).unwrap();
-        let (rows, extra) = tip.summary(limit);
-        assert_eq!(extra, 0, "the overflow hover must not count a folded list as one extra category");
+        let rows = tip.summary(limit);
+        assert!(rows.len() <= limit, "the overflow hover keeps the card's cap");
         assert_eq!(rows.last().unwrap().label, "+7 More");
         let plain: Vec<LegendEntry> = entries.iter().map(|e| LegendEntry { size: None, ..e.clone() }).collect();
         let first = legend_fold(plain, width, Fold { lines: 1, open: false, named: 12 }, None, None, LegendAt::Top, &cx);

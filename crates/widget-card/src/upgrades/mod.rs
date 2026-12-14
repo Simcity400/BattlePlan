@@ -193,7 +193,7 @@ fn upgrade_tip(model: &UpgradesModel, branch: &Branch, upgrade: &Upgrade, anchor
     if let Some(why) = &model.tree.0.lead.work {
         rows.push(TipRow { divider: !rows.is_empty(), ..TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())) });
     }
-    Tooltip::new(words(&upgrade.name), Some(model.hour), rows, anchor).art(upgrade.art.clone()).sub(Some(sub(branch, upgrade, created)))
+    Tooltip::new(words(&upgrade.name), Some(model.hour), rows, anchor).art(upgrade.art.clone()).sub(Some(sub(branch, upgrade, created))).shown_at(model.hour)
 }
 
 pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarget) -> Option<Tooltip> {
@@ -218,7 +218,7 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
             if let Some(why) = &lead.work {
                 rows.push(TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())));
             }
-            Some(Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))))
+            Some(Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour))
         }
         UpgradesTarget::Latest => {
             let at = l.latest?;
@@ -239,7 +239,7 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
                     TipRow::new(words(&u.name), if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, u.levels)) })
                 })
                 .collect();
-            Some(Tooltip::new(words(&branch.name), Some(model.hour), rows, l.placed(row.label)).sub(Some(words(&lead.sub))))
+            Some(Tooltip::new(words(&branch.name), Some(model.hour), rows, l.placed(row.label)).sub(Some(words(&lead.sub))).shown_at(model.hour))
         }
         UpgradesTarget::Upgrade(branch, upgrade) => {
             let (_, slot) = l.slot(branch, upgrade, model)?;

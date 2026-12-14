@@ -122,7 +122,7 @@ impl Family for TableFamily {
     fn resting(model: &TableModel, layout: &TableLayout, _: &TableState) -> Option<TableTarget> {
         let rows = || layout.placed.iter().filter(|p| p.kind == crate::layout::PlacedKind::Row && !p.ghost).map(|p| p.key.clone());
         let followed = model.spec().followed.clone().filter(|key| rows().any(|row| row == *key));
-        followed.into_iter().chain(rows()).map(TableTarget::Row).find(|target| tooltip(model, layout, target).is_some())
+        followed.into_iter().chain(rows()).map(TableTarget::Row).find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 
     fn natural(_: &TableModel, layout: &TableLayout, _: &TableState) -> Option<widget_core::natural::Natural> {
@@ -489,9 +489,9 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         rows.extend(placed.and_then(|p| facts::rank_row(p.rank, None)));
     }
     let out = |column: usize| placed.and_then(|p| p.outs.iter().find(|o| o.column == column));
-    let mut adds = info.hour.is_some() || !matches!(out(crate::model::INFO + 1), Some(o) if !o.partial);
     let mut listed = Vec::new();
-    for column in 1..model.columns().len() {
+    let sorted = l.sort.map(|(c, _)| usize::from(c)).filter(|&c| c > 0 && c < model.columns().len());
+    for column in sorted.into_iter().chain((1..model.columns().len()).filter(|&c| Some(c) != sorted)) {
         let look = model.look(column);
         let folds = column != crate::model::INFO + 1 && look.hideable && model.unheld(column).is_some();
         if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) || folds {
@@ -507,15 +507,13 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     rows.extend(listed);
     rows.extend(info.tips.iter().map(facts::tip_line));
-    adds |= info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
-    if rows.is_empty() && info.tip_note.is_none() && !adds {
-        return None;
-    }
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,
     };
-    Some(Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note(info.tip_note.as_deref().map(str::to_owned)))
+    let named = matches!(out(crate::model::INFO + 1), Some(o) if !o.partial) && !info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
+    let tip = Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note(info.tip_note.as_deref().map(str::to_owned));
+    Some(Tooltip { title_seen: named, hour_seen: info.hour.is_none(), ..tip }.told())
 }
 
 pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {

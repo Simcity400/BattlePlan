@@ -7633,6 +7633,7 @@ pub struct DetailsStyle {
     pub pane_width: f32,
     pub pane_least_width: f32,
     pub pane_least_height: f32,
+    pub least_lines_count: u32,
     pub pad_x: f32,
     pub pad_y: f32,
     pub head_gap: f32,
@@ -7665,6 +7666,7 @@ impl DetailsStyle {
         pane_width: 360.0,
         pane_least_width: 280.0,
         pane_least_height: 140.0,
+        least_lines_count: 3,
         pad_x: 14.0,
         pad_y: 12.0,
         head_gap: 8.0,
@@ -7697,6 +7699,7 @@ impl DetailsStyle {
             pane_width: scale.px(d.pane_width),
             pane_least_width: scale.px(d.pane_least_width),
             pane_least_height: scale.px(d.pane_least_height),
+            least_lines_count: d.least_lines_count,
             pad_x: scale.px(d.pad_x),
             pad_y: scale.px(d.pad_y),
             head_gap: scale.px(d.head_gap),
@@ -7726,11 +7729,12 @@ impl DetailsStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("details", &["paneWidth", "paneLeastWidth", "paneLeastHeight", "padX", "padY", "headGap", "artWidth", "artHeight", "rowArtWidth", "rowArtHeight", "swatchSize", "markGap", "valueGap", "rowGap", "ruleGap", "indent", "titleFont", "subFont", "labelFont", "valueFont", "panePlate", "headRule", "titleInk", "subInk", "labelInk", "valueInk", "positiveInk", "negativeInk"])?;
+        let t = r.family("details", &["paneWidth", "paneLeastWidth", "paneLeastHeight", "leastLinesCount", "padX", "padY", "headGap", "artWidth", "artHeight", "rowArtWidth", "rowArtHeight", "swatchSize", "markGap", "valueGap", "rowGap", "ruleGap", "indent", "titleFont", "subFont", "labelFont", "valueFont", "panePlate", "headRule", "titleInk", "subInk", "labelInk", "valueInk", "positiveInk", "negativeInk"])?;
         Ok(Self {
             pane_width: t.real("paneWidth")?,
             pane_least_width: t.real("paneLeastWidth")?,
             pane_least_height: t.real("paneLeastHeight")?,
+            least_lines_count: t.whole("leastLinesCount")?,
             pad_x: t.real("padX")?,
             pad_y: t.real("padY")?,
             head_gap: t.real("headGap")?,
