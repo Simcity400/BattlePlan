@@ -266,6 +266,21 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
 }
 
 #[test]
+fn a_pairs_two_sides_are_two_facts_on_its_card_even_at_the_same_number() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("b", "Battle").pinned().id();
+    let place = t.text("p", "Province").id();
+    let divisions = t.pair("dv", "Divisions", Format::Integer, ("Attacker", "Defender")).id();
+    t.row("r").who(who, Who::named("Battle of Munster")).text(place, tv("Munster")).pair(divisions, known(1), known(1), Vec::new());
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 300.0));
+    let tip = row_tip(&m, &d, "r");
+    let sides: Vec<TipRow> = tip.lines().into_iter().filter(|r| r.value.printed().0 == "1").collect();
+    assert_eq!(sides.len(), 2, "a pair out of view lists both sides, though they hold the same number: {}", rows_said(&tip));
+}
+
+#[test]
 fn a_card_reads_a_note_and_a_whole_in_plain_words_and_leaves_out_columns_never_recorded() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);

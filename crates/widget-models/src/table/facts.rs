@@ -445,7 +445,11 @@ fn tip_tone(t: TipTone) -> Tone {
 pub const FACT_COLUMN: &str = "column";
 
 pub fn column_fact(column: &str) -> widget_data::tooltip::Of {
-    widget_data::tooltip::Of::field(FACT_COLUMN).part(column)
+    item_fact(column, Field::Value)
+}
+
+pub fn item_fact(column: &str, field: Field) -> widget_data::tooltip::Of {
+    widget_data::tooltip::Of::field(FACT_COLUMN).part(field.name(column))
 }
 
 pub fn tip_line(line: &TipLine) -> TipRow {
@@ -531,8 +535,8 @@ impl CellFacts<'_> {
     pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
         let tone = |r: TipRow| if focus { r.strong() } else { r };
         let said = |i: &Item<'_>| !whole || i.text().reason.is_some() || i.text().look.is_missing();
-        let row = |i: &Item<'_>| said(i).then(|| i.row());
-        let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row() });
+        let row = |i: &Item<'_>| said(i).then(|| i.row().about(item_fact(self.key, i.field)));
+        let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row().about(item_fact(self.key, i.field)) });
         let mut rows = Vec::new();
         let mut tips = Vec::new();
         match &self.shape {
@@ -555,14 +559,14 @@ impl CellFacts<'_> {
             Shape::Text { value, note: n, .. } => {
                 let t = value.text();
                 if said(value) && (!exact(t) || t.drawn != title) {
-                    rows.push(tone(value.row()));
+                    rows.push(tone(value.row().about(item_fact(self.key, value.field))));
                 }
                 rows.extend(n.as_ref().and_then(note));
             }
             Shape::List(l) => {
                 for i in l.items.iter().filter(|i| said(i)) {
                     let first = rows.is_empty();
-                    let mut row = i.tip(if first { self.label } else { "" });
+                    let mut row = i.tip(if first { self.label } else { "" }).about(item_fact(self.key, i.field));
                     row.indent = !first;
                     rows.push(row);
                 }
@@ -575,7 +579,7 @@ impl CellFacts<'_> {
             Shape::Pair { a, b, .. } => rows.extend([row(a), row(b)].into_iter().flatten()),
         }
         let fact = column_fact(self.key);
-        rows.into_iter().map(|row| row.about(fact.clone())).chain(tips).collect()
+        rows.into_iter().map(|row| if row.of.is_some() { row } else { row.about(fact.clone()) }).chain(tips).collect()
     }
 }
 

@@ -519,9 +519,10 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let shown_whole = whole && !focus;
         let cell = facts::compose(model, row, column, None);
         let drawn: Vec<String> = if whole { cell.items().into_iter().map(|item| item.text().drawn.clone()).collect() } else { Vec::new() };
-        let fact = crate::facts::column_fact(&model.columns()[column].key);
-        for text in &drawn {
-            seen.shows(fact.clone(), text.clone());
+        if whole {
+            for item in cell.items() {
+                seen.shows(crate::facts::item_fact(cell.key, item.field), item.text().drawn.clone());
+            }
         }
         if !shown_whole && let Some(pair) = pair_row(&cell, look.led) {
             listed.push(pair);
