@@ -1650,6 +1650,7 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     let l = every.layout().unwrap();
     assert_eq!(l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).count(), 17, "a page shows every ranked row it holds, past the player's Top 10");
     assert!(TableFamily::natural(every.model().unwrap(), l, every.state()).is_some_and(|n| !n.grows), "and once every row shows it grows no further, so its foot sits right under them");
+    assert_eq!(l.top, Some(17), "and its Top says the rows it draws, never more than it ranks");
 
     let full = laid(big(40, 1, None));
     assert!(!matches!(full.plate(room), Some(Plate::Pane(Reserve::Below(_), _))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.plate(room));

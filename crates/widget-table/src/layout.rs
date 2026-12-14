@@ -1082,7 +1082,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         && widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()))
     {
         let (range, x, width) = (pane.lines.clone(), pane.x, pane.width);
-        let mut more = n.saturating_add(((viewport - extent) / base).floor() as u32);
+        let ranked = u32::try_from(range.clone().filter(|&line| order.lines.get(line).is_some_and(|l| l.is_row())).count()).unwrap_or(u32::MAX);
+        let mut more = n.saturating_add(((viewport - extent) / base).floor() as u32).min(ranked.max(n));
         while more > n {
             let order::Retained { pick, ghost, nothing } = order::retained(model, &order, range.clone(), Some(more));
             let geo = geometry(model, &order, range.clone(), pick.as_deref(), st, (base, 0.0), &heights);
