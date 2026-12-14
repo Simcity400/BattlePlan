@@ -43,7 +43,7 @@ pub static STOCKPILE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. Equipment type names come from LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read. Equipment type names come from LexicalTokens and the recording's localisation",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -103,6 +103,7 @@ const TOO_LARGE: &str = "The figure is too large to show";
 const UNPLACED: &str = "Some stockpile entries could not be placed on a country because no tag holds their country at this hour";
 const POOL_UNREAD: &str = "The game keeps a country's convoys in their own pool, and its total was not read at this hour.";
 const POOL_SHARED: &str = "The game keeps one convoy pool across several convoy types, so this type's share of it is not known.";
+const POOL_UNCLASSIFIED: &str = "The game keeps a country's convoys in their own pool, and which equipment types are convoys is not known";
 
 fn table_columns() -> Vec<Column> {
     COLUMNS
@@ -122,7 +123,7 @@ fn table_columns() -> Vec<Column> {
 #[derive(Default)]
 struct TypeAcc {
     stock_sum: i128,
-    stock_missing: Option<&'static str>,
+    stock_missing: Option<Arc<str>>,
     has_stock: bool,
     daily_sum: i128,
     daily_missing: Option<&'static str>,
@@ -188,8 +189,10 @@ pub struct Stockpile {
     series: SeriesOut,
     refused: bool,
     series_dark: bool,
-    convoy_types: Option<Vec<u32>>,
+    convoy_types: Option<Convoys>,
 }
+
+type Convoys = Result<Vec<u32>, Arc<str>>;
 
 impl Stockpile {
     fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
@@ -206,28 +209,52 @@ impl Stockpile {
         }
     }
 
-    fn convoy_types(&self, lexical: &dataset::fold::In<'_>) -> Vec<u32> {
-        let Ok(Some(mask)) = self.definitions.unit_category_mask("convoy") else { return Vec::new() };
-        lexical
-            .rows()
-            .into_iter()
-            .filter_map(|(row, token)| {
-                let literal = std::str::from_utf8(lexical.text(self.fields.literal, row)?).ok()?;
-                let equipment = self.definitions.equipment_logistics(literal).ok()?;
-                (equipment.category & mask != 0).then(|| u32::try_from(token).ok()).flatten()
-            })
-            .collect()
-    }
-
-    fn add_convoy_pools(&self, at: &Hour<'_>, tokens: &[u32], by_country: &mut BTreeMap<u32, BTreeMap<u32, TypeAcc>>) {
-        let countries = at.input(COUNTRIES);
-        let unread = |types: &mut BTreeMap<u32, TypeAcc>| {
-            for token in tokens {
-                if let Some(acc) = types.get_mut(token) {
-                    acc.has_stock = true;
-                    acc.stock_missing.get_or_insert(POOL_UNREAD);
+    fn convoy_types(&self, lexical: &dataset::fold::In<'_>) -> Convoys {
+        let mask = match self.definitions.unit_category_mask("convoy") {
+            Ok(Some(mask)) => mask,
+            Ok(None) => return Ok(Vec::new()),
+            Err(why) => return Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}"))),
+        };
+        let mut convoys = Vec::new();
+        let mut unread = None;
+        let mut classified = false;
+        for (row, token) in lexical.rows() {
+            let Some(literal) = lexical.text(self.fields.literal, row).and_then(|text| std::str::from_utf8(text).ok()) else { continue };
+            match self.definitions.equipment_logistics(literal) {
+                Ok(equipment) => {
+                    classified = true;
+                    if equipment.category & mask != 0
+                        && let Ok(token) = u32::try_from(token)
+                    {
+                        convoys.push(token);
+                    }
+                }
+                Err(why) => {
+                    unread.get_or_insert(why);
                 }
             }
+        }
+        match unread {
+            Some(why) if !classified => Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}"))),
+            _ => Ok(convoys),
+        }
+    }
+
+    fn add_convoy_pools(&self, at: &Hour<'_>, convoys: &Convoys, by_country: &mut BTreeMap<u32, BTreeMap<u32, TypeAcc>>) {
+        let countries = at.input(COUNTRIES);
+        let missing = |acc: &mut TypeAcc, why: &str| {
+            acc.has_stock = true;
+            acc.stock_missing.get_or_insert_with(|| Arc::from(why));
+        };
+        let unread = |types: &mut BTreeMap<u32, TypeAcc>| match convoys {
+            Ok(tokens) => {
+                for token in tokens {
+                    if let Some(acc) = types.get_mut(token) {
+                        missing(acc, POOL_UNREAD);
+                    }
+                }
+            }
+            Err(why) => types.values_mut().for_each(|acc| missing(acc, why)),
         };
         if !countries.complete() {
             by_country.values_mut().for_each(unread);
@@ -240,7 +267,14 @@ impl Stockpile {
                 continue;
             }
             let types = by_country.entry(slot).or_default();
-            match (tokens, countries.number(self.fields.convoys, row)) {
+            let pool = countries.number(self.fields.convoys, row);
+            let Ok(tokens) = convoys else {
+                if pool != Some(0) {
+                    unread(types);
+                }
+                continue;
+            };
+            match (tokens.as_slice(), pool) {
                 ([token], Some(pool)) if pool != 0 || types.contains_key(token) => {
                     let acc = types.entry(*token).or_default();
                     acc.has_stock = true;
@@ -249,9 +283,7 @@ impl Stockpile {
                 (_, None) => unread(types),
                 ([_, _, ..], Some(pool)) if pool != 0 => {
                     for token in tokens {
-                        let acc = types.entry(*token).or_default();
-                        acc.has_stock = true;
-                        acc.stock_missing.get_or_insert(POOL_SHARED);
+                        missing(types.entry(*token).or_default(), POOL_SHARED);
                     }
                 }
                 _ => {}
@@ -356,7 +388,7 @@ impl Stockpile {
                 match stock.number(self.fields.stock_amount, slot_row) {
                     Some(amount) => entry.stock_sum += i128::from(amount),
                     None => {
-                        entry.stock_missing.get_or_insert(STOCK_UNRECORDED);
+                        entry.stock_missing.get_or_insert_with(|| Arc::from(STOCK_UNRECORDED));
                     }
                 }
             }
@@ -415,8 +447,8 @@ impl Stockpile {
         if lexical.complete() && (self.convoy_types.is_none() || stirred(&lexical)) {
             self.convoy_types = Some(self.convoy_types(&lexical));
         }
-        let convoy_types = self.convoy_types.clone().unwrap_or_default();
-        self.add_convoy_pools(at, &convoy_types, &mut by_country);
+        let convoys = self.convoy_types.clone().unwrap_or_else(|| Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {}", lexical.refusal()))));
+        self.add_convoy_pools(at, &convoys, &mut by_country);
 
         self.shown.clear();
         let mut live_series: BTreeMap<u64, Reading> = BTreeMap::new();
@@ -439,8 +471,8 @@ impl Stockpile {
                     (Value::NotRecorded(reason(UNTYPED_HOLDS)), Reading::Missing(Arc::from(UNTYPED_HOLDS)))
                 } else if let Some(why) = stock_refusal.as_deref() {
                     (Value::NotRecorded(reason(why)), Reading::Missing(Arc::from(why)))
-                } else if let Some(why) = acc.stock_missing {
-                    (Value::NotRecorded(reason(why)), Reading::Missing(Arc::from(why)))
+                } else if let Some(why) = &acc.stock_missing {
+                    (Value::NotRecorded(reason(why)), Reading::Missing(Arc::clone(why)))
                 } else {
                     let val = Fixed::new(acc.stock_sum, 5).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known);
                     let reading = i64::try_from(acc.stock_sum).map_or_else(|_| Reading::Missing(Arc::from(TOO_LARGE)), Reading::Value);
