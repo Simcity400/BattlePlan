@@ -2162,7 +2162,6 @@ mod tests {
         let cx0 = Ctx::new(&tokens0, &styles0, &*text, 0);
         dashboard.measure(&cx0);
 
-        // Measure a detached projection at 1.0x on page A first to establish baseline sizes.
         let mut table = widget_core::model::Table::new(vec![
             widget_core::model::Column::new("name", "name"),
             widget_core::model::Column::new("paint", "paint"),
@@ -2187,7 +2186,6 @@ mod tests {
         let max_at_1x = text.sizes.lock().unwrap().iter().copied().map(f32::from_bits).fold(0.0_f32, f32::max);
         assert!(max_at_1x > 0.0, "baseline 1.0x detached projection measures text");
 
-        // Park A, switch to B, change scale to 1.5x at revision 1 so dashboard.measure caches revision 1.
         let parked_a = dashboard.page.take().unwrap();
         let mut page_b = page(make_placement(), 1_000);
         dashboard.engage(&mut page_b);
@@ -2199,12 +2197,10 @@ mod tests {
         let cx1 = Ctx::new(&tokens1, &styles1, &*text, 1);
         dashboard.measure(&cx1);
 
-        // Restore parked A and rebind its measurement closure; dashboard.measure(&cx1) is now a no-op.
         dashboard.page = Some(parked_a);
         dashboard.rebind_measure();
         dashboard.measure(&cx1);
 
-        // Queue a new detached projection on restored A and verify it measures at the 1.5x scale.
         let clock1 = Clock { position: 200.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
         let restored = dashboard.page.as_mut().unwrap();
         restored.set_budget(0);

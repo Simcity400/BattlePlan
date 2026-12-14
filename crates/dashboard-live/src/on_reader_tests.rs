@@ -1932,7 +1932,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
         fn digest(&self, hash: &mut Hasher) { hash.update(b"b1-stats"); }
     }
 
-    // Hours 0 and 1 are identical (quiet); hour 2 changes a stat value.
     let source = recording_runs(&[(0, 3)], |synthetic, _, hour| {
         snapshot(synthetic, Raw::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
         snapshot(synthetic, Raw::TagHolders, &[holder("KRR", 0, 0, 100)]);
@@ -1977,7 +1976,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
     let reader = Reader::open_with(Arc::clone(&bytes), Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
     let line = reader.line(0, &Choices::default()).expect("line");
     let on = Arc::new(OnReader::new(reader, line, facts.clone()));
-    // Force BOTH design-stats (Followed) and production.losses (Formed) to be oversized!
     on.set_caps_for_test(1, 1, 1);
     let live = Live::on_reader(Arc::clone(&on), catalogue::dataset, catalogue::recorded_series);
 
@@ -1993,7 +1991,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
             .state
     };
 
-    // Hour 0: builds all three, retains 0 bytes because all exceed the 1-byte cap, but records WeakFollowed & WeakForm.
     let ans0 = live.answer(
         &[
             Ask { instance: design_stats_inst.clone(), at: live.at(0), sort: None, rows: None },
@@ -2010,7 +2007,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
     assert_eq!(*stats0, *cold_read(&design_stats_inst, 0));
     assert_eq!(*losses0, *cold_read(&losses_inst, 0));
 
-    // Hour 1 (quiet): while stats0, losses0 & countries0 remain alive (displayed), none should rebuild!
     let before = on.counts();
     let ans1 = live.answer(
         &[
@@ -2030,7 +2026,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
     assert_eq!(*stats1, *cold_read(&design_stats_inst, 1));
     assert_eq!(*losses1, *cold_read(&losses_inst, 1));
 
-    // Hour 2 (dirty): stat changed -> DesignStats must detect via table_changes and rebuild to match fresh read!
     let ans2 = live.answer(
         &[Ask { instance: design_stats_inst.clone(), at: live.at(2), sort: None, rows: None }],
         &Generation::new(3),
@@ -2042,7 +2037,6 @@ fn oversized_pure_followed_and_formed_reuse_weak_state_on_quiet_hours() {
 
 #[test]
 fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
-    // Verify Table::memory_bytes charges the row-key index (built by push) and spare capacity.
     let mut indexed = widget_core::model::Table::new(vec![widget_core::model::Column::new("v", "V")]);
     for i in 0..200 {
         indexed.push(widget_core::model::RowKey::new(format!("row_{i}")), vec![Cell::Int(i)]).unwrap();
@@ -2052,7 +2046,6 @@ fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
     let without_index = indexed.memory_bytes();
     assert!(with_index > without_index + 4_000, "Table::memory_bytes must charge its row-key index ({with_index} vs {without_index})");
 
-    // Multi-dataset fixture exercising aggregate eviction over followed_cap, formed_cap, and formed_cache_cap.
     let plan = Plan::new(vec![RunPlan::new((0..4).map(|_| HourPlan::recorded(Vec::new())).collect())]);
     let dual = dual(&plan, 19, false);
     let (reader, line) = dual.reader(None);
@@ -2069,7 +2062,6 @@ fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
     let fi1 = form1.descriptor().instance(form1.descriptor().defaults());
     let fi2 = form2.descriptor().instance(form2.descriptor().defaults());
 
-    // Measure individual sizes first.
     let r1 = live.answer(&[Ask { instance: i1.clone(), at: live.at(hour), sort: None, rows: None }], &Generation::new(1));
     assert!(r1[0].is_ok());
     let b_f1 = live.memory().followed_bytes;
@@ -2090,7 +2082,6 @@ fn cache_caps_evict_aggregate_entries_and_skip_oversized() {
     let b_form2 = live.memory().formed_bytes;
     live.release_inactive_caches();
 
-    // Set aggregate caps so each entry fits individually, but the pair exceeds the cap!
     let followed_cap = b_f1.max(b_f2) + 64;
     let formed_cap = b_form1.max(b_form2) + 64;
     assert!(b_f1 + b_f2 > followed_cap, "pair of followed entries must exceed aggregate cap");
@@ -2167,7 +2158,6 @@ fn unchanged_varying_form_re_evaluates_scripted_text_across_hours_with_and_witho
     let reg = catalogue::dataset("politics.active-ideas").expect("active-ideas");
     let inst = reg.descriptor().instance(reg.descriptor().defaults());
 
-    // Run both WITH FormCache (default cap) and WITHOUT FormCache (formed_cache_cap = 0).
     for cache_cap in [super::FORMED_CACHE_BYTES, 0] {
         let reader = Reader::open_with(Arc::clone(&bytes), Limits::ASSIGNED, recording::Threads::Inline).expect("reader");
         let line = reader.line(0, &Choices::default()).expect("line");
@@ -2343,7 +2333,6 @@ fn production_lines_updates_scripted_organisation_name_across_year_like_designs(
     assert_eq!(l1.table.rows()[0].cells[l_mio], Cell::Text(TextValue::Known(widget_core::Text::new("Foundry 1937").unwrap())));
     assert_eq!(d1.table.rows()[0].cells[d_mio], Cell::Text(TextValue::Known(widget_core::Text::new("Foundry 1937").unwrap())));
 
-    // Compare against fresh cold reads at hour 1.
     let cold_reader = Reader::open_with(Arc::clone(&bytes), Limits::ASSIGNED, recording::Threads::Inline).expect("cold reader");
     let cold_line = cold_reader.line(0, &Choices::default()).expect("cold line");
     let cold_live = Live::on_reader(Arc::new(OnReader::new(cold_reader, cold_line, facts)), catalogue::dataset, catalogue::recorded_series);

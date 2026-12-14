@@ -165,13 +165,10 @@ fn page_groups_split_views_and_schedule_heavy_pages_first() {
 
 #[test]
 fn partial_split_failure_per_shot_country_and_deduped_views_are_preserved() {
-    // N8: duplicate normalised tags and hours collapse into distinct views.
     let views = views_of(100, &["ENG".into(), " eng ".into(), "GER".into()], &[200, 200, 300]);
     let labels: Vec<Option<&str>> = views.iter().map(|v| v.label.as_deref()).collect();
     assert_eq!(labels, vec![None, Some("eng"), Some("ger"), Some(&hour_label(200)), Some(&hour_label(300))]);
 
-    // N3 + N5 + distinct phase errors: partial reply + per-state errors keep each phase's failure
-    // reason with its own outstanding states and summarize all distinct errors on the job.
     let pages = vec![page()];
     let views = vec![View { country: None, hour: 100, label: None }];
     let jobs = vec![job(0, 0, vec![State::Default, State::Hover, State::Expanded, State::Playing], 1, Scheme::Dark)];
@@ -201,7 +198,6 @@ fn partial_split_failure_per_shot_country_and_deduped_views_are_preserved() {
     assert_eq!(files.len(), 3, "completed shots from earlier phases remain listed");
     assert_eq!(files.iter().find(|f| f["file"] == "default-dark.png").unwrap()["country"], json!("SPR"));
     assert_eq!(files.iter().find(|f| f["file"] == "playing-a-dark.png").unwrap()["country"], json!("SPD"));
-    // Vacancy direction 1: occupied at still hour (SPR), vacant at playing-b hour -> null, never borrows SPR.
     assert_eq!(files.iter().find(|f| f["file"] == "playing-b-dark.png").unwrap()["country"], Value::Null);
     let unpictured = out["unpictured"].as_array().unwrap();
     let hov = unpictured.iter().find(|u| u["widget"] == "army/1" && u["file"] == "hover-a-dark.png").unwrap();
@@ -211,7 +207,6 @@ fn partial_split_failure_per_shot_country_and_deduped_views_are_preserved() {
     let play_missing = unpictured.iter().find(|u| u["widget"] == "army/2" && u["file"] == "playing-a-dark.png").unwrap();
     assert_eq!(play_missing["reason"], json!("it wasn't on the page in its session"), "succeeding playing phase does not inherit hover/expanded failure");
 
-    // Vacancy direction 2: vacant at still hour, occupied at playing hour (SPD) -> still stays null, never borrows SPD.
     let vacant_still_jobs = vec![job(0, 0, vec![State::Default, State::Playing], 0, Scheme::Dark)];
     let vacant_still_reply = JobReply {
         page_title: "Army".into(),
@@ -251,7 +246,6 @@ fn worker_panic_becomes_a_reported_failure_without_crashing_other_workers() {
     let started = AtomicUsize::new(0);
     let panicked_page = Arc::new(Mutex::new(None::<usize>));
 
-    // Case 1: 2 workers; whichever claims page 0 panics, and the other completes the remaining groups.
     let done = work_with(
         &jobs,
         &pages,
@@ -293,7 +287,6 @@ fn worker_panic_becomes_a_reported_failure_without_crashing_other_workers() {
     assert_eq!(unpictured.len(), 1);
     assert!(unpictured[0]["reason"].as_str().is_some_and(|why| why.contains("simulated worker crash")));
 
-    // Case 2: single worker panics on group 0 -> remaining queued groups also settle cleanly with the panic error.
     let done_single = work_with(
         &jobs,
         &pages,
@@ -309,7 +302,6 @@ fn worker_panic_becomes_a_reported_failure_without_crashing_other_workers() {
     assert_eq!(done_single.len(), 3);
     assert!(done_single.iter().all(|d| d.error.as_deref().is_some_and(|why| why.contains("single worker boom"))));
 
-    // Case 3: worker 0 panics during startup while worker 1 starts cleanly -> all jobs succeed on worker 1.
     let done_start = work_with(
         &jobs,
         &pages,
@@ -397,7 +389,6 @@ fn failed_middle_expanded_readback_restores_before_playing_phase() {
     let cancel = Arc::new(AtomicBool::new(false));
     let direct = job::DirectOut { root: &out, page: &page_info, label: None, scheme: Scheme::Dark };
 
-    // Pre-create a directory at economy/1's expanded PNG path so synchronous write fails mid-expansion.
     let w1 = page_info.widgets.iter().find(|w| w.placement == 1).expect("economy/1");
     let block_path = direct.path_for(&Seen { placement: w1.placement, title: w1.title.clone(), kind: w1.kind.clone(), view: w1.view.clone() }, State::Expanded, None);
     std::fs::create_dir_all(&block_path).unwrap();

@@ -190,6 +190,7 @@ pub(super) fn labels_of(state: Result<Arc<State>, String>) -> Labels {
 pub(super) fn text_of_tip(value: &TipValue) -> String {
     match value {
         TipValue::Figure(text) | TipValue::Text(text) => text.clone(),
+        TipValue::List(_) | TipValue::Pair(_) => value.printed().0,
         TipValue::Partial { figure, .. } => figure.clone(),
         TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_) => crate::missing::DASH.to_owned(),
     }

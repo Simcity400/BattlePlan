@@ -2570,7 +2570,6 @@ fn log_amended_checks_exact_hours_inside_an_amendment_block() {
     assert_eq!((read_val(19, 0), read_val(19, 1)), (33, 10));
     assert_eq!((read_val(20, 0), read_val(20, 1)), (33, 22));
 
-    // Finding 10: oversized log ranges must not panic on Vec::with_capacity.
     {
         let mut batch = reader.batch(&Generation::new(0));
         let slot = batch.log(&reader_at(&reader, &line, 20), table, 0..u64::MAX);
@@ -2578,7 +2577,6 @@ fn log_amended_checks_exact_hours_inside_an_amendment_block() {
         assert_eq!(held.rows.len(), 2);
     }
 
-    // Finding 2 + N6: File log/amendment LRUs report bytes separately against their own cap and release on inactive release.
     let mem_before = reader.memory();
     assert!(mem_before.block_cache > 0, "decoded log and amendment blocks are charged to block_cache");
     assert!(mem_before.block_cache <= mem_before.block_cache_cap, "block_cache stays within its own cap");
@@ -2587,7 +2585,6 @@ fn log_amended_checks_exact_hours_inside_an_amendment_block() {
     let mem_after = reader.memory();
     assert_eq!(mem_after.block_cache, 0, "release_inactive_caches drops cached log and amendment blocks ({} -> {})", mem_before.block_cache, mem_after.block_cache);
 
-    // N6: A zero epoch_cache reader reading logs still satisfies cache + directory <= cache_cap.
     let zero_reader = Reader::open_with(Arc::new(bytes), Limits { epoch_cache: 0, materialised: 0 }, Threads::Inline).expect("zero-cap reader");
     let zero_line = zero_reader.line(0, &Choices::default()).expect("line");
     {
@@ -2661,7 +2658,6 @@ fn release_during_in_flight_block_read_retains_zero_cached_bytes() {
     let line = reader.line(0, &Choices::default()).expect("line");
     let table = TableId::from(log_table);
 
-    // Arm the pause so the log block read halts between cache miss and cache commit.
     paused.arm.lock().unwrap().0 = true;
 
     let reader_bg = reader.clone();
@@ -2676,7 +2672,6 @@ fn release_during_in_flight_block_read_retains_zero_cached_bytes() {
         while !state.1 {
             state = paused.cv.wait(state).unwrap();
         }
-        // Trigger map-switch cache release while worker is decoding the block!
         reader.release_inactive_caches();
         state.2 = true;
         paused.cv.notify_all();

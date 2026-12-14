@@ -211,7 +211,6 @@ pub fn feed_page(reader: &Reader, line: &Line, generation: &Generation, form: &L
                 }
             }
         } else {
-            // Backward seek: slice prior FeedIndex prefix if births is a prefix of cursor.births
             match (births_extend(&births, &cursor.births), read.amended_rows(hour + 1..=cursor.hour)?) {
                 (Some(_), Some(amended)) => {
                     let limit_source: usize = births.iter().map(|(_, r)| (r.end - r.start) as usize).sum();

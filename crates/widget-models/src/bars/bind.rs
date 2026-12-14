@@ -152,12 +152,12 @@ impl Bind {
     }
 }
 
-pub fn top_by(n: u32, measure: &str) -> String {
-    format!("Top {n} By {measure}")
+pub fn top_by(n: u32, measure: &str) -> widget_data::frame::Phrase {
+    widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Top(n)), measure)
 }
 
-pub fn chosen_by(measure: &str) -> String {
-    format!("Chosen Countries By {measure}")
+pub fn chosen_by(measure: &str) -> widget_data::frame::Phrase {
+    widget_data::frame::Phrase::ranked(Some(widget_data::frame::Lead::Chosen), measure)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -608,7 +608,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                     b.ordered_by(Head::Left);
                 }
                 if bind.only.is_some() || bind.top.is_none() {
-                    b.foot(&chosen_by(left));
+                    b.foot([chosen_by(left)]);
                 }
             }
             for pick in order(bind, table, (l, &[r], false), name, chosen, &mut nothing) {

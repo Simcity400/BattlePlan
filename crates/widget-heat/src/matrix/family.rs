@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use crate::breakdown::{Breakdown, BreakdownState, Piece};
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{Pair, TipRow, TipValue, Tooltip};
 use widget_core::{Button, Ctx, Drawn, Family, FrameControl, Hit, Input, Intent, Nav, Out, Previous, Shown, TextValue};
 
 use crate::lanes::layout::Drag;
@@ -381,7 +381,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
     let i = model.rows.position(row)?;
     let mut rf = facts::row(model, i);
     rf.art = layout.placed(row).and_then(|p| p.art_unshown.clone());
-    let (title, mut rows, anchor, pair) = match target {
+    let (title, mut rows, anchor, pair, paired) = match target {
         MatrixTarget::Cell(_, c) => {
             let ci = model.columns.position(&RowKey(c.clone()))?;
             let cell = facts::cell(model, i, c);
@@ -405,16 +405,16 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             };
             let mut rows = rows;
             if let (Some(from), Some(back)) = (to.art, rf.head.art) {
-                let reverse = format!("{} \u{2192} {}", to.name.drawn, rf.head.name.drawn);
-                for r in rows.iter_mut().filter(|r| r.label == reverse) {
-                    (r.art, r.pair_art) = (Some(from.clone()), Some(back.clone()));
+                let reverse = Pair::new(to.name.drawn.clone(), rf.head.name.drawn.clone());
+                for r in rows.iter_mut().filter(|r| r.label == reverse.words()) {
+                    (r.art, r.pair_art, r.pair) = (Some(from.clone()), Some(back.clone()), Some(reverse.clone()));
                 }
             }
-            let title = format!("{} \u{2192} {}", rf.head.name.drawn, to.name.drawn);
-            (title, rows, layout.cell_rect(model, row, c)?, to.art.filter(|_| !cell.own))
+            let title = Pair::new(rf.head.name.drawn.clone(), to.name.drawn.clone());
+            (title.words(), rows, layout.cell_rect(model, row, c)?, to.art.filter(|_| !cell.own), Some(title))
         }
-        MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?, None),
-        MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?, None),
+        MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?, None, None),
+        MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?, None, None),
         MatrixTarget::Column(_) | MatrixTarget::Part(_) | MatrixTarget::Legend(_) => return None,
     };
     pending_name(model, i, &mut rows);
@@ -422,5 +422,10 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
         MatrixTarget::Cell(_, c) => layout.placed(row).and_then(|p| p.cells.iter().find(|cell| cell.column == *c)).and_then(|cell| cell.said.clone()),
         _ => None,
     };
-    Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(rf.head.art, pair).shown_at(model.hour).beyond(&widget_core::tooltip::Seen::of(drawn)))
+    let tip = Tooltip::new(title, Some(model.hour), rows, anchor);
+    let tip = match paired {
+        Some(pair) => tip.paired(pair),
+        None => tip,
+    };
+    Some(tip.pictures(rf.head.art, pair).shown_at(model.hour).beyond(&widget_core::tooltip::Seen::of(drawn)))
 }

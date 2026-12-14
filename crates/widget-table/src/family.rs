@@ -494,7 +494,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         _ => None,
     };
     let partner = flag_of(crate::model::INFO + 1).and_then(|_| {
-        (crate::model::INFO + 2..model.columns().len()).find_map(|column| {
+        (crate::model::INFO + 1 + 1..model.columns().len()).find_map(|column| {
             let look = model.look(column);
             (look.kind == Kind::Who && !look.hideable && !look.hidden).then(|| flag_of(column).map(|found| (column, found))).flatten()
         })
@@ -522,7 +522,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let drawn: Vec<String> = if whole { cell.items().into_iter().map(|item| item.text().drawn.clone()).collect() } else { Vec::new() };
         named_cells.extend(drawn.iter().map(|text| format!("{} {text}", model.columns()[column].label)));
         said.extend(drawn.iter().cloned());
-        if !shown_whole && let Some(pair) = pair_row(&cell) {
+        if !shown_whole && let Some(pair) = pair_row(&cell, look.led) {
             listed.push(pair);
             continue;
         }
@@ -552,21 +552,23 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         _ => None,
     };
     let named = partner.is_none() && matches!(out(crate::model::INFO + 1), Some(o) if !o.partial) && !info.tip_title.as_ref().is_some_and(|t| **t != *name.drawn);
-    let (title, pair_art) = match partner {
-        Some((_, (flag, other))) => (format!("{title}{PAIR}{other}"), Some(flag)),
-        None => (title, None),
+    let (pair, pair_art) = match partner {
+        Some((_, (flag, other))) => (Some(widget_core::tooltip::Pair::new(title.clone(), other)), Some(flag)),
+        None => (None, None),
     };
     let cut = matches!(out(crate::model::INFO + 1), Some(o) if o.partial);
     let sub = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) if cut => w.sub.as_ref().map(|s| name_of(s).drawn).filter(|s| !s.is_empty() && *s != name.drawn),
         _ => None,
     };
-    let tip = Tooltip { pair_art, ..Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).sub(sub).note(info.tip_note.as_deref().map(str::to_owned)) };
+    let tip = Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).sub(sub).note(info.tip_note.as_deref().map(str::to_owned));
+    let tip = match pair {
+        Some(pair) => Tooltip { pair_art, ..tip.paired(pair) },
+        None => tip,
+    };
     let title_seen = (named || seen.says(&tip.title)) && tip.sub.is_none();
     Some(Tooltip { title_seen, hour_seen: info.hour.is_none(), ..tip }.told())
 }
-
-const PAIR: &str = " \u{2192} ";
 
 fn list_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
     let facts::Shape::List(list) = &cell.shape else { return None };
@@ -574,17 +576,16 @@ fn list_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
         return None;
     }
     let names: Vec<String> = list.items.iter().map(|item| item.text().unabbreviated.clone()).filter(|name| !name.is_empty()).collect();
-    (names.len() > 1).then(|| TipRow::new(cell.label, TipValue::Text(names.join(", "))))
+    (names.len() > 1).then(|| TipRow::new(cell.label, TipValue::List(widget_core::tooltip::Listed::of(names))))
 }
 
-pub(crate) fn pair_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
+pub(crate) fn pair_row(cell: &facts::CellFacts<'_>, led: bool) -> Option<TipRow> {
     let facts::Shape::List(list) = &cell.shape else { return None };
     let ([a, b], [Some(from), Some(to)]) = (list.items.as_slice(), list.arts.as_slice()) else { return None };
-    let paired = cell.label.contains(PAIR.trim()) || cell.label.split_whitespace().any(|word| word.eq_ignore_ascii_case("and"));
-    if !paired {
+    if !led {
         return None;
     }
-    let mut row = TipRow::new("", TipValue::Text(format!("{}{PAIR}{}", a.text().drawn, b.text().drawn))).art(Some((*from).clone()));
+    let mut row = TipRow::new("", TipValue::Pair(widget_core::tooltip::Pair::new(a.text().drawn.clone(), b.text().drawn.clone()))).art(Some((*from).clone()));
     row.pair_art = Some((*to).clone());
     Some(row)
 }

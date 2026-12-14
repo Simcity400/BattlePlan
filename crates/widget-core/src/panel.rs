@@ -1259,12 +1259,12 @@ impl<F: Family> Panel<F> {
         if self.hover == Some(FrameControl::Total)
             && let (Some(total), Some(anchor)) = (self.foot.total.as_ref(), self.placed.total)
         {
-            return Some(frame::total_tooltip(total, anchor));
+            return Some(frame::total_tooltip(&total.of_all(self.foot.all), anchor));
         }
         if self.hover == Some(FrameControl::Scope)
             && let (Some(scope), Some(anchor)) = (frame::said_scope(self.foot.scope.as_ref(), self.foot.dash.as_deref(), self.foot.part.as_deref(), self.foot.total.as_ref()), self.placed.scope)
         {
-            return Some(Tooltip::new(scope.text, None, Vec::new(), anchor).note(scope.note));
+            return Some(Tooltip::new(scope.text(), None, Vec::new(), anchor).note(scope.note));
         }
         if let Some(FrameControl::Crumb(n)) = self.hover
             && self.placed.collapsed == Some(n)
@@ -1749,6 +1749,7 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
         share,
         scope: foot.scope.as_ref(),
         total: foot.total.as_ref().filter(|_| cx.offers(frame::FOOT_TOTAL)),
+        all: foot.all,
         part: foot.part.as_deref(),
         dash: foot.dash.as_deref(),
     }

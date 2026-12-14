@@ -35,7 +35,7 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
         Mark::Text { key, origin, text, ink } => out.b.text(*key, *origin, text, *ink),
         Mark::Line { key, from, to, width, colour } => out.b.line(*key, (*from, *to), *width, *colour),
         Mark::Art { key, rect, art: a, radius } => art(out, *key, *rect, a, *radius, cx),
-        Mark::Said { key, rect, name, value } => {
+        Mark::Said { key, rect, name, value, .. } => {
             out.b.node_in(Node::new(*key, Role::ListItem, *rect).name(name.clone()).value(value.clone(), value.clone()), list_key());
         }
         Mark::Outline { key, rect, colour, radius } => out.b.rect(*key, *rect, &widget_core::paint::outline_in(cx, *colour, *radius)),

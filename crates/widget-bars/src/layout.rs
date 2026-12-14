@@ -488,6 +488,7 @@ pub struct Placed {
     pub stamp: Stamp,
     pub selected: Option<Rect>,
     pub said: Vec<String>,
+    pub printed: Vec<String>,
 }
 
 impl PartialEq for Placed {
@@ -573,12 +574,11 @@ fn column_forms(t: &Table, cols: &Cols, rows: &[usize], short: bool) -> Vec<(For
             None => sets.push((format.clone(), values.collect())),
         }
     }
-    let decimals = |text: &str| text.rsplit_once('.').map_or(0, |(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count());
     sets.into_iter()
         .filter_map(|(format, values)| {
             let forms = widget_core::format::set_forms(&values, &format);
-            let shown = values.iter().filter_map(|v| widget_core::format::format_shown(*v, &format).ok()).map(|t| decimals(&t)).max().unwrap_or(0);
-            let within = |form: &&widget_core::format::Shared| values.iter().filter_map(|v| widget_core::format::format_shared(*v, &format, form).ok()).all(|t| decimals(&t) <= shown);
+            let shown = values.iter().filter_map(|v| widget_core::format::shown_decimals(*v, &format)).max().unwrap_or(0);
+            let within = |form: &&widget_core::format::Shared| values.iter().filter_map(|v| widget_core::format::shared_decimals(*v, &format, form)).all(|d| d <= shown);
             let form = if short { forms.iter().find(|f| f.compacted()) } else { forms.iter().filter(|f| !f.compacted()).find(within) };
             form.copied().map(|form| (format, form))
         })
@@ -619,26 +619,30 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
     let known = spec.counted.or_else(|| spec.top.map(|top| (top, u32::try_from((0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()).unwrap_or(u32::MAX)))).map(|(top, of)| (grown.unwrap_or(top), of));
     let (top, rows) = known.map_or((None, 0), |(top, of)| (Some(top), of as usize));
     let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty) || cell(t, i, cols.art).art().is_some_and(Art::is_flag));
-    let counted = (matches!(spec.form, Form::Race | Form::Shares | Form::Stacked | Form::Split) && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
-    let ranked = known.filter(|_| countries).map(|_| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
-    let ranked_by = |by: &str| ranked.as_deref().map_or_else(|| format!("By {by}"), |ranked| format!("{ranked} \u{b7} By {by}"));
-    let scope = match spec.form {
-        _ if headed => spec.foot.as_deref().map(|foot| match (spec.counted, grown) {
-            (Some((chosen, _)), Some(drawn)) => foot.replacen(&format!("Top {chosen} "), &format!("Top {drawn} "), 1),
-            _ => foot.to_owned(),
-        }).or_else(|| known.and(spec.left_header.as_deref()).map(ranked_by)),
-        Form::Shares if !spec.counts => match (counted.as_deref(), spec.unit.as_deref()) {
-            (counted, Some(unit)) => Some(counted.map_or_else(|| format!("{SHARE_OF} {unit}"), |counted| format!("{counted} \u{b7} {SHARE_OF} {unit}"))),
-            (counted, None) => counted.map(str::to_owned),
+    use widget_core::frame::{COUNTRIES, Count, Phrase};
+    let count = || Phrase::Count(Count::new(rows, top, COUNTRIES, false));
+    let counted = (matches!(spec.form, Form::Race | Form::Shares | Form::Stacked | Form::Split) && countries && known.is_some()).then(count);
+    let ranked = known.filter(|_| countries).map(|_| count());
+    let ranked_by = |by: &str| ranked.iter().cloned().chain([Phrase::ranked(None, by)]).collect::<Vec<_>>();
+    let all = (matches!(spec.form, Form::Race | Form::Shares) && counted.is_some() && top.is_some_and(|top| (top as usize) < rows)).then_some(rows);
+    let scope: Option<Vec<Phrase>> = match spec.form {
+        _ if headed => (!spec.foot.is_empty())
+            .then(|| match (spec.counted, grown) {
+                (Some((chosen, _)), Some(drawn)) => spec.foot.iter().map(|phrase| phrase.shown_top(chosen, drawn)).collect(),
+                _ => spec.foot.clone(),
+            })
+            .or_else(|| known.and(spec.left_header.as_deref()).map(ranked_by)),
+        Form::Shares if !spec.counts => match (counted, spec.unit.as_deref()) {
+            (counted, Some(unit)) => Some(counted.into_iter().chain([Phrase::ShareOf(unit.into())]).collect()),
+            (counted, None) => counted.map(|counted| vec![counted]),
         },
-        Form::Race | Form::Shares | Form::Stacked | Form::Split if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
+        Form::Race | Form::Shares | Form::Stacked | Form::Split if counted.is_some() => counted.map(|counted| [counted].into_iter().chain(unit.map(|unit| Phrase::ranked(None, unit))).collect()),
         Form::Race if axis_unit => None,
-        Form::Shares | Form::Stacked | Form::Race | Form::Split => unit.map(str::to_owned),
-        _ if spec.tracks => unit.map(str::to_owned),
+        Form::Shares | Form::Stacked | Form::Race | Form::Split => unit.map(|unit| vec![Phrase::said(unit)]),
+        _ if spec.tracks => unit.map(|unit| vec![Phrase::said(unit)]),
         _ => None,
     };
-    let total = spec.total.as_ref().map(|total| if matches!(spec.form, Form::Race | Form::Shares) && counted.is_some() { widget_core::frame::total_of_all(total, rows, top) } else { total.clone() });
-    widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total, share: None, part: None, dash: None }
+    widget_core::frame::Foot { scope: scope.map(widget_core::frame::Scope::of), total: spec.total.clone(), all, share: None, part: None, dash: None }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1305,7 +1309,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     let every = more.then(|| tall + (contenders - topped) as f32 * st.row_height);
     let tall = if still { tall } else { tall - rows_h + y };
     let natural = match form {
-        Form::Split | Form::Shares if drawn_right >= geo.right - 0.5 => widget_core::natural::Natural::tall(tall),
+        Form::Split | Form::Shares if drawn_right + cx.styles.frame.fit_slack >= geo.right => widget_core::natural::Natural::tall(tall),
         Form::Split | Form::Shares => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
         _ => widget_core::natural::Natural::size(((geo.plot_left - body.x0) + st.track_max_width + (drawn_right - geo.plot_right) + (body.x1 - geo.right) - geo.held).ceil(), tall),
     }
@@ -2246,7 +2250,7 @@ fn place(
         r.plain(g.left, text, cx.ink(st.secondary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: Vec::new() };
+        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: Vec::new(), printed: Vec::new() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -2815,7 +2819,8 @@ fn place(
             r.areas.push((BarTarget::Row(key.clone()), band));
         }
     }
-    spoken.printed = printed(&facts, g.show_readout);
+    let printed = printed(&facts, g.show_readout);
+    spoken.printed = printed.join(", ");
     spoken.spoken = facts.speech();
     if !drawable(&r.marks[head..], &r.labels, &r.areas) {
         r.marks.truncate(head);
@@ -2830,22 +2835,12 @@ fn place(
     let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
     let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);
-    Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected, said: r.said }
+    Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected, said: r.said, printed }
 }
 
 pub(crate) fn whole_percents(parts: &[Part<'_>]) -> Option<Vec<u32>> {
-    let whole = |text: &str| text.strip_suffix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    let raw: Vec<f64> = parts.iter().map(|p| p.share.as_ref().filter(|s| whole(&s.text().drawn)).and_then(Share::fraction).map(|f| f * 100.0)).collect::<Option<_>>()?;
-    if (raw.iter().sum::<f64>() - 100.0).abs() > 1e-6 {
-        return None;
-    }
-    let mut said: Vec<u32> = raw.iter().map(|r| r.floor() as u32).collect();
-    let mut by_remainder: Vec<usize> = (0..raw.len()).collect();
-    by_remainder.sort_by(|&a, &b| (raw[b] - raw[b].floor()).total_cmp(&(raw[a] - raw[a].floor())).then(a.cmp(&b)));
-    for &k in by_remainder.iter().take(100usize.saturating_sub(said.iter().sum::<u32>() as usize)) {
-        said[k] += 1;
-    }
-    Some(said)
+    let fractions: Vec<f64> = parts.iter().map(|p| p.share.as_ref().filter(|s| s.prints_whole()).and_then(Share::fraction)).collect::<Option<_>>()?;
+    widget_core::format::whole_percents(&fractions)
 }
 
 #[derive(Clone, Debug)]
@@ -2924,46 +2919,42 @@ fn spans(now: &[Piece], len_now: f64, next: Option<(&[Piece], f64)>, least: f64)
     (out, (at_now * len_now, at_next * len_next), unread)
 }
 
-fn printed(f: &Facts<'_>, readout_shown: bool) -> String {
+fn printed(f: &Facts<'_>, readout_shown: bool) -> Vec<String> {
     match &f.shape {
-        Shape::Race { value, .. } => match f.readout.printed().filter(|_| readout_shown) {
+        Shape::Race { value, .. } => vec![match f.readout.printed().filter(|_| readout_shown) {
             Some(r) => r,
             None => value.text().drawn.clone(),
-        },
+        }],
         Shape::Shares { whole, parts } => {
             if whole.text().look.is_missing() {
-                return whole.text().drawn.clone();
+                return vec![whole.text().drawn.clone()];
             }
             if f.withheld.is_some() || f.unsplit.is_some() {
-                return whole.text().drawn.clone();
+                return vec![whole.text().drawn.clone()];
             }
-            let drawn: Vec<String> = parts
+            parts
                 .iter()
                 .filter(|p| p.count.amount().is_some_and(|m| m > 0.0))
                 .filter_map(|p| p.share.as_ref().map(|s| format!("{} {}", p.count.label, s.text().drawn)))
-                .collect();
-            drawn.join(", ")
+                .collect()
         }
         Shape::Sides { left, right, ratio } => {
-            let sides = format!("{} {}, {} {}", left.label, left.text().drawn, right.label, right.text().drawn);
-            match ratio {
-                Some((r, decimals)) => format!("{sides}, {} {}", crate::ratio::named(left.label, right.label), r.text(*decimals)),
-                None => sides,
-            }
+            let mut sides = vec![format!("{} {}", left.label, left.text().drawn), format!("{} {}", right.label, right.text().drawn)];
+            sides.extend(ratio.as_ref().map(|(r, decimals)| format!("{} {}", crate::ratio::named(left.label, right.label), r.text(*decimals))));
+            sides
         }
         Shape::Split { ours, theirs, .. } => {
             let mut said: Vec<String> = ours.iter().map(|f| f.text().drawn.clone()).collect();
             if let Some((name, f)) = theirs {
                 said.push(format!("{}: {}", name.map(|n| name_of(n).drawn).unwrap_or_default(), f.text().drawn));
             }
-            said.join(", ")
+            said
         }
-        Shape::Net { value, .. } => value.text().drawn.clone(),
+        Shape::Net { value, .. } => vec![value.text().drawn.clone()],
     }
 }
 
 
-pub const SHARE_OF: &str = "Share Of";
 
 pub const NOT_RECORDED: &str = "Not Recorded";
 

@@ -126,7 +126,7 @@ const ENEMIES: &str = "Enemies";
 pub const SUPERIORITY_HEAD: &str = "Superiority";
 pub const EVERY_THEATRE: &str = "Every Theatre";
 
-fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> String {
+fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> [widget_data::frame::Phrase; 2] {
     let counted = widget_data::format::counted(regions, "Region", "Regions");
     let within = match views::choices::any(options, beside, &THEATRES_OPTION) {
         Ok(picks) if !picks.every => {
@@ -139,7 +139,7 @@ fn scope(options: &Options, beside: &Beside<'_>, regions: usize) -> String {
         }
         _ => EVERY_THEATRE.to_owned(),
     };
-    format!("{counted} \u{b7} {within}")
+    [widget_data::frame::Phrase::said(counted), widget_data::frame::Phrase::said(within)]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -314,7 +314,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
     b.unit("Air Score").empty_because(NO_AIR_REGIONS, &none);
-    b.readout_header(SUPERIORITY_HEAD).noted().foot(&scope(options, beside, entries.len()));
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
     } else if entries.iter().any(|entry| !entry.known) {
@@ -567,7 +567,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
     b.unit("Air Score").empty_because(NO_AIR_REGIONS, "No region has seen air combat between these sides at this date");
-    b.readout_header(SUPERIORITY_HEAD).noted().foot(&scope(options, beside, entries.len()));
+    b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(gone) = &kept.gone {
         b.warn(gone);
     }

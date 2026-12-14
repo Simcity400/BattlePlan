@@ -385,7 +385,7 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
     let widest = |form: &Shared| items.iter().map(|(row, text, value)| cx.text.width(&drawn(model, (*row, column), text, value.as_ref(), form), &figure)).fold(0.0, f32::max);
     let forms = ladder(model, column);
     let first = match forms.iter().position(Shared::compacted).filter(|_| compact) {
-        Some(short) if widest(&forms[0]) > widest(&forms[short]) + 0.5 => short,
+        Some(short) if widest(&forms[0]) > widest(&forms[short]) + cx.styles.frame.fit_slack => short,
         _ => 0,
     };
     let fitting = |margin: f32, upto: usize| (first..upto).find(|&k| widest(&forms[k]) + margin <= room);
@@ -398,7 +398,7 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
 fn one_form_per_comparison(model: &TableModel, placed: &[usize], sorted: Option<usize>, cols: &mut [Col], cx: &Ctx<'_>) {
     for at in 0..cols.len() {
         let group = compared(model, cols[at].column);
-        if group.len() < 2 || !matches!(model.look(cols[at].column).kind, Kind::Figure | Kind::TwoWay) {
+        if group.len() <= 1 || !matches!(model.look(cols[at].column).kind, Kind::Figure | Kind::TwoWay) {
             continue;
         }
         let forms = ladder(model, cols[at].column);
@@ -679,7 +679,7 @@ pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (
     let mut hide = Vec::new();
     loop {
         let fit = fit_with(model, room, sorted, (placed, shown), (choices, held), &hide, cx);
-        if fit.content <= fit.room + 0.5 || model.spec().narrow != NarrowMode::Hide {
+        if fit.content <= fit.room + cx.styles.frame.fit_slack || model.spec().narrow != NarrowMode::Hide {
             return fit;
         }
         let (candidates, ..) = kept(model, choices);
@@ -732,7 +732,7 @@ fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorte
         c.width - c.lead - c.trail - st.cell_pad_x - head - st.cell_pad_x
     });
     let free = beside_head.max(0.0) + (base.room - base.content).max(0.0);
-    if base.content <= base.room + 0.5 && free + st.row_margin_x >= terse {
+    if base.content <= base.room + cx.styles.frame.fit_slack && free + st.row_margin_x >= terse {
         return Fit { terse: free < full, ..base };
     }
     if model.spec().log.is_some() {

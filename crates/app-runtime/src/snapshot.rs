@@ -24,7 +24,7 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "placement": widget.placement.0,
                 "resolved": shell.dashboard.shown().and_then(|content| content.effective_options.get(&widget.placement)).map(|options| json!({ "highlight": options.get(views::common::HIGHLIGHT.name), "top": options.get(views::common::TOP.name), "country": options.get("country") })),
                 "country": presentation.and_then(|p| p.country.as_ref()).map(|chip| &chip.label),
-                "counted": presentation.and_then(|p| p.counted.as_ref()).map(|scope| &scope.text),
+                "counted": presentation.and_then(|p| p.counted.as_ref()).map(widget_core::frame::Scope::text),
                 "title": widget.title,
                 "name": widget.name,
                 "rect": [widget.rect.x0, widget.rect.y0, widget.rect.x1, widget.rect.y1],

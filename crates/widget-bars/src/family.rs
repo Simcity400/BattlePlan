@@ -316,7 +316,7 @@ fn seen(p: &layout::Placed, title: &str, rank: Option<i64>, readout: Option<Stri
     let rank = rank.filter(|_| shows(layout::Field::Rank)).map(|n| [n.to_string(), format!("={n}")]);
     let name = (whole && shows(layout::Field::Name)).then(|| title.to_owned());
     let shares = p.marks.iter().any(|m| matches!(m, Mark::Shown { field: layout::Field::Share(_), .. }));
-    let printed = p.spoken.printed.split(", ").map(str::to_owned).filter(|said| whole && !shares && !said.is_empty()).chain(p.said.iter().cloned());
+    let printed = p.printed.iter().filter(|said| whole && !shares && !said.is_empty()).cloned().chain(p.said.iter().cloned());
     let readout = readout.filter(|_| whole && shows(layout::Field::Readout));
     widget_core::tooltip::Seen::of(printed.chain(name).chain(rank.into_iter().flatten()).chain(readout))
 }

@@ -1163,8 +1163,8 @@ struct Squared {
     placed: legend::Placed,
 }
 
-fn whole_in(g: &Geo) -> bool {
-    g.extent_x <= g.grid.width() + 0.5 && g.extent_y <= g.grid.height() + 0.5
+fn whole_in(g: &Geo, slack: f32) -> bool {
+    g.extent_x <= g.grid.width() + slack && g.extent_y <= g.grid.height() + slack
 }
 
 pub fn squared(m: &MatrixModel, n: usize) -> Option<MatrixModel> {
@@ -1199,6 +1199,7 @@ pub fn squared(m: &MatrixModel, n: usize) -> Option<MatrixModel> {
 }
 
 fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> Option<Squared> {
+    let whole_in = |g: &Geo| whole_in(g, cx.styles.frame.fit_slack);
     if whole_in(geo) || geo.size == Some(Size::Wide) || state.dragging() || geo.cw <= 0.0 || geo.ch <= 0.0 {
         return None;
     }

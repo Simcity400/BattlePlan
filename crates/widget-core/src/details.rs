@@ -50,11 +50,11 @@ fn row(laid: &mut Laid, tip: &Tooltip, row: &TipRow, (x0, x1): (f32, f32), top: 
         lead += d.swatch_size + d.mark_gap;
     }
     let art_at = |x: f32| Rect::from_size(x, (top + f32::midpoint(line, -d.row_art_height)).round(), d.row_art_width, d.row_art_height);
-    let pair = match (&row.art, &row.pair_art, row.label.split_once(PAIR)) {
-        (Some(from), Some(to), Some((a, b))) => Some((from, cx.shape(a, d.label_font, None), cx.shape(PAIR.trim(), d.label_font, None), to, cx.shape(b, d.label_font, None))),
+    let pair = match (&row.art, &row.pair_art, &row.pair) {
+        (Some(from), Some(to), Some(crate::tooltip::Pair { from: a, to: b })) => Some((from, cx.shape(a, d.label_font, None), cx.shape(PAIR.trim(), d.label_font, None), to, cx.shape(b, d.label_font, None))),
         _ => None,
     };
-    let paired = pair.as_ref().map(|(_, a, arrow, _, b)| d.row_art_width * 2.0 + a.width + arrow.width + b.width + d.mark_gap * 4.0).filter(|&w| w <= x1 - lead);
+    let paired = pair.as_ref().map(|(_, a, arrow, _, b)| [d.row_art_width, a.width, arrow.width, d.row_art_width, b.width]).map(|widths| widths.iter().sum::<f32>() + d.mark_gap * (widths.len() - 1) as f32).filter(|&w| w <= x1 - lead);
     if let Some(art) = row.art.as_ref().filter(|_| paired.is_none()) {
         laid.marks.push(Mark::Art(art_at(lead), art.clone()));
         lead += d.row_art_width + d.mark_gap;
@@ -90,12 +90,12 @@ fn row(laid: &mut Laid, tip: &Tooltip, row: &TipRow, (x0, x1): (f32, f32), top: 
         } else if width + d.value_gap + value.width <= room {
             column(laid, vec![value], right, top, value_role, cx.ink(value_ink), cx)
         } else {
-            column(laid, lines(&text, value_role, room, 4, cx), |_| lead, top + line, value_role, cx.ink(value_ink), cx)
+            column(laid, lines(&text, value_role, room, d.value_lines_count as usize, cx), |_| lead, top + line, value_role, cx.ink(value_ink), cx)
         }
     } else if text.is_empty() {
-        column(laid, lines(&row.label, d.label_font, room, 3, cx), |_| lead, top, d.label_font, label_ink, cx)
+        column(laid, lines(&row.label, d.label_font, room, d.label_lines_count as usize, cx), |_| lead, top, d.label_font, label_ink, cx)
     } else if row.label.is_empty() {
-        column(laid, lines(&text, value_role, room, 4, cx), |_| lead, top, value_role, cx.ink(value_ink), cx)
+        column(laid, lines(&text, value_role, room, d.value_lines_count as usize, cx), |_| lead, top, value_role, cx.ink(value_ink), cx)
     } else {
         let label = cx.shape(&row.label, d.label_font, None);
         let value = cx.shape(&text, value_role, None);
@@ -103,8 +103,8 @@ fn row(laid: &mut Laid, tip: &Tooltip, row: &TipRow, (x0, x1): (f32, f32), top: 
             let below = column(laid, vec![label], |_| lead, top, d.label_font, label_ink, cx);
             column(laid, vec![value], right, top, value_role, cx.ink(value_ink), cx).max(below)
         } else {
-            let under = column(laid, lines(&row.label, d.label_font, room, 2, cx), |_| lead, top, d.label_font, label_ink, cx);
-            column(laid, lines(&text, value_role, room, 4, cx), |_| lead, under, value_role, cx.ink(value_ink), cx)
+            let under = column(laid, lines(&row.label, d.label_font, room, d.label_above_lines_count as usize, cx), |_| lead, top, d.label_font, label_ink, cx);
+            column(laid, lines(&text, value_role, room, d.value_lines_count as usize, cx), |_| lead, under, value_role, cx.ink(value_ink), cx)
         }
     };
     if let Some(hour) = hour {
@@ -134,9 +134,9 @@ fn lay(tip: &Tooltip, band: Rect, cx: &Ctx<'_>) -> Laid {
     }
     let head = (x1 - x).max(0.0);
     let top = laid.bottom;
-    let mut y = column(&mut laid, lines(&title, d.title_font, head, 3, cx), |_| x, top, d.title_font, cx.ink(d.title_ink), cx);
+    let mut y = column(&mut laid, lines(&title, d.title_font, head, d.title_lines_count as usize, cx), |_| x, top, d.title_font, cx.ink(d.title_ink), cx);
     for said in [sub, dated].into_iter().flatten() {
-        y = column(&mut laid, lines(&said, d.sub_font, head, 2, cx), |_| x, y, d.sub_font, cx.ink(d.sub_ink), cx);
+        y = column(&mut laid, lines(&said, d.sub_font, head, d.sub_lines_count as usize, cx), |_| x, y, d.sub_font, cx.ink(d.sub_ink), cx);
     }
     if tip.art.is_some() && !tip.title_seen {
         y = y.max(top + d.art_height);
@@ -179,7 +179,7 @@ fn lay(tip: &Tooltip, band: Rect, cx: &Ctx<'_>) -> Laid {
     if rows.is_empty()
         && let Some(note) = tip.shown_note()
     {
-        y = column(&mut laid, note.lines().flat_map(|said| lines(said, d.sub_font, x1 - x0, 3, cx)).collect(), |_| x0, y, d.sub_font, cx.ink(d.sub_ink), cx);
+        y = column(&mut laid, note.lines().flat_map(|said| lines(said, d.sub_font, x1 - x0, d.note_lines_count as usize, cx)).collect(), |_| x0, y, d.sub_font, cx.ink(d.sub_ink), cx);
     }
     if let Some(click) = tip.click {
         laid.marks.push(Mark::Rule(y + d.rule_gap, Some((x0, x1))));
@@ -284,7 +284,7 @@ mod tests {
         let (tokens, styles, text) = (Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), FamilyStyles::at(Scale::ONE), crate::testing::MonoMeasure { em: 0.55 });
         let cx = Ctx::new(&tokens, &styles, &text, 0);
         let flag = |tag: &str| crate::Art::new(format!("{}{tag}", crate::art::FLAG_PREFIX), tag);
-        let mut back = figure("Imperial Japan \u{2192} United States", "17,351").art(Some(flag("JAP")));
+        let mut back = figure("", "17,351").paired(crate::tooltip::Pair::new("Imperial Japan", "United States")).art(Some(flag("JAP")));
         back.pair_art = Some(flag("USA"));
         let tip = Tooltip::new("United States \u{2192} Imperial Japan", None, vec![figure("Casualties", "73,653"), back], Rect::new(0.0, 0.0, 1.0, 1.0));
         let laid = lay(&tip, Rect::new(0.0, 0.0, 360.0, 400.0), &cx);

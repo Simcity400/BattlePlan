@@ -543,7 +543,7 @@ impl Pose {
     }
 
     fn reordered(&self, listing: &[(Key, f32, f32)]) -> bool {
-        if !listing.iter().any(|(key, target, _)| self.listed.get(key).is_some_and(|l| (l.target - target).abs() >= 0.5)) {
+        if !listing.iter().any(|(key, target, _)| self.listed.get(key).is_some_and(|l| a_pixel((l.target - target).abs()))) {
             return false;
         }
         let mut moves: Vec<(f32, f32)> = listing.iter().filter_map(|(key, target, _)| self.listed.get(key).map(|l| (l.target, *target))).collect();
@@ -553,12 +553,12 @@ impl Pose {
         while i < moves.len() {
             let start = moves[i].0;
             let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
-            while i < moves.len() && moves[i].0 - start < 0.5 {
+            while i < moves.len() && !a_pixel(moves[i].0 - start) {
                 low = low.min(moves[i].1);
                 high = high.max(moves[i].1);
                 i += 1;
             }
-            if low < highest - 0.5 {
+            if low < highest && a_pixel(highest - low) {
                 return true;
             }
             highest = highest.max(high);
@@ -587,7 +587,7 @@ impl Pose {
             let opened = travelled(*a.reach.get_or_insert(travel), remaining).unwrap_or(1.0);
             a.shown = a.shown.max(opened.min(enter.progress(a.age)));
         }
-        let pass = self.pass.filter(|&p| p < 1.0 && rows.iter().any(|r| (r.at - r.target).abs() >= 0.5));
+        let pass = self.pass.filter(|&p| p < 1.0 && rows.iter().any(|r| a_pixel((r.at - r.target).abs())));
         let dims = pass.map(|p| passing(&rows.iter().filter(|r| !self.arrivals.contains_key(&r.key)).copied().collect::<Vec<_>>(), p)).unwrap_or_default();
         for r in rows {
             let arrived = self.arrivals.get(&r.key).map_or(1.0, |a| a.shown);
@@ -822,8 +822,12 @@ fn listed(s: &crate::out::Slide) -> bool {
     s.enter.is_none() && s.leave.is_none() && s.at.x == 0.0 && s.offset.x == 0.0
 }
 
+fn a_pixel(distance: f32) -> bool {
+    distance.round() >= 1.0
+}
+
 fn travelled(reach: f32, remaining: f32) -> Option<f32> {
-    (reach >= 0.5).then(|| if remaining < 0.5 { 1.0 } else { (1.0 - remaining / reach).clamp(0.0, 1.0) })
+    a_pixel(reach).then(|| if a_pixel(remaining) { (1.0 - remaining / reach).clamp(0.0, 1.0) } else { 1.0 })
 }
 
 fn passing(rows: &[Row], pass: f32) -> HashMap<Key, f32> {
@@ -832,24 +836,24 @@ fn passing(rows: &[Row], pass: f32) -> HashMap<Key, f32> {
     let mut lines: Vec<(f32, f32, bool, Vec<Key>)> = Vec::new();
     for i in order {
         let r = &rows[i];
-        let (target, at, away) = (r.offset + r.target, r.offset + r.at, (r.at - r.target).abs() >= 0.5);
+        let (target, at, away) = (r.offset + r.target, r.offset + r.at, a_pixel((r.at - r.target).abs()));
         match lines.last_mut() {
-            Some(line) if target - line.0 < 0.5 => {
+            Some(line) if !a_pixel(target - line.0) => {
                 line.2 |= away;
                 line.3.push(r.key);
             }
             _ => lines.push((target, at, away, vec![r.key])),
         }
     }
-    let pitch = lines.windows(2).map(|w| w[1].0 - w[0].0).fold(f32::INFINITY, f32::min);
+    let pitch = lines.iter().zip(lines.iter().skip(1)).map(|(a, b)| b.0 - a.0).fold(f32::INFINITY, f32::min);
     let mut dims = HashMap::new();
     if !pitch.is_finite() {
         return dims;
     }
     let mut across: Vec<usize> = (0..lines.len()).collect();
     across.sort_by(|&a, &b| lines[a].1.total_cmp(&lines[b].1));
-    for w in across.windows(2) {
-        let (a, b) = (&lines[w[0]], &lines[w[1]]);
+    for (&first, &second) in across.iter().zip(across.iter().skip(1)) {
+        let (a, b) = (&lines[first], &lines[second]);
         let apart = (a.1 - b.1).abs();
         if apart >= pitch || !(a.2 || b.2) {
             continue;

@@ -38,7 +38,7 @@ impl Family for Card {
         let scope = layout::sole_section(model, &cols).and_then(|i| match compose(&model.rows, &cols, i, &meters) {
             RowFacts::Section(s) => {
                 let title = text_of(s.title, "Title").drawn;
-                Some(widget_core::frame::Scope { text: s.count.map_or_else(|| title.clone(), |c| format!("{} {title}", text_of(c, "Count").drawn)), note: None })
+                Some(widget_core::frame::Scope::said(s.count.map_or_else(|| title.clone(), |c| format!("{} {title}", text_of(c, "Count").drawn))))
             }
             _ => None,
         });

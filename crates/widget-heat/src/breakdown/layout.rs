@@ -76,7 +76,7 @@ pub enum Mark {
     Band { key: Key, rect: Rect, colour: Color, radius: f32 },
     Own(Option<Piece>),
     Area { piece: Piece, rect: Rect },
-    Said { key: Key, rect: Rect, name: String, value: String },
+    Said { key: Key, rect: Rect, name: String, value: String, amount: String },
     Outline { key: Key, rect: Rect, colour: Color, radius: f32 },
     Partial { key: Key, rect: Rect, colour: Color },
     Toggle { key: Key, rect: Rect, name: String, id: Arc<str>, hidden: bool },
@@ -561,12 +561,12 @@ pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) 
     let scope = if drilled {
         None
     } else if let Some(&i) = level.skipped.first() {
-        Some(Scope { text: level::plain_name(&model.rows, i), note: level::text_of(&model.rows, i, col::NOTE).map(str::to_owned) })
+        Some(Scope::said(level::plain_name(&model.rows, i)).noted(level::text_of(&model.rows, i, col::NOTE).map(str::to_owned)))
     } else {
-        spec.since.as_ref().map(|(date, why)| Scope { text: format!("{SINCE} {date}"), note: Some(why.to_string()) })
+        spec.since.as_ref().map(|(date, why)| Scope::said(format!("{SINCE} {date}")).noted(Some(why.to_string())))
     };
     let share = drilled.then(|| drilled_share(model, level)).flatten().map(facts::share_text);
-    Foot { scope, total: Some(total), share, part: None, dash: None }
+    Foot { scope, total: Some(total), all: None, share, part: None, dash: None }
 }
 
 pub const SINCE: &str = "Since";
@@ -726,7 +726,7 @@ fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<Strin
         return full;
     }
     let (short, short_w) = widest(forms.iter().find(|f| f.compacted()));
-    if full_w <= short_w + 0.5 { full } else { short }
+    if full_w <= short_w + c.cx.styles.frame.fit_slack { full } else { short }
 }
 
 fn cue_room(c: &Cx<'_, '_>, specs: &[RowSpec<'_>]) -> f32 {
@@ -854,7 +854,7 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         }
         marks.extend(figures);
         let said = [Some(amount.clone()), share_drawn(s.shown)].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        marks.push(Mark::Said { key: key("said", p), rect: Rect::new(rect.x0, 0.0, rect.x1, h), name: s.shown.full.clone(), value: said });
+        marks.push(Mark::Said { key: key("said", p), rect: Rect::new(rect.x0, 0.0, rect.x1, h), name: s.shown.full.clone(), value: said, amount: amount.clone() });
         rows.push(ListRow {
             piece: p.clone(),
             top,

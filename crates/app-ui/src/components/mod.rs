@@ -1197,19 +1197,17 @@ fn hovered_column(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Re
 }
 
 use widget_core::tooltip::PAIR;
-const LIST_ITEM_WORDS: usize = 6;
 
-fn fit_list(text: &str, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
-    let (body, extra) = match text.rsplit_once(" +") {
-        Some((body, count)) if !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()) => (body, count.parse::<usize>().ok()?),
-        _ => (text, 0),
-    };
-    let items: Vec<&str> = body.split(", ").collect();
-    let prose = |item: &str| item.split_whitespace().any(|word| word.eq_ignore_ascii_case("and") || word.eq_ignore_ascii_case("others"));
-    if items.len() < 2 || items.iter().any(|item| item.trim().is_empty() || item.split_whitespace().count() > LIST_ITEM_WORDS || prose(item)) || width(text) <= room {
+fn spaced(widths: &[f32], gap: f32) -> f32 {
+    widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32
+}
+
+fn fit_list(list: &widget_core::tooltip::Listed, room: f32, width: impl Fn(&str) -> f32) -> Option<String> {
+    if list.items.len() <= 1 || width(&list.words()) <= room {
         return None;
     }
-    (1..items.len()).rev().map(|keep| format!("{} +{}", items[..keep].join(", "), items.len() - keep + extra)).find(|said| width(said) <= room).or_else(|| Some(format!("{} +{}", items[0], items.len() - 1 + extra)))
+    let kept = |keep: usize| list.clone().capped(keep).words();
+    (1..list.items.len()).rev().map(kept).find(|said| width(said) <= room).or_else(|| Some(kept(1)))
 }
 
 fn beside_widget(c: &ChromeStyle, anchor: egui::Rect, within: egui::Rect, size: Vec2, viewport: egui::Rect) -> Option<egui::Pos2> {
@@ -1359,20 +1357,21 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     };
     let measure = crate::menu::measure(ctx);
     let natural = |text: &str, role: TypeRole| measure.width(text, &on.tokens.type_scale.get(role)).ceil();
-    let pair_line = match (&tip.art, &tip.pair_art, title.split_once(PAIR)) {
-        (Some(_), Some(_), Some((a, b))) => natural(a, title_role) + natural(PAIR.trim(), title_role) + natural(b, title_role) + c.tooltip_row_flag_width * 2.0 + c.tooltip_head_gap * 4.0 + padding.x * 2.0,
+    let title_pair = tip.pair.as_ref().filter(|_| !title.is_empty()).map(|p| (p.from.as_str(), p.to.as_str()));
+    let pair_line = match (&tip.art, &tip.pair_art, title_pair) {
+        (Some(_), Some(_), Some((a, b))) => spaced(&[c.tooltip_row_flag_width, natural(a, title_role), natural(PAIR.trim(), title_role), c.tooltip_row_flag_width, natural(b, title_role)], c.tooltip_head_gap) + padding.x + padding.x,
         _ => 0.0,
     };
     let row_pairs = lines
         .iter()
-        .filter(|row| !matches!(&row.value, TipValue::Text(said) if said.contains(PAIR)))
-        .filter_map(|row| match (&row.art, &row.pair_art, row.label.split_once(PAIR)) {
-            (Some(_), Some(_), Some((a, b))) => {
+        .filter(|row| !matches!(&row.value, TipValue::Pair(_)))
+        .filter_map(|row| match (&row.art, &row.pair_art, &row.pair) {
+            (Some(_), Some(_), Some(widget_core::tooltip::Pair { from: a, to: b })) => {
                 let role = if row.strong { c.tooltip_value_font } else { c.tooltip_font };
                 let (text, value_role, _) = tip_value(c, &row.value, row.tone, shared_partial);
                 let indent = if row.indent { c.tooltip_swatch_size + c.tooltip_mark_gap } else { 0.0 };
                 let value = if text.is_empty() { 0.0 } else { c.tooltip_value_gap + natural(&text, value_role) };
-                Some(indent + natural(a, role) + natural(PAIR.trim(), role) + natural(b, role) + c.tooltip_row_flag_width * 2.0 + c.tooltip_mark_gap * 4.0 + value + padding.x * 2.0)
+                Some(indent + spaced(&[c.tooltip_row_flag_width, natural(a, role), natural(PAIR.trim(), role), c.tooltip_row_flag_width, natural(b, role)], c.tooltip_mark_gap) + value + padding.x + padding.x)
             }
             _ => None,
         })
@@ -1390,9 +1389,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let (art_width, art_height) = if count > 1 { (c.tooltip_row_flag_width, c.tooltip_row_flag_height) } else { (c.tooltip_flag_width, c.tooltip_flag_height) };
     let flags = count as f32 * (art_width + c.tooltip_head_gap);
     let head = named.min((inner - flags).max(0.0));
-    let pair = match (&tip.art, &tip.pair_art, title.split_once(PAIR)) {
+    let pair = match (&tip.art, &tip.pair_art, title_pair) {
         (Some(from), Some(to), Some((a, b))) if tip.keys.is_none() => {
-            let line = natural(a, title_role) + natural(PAIR.trim(), title_role) + natural(b, title_role) + art_width + art_width + c.tooltip_head_gap * 4.0;
+            let line = spaced(&[art_width, natural(a, title_role), natural(PAIR.trim(), title_role), art_width, natural(b, title_role)], c.tooltip_head_gap);
             Some((from.clone(), a, to.clone(), b, line <= inner))
         }
         _ => None,
@@ -1420,12 +1419,12 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     m.row(c.tooltip_head_gap, |m| {
                         m.space_x(arrow);
                         m.flag(from.clone(), art_width, art_height);
-                        name(m, a, arrow + art_width + c.tooltip_head_gap * 2.0);
+                        name(m, a, arrow + art_width + c.tooltip_head_gap + c.tooltip_head_gap);
                     });
                     m.row(c.tooltip_head_gap, |m| {
                         m.text(PAIR.trim(), title_role, c.overlay_quiet_ink);
                         m.flag(to.clone(), art_width, art_height);
-                        name(m, b, arrow + art_width + c.tooltip_head_gap * 2.0);
+                        name(m, b, arrow + art_width + c.tooltip_head_gap + c.tooltip_head_gap);
                     });
                 }
                 for line in subtitles.into_iter().flatten() {
@@ -1471,13 +1470,13 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
                     let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone, shared_partial);
                     let pair_value = match (&row.art, &row.pair_art, &row.value) {
-                        (Some(from), Some(to), TipValue::Text(said)) => said.split_once(PAIR).map(|(a, b)| (from.clone(), a.to_owned(), to.clone(), b.to_owned())),
+                        (Some(from), Some(to), TipValue::Pair(p)) => Some((from.clone(), p.from.clone(), to.clone(), p.to.clone())),
                         _ => None,
                     };
                     if let Some((from, a, to, b)) = &pair_value {
                         let (fw, fh) = (c.tooltip_row_flag_width, c.tooltip_row_flag_height);
                         let room = (inner - if row.indent { c.tooltip_swatch_size + c.tooltip_mark_gap } else { 0.0 }).max(0.0);
-                        let pair_w = fw + fw + natural(a, value_role) + natural(PAIR.trim(), value_role) + natural(b, value_role) + c.tooltip_mark_gap * 4.0;
+                        let pair_w = spaced(&[fw, natural(a, value_role), natural(PAIR.trim(), value_role), fw, natural(b, value_role)], c.tooltip_mark_gap);
                         let one_line = row.label.is_empty() || natural(&row.label, role) + c.tooltip_value_gap + pair_w <= room;
                         let pair_line = |m: &mut crate::menu::build::Menu<'_>| {
                             m.row(c.tooltip_mark_gap, |m| {
@@ -1506,11 +1505,11 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         });
                         continue;
                     }
-                    let pair_label = match (&row.art, &row.pair_art, row.label.split_once(PAIR)) {
-                        (Some(from), Some(to), Some((a, b))) => {
+                    let pair_label = match (&row.art, &row.pair_art, &row.pair) {
+                        (Some(from), Some(to), Some(widget_core::tooltip::Pair { from: a, to: b })) => {
                             let (fw, fh) = (c.tooltip_row_flag_width, c.tooltip_row_flag_height);
                             let room = (inner - if row.indent { c.tooltip_swatch_size + c.tooltip_mark_gap } else { 0.0 }).max(0.0);
-                            let width = fw + fw + natural(a, role) + natural(PAIR.trim(), role) + natural(b, role) + c.tooltip_mark_gap * 4.0;
+                            let width = spaced(&[fw, natural(a, role), natural(PAIR.trim(), role), fw, natural(b, role)], c.tooltip_mark_gap);
                             (width <= room).then(|| (from.clone(), a.to_owned(), to.clone(), b.to_owned(), fw, fh, room, width))
                         }
                         _ => None,
@@ -1552,7 +1551,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         continue;
                     }
                     let text = match &row.value {
-                        TipValue::Text(_) => fit_list(&text, (inner - c.tooltip_swatch_size - c.tooltip_mark_gap).max(0.0), |said| natural(said, value_role)).unwrap_or(text),
+                        TipValue::List(list) => fit_list(list, (inner - c.tooltip_swatch_size - c.tooltip_mark_gap).max(0.0), |said| natural(said, value_role)).unwrap_or(text),
                         _ => text,
                     };
                     let lead: f32 = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), row.art.as_ref().map(|_| c.tooltip_row_flag_width)].into_iter().flatten().map(|width| width + c.tooltip_mark_gap).sum();
@@ -1873,7 +1872,7 @@ mod tests {
         let flag = |tag: &str| widget_core::Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
         let long = "Political Advisor Spending Over The Whole Of The Shown Month";
         let rows = vec![widget_core::TipRow::new(long, TipValue::Figure("450".into()))];
-        let tip = Tooltip::new("United States \u{2192} Imperial Japan", Some(100), rows, scene_marks::Rect::new(100.0, 300.0, 400.0, 322.0)).pictures(Some(&flag("USA")), Some(&flag("JAP")));
+        let tip = Tooltip::new("", Some(100), rows, scene_marks::Rect::new(100.0, 300.0, 400.0, 322.0)).paired(widget_core::tooltip::Pair::new("United States", "Imperial Japan")).pictures(Some(&flag("USA")), Some(&flag("JAP")));
         for frame in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("pair card"), &tip, anchor, within, Some(egui::pos2(200.0, 310.0))));
             out.textures_delta.clear();
@@ -1888,9 +1887,9 @@ mod tests {
         assert!(value.rect.y0 < label.rect.y1 && value.rect.x0 > label.rect.x0, "a long label wraps beside its short value rather than leaving it orphaned on the next line: {:?} {:?}", label.rect, value.rect);
         assert!(sheet.origin.0 >= within.right(), "and the card sits beside its widget, clear of its rows");
 
-        let mut sunk = widget_core::TipRow::new("Sunk By \u{2192} Owner", TipValue::Text("United Kingdom \u{2192} Greater Italy".into())).art(Some(flag("ENG")));
+        let mut sunk = widget_core::TipRow::new("Sunk By \u{2192} Owner", TipValue::Pair(widget_core::tooltip::Pair::new("United Kingdom", "Greater Italy"))).art(Some(flag("ENG")));
         sunk.pair_art = Some(flag("ITA"));
-        let ships = widget_core::TipRow::new("Designs", TipValue::Text("Electrolux SMLE-CAR, Nambu Type 100/40 Kai C, Infantry Equipment II, Owen Gun, Sten Gun, Other designs".into()));
+        let ships = widget_core::TipRow::new("Designs", TipValue::List(widget_core::tooltip::Listed::of(["Electrolux SMLE-CAR", "Nambu Type 100/40 Kai C", "Infantry Equipment II", "Owen Gun", "Sten Gun", "Other designs"].map(str::to_owned))));
         let seen = Tooltip { title_seen: true, ..Tooltip::new("RSmg Serpente", None, vec![sunk, ships], scene_marks::Rect::new(100.0, 300.0, 400.0, 322.0)).art(Some(flag("ITA"))) };
         for frame in 0..3 {
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("seen card"), &seen, anchor, within, Some(egui::pos2(200.0, 310.0))));
@@ -1906,7 +1905,7 @@ mod tests {
         let list = texts.iter().find(|text| text.starts_with("Electrolux")).expect("the list is drawn");
         assert!(list.contains(" +") && !list.contains("Other designs"), "a list too long for one line names what fits and counts the rest: {list}");
 
-        let mut back = widget_core::TipRow::new("Protektorat B\u{f6}hmen-M\u{e4}hren \u{2192} United States", TipValue::Figure("17,351".into())).art(Some(flag("BOH")));
+        let mut back = widget_core::TipRow::new("", TipValue::Figure("17,351".into())).paired(widget_core::tooltip::Pair::new("Protektorat B\u{f6}hmen-M\u{e4}hren", "United States")).art(Some(flag("BOH")));
         back.pair_art = Some(flag("USA"));
         let reverse = Tooltip::new("United States \u{2192} Protektorat B\u{f6}hmen-M\u{e4}hren", Some(100), vec![widget_core::TipRow::new("Casualties", TipValue::Figure("73,653".into())), back], scene_marks::Rect::new(100.0, 300.0, 400.0, 322.0));
         for frame in 0..3 {

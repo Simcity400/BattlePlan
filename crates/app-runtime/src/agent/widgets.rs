@@ -951,7 +951,6 @@ fn run_page_group(
             base_others.push(at);
         }
     }
-    // Keep current scheme when entering compact: if an alternate scheme ran just before, run it first.
     if let Some(&last_other) = base_others.last() {
         let active = jobs[last_other].plan.scheme;
         compacts.sort_by_key(|&at| usize::from(jobs[at].plan.scheme != active));

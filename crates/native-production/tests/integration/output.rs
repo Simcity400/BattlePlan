@@ -1203,6 +1203,7 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
     assert_eq!((m.spec.0.unit.as_deref(), m.spec.0.label.as_ref(), m.spec.0.count_label.as_deref()), (Some("IC"), "Lost", Some("Units")));
     let yards = m.rows.position(&RowKey::new("Dockyards")).expect("the dockyards' group keeps its key");
     assert!(matches!(m.rows.cell(yards, m.rows.column("name").unwrap()), Cell::Text(TextValue::Known(t)) if t.as_str() == "Dockyard IC Lost"), "a factory group names the IC it lost, which the foot shows when it is the only one: {:?}", m.rows.cell(yards, m.rows.column("name").unwrap()));
+    assert!(matches!(m.rows.cell(yards, m.rows.column("title").unwrap()), Cell::Text(TextValue::Known(t)) if t.as_str() == "Dockyard IC Lost"), "and is titled by that name alone, with no Losses after it: {:?}", m.rows.cell(yards, m.rows.column("title").unwrap()));
     let key = child_key(&child_key(&child_key("Dockyards", "interface_category_capital_ships"), "t43"), "v14");
     let at = m.rows.position(&RowKey::new(key.as_str())).unwrap_or_else(|| panic!("{key} missing; have {:?}", m.rows.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
     let cell = |col: &str| m.rows.cell(at, m.rows.column(col).unwrap()).value().unwrap().clone();

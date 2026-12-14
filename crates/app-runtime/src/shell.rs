@@ -4673,7 +4673,7 @@ impl Shell {
     }
 
     fn expanded_plate(&mut self, expansion: Option<app_base::ui_types::Expansion>, area: scene_marks::Rect, gap: f32) -> Option<(app_state::layout::Placement, scene_marks::Rect)> {
-        use widget_core::natural::{Details, Pane, Plate, Room};
+        use widget_core::natural::{Pane, Plate, Room};
         let Some(expansion) = expansion else {
             self.plate = None;
             if let Some(old) = self.reserved.take() {
@@ -4682,7 +4682,7 @@ impl Shell {
             return None;
         };
         let lent = self.lent(expansion.placement);
-        let room = Room { area: (area.width(), area.height()), column_least: self.styles.frame.tile_width, aspect: self.styles.time_chart.max_aspect, lends: lent.is_some(), details: Some(Details::of(&self.styles.details)), gap };
+        let room = Room::of((area.width(), area.height()), lent.is_some(), gap, &self.styles);
         let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
         let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
         self.plate = Some((expansion.placement, plate));
@@ -4882,7 +4882,7 @@ impl Shell {
                 presentation.expand_note = (cut == Some(*id)).then(|| self.map.pane_cut_note()).flatten();
                 presentation.room = room.filter(|(placement, _)| placement == id).map(|(_, rows)| rows);
                 if cut == Some(*id) {
-                    presentation.counted = self.map.pane_cut_foot().map(|text| widget_core::frame::Scope { text, note: None });
+                    presentation.counted = self.map.pane_cut_foot();
                 }
             }
             for (id, presentation) in presentations.iter_mut() {
@@ -9549,11 +9549,11 @@ pub(crate) fn multi_country_chip(
     {
         if tags.len() > 1 {
             let count = u32::try_from(tags.len()).unwrap_or(u32::MAX);
-            return Some(widget_core::CountryChip { label: format!("{count} Countries"), art: Some(widget_core::Icon::Globe.art()), count: Some(count), shown: None });
+            return Some(widget_core::CountryChip { label: format!("{count} Countries"), art: Some(widget_core::Icon::Globe.art()), count: Some(count), shown: None, pinned: false });
         }
         let (name, art, present) = lookup(&tags[0]);
         let label = if present { name } else { format!("{name} · Not at this date") };
-        return Some(widget_core::CountryChip { label, art: if present { art } else { None }, count: None, shown: None });
+        return Some(widget_core::CountryChip { label, art: if present { art } else { None }, count: None, shown: None, pinned: false });
     }
     let top_limit = entry
         .options
@@ -9570,7 +9570,7 @@ pub(crate) fn multi_country_chip(
         Some(n) => format!("Top {n}"),
         None => EVERY_COUNTRY.to_owned(),
     };
-    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit, shown: None })
+    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit, shown: None, pinned: false })
 }
 
 fn escape(event: &egui::Event) -> bool {

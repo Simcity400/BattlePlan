@@ -188,10 +188,11 @@ fn level<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, upgr
 fn owned<T: std::hash::Hash + Clone>(out: &mut Out<T>, key: Key, art: Rect, cx: &Ctx<'_>) {
     let st = &cx.styles.upgrades;
     let d = st.owned_badge;
-    let badge = Rect::new(art.x1 - d * 0.8, art.y1 - d * 0.8, art.x1 + d * 0.2, art.y1 + d * 0.2);
+    let over = d * st.owned_badge_overhang_ratio;
+    let badge = Rect::new(art.x1 + over - d, art.y1 + over - d, art.x1 + over, art.y1 + over);
     let fill = cx.ink(st.owned_fill);
     out.b.rect(key.child("disc"), badge, &RectStyle::fill(fill).radius(f32::midpoint(d, 0.0)));
-    let inset = d * 0.2;
+    let inset = d * st.owned_check_inset_ratio;
     let check = widget_core::ctx::readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
     widget_core::icons::draw(out, key.child("check"), Rect::new(badge.x0 + inset, badge.y0 + inset, badge.x1 - inset, badge.y1 - inset), widget_core::icons::Icon::Check, check);
 }
@@ -511,7 +512,7 @@ fn wide_kpis(model: &UpgradesModel, latest: Option<Latest>, rect: Rect, cx: &Ctx
         let w = width(&pieces, cx).max(cx.text.width(&fig.label, &cx.ty(st.label_font))) + if partial { st.partial_dot_gap + st.partial_dot } else { 0.0 };
         blocks.push((fig.label.to_string(), pieces, partial, w));
     }
-    let mut side = RightSide { left: rect.x1, said: Vec::with_capacity(blocks.len() + 2) };
+    let mut side = RightSide { left: rect.x1, said: Vec::with_capacity(blocks.len()) };
     let mut x = rect.x1;
     if let Some((upgrade, (words, partial))) = &latest {
         let name = text_of(&upgrade.name).drawn;

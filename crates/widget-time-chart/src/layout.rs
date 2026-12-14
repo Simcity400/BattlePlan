@@ -731,7 +731,7 @@ fn ties(labels: Vec<EndLabel>, held: &[RowKey], widest: f32, cx: &Ctx<'_>) -> Ve
     let mut out = Vec::with_capacity(slots.len());
     for g in groups {
         let mut members: Vec<EndLabel> = g.iter().filter_map(|&i| slots[i].take()).collect();
-        if members.len() < 2 {
+        if members.len() <= 1 {
             out.extend(members);
             continue;
         }
@@ -831,7 +831,6 @@ fn spoken(model: &TimeChartModel, key: &RowKey, name: Option<String>) -> Spoken 
     }
 }
 
-pub const SHARE_OF: &str = "Share Of";
 pub const SINCE: &str = "Since";
 pub const LOG_REFUSED: &str = "Log scale needs a value above zero, and no value shown is, so the value axis is linear.";
 pub const LOG_SCALE: &str = "Log Scale";
@@ -859,27 +858,21 @@ pub fn part_not_recorded(model: &TimeChartModel) -> Option<Arc<str>> {
 }
 
 pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::Foot {
-    use widget_core::frame::{Foot, Scope, Total};
+    use widget_core::frame::{Foot, Phrase, Scope, Total};
     let spec = model.spec();
     if spec.months.is_some() {
         return Foot::total(crate::months::total(model, state.drill, window_of(model, state.zoom)));
     }
     let unit = spec.unit.as_deref();
-    let scope = |text: String| Some(Scope { text, note: None });
+    let scope = |phrases: Vec<Phrase>| (!phrases.is_empty()).then(|| Scope::of(phrases));
     if spec.split && spec.form == Form::Lines && model.has_parts() {
-        return Foot { scope: unit.map(str::to_owned).and_then(scope), ..Foot::default() };
+        return Foot { scope: scope(unit.map(Phrase::said).into_iter().collect()), ..Foot::default() };
     }
     match spec.form {
         Form::Stacked if percents(&spec.format) => Foot::default(),
         Form::Stacked => Foot::total(Some(Total { value: crate::facts::stack_total(model), format: spec.format.clone(), unit: spec.unit.clone(), out: None })),
-        Form::Share => {
-            let words: Vec<String> = unit.map(|u| format!("{SHARE_OF} {u}")).into_iter().chain(since(model)).collect();
-            Foot { scope: (!words.is_empty()).then(|| words.join(" \u{b7} ")).and_then(scope), ..Foot::default() }
-        }
-        Form::Lines => {
-            let words: Vec<&str> = unit.into_iter().chain(log_shown(model, state.zoom).then_some(LOG_SCALE)).collect();
-            Foot { scope: (!words.is_empty()).then(|| words.join(" \u{b7} ")).and_then(scope), ..Foot::default() }
-        }
+        Form::Share => Foot { scope: scope(unit.map(|u| Phrase::ShareOf(u.into())).into_iter().chain(since(model).map(Phrase::said)).collect()), ..Foot::default() },
+        Form::Lines => Foot { scope: scope(unit.into_iter().chain(log_shown(model, state.zoom).then_some(LOG_SCALE)).map(Phrase::said).collect()), ..Foot::default() },
     }
 }
 

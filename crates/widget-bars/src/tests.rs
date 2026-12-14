@@ -142,12 +142,12 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
         let _ = b.row(tag, who(tag, u8::try_from(slot).unwrap()), known(value)).country(tag);
     }
     let m = b.build().unwrap();
-    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 3 Countries \u{b7} By Factories"), "the foot says how many countries the Top is drawn from");
+    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text()).as_deref(), Some("Top 2 Of 3 Countries \u{b7} By Factories"), "the foot says how many countries the Top is drawn from");
     let mut summed = (*m).clone();
     summed.spec.0.total = Some(widget_core::frame::Total { value: known(27), format: Format::Integer, unit: Some("Factories".into()), out: None });
     let foot = crate::layout::foot(&summed);
-    assert_eq!(foot.scope.map(|s| s.text).as_deref(), Some("Top 2 Of 3 Countries"), "a unit is said once, in the Total");
-    assert_eq!(foot.total.map(|t| t.said()).as_deref(), Some("Total 27 Factories In All 3"), "the Total says it covers every country, not only the Top");
+    assert_eq!(foot.scope.map(|s| s.text()).as_deref(), Some("Top 2 Of 3 Countries"), "a unit is said once, in the Total");
+    assert_eq!(foot.total.map(|t| t.of_all(foot.all).said()).as_deref(), Some("Total 27 Factories In All 3"), "the Total says it covers every country, not only the Top");
     let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
     b.unit("Factories").top(2).follow("FRA");
     for (slot, (tag, value)) in [("GER", 10), ("USA", 9), ("ITA", 8), ("FRA", 7)].into_iter().enumerate() {
@@ -157,8 +157,13 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
     let t = &kept.rows;
     let drawn: Vec<&str> = crate::layout::drawn_rows(t, &crate::layout::Cols::of(t), kept.spec.0.top, kept.spec.0.followed.as_ref()).into_iter().map(|i| t.rows()[i].key.as_str()).collect();
     assert_eq!((t.len(), drawn), (4, vec!["GER", "USA", "FRA"]), "the model keeps every row for a page to draw, and a tile draws the Top and the followed country");
-    assert_eq!(crate::layout::foot(&kept).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 4 Countries \u{b7} By Factories"), "and the foot still counts it");
+    assert_eq!(crate::layout::foot(&kept).scope.map(|s| s.text()).as_deref(), Some("Top 2 Of 4 Countries \u{b7} By Factories"), "and the foot still counts it");
     assert_eq!(BarsModel::from_bytes(&kept.to_bytes()).unwrap(), *kept, "the count round-trips");
+    use widget_core::frame::{COUNTRIES, Count, Phrase};
+    let mut footed = (*kept).clone();
+    let cut = Count { cut: widget_core::frame::Cut::Of, ..Count::new(74, Some(10), COUNTRIES, true) };
+    footed.spec.0.foot = vec![widget_models::bars::top_by(10, "Losses"), widget_models::bars::chosen_by("Kills"), Phrase::ranked(None, "Aircraft"), Phrase::said("Every Theatre"), Phrase::Count(cut), Phrase::ShareOf("Ships".into()), Phrase::NotRecorded, Phrase::PartNotRecorded];
+    assert_eq!(BarsModel::from_bytes(&footed.to_bytes()).unwrap(), footed, "a foot's phrases round-trip, each kept as what it is");
     let parts = [PartSpec::new("dd", "Destroyer", Paint::Series(0)), PartSpec::new("ss", "Submarine", Paint::Series(1))];
     let mut b = BarsBuilder::shares(1, "Ships", Format::Integer, &parts);
     b.counted().top(2);
@@ -168,7 +173,7 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
     let mut mix = (*b.build().unwrap()).clone();
     mix.spec.0.total = Some(widget_core::frame::Total { value: known(679), format: Format::Integer, unit: Some("Ships".into()), out: None });
     let foot = crate::layout::foot(&mix);
-    assert_eq!((foot.scope.map(|s| s.text).as_deref(), foot.total.map(|t| t.said()).as_deref()), (Some("Top 2 Of 3 Countries"), Some("Total 679 Ships In All 3")), "a mix of countries' ships counts its Top the same way, its rows known as countries by their flags where the view keys them by slot");
+    assert_eq!((foot.scope.map(|s| s.text()).as_deref(), foot.total.map(|t| t.of_all(foot.all).said()).as_deref()), (Some("Top 2 Of 3 Countries"), Some("Total 679 Ships In All 3")), "a mix of countries' ships counts its Top the same way, its rows known as countries by their flags where the view keys them by slot");
 }
 
 #[test]
@@ -229,7 +234,7 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     let cx = kit.cx();
     let one = Format::Decimal1;
     let mut b = BarsBuilder::butterfly(5, "Industry Received", "Industry Sent", one);
-    b.name_header("Country").foot("Top 10 By Industry Received").unit("Industry");
+    b.name_header("Country").foot([widget_models::bars::top_by(10, "Industry Received")]).unit("Industry");
     b.sides_row("ETH", who("Ethiopia", 5), Value::known(Fixed::new(67815, 1).unwrap()), Value::Zero);
     b.sides_row("ITA", who("Italy", 2), known(1166), known(400));
     let m = b.build().unwrap();
@@ -248,7 +253,7 @@ fn a_butterfly_heads_its_columns_paints_left_orange_and_right_blue_and_prints_va
     assert_eq!(heads, [(Some(Head::Name), Some("Country".into())), (Some(Head::Left), Some("Industry Received".into())), (Some(Head::Right), Some("Industry Sent".into()))]);
     assert_eq!(l.heads[1].swatch.map(|(_, c)| c), Some(SWATCH_LEFT.resolve(cx.tokens)), "each side's head carries its colour");
     let foot = crate::layout::foot(&m);
-    assert_eq!(foot.scope.map(|s| s.text).as_deref(), Some("Top 10 By Industry Received"), "the ranking basis goes to the frame's foot; the side heads already name the unit");
+    assert_eq!(foot.scope.map(|s| s.text()).as_deref(), Some("Top 10 By Industry Received"), "the ranking basis goes to the frame's foot; the side heads already name the unit");
     let x_of = |key: &str, said: &str| {
         l.placed(&RowKey::from(key)).unwrap().marks.iter().find_map(|m| match m {
             Mark::Text { origin, text, .. } if glyph_string(text) == said => Some((origin.from.x, origin.from.x + text.width)),
@@ -472,7 +477,7 @@ fn a_shown_lower_bound_is_said_once_in_the_foot_and_never_on_a_row() {
     let bound = |v: i64| Value::partial(Fixed::integer(i128::from(v)), reason(gaps), Bound::AtLeast);
     let butterfly = |second: Value, top: Option<u32>| {
         let mut b = BarsBuilder::butterfly(1, "Damage Suffered", "Damage Inflicted", Format::Integer);
-        b.name_header("Country").ordered_by(Head::Right).foot("Top 10 By Damage Inflicted");
+        b.name_header("Country").ordered_by(Head::Right).foot([widget_models::bars::top_by(10, "Damage Inflicted")]);
         if let Some(n) = top {
             b.top(n);
         }
@@ -521,7 +526,7 @@ fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_
     let kit = Kit::new();
     let st = &kit.styles.bars;
     let mut b = BarsBuilder::butterfly(1, "Casualties Taken", "Casualties Dealt", Format::Integer);
-    b.name_header("Country").ratio(RatioTone::HigherIsBetter, 2).ordered_by(Head::Left).foot("Top 10 By Casualties Taken").unit("Casualties");
+    b.name_header("Country").ratio(RatioTone::HigherIsBetter, 2).ordered_by(Head::Left).foot([widget_models::bars::top_by(10, "Casualties Taken")]).unit("Casualties");
     b.sides_row("JAP", who("Imperial Japan", 0), known(2_527_700), known(3_638_272));
     let m = b.build().unwrap();
     let wide = layout_of(&kit, &m, None, 640.0, 200.0);
@@ -536,7 +541,7 @@ fn a_narrow_butterfly_shortens_its_numbers_and_its_side_heads_to_the_words_that_
     assert_eq!(crate::tooltip(&m, &wide, &BarTarget::Head(Head::Left)), None, "a head drawn whole needs no hover");
     let tiny = layout_of(&kit, &m, None, 150.0, 200.0);
     assert!(tiny.heads.iter().filter(|h| matches!(h.head, Some(Head::Left | Head::Right))).all(|h| h.text.as_ref().is_none_or(|t| ["Taken", "Dealt", "Casualties Taken", "Casualties Dealt"].contains(&glyph_string(t).as_str()))), "a head too narrow for a whole word drops the word, never cuts it");
-    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text).as_deref(), Some("Top 10 By Casualties Taken"), "the foot keeps the ranking basis at every width");
+    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text()).as_deref(), Some("Top 10 By Casualties Taken"), "the foot keeps the ranking basis at every width");
 }
 
 #[test]
@@ -545,7 +550,7 @@ fn a_balance_bar_is_green_above_zero_and_red_below_with_net_in_and_out_heads() {
     let cx = kit.cx();
     let st = &kit.styles.bars;
     let mut b = BarsBuilder::net(1, "Net", Format::Number(NumberFormat::new(2).signed()), ("In", "Out"), Format::Number(NumberFormat::new(2)));
-    b.name_header("Resource").bar_header("Surplus Or Shortage", "Balance").balance().foot("1 Short").unit("Units Per Day");
+    b.name_header("Resource").bar_header("Surplus Or Shortage", "Balance").balance().foot([widget_core::frame::Phrase::said("1 Short")]).unit("Units Per Day");
     b.row("oil", who("Oil", 0), known(224)).in_out(known(1122), known(898));
     b.row("steel", who("Steel", 1), known(-6)).in_out(known(10), known(16));
     let m = b.build().unwrap();
@@ -600,8 +605,9 @@ fn both_sides_of_a_two_sided_tooltip_keep_partial_values_and_reasons_and_no_extr
         ],
         "each side prints as the widget does, at the measure's own decimals, and adds no further digits"
     );
-    let lines: Vec<String> = tip.lines().into_iter().map(|row| row.label).collect();
-    assert_eq!(lines, [tip.rows[0].label.clone(), tip.rows[1].label.clone()], "so the card has one line a side and no reason sentence under it");
+    let lines: Vec<(String, String)> = tip.lines().into_iter().map(|row| (row.label, row.value.printed().0)).collect();
+    let sides = format!("{}, {}", tip.rows[0].label, tip.rows[1].label);
+    assert_eq!(lines, [(widget_core::tooltip::State::Partial.words().to_owned(), sides)], "the row prints both sides whole, so the card says only their shared state, once, and no reason sentence");
 }
 
 fn share_model(parts_b: Value) -> Valid<BarsModel> {
@@ -690,11 +696,11 @@ fn a_mix_folds_its_smallest_parts_into_other_ends_each_row_with_its_total_and_sc
     let l = layout_of(&kit, &counted, None, 640.0, 300.0);
     assert_eq!((reach(&l, 0), reach(&l, 1)), (132.0, 65.0), "as counts each bar is as long as its total");
     assert!(!texts(&l.visible[0]).iter().any(|t| t.ends_with('%')), "labels on bars are off");
-    assert_eq!(crate::layout::foot(&counted).scope.map(|s| s.text).as_deref(), Some("Battalions"), "counts without a whole name their unit in the foot");
+    assert_eq!(crate::layout::foot(&counted).scope.map(|s| s.text()).as_deref(), Some("Battalions"), "counts without a whole name their unit in the foot");
     let shared = model(&|b| {
         b.unit("Battalions");
     });
-    assert_eq!(crate::layout::foot(&shared).scope.map(|s| s.text).as_deref(), Some("Share Of Battalions"));
+    assert_eq!(crate::layout::foot(&shared).scope.map(|s| s.text()).as_deref(), Some("Share Of Battalions"));
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts[..2]);
     b.share_row("huge", who("huge", 0), known(2_960_400), [(Arc::from("p0"), known(2_000_000)), (Arc::from("p1"), known(960_400))]);
     let huge = b.build().unwrap();
@@ -2745,7 +2751,7 @@ fn a_top_draws_its_rows_then_the_followed_row_past_a_gap_and_a_page_of_room_draw
     let tile = layout_of(&kit, &m, None, 600.0, 200.0);
     assert_eq!(drawn(&tile), ["C00", "C01", "C02", "C59"], "a tile draws its Top and then the followed row");
     assert!(gapped(&tile, "C59") && !gapped(&tile, "C02"), "the followed row is set apart from the Top it does not continue");
-    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text).as_deref(), Some("Top 3 Of 60 Countries \u{b7} By Casualties Taken"), "the foot says what the Top is drawn from and by what");
+    assert_eq!(crate::layout::foot(&m).scope.map(|s| s.text()).as_deref(), Some("Top 3 Of 60 Countries \u{b7} By Casualties Taken"), "the foot says what the Top is drawn from and by what");
     assert_eq!(Bars::in_view(&m, &BarsState::default(), &tile).map(|f| f.scope), None, "and the drawn count is the chosen one");
 
     let page = layout_of(&kit, &m, None, 1600.0, 900.0);
@@ -2755,7 +2761,7 @@ fn a_top_draws_its_rows_then_the_followed_row_past_a_gap_and_a_page_of_room_draw
     assert_eq!(rows.last().map(String::as_str), Some("C59"), "still followed by the followed row");
     let more = u32::try_from(rows.len() - 1).unwrap();
     assert_eq!(page.grown, Some(more));
-    assert_eq!(Bars::in_view(&m, &BarsState::default(), &page).and_then(|f| f.scope).map(|s| s.text), Some(format!("Top {more} Of 60 Countries \u{b7} By Casualties Taken")), "the foot says the drawn count");
+    assert_eq!(Bars::in_view(&m, &BarsState::default(), &page).and_then(|f| f.scope).map(|s| s.text()), Some(format!("Top {more} Of 60 Countries \u{b7} By Casualties Taken")), "the foot says the drawn count");
     assert_eq!(Bars::drawn_view(&m, &page).and_then(|d| d.shown), Some(more), "and so does the Top chip");
     assert!(page.natural.grows && page.natural.height < Some(200.0), "its natural height stays its Top, so a companion still gets the room below; it only grows where nothing else wants the room");
 
@@ -3485,7 +3491,7 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
     let m = b.build().unwrap();
     let seen = |d: &Drawn| {
         let state = BarsState::default();
-        Bars::in_view(&m, &state, &d.layout).unwrap_or_else(|| Bars::foot(&m, &state, &kit.cx())).scope.map(|s| s.text)
+        Bars::in_view(&m, &state, &d.layout).unwrap_or_else(|| Bars::foot(&m, &state, &kit.cx())).scope.map(|s| s.text())
     };
     let tall = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 900.0));
     assert_eq!(seen(&tall).as_deref(), None, "where the value axis names the unit, the foot does not say it again");
@@ -3517,7 +3523,7 @@ fn a_cut_ranked_race_keeps_its_scope_and_followed_row_while_scrolling() {
 fn a_butterfly_whose_view_counted_its_top_draws_the_leaders_that_fit_and_says_that_count() {
     let kit = Kit::new();
     let mut b = BarsBuilder::butterfly(1, "Losses", "Kills", Format::Integer);
-    b.counted_of(10, 74).follow("R40").foot(&widget_models::bars::top_by(10, "Losses"));
+    b.counted_of(10, 74).follow("R40").foot([widget_models::bars::top_by(10, "Losses")]);
     for i in 0..10i64 {
         b.sides_row(&format!("R{i}"), who(&format!("Country {i}"), u8::try_from(i).unwrap()), known(1000 - i), known(500)).country(&format!("C{i:02}"));
     }
@@ -3531,7 +3537,7 @@ fn a_butterfly_whose_view_counted_its_top_draws_the_leaders_that_fit_and_says_th
     assert!((1..10).contains(&leaders) && l.placed(&RowKey::from("R40")).is_some(), "a short tile draws fewer leaders and keeps the followed row: {leaders}");
     assert!(l.extent <= l.viewport + 0.5, "so nothing scrolls: {} in {}", l.extent, l.viewport);
     assert_eq!(Bars::drawn_view(&m, l).and_then(|d| d.shown), u32::try_from(leaders).ok(), "the chip counts the leaders drawn");
-    let foot = Bars::in_view(&m, &BarsState::default(), l).and_then(|f| f.scope).map(|s| s.text).unwrap_or_default();
+    let foot = Bars::in_view(&m, &BarsState::default(), l).and_then(|f| f.scope).map(|s| s.text()).unwrap_or_default();
     assert_eq!(foot, format!("Top {leaders} By Losses"), "and so does the foot the view words");
 }
 
