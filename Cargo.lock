@@ -2653,7 +2653,7 @@ dependencies = [
  "serde",
  "serde_json",
  "test-unify",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
  "windows-sys 0.52.0",
 ]
 

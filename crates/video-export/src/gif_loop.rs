@@ -62,7 +62,7 @@ impl<W: Write> GifLoop<W> {
     }
 
     pub fn finish(self) -> io::Result<W> {
-        self.encoder.into_inner()
+        self.encoder.into_inner().map_err(gif_error)
     }
 }
 
