@@ -65,6 +65,7 @@ pub struct Request {
     pub source: SourceId,
     pub hour: i32,
     pub generation: u64,
+    pub stretch: u64,
     pub serial: u64,
     pub window: Option<Scope>,
 }
@@ -262,6 +263,7 @@ pub enum Answer {
     NotShown(String),
     NotUpToDate(String),
     Retried,
+    Skipped,
 }
 
 #[derive(Clone, Debug)]
@@ -289,6 +291,7 @@ pub struct Asked {
     pub hour: i32,
     pub serial: u64,
     pub shown: u64,
+    pub stretch: u64,
 }
 
 pub struct Source {
@@ -308,11 +311,22 @@ pub struct Source {
     quiet: bool,
     read: Option<(i32, i32, u64)>,
     posed: Option<Posed>,
+    stretch: u64,
 }
 
 impl Source {
     fn new(id: SourceId, instance: Instance, scope: Option<Scope>, bind: TimeBind, late: u64) -> Self {
-        Source { id, instance, scope, bind, asked: Vec::new(), stale: Vec::new(), taken: 0, took_late: None, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None, posed: None }
+        Source { id, instance, scope, bind, asked: Vec::new(), stale: Vec::new(), taken: 0, took_late: None, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None, posed: None, stretch: 0 }
+    }
+
+    fn restretch(&mut self) {
+        self.stretch += 1;
+        self.answers.retain(|a| !matches!(a.answer, Answer::Skipped));
+    }
+
+    fn ask(&mut self, hour: i32, serial: u64, shown: u64, generation: u64) -> Request {
+        self.asked.push(Asked { hour, serial, shown, stretch: self.stretch });
+        Request { source: self.id, hour, generation, stretch: self.stretch, serial, window: self.scope.clone() }
     }
 
     fn fixed_target(&self, extent: Option<timeline::Span>) -> Option<i32> {
@@ -358,7 +372,7 @@ impl Source {
 
     fn at(&self, slot: i32, hour: i32) -> i32 {
         let within = |h: &i32| (slot..=hour).contains(h);
-        let answered = self.answers.iter().map(|a| a.hour).filter(within).max();
+        let answered = self.answers.iter().filter(|a| !matches!(a.answer, Answer::Skipped)).map(|a| a.hour).filter(within).max();
         answered.or_else(|| self.asked.iter().map(|a| a.hour).filter(within).max()).unwrap_or(hour)
     }
 
@@ -368,6 +382,7 @@ impl Source {
         }
         match self.answer(hour) {
             Some(Answered { answer: Answer::Retried, .. }) => true,
+            Some(Answered { answer: Answer::Skipped, .. }) => false,
             Some(_) => false,
             None => wanted,
         }
@@ -387,10 +402,10 @@ impl Source {
             Some(Answer::Reading(r)) if r.is_exact() && !r.picture() => self.verdict = Some(Final { hour, generation, verdict: Verdict::NotRecorded(r.clone()) }),
             Some(Answer::Outside) => self.verdict = Some(Final { hour, generation, verdict: Verdict::Outside }),
             Some(Answer::Gap(gap)) => self.verdict = Some(Final { hour, generation, verdict: Verdict::Gap(gap.clone()) }),
+            Some(Answer::Skipped) | None => {}
             Some(_) => {
                 self.verdict.take_if(|f| f.hour == hour && f.generation == generation);
             }
-            None => {}
         }
         let failed = answer.is_some_and(|a| matches!(a.answer, Answer::Failed(_) | Answer::NotOverTime(_) | Answer::NotShown(_) | Answer::NotUpToDate(_)));
         if (failed || self.verdict_for(hour, generation).is_some())
@@ -617,6 +632,7 @@ impl Engine {
             source.asked.clear();
             source.stale.clear();
             source.read = None;
+            source.restretch();
         }
         self.pace = None;
         self.step = 0.0;
@@ -745,8 +761,7 @@ impl Engine {
                 }
                 if source.needs(at, true) {
                     self.serials += 1;
-                    source.asked.push(Asked { hour: at, serial: self.serials, shown });
-                    out.requests.push(Request { source: id, hour: at, generation: 0, serial: self.serials, window: source.scope.clone() });
+                    out.requests.push(source.ask(at, self.serials, shown, 0));
                 }
                 continue;
             }
@@ -754,6 +769,9 @@ impl Engine {
                 source.asked.clear();
                 retired_ahead.append(&mut source.ahead);
                 continue;
+            }
+            if changed {
+                source.restretch();
             }
             let at = source.at(cadence.slot, cadence.hour);
             out.due.extend(source.settle(at, cadence.hour, generation).into_iter().map(|r| (id, r)));
@@ -791,8 +809,7 @@ impl Engine {
             for (hour, wanted) in std::iter::once((at, wanted)).chain(ahead.into_iter().map(|h| (h, true))) {
                 if source.needs(hour, wanted) {
                     self.serials += 1;
-                    source.asked.push(Asked { hour, serial: self.serials, shown });
-                    asking.push(Request { source: id, hour, generation, serial: self.serials, window: source.scope.clone() });
+                    asking.push(source.ask(hour, self.serials, shown, generation));
                 }
             }
             if source.asked.len() > AHEAD + 1 {
@@ -845,8 +862,7 @@ impl Engine {
             for hour in hours {
                 if source.needs(hour, true) {
                     self.serials += 1;
-                    source.asked.push(Asked { hour, serial: self.serials, shown: self.shown });
-                    out.push(Request { source: source.id, hour, generation: at, serial: self.serials, window: source.scope.clone() });
+                    out.push(source.ask(hour, self.serials, self.shown, at));
                 }
             }
         }
@@ -878,7 +894,7 @@ impl Engine {
             None => return Exact::Failed(UNPOSED.to_owned()),
         };
         let read = |hour: i32| match source.answer(hour).map(|a| &a.answer) {
-            None | Some(Answer::Retried | Answer::Nothing) => Err(Exact::Waiting(hour)),
+            None | Some(Answer::Retried | Answer::Skipped | Answer::Nothing) => Err(Exact::Waiting(hour)),
             Some(Answer::Failed(why)) => Err(Exact::Failed(why.clone())),
             Some(Answer::Outside | Answer::Gap(_) | Answer::NotOverTime(_) | Answer::NotShown(_) | Answer::NotUpToDate(_)) => Ok(false),
             Some(Answer::Reading(r)) if !r.is_exact() || r.generation != generation => Err(Exact::Waiting(hour)),
@@ -912,6 +928,7 @@ impl Engine {
             source.asked.clear();
             source.stale.clear();
             source.read = None;
+            source.restretch();
             self.publish();
         }
         cleared
@@ -931,9 +948,23 @@ impl Engine {
             source.asked.clear();
             source.stale.clear();
             source.read = None;
+            source.restretch();
             self.publish();
         }
         cleared
+    }
+
+    pub fn skipped(&mut self, request: &Request) -> bool {
+        let Some(index) = self.index(request.source) else { return false };
+        let source = &mut self.sources[index];
+        let Some(at) = source.asked.iter().position(|a| a.serial == request.serial && a.hour == request.hour) else { return false };
+        let asked = source.asked.swap_remove(at);
+        self.wanted.drop_serial(asked.serial);
+        if asked.stretch == source.stretch {
+            source.answers.retain(|a| a.hour != request.hour);
+            source.answers.push(Answered { hour: request.hour, answer: Answer::Skipped });
+        }
+        true
     }
 
     pub fn deliver(&mut self, delivery: Delivery) -> Delivered {
@@ -1073,7 +1104,7 @@ impl Engine {
                 ..waiting
             };
         }
-        if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {
+        if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried | Answer::Skipped)) {
             return waiting;
         }
         Decision { body: Body::Loading { label: widget_data::body::LoadingLabel::Loading, label_shown: false }, ..waiting }
@@ -1218,7 +1249,7 @@ impl Engine {
                 playback,
             };
         }
-        if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {
+        if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried | Answer::Skipped)) {
             return waiting;
         }
         Decision { body: Body::Loading { label: widget_data::body::LoadingLabel::Loading, label_shown: false }, ..waiting }
@@ -1234,6 +1265,67 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn followed(late: u64) -> (Engine, SourceId) {
+        let mut engine = Engine::new();
+        engine.set_extent(timeline::Span::new(0, 5000).unwrap());
+        engine.set_late(late);
+        let desc = catalogue::dataset("world.countries").expect("world.countries").descriptor();
+        let follow = engine.source(desc.instance(desc.defaults()), None);
+        (engine, follow)
+    }
+
+    fn reading(request: &Request) -> Delivery {
+        Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(Arc::new(State::default())) } }
+    }
+
+    #[test]
+    fn slowing_playback_without_a_pause_reads_again_the_hours_whose_answers_it_dropped_and_draws_them() {
+        let (mut engine, follow) = followed(40);
+        let mut lane = crate::cadence::Reads::default();
+        let fast = Clock { position: 100.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+        let ahead = engine.frame(&fast).requests;
+        assert!(ahead.iter().any(|r| r.hour > 101), "fast playback reads hours ahead: {ahead:?}");
+        for request in &ahead {
+            lane.read(1, request);
+            engine.deliver(reading(request));
+        }
+        let slow = Clock { position: 100.5, speed: 1.0, ..fast };
+        let again = engine.frame(&slow).requests;
+        assert!(again.iter().any(|r| r.hour == 101), "slowing down drops the answers ahead and asks the next hour again: {again:?}");
+        assert!(again.iter().all(|r| !lane.behind(1, r)), "the lane reads them, since the answers its read frontier stood for are gone: {again:?}");
+        for request in &again {
+            lane.read(1, request);
+            engine.deliver(reading(request));
+        }
+        engine.frame(&Clock { position: 101.2, ..slow });
+        let decision = engine.decide(follow, true);
+        assert_eq!((decision.body, decision.hour), (Body::Picture, 101), "the widget draws the hour it slowed into, never an older figure");
+    }
+
+    #[test]
+    fn a_request_the_lane_skips_is_retired_not_awaited_and_asked_again_only_once_its_stretch_ends() {
+        let (mut engine, follow) = followed(40);
+        let mut lane = crate::cadence::Reads::default();
+        let fast = Clock { position: 100.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+        let asked = engine.frame(&fast).requests;
+        let far = asked.iter().max_by_key(|r| r.hour).expect("asks ahead").clone();
+        lane.read(1, &far);
+        let skipped: Vec<&Request> = asked.iter().filter(|r| r.hour > 100 && r.hour < far.hour && lane.behind(1, r)).collect();
+        assert!(!skipped.is_empty(), "a lane that took the farthest hour first will not read the nearer ones in this stretch");
+        let wanted = engine.wanted();
+        for request in &skipped {
+            assert!(engine.skipped(request), "the engine retires {request:?}");
+            assert!(!wanted.wants(request), "and stops wanting it");
+        }
+        let next = engine.frame(&Clock { position: 100.1, ..fast }).requests;
+        assert!(next.iter().all(|r| !skipped.iter().any(|s| s.hour == r.hour)), "a skipped hour is not asked again in its stretch: {next:?}");
+        assert!(engine.sources[0].asked.iter().all(|a| !skipped.iter().any(|s| s.serial == a.serial)), "nor awaited");
+        let slow = engine.frame(&Clock { position: 100.5, speed: 1.0, ..fast }).requests;
+        let next_hour = slow.iter().find(|r| r.hour == 101).expect("a new stretch asks the next hour again");
+        assert!(!lane.behind(1, next_hour), "in a stretch of its own the lane reads it");
+        assert!(matches!(engine.decide(follow, true).body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }), "a skipped hour never draws as answered");
+    }
 
     #[test]
     fn cancel_pending_revokes_old_wanted_resets_pace_and_issues_fresh_wanted() {

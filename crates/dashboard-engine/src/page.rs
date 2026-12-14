@@ -608,6 +608,10 @@ impl Page {
         self.frame(clock).requests
     }
 
+    pub fn skipped(&mut self, request: &Request) -> bool {
+        self.engine.skipped(request)
+    }
+
     pub fn deliver(&mut self, delivery: Delivery) -> bool {
         let source = delivery.request.source;
         match self.engine.deliver(delivery) {

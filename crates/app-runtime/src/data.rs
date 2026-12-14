@@ -173,7 +173,7 @@ fn names_for(descriptor: &Descriptor) -> &'static Descriptor {
 }
 
 fn request(hour: i32, generation: u64, window: Option<Scope>) -> Request {
-    Request { source: 0, hour, generation, serial: 0, window }
+    Request { source: 0, hour, generation, stretch: 0, serial: 0, window }
 }
 
 fn refusal(instance: &Instance, hour: i32, found: Found) -> Failure {

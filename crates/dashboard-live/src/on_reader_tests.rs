@@ -1092,14 +1092,14 @@ fn compared_case(case: u64, plan: &Plan, listed: &[(Registration, Instance, Toda
         if let Some(want) = &gap {
             gap_hours += 1;
             for (_, instance, _) in listed.iter().filter(|(_, _, how)| *how != Today::Refused) {
-                let request = Request { source: 0, hour, generation: 1, serial: 0, window: None };
+                let request = Request { source: 0, hour, generation: 1, stretch: 0, serial: 0, window: None };
                 match new_live.found(instance, &request) {
                     Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
                     other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
                 }
             }
             feed_gap_hours += 1;
-            let request = Request { source: 0, hour, generation: 1, serial: 0, window: Some(page_scope()) };
+            let request = Request { source: 0, hour, generation: 1, stretch: 0, serial: 0, window: Some(page_scope()) };
             match new_live.found(&feed, &request) {
                 Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
                 Some(Found::Reading { content: Content::Window(slice), .. }) if matches!(&slice.window.base, Base::Log(page) if matches!(page.light, Some(dataset::stream::Dark::Gap(_)))) => {}

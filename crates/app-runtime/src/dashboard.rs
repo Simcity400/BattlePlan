@@ -1195,6 +1195,15 @@ impl Dashboard {
         }
     }
 
+    pub fn skipped(&mut self, generation: u64, requests: &[Request]) {
+        let part = self.parts.iter_mut().find(|part| part.generation == generation).map(|part| &mut part.page);
+        if let Some(page) = self.page.as_mut().filter(|_| generation == self.generation).or(part) {
+            for request in requests {
+                page.skipped(request);
+            }
+        }
+    }
+
     pub fn offer(&mut self) {
         for (generation, deliveries) in std::mem::take(&mut self.waiting) {
             let part = self.parts.iter_mut().find(|part| part.generation == generation).map(|part| &mut part.page);
