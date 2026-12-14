@@ -358,10 +358,10 @@ pub(crate) fn presented<'a>(
         presentations.insert(
             placement.id,
             dashboard_engine::Presentation {
-                title: catalogue.named_title(placement).map(str::to_owned),
+                title: catalogue.named_title(placement).map(std::borrow::Cow::into_owned),
                 icon: Some(crate::catalogue::icon(&placement.view).art()),
                 country,
-                views: crate::catalogue::switch(&placement.view, display_title),
+                views: crate::catalogue::switch(&placement.view, &display_title),
                 measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)),
                 window: crate::catalogue::window_label(&placement.view, &placement.options, placement.time),
                 zoom: placement.zoom,
@@ -557,9 +557,9 @@ pub fn plan(recipe: &Recipe, reader: &crate::io::Reader) -> Result<FramePlan, St
     let tracks = vec![SourceTrack { id: TRACK, revision: native.reader().revision(), line, label: recipe.inputs.job.recording.0.clone(), offset: 0 }];
     let bound = |placement: PlacementKey, label: String, time: ParticipantTime| ParticipantBinding { placement, label, tracks: vec![TRACK], visible: true, policy: ViewWindowPolicy::Moment, time };
     let participants: Vec<ParticipantBinding> = match &recipe.drawing {
-        Drawing::Page { content, .. } => content.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).to_owned(), time(placement.time))).collect(),
+        Drawing::Page { content, .. } => content.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).into_owned(), time(placement.time))).collect(),
         Drawing::Map(composed) => std::iter::once(bound(MAP, "Map".to_owned(), ParticipantTime::Follow))
-            .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).to_owned(), time(placement.time)))))
+            .chain(composed.iter().flat_map(|_| recipe.inputs.placements.iter().map(|placement| bound(PlacementKey(u64::from(placement.id.0)), recipe.inputs.catalogue.title(placement).into_owned(), time(placement.time)))))
             .collect(),
     };
     let coverage = match &recipe.inputs.job.target {

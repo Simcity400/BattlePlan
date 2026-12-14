@@ -141,7 +141,7 @@ impl TileFacts<'_> {
                 let named = |figure: String| format!("{} {figure}", part.label);
                 let value = match TipValue::of(part.share.text()) {
                     TipValue::Figure(figure) => TipValue::Text(named(figure)),
-                    TipValue::Partial { figure, reason } => TipValue::Partial { figure: named(figure), reason },
+                    TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: named(figure), reason, bound },
                     other => other,
                 };
                 let mut row = TipRow::new(label, value);

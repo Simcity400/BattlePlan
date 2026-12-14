@@ -1547,8 +1547,8 @@ mod tests {
         let casualties = "Casualties were not recorded for this country.";
         let rows = vec![
             widget_core::TipRow::new("Casualties Dealt", TipValue::NotRecorded(why(casualties))),
-            widget_core::TipRow::new("Actions", TipValue::Partial { figure: "171".into(), reason: why(gap) }),
-            widget_core::TipRow::new("Played", TipValue::Partial { figure: "0:08:26".into(), reason: why(gap) }),
+            widget_core::TipRow::new("Actions", TipValue::Partial { figure: "171".into(), reason: why(gap), bound: widget_core::Bound::Partial }),
+            widget_core::TipRow::new("Played", TipValue::Partial { figure: "0:08:26".into(), reason: why(gap), bound: widget_core::Bound::Partial }),
             widget_core::TipRow::new("Fleet", TipValue::NotRecorded(why("fleet.ships[3]"))),
         ];
         let tip = Tooltip::new("Imperial Japan", None, rows, scene_marks::Rect::new(100.0, 300.0, 700.0, 330.0));

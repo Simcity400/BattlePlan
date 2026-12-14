@@ -464,8 +464,8 @@ fn both_sides_of_a_two_sided_tooltip_keep_partial_values_and_reasons_and_no_extr
     assert_eq!(
         got,
         vec![
-            TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into() },
-            TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into() },
+            TipValue::Partial { figure: "17.2".into(), reason: "Left coverage missing".into(), bound: Bound::Partial },
+            TipValue::Partial { figure: "31.8".into(), reason: "Right coverage missing".into(), bound: Bound::Partial },
         ],
         "each side prints as the widget does, at the measure's own decimals, and adds no further digits"
     );

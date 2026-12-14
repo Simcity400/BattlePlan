@@ -364,7 +364,7 @@ impl App {
                     Frames::Undoable { placement: undoable, left, .. } if *undoable == arranged.id => ("undoable", None, Some(*left)),
                     _ => ("resting", None, None),
                 };
-                Some(Widget { placement: arranged.id, kind: placement.view.kind.clone(), view: placement.view.view.clone(), title: pages.title(placement).to_owned(), cell: arranged.cell, rect: arranged.rect, frame, popover, undo_seconds })
+                Some(Widget { placement: arranged.id, kind: placement.view.kind.clone(), view: placement.view.view.clone(), title: pages.title(placement).into_owned(), cell: arranged.cell, rect: arranged.rect, frame, popover, undo_seconds })
             })
             .collect();
         let page = Page {

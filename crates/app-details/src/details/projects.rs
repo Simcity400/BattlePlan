@@ -9,7 +9,7 @@ use widget_data::date::format_date_time;
 use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
 use widget_data::model::{Cell, RowKey};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
-use widget_data::{Reason, TextValue};
+use widget_data::{Bound, Reason, TextValue};
 
 use super::Spec;
 use super::game_text::{Described, ProjectAt, Text};
@@ -299,7 +299,7 @@ pub fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i
     flush(shown, &mut line);
     if let Some((reason, _)) = described.withheld.iter().next() {
         let count: usize = described.withheld.values().sum();
-        shown.push(indented(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason) })));
+        shown.push(indented(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason), bound: Bound::Partial })));
     }
 }
 
@@ -865,7 +865,7 @@ fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
     }
     if let Some((reason, _)) = sheet.refusals.iter().next() {
         let count: usize = sheet.refusals.values().sum();
-        rows.push(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason) }));
+        rows.push(TipRow::new(WITHHELD, TipValue::Partial { figure: count.to_string(), reason: why(reason), bound: Bound::Partial }));
     }
     Tooltip::new(title, Some(hour), rows, NOWHERE)
 }

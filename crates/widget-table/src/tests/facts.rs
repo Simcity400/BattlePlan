@@ -101,7 +101,7 @@ fn a_lower_bound_reads_as_a_plain_number_in_the_row_and_says_at_least_in_its_hov
     assert_eq!(copy(&m, "a", 2), "300");
     let t_a = row_tip(&m, &d, "a");
     let row = t_a.rows.iter().find(|r| r.label == "Value").expect("the value's row");
-    assert_eq!(row.value, TipValue::Partial { figure: "At least 300".into(), reason: "2 days unread".into() }, "the body and speech show the plain number, and the tooltip says what is known in words with the typed reason: {}", rows_said(&t_a));
+    assert_eq!(row.value, TipValue::Partial { figure: "At least 300".into(), reason: "2 days unread".into(), bound: Bound::AtLeast }, "the body and speech show the plain number, and the tooltip says what is known in words with the typed reason: {}", rows_said(&t_a));
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
     let date = t.date("d", "Date").id();
@@ -111,7 +111,7 @@ fn a_lower_bound_reads_as_a_plain_number_in_the_row_and_says_at_least_in_its_hov
     let when = widget_core::date::format_date_time(60_759_360);
     assert_eq!(cell_of(placed(&d, "r"), date.index()).spoken, when, "a lower-bound date speaks as a plain date");
     let t_r = row_tip(&m, &d, "r");
-    assert!(has_row(&t_r, |r| r.value == TipValue::Partial { figure: when.clone(), reason: "2 days unread".into() }), "{}", rows_said(&t_r));
+    assert!(has_row(&t_r, |r| r.value == TipValue::Partial { figure: when.clone(), reason: "2 days unread".into(), bound: Bound::Partial }), "{}", rows_said(&t_r));
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn a_cell_the_row_shows_whole_is_listed_for_what_the_row_cannot_say_and_a_whole_
     t.row("early").who(who, Who::named("Early")).value(a, Value::NotRecorded(label("Before recording"))).value(b, known(2)).value(c, known(3));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
-    let part_row = |label: &str, figure: &str, why: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: reason(why) });
+    let part_row = |label: &str, figure: &str, why: &str| TipRow::new(label, TipValue::Partial { figure: figure.into(), reason: reason(why), bound: Bound::Partial });
     assert_eq!(row_tip(&m, &d, "gap").lines(), [part_row("Actions", "171", gap), part_row("Paused", "4", gap)], "each figure known in part is listed on its own line, with no reason sentence under them");
     assert_eq!(row_tip(&m, &d, "own").lines(), [part_row("Actions", "20", "Orders unread")]);
     let early = row_tip(&m, &d, "early");
@@ -486,7 +486,7 @@ fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     let exact = |printed: &String| printed == &f.unabbreviated;
     match (&row.value, f.look) {
         (TipValue::Figure(x), Look::Figure | Look::Zero) => f.reason.is_none() && exact(x),
-        (TipValue::Partial { figure, reason }, Look::Figure | Look::Zero) => {
+        (TipValue::Partial { figure, reason, .. }, Look::Figure | Look::Zero) => {
             let figure = if f.at_least { figure.strip_prefix(widget_core::format::AT_LEAST).map(str::trim_start).map(str::to_owned).unwrap_or_default() } else { figure.clone() };
             (exact(&figure) || figure == "None") && f.reason.as_ref() == Some(reason)
         }

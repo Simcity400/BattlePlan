@@ -67,7 +67,7 @@ pub enum PagesEvent {
     Save(SaveAs),
     #[serde(skip)]
     Change(PlacementId, Change),
-    AddRooted { source: PlacementId, root: Vec<String>, title: String },
+    AddRooted { source: PlacementId, root: Vec<String> },
     #[serde(skip)]
     AddDrawn(Box<Placement>),
     Collect { source: PlacementId, kind: String, option: String, key: String },
@@ -261,7 +261,7 @@ impl Pages {
         self.catalogue.page_label(page)
     }
 
-    pub fn title<'a>(&'a self, placement: &'a Placement) -> &'a str {
+    pub fn title<'a>(&'a self, placement: &'a Placement) -> std::borrow::Cow<'a, str> {
         self.catalogue.title(placement)
     }
 
@@ -482,12 +482,12 @@ impl Pages {
         self.added(|placements| catalogue.preset_placement(&id, layout::fresh_placement(placements), None).ok_or_else(|| Refusal(layout::unknown_preset(&id))))
     }
 
-    fn added_rooted(&mut self, source: PlacementId, root: Vec<String>, title: String) -> Outcome<PagesEffect> {
+    fn added_rooted(&mut self, source: PlacementId, root: Vec<String>) -> Outcome<PagesEffect> {
         let catalogue = self.catalogue.clone();
         self.added(|placements| {
             let from = placements.iter().find(|placed| placed.id == source).ok_or_else(|| Refusal::new(NO_WIDGET))?;
             let cell = catalogue.default_cell(&from.view).unwrap_or(from.cell);
-            Ok(Placement { id: layout::fresh_placement(placements), root: root.clone(), title: Some(title.clone()), cell, ..from.clone() })
+            Ok(Placement { id: layout::fresh_placement(placements), root: root.clone(), title: None, cell, ..from.clone() })
         })
     }
 
@@ -694,7 +694,7 @@ impl Pages {
         }
         match (edit, event) {
             (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages | PagesEvent::ResetOverrides(_))) => self.page_event(event),
-            (_, PagesEvent::AddRooted { source, root, title }) => self.added_rooted(source, root, title),
+            (_, PagesEvent::AddRooted { source, root }) => self.added_rooted(source, root),
             (_, PagesEvent::AddDrawn(drawn)) => self.added_drawn(*drawn),
             (_, PagesEvent::Collect { source, kind, option, key }) => self.collected(source, &kind, option, key),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),

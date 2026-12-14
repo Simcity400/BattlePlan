@@ -191,7 +191,7 @@ impl Drilling {
     }
 
     pub fn rooted(root: &[String]) -> Drilling {
-        let label = root.iter().find_map(|t| t.strip_prefix(LABEL)).map(Arc::from);
+        let label = root.iter().filter_map(|t| t.strip_prefix(LABEL)).next_back().map(Arc::from);
         Drilling { root: root.iter().filter(|t| !t.starts_with(LABEL)).map(|t| Arc::from(t.as_str())).collect(), label, steps: Vec::new(), kept: Kept::default() }
     }
 
@@ -205,8 +205,11 @@ impl Drilling {
 
     pub fn root_of(&self, shown: Option<&Drillable>) -> Vec<String> {
         let mut out: Vec<String> = self.path().iter().map(|id| id.to_string()).collect();
-        let name = shown.and_then(|d| d.trail.last()).map(|s| s.name.clone()).or_else(|| self.steps.last().map(|s| s.name.clone())).or_else(|| self.label.clone());
-        out.extend(name.map(|n| format!("{LABEL}{n}")));
+        let names: Vec<&str> = match shown.filter(|d| !d.trail.is_empty()) {
+            Some(d) => d.trail.iter().map(|s| &*s.name).collect(),
+            None => self.label.iter().map(|l| &**l).chain(self.steps.iter().map(|s| &*s.name)).collect(),
+        };
+        out.extend(names.into_iter().filter(|n| !n.is_empty()).map(|n| format!("{LABEL}{n}")));
         out
     }
 
@@ -222,17 +225,6 @@ impl Drilling {
         let last = below.last()?;
         let parent = below.iter().rev().nth(1).map(|s| s.title.to_string());
         Some(Drill { title: Some(last.title.to_string()), suffix: String::new(), parent, path: below.iter().map(|s| s.name.to_string()).collect() })
-    }
-
-    pub fn root_title(&self, shown: Option<&Drillable>) -> Option<String> {
-        if self.root.is_empty() {
-            return None;
-        }
-        let mut ids = 0;
-        shown?.trail.iter().take_while(|s| {
-            ids += s.ids.len();
-            ids <= self.root.len()
-        }).last().map(|s| s.title.to_string())
     }
 }
 
@@ -279,6 +271,14 @@ mod tests {
         let (mut drilling, shown) = light_hull_new_ships();
         assert!(drilling.back_to(Some(&shown), 1));
         assert_eq!(drilling.path(), [Arc::from("c:screen")]);
+    }
+
+    #[test]
+    fn a_root_names_every_level_so_one_purpose_under_two_types_stays_apart() {
+        let (drilling, shown) = light_hull_new_ships();
+        assert_eq!(drilling.root_of(Some(&shown)), ["c:screen", "y:light", "p:new", "n:Screen Ships", "n:Light Hull", "n:New Ships"]);
+        let rooted = Drilling::rooted(&drilling.root_of(Some(&shown)));
+        assert_eq!(rooted.label.as_deref(), Some("New Ships"), "the root's own name is its deepest level's");
     }
 
     #[test]

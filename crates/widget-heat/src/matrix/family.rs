@@ -257,8 +257,10 @@ impl Family for HeatMatrix {
         if state.root { state.clone() } else { left_drill(state) }
     }
 
-    fn root_of(_: Option<&MatrixModel>, state: &MatrixState) -> Vec<String> {
-        state.drill.as_ref().map(|(r, c)| vec![format!("{ROW_ROOT}{}", r.as_str()), format!("{COLUMN_ROOT}{c}")]).unwrap_or_default()
+    fn root_of(model: Option<&MatrixModel>, state: &MatrixState) -> Vec<String> {
+        let Some((r, c)) = state.drill.as_ref() else { return Vec::new() };
+        let named = model.map(|m| format!("{}{}", widget_core::drill::LABEL, layout::pair_name(m, r, c)));
+        [format!("{ROW_ROOT}{}", r.as_str()), format!("{COLUMN_ROOT}{c}")].into_iter().chain(named).collect()
     }
 
     fn rooted(state: &MatrixState, root: &[String]) -> MatrixState {

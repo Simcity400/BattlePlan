@@ -1096,10 +1096,6 @@ impl<F: Family> Panel<F> {
         self.model.as_deref().and_then(F::moved)
     }
 
-    pub fn root_title(&self) -> Option<String> {
-        self.drilling.root_title(self.drillable())
-    }
-
     pub fn set_root(&mut self, root: &[String]) {
         let state = F::rooted(&self.state, root);
         if state != self.state {

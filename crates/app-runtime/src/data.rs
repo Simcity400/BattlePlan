@@ -258,7 +258,7 @@ fn paint(paint: Paint) -> String {
     }
 }
 
-fn bound(bound: Bound) -> CellState {
+pub fn bound(bound: Bound) -> CellState {
     match bound {
         Bound::Partial => CellState::Partial,
         Bound::AtLeast => CellState::AtLeast,

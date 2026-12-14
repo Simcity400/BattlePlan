@@ -6,7 +6,7 @@ use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
-use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
+use widget_core::{Bound, Fact, Fixed, Format, Formatted, Look, Share, Shown, Text, TextValue, Value};
 
 use crate::layout::{Cols, Side, cell, name_of, unrecorded};
 use crate::model::{BarsModel, BarsSpec, Form};
@@ -249,7 +249,7 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
             let share = s.text();
             let figure = format!("{} ({})", count.unabbreviated, share.unabbreviated);
             let value = match count.reason.as_ref().or(share.reason.as_ref()) {
-                Some(reason) => TipValue::Partial { figure, reason: reason.clone() },
+                Some(reason) => TipValue::Partial { figure, reason: reason.clone(), bound: Bound::Partial },
                 None => TipValue::Figure(figure),
             };
             rows.push(dress(TipRow::new(p.count.label, value)));
@@ -367,7 +367,7 @@ impl Facts<'_> {
                 if let Some((r, decimals)) = ratio {
                     let value = match r {
                         Ratio::Of(_) => TipValue::Figure(r.text(*decimals)),
-                        Ratio::Bounded(_, why) => TipValue::Partial { figure: r.text(*decimals), reason: why.clone() },
+                        Ratio::Bounded(_, why) => TipValue::Partial { figure: r.text(*decimals), reason: why.clone(), bound: Bound::Partial },
                         Ratio::Undivided => TipValue::NotApplicable(fixed(ratio::UNDIVIDED)),
                         Ratio::Unknown(why) => TipValue::NotRecorded(why.clone()),
                     };

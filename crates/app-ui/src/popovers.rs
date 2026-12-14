@@ -872,11 +872,11 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         delete: editing.then_some(REMOVE),
         close: CLOSE,
     };
-    let head = m.heading(title, actions);
-    if head.add && let Some((root, title)) = drilled {
+    let head = m.heading(&title, actions);
+    if head.add && let Some((root, _)) = drilled {
         acts.push(pages(match sibling {
             Some(drawn) => PagesEvent::AddDrawn(Box::new(drawn.clone())),
-            None => PagesEvent::AddRooted { source: id, root: root.clone(), title: title.clone() },
+            None => PagesEvent::AddRooted { source: id, root: root.clone() },
         }));
         m.scope.close();
     }
@@ -977,7 +977,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let field_id = Id::new(("title", id.0));
     let mut named = drafted(&ctx, field_id, placement.title.clone().unwrap_or_default());
     let built_in = app.pages().catalogue().built_in_title(placement);
-    let field = m.setting_row_filled(TITLE, |m| m.field(field_id, &mut named, TITLE, built_in, None));
+    let field = m.setting_row_filled(TITLE, |m| m.field(field_id, &mut named, TITLE, &built_in, None));
     keep(&ctx, field_id, &named);
     let given = (!named.trim().is_empty()).then(|| named.trim().to_owned());
     if field.lost_focus() && given != placement.title {
