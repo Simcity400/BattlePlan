@@ -226,6 +226,7 @@ pub struct Row {
     pub spoken: Spoken,
     pub unshown: Vec<Arc<str>>,
     pub said: Vec<String>,
+    pub said_sub: Option<String>,
 }
 
 impl Row {
@@ -353,8 +354,11 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         let flag = if facts.pair.is_some() { facts.pair_picture } else { facts.picture }.is_some_and(widget_core::Art::is_flag);
         let _ = pen.words((x, columns.name, name_dy), n, "Name", (st.name_font, cx.ink(st.name_ink)), (field, flag));
     }
+    let mut said_sub = None;
     if lines && let Some(s) = facts.sub {
+        let before = pen.said.len();
         let _ = pen.words((x, columns.name, sub_dy), s, "Detail", (st.sub_font, cx.ink(st.sub_ink)), (Field::Sub, false));
+        said_sub = pen.said.drain(before..).next();
     }
     let note_x0 = x1 - columns.note;
     let figure_x1 = if columns.note > 0.0 { note_x0 - st.note_gap } else { x1 };
@@ -454,7 +458,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     facts.unshown = unshown_names.clone();
     let speech = facts.speech();
     let spoken = Spoken { name: facts.identity(), printed: printed.drawn, spoken: speech };
-    Row { marks: pen.marks, spoken, unshown: unshown_names, said: pen.said }
+    Row { marks: pen.marks, spoken, unshown: unshown_names, said: pen.said, said_sub }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -529,7 +533,7 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
     }
     facts.unshown = unshown_names.clone();
     let printed = facts.printed();
-    Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names, said: pen.said }
+    Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names, said: pen.said, said_sub: None }
 }
 
 pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Option<bool>, cx: &Ctx<'_>) -> Row {
@@ -563,7 +567,7 @@ pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Opt
         pen.marks.push(Mark::Icon { rect: chevron, icon, ink: cx.ink(st.chevron_ink) });
     }
     let name = h.title.map(|t| name_of(t).spoken).unwrap_or_default();
-    Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new(), said: pen.said }
+    Row { marks: pen.marks, spoken: Spoken { name, printed: String::new(), spoken: h.speech() }, unshown: Vec::new(), said: pen.said, said_sub: None }
 }
 
 pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, row: &Row, within: Option<Key>, cx: &Ctx<'_>) {
