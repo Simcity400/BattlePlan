@@ -30,7 +30,6 @@ workspace = true
 test-unify = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
-unify-windows-sys-0-61 = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 test-unify = { workspace = true }

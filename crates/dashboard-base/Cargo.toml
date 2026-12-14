@@ -103,7 +103,6 @@ unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
-unify-windows-sys-0-61 = { workspace = true }
 widget-models = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]

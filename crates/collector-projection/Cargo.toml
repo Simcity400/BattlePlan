@@ -42,4 +42,4 @@ engine-native-memory = { workspace = true, features = ["batch-fallback-test-coun
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-windows-sys-0-101 = { workspace = true }
+unify-windows-sys-0-61 = { workspace = true }

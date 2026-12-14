@@ -57,7 +57,7 @@ unify-getrandom = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-windows-sys-0-101 = { workspace = true }
+unify-windows-sys-0-61 = { workspace = true }
 viewer-gpu = { workspace = true, features = ["test-support"] }
 viewer-runtime = { workspace = true, features = ["test-support"] }
 viewer-unit-reads = { workspace = true, features = ["test-support"] }

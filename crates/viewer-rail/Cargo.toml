@@ -88,7 +88,7 @@ unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
-unify-windows-sys-0-101 = { workspace = true }
+unify-windows-sys-0-61 = { workspace = true }
 viewer-foundation = { workspace = true, features = ["test-support"] }
 viewer-models = { workspace = true, features = ["test-support"] }
 viewer-rail = { workspace = true, features = ["test-support"] }
