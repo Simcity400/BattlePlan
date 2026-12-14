@@ -5047,7 +5047,7 @@ impl Shell {
         let idle_ok = !self.keep_shared_caches
             && self.first_frame_drawn
             && self.app.location() == Location::Analytics
-            && matches!(self.app.export().state(), app_state::export::State::Closed)
+            && matches!(self.app.export().state(), app_state::export::Exporting::Idle)
             && !matches!(self.app.frames(), app_state::frame::Frames::Open { .. })
             && !clock.playing
             && !self.dashboard.turning()
