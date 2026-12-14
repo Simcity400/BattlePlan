@@ -186,6 +186,10 @@ impl KeywordTables {
             })
     }
 
+    pub fn proves(&self, token: FixedToken) -> bool {
+        self.checks.fixed_keywords[token as usize]
+    }
+
     pub fn fixed(&self, token: FixedToken) -> Result<&'static str, &'static str> {
         match self.by_id(token.id()) {
             Some(name) if self.checks.fixed_keywords[token as usize] => Ok(name),

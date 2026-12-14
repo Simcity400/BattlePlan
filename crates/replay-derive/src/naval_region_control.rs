@@ -163,7 +163,7 @@ impl<'a> World<'a> {
         let by = self
             .blockaders
             .get_or_init(|| {
-                let blockade = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation)?;
+                let blockade = engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation.id();
                 let mut by: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
                 for tuple in self
                     .frame
@@ -558,7 +558,6 @@ mod tests {
     fn one_context_shares_every_region_as_a_fresh_one_does() {
         use replay_data::rows::{FactionMemberRow, RelationTupleRow, TableId, TableRows};
         use replay_frame::frame::{SharedView, TableView};
-        synthetic_game::enter();
         let mut frame = DecodedFrame {
             branch: 1,
             hour: 25,

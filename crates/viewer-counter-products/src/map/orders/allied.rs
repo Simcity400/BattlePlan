@@ -308,13 +308,11 @@ fn zero_subject(row: &CountryCounterInputRow) -> Result<bool, String> {
         .zero_subject
         .require("CountryCounterInputs.zero_subject")?
         .ok_or("CountryCounterInputs.zero_subject capture refused")?;
-    let subject_relation = || {
-        engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::SubjectRelation)
-    };
+    let subject_relation = engine_executable::fixed_tokens::FixedToken::SubjectRelation.id();
     match (subject.relation_type, subject.parties) {
         (None, None) => Ok(false),
-        (Some(kind), None) if kind != subject_relation()? => Ok(false),
-        (Some(kind), Some(parties)) if kind == subject_relation()? => {
+        (Some(kind), None) if kind != subject_relation => Ok(false),
+        (Some(kind), Some(parties)) if kind == subject_relation => {
             if parties.contains(&Some(0)) {
                 Ok(true)
             } else if parties.iter().all(Option::is_some) {

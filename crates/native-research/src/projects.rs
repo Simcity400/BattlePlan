@@ -546,6 +546,7 @@ pub struct Projects {
     completions: BTreeMap<(u32, u32, u32), CompletionEntry>,
     first_state: Kept<(u32, u32), ProjectPhase>,
     history_complete: bool,
+    marker: Result<u32, String>,
     emitted: HashMap<u32, Vec<RowId>>,
     watched_programs: HashMap<u32, BTreeSet<u32>>,
     slot_programs: HashMap<u32, Vec<u32>>,
@@ -583,6 +584,7 @@ impl Projects {
             completions: BTreeMap::new(),
             first_state: Kept::new(),
             history_complete: false,
+            marker: Err(NOT_OPENED.to_owned()),
             emitted: HashMap::new(),
             watched_programs: HashMap::new(),
             slot_programs: HashMap::new(),
@@ -643,7 +645,7 @@ impl Projects {
     fn read_completion(&self, table: &In<'_>, slot: u32) -> Option<CompletionEntry> {
         let reward = table.number(self.history_cols[0], slot).and_then(|v| u32::try_from(v).ok())?;
         let option = table.number(self.history_cols[1], slot).and_then(|v| u32::try_from(v).ok())?;
-        let marker = FixedToken::Unselected.id();
+        let marker = self.marker.clone().ok()?;
         if reward != marker || option != marker {
             return None;
         }
@@ -774,6 +776,9 @@ impl Projects {
         } else {
             COMPLETION_DATE_MISSING
         };
+        if let Err(why) = &self.marker {
+            return Cell::Value(Value::NotRecorded(reason(why)));
+        }
         if !self.history_complete {
             return Cell::Value(Value::NotRecorded(reason(missing_why)));
         }
@@ -913,8 +918,7 @@ impl Fold for Projects {
             .map(str::to_owned)
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!slices.complete()).then(|| slices.refused("Special projects are")))
-            .or_else(|| (!projects.complete()).then(|| projects.refused("Special projects are")))
-            .or_else(|| self.lexicon.fixed(&tokens, FixedToken::Unselected).err());
+            .or_else(|| (!projects.complete()).then(|| projects.refused("Special projects are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
@@ -1024,7 +1028,13 @@ impl Fold for Projects {
             }
         }
 
-        if !history.complete() {
+        let marker = self.lexicon.fixed(&tokens, FixedToken::Unselected);
+        if marker != self.marker {
+            self.marker = marker;
+            self.history_complete = false;
+            rebuild_all = true;
+        }
+        if !history.complete() || self.marker.is_err() {
             if self.history_complete || !self.completions.is_empty() {
                 self.completions.clear();
                 self.history_complete = false;
@@ -1782,6 +1792,7 @@ pub(crate) mod tests {
                     LexicalTokenRow { token: 50, literal: b"zz_sp_prism".to_vec() },
                     LexicalTokenRow { token: 51, literal: b"zz_sp_turbine".to_vec() },
                     LexicalTokenRow { token: 52, literal: b"zz_sci_authored".to_vec() },
+                    LexicalTokenRow { token: FixedToken::Unselected.id(), literal: b"undefined".to_vec() },
                 ],
             );
             snapshot(

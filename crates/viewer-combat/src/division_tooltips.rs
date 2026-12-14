@@ -406,7 +406,6 @@ struct Wars {
     pairs: BTreeSet<(u32, u32)>,
     unlinked: bool,
     incomplete: Vec<&'static str>,
-    war: Result<u32, &'static str>,
 }
 
 impl Wars {
@@ -422,11 +421,11 @@ impl Wars {
             .collect();
         let mut pairs = BTreeSet::new();
         let mut unlinked = false;
-        let war = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::WarRelation);
+        let war = engine_executable::fixed_tokens::FixedToken::WarRelation.id();
         for relation in relations
             .rows()
             .iter()
-            .filter(|row| war == Ok(row.type_id) && row.retired == 0)
+            .filter(|row| row.type_id == war && row.retired == 0)
         {
             match (
                 slots.get(&relation.first_country),
@@ -450,7 +449,6 @@ impl Wars {
             pairs,
             unlinked,
             incomplete,
-            war,
         }
     }
 }
@@ -471,7 +469,6 @@ fn naval_invasion(
     if movement.path_total == 0 {
         return Ok(false);
     }
-    wars.war?;
     if !wars.incomplete.is_empty() {
         return Err(format!(
             "the {} table{} incomplete this hour",

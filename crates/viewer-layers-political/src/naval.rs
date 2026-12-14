@@ -120,7 +120,7 @@ impl Derived {
             put(&mut self.subjects, subjects, reads::SUBJECTS, &mut moved);
         }
         if parts & reads::TUPLES != 0 {
-            let blockades = match (whole(mirrors, TableId::RelationTuples), engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation)) {
+            let blockades = match (whole(mirrors, TableId::RelationTuples), reads::blockade(whole(mirrors, TableId::LexicalTokens), columns)) {
                 (Some(rows), Ok(blockade)) => Ok(rows.rows().filter_map(|slot| reads::tuple(rows, columns, slot, blockade)).collect()),
                 (Some(_), Err(why)) => Err(why.to_owned()),
                 (None, _) => Err(absent(mirrors, TableId::RelationTuples, hour)),
@@ -654,7 +654,7 @@ impl Layer for Naval {
             {
                 parts |= columns.part(table, None);
             }
-            let blockade = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation);
+            let blockade = reads::blockade(mirrors.get(TableId::LexicalTokens), &columns);
             let read = |key: Option<u128>| {
                 table != TableId::RelationTuples || key.is_some_and(|key| blockade.is_err() || blockade == Ok(reads::tuple_kind(key)))
             };

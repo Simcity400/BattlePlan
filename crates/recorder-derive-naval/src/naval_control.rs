@@ -36,6 +36,7 @@ const READS: &[Read] = &[
     Read { table: TableId::AirCountryRelations, columns: Columns::Every, watch: Watch::Changed, required: true },
     Read { table: TableId::ReservedCountryNaming, columns: Columns::These(&NAMING), watch: Watch::Changed, required: false },
     Read { table: TableId::CountryCounterInputs, columns: Columns::These(&COUNTERS), watch: Watch::Changed, required: false },
+    Read { table: TableId::LexicalTokens, columns: Columns::These(&[0]), watch: Watch::Changed, required: false },
 ];
 const RELATIONS: std::ops::Range<usize> = 1..8;
 const RESERVED: std::ops::Range<usize> = 8..10;
@@ -269,10 +270,10 @@ impl Writer for NavalControl {
             self.rebuild = true;
             return Ok(());
         }
-        let blockade = match engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation) {
+        let blockade = match hour.fixed(engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation) {
             Ok(blockade) => blockade,
             Err(why) => {
-                out.unavailable(table, why.as_bytes());
+                out.unavailable(table, why.to_string().as_bytes());
                 self.rebuild = true;
                 return Ok(());
             }

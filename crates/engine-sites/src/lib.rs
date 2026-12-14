@@ -141,13 +141,19 @@ pub fn at(base: usize, key: Rva) -> Option<usize> {
 }
 
 #[inline]
+pub fn proven(token: FixedToken) -> Result<u32, &'static str> {
+    if MODE.load(Ordering::Acquire) != SYNTHETIC {
+        return engine_executable::fixed_tokens::check(token);
+    }
+    match SYNTHETIC_FIXED_WITHHELD.try_with(Cell::get).ok().flatten() {
+        Some(withheld) if withheld == token => Err(token.mismatch()),
+        _ => Ok(token.id()),
+    }
+}
+
+#[inline]
 pub fn fixed(token: FixedToken) -> u32 {
-    let proven = if MODE.load(Ordering::Acquire) == SYNTHETIC {
-        SYNTHETIC_FIXED_WITHHELD.try_with(Cell::get).ok().flatten() != Some(token)
-    } else {
-        engine_executable::fixed_tokens::check(token).is_ok()
-    };
-    if !proven {
+    if proven(token).is_err() {
         let _ = FIXED_TAINT.try_with(|cell| {
             if cell.get().is_none() {
                 cell.set(Some(token));

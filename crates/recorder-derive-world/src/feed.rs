@@ -65,6 +65,7 @@ const READS: &[Read] = &[
         watch: Watch::Changed,
         required: false,
     },
+    Read { table: TableId::LexicalTokens, columns: Columns::These(&[0]), watch: Watch::Changed, required: false },
 ];
 
 #[derive(Default)]
@@ -390,8 +391,18 @@ impl Feed {
 
     fn guarantees(&mut self, hour: &Hour<'_>, names: Option<&Names<'_>>, first: i32, ordinal: &mut u32, out: &mut Rows) -> io::Result<()> {
         let whole = self.relations_whole || hour.fresh;
-        let guarantee = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::GuaranteeRelation)
-            .map_err(io::Error::other)?;
+        let guarantee = match hour.complete(TableId::RelationTuples) {
+            true => hour.fixed(engine_executable::fixed_tokens::FixedToken::GuaranteeRelation),
+            false => Ok(0),
+        };
+        let guarantee = match guarantee {
+            Ok(guarantee) => guarantee,
+            Err(why) => {
+                self.relations_whole = true;
+                out.unavailable(TableId::FeedGuarantees, why.to_string().as_bytes());
+                return Ok(());
+            }
+        };
         let Some(read) = inputs::guarantees(hour, whole, guarantee) else {
             self.relations_whole = true;
             return Ok(());

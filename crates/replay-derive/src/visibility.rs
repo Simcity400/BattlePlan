@@ -489,10 +489,6 @@ fn reverse_cell<'a>(
         .ok_or("ReservedCountryNaming.reverse_visibility cell capture refused")
 }
 
-fn subject_relation() -> Result<u32, &'static str> {
-    engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::SubjectRelation)
-}
-
 pub fn map_intel_subject(
     subject: &ZeroSubjectInputs,
     links: &BTreeMap<u32, u32>,
@@ -500,7 +496,7 @@ pub fn map_intel_subject(
 ) -> Result<bool, &'static str> {
     let parties = match (subject.relation_type, subject.parties) {
         (None, None) => return Ok(false),
-        (Some(kind), parties) => match (kind == subject_relation()?, parties) {
+        (Some(kind), parties) => match (kind == engine_executable::fixed_tokens::FixedToken::SubjectRelation.id(), parties) {
             (false, None) => return Ok(false),
             (true, Some(parties)) => parties,
             _ => return Err("visibility subject has inconsistent native branches"),
