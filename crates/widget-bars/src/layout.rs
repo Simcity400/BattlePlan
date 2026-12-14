@@ -582,7 +582,7 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
     let cols = Cols::of(t);
     let known = spec.counted.or_else(|| spec.top.map(|top| (top, u32::try_from((0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()).unwrap_or(u32::MAX)))).map(|(top, of)| (grown.unwrap_or(top), of));
     let (top, rows) = known.map_or((None, 0), |(top, of)| (Some(top), of as usize));
-    let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty));
+    let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty) || cell(t, i, cols.art).art().is_some_and(Art::is_flag));
     let counted = (matches!(spec.form, Form::Race | Form::Shares | Form::Stacked | Form::Split) && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let ranked = known.filter(|_| countries).map(|_| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let ranked_by = |by: &str| ranked.as_deref().map_or_else(|| format!("By {by}"), |ranked| format!("{ranked} \u{b7} By {by}"));
