@@ -955,8 +955,30 @@ fn category_of(definitions: &Definitions, equipment: &str, capital: bool) -> Res
     definitions.equipment_category(equipment).and_then(|token| Category::of_type(token.as_deref(), false))
 }
 
+pub fn design_of_cached(names: &Arc<Names>, definitions: &Definitions, query: &DesignQuery) -> Design {
+    let shared_cache = definitions.design_cache();
+    if let Some(hit) = shared_cache.get_resolved(names, query) {
+        return hit.design.clone();
+    }
+    let design = design_of(names, definitions, query);
+    let shared = SharedKey::new(query.key());
+    shared_cache.put_resolved(names, query.clone(), Arc::new(ResolvedDesign { design: design.clone(), shared }));
+    design
+}
+
 pub fn design_of_key(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<Design> {
     DesignQuery::of_key(key).map(|query| design_of(names, definitions, &query))
+}
+
+pub fn design_and_equipment_of_key(names: &Arc<Names>, definitions: &Definitions, key: &NameKey) -> Option<(Design, TextValue)> {
+    let query = DesignQuery::of_key(key)?;
+    let equipment = match &query {
+        DesignQuery::Missing(why) | DesignQuery::Read { picture: Picked::Unasked { why, .. }, .. } => not_recorded(why),
+        DesignQuery::Read { picture: Picked::Asked(query), .. } => names.text(&query.equipment),
+        DesignQuery::Read { picture: Picked::Unpictured { equipment, .. }, .. } => names.text(equipment),
+    };
+    let design = design_of_cached(names, definitions, &query);
+    Some((design, equipment))
 }
 
 pub fn equipment_of_key(names: &Names, key: &NameKey) -> Option<TextValue> {

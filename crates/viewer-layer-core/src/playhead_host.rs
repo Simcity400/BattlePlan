@@ -672,6 +672,7 @@ fn compose_away(away: &mut Away) {
         compose: Arc::from(away.compose.as_slice()),
         cancel: Arc::clone(&away.cancel),
     });
+    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
     ComposePool::global().run(threads, Arc::clone(&batch));
     let done = std::mem::take(&mut *lock(&batch.done));
     let mut layers: Vec<Option<Box<dyn Layer>>> = (0..count).map(|_| None).collect();
@@ -685,6 +686,21 @@ fn compose_away(away: &mut Away) {
     }
     away.layers = layers.into_iter().map(|layer| layer.expect("every layer comes back from its group")).collect();
     away.results = results.into_iter().map(|result| result.expect("every layer of a group has a result")).collect();
+    if let Some(t0) = prof_t0 {
+        let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if wall_ms >= 15.0 {
+            let mut top: Vec<(&'static str, f64)> = away
+                .layers
+                .iter()
+                .zip(&away.results)
+                .filter(|(_, (_, ns, wanted))| *wanted && *ns >= 1_000_000)
+                .map(|(l, (_, ns, _))| (l.name(), *ns as f64 / 1_000_000.0))
+                .collect();
+            top.sort_by(|a, b| b.1.total_cmp(&a.1));
+            top.truncate(6);
+            eprintln!("[PROF map-compose] {:.1}ms threads={} top={:?}", wall_ms, threads, top);
+        }
+    }
 }
 
 struct Worker {

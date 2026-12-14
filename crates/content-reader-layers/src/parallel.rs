@@ -23,7 +23,7 @@ pub fn map_entering<T: Sync, R: Send>(
     enter: impl Fn() + Sync,
     work: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    map_entering_with_limit(items, 6, enter, work)
+    map_entering_with_limit(items, 12, enter, work)
 }
 
 fn map_entering_with_limit<T: Sync, R: Send>(

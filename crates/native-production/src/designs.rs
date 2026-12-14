@@ -88,8 +88,8 @@ const INPUTS: [Input; 19] = [
     designs::INPUTS[11],
     Input { table: TableId::VariantDefinitions, columns: &EXTRA_FIELDS, keyed: true },
     Input { table: TableId::VariantStats, columns: &STAT_FIELDS, keyed: true },
-    Input { table: TableId::VariantModules, columns: &["slot"], keyed: true },
-    Input { table: TableId::VariantUpgrades, columns: &["level"], keyed: true },
+    Input { table: TableId::VariantModules, columns: &[], keyed: true },
+    Input { table: TableId::VariantUpgrades, columns: &[], keyed: true },
     Input { table: TableId::IndustrialOrganisations, columns: &ORG_FIELDS, keyed: true },
 ];
 
@@ -391,6 +391,7 @@ impl EquipmentDesigns {
     }
 
     fn rebuild(&mut self, at: &Hour<'_>) {
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let holders = at.holders();
         let definitions = at.input(DEFINITIONS);
         let extra = at.input(EXTRA);
@@ -440,16 +441,32 @@ impl EquipmentDesigns {
             ordered.push((country_slot, variant, slot_row));
         }
         ordered.sort_unstable_by_key(|&(country_slot, variant, _)| (country_slot, variant));
+        let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         let mut rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len());
         for (country_slot, variant, slot_row) in ordered {
             if let Some((row_key, cells)) = self.build_row(at, &definitions, &extra, &lexical, &stats, &orgs, &links, &speed_index, &mut equip_cache, &mut org_cache, country_slot, variant, slot_row) {
                 rows.push(((country_slot, variant), row_key, cells));
             }
         }
+        let prof_t2 = prof_t0.map(|_| std::time::Instant::now());
         self.shown.clear();
         self.shown.set_sorted(rows);
         self.update_population(holders);
         self.last_hour = Some(at.hour);
+        if let (Some(t0), Some(t1), Some(t2)) = (prof_t0, prof_t1, prof_t2) {
+            let total = t0.elapsed().as_secs_f64() * 1000.0;
+            if total >= 15.0 {
+                eprintln!(
+                    "[PROF designs-rebuild] {:.1}ms (prep={:.1} build={:.1} set_sorted={:.1}) n={} h={}",
+                    total,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    self.variant_owner.len(),
+                    at.hour,
+                );
+            }
+        }
     }
 
     fn update_variants(&mut self, at: &Hour<'_>, dirty: &BTreeSet<u64>) {

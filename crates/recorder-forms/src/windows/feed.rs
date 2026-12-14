@@ -447,7 +447,7 @@ pub fn feed_page(
                 .or_insert((position, full));
         }
         let mut raw_full: Vec<(u64, RunId, recording::LogRow, Vec<Cell<'static>>)> = Vec::new();
-        let mut shallow_found: Vec<(u64, RunId, u64, Occurrence)> = Vec::new();
+        let mut raw_shallow: Vec<(u64, RunId, recording::LogRow, Vec<Cell<'static>>)> = Vec::new();
         if !wanted.is_empty() {
             let scan_pieces = coalesced_pieces(&births, &wanted);
             read.scan(scan_pieces, |source, run, row, cells| {
@@ -455,17 +455,63 @@ pub fn feed_page(
                     if full {
                         raw_full.push((position, run, *row, cells.to_vec()));
                     } else {
-                        shallow_found.push((position, run, row.row, form.occurrence(row, cells, hour, false)?));
+                        raw_shallow.push((position, run, *row, cells.to_vec()));
                     }
                 }
                 Ok(())
             })?;
         }
-        let mut full_found: Vec<(u64, RunId, u64, Occurrence)> = if raw_full.len() > 4 {
-            let results = reader.spread(raw_full, |(position, run, row, cells)| {
-                form.occurrence(&row, &cells, hour, true).map(|occ| (position, run, row.row, occ))
+        let shallow_found: Vec<(u64, RunId, u64, Occurrence)> = if raw_shallow.len() > 64 {
+            let chunk_size = raw_shallow.len().div_ceil(8).max(32);
+            let mut chunks = Vec::with_capacity(raw_shallow.len().div_ceil(chunk_size));
+            let mut rest = raw_shallow;
+            while !rest.is_empty() {
+                let take = rest.len().min(chunk_size);
+                let tail = rest.split_off(take);
+                chunks.push(rest);
+                rest = tail;
+            }
+            let parts = reader.spread(chunks, |chunk| {
+                chunk
+                    .into_iter()
+                    .map(|(position, run, row, cells)| form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ)))
+                    .collect::<Result<Vec<_>, _>>()
             });
-            results.into_iter().collect::<Result<Vec<_>, _>>()?
+            let mut out = Vec::new();
+            for part in parts {
+                out.extend(part?);
+            }
+            out
+        } else {
+            raw_shallow
+                .into_iter()
+                .map(|(position, run, row, cells)| form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ)))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if raw_full.len() > 4 {
+            raw_full.sort_unstable_by_key(|(_, _, row, _)| row.born);
+        }
+        let mut full_found: Vec<(u64, RunId, u64, Occurrence)> = if raw_full.len() > 4 {
+            let chunk_size = raw_full.len().div_ceil(8).max(2);
+            let mut chunks = Vec::with_capacity(raw_full.len().div_ceil(chunk_size));
+            let mut rest = raw_full;
+            while !rest.is_empty() {
+                let take = rest.len().min(chunk_size);
+                let tail = rest.split_off(take);
+                chunks.push(rest);
+                rest = tail;
+            }
+            let parts = reader.spread(chunks, |chunk| {
+                chunk
+                    .into_iter()
+                    .map(|(position, run, row, cells)| form.occurrence(&row, &cells, hour, true).map(|occ| (position, run, row.row, occ)))
+                    .collect::<Result<Vec<_>, _>>()
+            });
+            let mut out = Vec::new();
+            for part in parts {
+                out.extend(part?);
+            }
+            out
         } else {
             raw_full
                 .into_iter()

@@ -19,7 +19,7 @@ const FRAME_CACHE_BYTES: usize = 1 << 20;
 const FRAME_POOL_BYTES: usize = 8 << 20;
 const RESULT_CACHE_HALF_CAP: usize = 4096;
 const RESULT_CACHE_HALF_BYTES: usize = 1 << 20;
-const HELD_FRAMES_CAP: usize = 4;
+const HELD_FRAMES_CAP: usize = 16;
 const HELD_FRAME_SPAN: i32 = 240;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -351,11 +351,18 @@ impl<'a> Scripted<'a> {
 fn content_of<'c>(content: &'c OnceLock<Result<ScriptedContent, String>>, scripting: &Scripting) -> Result<&'c ScriptedContent, &'c String> {
     content
         .get_or_init(|| {
+            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let _loading = scripting.content.layers.loading();
             let res = ScriptedContent::read(Arc::clone(&scripting.content), scripting.language.clone());
             drop(_loading);
             if !scripting.content.layers.is_loading() {
                 scripting.content.layers.release_caches();
+            }
+            if let Some(t0) = prof_t0 {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 5.0 {
+                    eprintln!("[PROF scripted] content_of {:.1}ms", ms);
+                }
             }
             res
         })
@@ -726,6 +733,7 @@ impl ScriptedSource for OnLine {
         let answer = if needed.is_empty() {
             probed
         } else {
+            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let slot = self.frames.lock().unwrap_or_else(PoisonError::into_inner).acquire(revision, hour);
             let out = recording::run_inline(|| {
                 let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -737,6 +745,12 @@ impl ScriptedSource for OnLine {
                 guard.clear();
             } else {
                 guard.post_eval(&slot);
+            }
+            if let Some(t0) = prof_t0 {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 10.0 {
+                    eprintln!("[PROF scripted] expand {:.1}ms h={} key={} needed={:?}", ms, hour, key, needed);
+                }
             }
             out
         };

@@ -1443,11 +1443,11 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
     type HeldIcons = Option<Arc<RecordedIcons>>;
     let base = Arc::clone(&facts.definitions);
     let icons = Arc::new(std::sync::RwLock::new(Arc::new(std::sync::OnceLock::<HeldIcons>::new())));
-    let chosen = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new()));
+    let chosen = Arc::new(std::sync::RwLock::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new()));
     let icons_for_choose = Arc::clone(&icons);
     let chosen_for_choose = Arc::clone(&chosen);
     let choose = move |query: &VariantIconQuery| {
-        if let Some(known) = chosen_for_choose.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
+        if let Some(known) = chosen_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
             return known.clone();
         }
         let slot = Arc::clone(&icons_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -1464,7 +1464,7 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
             None => base.variant_icon(query),
             Some(recorded) => recorded.choose(query),
         };
-        let mut cache = chosen_for_choose.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = chosen_for_choose.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         if cache.len() >= MAX_CHOSEN_PICTURES {
             cache.clear();
         }

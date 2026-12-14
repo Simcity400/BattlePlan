@@ -1593,7 +1593,55 @@ impl FormedRead {
         };
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
-        let mut ordered = form_rows_keyed(name, self.decl, self.registration, self.naming, self.totals, self.cells.width(), |row| self.cells.for_each_row(row), &columns)?;
+        let mut ordered = if !self.totals && self.cells.width() == 2 {
+            let descriptor = self.registration.descriptor();
+            let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
+            let col_count = columns.len();
+            let mut flat_bytes: Vec<u8> = Vec::new();
+            let mut raw_packed: Vec<(Key, u64, usize, usize)> = Vec::new();
+            self.cells.for_each_row(|form_key, held: &[Cell<'_>]| {
+                let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
+                let bytes = held.get(usize::from(PACKED_ROW)).and_then(bytes_of).ok_or_else(|| damaged(name, "a packed row with no bytes"))?;
+                let start = flat_bytes.len();
+                flat_bytes.extend_from_slice(bytes);
+                raw_packed.push((form_key, rank, start, flat_bytes.len()));
+                Ok::<(), Refusal>(())
+            })?;
+            if raw_packed.len() > 256 {
+                let chunk_size = raw_packed.len().div_ceil(8).max(64);
+                let mut chunks: Vec<Vec<(Key, u64, usize, usize)>> = Vec::with_capacity(raw_packed.len().div_ceil(chunk_size));
+                let mut rest = raw_packed;
+                while !rest.is_empty() {
+                    let take = rest.len().min(chunk_size);
+                    let tail = rest.split_off(take);
+                    chunks.push(rest);
+                    rest = tail;
+                }
+                let flat_ref = flat_bytes.as_slice();
+                let parts = reader.spread(chunks, |chunk| -> Result<Vec<FormKeyRowRaw>, Refusal> {
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for (form_key, rank, start, end) in chunk {
+                        let (key, cells, name_key) = crate::chain::unpack_row_raw(&flat_ref[start..end], &kept_columns, col_count).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
+                        out.push((form_key, rank, Some(key), cells, name_key));
+                    }
+                    Ok(out)
+                });
+                let mut out = Vec::with_capacity(parts.iter().filter_map(|p| p.as_ref().ok()).map(Vec::len).sum());
+                for part in parts {
+                    out.extend(part?);
+                }
+                out
+            } else {
+                let mut out = Vec::with_capacity(raw_packed.len());
+                for (form_key, rank, start, end) in raw_packed {
+                    let (key, cells, name_key) = crate::chain::unpack_row_raw(&flat_bytes[start..end], &kept_columns, col_count).map_err(|why| damaged(name, format!("a packed row that does not read: {why:?}")))?;
+                    out.push((form_key, rank, Some(key), cells, name_key));
+                }
+                out
+            }
+        } else {
+            form_rows_keyed(name, self.decl, self.registration, self.naming, self.totals, self.cells.width(), |row| self.cells.for_each_row(row), &columns)?
+        };
         let prof_after_unpack = std::time::Instant::now();
         let prof_nrows = ordered.len();
         if self.by_key {
@@ -1623,7 +1671,9 @@ impl FormedRead {
             facts,
             cache_mode,
         };
-        let (rows_out, varying) = if ordered.len() > 64 {
+        let finish = crate::named::finish_of(name);
+        let has_finish = finish.is_some();
+        let (rows_out_plain, rows_out_arc, varying) = if ordered.len() > 64 {
             let chunk_size = ordered.len().div_ceil(8).max(32);
             let mut chunks: Vec<Vec<FormKeyRowRaw>> = Vec::with_capacity(ordered.len().div_ceil(chunk_size));
             let mut rest = ordered;
@@ -1633,70 +1683,113 @@ impl FormedRead {
                 chunks.push(rest);
                 rest = tail;
             }
-            let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
-                let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
-                let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
-                let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
-                let mut rows_out: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::with_capacity(chunk.len());
-                let mut varying: Vec<Key> = Vec::new();
-                for (form_key, rank, key, mut held, raw_name_key) in chunk {
-                    let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
-                    if let Some(is_varying) = resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
-                        if is_varying {
-                            varying.push(form_key);
+            if has_finish {
+                let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
+                    let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
+                    let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+                    let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                    let mut rows_out: Vec<(RowKey, Vec<Shown>)> = Vec::with_capacity(chunk.len());
+                    let mut varying: Vec<Key> = Vec::new();
+                    for (form_key, _, key, mut held, raw_name_key) in chunk {
+                        let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
+                        if let Some(is_varying) = resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
+                            if is_varying {
+                                varying.push(form_key);
+                            }
+                            rows_out.push((key, held));
                         }
-                        rows_out.push((form_key, rank, key, held));
                     }
+                    Ok((rows_out, varying, pending))
+                });
+                let mut all_rows: Vec<(RowKey, Vec<Shown>)> = Vec::new();
+                let mut all_varying: Vec<Key> = Vec::new();
+                let mut all_pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                for part in parts {
+                    let (rows_part, var_part, pend_part) = part?;
+                    all_rows.extend(rows_part);
+                    all_varying.extend(var_part);
+                    all_pending.extend(pend_part);
                 }
-                Ok((rows_out, varying, pending))
-            });
-            let mut all_rows: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::new();
-            let mut all_varying: Vec<Key> = Vec::new();
-            let mut all_pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
-            for part in parts {
-                let (rows_part, var_part, pend_part) = part?;
-                all_rows.extend(rows_part);
-                all_varying.extend(var_part);
-                all_pending.extend(pend_part);
+                if let Some(shard) = &raw_shard {
+                    shard.insert_batch(all_pending);
+                }
+                (all_rows, Vec::new(), all_varying)
+            } else {
+                let parts = reader.spread(chunks, |chunk| -> Result<_, Refusal> {
+                    let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
+                    let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
+                    let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                    let mut rows_out: Vec<(Key, u64, RowKey, widget_data::model::RowCells<Shown>)> = Vec::with_capacity(chunk.len());
+                    let mut varying: Vec<Key> = Vec::new();
+                    for (form_key, rank, key, mut held, raw_name_key) in chunk {
+                        let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
+                        if let Some(is_varying) = resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
+                            if is_varying {
+                                varying.push(form_key);
+                            }
+                            rows_out.push((form_key, rank, key, widget_data::model::RowCells::from(held)));
+                        }
+                    }
+                    Ok((rows_out, varying, pending))
+                });
+                let mut all_rows: Vec<(Key, u64, RowKey, widget_data::model::RowCells<Shown>)> = Vec::with_capacity(prof_nrows);
+                let mut all_varying: Vec<Key> = Vec::new();
+                let mut all_pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
+                for part in parts {
+                    let (rows_part, var_part, pend_part) = part?;
+                    all_rows.extend(rows_part);
+                    all_varying.extend(var_part);
+                    all_pending.extend(pend_part);
+                }
+                if let Some(shard) = &raw_shard {
+                    shard.insert_batch(all_pending);
+                }
+                (Vec::new(), all_rows, all_varying)
             }
-            if let Some(shard) = &raw_shard {
-                shard.insert_batch(all_pending);
-            }
-            (all_rows, all_varying)
         } else {
             let raw_guard = raw_shard.as_ref().map(dataset::keyed::RawShard::read);
             let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
             let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
-            let mut rows_out: Vec<(Key, u64, RowKey, Vec<Shown>)> = Vec::with_capacity(ordered.len());
+            let mut rows_plain: Vec<(RowKey, Vec<Shown>)> = Vec::new();
+            let mut rows_arc: Vec<(Key, u64, RowKey, widget_data::model::RowCells<Shown>)> = Vec::new();
             let mut varying: Vec<Key> = Vec::new();
+            if has_finish {
+                rows_plain.reserve(ordered.len());
+            } else {
+                rows_arc.reserve(ordered.len());
+            }
             for (form_key, rank, key, mut held, raw_name_key) in ordered {
                 let key = key.ok_or_else(|| damaged(name, "a row with no key"))?;
                 if let Some(is_varying) = resolve_one_row(&ctx, &key, &mut held, raw_name_key.as_deref(), raw_guard.as_ref(), &mut local_cache, &mut pending)? {
                     if is_varying {
                         varying.push(form_key);
                     }
-                    rows_out.push((form_key, rank, key, held));
+                    if has_finish {
+                        rows_plain.push((key, held));
+                    } else {
+                        rows_arc.push((form_key, rank, key, widget_data::model::RowCells::from(held)));
+                    }
                 }
             }
             drop(raw_guard);
             if let Some(shard) = &raw_shard {
                 shard.insert_batch(pending);
             }
-            (rows_out, varying)
+            (rows_plain, rows_arc, varying)
         };
         let prof_after_resolve = std::time::Instant::now();
-        let has_finish = crate::named::finish_of(name).is_some();
-        let mut table = Table::new(columns);
-        let mut by_key: HashMap<Key, (u64, usize), crate::chain::FastHash> = HashMap::with_capacity_and_hasher(rows_out.len(), crate::chain::FastHash);
-        let mut slots: Vec<(Key, u64)> = Vec::with_capacity(rows_out.len());
-        if let Some(finish) = crate::named::finish_of(name) {
-            let mut plain: Vec<(RowKey, Vec<Shown>)> = rows_out.into_iter().map(|(_, _, key, held)| (key, held)).collect();
+        let row_cap = if has_finish { rows_out_plain.len() } else { rows_out_arc.len() };
+        let mut table = Table::with_capacity(columns, row_cap);
+        let mut by_key: HashMap<Key, (u64, usize), crate::chain::FastHash> = HashMap::with_capacity_and_hasher(rows_out_arc.len(), crate::chain::FastHash);
+        let mut slots: Vec<(Key, u64)> = Vec::with_capacity(rows_out_arc.len());
+        if let Some(finish) = finish {
+            let mut plain = rows_out_plain;
             finish(table.columns(), &mut plain);
             for (key, held) in plain {
                 table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
             }
         } else {
-            for (form_key, rank, key, held) in rows_out {
+            for (form_key, rank, key, held) in rows_out_arc {
                 let at = table.push(key, held).map_err(|why| damaged(name, format!("{why:?}")))?;
                 by_key.insert(form_key, (rank, at));
                 slots.push((form_key, rank));

@@ -582,6 +582,7 @@ impl HourTables {
 
     #[expect(clippy::too_many_arguments, reason = "target hour, generation, deadline, whole flag, view notes, optional table subset, moving columns and seek flag are one answer")]
     fn answer(&mut self, hour: Hour, generation: &Generation, deadline: Option<Instant>, whole_only: bool, notes: &mut dyn Notes, only: Option<&BTreeSet<usize>>, moving: &[Moving], sought: bool) -> Result<Moved, Unread> {
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         let Self { reader, line, kinds, follow, declared, names: names_mutex, mirrors, shown, standing_in, seek, marks, visited, read_work, .. } = self;
         #[cfg(test)]
         let log_reads = &mut self.log_reads;
@@ -690,6 +691,7 @@ impl HourTables {
             answered.push(entry);
         }
         drop(answers);
+        let prof_after_batch = prof_t0.map(|_| Instant::now());
         if !pending_logs.is_empty() {
             let mut log_batch = reader.batch(generation);
             log_batch.follow(*follow);
@@ -1009,6 +1011,7 @@ impl HourTables {
                 }
             }
         }
+        let parallel_fills_count = parallel_fills.len();
         if !parallel_fills.is_empty() {
             let workers = job_priority::usable_processors()
                 .min(8)
@@ -1088,6 +1091,27 @@ impl HourTables {
         }
         *visited = seen;
         *shown = Some(at);
+        if let (Some(t0), Some(tb)) = (prof_t0, prof_after_batch) {
+            let total = t0.elapsed().as_secs_f64() * 1000.0;
+            if total >= 15.0 {
+                eprintln!(
+                    "[PROF map-tables] {:.1}ms (batch={:.1} fill={:.1}) h={} whole={} sought={} only={} reset={} par={}",
+                    total,
+                    tb.duration_since(t0).as_secs_f64() * 1000.0,
+                    tb.elapsed().as_secs_f64() * 1000.0,
+                    hour,
+                    whole,
+                    sought,
+                    only.is_some(),
+                    match &moved {
+                        Moved::Step { reset, .. } => reset.len(),
+                        Moved::Whole { .. } => declared.len(),
+                        Moved::Same => 0,
+                    },
+                    parallel_fills_count,
+                );
+            }
+        }
         Ok(moved)
     }
 }

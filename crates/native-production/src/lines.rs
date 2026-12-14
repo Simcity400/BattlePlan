@@ -167,8 +167,7 @@ const UNCOUNTED: u8 = handover::OWN + 3;
 
 pub fn resolve_line(facts: &Facts, key: &NameKey, hour: i32) -> Option<(Vec<Cell>, bool)> {
     let [design, mio] = key.list() else { return None };
-    let equipment = designs::equipment_of_key(&facts.names, design)?;
-    let design = designs::design_of_key(&facts.names, &facts.definitions, design)?;
+    let (design, equipment) = designs::design_and_equipment_of_key(&facts.names, &facts.definitions, design)?;
     let org = org_of_key(&facts.names, &facts.definitions, (&facts.scripted, hour), mio)?;
     let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
     cells.extend(design.category_cells(&facts.names));

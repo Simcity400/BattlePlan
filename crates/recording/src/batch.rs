@@ -375,9 +375,13 @@ impl<'r> Batch<'r> {
                 ctx.locate_resident(&view, need);
             }
         }
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| Instant::now());
         ctx.locate_rest(&mut s.needs.list);
+        let prof_t1 = prof_t0.map(|_| Instant::now());
         ctx.warm(&mut s.needs.list, &mut s.order);
+        let prof_t2 = prof_t0.map(|_| Instant::now());
         ctx.materialise(&mut s);
+        let prof_t3 = prof_t0.map(|_| Instant::now());
         let later_count = s.planned.iter().filter(|p| matches!(p, Ok(Planned::Later))).count();
         if ctx.inner.threads.spread(later_count, 1) {
             let planned_vec = std::mem::take(&mut s.planned);
@@ -406,6 +410,22 @@ impl<'r> Batch<'r> {
                     other => other,
                 };
                 answers.push(Some(answer));
+            }
+        }
+        if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (prof_t0, prof_t1, prof_t2, prof_t3) {
+            let total = t0.elapsed().as_secs_f64() * 1000.0;
+            if total >= 20.0 {
+                eprintln!(
+                    "[PROF batch] {:.1}ms (loc={:.1} warm={:.1} mat={:.1} ans={:.1}) asks={} needs={} later={}",
+                    total,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t3.elapsed().as_secs_f64() * 1000.0,
+                    s.asks.len(),
+                    s.needs.list.len(),
+                    later_count,
+                );
             }
         }
         ctx.prefetch(&s.moved);
