@@ -280,6 +280,38 @@ fn sprite_names(name: &str, suffix: &str, tag: Option<&str>) -> [Option<String>;
 
 type Files = Box<dyn Fn(&str) -> Result<bool, String> + Send + Sync>;
 
+enum LazyGeography {
+    Ready(equipment_graphics::context::Content),
+    Deferred {
+        cell: std::sync::OnceLock<Result<equipment_graphics::context::Content, String>>,
+        layers: Arc<content_reader_layers::ResolvedLayers>,
+        default_map: content_reader_key_names::terrain::DefaultMap,
+    },
+}
+
+impl LazyGeography {
+    fn get(&self) -> Result<&equipment_graphics::context::Content, String> {
+        match self {
+            Self::Ready(content) => Ok(content),
+            Self::Deferred { cell, layers, default_map } => cell
+                .get_or_init(|| {
+                    let (provinces, defines) = std::thread::scope(|inner| {
+                        use content_reader_layers::parallel::{join, spawn};
+                        let tp = spawn(inner, || content_reader_map::map::load_definitions(layers));
+                        let td = crate::catalogue::defines_for_layers(layers);
+                        (join(tp), td)
+                    });
+                    let provinces = provinces.map_err(|e| e.to_string())?;
+                    let defines = defines.map_err(|e| e.to_string())?;
+                    equipment_graphics::context::Content::load(layers, default_map, &provinces, &defines)
+                        .map_err(|e| e.to_string())
+                })
+                .as_ref()
+                .map_err(Clone::clone),
+        }
+    }
+}
+
 pub struct IconContent {
     pub catalogue: Option<Arc<Catalogue>>,
     base_definitions: Option<Arc<dataset::definitions::Definitions>>,
@@ -287,7 +319,7 @@ pub struct IconContent {
     enablers: Enablers,
     load_warnings: Vec<String>,
     pools: equipment_graphics::Content,
-    geography: equipment_graphics::context::Content,
+    geography: LazyGeography,
     dlc: BTreeSet<String>,
     sprites: BTreeSet<String>,
     refused_sprites: BTreeMap<String, String>,
@@ -363,7 +395,7 @@ impl IconContent {
             units,
             enablers,
             pools,
-            geography,
+            geography: LazyGeography::Ready(geography),
             dlc,
             sprites,
             refused_sprites: BTreeMap::new(),
@@ -382,7 +414,7 @@ impl IconContent {
         let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
-        let (enablers, pools_and_warnings, geography, timings) = std::thread::scope(|scope| {
+        let (enablers, pools_and_warnings, en_ms) = std::thread::scope(|scope| {
             use content_reader_layers::parallel::{join, spawn};
             let t_pools = spawn(scope, || {
                 let t0 = std::time::Instant::now();
@@ -391,53 +423,53 @@ impl IconContent {
                 let pools = equipment_graphics::Content::load(&layers, &names)?;
                 Ok::<_, io::Error>((pools, warnings, t0.elapsed().as_secs_f64() * 1000.0))
             });
-            let t_geo = spawn(scope, || {
-                let t0 = std::time::Instant::now();
-                let (provinces, defines) = std::thread::scope(|inner| {
-                    let tp = spawn(inner, || content_reader_map::map::load_definitions(&layers));
-                    let td = crate::catalogue::defines_for_layers(&layers);
-                    (join(tp), td)
-                });
-                let provinces = provinces?;
-                let defines = defines?;
-                let geo = equipment_graphics::context::Content::load(
-                    &layers,
-                    &default_map,
-                    &provinces,
-                    &defines,
-                )?;
-                Ok::<_, io::Error>((geo, t0.elapsed().as_secs_f64() * 1000.0))
-            });
             let t_en0 = std::time::Instant::now();
-            let scripted_cell = std::cell::OnceCell::new();
-            let enablers = content_reader_military::technology::read_enablers(&layers, |limit| {
-                let scripted = scripted_cell
-                    .get_or_init(|| {
-                        dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
-                            Arc::clone(&content),
-                            language.clone(),
-                        )
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("tech_enablers/v1");
+            hasher.update_fixed(&layers.context_digest());
+            hasher.update_str(&language);
+            let enablers_key = hasher.finish();
+            let enablers = layers.cached_serde(
+                "military",
+                "tech_enablers",
+                1,
+                enablers_key,
+                |layers| {
+                    let scripted_cell = std::cell::OnceCell::new();
+                    content_reader_military::technology::read_enablers(layers, |limit| {
+                        let scripted = scripted_cell
+                            .get_or_init(|| {
+                                dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+                                    Arc::clone(&content),
+                                    language.clone(),
+                                )
+                            })
+                            .as_ref()
+                            .map_err(Clone::clone)?;
+                        scripted
+                            .unrecorded_trigger_world()?
+                            .evaluate(limit, crate::triggers::Scopes::empty())
+                            .decided()
                     })
-                    .as_ref()
-                    .map_err(Clone::clone)?;
-                scripted
-                    .unrecorded_trigger_world()?
-                    .evaluate(limit, crate::triggers::Scopes::empty())
-                    .decided()
-            });
+                },
+            );
             let en_ms = t_en0.elapsed().as_secs_f64() * 1000.0;
-            (enablers, join(t_pools), join(t_geo), en_ms)
+            (enablers, join(t_pools), en_ms)
         });
         let enablers = enablers?;
         let (pools, warnings, pools_ms) = pools_and_warnings?;
-        let (geography, geo_ms) = geography?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 15.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (pools={:.1} geo={:.1} enablers={:.1})", ms, pools_ms, geo_ms, timings);
+                eprintln!("[PROF equip-icon] {:.1}ms (pools={:.1} enablers={:.1})", ms, pools_ms, en_ms);
             }
         }
         let dlc = layers.dlc_names()?;
+        let geography = LazyGeography::Deferred {
+            cell: std::sync::OnceLock::new(),
+            layers: Arc::clone(&layers),
+            default_map,
+        };
         Ok(Self {
             catalogue: None,
             base_definitions: Some(base_definitions),
@@ -532,7 +564,7 @@ impl IconContent {
             units,
             enablers,
             pools,
-            geography,
+            geography: LazyGeography::Ready(geography),
             dlc: layers.dlc_names()?,
             sprites: BTreeSet::new(),
             refused_sprites: BTreeMap::new(),
@@ -573,7 +605,7 @@ impl IconContent {
             enablers,
             load_warnings: Vec::new(),
             pools,
-            geography: Default::default(),
+            geography: LazyGeography::Ready(Default::default()),
             dlc,
             sprites,
             refused_sprites: BTreeMap::new(),
@@ -583,7 +615,7 @@ impl IconContent {
     }
 
     pub fn with_geography(mut self, geography: equipment_graphics::context::Content) -> Self {
-        self.geography = geography;
+        self.geography = LazyGeography::Ready(geography);
         self
     }
 
@@ -927,7 +959,11 @@ impl IconHour {
                 )
             });
         Ok(Self {
-            prepared: Prepared::read(frame, &content.geography).map_err(|why| undated(frame, why)),
+            prepared: content
+                .geography
+                .get()
+                .and_then(|geo| Prepared::read(frame, geo))
+                .map_err(|why| undated(frame, why)),
             links,
             countries,
             slot_own_handles,
@@ -1263,7 +1299,7 @@ fn pool(
     let continent = match place.map(|place| &place.capital_continent) {
         None => Ok(None),
         Some(Continent::Known(continent)) => Ok(continent.clone()),
-        Some(Continent::OfState(state)) => content.geography.state_continent(*state),
+        Some(Continent::OfState(state)) => content.geography.get().and_then(|geo| geo.state_continent(*state)),
         Some(Continent::Unknown(why)) => Err(why.clone()),
     };
     let continent_fact = place.and_then(|place| place.continent_fact);

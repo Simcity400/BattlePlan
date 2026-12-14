@@ -315,6 +315,9 @@ impl OnReader {
         let cap = kept.followed_cap;
         for (followed, weak_info) in followed {
             let bytes = followed.bytes();
+            if bytes > cap && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+                eprintln!("[PROF kept-over] inst={} bytes={:.2}MiB cap={:.2}MiB", followed.instance(), bytes as f64 / (1024.0 * 1024.0), cap as f64 / (1024.0 * 1024.0));
+            }
             kept.followed.retain(|(held, ..)| held.instance() != followed.instance());
             if bytes <= cap {
                 kept.weak_followed.retain(|held| held.instance != *followed.instance());
@@ -680,6 +683,7 @@ impl OnReader {
                 .collect();
             Rows::plan(&mut pre, &mut batch, o_asked, &self.facts, run, before.as_ref(), &reading)
         });
+        let prof_after_plan = Instant::now();
         let hours_read = countries_plan.as_ref().map_or(1, |p| p.hours().max(1)).max(other_plan.as_ref().map_or(1, |p| p.hours().max(1)));
         let mut work = Work::default();
         let any_seeds = countries_plan.as_ref().is_some_and(Rows::has_seeds) || other_plan.as_ref().is_some_and(Rows::has_seeds);
@@ -689,6 +693,7 @@ impl OnReader {
         } else {
             None
         };
+        let prof_after_pre = Instant::now();
         let countries_plan = countries_plan.map(|mut plan| {
             if !plan.has_seeds() {
                 return Ok(plan);
@@ -717,6 +722,7 @@ impl OnReader {
                 Err(said) => Err(before_stopped(hour, &said)),
             }
         });
+        let prof_after_seed = Instant::now();
         let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         let planned_tables = countries_plan.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Rows::tables_planned)
             + other_plan.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Rows::tables_planned)
@@ -760,7 +766,17 @@ impl OnReader {
             let ms = prof_t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 5.0 {
                 let names: Vec<String> = at.iter().map(|&i| asks[i].instance.to_string()).collect();
-                eprintln!("[PROF tbl-batch] {:.1}ms h={} n={} insts={:?}", ms, hour, names.len(), names);
+                eprintln!(
+                    "[PROF tbl-batch] {:.1}ms (plan={:.1} pre={:.1} seed={:.1} batch={:.1}) h={} n={} insts={:?}",
+                    ms,
+                    prof_after_plan.duration_since(prof_t0).as_secs_f64() * 1000.0,
+                    prof_after_pre.duration_since(prof_after_plan).as_secs_f64() * 1000.0,
+                    prof_after_seed.duration_since(prof_after_pre).as_secs_f64() * 1000.0,
+                    prof_after_batch.duration_since(prof_after_seed).as_secs_f64() * 1000.0,
+                    hour,
+                    names.len(),
+                    names,
+                );
             }
         }
         let mut out: Vec<Result<(Arc<State>, crate::live::Standing), Refusal>> = at.iter().map(|_| Err(refused(UNREADABLE, format!("nothing was assembled at hour {hour}")))).collect();

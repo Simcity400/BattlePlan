@@ -459,33 +459,186 @@ impl LazyNames {
     }
 }
 
+enum CachedFileIndex {
+    Lazy(Vec<(Vec<u8>, u32, u32)>),
+    NeedsEager,
+}
+
+fn encode_lazy_index(files: &[CachedFileIndex]) -> Option<Vec<u8>> {
+    use content_reader_layers::kept::put_bytes;
+    let mut out = Vec::with_capacity(files.len() * 128);
+    out.extend((files.len() as u64).to_le_bytes());
+    for file in files {
+        match file {
+            CachedFileIndex::Lazy(spans) => {
+                out.push(0);
+                out.extend((spans.len() as u64).to_le_bytes());
+                for (name, start, end) in spans {
+                    put_bytes(&mut out, name);
+                    out.extend(start.to_le_bytes());
+                    out.extend(end.to_le_bytes());
+                }
+            }
+            CachedFileIndex::NeedsEager => out.push(1),
+        }
+    }
+    Some(out)
+}
+
+fn decode_lazy_index(bytes: &[u8]) -> Option<Vec<CachedFileIndex>> {
+    use content_reader_layers::kept::Input;
+    let mut input = Input::new(bytes, 0);
+    let count = usize::try_from(input.u64().ok()?).ok()?;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        match input.take(1).ok()?[0] {
+            0 => {
+                let n = usize::try_from(input.u64().ok()?).ok()?;
+                let mut spans = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let name = input.bytes().ok()?.to_vec();
+                    let start = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+                    let end = u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+                    spans.push((name, start, end));
+                }
+                out.push(CachedFileIndex::Lazy(spans));
+            }
+            1 => out.push(CachedFileIndex::NeedsEager),
+            _ => return None,
+        }
+    }
+    (input.at() == bytes.len()).then_some(out)
+}
+
 pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
     let paths = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?;
-    let key_names = layers.key_names()?;
-    let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
-        content_reader_layers::parallel::map(
-            &(0..paths.len()).collect::<Vec<_>>(),
-            |&index| {
-                let path = &paths[index];
-                Ok((index, path.read(layers)?, path.to_string()))
-            },
-        );
-    let mut loaded: Vec<(usize, content_reader_layers::content::Bytes, String)> =
-        raw.into_iter().collect::<io::Result<_>>()?;
-    loaded.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
     let carried = layers.all_carried();
-    let indexed: Vec<(usize, IndexedFile, Option<content_reader_layers::content::Bytes>, String)> =
-        content_reader_layers::parallel::map(&loaded, |(index, bytes, path)| {
-            let file = index_file(bytes, &key_names);
-            let kept = (!carried && matches!(file, IndexedFile::Lazy { .. })).then(|| bytes.clone());
-            (*index, file, kept, path.clone())
-        });
-    drop(loaded);
-    let mut ordered: Vec<Option<(IndexedFile, Option<content_reader_layers::content::Bytes>, String)>> =
-        Vec::with_capacity(paths.len());
-    ordered.resize_with(paths.len(), || None);
-    for (index, file, kept, path) in indexed {
-        ordered[index] = Some((file, kept, path));
+    if carried {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("scripted_loc_lazy_index/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_u64(paths.len() as u64);
+        let key = hasher.finish();
+        if let Some(cached_files) = layers.cached_entry("scripted-loc", "lazy_index", 1, key, |bytes, at| {
+            decode_lazy_index(&bytes[at..]).filter(|files| files.len() == paths.len())
+        }) {
+            let key_names = layers.key_names()?;
+            let mut names = LazyNames {
+                key_names: Some(Arc::clone(&key_names)),
+                tables: content_reader_script::current_tables(),
+                sources: vec![None; paths.len()],
+                layers: Some(layers.clone()),
+                ..LazyNames::default()
+            };
+            let eager_indices: Vec<usize> = cached_files
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| matches!(f, CachedFileIndex::NeedsEager).then_some(i))
+                .collect();
+            let eager_parsed: Vec<io::Result<(usize, File, String)>> =
+                content_reader_layers::parallel::map(&eager_indices, |&idx| {
+                    let bytes = paths[idx].read(layers)?;
+                    Ok((idx, read_file(&bytes, &key_names), paths[idx].to_string()))
+                });
+            let mut eager_map: HashMap<usize, (File, String)> = HashMap::with_capacity(eager_indices.len());
+            for item in eager_parsed {
+                let (idx, file, path) = item?;
+                eager_map.insert(idx, (file, path));
+            }
+            for (index, (entry, script_path)) in cached_files.into_iter().zip(paths).enumerate() {
+                match entry {
+                    CachedFileIndex::Lazy(spans) => {
+                        if !spans.is_empty() {
+                            names.sources[index] = Some(LazySource::Path(script_path));
+                        }
+                        for (name, start, end) in spans {
+                            names.eager.remove(&name);
+                            names.defined_in.insert(name.clone(), index);
+                            names.spans.insert(name, (index, start as usize, end as usize));
+                        }
+                    }
+                    CachedFileIndex::NeedsEager => {
+                        let (file, path) = eager_map.remove(&index).expect("eager file parsed above");
+                        names.warnings.extend(file.misreads.iter().map(|misread| {
+                            (
+                                misread.kind,
+                                format!("Scripted localisation in {path}: {misread}."),
+                            )
+                        }));
+                        if let Some(unknown) = &file.unknown {
+                            let unknown = format!("{path} is unknown from {unknown}");
+                            names.warnings.push((
+                                crate::DiagnosticKind::Unsettled,
+                                format!(
+                                    "Scripted localisation in {unknown}; a name defined in the rest of it is unknown."
+                                ),
+                            ));
+                            names.unknown.push(unknown);
+                            names.unknown_in.push(index);
+                        }
+                        for (name, entry) in file.entries {
+                            names.spans.remove(&name);
+                            names.defined_in.insert(name.clone(), index);
+                            names.eager.insert(name, Arc::new(entry));
+                        }
+                    }
+                }
+            }
+            return Ok(names);
+        }
+    }
+    let key_names = layers.key_names()?;
+    let (ordered_res, witnesses) = layers.witnessed(|layers| {
+        let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
+            content_reader_layers::parallel::map(
+                &(0..paths.len()).collect::<Vec<_>>(),
+                |&index| {
+                    let path = &paths[index];
+                    Ok((index, path.read(layers)?, path.to_string()))
+                },
+            );
+        let mut loaded: Vec<(usize, content_reader_layers::content::Bytes, String)> =
+            raw.into_iter().collect::<io::Result<_>>()?;
+        loaded.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()));
+        let indexed: Vec<(usize, IndexedFile, Option<content_reader_layers::content::Bytes>, String)> =
+            content_reader_layers::parallel::map(&loaded, |(index, bytes, path)| {
+                let file = index_file(bytes, &key_names);
+                let kept = (!carried && matches!(file, IndexedFile::Lazy { .. })).then(|| bytes.clone());
+                (*index, file, kept, path.clone())
+            });
+        drop(loaded);
+        let mut ordered: Vec<Option<(IndexedFile, Option<content_reader_layers::content::Bytes>, String)>> =
+            Vec::with_capacity(paths.len());
+        ordered.resize_with(paths.len(), || None);
+        for (index, file, kept, path) in indexed {
+            ordered[index] = Some((file, kept, path));
+        }
+        Ok::<_, io::Error>(ordered)
+    });
+    let ordered = ordered_res?;
+    if carried
+        && let Some(cache_path) = layers.cache_entry_path("scripted-loc", "lazy_index")
+    {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("scripted_loc_lazy_index/v1");
+        hasher.update_fixed(&layers.context_digest());
+        hasher.update_u64(paths.len() as u64);
+        let key = hasher.finish();
+        let cache_entries: Vec<CachedFileIndex> = ordered
+            .iter()
+            .map(|item| match item.as_ref().expect("every file indexed").0 {
+                IndexedFile::Lazy { ref spans } => CachedFileIndex::Lazy(
+                    spans
+                        .iter()
+                        .filter_map(|(n, s, e)| Some((n.clone(), u32::try_from(*s).ok()?, u32::try_from(*e).ok()?)))
+                        .collect(),
+                ),
+                IndexedFile::Eager(_) => CachedFileIndex::NeedsEager,
+            })
+            .collect();
+        if let Some(payload) = encode_lazy_index(&cache_entries) {
+            content_reader_layers::disk_cache::write_witnessed(cache_path, 1, key, &witnesses, &payload);
+        }
     }
     let mut names = LazyNames {
         key_names: Some(key_names),

@@ -535,11 +535,7 @@ impl Decoded {
     pub fn decisions(&self, from: &dyn Holder) -> Result<&Decisions, String> {
         loaded(from, &self.decisions, || {
             let layers = from.layers()?;
-            scripted(from, || content_reader_politics::decisions::read(&layers))?
-                .map(|mut db| {
-                    db.strip_scripts();
-                    db
-                })
+            scripted(from, || content_reader_politics::decisions::read_stripped(&layers))?
                 .map_err(|error| format!("The recording's decisions are unreadable: {error}"))
         })
     }

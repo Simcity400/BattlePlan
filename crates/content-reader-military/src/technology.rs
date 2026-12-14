@@ -866,7 +866,7 @@ fn read_templates_with_tokens(
     (read, undecided, refused)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Enabler {
     pub id: String,
     pub parent: Result<Option<String>, String>,
@@ -995,7 +995,7 @@ pub fn parse_enablers(input: &[u8]) -> io::Result<EnabledBy> {
     Ok(result)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Enablers {
     pub plain: BTreeMap<String, Vec<Enabler>>,
     pub uncertain: BTreeMap<String, BTreeSet<String>>,

@@ -242,13 +242,13 @@ fn targets(field: &Field<'_>) -> Option<Shape<Node>> {
     })
 }
 
-fn append(
-    database: &mut Database,
-    file: usize,
-    bytes: &[u8],
-    source: &str,
-    names: &KeyNames,
-) {
+struct ParsedDecisionFile {
+    read: native::Read,
+    positions: Vec<u32>,
+    undecided: Vec<modifiers::Undecided>,
+}
+
+fn parse_decision_file(bytes: &[u8], names: &KeyNames) -> ParsedDecisionFile {
     let mut positions = Vec::new();
     let mut undecided = Vec::new();
     let registry = &|name: &[u8]| modifiers::registered(name, Some(names));
@@ -342,6 +342,17 @@ fn append(
             }
         },
     );
+    ParsedDecisionFile { read, positions, undecided }
+}
+
+fn append_parsed(
+    database: &mut Database,
+    file: usize,
+    bytes: &[u8],
+    source: &str,
+    parsed: ParsedDecisionFile,
+) {
+    let ParsedDecisionFile { read, positions, undecided } = parsed;
     database
         .notes
         .extend(read.misreads.iter().map(|note| format!("{source}: {note}")));
@@ -569,6 +580,127 @@ fn triggered_icon(value: &parser::Value) -> Result<TriggeredIcon, String> {
     Ok(icon)
 }
 
+fn encode_stripped(db: &Database) -> Option<Vec<u8>> {
+    use content_reader_layers::kept::put_bytes;
+    if db.unread.is_some() || !db.cuts.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(db.entries.len() * 96);
+    out.extend((db.entries.len() as u64).to_le_bytes());
+    for (key, d) in &db.entries {
+        put_bytes(&mut out, key);
+        put_bytes(&mut out, &d.id);
+        put_bytes(&mut out, &d.name);
+        put_bytes(&mut out, &d.category);
+        put_bytes(&mut out, d.source.as_bytes());
+        out.extend(d.seed_component.to_le_bytes());
+        let mut flags = 0u8;
+        if d.selectable_mission { flags |= 1 << 0; }
+        if d.targeted { flags |= 1 << 1; }
+        if d.state_target { flags |= 1 << 2; }
+        if d.mission { flags |= 1 << 3; }
+        if d.fixed_random_seed { flags |= 1 << 4; }
+        if d.has_state_targets { flags |= 1 << 5; }
+        if d.power_balance { flags |= 1 << 6; }
+        out.push(flags);
+        out.extend((d.icons.len() as u32).to_le_bytes());
+        for icon in &d.icons {
+            put_bytes(&mut out, icon.text.as_bytes());
+        }
+        match &d.icon_refusal {
+            Some(why) => { out.push(1); put_bytes(&mut out, why.as_bytes()); }
+            None => out.push(0),
+        }
+        match &d.refused {
+            Some(why) => { out.push(1); put_bytes(&mut out, why.as_bytes()); }
+            None => out.push(0),
+        }
+    }
+    Some(out)
+}
+
+fn decode_stripped(bytes: &[u8]) -> Option<Database> {
+    use content_reader_layers::kept::Input;
+    let mut input = Input::new(bytes, 0);
+    let count = usize::try_from(input.u64().ok()?).ok()?;
+    let mut entries = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    for _ in 0..count {
+        let key = input.bytes().ok()?.to_vec();
+        let id = input.bytes().ok()?.to_vec();
+        let name = input.bytes().ok()?.to_vec();
+        let category = input.bytes().ok()?.to_vec();
+        let source = input.text().ok()?;
+        let seed_component = i32::from_le_bytes(input.take(4).ok()?.try_into().ok()?);
+        let flags = input.take(1).ok()?[0];
+        let icon_count = usize::try_from(u32::from_le_bytes(input.take(4).ok()?.try_into().ok()?)).ok()?;
+        let mut icons = Vec::with_capacity(icon_count);
+        for _ in 0..icon_count {
+            icons.push(TriggeredIcon { text: input.text().ok()?, trigger: Vec::new() });
+        }
+        let icon_refusal = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(input.text().ok()?),
+            _ => return None,
+        };
+        let refused = match input.take(1).ok()?[0] {
+            0 => None,
+            1 => Some(input.text().ok()?),
+            _ => return None,
+        };
+        files.insert(key.clone(), 0);
+        entries.insert(
+            key,
+            Decision {
+                id,
+                name,
+                category,
+                source,
+                seed_component,
+                selectable_mission: flags & (1 << 0) != 0,
+                targeted: flags & (1 << 1) != 0,
+                state_target: flags & (1 << 2) != 0,
+                mission: flags & (1 << 3) != 0,
+                fixed_random_seed: flags & (1 << 4) != 0,
+                has_state_targets: flags & (1 << 5) != 0,
+                power_balance: flags & (1 << 6) != 0,
+                icons,
+                icon_refusal,
+                refused,
+                ..Default::default()
+            },
+        );
+    }
+    if input.at() != bytes.len() {
+        return None;
+    }
+    Some(Database {
+        entries,
+        files,
+        ..Default::default()
+    })
+}
+
+pub fn read_stripped(layers: &ResolvedLayers) -> io::Result<Database> {
+    let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+    hasher.update_str("decisions_stripped/v1");
+    hasher.update_fixed(&layers.context_digest());
+    let key = hasher.finish();
+    layers.cached_bytes(
+        "politics",
+        "decisions_stripped",
+        1,
+        key,
+        |layers| {
+            let mut db = read(layers)?;
+            db.strip_scripts();
+            Ok(db)
+        },
+        encode_stripped,
+        decode_stripped,
+    )
+}
+
 pub fn read_shared(layers: &ResolvedLayers) -> io::Result<Arc<Database>> {
     layers.retained_product("decision database", 1, &[], read)
 }
@@ -668,10 +800,27 @@ fn read_sources(layers: &ResolvedLayers, parse: bool) -> io::Result<Database> {
             .into_values()
             .filter(|category| !category.is_empty()),
     );
-    for (file, path) in layers.directory_files("common/decisions", ".txt")?.into_iter().enumerate() {
-        let bytes = path.read(layers)?;
-        if parse {
-            append(&mut database, file, &bytes, &path.text(), &names);
+    let decision_paths = layers.directory_files("common/decisions", ".txt")?;
+    if !parse {
+        for path in decision_paths {
+            let _ = path.read(layers)?;
+        }
+    } else if decision_paths.len() > 1 {
+        let parsed: Vec<io::Result<(content_reader_layers::content::Bytes, String, ParsedDecisionFile)>> =
+            content_reader_layers::parallel::map(&decision_paths, |path| {
+                let bytes = path.read(layers)?;
+                let parsed = parse_decision_file(&bytes, &names);
+                Ok((bytes, path.text().into_owned(), parsed))
+            });
+        for (file, item) in parsed.into_iter().enumerate() {
+            let (bytes, source, parsed) = item?;
+            append_parsed(&mut database, file, &bytes, &source, parsed);
+        }
+    } else {
+        for (file, path) in decision_paths.into_iter().enumerate() {
+            let bytes = path.read(layers)?;
+            let parsed = parse_decision_file(&bytes, &names);
+            append_parsed(&mut database, file, &bytes, &path.text(), parsed);
         }
     }
     Ok(database)

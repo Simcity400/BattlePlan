@@ -20,7 +20,6 @@ const FRAME_POOL_BYTES: usize = 8 << 20;
 const RESULT_CACHE_HALF_CAP: usize = 4096;
 const RESULT_CACHE_HALF_BYTES: usize = 1 << 20;
 const HELD_FRAMES_CAP: usize = 16;
-const HELD_FRAME_SPAN: i32 = 240;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OwnedScope {
@@ -628,12 +627,13 @@ impl FramePool {
             self.frames.push(entry);
             return slot;
         }
-        // Reuse an uncontended nearby slot if one exists; never steal a slot in use by another thread.
+        // Reuse an uncontended slot on the same revision regardless of hour distance:
+        // HeldFrame::advance uses O(1) table_changes across any span on the branch.
         let nearest = self
             .frames
             .iter()
             .enumerate()
-            .filter(|(_, (rev, h, slot))| *rev == revision && h.abs_diff(hour) <= HELD_FRAME_SPAN as u32 && Arc::strong_count(slot) == 1)
+            .filter(|(_, (rev, _, slot))| *rev == revision && Arc::strong_count(slot) == 1)
             .min_by_key(|(_, (_, h, _))| h.abs_diff(hour))
             .map(|(pos, _)| pos);
         if let Some(pos) = nearest {

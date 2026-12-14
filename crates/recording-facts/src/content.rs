@@ -18,6 +18,16 @@ use replay_data::identity::Identity;
 
 use crate::definitions::{HeldLayers, HeldTags, Holder};
 
+static CACHE_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+pub fn set_cache_dir(dir: PathBuf) {
+    *CACHE_DIR.write().unwrap_or_else(PoisonError::into_inner) = (!dir.as_os_str().is_empty()).then_some(dir);
+}
+
+fn cache_dir() -> PathBuf {
+    CACHE_DIR.read().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_default()
+}
+
 pub(crate) struct SlicePackSource(pub(crate) FactSlice);
 
 impl PackSource for SlicePackSource {
@@ -152,7 +162,7 @@ impl Content {
                 return Err(why);
             }
             let tables = pack.tables().ok();
-            let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
+            let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: cache_dir() };
             let content = playback_shared(&self.identity, Ok(pack), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
             Ok(Opened { content, tables })
         }).as_ref().map_err(Clone::clone)?;
@@ -342,8 +352,8 @@ impl Holder for Content {
                 crate::definitions::registries().map_err(std::io::Error::other)?;
                 let defines = content_reader_defines::defines::for_layers(layers)?;
                 let officers = crate::definitions::officers(&defines)?;
-                let (ideas, _, _) = content_reader_politics::ideas::read(layers, &officers)?;
-                Ok::<_, std::io::Error>(Arc::new(ideas.to_static_lookup()))
+                let ideas = content_reader_politics::ideas::read_static(layers, &officers)?;
+                Ok::<_, std::io::Error>(Arc::new(ideas))
             })
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
             drop(_loading);

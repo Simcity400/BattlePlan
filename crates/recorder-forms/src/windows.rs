@@ -353,10 +353,10 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     };
     let mut ranked: Vec<(u64, RunId, u64, Occurrence)> = Vec::with_capacity(matched.len());
     if !matched.is_empty() {
-        // Coalesce nearby matched row IDs per stretch into bounded ranges so we issue
-        // a handful of batch.line_log calls instead of 256 single-row reads.
-        const MAX_GAP: u64 = 256;
-        const MAX_SPAN: u64 = 2048;
+        // Coalesce nearby matched row IDs per stretch into tight ranges so we avoid
+        // decompressing and amending thousands of unmatched rows between sparse hits.
+        const MAX_GAP: u64 = 16;
+        const MAX_SPAN: u64 = 64;
         let mut by_row: Vec<(usize, u64)> = matched.iter().map(|&(_, stretch_idx, _, row_id)| (stretch_idx, row_id)).collect();
         by_row.sort_unstable();
         by_row.dedup();

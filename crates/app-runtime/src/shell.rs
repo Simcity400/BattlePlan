@@ -953,7 +953,8 @@ struct Routing {
 
 #[derive(Default)]
 struct LiveLaneState {
-    active: bool,
+    active: usize,
+    running_pages: Vec<u64>,
     clock_hour: i32,
     clock_speed: f64,
     ema_sec: f64,
@@ -1494,6 +1495,7 @@ impl Shell {
         let initial_analytics = resumed_location.unwrap_or_else(|| app.location()) == Location::Analytics;
         let launch_target = overrides.launch.as_ref().or_else(|| resumed.as_ref().map(|(launch, _)| launch));
         crate::native::show_hidden(app.settings().value().show_hidden);
+        recording_facts::set_cache_dir(folders.content_cache.clone());
         for effect in effects {
             match effect {
                 AppEffect::Library(LibraryEffect::List { token, folder }) => {
@@ -4575,29 +4577,42 @@ impl Shell {
                     entry.items.retain(|(_, r)| entry.wanted.wants(r));
                 }
                 state.queue.retain(|e| !e.items.is_empty());
-                if state.active {
+                let can_spawn = state.active == 0
+                    || (state.active < 2 && !state.queue.is_empty() && state.running_pages.iter().all(|&g| g != generation));
+                if !can_spawn {
                     false
                 } else {
-                    state.active = true;
+                    state.active += 1;
                     true
                 }
             };
             if spawn {
-                struct ClearActive(Option<Arc<LiveLane>>);
+                struct ClearActive(Option<Arc<LiveLane>>, Option<u64>);
                 impl Drop for ClearActive {
                     fn drop(&mut self) {
                         if let Some(lane) = self.0.take() {
-                            lane.state.lock().unwrap_or_else(PoisonError::into_inner).active = false;
+                            let mut st = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            st.active = st.active.saturating_sub(1);
+                            if let Some(pg) = self.1.take()
+                                && let Some(pos) = st.running_pages.iter().position(|&g| g == pg)
+                            {
+                                st.running_pages.swap_remove(pos);
+                            }
                         }
                     }
                 }
-                let mut guard = ClearActive(Some(Arc::clone(&lane)));
+                let mut guard = ClearActive(Some(Arc::clone(&lane)), None);
                 self.pool.run_each(lane_name.to_owned(), move |emit| {
                     let guard = &mut guard;
                     loop {
                         let next = {
                             let mut held = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                             let state = &mut *held;
+                            if let Some(pg) = guard.1.take()
+                                && let Some(pos) = state.running_pages.iter().position(|&g| g == pg)
+                            {
+                                state.running_pages.swap_remove(pos);
+                            }
                             let playing = state.clock_speed > 0.0;
                             for entry in &mut state.queue {
                                 entry.items.retain(|(_, r)| entry.wanted.wants(r) && !(playing && state.reads.behind(entry.page_gen, r)));
@@ -4607,6 +4622,8 @@ impl Shell {
                             match dashboard_engine::cadence::next_read(&queued, state.clock_hour, state.clock_speed, state.ema_sec) {
                                 Some(i) => {
                                     let next = state.queue.swap_remove(i);
+                                    state.running_pages.push(next.page_gen);
+                                    guard.1 = Some(next.page_gen);
                                     if playing {
                                         for (_, request) in &next.items {
                                             state.reads.read(next.page_gen, request);
@@ -4615,7 +4632,7 @@ impl Shell {
                                     next
                                 }
                                 None => {
-                                    state.active = false;
+                                    state.active = state.active.saturating_sub(1);
                                     guard.0 = None;
                                     return;
                                 }
@@ -5063,9 +5080,9 @@ impl Shell {
             && self.analytics_refreshes.is_empty()
             && self.held_pool.is_none()
             && (self.tab_prewarm.in_flight.is_some() || self.pool.in_flight() == 0)
-            && !self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active
-            && !self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active
-            && !self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active;
+            && self.live_tables.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+            && self.live_windows.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0
+            && self.live_walked.state.lock().unwrap_or_else(PoisonError::into_inner).active == 0;
         if !idle_ok {
             self.tab_prewarm.cancel();
             self.tab_prewarm.settled_since = None;

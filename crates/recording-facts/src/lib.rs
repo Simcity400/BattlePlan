@@ -14,7 +14,7 @@ mod memberships_tests;
 #[cfg(test)]
 mod tests;
 
-pub use content::Scripting;
+pub use content::{Scripting, set_cache_dir};
 pub use recording::FactSlice;
 pub use session::{Localised, SESSION_FACTS, SESSION_FACTS_FORMAT, facts, facts_from_slice, on_reader};
 pub use tables::Scope;
