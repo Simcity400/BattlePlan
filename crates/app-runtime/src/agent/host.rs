@@ -129,6 +129,12 @@ pub struct Headless {
     pub(super) id: String,
 }
 
+impl Headless {
+    pub(super) fn drawing(&self) -> bool {
+        self.driver.drawing
+    }
+}
+
 impl Frames for Headless {
     fn shell(&mut self) -> &mut Shell {
         &mut self.shell

@@ -80,7 +80,7 @@ fn the_manifest_lists_every_widget_and_file_and_every_picture_owed_but_not_made(
     let pages = vec![page()];
     let views = vec![View { country: None, hour: 100, label: None }, View { country: Some("ENG".into()), hour: 100, label: Some("eng".into()) }];
     let jobs = vec![job(0, 0, vec![State::Default, State::Hover], 2, Scheme::Dark), job(1, 1, vec![State::Expanded], 1, Scheme::Dark)];
-    let shot = |placement: u32, state: State, frame: Option<&str>, reason: Option<&str>| Shot { placement, state, frame: frame.map(str::to_owned), path: Some(PathBuf::from(format!("s/{placement}-{}.png", state.name()))), size: Some([300, 200]), standing: "picture".into(), body: "picture".into(), reason: reason.map(str::to_owned), card: (state == State::Hover).then_some(true), hour: None };
+    let shot = |placement: u32, state: State, frame: Option<&str>, reason: Option<&str>| Shot { placement, state, frame: frame.map(str::to_owned), path: Some(PathBuf::from(format!("s/{placement}-{}.png", state.name()))), size: Some([300, 200]), standing: "picture".into(), body: "picture".into(), reason: reason.map(str::to_owned), card: (state == State::Hover).then_some(true), hour: None, country: None };
     let reply = JobReply {
         page_title: "Army".into(),
         country: Some("SPR".into()),
@@ -161,4 +161,41 @@ fn page_groups_split_views_and_schedule_heavy_pages_first() {
             ("research", 1, vec![1]),
         ]
     );
+}
+
+#[test]
+fn partial_split_failure_per_shot_country_and_deduped_views_are_preserved() {
+    // N8: duplicate normalised tags and hours collapse into distinct views.
+    let views = views_of(100, &["ENG".into(), " eng ".into(), "GER".into()], &[200, 200, 300]);
+    let labels: Vec<Option<&str>> = views.iter().map(|v| v.label.as_deref()).collect();
+    assert_eq!(labels, vec![None, Some("eng"), Some("ger"), Some(&hour_label(200)), Some(&hour_label(300))]);
+
+    // N3 + N5: partial reply + error preserves completed shots, attaches error to missing shots and job,
+    // and uses per-shot country rather than the post-playback country.
+    let pages = vec![page()];
+    let views = vec![View { country: None, hour: 100, label: None }];
+    let jobs = vec![job(0, 0, vec![State::Default, State::Playing, State::Expanded], 0, Scheme::Dark)];
+    let reply = JobReply {
+        page_title: "Army".into(),
+        country: Some("SPR".into()),
+        frame: [1920, 1400],
+        widgets: vec![Seen { placement: 1, title: "Manpower".into(), kind: "chart".into(), view: "line".into() }],
+        files: vec![
+            Shot { placement: 1, state: State::Default, frame: None, path: Some(PathBuf::from("d.png")), size: Some([300, 200]), standing: "picture".into(), body: "picture".into(), reason: None, card: None, hour: None, country: Some("SPR".into()) },
+            Shot { placement: 1, state: State::Playing, frame: Some("a".into()), path: Some(PathBuf::from("pa.png")), size: Some([300, 200]), standing: "picture".into(), body: "picture".into(), reason: None, card: None, hour: Some(120), country: Some("SPD".into()) },
+        ],
+    };
+    let done = vec![settle_outcome(&jobs[0], &pages, &views, Some(reply), Some("gpu lost during expanded".into()), |_, _| Ok(()))];
+    assert_eq!(done[0].error.as_deref(), Some("gpu lost during expanded"));
+    let header = Header { recording: Path::new("r.battleplan"), pictured: Path::new("r.battleplan"), branch: 0, size: [1920, 1080], scale: 1.0, schemes: &[Scheme::Dark], states: &[State::Default, State::Playing, State::Expanded], seconds: 1.0 };
+    let out = manifest(&header, &pages, &views, &jobs, &done);
+    assert_eq!(out["jobs"][0]["error"], json!("gpu lost during expanded"));
+    let manpower = out["widgets"].as_array().unwrap().iter().find(|w| w["placement"] == 1).unwrap();
+    let files = manpower["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "completed shots from earlier phases remain listed");
+    assert_eq!(files.iter().find(|f| f["file"] == "default-dark.png").unwrap()["country"], json!("SPR"));
+    assert_eq!(files.iter().find(|f| f["file"] == "playing-a-dark.png").unwrap()["country"], json!("SPD"));
+    let unpictured = out["unpictured"].as_array().unwrap();
+    let exp = unpictured.iter().find(|u| u["widget"] == "army/1" && u["file"] == "expanded-dark.png").unwrap();
+    assert_eq!(exp["reason"], json!("gpu lost during expanded"));
 }

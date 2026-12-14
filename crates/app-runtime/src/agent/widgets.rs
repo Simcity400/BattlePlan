@@ -118,6 +118,8 @@ pub struct Shot {
     pub reason: Option<String>,
     pub card: Option<bool>,
     pub hour: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -245,6 +247,7 @@ pub struct Placed {
     pub reason: Option<String>,
     pub card: Option<bool>,
     pub hour: Option<i32>,
+    pub country: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -271,14 +274,25 @@ fn relative(pages: &[PageInfo], page: usize, placement: u32, title: Option<&str>
     relative_for(&pages[page], placement, title, name)
 }
 
-pub fn settle(job: &Job, pages: &[PageInfo], views: &[View], reply: Result<JobReply, String>, mut place: impl FnMut(&Path, &str) -> Result<(), String>) -> Done {
-    let plan = &job.plan;
-    let label = views[job.view].label.as_deref();
-    let blank = |placement: u32, state: State, frame: Option<String>| Placed { page: job.page, placement, state, frame, scheme: plan.scheme, view: job.view, file: None, size: None, body: None, reason: None, card: None, hour: None };
+pub fn settle(job: &Job, pages: &[PageInfo], views: &[View], reply: Result<JobReply, String>, place: impl FnMut(&Path, &str) -> Result<(), String>) -> Done {
     let (reply, error) = match reply {
         Ok(reply) => (Some(reply), None),
         Err(why) => (None, Some(why)),
     };
+    settle_outcome(job, pages, views, reply, error, place)
+}
+
+pub fn settle_outcome(
+    job: &Job,
+    pages: &[PageInfo],
+    views: &[View],
+    reply: Option<JobReply>,
+    error: Option<String>,
+    mut place: impl FnMut(&Path, &str) -> Result<(), String>,
+) -> Done {
+    let plan = &job.plan;
+    let label = views[job.view].label.as_deref();
+    let blank = |placement: u32, state: State, frame: Option<String>| Placed { page: job.page, placement, state, frame, scheme: plan.scheme, view: job.view, file: None, size: None, body: None, reason: None, card: None, hour: None, country: None };
     let mut files = Vec::new();
     let mut delivered: BTreeMap<(u32, State, Option<String>), Shot> = reply.as_ref().map(|reply| reply.files.iter().map(|shot| ((shot.placement, shot.state, shot.frame.clone()), shot.clone())).collect()).unwrap_or_default();
     let titled = |placement: u32| reply.as_ref().and_then(|reply| reply.widgets.iter().find(|seen| seen.placement == placement)).map(|seen| seen.title.clone());
@@ -291,6 +305,7 @@ pub fn settle(job: &Job, pages: &[PageInfo], views: &[View], reply: Result<JobRe
         placed.reason = shot.reason.clone();
         placed.card = shot.card;
         placed.hour = shot.hour;
+        placed.country = shot.country.clone();
         let Some(path) = &shot.path else { return };
         match place(path, &target) {
             Ok(()) => {
@@ -354,7 +369,7 @@ pub fn manifest(header: &Header<'_>, pages: &[PageInfo], views: &[View], jobs: &
             let name = placed.file.as_deref().and_then(|file| file.rsplit('/').next()).map(str::to_owned);
             let owed = name.clone().unwrap_or_else(|| file(placed.state, placed.frame.as_deref(), view.label.as_deref(), placed.scheme));
             let hour = time_json(placed.hour.unwrap_or(view.hour));
-            let country = country_of(finished);
+            let country = placed.country.clone().or_else(|| country_of(finished));
             if let Some(name) = &name {
                 entry.1.push(json!({ "file": name, "state": placed.state.name(), "frame": placed.frame, "scheme": placed.scheme.name(), "country": country, "hour": hour, "pictured": placed.reason.is_none(), "body": placed.body, "reason": placed.reason, "card": placed.card, "size": placed.size }));
             }
@@ -474,14 +489,23 @@ fn invalid(message: impl Into<String>) -> Failure {
 fn asked(request: &Request) -> Result<Asked, Failure> {
     let recording = super::recording_of(request)?;
     let (out, previous) = out_folder(request)?;
-    let also = request.list("alsoHour").iter().map(|text| data::when(text)).collect::<Result<Vec<_>, _>>()?;
-    let countries = request.list("country").into_iter().map(|tag| {
+    let mut also = Vec::new();
+    for text in request.list("alsoHour") {
+        let parsed = data::when(&text)?;
+        if !also.contains(&parsed) {
+            also.push(parsed);
+        }
+    }
+    let mut countries = Vec::new();
+    for tag in request.list("country") {
         let tag = tag.trim().to_uppercase();
         if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return Err(invalid(format!("--country takes a country tag, not {tag:?}.")));
         }
-        Ok(tag)
-    }).collect::<Result<Vec<_>, _>>()?;
+        if !countries.contains(&tag) {
+            countries.push(tag);
+        }
+    }
     let mut schemes = Vec::new();
     for scheme in request.list("scheme") {
         let scheme = if scheme == "light" { Scheme::Light } else { Scheme::Dark };
@@ -925,9 +949,9 @@ fn run_page_group(
         compacts.sort_by_key(|&at| usize::from(jobs[at].plan.scheme != active));
     }
 
-    let run_one = |frames: &mut Headless, plan: &Plan, view: usize, skip_reseek: bool| -> Result<JobReply, String> {
+    let run_one = |frames: &mut Headless, plan: &Plan, view: usize, skip_reseek: bool| -> job::PlanOutcome {
         let direct = job::DirectOut { root: out, page: page_info, label: views[view].label.as_deref(), scheme: plan.scheme };
-        job::run_plan(frames, cancel, plan, out, Some(png), Some(&direct), skip_reseek).map_err(|failure| failure.message)
+        job::run_plan_partial(frames, cancel, plan, out, Some(png), Some(&direct), skip_reseek)
     };
 
     let split_base = base_first.filter(|&at| {
@@ -940,16 +964,24 @@ fn run_page_group(
     let mut base_err: Option<String> = None;
     let mut base_sec = 0.0_f64;
 
+    let mut fold_phase = |outcome: job::PlanOutcome| {
+        if let Some(reply) = outcome.reply {
+            merge_reply(&mut base_acc, reply);
+        }
+        if let Some(why) = outcome.error
+            && base_err.is_none()
+        {
+            base_err = Some(why);
+        }
+    };
+
     if let Some(at) = split_base {
         let job = &jobs[at];
         let early: Vec<State> = job.plan.states.iter().copied().filter(|s| matches!(s, State::Default | State::Hover)).collect();
         if !early.is_empty() && !cancel.load(Ordering::Acquire) {
             let plan = Plan { states: early, ..job.plan.clone() };
             let t0 = Instant::now();
-            match run_one(frames, &plan, job.view, true) {
-                Ok(reply) => merge_reply(&mut base_acc, reply),
-                Err(why) => base_err = Some(why),
-            }
+            fold_phase(run_one(frames, &plan, job.view, true));
             base_sec += t0.elapsed().as_secs_f64();
         }
     } else if let Some(at) = base_first
@@ -957,8 +989,8 @@ fn run_page_group(
     {
         let job = &jobs[at];
         let t0 = Instant::now();
-        let reply = run_one(frames, &job.plan, job.view, true);
-        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        let outcome = run_one(frames, &job.plan, job.view, true);
+        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, |_, _| Ok(()));
         finished.seconds = t0.elapsed().as_secs_f64();
         on_done(finished, job);
     }
@@ -969,8 +1001,8 @@ fn run_page_group(
         }
         let job = &jobs[at];
         let t0 = Instant::now();
-        let reply = run_one(frames, &job.plan, job.view, true);
-        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        let outcome = run_one(frames, &job.plan, job.view, true);
+        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, |_, _| Ok(()));
         finished.seconds = t0.elapsed().as_secs_f64();
         on_done(finished, job);
     }
@@ -982,14 +1014,7 @@ fn run_page_group(
         if job.plan.states.contains(&State::Expanded) {
             let plan = Plan { states: vec![State::Expanded], ..job.plan.clone() };
             let t0 = Instant::now();
-            match run_one(frames, &plan, job.view, true) {
-                Ok(reply) => merge_reply(&mut base_acc, reply),
-                Err(why) => {
-                    if base_err.is_none() {
-                        base_err = Some(why);
-                    }
-                }
-            }
+            fold_phase(run_one(frames, &plan, job.view, true));
             base_sec += t0.elapsed().as_secs_f64();
         }
     }
@@ -1000,8 +1025,8 @@ fn run_page_group(
         }
         let job = &jobs[at];
         let t0 = Instant::now();
-        let reply = run_one(frames, &job.plan, job.view, true);
-        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        let outcome = run_one(frames, &job.plan, job.view, true);
+        let mut finished = settle_outcome(job, pages, views, outcome.reply, outcome.error, |_, _| Ok(()));
         finished.seconds = t0.elapsed().as_secs_f64();
         on_done(finished, job);
     }
@@ -1011,21 +1036,11 @@ fn run_page_group(
         if job.plan.states.contains(&State::Playing) && !cancel.load(Ordering::Acquire) {
             let plan = Plan { states: vec![State::Playing], ..job.plan.clone() };
             let t0 = Instant::now();
-            match run_one(frames, &plan, job.view, true) {
-                Ok(reply) => merge_reply(&mut base_acc, reply),
-                Err(why) => {
-                    if base_err.is_none() {
-                        base_err = Some(why);
-                    }
-                }
-            }
+            fold_phase(run_one(frames, &plan, job.view, true));
             base_sec += t0.elapsed().as_secs_f64();
         }
-        let reply = match base_acc {
-            Some(reply) => Ok(reply),
-            None => Err(base_err.unwrap_or_else(|| "no session ran it".to_owned())),
-        };
-        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        let error = if base_acc.is_none() { Some(base_err.unwrap_or_else(|| "no session ran it".to_owned())) } else { base_err };
+        let mut finished = settle_outcome(job, pages, views, base_acc, error, |_, _| Ok(()));
         finished.seconds = base_sec;
         on_done(finished, job);
     }
@@ -1144,6 +1159,25 @@ pub(super) fn run(request: &Request, ctx: &Ctx<'_>) -> Reply {
     }
 }
 
+fn views_of(hour: i32, countries: &[String], also: &[i32]) -> Vec<View> {
+    let mut views = vec![View { country: None, hour, label: None }];
+    let mut labels = std::collections::BTreeSet::new();
+    for tag in countries {
+        let normalised = tag.trim().to_uppercase();
+        let label = normalised.to_lowercase();
+        if !normalised.is_empty() && labels.insert(label.clone()) {
+            views.push(View { country: Some(normalised), hour, label: Some(label) });
+        }
+    }
+    for &extra in also {
+        let label = hour_label(extra);
+        if labels.insert(label.clone()) {
+            views.push(View { country: None, hour: extra, label: Some(label) });
+        }
+    }
+    views
+}
+
 fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     let began = Instant::now();
     let asked = asked(request)?;
@@ -1156,9 +1190,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         }
     }
     let pages = pages_of(&request.list("page"), &request.list("widget"))?;
-    let mut views = vec![View { country: None, hour, label: None }];
-    views.extend(asked.countries.iter().map(|tag| View { country: Some(tag.clone()), hour, label: Some(tag.to_lowercase()) }));
-    views.extend(asked.also.iter().map(|hour| View { country: None, hour: *hour, label: Some(hour_label(*hour)) }));
+    let views = views_of(hour, &asked.countries, &asked.also);
     let agent = sessions::agent_dir()?;
     let folder = agent.join("widgets").join(format!("{}-{}", std::process::id(), sessions::now().replace([':', '-'], "")));
     std::fs::create_dir_all(&folder).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", folder.display())))?;

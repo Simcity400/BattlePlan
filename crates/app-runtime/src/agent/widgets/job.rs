@@ -78,6 +78,11 @@ impl DirectOut<'_> {
     }
 }
 
+pub(super) struct PlanOutcome {
+    pub(super) reply: Option<JobReply>,
+    pub(super) error: Option<String>,
+}
+
 pub(super) fn run_plan(
     frames: &mut Headless,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
@@ -87,11 +92,37 @@ pub(super) fn run_plan(
     direct: Option<&DirectOut<'_>>,
     skip_playing_reseek: bool,
 ) -> Result<JobReply, Failure> {
+    let was_drawing = frames.drawing();
     frames.set_drawing(false);
-    let mut job = Job { frames, cancel, plan, out: out.to_path_buf(), png, direct, skip_playing_reseek, files: Vec::new(), moving: false, pictured_ok: true, patience: SETTLE };
+    let mut job = Job { frames, cancel, plan, out: out.to_path_buf(), png, direct, skip_playing_reseek, files: Vec::new(), moving: false, pictured_ok: true, patience: SETTLE, still_country: None };
     let result = job.prepare().and_then(|()| job.shoot());
-    job.frames.set_drawing(true);
+    job.frames.set_drawing(was_drawing);
     result
+}
+
+pub(super) fn run_plan_partial(
+    frames: &mut Headless,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+    plan: &Plan,
+    out: &Path,
+    png: Option<&Sender<(PathBuf, app_capture::Shot)>>,
+    direct: Option<&DirectOut<'_>>,
+    skip_playing_reseek: bool,
+) -> PlanOutcome {
+    let was_drawing = frames.drawing();
+    frames.set_drawing(false);
+    let mut job = Job { frames, cancel, plan, out: out.to_path_buf(), png, direct, skip_playing_reseek, files: Vec::new(), moving: false, pictured_ok: true, patience: SETTLE, still_country: None };
+    let result = job.prepare().and_then(|()| job.shoot());
+    let partial = if result.is_err() && !job.files.is_empty() {
+        Some(job.build_reply(job.seen().into_iter().map(|(_, widget, _)| widget).collect()))
+    } else {
+        None
+    };
+    job.frames.set_drawing(was_drawing);
+    match result {
+        Ok(reply) => PlanOutcome { reply: Some(reply), error: None },
+        Err(failure) => PlanOutcome { reply: partial, error: Some(failure.message) },
+    }
 }
 
 struct Job<'a> {
@@ -106,6 +137,7 @@ struct Job<'a> {
     moving: bool,
     pictured_ok: bool,
     patience: Duration,
+    still_country: Option<String>,
 }
 
 fn cells(placements: &[Placement]) -> BTreeMap<u32, Cell> {
@@ -453,7 +485,7 @@ impl Job<'_> {
     }
 
     #[expect(clippy::too_many_arguments, reason = "one picture's facts, as the reply records them")]
-    fn keep(&mut self, shot: &app_capture::Shot, region: Option<egui::Rect>, seen: &Seen, state: State, frame: Option<&str>, judged: Option<&(Standing, String, Option<String>)>, still: bool, card: Option<bool>) -> Result<(), Failure> {
+    fn keep(&mut self, shot: &app_capture::Shot, region: Option<egui::Rect>, seen: &Seen, state: State, frame: Option<&str>, judged: Option<&(Standing, String, Option<String>)>, still: bool, card: Option<bool>, country: Option<String>) -> Result<(), Failure> {
         let ppp = self.frames.view().pixels_per_point;
         let [w, h] = self.frames.size();
         let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32 / ppp, h as f32 / ppp));
@@ -474,12 +506,12 @@ impl Job<'_> {
         };
         let hour = (!still).then(|| self.frames.view().app.sample().map(|sample| sample.hour())).flatten();
         let (path, size) = written.unzip();
-        self.files.push(Shot { placement: seen.placement, state, frame: frame.map(str::to_owned), path, size, standing, body, reason, card, hour });
+        self.files.push(Shot { placement: seen.placement, state, frame: frame.map(str::to_owned), path, size, standing, body, reason, card, hour, country });
         Ok(())
     }
 
     #[expect(clippy::too_many_arguments, reason = "one region picture's facts, as the reply records them")]
-    fn keep_direct(&mut self, shot: Option<app_capture::Shot>, off: bool, seen: &Seen, state: State, frame: Option<&str>, judged: Option<&(Standing, String, Option<String>)>, still: bool, card: Option<bool>) -> Result<(), Failure> {
+    fn keep_direct(&mut self, shot: Option<app_capture::Shot>, off: bool, seen: &Seen, state: State, frame: Option<&str>, judged: Option<&(Standing, String, Option<String>)>, still: bool, card: Option<bool>, country: Option<String>) -> Result<(), Failure> {
         let [w, h] = self.frames.size();
         let (standing, body, reason) = match judged {
             Some((standing, body, failed)) => (standing.name().to_owned(), body.clone(), super::unpictured(*standing, failed.as_deref(), still)),
@@ -495,7 +527,7 @@ impl Job<'_> {
         };
         let hour = (!still).then(|| self.frames.view().app.sample().map(|sample| sample.hour())).flatten();
         let (path, size) = written.unzip();
-        self.files.push(Shot { placement: seen.placement, state, frame: frame.map(str::to_owned), path, size, standing, body, reason, card, hour });
+        self.files.push(Shot { placement: seen.placement, state, frame: frame.map(str::to_owned), path, size, standing, body, reason, card, hour, country });
         Ok(())
     }
 
@@ -508,6 +540,12 @@ impl Job<'_> {
             let layer = egui::LayerId::new(egui::Order::Tooltip, id);
             context.memory(|memory| memory.areas().visible_last_frame(&layer).then(|| memory.area_rect(id)).flatten())
         })
+    }
+
+    fn build_reply(&mut self, widgets: Vec<Seen>) -> JobReply {
+        let page = self.frames.view().app.pages().document().page(&PageId(self.plan.page.clone())).map(|page| page.label.clone()).unwrap_or_default();
+        let country = self.still_country.clone().or_else(|| self.shown_country());
+        JobReply { page_title: page, country, frame: self.frames.size(), widgets, files: std::mem::take(&mut self.files) }
     }
 
     fn shoot(&mut self) -> Result<JobReply, Failure> {
@@ -524,6 +562,7 @@ impl Job<'_> {
             self.pictured_ok = false;
             self.patience = STILL;
         }
+        self.still_country = self.shown_country();
         let seen = self.seen();
         if plan.states.iter().any(|state| matches!(state, State::Default | State::Compact)) {
             self.page(&seen)?;
@@ -537,23 +576,31 @@ impl Job<'_> {
         }
         if plan.states.contains(&State::Playing) {
             if has_expanded {
-                self.fit()?;
                 self.still()?;
+                self.fit()?;
+                let mut pictured = self.pictured()?;
+                if self.fit()? {
+                    pictured = self.pictured()?;
+                }
+                if !pictured {
+                    self.pictured_ok = false;
+                    self.patience = STILL;
+                }
             }
             let play_seen = if has_expanded { self.seen() } else { seen.clone() };
             self.playing(&play_seen)?;
         }
-        let page = self.frames.view().app.pages().document().page(&PageId(plan.page.clone())).map(|page| page.label.clone()).unwrap_or_default();
         let widgets = seen.into_iter().map(|(_, widget, _)| widget).collect();
-        Ok(JobReply { page_title: page, country: self.shown_country(), frame: self.frames.size(), widgets, files: std::mem::take(&mut self.files) })
+        Ok(self.build_reply(widgets))
     }
 
     fn page(&mut self, seen: &[(usize, Seen, egui::Rect)]) -> Result<(), Failure> {
         let shot = self.frame()?;
         let judged = self.standings(Some(self.plan.hour));
+        let country = self.still_country.clone().or_else(|| self.shown_country());
         let state = if self.plan.least { State::Compact } else { State::Default };
         for (_, widget, rect) in seen {
-            self.keep(&shot, Some(*rect), widget, state, None, judged.get(&widget.placement), true, None)?;
+            self.keep(&shot, Some(*rect), widget, state, None, judged.get(&widget.placement), true, None, country.clone())?;
         }
         Ok(())
     }
@@ -597,7 +644,8 @@ impl Job<'_> {
                     None
                 };
                 let judged = self.standings(Some(self.plan.hour));
-                self.keep_direct(shot, off, widget, State::Hover, Some(name), judged.get(&widget.placement), true, Some(card.is_some()))?;
+                let country = self.still_country.clone().or_else(|| self.shown_country());
+                self.keep_direct(shot, off, widget, State::Hover, Some(name), judged.get(&widget.placement), true, Some(card.is_some()), country)?;
             }
         }
         self.step(0.0, Vec::new(), vec![egui::Event::PointerMoved(egui::Pos2::ZERO), egui::Event::PointerGone])?;
@@ -618,9 +666,10 @@ impl Job<'_> {
             }
             let shot = self.frame()?;
             let playhead = self.frames.view().app.sample().map(|sample| sample.hour());
+            let country = self.shown_country();
             let judged = self.standings(playhead);
             for (_, widget, rect) in seen {
-                self.keep(&shot, Some(*rect), widget, State::Playing, Some(name), judged.get(&widget.placement), false, None)?;
+                self.keep(&shot, Some(*rect), widget, State::Playing, Some(name), judged.get(&widget.placement), false, None, country.clone())?;
             }
         }
         if self.skip_playing_reseek {
@@ -643,14 +692,15 @@ impl Job<'_> {
             let expanded = self.frames.view().app.expanded() == Some(placement);
             let shot = self.frame()?;
             let judged = self.standings(Some(self.plan.hour)).remove(&widget.placement).filter(|_| expanded);
-            self.keep_direct(Some(shot), false, widget, State::Expanded, None, judged.as_ref(), true, None)?;
+            let country = self.still_country.clone().or_else(|| self.shown_country());
+            self.keep_direct(Some(shot), false, widget, State::Expanded, None, judged.as_ref(), true, None, country)?;
             if expanded {
                 self.turn(vec![AppEvent::Expand(app_state::frame::Expand::Restore)])?;
             } else if let Some(last) = self.files.last_mut() {
                 last.reason = Some("it didn't expand".to_owned());
             }
         }
-        Ok(())
+        self.still()
     }
 
     fn shown_country(&self) -> Option<String> {
