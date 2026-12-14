@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
@@ -264,6 +264,10 @@ fn with_others(name: Cell, others: usize) -> Cell {
     }
 }
 
+fn unread(named: Option<&(Cell, Cell, NameKey)>) -> bool {
+    matches!(named, Some((Cell::Text(TextValue::NotRecorded(why)), _, _)) if why.as_str() != dataset::designs::NOT_NAMED)
+}
+
 fn with_design(named: &mut Option<(Cell, Cell, NameKey)>, design: Option<(Cell, Cell, NameKey)>) {
     let Some(design) = design else { return };
     match named {
@@ -354,6 +358,7 @@ pub struct Ledger {
     told: Scalars,
     keyed: Keyed,
     itemised: HashSet<u64>,
+    unnamed: BTreeSet<u64>,
     known: Kept<u128, ()>,
 }
 
@@ -538,6 +543,7 @@ impl Ledger {
             told: Scalars::default(),
             keyed: Keyed::default(),
             itemised: HashSet::new(),
+            unnamed: BTreeSet::new(),
             known: Kept::new(),
         }
     }
@@ -643,6 +649,27 @@ impl Ledger {
         }
     }
 
+    fn rename(&mut self, at: &Hour<'_>, holders: &Holders) {
+        for id in std::mem::take(&mut self.unnamed) {
+            let Some(variants) = self.contracts.get(&id).and_then(|contract| contract.contracted.clone()) else { continue };
+            let mut named = None;
+            let mut seen: Vec<u64> = Vec::new();
+            for (variant, _) in variants {
+                if !seen.contains(&variant) {
+                    seen.push(variant);
+                    let design = self.design(at, holders, variant);
+                    with_design(&mut named, Some(design));
+                }
+            }
+            if unread(named.as_ref()) {
+                self.unnamed.insert(id);
+            } else if let Some(contract) = self.contracts.get_mut(&id) {
+                contract.named = named;
+                contract.touched = true;
+            }
+        }
+    }
+
     fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Cell, Cell, NameKey) {
         let (design, key) = self.designs.design_keyed(at, holders, variant);
         (design.name_cell(), design.art_cell(), key)
@@ -674,6 +701,9 @@ impl Ledger {
         }
         let id = self.next;
         self.next += 1;
+        if unread(named.as_ref()) {
+            self.unnamed.insert(id);
+        }
         let pending_countries = [seller_slot, buyer_slot].into_iter().flatten().collect();
         let contract = Contract {
             born: at.hour,
@@ -975,6 +1005,7 @@ impl Stream for Ledger {
             }
         }
         self.read_terms(at, holders, &terms);
+        self.rename(at, holders);
         if terms.complete()
             && let Some(seam) = self.joined.take()
         {

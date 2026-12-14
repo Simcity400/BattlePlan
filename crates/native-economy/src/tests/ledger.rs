@@ -266,6 +266,32 @@ fn a_contract_or_request_open_when_the_session_starts_is_read_whole_from_its_ter
     assert_eq!(named(&want.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"));
 }
 
+#[test]
+fn a_contract_first_seen_while_designs_are_unavailable_is_named_at_the_next_complete_hour() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(0));
+        snapshot(synthetic, TableId::CountryLinks, &links());
+        snapshot(synthetic, TableId::LexicalTokens, &lexical());
+        snapshot(synthetic, TableId::CountryAppearance, &appearance());
+        if hour == 1 {
+            dataset::testing::unavailable::<replay_data::rows::VariantDefinitionRow>(synthetic, TableId::VariantDefinitions);
+        } else {
+            snapshot(synthetic, TableId::VariantDefinitions, &variants(0));
+        }
+        let live = if hour >= 1 { vec![terms(KRR, SALE, 1, MNN, &[(SUFFIXED, 500_000)], &[])] } else { Vec::new() };
+        snapshot(synthetic, TableId::MarketContractTerms, &live);
+        let h = i32::try_from(hour).unwrap();
+        let events = if hour == 1 { vec![event(1, h, SALE, KRR, MNN, 11)] } else { Vec::new() };
+        snapshot(synthetic, TableId::MarketEvents, &events);
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 4)], span: Span::new(0, 4).unwrap(), witnessed: Default::default() };
+    let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
+    let page = baked.page(3, all());
+    let sale = page.rows.iter().map(|row| &row.occurrence).find(|o| named(&o.cells[ledger::STATUS]) == Some(ledger::CONTRACT_STARTED)).expect("the contract");
+    assert_eq!(named(&sale.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"), "designs unavailable the hour the contract began are read again the next hour, never left unnamed: {:?}", sale.cells[ledger::EQUIPMENT]);
+}
+
 fn withdrawn_within_the_hour(copied: bool) -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &tag_names());
