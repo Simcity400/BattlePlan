@@ -639,7 +639,7 @@ fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readou
     Some(Readout { rect: body, figure, said, spoken, stamp: Stamp::fresh() })
 }
 
-fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
+pub(crate) fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
     let Some(trace) = model.trace(key) else { return false };
     let held = trace.scaled(Scale::Linear).range(lo.max(0.0) as u64, (hi.max(0.0) as u64).saturating_add(1), 0);
     held.has_value() && (held.drawn_min() != 0.0 || held.drawn_max() != 0.0)
@@ -657,7 +657,7 @@ fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_cor
         return;
     }
     let forms = widget_core::format::set_forms(&values, format);
-    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
+    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared_nearest(v, format, form).ok())).collect() };
     let widest = |texts: &[Option<String>]| texts.iter().zip(labels.iter()).filter_map(|(t, l)| t.as_ref().map(|t| cx.text.width(t, &cx.ty(font(l))))).fold(0.0f32, f32::max);
     let reach = labels.iter().filter_map(|l| valued(l.reading.clone(), Scale::Linear)).fold((0.0f64, 0.0f64), |(lo, hi), (_, v)| (lo.min(f64::from(v)), hi.max(f64::from(v))));
     let room = widest_value(&value_texts(Form::Lines, format, reach), cx);

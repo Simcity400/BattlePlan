@@ -135,7 +135,6 @@ impl Said<'_> {
 pub enum Rank {
     At(i64),
     Tied(i64),
-    Withheld(Arc<str>),
 }
 
 pub struct Facts<'a> {
@@ -235,12 +234,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &BarsSpec, i: usize) -> Fact
         Form::Net => Shape::Net { value: required(cols.value, &INTEGER), inflow: held(t, i, cols.inflow), outflow: held(t, i, cols.outflow), caption: text_at(t, i, cols.caption) },
     };
     let readout = Said { primary: text_at(t, i, cols.readout), note: text_at(t, i, cols.note), shortfall: text_at(t, i, cols.shortfall) };
-    let rank = match (cell(t, i, cols.rank).int(), &spec.unranked) {
-        (Some(n), _) if tied(t, cols, i) => Some(Rank::Tied(n)),
-        (Some(n), _) => Some(Rank::At(n)),
-        (None, Some(why)) if spec.ranks => Some(Rank::Withheld(why.clone())),
-        _ => None,
-    };
+    let rank = cell(t, i, cols.rank).int().map(|n| if tied(t, cols, i) { Rank::Tied(n) } else { Rank::At(n) });
     let unsplit = spec.unsplit.as_ref().filter(|_| matches!(form, Form::Shares | Form::Stacked | Form::Race)).and_then(|w| Reason::new(w.clone()).ok());
     Facts { unsplit, name: cell(t, i, cols.name).text(), rank, art: None, opp_art: None, shape, withheld, readout }
 }
@@ -418,7 +412,6 @@ impl Facts<'_> {
         match &self.rank {
             Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(n.to_string())))),
             Some(Rank::Tied(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(format!("={n}"))))),
-            Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotRecorded(Reason::from(why.to_string()))))),
             None => {}
         }
         rows

@@ -854,6 +854,19 @@ pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<S
     Ok(if shared.padded { padded(text, usize::from(decimals)) } else { text })
 }
 
+pub fn format_shared_nearest(value: Fixed, format: &Format, shared: &Shared) -> Result<String, FormatError> {
+    let decimals = shared.decimals.unwrap_or(0);
+    if decimals == 0 || value.is_zero() || matches!(format, Format::Progress | Format::Date | Format::ClockSeconds) {
+        return format_shared(value, format, shared);
+    }
+    let exp = u32::try_from(shared.tier.filter(|_| shared.compact).map_or(0, |(exp, _)| exp)).map_err(|_| FormatError::Overflow)?;
+    let whole = 10_i128.checked_pow(u32::from(value.scale()) + exp).ok_or(FormatError::Overflow)?;
+    let scaled = value.units().checked_mul(10_i128.checked_pow(u32::from(decimals)).ok_or(FormatError::Overflow)?).ok_or(FormatError::Overflow)?;
+    let rounded = scaled.unsigned_abs().checked_add(whole.unsigned_abs() / 2).ok_or(FormatError::Overflow)? / whole.unsigned_abs();
+    let rounded = i128::try_from(rounded).map_err(|_| FormatError::Overflow)?.checked_mul(10_i128.pow(exp)).ok_or(FormatError::Overflow)? * scaled.signum();
+    format_shared(Fixed::new(rounded, decimals).map_err(|_| FormatError::Overflow)?, format, shared)
+}
+
 pub fn listed(names: &[String]) -> Option<String> {
     match names {
         [] => None,

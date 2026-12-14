@@ -226,7 +226,7 @@ fn triple(text: &str, what: &str) -> Result<[f32; 3], Failure> {
     }
 }
 
-fn size_of(text: &str) -> Result<[u32; 2], Failure> {
+pub(super) fn size_of(text: &str) -> Result<[u32; 2], Failure> {
     let (w, h) = text.split_once('x').ok_or_else(|| Failure::usage("args.invalid", format!("A size is WxH, not {text:?}.")))?;
     match (w.parse::<u32>(), h.parse::<u32>()) {
         (Ok(w), Ok(h)) if w > 0 && h > 0 && w <= 7680 && h <= 4320 => Ok([w, h]),
@@ -247,7 +247,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn crop(shot: &app_capture::Shot, region: [f32; 4], ppp: f32) -> Result<app_capture::Shot, Failure> {
+pub(super) fn crop(shot: &app_capture::Shot, region: [f32; 4], ppp: f32) -> Result<app_capture::Shot, Failure> {
     if !region.iter().all(|v| v.is_finite()) {
         return Err(Failure::usage("region.invalid", "The region needs finite coordinates."));
     }
@@ -351,7 +351,7 @@ impl<F: Frames> Operator<F> {
         [w as f32 / scale, h as f32 / scale]
     }
 
-    fn turn(&mut self, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), Failure> {
+    pub(super) fn turn(&mut self, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), Failure> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(super::cancelled());
         }
@@ -365,7 +365,7 @@ impl<F: Frames> Operator<F> {
         Ok(())
     }
 
-    fn pictured(&self) -> (bool, Vec<Value>) {
+    pub(super) fn pictured(&self) -> (bool, Vec<Value>) {
         let shell = self.frames.view();
         if shell.app.campaigns().shown().is_none() {
             return (true, Vec::new());
@@ -419,7 +419,7 @@ impl<F: Frames> Operator<F> {
         }
     }
 
-    fn breathe(&self) {
+    pub(super) fn breathe(&self) {
         if !self.frames.window() {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -787,7 +787,7 @@ impl<F: Frames> Operator<F> {
         json!({ "title": tip.title, "at": tip.hour.map(data::time), "rows": rows, "reasons": reasons.into_json() })
     }
 
-    fn opened_role(&mut self, path: &PathBuf, deadline: Instant) -> Result<app_state::session::Role, Failure> {
+    pub(super) fn opened_role(&mut self, path: &PathBuf, deadline: Instant) -> Result<app_state::session::Role, Failure> {
         use app_state::session::Campaign;
         let interrupted = || Failure::failed("recording.unreadable", format!("Opening {} was interrupted.", path.display()));
         let role = self.frames.view().app.campaigns().holding(path).ok_or_else(interrupted)?;
@@ -1201,6 +1201,7 @@ impl<F: Frames> App for Operator<F> {
                 })
             }
             "app wait" => self.wait(request),
+            "dev widgets-job" => super::widgets::job::run(self, request),
             _ => self.act(request),
         };
         if result.as_ref().is_ok_and(|value| name == "app ui" || value.get("ui").is_some()) {

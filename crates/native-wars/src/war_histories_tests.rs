@@ -393,7 +393,12 @@ fn the_wars_timeline_shows_each_war_with_its_sides_dates_and_capitulations_colou
     assert!(at(&viewed, "war:10.0:0:c:Y04") < at(&viewed, "war:10.0:0:c:Y00"), "the chosen country leads its side in each war it fights");
     assert!(viewed.lanes.position(&RowKey::from("war:30.0")).is_none(), "and only the wars it fights are listed, the rule War Contribution follows");
     let unfought = project(&GANTT, vec![("country".to_owned(), OptionValue::Country(Some(Arc::from("ZQQ"))))]);
-    assert_eq!((unfought.lanes.len(), unfought.spec.0.empty.as_str().to_owned()), (0, "No Wars Yet".to_owned()), "a country that fought no war lists none");
+    let player = views::series::Labels::of(&Beside::new(GANTT.beside(), &sides)).who(0).0.text().map(|name| name.as_str().to_owned()).expect("the player's country is named");
+    assert_eq!(
+        (unfought.lanes.len(), unfought.spec.0.empty.as_str().to_owned(), unfought.spec.0.why.as_deref().map(str::to_owned)),
+        (0, widget_data::body::STATE_NOT_RECORDED.to_owned(), Some(format!("Only the wars {player} has fought are recorded."))),
+        "the recording follows only the player's country's wars, so another country outside them has its wars not recorded, never \"no war\""
+    );
 
     let countries = project(&COUNTRIES, Vec::new());
     assert_eq!(lane_text(&countries, "country:c:Y00", L::Sub).as_deref(), Some("2 Wars Ongoing"), "the war fought across the gap and the later war of the same name");

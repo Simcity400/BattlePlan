@@ -68,6 +68,13 @@ fn fraction(bar: Option<&Value>, value: Option<&Value>, kind: Kind, scale: Optio
     Some(((v / max) as f32).clamp(0.0, 1.0))
 }
 
+fn progress_fill(bar: Option<&Value>, value: Option<&Value>) -> Option<f32> {
+    match bar {
+        Some(bar) => bar.measured().map(|x| (x.approx_f64() as f32).clamp(0.0, 1.0)),
+        None => value?.measured().map(|points| ((points.approx_f64() / 100.0) as f32).clamp(0.0, 1.0)),
+    }
+}
+
 impl CellCx<'_, '_> {
     fn mid(&self) -> f32 {
         f32::midpoint(self.height, 0.0)
@@ -286,6 +293,13 @@ impl CellCx<'_, '_> {
         }
         fraction(nf.bar, nf.value.value(), nm.look(nc).kind, scale).unwrap_or(now)
     }
+
+    fn later_progress(&self, now: f32) -> f32 {
+        let Some((nm, nr, nc, _)) = self.next else { return now };
+        let next = facts::compose(nm, nr, nc, None);
+        let Shape::Figure(nf) = &next.shape else { return now };
+        progress_fill(nf.bar, nf.value.value()).unwrap_or(now)
+    }
 }
 
 fn spoken(cc: &CellCx<'_, '_>, printed: String, facts: &CellFacts<'_>) -> Spoken {
@@ -436,12 +450,12 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         head = format!("{p} ");
     }
     let progress = crate::fit::progress(cc.model, cc.column);
-    if progress && let Some(fill) = measured.map(|m| (m.approx_f64() as f32).clamp(0.0, 1.0)) {
+    if progress && let Some(fill) = progress_fill(f.bar, f.value.value()) {
         let figure = cc.cx.text.width(&v.drawn, &cc.cx.ty(cc.figure_font()));
         let tw = st.track_width.min(right_edge - left - figure - st.bar_gap);
         if tw >= st.track_min_width {
             let colour = if f.alert { cc.ink(st.negative_mark) } else { cc.fill_tone(cc.model.look(cc.column).tone) };
-            let later = cc.later(fill, true);
+            let later = cc.later_progress(fill);
             cc.track(left, tw.floor(), fill, later, colour);
         } else {
             cc.partial = true;

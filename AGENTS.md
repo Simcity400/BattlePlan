@@ -56,7 +56,7 @@ The commonest defect here is a change that works on the tested path and is missi
 - Test behaviour that can break: format readers and writers, recovery, parsing of game and mod files, and the logic a bug fix changed. Leave out what the types already guarantee and tests that mirror the implementation.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
 - A logic, data or format bug gets a failing test before the fix; a recording bug, a failing `recorder-oracle-*` case; a purely visual bug, before/after captures and no test. Flaky tests are fixed, not retried.
-- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs; goldens stay the tests.
+- Check visual changes with `python tools/dev.py shot` (`--help`): fast `dev-app` rebuilds in seconds, headless PNGs.
 - A user-visible UI change gets one pass in the running app (`python tools/dev.py app`, `dev-app`, not `--release`) after integrating. Subagents never open the window.
 - One agent runs the game at a time. Load straight into a save (`-ContinueLastSave`), never through the main menu unless you need a new save.
 

@@ -989,6 +989,14 @@ fn a_set_shown_together_is_whole_while_it_fits_else_compact_at_one_scale_with_sh
     assert_eq!(compact(&[54_887.0, 4_870.0], &Format::Integer), ["54.8K", "4.8K"], "never 54,887 beside 4.87K");
     assert_eq!(compact(&[1_000.0, 1_000.0, 2_500.0], &Format::Integer), ["1.0K", "1.0K", "2.5K"], "a compact set shows only the decimals some figure needs");
     assert_eq!(compact(&[1_000.0, 3_000.0], &Format::Integer), ["1K", "3K"], "and none when every figure is round");
+    let near = |values: &[f64], format: &Format| -> Vec<String> {
+        let fixed: Vec<Fixed> = values.iter().map(|x| f(*x)).collect();
+        let forms = set_forms(&fixed, format);
+        let first = forms.iter().position(Shared::compacted).unwrap_or(0);
+        fixed.iter().map(|v| format_shared_nearest(*v, format, &forms[first]).unwrap()).collect()
+    };
+    assert_eq!(near(&[11_677.0, 4_295.0, 15_681.0], &Format::Integer), ["11.7K", "4.3K", "15.7K"], "end labels round each figure from its value at the set's decimals, half away from zero");
+    assert_eq!(near(&[1_500.0, -2_255.0], &Format::Number(number(0).signed())), ["+1.50K", "\u{2212}2.26K"], "a negative figure rounds away from zero too");
     assert_eq!(compact(&[1_500.0, -2_250.0, 0.0], &Format::Number(number(0).signed())), ["+1.50K", "\u{2212}2.25K", "0"], "signs survive and a zero stays 0");
     let fixed: Vec<Fixed> = [13_400.0, 181.0].iter().map(|x| f(*x)).collect();
     let forms = set_forms(&fixed, &Format::Integer);
