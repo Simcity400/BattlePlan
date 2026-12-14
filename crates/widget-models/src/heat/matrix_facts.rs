@@ -368,7 +368,7 @@ impl Tally {
             (Range::Data, Ramp::Diverging, None) => (unknown(), unknown()),
         };
         let seen = Seen { missing: self.missing > 0, partial: self.partial > 0, not_applicable: self.not_applicable > 0, ..Seen::default() };
-        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp }, seen, words: self.words.keys().cloned().collect(), none: self.none > 0 }
+        Census { span: Span { low, high, midpoint: scale.midpoint, ramp: scale.ramp, reversed: scale.reversed }, seen, words: self.words.keys().cloned().collect(), none: self.none > 0 }
     }
 }
 

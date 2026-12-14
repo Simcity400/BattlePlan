@@ -301,7 +301,7 @@ impl Fold for RegionTemperatures {
 }
 
 fn scale() -> Scale {
-    Scale::diverging(Format::Number(NumberFormat::new(1).signed())).around(Fixed::ZERO).unit(UNIT)
+    Scale::diverging(Format::Number(NumberFormat::new(1).signed())).around(Fixed::ZERO).unit(UNIT).reversed()
 }
 
 pub const LOOK: LanesLook = LanesLook { tiles: Tiles::Level(scale), decimals: DECIMALS, names: &WEATHER_TEMPERATURE };

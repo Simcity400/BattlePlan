@@ -128,7 +128,7 @@ impl TileFacts<'_> {
 
     pub fn reading(&self, label: &str, legend: &Legend, hidden: &[Arc<str>]) -> TipRow {
         match &self.said {
-            Said::Figure(f) => TipRow::of(label, f.text()),
+            Said::Figure(f) => TipRow::of(label, &exact_where_cut(f.text())),
             Said::Category(category, key) => {
                 let mut row = TipRow::new(label, TipValue::Text(category.map_or(*key, |c| &c.label).to_owned()));
                 row.swatch = legend.category_swatch(key);
@@ -403,4 +403,12 @@ pub fn census(m: &LanesModel, index: &Index) -> Census {
     }
     let values: Vec<&Value> = values.into_iter().filter(|v| !idle(v)).collect();
     Census { span: Span::of(&spec.scale, values), seen, levels, idle: idle_seen, first }
+}
+
+pub(crate) fn exact_where_cut(text: &Formatted) -> std::borrow::Cow<'_, Formatted> {
+    if text.unabbreviated.contains('<') && !text.exact.is_empty() {
+        std::borrow::Cow::Owned(Formatted { unabbreviated: text.exact.clone(), ..text.clone() })
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }

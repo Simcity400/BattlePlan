@@ -1600,3 +1600,13 @@ fn a_lane_name_column_grows_to_its_longest_name_before_the_plot_shrinks_below_it
         assert!(plot >= least - 1.0 || d.layout.geo.stacked, "at {w} px the plot keeps its least width: {plot}");
     }
 }
+
+#[test]
+fn a_reading_the_shown_decimals_would_cut_to_a_bound_prints_its_exact_figure_in_the_hover() {
+    let format = widget_core::Format::Number(widget_core::NumberFormat::new(1).signed());
+    let tiny = widget_core::fact::printed(&Value::known(Fixed::new(-4_000, 5).unwrap()), &format);
+    assert!(tiny.unabbreviated.contains('<'), "one decimal cuts it to a bound: {}", tiny.unabbreviated);
+    assert_eq!(crate::lanes::facts::exact_where_cut(&tiny).unabbreviated, format!("{}0.04", widget_core::format::MINUS));
+    let plain = widget_core::fact::printed(&Value::known(Fixed::new(-122_831, 5).unwrap()), &format);
+    assert_eq!(crate::lanes::facts::exact_where_cut(&plain).unabbreviated, plain.unabbreviated, "a reading the shown decimals hold keeps its shown form");
+}
