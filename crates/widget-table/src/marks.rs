@@ -8,7 +8,7 @@ use widget_core::out::{Eased, Moving, Out, Ranked};
 use widget_core::paint::{band, drawn_stamp, focus_ring, hatch, rank_cues, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
-use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
+use crate::layout::{CELL, GAP, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
 use crate::model::TableModel;
 
 fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
@@ -210,7 +210,11 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             });
         }
         out.b.set_slot(slots[i]);
-        out.group(base.child("group"), drawn_stamp((p.stamp, rect_bits(fixed), rect_bits(moving))), |out| row(p, base, fixed, moving, cx, out));
+        let gap: Vec<_> = p.marks.iter().filter_map(|(tag, m)| match m {
+            Mark::Rule { rect, role } if *tag == GAP => Some((rect_bits(*rect), *role)),
+            _ => None,
+        }).collect();
+        out.group(base.child("group"), drawn_stamp((p.stamp, rect_bits(fixed), rect_bits(moving), gap)), |out| row(p, base, fixed, moving, cx, out));
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
             let x = l.panes[p.pane].x + crate::fit::rank_right(cx) + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);

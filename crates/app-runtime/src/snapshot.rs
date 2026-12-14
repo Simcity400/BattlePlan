@@ -159,6 +159,27 @@ pub fn snapshot(shell: &Shell) -> Value {
         },
         "accessibility": accessibility,
     });
+    out["exportPreview"] = match app.export().state() {
+        app_state::export::Exporting::Configuring { job, preview, .. } => {
+            let state = match preview {
+                app_state::export::Preview::Stale => "stale",
+                app_state::export::Preview::Rendering(_) => "rendering",
+                app_state::export::Preview::RenderingWhole(_) => "rendering-whole",
+                app_state::export::Preview::Shown => "shown",
+                app_state::export::Preview::Whole => "whole",
+                app_state::export::Preview::Failed(_) => "failed",
+            };
+            let (shown_hour, generation) = shell.export_preview_shown().map_or((None, None), |(hour, generation)| (Some(hour), Some(generation)));
+            json!({
+                "previewHour": job.preview_hour(),
+                "shownHour": shown_hour,
+                "generation": generation,
+                "state": state,
+                "renderMs": shell.export_preview_render_ms(),
+            })
+        }
+        _ => Value::Null,
+    };
     out["nextDue"] = json!(shell.next_due());
     out["presses"] = json!(shell.presses);
     out

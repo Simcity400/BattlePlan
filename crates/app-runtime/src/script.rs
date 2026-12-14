@@ -77,6 +77,7 @@ pub enum Step {
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64, #[serde(default)] hover: Vec<[f32; 2]> },
     StartupReport { name: String },
+    ExportScrub { name: String, at: Vec<f64>, #[serde(default)] drag_steps: u32, seconds: f64 },
     Catalogue(PathBuf),
 }
 
@@ -142,6 +143,7 @@ pub enum Measure {
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64, hover: Vec<[f32; 2]> },
     StartupReport { name: String },
+    ExportScrub { name: String, at: Vec<f64>, drag_steps: u32, seconds: f64 },
     Catalogue(PathBuf),
 }
 
@@ -281,6 +283,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Drag { name, sweeps, seconds } => Action::Measure(Measure::Drag { name, sweeps, seconds }),
         Step::Play { name, speeds, from, seconds, hover } => Action::Measure(Measure::Play { name, speeds, from, seconds, hover }),
         Step::StartupReport { name } => Action::Measure(Measure::StartupReport { name }),
+        Step::ExportScrub { name, at, drag_steps, seconds } => Action::Measure(Measure::ExportScrub { name, at, drag_steps, seconds }),
         Step::Catalogue(path) => Action::Measure(Measure::Catalogue(path)),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {

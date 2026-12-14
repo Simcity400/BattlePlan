@@ -19,7 +19,7 @@ use video_export::readiness::{Readiness, Waiting};
 use video_export::schedule::frame_plan::{
     CoverageScope, FramePlan, HourWindow, ParticipantBinding, ParticipantTime, PinSpec, PlacementKey, PlannedFrame, PreviewTarget, RangeSpec, SourceTrack, StillPlanRequest, TrackId, ValidationProfile, VideoPlanRequest, ViewWindowPolicy,
 };
-use video_export::schedule::{FrameKind, ScheduleRequest};
+use video_export::schedule::ScheduleRequest;
 use video_export::{mp4_boxes, BackendChoice, ColorSignal, EncodeRequest, EncoderControl, FrameKey, FrameKeyKind, VideoConfig, Work, WorkerCommand};
 
 use crate::art::{Art, Done as ArtDone, Loader, Set};
@@ -38,7 +38,7 @@ mod limit;
 mod map;
 mod stamp;
 
-pub use previews::{Preview, Previews};
+pub use previews::{Preview, PreviewDone, PreviewTask, PreviewWorker, Previews};
 pub use map::{MAP, MAP_STALLED, QUIET_TURNS};
 
 pub use app_base::export_meta::{CANCELLED, CROP_MAP_ONLY, NO_AUDIO_SOURCE, NO_MAP_AUDIO, grid, refused};
@@ -768,6 +768,10 @@ struct Painter {
 
 impl Painter {
     fn new(run: &Run<'_>, plan: &FramePlan) -> Result<Self, String> {
+        Self::new_with_usage(run, plan, wgpu::TextureUsages::empty())
+    }
+
+    fn new_with_usage(run: &Run<'_>, plan: &FramePlan, usage: wgpu::TextureUsages) -> Result<Self, String> {
         let (subject, left) = match &run.recipe.drawing {
             Drawing::Page { content, rects, scale } => (Subject::Page(Box::new(Page::new(run, content, rects, *scale)?)), false),
             Drawing::Map(composed) => {
@@ -777,7 +781,7 @@ impl Painter {
             }
         };
         let device = run.device;
-        let target = RenderTarget::new(&device.device, run.recipe.size, device.format, wgpu::TextureUsages::empty()).map_err(|error| format!("{error:?}"))?;
+        let target = RenderTarget::new(&device.device, run.recipe.size, device.format, usage).map_err(|error| format!("{error:?}"))?;
         let layout = DrawLayout::screen(run.recipe.size, 1.0).map_err(|error| format!("{error:?}"))?;
         let config = &run.recipe.inputs.job.config;
         let stamp = (config.date_stamp || !plan.axis_gaps().is_empty())
@@ -1142,29 +1146,207 @@ pub fn units_of(reader: &crate::io::Reader, branch: u64, slot: u32, from: i32, t
     follow::units(&frames, branch, &follow::unit_hours(from, to), slot)
 }
 
+pub struct PreviewTexture {
+    pub texture: wgpu::Texture,
+    pub size: [u32; 2],
+    pub hour: i32,
+    pub counts: (u64, f64),
+    pub bands: Vec<app_base::ui_types::Band>,
+}
+
+#[derive(PartialEq)]
+pub(crate) struct PreviewKey {
+    recording: app_state::session::RecordingId,
+    branch: u64,
+    extent: playback_clock::Extent,
+    target: Target,
+    reader_ptr: usize,
+    output: Output,
+    from: i32,
+    to: i32,
+    hours_per_second_bits: u64,
+    skip_gaps: bool,
+    cut_card_bits: u64,
+    width: u32,
+    height: u32,
+    fps: app_state::export::Fps,
+    loop_fps: u32,
+    seam: app_state::export::Seam,
+    framing: Framing,
+    date_stamp: bool,
+    follow_pinned: bool,
+    header: app_state::export::Header,
+    shape: app_state::export::Shape,
+    interface: app_state::export::InterfaceScale,
+    viewport: Option<[u32; 2]>,
+    projection_scale_bits: Option<u32>,
+    drill: Option<app_state::export::Drill>,
+    map_options: app_state::map::ViewerOptions,
+    camera_mode: app_state::export::CameraMode,
+    camera_follow: app_state::export::FollowTarget,
+    camera_country: Option<String>,
+    camera_country_slot: Option<u32>,
+    camera_unit: Option<app_state::export::UnitRef>,
+    camera_zoom_bits: u32,
+    layout: app_state::export::LayoutSpec,
+    theme: Theme,
+    reduced: bool,
+    follow: Follow,
+    player: Option<u32>,
+    role: Option<Role>,
+    campaign: Option<String>,
+    country_colours: Option<views::CountryColours>,
+    placements: Vec<Placement>,
+    game: Option<PathBuf>,
+    user: Option<PathBuf>,
+    map_settings: dashboard_core::protocol::ResolvedMapSettings,
+    backdrop: Option<(String, [u32; 2], usize, u32)>,
+}
+
+impl PreviewKey {
+    pub(crate) fn of(inputs: &Inputs, reader: &Arc<crate::io::Reader>) -> Self {
+        let job = &inputs.job;
+        let config = job.config;
+        let camera = &job.framed.camera;
+        Self {
+            recording: job.recording.clone(),
+            branch: job.branch,
+            extent: job.extent,
+            target: job.target.clone(),
+            reader_ptr: Arc::as_ptr(reader) as usize,
+            output: config.output,
+            from: config.from,
+            to: config.to,
+            hours_per_second_bits: config.hours_per_second.to_bits(),
+            skip_gaps: config.skip_gaps,
+            cut_card_bits: config.cut_card_seconds.to_bits(),
+            width: config.width,
+            height: config.height,
+            fps: config.fps,
+            loop_fps: config.loop_fps,
+            seam: config.seam,
+            framing: config.framing,
+            date_stamp: config.date_stamp,
+            follow_pinned: config.follow_pinned,
+            header: config.header,
+            shape: config.shape,
+            interface: config.interface,
+            viewport: job.framed.viewport,
+            projection_scale_bits: job.framed.projection_scale.map(f32::to_bits),
+            drill: job.framed.drill.clone(),
+            map_options: (*job.framed.map).clone(),
+            camera_mode: camera.mode,
+            camera_follow: camera.follow,
+            camera_country: camera.country.clone(),
+            camera_country_slot: camera.country_slot,
+            camera_unit: camera.unit,
+            camera_zoom_bits: camera.zoom.to_bits(),
+            layout: (*job.framed.layout).clone(),
+            theme: inputs.theme.clone(),
+            reduced: inputs.reduced,
+            follow: inputs.follow.clone(),
+            player: inputs.player,
+            role: inputs.role,
+            campaign: inputs.campaign.clone(),
+            country_colours: inputs.country_colours.clone(),
+            placements: inputs.placements.clone(),
+            game: inputs.game.clone(),
+            user: inputs.user.clone(),
+            map_settings: inputs.map.clone(),
+            backdrop: inputs.backdrop.as_ref().map(|b| (b.name.clone(), b.size, b.rgba.as_ptr() as usize, b.veil.to_bits())),
+        }
+    }
+}
+
+pub(crate) struct PreviewSession {
+    key: PreviewKey,
+    recipe: Recipe,
+    plan: FramePlan,
+    painter: Painter,
+    swap: RenderTarget,
+    reader: Arc<crate::io::Reader>,
+    device: Device,
+    text: Arc<TextSystem>,
+    art: Option<Arc<dyn Loader>>,
+    published: Arc<Published>,
+    counts: (u64, f64),
+    output_seconds: f64,
+}
+
+impl PreviewSession {
+    #[expect(clippy::too_many_arguments, reason = "preview session keeps the persistent export painter inputs for instant scrubbing")]
+    pub(crate) fn new(
+        key: PreviewKey,
+        inputs: Inputs,
+        reader: Arc<crate::io::Reader>,
+        device: Device,
+        text: Arc<TextSystem>,
+        art: Option<Arc<dyn Loader>>,
+        published: Arc<Published>,
+        control: &Control,
+        work: Work,
+    ) -> Result<Self, String> {
+        let recipe = freeze(inputs, &reader)?;
+        let frame_plan = plan(&recipe, &reader)?;
+        let summary = output_summary(&recipe.inputs.job.config, &frame_plan);
+        let counts = (summary.total_frames, summary.output_seconds);
+        let output_seconds = match &recipe.media {
+            Media::Loop { schedule, .. } | Media::Video { schedule, .. } => f64::from(schedule.to_hour - schedule.from_hour) / schedule.hours_per_second.max(f64::MIN_POSITIVE),
+            Media::Picture { .. } => 0.0,
+        };
+        let run = Run { recipe: &recipe, reader: &reader, device: &device, text: Arc::clone(&text), art: art.clone(), published: &published, worker: None, control, work };
+        let painter = Painter::new_with_usage(&run, &frame_plan, wgpu::TextureUsages::TEXTURE_BINDING)?;
+        let swap = RenderTarget::new(&device.device, recipe.size, device.format, wgpu::TextureUsages::TEXTURE_BINDING).map_err(|error| format!("{error:?}"))?;
+        Ok(Self { key, recipe, plan: frame_plan, painter, swap, reader, device, text, art, published, counts, output_seconds })
+    }
+
+    pub(crate) fn matches(&self, key: &PreviewKey) -> bool {
+        self.key == *key
+    }
+
+    pub(crate) fn update_dynamic(&mut self, job: &Job) {
+        self.recipe.inputs.job = job.clone();
+        if let Subject::Map(map, _) = &mut self.painter.subject {
+            map.sync_camera(job, self.output_seconds);
+        }
+    }
+
+    pub(crate) fn render(&mut self, hour: i32, work: Work, control: &Control) -> Result<PreviewTexture, String> {
+        let frame = self.plan.preview_frame(PreviewTarget::AxisHour(hour), work).map_err(|error| error.to_string())?;
+        let run = Run {
+            recipe: &self.recipe,
+            reader: &self.reader,
+            device: &self.device,
+            text: Arc::clone(&self.text),
+            art: self.art.clone(),
+            published: &self.published,
+            worker: None,
+            control,
+            work,
+        };
+        self.painter.settle(&frame, &run, &mut Quiet).map_err(|stopped| stopped.why())?;
+        std::mem::swap(&mut self.painter.target, &mut self.swap);
+        self.painter.draw(&self.device, frame.key, None)?;
+        let bands = match &self.painter.subject {
+            Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),
+            Subject::Page(_) => Vec::new(),
+        };
+        Ok(PreviewTexture {
+            texture: self.painter.target.texture().clone(),
+            size: self.recipe.size,
+            hour: frame.key.axis_hour.ok_or(EMPTY)?,
+            counts: self.counts,
+            bands,
+        })
+    }
+}
+
 pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, String> {
     let plan = plan(run.recipe, run.reader)?;
     let mut painter = Painter::new(run, &plan)?;
-    let mut last = None;
-    let first_to_settle = match target {
-        PreviewTarget::AxisHour(hour) if !plan.is_still() && !plan.axis_gaps().is_empty() => {
-            let sample = plan.schedule().preview_frame(hour).frame;
-            if matches!(sample.kind, FrameKind::Recorded { .. }) { 0 } else { sample.frame_index }
-        }
-        _ => 0,
-    };
-    let frames: Box<dyn Iterator<Item = Result<PlannedFrame, video_export::schedule::frame_plan::PlanError>>> =
-        if plan.is_still() { Box::new(plan.still_cursor(run.work).map_err(|error| error.to_string())?) } else { Box::new(plan.preview_cursor(target, run.work).map_err(|error| error.to_string())?) };
-    for frame in frames {
-        let frame = frame.map_err(|error| error.to_string())?;
-        if frame.key.frame_index < first_to_settle {
-            run.control.check().map_err(|stopped| stopped.why())?;
-            continue;
-        }
-        painter.settle(&frame, run, &mut Quiet).map_err(|stopped| stopped.why())?;
-        last = Some(frame.key);
-    }
-    let key = last.ok_or(EMPTY)?;
+    let frame = plan.preview_frame(target, run.work).map_err(|error| error.to_string())?;
+    painter.settle(&frame, run, &mut Quiet).map_err(|stopped| stopped.why())?;
+    let key = frame.key;
     let pixels = rgba(&mut painter, run.device, key, run.control, &mut Quiet).map_err(|stopped| stopped.why())?;
     let bands = match &painter.subject {
         Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),

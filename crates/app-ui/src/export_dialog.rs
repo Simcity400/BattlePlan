@@ -1059,4 +1059,56 @@ mod tests {
         assert_eq!(file_name(&pages, &drilled), format!("{} - Land Spending.mp4", page.label));
         assert_eq!(crumbs(&pages, &Job { target: Target::Map, ..job }), vec![crate::catalogue::MAP_TITLE.to_owned()]);
     }
+
+    #[test]
+    fn dragging_the_preview_scrubber_seeks_while_dragging_and_lands_on_the_last_hour() {
+        let mut app = exporting_app();
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let size = (1920.0, 1080.0);
+        let nodes = settled(&ctx, &kit, &app, size);
+        let slider = nodes.iter().find(|(label, _, role, _)| label == "Preview Date" && *role == egui::accesskit::Role::Slider).and_then(|(_, centre, ..)| *centre).expect("the Preview Date slider");
+        let start = egui::pos2(slider.x - 100.0, slider.y);
+        let mid = egui::pos2(slider.x, slider.y);
+        let end = egui::pos2(slider.x + 100.0, slider.y);
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let sought = |acts: &[Act]| acts.iter().filter_map(|act| match act {
+            Act::App(event) => match event.as_ref() {
+                AppEvent::Export(ExportEvent::Seek(hour)) => Some(*hour),
+                _ => None,
+            },
+            _ => None,
+        }).collect::<Vec<_>>();
+        let (acts_down, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![egui::Event::PointerMoved(start), press(start, true)]);
+        for act in &acts_down {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        let (acts_mid, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![egui::Event::PointerMoved(mid)]);
+        let mid_seeks = sought(&acts_mid);
+        assert!(!mid_seeks.is_empty(), "dragging the preview slider must emit Seek while still dragging, not wait for release");
+        for act in &acts_mid {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        let (acts_end, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![egui::Event::PointerMoved(end)]);
+        let end_seeks = sought(&acts_end);
+        assert!(!end_seeks.is_empty(), "continuing the drag must keep seeking to newer hours");
+        assert!(end_seeks[0] > mid_seeks[0], "dragging forward must advance the preview hour: {} vs {}", end_seeks[0], mid_seeks[0]);
+        for act in &acts_end {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        let expected = job_of(&app).expect("the job").preview_hour();
+        let (acts_up, _) = drawn(&ctx, &kit, &app, &Shown::default(), size, vec![press(end, false)]);
+        for act in &acts_up {
+            if let Act::App(event) = act {
+                app.step((**event).clone());
+            }
+        }
+        assert_eq!(job_of(&app).expect("the job").preview_hour(), expected, "releasing the drag lands on the final hour");
+    }
 }

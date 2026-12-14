@@ -1063,6 +1063,149 @@ impl Session {
         Ok(())
     }
 
+    pub fn export_scrub(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], drag_steps: u32, seconds: f64) -> Result<(), String> {
+        use app_state::export::{ExportEvent, Exporting, Preview};
+        let start = self.begun(shell, &name);
+        let live_before = shell.app.sample().map(|sample| sample.hour());
+        let (from, to, target_kind) = match shell.app.export().state() {
+            Exporting::Configuring { job, .. } => {
+                let kind = match job.target {
+                    app_state::export::Target::Map => "map",
+                    app_state::export::Target::Page(_) => "page",
+                    app_state::export::Target::Widget(..) => "widget",
+                };
+                (job.config.from, job.config.to, kind)
+            }
+            other => return Err(format!("export-scrub needs the export dialog configuring, found {other:?}")),
+        };
+        let preview_settled = |shell: &Shell, target: i32, after_gen: u64| -> Option<(i32, u64)> {
+            let Exporting::Configuring { job, preview: Preview::Shown, .. } = shell.app.export().state() else { return None };
+            if job.preview_hour() != target {
+                return None;
+            }
+            let (shown, generation) = shell.export_preview_shown()?;
+            (generation > after_gen).then_some((shown, generation))
+        };
+        let mut jumps = Vec::new();
+        let mut jump_ms = Vec::new();
+        for &share in at {
+            let hour = hour_at((from, to), share);
+            let before_gen = shell.export_preview_shown().map_or(0, |(_, generation)| generation);
+            let before_shown = shell.export_preview_shown().map(|(shown, _)| shown);
+            let begun = Instant::now();
+            let mut pace = Pace::new();
+            let mut first = Some(vec![AppEvent::Export(ExportEvent::Seek(hour))]);
+            let mut frames = 0u32;
+            let mut done = None;
+            loop {
+                let dt = pace.wait();
+                turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
+                presented(shell)?;
+                frames += 1;
+                let elapsed = round(begun.elapsed().as_secs_f64() * 1000.0);
+                if let Some((shown, _)) = preview_settled(shell, hour, before_gen) {
+                    done = Some((elapsed, shown));
+                    break;
+                }
+                if elapsed > seconds * 1000.0 {
+                    break;
+                }
+            }
+            jump_ms.push(done.map(|(ms, _)| ms));
+            jumps.push(json!({
+                "share": share,
+                "targetHour": hour,
+                "beforeShownHour": before_shown,
+                "shownHour": done.map(|(_, shown)| shown),
+                "wallMs": done.map(|(ms, _)| ms),
+                "renderMs": done.and_then(|_| shell.export_preview_render_ms().map(round)),
+                "frames": frames,
+                "timedOut": done.is_none(),
+            }));
+        }
+        let mut drag_report = Value::Null;
+        if drag_steps > 0 {
+            let slider = shell
+                .chrome
+                .tree()
+                .iter()
+                .find(|node| node.label.as_deref() == Some("Preview Date"))
+                .and_then(|node| node.bounds)
+                .ok_or_else(|| "export-scrub could not find the Preview Date slider".to_owned())?;
+            let (x0, x1, y) = (slider.min.x + 12.0, slider.max.x - 12.0, slider.center().y);
+            let mut pace = Pace::new();
+            let mut seen_preview_hours = Vec::new();
+            let mut seen_shown_hours = Vec::new();
+            let mut drag_frame_ms = Vec::new();
+            let start_pos = egui::pos2(x0, y);
+            turn(shell, 0.0, Vec::new(), crate::script::down(start_pos))?;
+            presented(shell)?;
+            for step in 1..=drag_steps {
+                let dt = pace.wait();
+                let x = x0 + (x1 - x0) * (step as f32 / drag_steps as f32);
+                let frame_start = Instant::now();
+                turn(shell, dt, Vec::new(), vec![egui::Event::PointerMoved(egui::pos2(x, y))])?;
+                presented(shell)?;
+                drag_frame_ms.push(frame_start.elapsed().as_secs_f64() * 1000.0);
+                if let Exporting::Configuring { job, .. } = shell.app.export().state() {
+                    let h = job.preview_hour();
+                    if seen_preview_hours.last() != Some(&h) {
+                        seen_preview_hours.push(h);
+                    }
+                }
+                if let Some((shown, _)) = shell.export_preview_shown()
+                    && seen_shown_hours.last() != Some(&shown)
+                {
+                    seen_shown_hours.push(shown);
+                }
+            }
+            let up_started = Instant::now();
+            let mut up_first = Some(crate::script::up(egui::pos2(x1, y)));
+            let mut settle_ms = None;
+            let mut final_target = None;
+            let mut final_shown = None;
+            loop {
+                let dt = pace.wait();
+                turn(shell, dt, Vec::new(), up_first.take().unwrap_or_default())?;
+                presented(shell)?;
+                let elapsed = round(up_started.elapsed().as_secs_f64() * 1000.0);
+                if let Exporting::Configuring { job, preview, .. } = shell.app.export().state() {
+                    final_target = Some(job.preview_hour());
+                    final_shown = shell.export_preview_shown().map(|(shown, _)| shown);
+                    if *preview == Preview::Shown && final_shown.is_some() {
+                        settle_ms = Some(elapsed);
+                        break;
+                    }
+                }
+                if elapsed > seconds * 1000.0 {
+                    break;
+                }
+            }
+            drag_report = json!({
+                "steps": drag_steps,
+                "distinctPreviewHoursDuringDrag": seen_preview_hours.len(),
+                "distinctShownHoursDuringDrag": seen_shown_hours.len(),
+                "finalTargetHour": final_target,
+                "finalShownHour": final_shown,
+                "settleAfterUpMs": settle_ms,
+                "frameMs": spread(&mut drag_frame_ms),
+            });
+        }
+        let live_after = shell.app.sample().map(|sample| sample.hour());
+        let entry = json!({
+            "target": target_kind,
+            "extent": [from, to],
+            "jumpsSummary": summary(&jump_ms),
+            "jumps": jumps,
+            "drag": drag_report,
+            "livePlayheadBefore": live_before,
+            "livePlayheadAfter": live_after,
+            "livePlayheadUnchanged": live_before == live_after,
+        });
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
+
     pub fn print(&self, shell: &Shell) -> Result<(), String> {
         if self.report.is_empty() {
             return Ok(());

@@ -53,6 +53,7 @@ pub struct Resolver {
     pub columns: &'static [&'static str],
     pub resolve: Resolve,
     pub pure: bool,
+    pub varies: bool,
 }
 
 pub type Hides = fn(&Facts, &NameKey) -> bool;
@@ -179,11 +180,15 @@ const fn hiding(naming: Naming, hides: Hides) -> Naming {
 }
 
 const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
-    Naming { resolver: Some(Resolver { key, columns, resolve, pure: true }), ..naming }
+    Naming { resolver: Some(Resolver { key, columns, resolve, pure: true, varies: false }), ..naming }
+}
+
+const fn row_resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
+    Naming { resolver: Some(Resolver { key, columns, resolve, pure: false, varies: false }), ..naming }
 }
 
 const fn varying(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
-    Naming { resolver: Some(Resolver { key, columns, resolve, pure: false }), ..naming }
+    Naming { resolver: Some(Resolver { key, columns, resolve, pure: false, varies: true }), ..naming }
 }
 
 const fn with_children(naming: Naming, columns: ChildColumns, resolve: ResolveChild) -> Naming {
@@ -211,7 +216,7 @@ pub const NAMINGS: &[Naming] = &[
         &["label", dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
         native_wars::war_history::named,
     ),
-    varying(naming("wars.faction-names", None, FACTION_NAME), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
+    row_resolved(naming("wars.faction-names", None, FACTION_NAME), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
     varying(naming("wars.faction-rules", None, FACTION_RULE), Some(dataset::NAME.key), &[dataset::NAME.key, "subtitle"], native_wars::faction_rules::named),
     resolved(naming("land.leader-choices", None, LEADER), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_choices::named),
     varying(
@@ -768,5 +773,14 @@ mod tests {
         assert!(vacant("D07#1", 10, &identities));
         assert!(!vacant("D07#2", 10, &identities));
         assert!(!vacant("D07#1@8", 10, &identities));
+    }
+
+    #[test]
+    fn faction_names_does_not_vary_with_identities_while_keeping_row_isolation() {
+        let naming = super::naming_of("wars.faction-names").expect("wars.faction-names has a naming");
+        let resolver = naming.resolver.expect("wars.faction-names resolves its name");
+        assert!(naming.country.is_none());
+        assert!(!resolver.varies, "faction names do not depend on country identities or the asked hour");
+        assert!(!resolver.pure, "faction fallback names depend on the row's faction id, so raw keys are not shared across rows");
     }
 }
