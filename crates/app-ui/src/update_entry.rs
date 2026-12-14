@@ -102,7 +102,13 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     let shown = of(app.update().state());
     let availability = if shown.step.is_some() { chrome_controls::Availability::Open } else { chrome_controls::Availability::Held(shown.tip()) };
     let button = ui.put(at, |ui: &mut egui::Ui| chrome_controls::update::sidebar_button(ui, c, &kit.tokens, shown.glyph, &shown.name, availability));
-    let button = kit_ui::on_hover_tooltip(button, kit, shown.tip(), false);
+    let notes = app.update().release_notes();
+    let button = if !shown.failed && matches!(shown.step, Some(Step::Download | Step::Restart)) && !notes.is_empty() {
+        release_popover(&button, notes);
+        button
+    } else {
+        kit_ui::on_hover_tooltip(button, kit, shown.tip(), false)
+    };
     let marks = chrome_controls::update::marks(c, &kit.frame, &kit.tokens, button.rect, shown.glyph, shown.failed, ui.input(|input| input.time), kit.reduced);
     ui.painter().extend(marks.shapes);
     if let Some((rect, icon, ink)) = marks.badge {
@@ -116,6 +122,87 @@ pub fn draw(ui: &mut egui::Ui, kit: &Kit, at: egui::Rect, app: &App, acts: &mut 
     {
         acts.push(Act::app(event(step)));
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ReleaseHover {
+    panel: Option<egui::Rect>,
+    suppressed: bool,
+    link_focus: bool,
+}
+
+fn release_popover(button: &egui::Response, notes: &[app_state::update::ReleaseNote]) {
+    let ctx = &button.ctx;
+    let id = button.id.with("update release notes");
+    let mut hover = ctx.data(|data| data.get_temp::<ReleaseHover>(id)).unwrap_or_default();
+    let over_button = button.hovered() || ctx.pointer_hover_pos().is_some_and(|at| button.rect.contains(at));
+    let over_panel = hover.panel.is_some_and(|rect| ctx.pointer_hover_pos().is_some_and(|at| rect.expand(2.0).contains(at)));
+    let focused = button.has_focus() && chrome_controls::focus::keyboard_led(ctx);
+    if !over_button && !over_panel && !focused && !hover.link_focus {
+        ctx.data_mut(|data| data.remove::<ReleaseHover>(id));
+        return;
+    }
+    if button.clicked() || (hover.panel.is_some() && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
+        if hover.link_focus {
+            button.request_focus();
+        }
+        hover.suppressed = true;
+        hover.panel = None;
+        hover.link_focus = false;
+    }
+    if !hover.suppressed {
+        let viewport = ctx.content_rect();
+        let width = (viewport.width() - 24.0).clamp(1.0, 416.0);
+        let list_height = (viewport.height() - 100.0).clamp(1.0, 360.0);
+        if let Some(shown) = egui::Popup::from_response(button)
+            .id(id.with("card"))
+            .open(true)
+            .align(egui::RectAlign::RIGHT_START)
+            .gap(0.0)
+            .width(width)
+            .show(|ui| {
+                ui.set_max_width(width);
+                ui.heading("What’s New");
+                ui.add_space(6.0);
+                let mut link_focus = false;
+                egui::ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
+                    for (index, note) in notes.iter().enumerate() {
+                        if index != 0 {
+                            ui.separator();
+                        }
+                        let version = format!("v{}", note.version.trim_start_matches('v'));
+                        let date = note.date.as_deref().and_then(|date| date.get(..10)).unwrap_or("");
+                        ui.label(egui::RichText::new(if date.is_empty() { version.clone() } else { format!("{version} · {date}") }).strong());
+                        if let Some(highlights) = &note.highlights {
+                            for highlight in highlights {
+                                ui.label(egui::RichText::new(&highlight.label).strong());
+                                ui.label(&highlight.detail);
+                            }
+                            if highlights.is_empty() && note.changes > 0 {
+                                ui.label("See the full changelog for details.");
+                            }
+                        } else {
+                            for (_, title) in &note.pulls {
+                                ui.label(format!("• {title}"));
+                            }
+                        }
+                        if note.changes == 0 {
+                            ui.label("No changes in these release notes.");
+                        }
+                        if !note.version.is_empty() && note.version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+')) {
+                            link_focus |= ui.hyperlink_to("Full Changelog on GitHub", format!("https://github.com/Simcity400/BattlePlan/releases/tag/{version}")).has_focus();
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+                link_focus
+            })
+        {
+            hover.panel = Some(shown.response.rect);
+            hover.link_focus = shown.inner;
+        }
+    }
+    ctx.data_mut(|data| data.insert_temp(id, hover));
 }
 
 #[cfg(test)]
