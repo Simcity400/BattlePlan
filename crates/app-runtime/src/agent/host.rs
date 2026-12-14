@@ -121,12 +121,18 @@ fn copy_profile(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-struct Headless {
-    shell: Shell,
-    driver: Driver,
-    scale: f32,
-    out: PathBuf,
-    id: String,
+pub struct Headless {
+    pub(super) shell: Shell,
+    pub(super) driver: Driver,
+    pub(super) scale: f32,
+    pub(super) out: PathBuf,
+    pub(super) id: String,
+}
+
+impl Headless {
+    pub(super) fn drawing(&self) -> bool {
+        self.driver.drawing
+    }
 }
 
 impl Frames for Headless {
@@ -146,8 +152,29 @@ impl Frames for Headless {
         self.driver.shot(&self.shell)
     }
 
+    fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+        self.driver.shot_region(&self.shell, clip)
+    }
+
     fn popout_shot(&mut self) -> Result<app_capture::Shot, String> {
         self.driver.popout_shot(&self.shell)
+    }
+
+    fn set_drawing(&mut self, on: bool) {
+        self.driver.drawing = on;
+    }
+
+    fn draw_once(&mut self) -> Result<(), String> {
+        let (mut app, mut events) = (Vec::new(), Vec::new());
+        self.driver.draw_once(&mut self.shell, &mut app, &mut events)
+    }
+
+    fn wait_wake(&self, within: Duration) {
+        self.driver.woken.wait(within);
+    }
+
+    fn as_headless_mut(&mut self) -> Option<&mut Headless> {
+        Some(self)
     }
 
     fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String> {
@@ -309,7 +336,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), String> {
     run(options, keep, Headless { shell, driver, scale: options.scale, out, id: options.id.clone() }, gpu_json)
 }
 
-fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) -> Result<(), String> {
+fn run(options: &Options, keep: &Arc<AtomicBool>, mut frames: Headless, gpu: Value) -> Result<(), String> {
     let pipe = sessions::pipe_name(&options.agent, &options.id).map_err(|failure| failure.message)?;
     let listener = Listener::bind(&pipe).map_err(|error| format!("{pipe}: {error}"))?;
     let (asks, asked) = mpsc::channel();
@@ -336,7 +363,7 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         stop_if_idle: true,
     };
     sessions::write(&folder, &record).map_err(|error| format!("{}: {error}", folder.display()))?;
-    let mut operator = Operator::new(frames);
+    let mut operator = Operator::new(&mut frames);
     let idle = (options.idle > 0).then(|| Duration::from_secs(options.idle.saturating_mul(60)));
     let mut last = Instant::now();
     let mut pipe_lost = false;
@@ -378,11 +405,10 @@ fn run(options: &Options, keep: &Arc<AtomicBool>, frames: Headless, gpu: Value) 
         reply.session = Some(options.id.clone());
         asked.finish(reply.into_envelope(&command));
         last = Instant::now();
-        if operator.frames.shell.exiting() {
+        if operator.frames.view().exiting() {
             break;
         }
     }
-    let Operator { frames, .. } = operator;
     let Headless { mut shell, .. } = frames;
     let ended = shell.end(Vec::new(), Vec::new());
     shell.shutdown();
