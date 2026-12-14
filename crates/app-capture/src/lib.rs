@@ -155,7 +155,7 @@ fn write_atomic_with(staged: &std::path::Path, path: &std::path::Path, write: im
 
 #[derive(Clone)]
 pub struct PngSender {
-    tx: std::sync::mpsc::Sender<(std::path::PathBuf, Shot)>,
+    tx: std::sync::mpsc::SyncSender<(std::path::PathBuf, Shot)>,
     queued: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
 }
 
@@ -188,13 +188,14 @@ impl PngWriter {
         use std::collections::{BTreeMap, BTreeSet};
         use std::path::PathBuf;
         use std::sync::{Arc, Mutex, PoisonError, mpsc};
-        let (tx, rx) = mpsc::channel::<(PathBuf, Shot)>();
+        let threads = threads.max(1);
+        let (tx, rx) = mpsc::sync_channel::<(PathBuf, Shot)>(threads);
         let rx: Arc<Mutex<mpsc::Receiver<(PathBuf, Shot)>>> = Arc::new(Mutex::new(rx));
         let queued: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let completed: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
         let errors: Arc<Mutex<BTreeMap<PathBuf, String>>> = Arc::default();
-        let mut workers = Vec::with_capacity(threads.max(1));
-        for at in 0..threads.max(1) {
+        let mut workers = Vec::with_capacity(threads);
+        for at in 0..threads {
             let (rx, completed, errors) = (Arc::clone(&rx), Arc::clone(&completed), Arc::clone(&errors));
             if let Ok(handle) = std::thread::Builder::new().name(format!("battleplan png {at}")).spawn(move || {
                 let mut bytes = Vec::with_capacity(1 << 20);
