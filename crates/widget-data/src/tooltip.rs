@@ -461,8 +461,6 @@ impl Tooltip {
     pub fn told(mut self) -> Self {
         if self.title_seen && !self.adds() {
             self.sub = None;
-            self.art = None;
-            self.pair_art = None;
         }
         self
     }
