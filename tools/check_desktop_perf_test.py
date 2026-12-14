@@ -156,13 +156,13 @@ class DesktopPerfGateTests(unittest.TestCase):
                 "export_scrub": {
                     "jumpsSummary": {"p50": 35.0},
                     "warmJumpsSummary": {"p50": 14.0},
-                    "drag": {"steps": 16, "distinctPreviewHoursDuringDrag": 8, "distinctShownHoursDuringDrag": 4, "frameMs": {"p50": 7.5}},
+                    "drag": {"steps": 16, "distinctPreviewHoursDuringDrag": 8, "distinctShownHoursDuringDrag": 4, "settleAfterUpMs": 42.5, "frameMs": {"p50": 7.5}},
                 },
             }
         }
         ops, peak = MOD.extract_timing_metrics(measure)
         drag = MOD.extract_export_drag(measure)
-        self.assertEqual(drag, {"steps": 16, "preview_hours": 8, "shown_hours": 4})
+        self.assertEqual(drag, {"steps": 16, "preview_hours": 8, "shown_hours": 4, "settle_ms": 42.5})
         self.assertEqual(peak, 620_000_000)
         for name, _, _ in MOD.TIMING_OPERATIONS:
             self.assertIsNotNone(ops.get(name), f"missing extracted metric {name}")
@@ -199,10 +199,30 @@ class DesktopPerfGateTests(unittest.TestCase):
         self.assertTrue(any("export_preview_drag_shown_hours" in r for r in regs_missing))
 
         regs_ok, _, rows_ok, _ = MOD.evaluate_measurements(
-            base, ops_ok, mem_ok, 320 * MOD.MIB, export_drag={"preview_hours": 8, "shown_hours": 3}
+            base, ops_ok, mem_ok, 320 * MOD.MIB, export_drag={"preview_hours": 8, "shown_hours": 3, "settle_ms": 42.5}
         )
         self.assertEqual(regs_ok, [])
         self.assertIn("3/8 hrs", MOD.format_table(rows_ok))
+        self.assertIn("42.50 ms", MOD.format_table(rows_ok))
+
+    def test_export_drag_fails_when_any_trial_stalls_after_mouse_up_though_hours_showed_during_it(self):
+        base = sample_baseline()
+        ops_ok = {"page_switch_first_a": 120.0, "seek_warm_p50": 40.0, "hover_p50": 10.0}
+        mem_ok = {"library_private_ws_mib": 60.0, "peak_private_ws_mib": 320.0}
+        trial = lambda settle: MOD.extract_export_drag({"steps": {"export_scrub": {"drag": {"steps": 16, "distinctPreviewHoursDuringDrag": 8, "distinctShownHoursDuringDrag": 4, "settleAfterUpMs": settle}}}})
+        self.assertIsNone(trial(None)["settle_ms"], "measure.rs writes null when the preview never settles before its timeout")
+        self.assertIsNone(trial(float("inf"))["settle_ms"])
+        self.assertIsNone(trial(True)["settle_ms"])
+
+        settled = MOD.combine_export_drags([trial(40.0), trial(55.0)])
+        self.assertEqual(settled, {"preview_hours": 8, "shown_hours": 4, "settle_ms": 55.0})
+        stalled = MOD.combine_export_drags([trial(40.0), trial(None)])
+        self.assertEqual(stalled, {"preview_hours": 8, "shown_hours": 4, "settle_ms": None}, "one stalled trial fails the drag, never hidden by another that settled")
+
+        regs, _, rows, _ = MOD.evaluate_measurements(base, ops_ok, mem_ok, 320 * MOD.MIB, export_drag=stalled)
+        self.assertTrue(any("export_preview_drag_settle" in r for r in regs), regs)
+        self.assertIn("TIMEOUT", MOD.format_table(rows))
+        self.assertFalse(any("export_preview_drag_shown_hours" in r for r in regs), "the hours shown during the drag still pass on their own")
 
     def test_skips_plainly_when_gpu_or_recording_unavailable(self):
         with tempfile.TemporaryDirectory() as tmp:
