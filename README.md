@@ -14,143 +14,60 @@
   <a href="https://github.com/Simcity400/BattlePlan/issues">Issues</a>
 </p>
 
-BattlePlan records Hearts of Iron IV campaigns on Windows and lets you replay and analyse them in the desktop app on Windows or Linux. Scrub to any hour, follow the front on a map drawn the way the game draws it, and dig into a campaign's military, economic and political history in a dashboard you arrange yourself.
+BattlePlan records Hearts of Iron IV campaigns and lets you replay them hour by hour. Follow the front on the map, switch countries, or build a dashboard to see what happened to your armies, industry and economy.
 
 BattlePlan is in early alpha, so expect bugs.
 
-## What you get
+## Download and install
 
-- **Your whole campaign, hour by hour.** Rewind, pause or fast-forward through every recorded hour.
-- **The game's map, redrawn.** Units, fronts, battles, weather, day and night, and over a dozen map modes, from any country's point of view and with its fog of war.
-- **A dashboard you build.** Charts, races, tables, timelines and breakdowns for armies, economies, research, diplomacy and more. Tooltips and popups show the detail behind each value.
-- **Mods.** Mod support is experimental. Not every mod or combination of mods will work.
-- **Read-only.** The recorder only reads the game. It never pauses, saves or controls it.
-- **Open.** Free and open source.
+[Download BattlePlan from GitHub Releases](https://github.com/Simcity400/BattlePlan/releases). You need your own copy of Hearts of Iron IV.
 
-## Important to Know
-- **Game and artwork.** Use your own copy of Hearts of Iron IV. BattlePlan doesn’t ship HOI4 code or game or mod assets. It uses the game, DLC and mod files on your computer.
-- **Performance and storage.** In my tests, recording slowed fast games by about 15% and added almost no slowdown late in the war. I measured up to 800 MB of extra RAM in vanilla and up to 1.5 GB with heavy mods like Millennium Dawn. A 15-year vanilla campaign came out to about 1.5 GB on disk. Your results will vary.
-- **Recording compatibility.** Format 1 is the first released format. Later releases open these recordings using their recorded facts, even after a game or mod update. BattlePlan may refresh the analytics the first time you open a recording after an update. Campaigns from earlier development formats need a new recording.
-- **Multiplayer.** Only one player needs to record, and they don’t have to host. You can’t watch a recording while it’s being made.
-- **HOI4 patches.** Every HOI4 patch needs a BattlePlan update before you can record again.
-- **Platforms.** Record on Windows. Watch replays on Windows or Linux.
+| Platform | BattlePlan desktop app | BattlePlan Recorder |
+| --- | --- | --- |
+| Windows | Replay and analyse campaigns | Record while HOI4 is running |
+| Linux | Replay and analyse campaigns | Not available yet |
 
-## Install
-
-[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows or Linux. Linux packages include the replay and analysis app and command line, but not the recorder. To record a campaign, use Windows. The Windows installer adds `battleplan-cli` to your PATH and installs two apps.
-
-- **BattlePlan**: the replay app, with the campaign map and the dashboard.
-- **BattlePlan Recorder**: a small tray app that records while you play.
-
-Updates arrive in the app. Choose the **stable** or **nightly** channel in **Settings**, and a badge shows when a new version is ready to download.
-
-**Upgrading from a November nightly.** Set up your pages, layouts and appearance again in the new app. The installer keeps your old profile on disk. Campaigns saved in the earlier H4COLUMN and H4RP development formats need to be recorded again.
-
-## How it works
-
-1. Run **BattlePlan Recorder** while you play HOI4. It needs the game running and can’t turn a save file into a replay.
-2. Stop and save to get a `.battleplan` recording.
-3. Open the recording in the **BattlePlan desktop app** to replay the campaign and explore it with widgets.
+The Windows installer includes both apps. Linux packages include the desktop app and command-line tool, but not the recorder. Use the app settings to choose between the stable and nightly update channels.
 
 ## Record a campaign
 
-### With BattlePlan Recorder
+1. Start HOI4 and run **BattlePlan Recorder** on Windows.
+2. Open the recorder from the system tray and press **Record**. You can start at any point in the campaign.
+3. When you're done, press **Stop**, then **Save**. The `.battleplan` file is your recording.
 
-The replay app starts it for you. You can also run `battleplan-recorder.exe` on its own, or have it start with Windows.
+The recorder reads the game state. It doesn't record your screen, control the game or turn an old HOI4 save into a replay. In multiplayer, only one person needs to record, and they don't have to be the host.
 
-1. Start the game.
-2. Click the tray icon, then press **Record**, or turn on automatic recording for this campaign or for every campaign.
-3. Play normally. Closing the panel or the replay app doesn't stop recording.
-4. Press **Stop**, then **Save** to publish the replay or **Discard** to throw away the current campaign's session. With **Auto save** on, quitting the game saves automatically; otherwise the campaign waits under **Not saved yet**.
+You can continue the same recording the next time you load the campaign. If you load an earlier save, BattlePlan records a new branch without overwriting the old timeline.
 
-Recordings go to `%LOCALAPPDATA%\BattlePlan\captures` by default, which is also the replay app's library. Later sessions of the same campaign continue the same file. Loading an older save creates a branch without overwriting the original timeline. Choose **Next time it loads: New file** to start a fresh recording instead.
-
-### With the command line
-
-`battleplan-cli record start --confirm`, `record status` and `record stop --confirm` drive BattlePlan Recorder, so you and your tools share one recorder.
-
-For development, `battleplan-cli dev record` records standalone into one folder only:
-
-```powershell
-battleplan-cli dev record --once --out <capture folder> --user-dir <Paradox user folder> --confirm
-```
-
-With `--once`, quitting the game finishes the recording. Without it, the recorder waits for the next game. Press Ctrl+C to stop, or run `battleplan-cli dev detach --out <capture folder>` from another terminal. It refuses to start while BattlePlan Recorder is recording.
-
-## Use BattlePlan from AI agents and scripts
-
-`battleplan-cli` (on your PATH after installing) reads recordings and their datasets, renders and exports, drives the app headless or in your open window, and records. Every command replies with one JSON line; values that weren't recorded say why instead of reading as zero. `battleplan-cli --help` lists the commands and `battleplan-cli schema COMMAND` gives one command's full contract. Commands that write a file, record, or change your window need `--confirm`, and an agent driving your window shows an **Agent · Stop** chip in the top bar.
-
-The same commands are MCP tools for agents such as Claude Code and Codex:
-
-```powershell
-claude mcp add --scope user battleplan -- battleplan-cli mcp
-```
-
-or, for Codex, in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.battleplan]
-command = "battleplan-cli"
-args = ["mcp"]
-tool_timeout_sec = 600
-```
+**After a HOI4 patch:** Every game patch needs a BattlePlan update before you can record again. Check [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases) before recording on a new game version.
 
 ## Watch a replay
 
-- Under **Campaigns** in the sidebar, press **+** to open a `.battleplan` file. **Archive** lists the other recordings in your library.
-- In **Settings > Folders**, choose your game and Paradox user folders.
-- Use the playback clock to play, pause, step, change speed and seek. Use **Campaign History** in the top bar to switch branches. You can line up several recordings at once.
-- Press **Edit** to add, move, resize or remove widgets, then **Save** the layout.
+Open the `.battleplan` file in the **BattlePlan desktop app**. You don't need HOI4 running, but playback is separate from recording: save the recording before you try to watch it.
 
-Damaged recordings open up to their last intact save point, with a notice about what's missing.
+- Use the playback controls to pause, change speed or jump to a recorded hour.
+- Open **Campaign History** in the top bar to switch branches.
+- Add and rearrange widgets to compare military, economic and political data.
 
-### Campaign map
-
-- Watch from the recording player's point of view or any other country, with fog of war and day and night.
-- See units, orders and routes, battle plans, land and naval battles, raids, buildings, resources and weather. Hover for game-style detail windows.
-- Map modes include political, terrain, states, factions, players, ideology, resistance, compliance, manpower, infrastructure, diplomacy, operatives, resources, air, navy and raids, plus scripted modes from the recorded mods.
-- Use F12 to switch between the normal camera and the free **Fly** and **Walk** cameras. **Pop out map** opens a second window.
-- Game sounds, ambience and music play, with volume controls.
-- Export map images from the app.
-
-### Dashboard
-
-- **Countries and factions:** scoreboard and game score, army, air and navy strength, factories, territory, fuel, nukes, experience.
-- **Economy:** production, equipment designs and stockpiles, losses, construction, trade, resources, lend-lease, market contracts, licences, naval repairs.
-- **War:** wars and war goals, casualties, land and naval battles, ships sunk, air losses, bombing, raids, peace deals, territory changes.
-- **Politics:** political power, stability and war support, parties and elections, national spirits and focuses, subjects, civil wars, world tension, diplomacy.
-- **Research and intelligence:** research, doctrines, special projects, intelligence agencies, operatives, decryption.
-- **Units and leaders:** division templates, equipment and training, unit histories, generals, admirals, air aces.
-
-Tooltips and popups show the detail behind each value.
+To share a replay, send the `.battleplan` file, not your HOI4 save. The other person should have the matching game files, DLC and mods. A shared recording can contain data from the mods you played with, including unpublished mods.
 
 ## Mods
 
-- A recording remembers the exact base game, DLC and mod list it was made with, and playback uses that list, not whatever your launcher has selected. For an older replay, keep the game and mod versions you played with. If either has updated since then and you no longer have the matching files, some things in the replay may look wrong.
-- You can pick visual mods for artwork, interface, fonts and models. They change how things look, never the recorded facts.
-- A recording carries the game facts it needs (definitions, localisation, executable tables, map layout), read from the game, DLC and mods. It names that content by identity and hash, not by where it's installed, but the content itself is copied as is. Sharing a recording shares that content, including from unpublished mods.
-- Recordings from other people are treated as untrusted. Readers check every size and count, and damaged parts become named gaps.
+BattlePlan doesn't ship HOI4 code or assets from the game or mods. It uses the files on your computer. Mod support is experimental, so not every mod or combination of mods will work.
 
-## Diagnostics and recovery
+Keep the game and mod versions you played with if you want to revisit an older recording. If the game or a mod has updated and you no longer have the matching files, some things in the replay may look wrong.
 
-- **Settings > Diagnostics** (or Ctrl+F3) shows map diagnostics.
-- `battleplan-cli dev` has offline developer tools (unstable output):
+## Performance and file size
 
-```powershell
-battleplan-cli dev inspect <replay>                                     # identity, branches, hours, gaps, coverage
-battleplan-cli dev metrics <replay> <branch> <first hour> <last hour>   # recorded capture timings
-battleplan-cli dev sizes <replay> [--json]                              # size by table
-battleplan-cli dev derived <replay> --game-dir <game> --user-dir <user> # check playback calculations
-```
+In my tests, recording slowed the game by about **15%** when it was running fast. Late in the war, the slowdown dropped to nearly zero because the game ran slower and the recorder had more time to work. I measured up to **800 MB** of extra RAM in vanilla and **1.5 GB** with heavy mods like Millennium Dawn.
 
-- If a recording didn't finish cleanly, its session folder is kept. Once the game has exited, `battleplan-cli dev finalize <session folder> --out <capture folder>` recovers the readable part.
+A 15-year vanilla campaign I recorded took about **1.5 GB** on disk. Results vary with campaign length, hardware and mods.
 
-## Build from source
+## Help
 
-```powershell
-python tools/cargo.py build -p app-shell -p battleplan-cli -p recorder-app -p collector
-```
+- [Discord FAQ](https://discord.com/channels/1552506583634813000/1554013082043289721) for common questions.
+- [GitHub Issues](https://github.com/Simcity400/BattlePlan/issues) for bugs and feature requests.
+- Run `battleplan-cli --help` for command-line playback, inspection and export.
 
 ## License
 
