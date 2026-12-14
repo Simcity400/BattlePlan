@@ -111,11 +111,17 @@ impl Line {
         self.joins.iter().find(|join| join.rereads && join.child == stretch.run && join.first_of_child() == stretch.first).map_or(stretch.first, |join| join.hour)
     }
 
+    pub fn shown_from(&self, index: usize) -> Hour {
+        let stretch = self.stretches[index];
+        if stretch.first > stretch.last && index + 1 == self.stretches.len() { self.readings_from(index) } else { stretch.first }
+    }
+
     pub fn read_within(&self, index: usize, low: Hour, high: Hour) -> Option<(Hour, Hour)> {
         let stretch = self.stretches[index];
-        let first = if low <= stretch.first { self.readings_from(index) } else { low };
+        let shown = self.shown_from(index);
+        let first = if low <= shown { self.readings_from(index) } else { low };
         let last = stretch.last.min(high);
-        (stretch.first <= high && first <= last).then_some((first, last))
+        (shown <= high && first <= last).then_some((first, last))
     }
 }
 

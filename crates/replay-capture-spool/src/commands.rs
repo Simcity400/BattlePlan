@@ -122,9 +122,13 @@ pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
         .iter()
         .enumerate()
         .map(|(at, piece)| {
-            let last = pieces
-                .get(at + 1)
-                .map_or(piece.last_hour, |next| piece.last_hour.min(next.declared - 1));
+            let last = pieces.get(at + 1).map_or(piece.last_hour, |next| {
+                if piece.last_hour >= next.first_hour {
+                    piece.last_hour
+                } else {
+                    piece.last_hour.min(next.declared - 1)
+                }
+            });
             (piece.declared.min(piece.first_hour), last)
         })
         .collect()

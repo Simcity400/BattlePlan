@@ -99,6 +99,22 @@ pub(crate) fn log_walk(ctx: &Ctx<'_>, placed: &Placed, info: &TableInfo) -> Resu
         index = before;
     }
     walk.stretches.reverse();
+    let tip = line.stretches.len() - 1;
+    let empty = |at: usize| line.stretches[at].first > line.stretches[at].last;
+    if placed.index + 1 == tip
+        && empty(tip)
+        && line.shown_from(tip) <= placed.hour
+        && let Some(join) = line.joins.iter().find(|join| join.child == line.stretches[tip].run)
+    {
+        let goes_on = match info.carry {
+            Carry::Local => false,
+            Carry::None => seeded(ctx, join, dataset_of(&info.title), AMENDED)?.is_some(),
+            Carry::Union | Carry::Add | Carry::Continue | Carry::Concatenate => true,
+        };
+        if goes_on {
+            walk.stretches.push(tip);
+        }
+    }
     Ok(walk)
 }
 

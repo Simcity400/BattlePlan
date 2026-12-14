@@ -1972,6 +1972,24 @@ fn a_later_session_amends_an_occurrence_born_in_the_hour_its_parent_read_again()
 }
 
 #[test]
+fn a_session_resumed_after_one_that_held_only_the_hour_it_read_again_amends_that_sessions_occurrence() {
+    use dataset::log::{Amendment, Birth, Entry};
+    let mut lab = Lab::new();
+    lab.clocked = true;
+    let (first, second) = (lab.cells(1), lab.cells(2));
+    let born = |id| Entry::Born(Birth { id, index: Vec::new(), cells: first.clone(), children: Vec::new() });
+    lab.run(0, 100, None, &[vec![Entry::Seed, Entry::Sight, born(7)], Vec::new()]).unwrap();
+    let reread = Join { parent: RunId(0), hour: 101, evidence: Evidence::Only, carried: true };
+    lab.run(1, 101, Some(reread), &[vec![Entry::Seed, Entry::Sight, born(8)]]).unwrap();
+    let amendment = Entry::Amend(Amendment { born: 101, id: 8, index: Vec::new(), cells: second, children: Vec::new() });
+    let resumed = Join { parent: RunId(1), hour: 102, evidence: Evidence::Process, carried: true };
+    lab.run(2, 102, Some(resumed), &[vec![Entry::Seed, Entry::Sight, amendment]]).expect("the resumed session finds the occurrence the one-hour session logged");
+    let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).unwrap();
+    let log = log_of(&reader, 2, 102);
+    assert!(log.occurrences.iter().any(|event| event.id == 8 && event.amended == Some(102)), "{:?}", log.occurrences.iter().map(|event| (event.id, event.amended)).collect::<Vec<_>>());
+}
+
+#[test]
 fn a_large_resumed_log_can_make_its_first_amendment_to_a_parent_occurrence() {
     use dataset::log::{Amendment, Birth, Entry};
     let mut lab = Lab::new();

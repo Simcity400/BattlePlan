@@ -144,6 +144,7 @@ pub(crate) fn resolve(runs: &[RunInfo], branch: BranchId, choices: &Choices) -> 
             pending = Some(Arc::from(JOIN_GAP));
         }
         let from = join.filter(|join| join.rereads).map_or(run.first, |join| run.first.max(join.first_of_child()));
+        let held = stretches.len();
         for segment in &run.segments {
             let first = segment.first.max(from);
             let last = segment.last.min(*cut);
@@ -160,6 +161,11 @@ pub(crate) fn resolve(runs: &[RunInfo], branch: BranchId, choices: &Choices) -> 
             }
             pending = segment.gap_after.clone();
             stretches.push(Stretch { run: run.id, first, last });
+        }
+        if let Some(join) = join.filter(|join| join.rereads && stretches.len() == held && run.first == join.hour)
+            && stretches.last().is_some_and(|parent| parent.run == join.parent && parent.last == join.hour)
+        {
+            stretches.push(Stretch { run: run.id, first: join.first_of_child(), last: join.hour });
         }
     }
     let gaps = fill_gaps(&stretches, gaps);
