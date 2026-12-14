@@ -697,12 +697,16 @@ fn recut(reading: Option<&Answer>, suffix: &str, decimals: usize, format: &widge
         Some('T') => 12,
         _ => 0,
     };
-    let scaled = widget_core::Fixed::new(value.units(), value.scale().checked_add(exp)?).ok()?;
+    let places = u8::try_from(decimals).ok()?;
+    let denominator = 10_i128.checked_pow(u32::from(value.scale()) + u32::from(exp))?;
+    let scaled = value.units().checked_mul(10_i128.checked_pow(u32::from(places))?)?;
+    let rounded = scaled.unsigned_abs().checked_add(denominator.unsigned_abs() / 2)? / denominator.unsigned_abs();
+    let rounded = i128::try_from(rounded).ok()? * scaled.signum();
     let signed = matches!(format, widget_core::Format::Number(number) if number.signed);
-    let number = widget_core::NumberFormat::new(u8::try_from(decimals).ok()?).fixed();
+    let number = widget_core::NumberFormat::new(places).fixed();
     let number = if signed { number.signed() } else { number };
-    let cut = widget_core::format::format_shown(scaled, &widget_core::Format::Number(number)).ok()?;
-    let (head, frac, _) = figure_parts(&cut)?;
+    let shown = widget_core::format::format_shown(widget_core::Fixed::new(rounded, places).ok()?, &widget_core::Format::Number(number)).ok()?;
+    let (head, frac, _) = figure_parts(&shown)?;
     Some(format!("{head}.{frac:0<decimals$}{suffix}"))
 }
 
@@ -719,8 +723,15 @@ fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], format: &widget
     }
     for l in labels.iter_mut() {
         let Some((head, frac, suffix)) = figure_parts(&l.drawn) else { continue };
-        let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > frac.len()) else { continue };
-        let padded = if share { format!("{head}.{frac:0<n$}{suffix}") } else { recut(l.reading.as_ref(), suffix, n, format).unwrap_or_else(|| format!("{head}.{frac:0<n$}{suffix}")) };
+        let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > 0) else { continue };
+        let padded = match (share, recut(l.reading.as_ref(), suffix, n, format)) {
+            (false, Some(rounded)) => rounded,
+            _ if n > frac.len() => format!("{head}.{frac:0<n$}{suffix}"),
+            _ => continue,
+        };
+        if padded == l.drawn {
+            continue;
+        }
         let font = if l.strong { st.end_label_focus_font } else { TypeRole::Data };
         let value = before.iter().find(|b| b.key == l.key && b.drawn == padded && b.strong == l.strong).map_or_else(|| cx.shape(&padded, font, None), |b| b.value.clone());
         l.width += value.width - l.value.width;
