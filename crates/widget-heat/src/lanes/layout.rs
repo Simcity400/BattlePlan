@@ -553,7 +553,7 @@ fn ticks(geo: &Geo, chips: &[&DateChip], cx: &Ctx<'_>) -> (Vec<Tick>, Vec<f32>) 
     let font = cx.ty(TypeRole::Label);
     let measure = |s: &str| cx.text.width(s, &font);
     let clear: Vec<(f32, f32)> = chips.iter().map(|c| c.clearance(cx)).map(|(a, b)| (a - geo.plot.x0, b - geo.plot.x0)).collect();
-    let axis = widget_core::date_axis::Axis { from: geo.start, to: geo.end, width: geo.plot.width(), finest: widget_core::date_axis::Unit::Day, short: geo.short_years, clear: &clear };
+    let axis = widget_core::date_axis::Axis { from: geo.start, to: geo.end, width: geo.plot.width(), finest: widget_core::date_axis::Unit::Day, short: geo.short_years, clear: &clear, chip: None };
     let mut out: Vec<Tick> = Vec::new();
     let mut grid = Vec::new();
     for t in widget_core::date_axis::ticks(axis, &measure, &cx.styles.date_axis) {

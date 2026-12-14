@@ -613,12 +613,4 @@ fn nodes(model: &TableModel, l: &TableLayout, p: &Placed, index: Option<u32>, ba
         let key = base.child(("cell-node", c.column));
         out.node(Node::new(key, Role::Cell, c.rect).parent(id).name(c.label.clone()).value(c.printed.clone(), c.spoken.clone()));
     }
-    let under = p.cells().find(|c| Some(c.column) == l.fit.anchor).map(|c| c.rect);
-    if let (Some(rect), Some(row)) = (under, p.row) {
-        for &column in &l.fit.stacked {
-            let facts = crate::facts::compose(model, row, column, None);
-            let printed = crate::cells::stacked_line(model, row, &[column]);
-            out.node(Node::new(base.child(("cell-node", column)), Role::Cell, rect).parent(id).name(model.columns()[column].label.to_string()).value(printed, facts.speech()));
-        }
-    }
 }

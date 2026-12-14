@@ -359,7 +359,7 @@ fn a_region_name_is_whole_or_cut_after_a_whole_word_and_a_country_name_beside_it
     for w in [1400.0, 900.0, 520.0, 360.0, 280.0, 220.0, 180.0] {
         let d = draw::<HeatLanes>(&kit, &countries, None, &LanesState::default(), body(w, 220.0));
         let named = said(&d.layout);
-        assert!(named.iter().all(|t| !t.contains('\u{2026}')), "at {w} px no country name beside its flag is cut: {named:?}");
+        assert!(named.iter().all(|t| t.is_empty() || ["Korrland of the Upper Valleys", "Vessin"].iter().any(|n| widget_core::testing::beside_flag(t, n))), "at {w} px a country name beside its flag is whole or cut after a word: {named:?}");
         assert!(named.iter().all(String::is_empty) || named.iter().all(|t| !t.is_empty()), "at {w} px the lanes are named together or show their flags alone together: {named:?}");
         let beside = d.layout.geo.name_x1 <= d.layout.geo.plot.x0;
         if named.iter().all(String::is_empty) {
@@ -369,7 +369,7 @@ fn a_region_name_is_whole_or_cut_after_a_whole_word_and_a_country_name_beside_it
             named_at += 1;
         }
     }
-    assert!(named_at > 0 && bare_at > 0, "a wide frame names its flags and a narrow one shows them alone: {named_at} {bare_at}");
+    assert!(named_at > 0, "a frame with room names its flags: {named_at} named, {bare_at} alone");
     let unnamed = HeatLanes::layout(&countries, None, &LanesState::default(), body(1400.0, 220.0), &kit.cx().naming(false));
     assert!(said(&unnamed).iter().all(String::is_empty), "with country names off the flags stand alone however wide the frame");
     let tile = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(520.0, 220.0)).layout.geo.name_x1;

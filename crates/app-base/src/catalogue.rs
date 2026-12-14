@@ -47,6 +47,12 @@ const SHORT: &[(&str, u16)] = &[
     ("national-spirits", 11),
 ];
 
+const SHORT_TITLES: &[(&str, &str)] = &[("Political Power Spending Breakdown", "PP Spending Breakdown")];
+
+pub fn short_title(title: &str) -> Option<&'static str> {
+    SHORT_TITLES.iter().find(|(whole, _)| *whole == title).map(|(_, short)| *short)
+}
+
 fn least_rows(view: &views::View) -> u16 {
     if view.family == views::Family::Card && ONE_READING.contains(&view.kind) { CARD_LEAST_ROWS } else { LEAST_ROWS }
 }

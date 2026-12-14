@@ -82,6 +82,7 @@ pub struct WindowSided {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Presentation {
     pub title: Option<String>,
+    pub short: Option<String>,
     pub icon: Option<widget_core::Art>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
@@ -141,7 +142,7 @@ impl Cost {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
+        Self { title: None, short: None, icon: None, country: None, views: None, measure: None, window: None, zoom: 100, editing: false, time_static: false, footers: true, table: None, exported: None, expand: None, expand_key: None, expand_note: None, counted: None, campaign: None, root: Vec::new(), drill: Vec::new(), folded: Vec::new(), pane: false, over_time: None, dated: false, room: None }
     }
 }
 

@@ -198,7 +198,7 @@ impl Geo {
             item_height,
             flag,
             art,
-            subs: size > Size::Compressed,
+            subs: size > Size::Tiny,
             place: spec.place && size > Size::Compressed,
             date_w,
             date_short,
@@ -800,13 +800,14 @@ fn tile_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: 
 
 fn meter_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: &Meters<'_>, cx: &Ctx<'_>) -> FlagSet {
     let t = &model.rows;
-    FlagSet::all((0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Meter).all(|i| match compose(t, cols, i, meters) {
+    let named = (0..t.len()).filter(|&i| kind(t, cols, i) == RowKind::Meter).filter_map(|i| match compose(t, cols, i, meters) {
         RowFacts::Meter(r) => {
             let columns = draw::meter_columns(&r.meter, &model.meters.spec.0, geo, tops[i].height, cx);
-            crate::meter::row::flagged_name(&r.meter).is_none_or(|n| crate::meter::row::name_fits(n, columns.name, cx))
+            crate::meter::row::flagged_name(&r.meter).map(|n| crate::meter::row::name_room(n, columns.name, cx))
         }
-        _ => true,
-    }))
+        _ => None,
+    });
+    crate::meter::row::names_fit(named, cx)
 }
 
 fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f32, cx: &Ctx<'_>) -> (Vec<Slot>, f32) {

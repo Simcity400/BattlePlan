@@ -214,9 +214,10 @@ impl<F: Family> Measure<F> {
         };
         let laid_frame = frame::layout_in(&self.frame, self.size, true, crate::natural::column(&cx.styles.frame, self.size.0, self.natural), cx);
         let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&self.frame, &laid_frame).as_ref());
+        let header = frame::header_words(&self.frame, &laid_frame);
         let full = laid_frame.body;
         let part = (F::part_not_recorded(model), F::not_recorded(model));
-        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), &part, counted.as_ref());
+        let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), &part, counted.as_ref(), &header);
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = if self.footers { frame::foot_height(&content, cx) } else { 0.0 };
@@ -228,7 +229,7 @@ impl<F: Family> Measure<F> {
         if !self.footers {
             return;
         }
-        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, &part, counted.as_ref())).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
+        let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, &part, counted.as_ref(), &header)).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
         let content = seen.as_ref().map_or(content, |seen| foot_content(&self.frame, seen, share, true, cx));
         if !F::empty(model, &layout) {
             frame::foot(&mut out, &content, full, None, cx);
@@ -331,6 +332,7 @@ pub struct Panel<F: Family> {
     foot: frame::Foot,
     part: (Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>),
     counted: Option<frame::Scope>,
+    header: Vec<String>,
     placed: frame::FootPlaced,
     foot_height: f32,
     drawn_view: Option<frame::ViewDrawn>,
@@ -405,6 +407,7 @@ impl<F: Family> Panel<F> {
             foot: frame::Foot::default(),
             part: (None, None),
             counted: None,
+            header: Vec::new(),
             placed: frame::FootPlaced::default(),
             foot_height: 0.0,
             drawn_view: None,
@@ -835,9 +838,10 @@ impl<F: Family> Panel<F> {
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
             let full = fl.body;
             self.counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
+            self.header = frame::header_words(&presented, fl);
             let body_cx = bodied(self.zoomed.as_ref(), (self.zoom, self.names), cx);
             self.foot = match (&self.model, shows) {
-                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), &self.part, self.counted.as_ref()),
+                (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), &self.part, self.counted.as_ref(), &self.header),
                 (None, _) if self.body == Body::Picture => frame::Foot { scope: self.counted.clone(), ..frame::Foot::default() },
                 _ => frame::Foot::default(),
             };
@@ -877,7 +881,9 @@ impl<F: Family> Panel<F> {
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, shows), looks, cx);
             let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
-            if counted != self.counted {
+            let header = frame::header_words(&presented, fl);
+            if counted != self.counted || header != self.header {
+                self.header = header;
                 self.counted = counted;
                 self.dirty = true;
             }
@@ -898,7 +904,7 @@ impl<F: Family> Panel<F> {
         };
         let share = self.foot.share.clone().or_else(|| self.drillable().and_then(|d| d.share.as_deref().map(str::to_owned)));
         if let (Some(layout), Some(model)) = (&laid, self.model.as_deref())
-            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, &self.part, self.counted.as_ref())).filter(|seen| !self.footers || frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
+            && let Some(seen) = F::in_view(model, &self.state, layout).map(|seen| parted(seen, &self.part, self.counted.as_ref(), &self.header)).filter(|seen| !self.footers || frame::foot_height(&foot_content(&presented, seen, share.as_deref(), shows, cx), cx) == measured)
         {
             self.foot = seen;
         }
@@ -1752,9 +1758,9 @@ fn foot_content<'a>(frame: &'a FrameContent, foot: &'a frame::Foot, share: Optio
     }
 }
 
-fn parted(foot: frame::Foot, (part, dash): &(Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>), counted: Option<&frame::Scope>) -> frame::Foot {
+fn parted(foot: frame::Foot, (part, dash): &(Option<std::sync::Arc<str>>, Option<std::sync::Arc<str>>), counted: Option<&frame::Scope>, header: &[String]) -> frame::Foot {
     frame::Foot {
-        scope: frame::counted_scope(foot.scope.as_ref(), counted),
+        scope: frame::said_once(frame::counted_scope(foot.scope.as_ref(), counted), header),
         part: foot.part.or_else(|| part.clone()),
         dash: foot.dash.or_else(|| dash.clone()),
         ..foot

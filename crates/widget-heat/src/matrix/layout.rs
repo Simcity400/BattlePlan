@@ -508,7 +508,8 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let wanted = (flag_part + Sums::widest(&sums.names).ceil() + st.pad).max(captions.ceil());
     let flagged = |i: usize| model.rows.column(col::ART).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.art()).is_some_and(widget_core::Art::is_flag);
     let all_flagged = flags && !model.rows.is_empty() && (0..model.rows.len()).all(flagged);
-    let named_in = |gutter: f32| (0..model.rows.len()).all(|i| cx.names_fit(&facts::row_head(model, i).name.drawn, st.name_font, fits(gutter - flag_part - st.pad)));
+    let heads: Vec<(String, bool)> = (0..model.rows.len()).map(|i| (facts::row_head(model, i).name.drawn, flagged(i))).collect();
+    let named_in = |gutter: f32| cx.flag_set(heads.iter().map(|(name, _)| (name.as_str(), fits(gutter - flag_part - st.pad))), st.name_font).named();
     let headed = |gutter: f32| if all_flagged && !named_in(gutter) { (st.flag_w + st.head_gap).min(gutter) } else { gutter };
     let minimum = if all_flagged { st.flag_w + st.head_gap } else { name_width(size, cx) };
     let cols = model.columns.len().max(1) as f32;
@@ -586,7 +587,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         flags,
         names: {
             let room = fits(grid_x0 - st.pad - body.x0 - st.flag_w - st.flag_gap);
-            widget_core::ctx::FlagSet::all((0..model.rows.len()).filter(|&i| flagged(i)).all(|i| cx.names_fit(&facts::row_head(model, i).name.drawn, st.name_font, room)))
+            cx.flag_set(heads.iter().filter(|(_, flagged)| *flagged).map(|(name, _)| (name.as_str(), room)), st.name_font)
         },
         column_flag,
         extent_x,
