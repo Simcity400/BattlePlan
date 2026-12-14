@@ -71,7 +71,7 @@ pub fn scheme_tiles(m: &mut Menu<'_>, settings: &Settings, out: &mut Vec<Setting
     let have = [app_state::settings::Half::Dark, app_state::settings::Half::Light].into_iter().filter(|half| theme.has(*half)).collect::<Vec<_>>();
     if let [only] = have[..] {
         m.space(gap);
-        m.text(&ONE_VARIANT.replace("{have}", only.word()), TypeRole::Label, c.quiet_ink);
+        m.wrapped(&ONE_VARIANT.replace("{have}", only.word()), TypeRole::Label, c.quiet_ink);
     }
 }
 
