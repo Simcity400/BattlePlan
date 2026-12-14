@@ -74,6 +74,7 @@ pub const TIMED_OUT_WORD: &str = "Timed out";
 pub const REMOVED_WORD: &str = "Removed";
 pub const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
 pub const CHOSEN: &str = "Chosen";
+pub const FIRED_AGAIN: &str = "Fired again \u{b7} the event awaiting choice was kept";
 
 const FEED_FIELDS: [&str; 21] = [
     "hour",
@@ -158,7 +159,7 @@ pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECIS
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
-    version: 14,
+    version: 15,
     title: "Event choices",
     shape: Shape::Log,
     key: "One occurrence for every pending event the recording saw fire for a country, born at its firing; the option chosen is its child row, linked by the game's instance of the pending event",
@@ -1622,7 +1623,7 @@ impl FeedLog {
         }
     }
 
-    fn apply(&mut self, id: u64, edge: &Edge, lifecycle: Option<Lifecycle>) {
+    fn apply(&mut self, id: u64, edge: &Edge, lifecycle: Option<Lifecycle>, refired: bool) {
         let which = self.which;
         let partial_read = self.partial_reads.contains_key(&edge.read);
         let Some(occurrence) = self.occurrences.get_mut(&id) else { return };
@@ -1744,7 +1745,7 @@ impl FeedLog {
                     hour: edge.hour,
                     cells: vec![
                         int(i64::from(edge.hour)),
-                        words(edge_word(edge.kind)),
+                        words(if refired { FIRED_AGAIN } else { edge_word(edge.kind) }),
                         blank(),
                         blank(),
                         child_option,
@@ -1778,6 +1779,7 @@ impl FeedLog {
             self.presented(edge);
             return;
         }
+        let mut refired = false;
         let id = match self.which {
             Which::Decisions => {
                 let opens = edge.opener.is_none();
@@ -1792,7 +1794,9 @@ impl FeedLog {
             }
             Which::Choices => {
                 let pending = edge.instance.map(|instance| (generation, u64::from(instance)));
-                match pending.and_then(|pending| self.open.get(&pending).copied()) {
+                let held = pending.and_then(|pending| self.open.get(&pending).copied());
+                refired = matches!(edge.kind, SCRIPT_EVENT | NEWS_EVENT) && (held.is_some() || edge.window.and_then(WindowVerdict::from_code) == Some(WindowVerdict::ExistingInstance));
+                match held {
                     Some(id) => id,
                     None => {
                         let id = self.birth(at, edge, edge.kind == EVENT_OPTION, appearance, parties);
@@ -1809,7 +1813,7 @@ impl FeedLog {
         } else {
             None
         };
-        self.apply(id, edge, lifecycle);
+        self.apply(id, edge, lifecycle, refired);
     }
 
     fn darken(&mut self, hour: i32, dark: Dark) {
