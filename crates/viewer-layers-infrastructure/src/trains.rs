@@ -206,6 +206,24 @@ fn network_moved(old: &RailNetwork, new: &RailNetwork) -> BTreeSet<u32> {
 
 const STANDING: [TableId; 2] = [TableId::ProvinceSupply, TableId::NavalBases];
 
+struct RestartInput {
+    tables: Tables,
+    net: Tables,
+    standing: [Option<Standing>; STANDING.len()],
+    statuses: HashMap<usize, Option<Status>>,
+}
+
+impl RestartInput {
+    fn from_mirrors(mirrors: &Mirrors, columns: &Columns) -> Self {
+        Self {
+            tables: Tables::from_mirrors(mirrors, &shapes(columns)),
+            net: Tables::from_mirrors(mirrors, &network_shapes(columns)),
+            standing: STANDING.map(|table| mirrors.get(table).map(Standing::of)),
+            statuses: WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect(),
+        }
+    }
+}
+
 struct Work {
     columns: Columns,
     ours: Option<u32>,
@@ -239,23 +257,22 @@ fn native_of(tables: &Tables, columns: &Columns, ours: Option<u32>) -> Option<u3
 
 impl Work {
     fn new(content: &Arc<dyn Yard>, mirrors: &Mirrors, columns: Columns, ours: Option<u32>) -> Self {
-        let tables = Tables::from_mirrors(mirrors, &shapes(&columns));
-        let net = Tables::from_mirrors(mirrors, &network_shapes(&columns));
-        let network = network_of(&net, &columns);
-        let whole = native_of(&tables, &columns, ours);
-        let maker = Box::new(Maker::new(Arc::clone(content), &columns, ours, mirrors, whole));
+        let input = RestartInput::from_mirrors(mirrors, &columns);
+        let network = network_of(&input.net, &columns);
+        let whole = native_of(&input.tables, &columns, ours);
+        let maker = Box::new(Maker::new(Arc::clone(content), &columns, ours, &input.tables, &input.standing, whole));
         let mut work = Self {
             columns,
             ours,
-            tables,
-            standing: STANDING.map(|table| mirrors.get(table).map(Standing::of)),
+            tables: input.tables,
+            standing: input.standing,
             whole,
             natives_moved: false,
-            statuses: WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect(),
+            statuses: input.statuses,
             dirty: Default::default(),
             batch: Batch::default(),
             maker,
-            net,
+            net: input.net,
             network,
             net_stale: false,
         };
@@ -263,18 +280,18 @@ impl Work {
         work
     }
 
-    fn restart(&mut self, mirrors: &Mirrors, ours: Option<u32>) {
+    fn restart(&mut self, input: RestartInput, ours: Option<u32>) {
         self.ours = ours;
-        self.tables = Tables::from_mirrors(mirrors, &shapes(&self.columns));
-        self.net = Tables::from_mirrors(mirrors, &network_shapes(&self.columns));
+        self.tables = input.tables;
+        self.net = input.net;
         self.net_stale = true;
-        self.standing = STANDING.map(|table| mirrors.get(table).map(Standing::of));
-        self.statuses = WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect();
+        self.standing = input.standing;
+        self.statuses = input.statuses;
         self.read_whole(false);
         self.dirty = Default::default();
         self.natives_moved = false;
         self.batch.drop_rows();
-        self.maker.restart(mirrors, &self.columns, self.whole, ours);
+        self.maker.restart(&self.tables, &self.standing, &self.columns, self.whole, ours);
     }
 
     fn refresh_network(&mut self) {
@@ -392,7 +409,7 @@ impl Work {
 
 enum Job {
     Reset { epoch: u64, work: Box<Work>, stamp: Option<Hour>, carry: bool },
-    Restart { epoch: u64, mirrors: Box<Mirrors>, ours: Option<u32>, stamp: Option<Hour>, carry: bool },
+    Restart { epoch: u64, input: Box<RestartInput>, ours: Option<u32>, stamp: Option<Hour>, carry: bool },
     Step { epoch: u64, step: Arc<Step> },
     Rails { epoch: u64, forget: Forget },
     Trash(Vec<TrainPlan>),
@@ -434,10 +451,10 @@ fn run(jobs: Receiver<Job>, out: landed::Sender<Product>, due: Due) {
                 Job::Reset { epoch: next, work: made, stamp: at, carry: c } => {
                     (epoch, work, stamp, carry) = (next, Some(made), at, c);
                 }
-                Job::Restart { epoch: next, mirrors, ours, stamp: at, carry: c } => {
+                Job::Restart { epoch: next, input, ours, stamp: at, carry: c } => {
                     (epoch, stamp, carry) = (next, at, c);
                     if let Some(work) = &mut work {
-                        work.restart(&mirrors, ours);
+                        work.restart(*input, ours);
                     }
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
@@ -849,16 +866,9 @@ impl Layer for Trains {
         }
         let head = mirrors.get(TableId::Countries).and_then(Mirror::head);
         if self.worker.is_some() {
-            let mut held = Mirrors::default();
-            for table in WHOLE.into_iter().chain(READ) {
-                if held.get(table).is_none()
-                    && let Some(mirror) = mirrors.get(table)
-                {
-                    held.insert(Box::new(mirror.clone()));
-                }
-            }
+            let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns()));
             self.fed.compose(head);
-            self.send(Job::Restart { epoch: self.epoch, mirrors: Box::new(held), ours: self.ours, stamp: None, carry: false });
+            self.send(Job::Restart { epoch: self.epoch, input, ours: self.ours, stamp: None, carry: false });
         }
         if self.worker.is_none() {
             let work = Work::new(&self.content, mirrors, self.columns(), self.ours);
@@ -910,14 +920,9 @@ impl Layer for Trains {
         }
         self.epoch += 1;
         self.fed.void();
-        let mut held = Mirrors::default();
-        for table in WHOLE.into_iter().chain(READ) {
-            if let Some(mirror) = mirrors.get(table) {
-                held.insert(Box::new(mirror.clone()));
-            }
-        }
+        let input = Box::new(RestartInput::from_mirrors(mirrors, &self.columns()));
         let stamp = self.fed.applied_hour();
-        self.send(Job::Restart { epoch: self.epoch, mirrors: Box::new(held), ours: self.ours, stamp, carry: true });
+        self.send(Job::Restart { epoch: self.epoch, input, ours: self.ours, stamp, carry: true });
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {

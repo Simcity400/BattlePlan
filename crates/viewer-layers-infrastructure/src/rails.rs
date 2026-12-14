@@ -594,8 +594,7 @@ impl Rails {
         pairs.into_iter().for_each(|key| self.mark_pair(key));
     }
 
-    fn settle_strip(&mut self, province: u32) -> io::Result<()> {
-        let run = self.content.run(&self.network, province)?;
+    fn apply_strip(&mut self, province: u32, run: Option<RailRun>) {
         let held = self.runs.get(&province) == run.as_ref();
         match run {
             Some(run) => {
@@ -609,6 +608,11 @@ impl Rails {
             self.unsent.insert(province);
             self.changed.mark("province", u64::from(province));
         }
+    }
+
+    fn settle_strip(&mut self, province: u32) -> io::Result<()> {
+        let run = self.content.run(&self.network, province)?;
+        self.apply_strip(province, run);
         Ok(())
     }
 
@@ -672,9 +676,44 @@ impl Rails {
         })?;
         self.ports = dirty;
         let mut dirty = std::mem::take(&mut self.strips);
-        let settled = dirty.settle(|province| self.settle_strip(province));
+        let mut provinces = Vec::new();
+        let _ = dirty.settle(|province| {
+            provinces.push(province);
+            Ok(())
+        });
         self.strips = dirty;
-        settled?;
+        if provinces.len() > 16 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12).min(provinces.len());
+            let chunk = provinces.len().div_ceil(threads);
+            let content = &self.content;
+            let network = &self.network;
+            let built: io::Result<Vec<(u32, Option<RailRun>)>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = provinces
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || {
+                            let mut out = Vec::with_capacity(slice.len());
+                            for &province in slice {
+                                out.push((province, content.run(network, province)?));
+                            }
+                            Ok::<_, io::Error>(out)
+                        })
+                    })
+                    .collect();
+                let mut all = Vec::with_capacity(provinces.len());
+                for handle in handles {
+                    all.extend(handle.join().expect("rail strip worker panicked")?);
+                }
+                Ok(all)
+            });
+            for (province, run) in built? {
+                self.apply_strip(province, run);
+            }
+        } else {
+            for province in provinces {
+                self.settle_strip(province)?;
+            }
+        }
         while let Some(&key) = self.pairs.first() {
             self.pairs.remove(&key);
             self.settle_pair(key);

@@ -537,7 +537,7 @@ impl ReaderFeed {
             }
             stride
         };
-        let deadline = (!self.blocking && !self.strict && shown.is_some_and(|shown| playing || shown != head))
+        let deadline = (!self.blocking && !self.strict && playing && shown.is_some())
             .then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let moving_list = moving_columns(moving);
         if !sought && shown == Some(head) {

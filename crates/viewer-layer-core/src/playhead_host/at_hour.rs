@@ -1001,7 +1001,7 @@ impl HourTables {
                 }
                 Ok(alive) => {
                     table.steps = true;
-                    if whole && alive.keys.ordinals() > 0 {
+                    if alive.keys.ordinals() > 0 {
                         if let Some(owned) = filling.remove(table.table.index()) {
                             parallel_fills.push((table.table, owned, alive, held_columns));
                         }
@@ -1014,7 +1014,7 @@ impl HourTables {
         let parallel_fills_count = parallel_fills.len();
         if !parallel_fills.is_empty() {
             let workers = job_priority::usable_processors()
-                .min(8)
+                .min(12)
                 .min(parallel_fills.len());
             if parallel_fills.len() <= 2 || workers <= 1 {
                 for (_, mut mirror, alive, held_columns) in parallel_fills {

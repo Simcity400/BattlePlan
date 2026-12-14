@@ -1,9 +1,9 @@
 
 use super::{
-    CORE, Columns, STRUCTURAL, WHOLE, Yard,
+    CORE, Columns, STANDING, STRUCTURAL, WHOLE, Yard,
     store::{Batch, Encoded, Meta, Node, Reserved, Store},
 };
-use viewer_layer_core::playhead_host::mirror::{Cell, Mirrors};
+use viewer_layer_core::{owned::{Standing, Tables}, playhead_host::mirror::Cell};
 use replay_columnar::manifest::Status;
 use replay_data::{
     Hour,
@@ -224,11 +224,11 @@ pub struct Maker {
 }
 
 impl Maker {
-    pub(super) fn new(content: Arc<dyn Yard>, columns: &Columns, ours: Option<u32>, mirrors: &Mirrors, whole: Option<u32>) -> Self {
+    pub(super) fn new(content: Arc<dyn Yard>, columns: &Columns, ours: Option<u32>, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], whole: Option<u32>) -> Self {
         Self {
             content,
             ours,
-            store: Store::from_mirrors(mirrors, columns, whole),
+            store: Store::from_tables(tables, standing, columns, whole),
             census: Census { recount: true, ..Census::default() },
             country: None,
             weighted: Vec::new(),
@@ -249,12 +249,12 @@ impl Maker {
         }
     }
 
-    pub(super) fn restart(&mut self, mirrors: &Mirrors, columns: &Columns, whole: Option<u32>, ours: Option<u32>) {
+    pub(super) fn restart(&mut self, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>, ours: Option<u32>) {
         self.ours = ours;
         self.country = None;
         self.weighted.clear();
         self.weights.clear();
-        self.store = Store::from_mirrors(mirrors, columns, whole);
+        self.store.refresh_from_tables(tables, standing, columns, whole);
         self.census = Census { recount: true, ..Census::default() };
         self.cache.clear();
         *self.queried.borrow_mut() = Queried::default();
