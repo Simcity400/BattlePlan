@@ -49,8 +49,17 @@ type Loaded<T> = OnceLock<Result<T, String>>;
 
 fn loaded<'a, T>(from: &dyn Holder, held: &'a Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&'a T, String> {
     held.get_or_init(|| {
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+        let _loading = from.loading_guard();
         let result = load();
+        drop(_loading);
         from.release_if_unheld();
+        if let Some(t0) = prof_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 5.0 {
+                eprintln!("[PROF def] {:.1}ms type={}", ms, std::any::type_name::<T>());
+            }
+        }
         result
     })
     .as_ref()
@@ -114,6 +123,9 @@ pub trait Holder {
     fn events(&self) -> Result<Arc<LazyEvents>, String>;
     fn refused(&self, _why: &str, _token: &str) {}
     fn release_if_unheld(&self) {}
+    fn loading_guard(&self) -> Option<content_reader_layers::content::Loading> {
+        None
+    }
 }
 
 fn scoped<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> T {
@@ -311,11 +323,11 @@ pub struct Decoded {
     occupation_laws: Loaded<content_reader_politics::occupation_laws::Laws>,
     power_balances: Loaded<PowerBalances>,
     air_orders: Loaded<BTreeMap<String, u32>>,
-    guis: Loaded<Arc<Guis>>,
+    guis: RwLock<Option<Result<Arc<Guis>, String>>>,
     medals: Loaded<Medals>,
     ace_events: Loaded<AceEvents>,
     war_names: Loaded<WarNames>,
-    division_names: Loaded<DivisionNames>,
+    division_names: RwLock<Option<Result<Arc<DivisionNames>, String>>>,
     province_regions: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_terrains: Loaded<BTreeMap<u32, Result<String, String>>>,
@@ -352,11 +364,11 @@ impl Decoded {
             || self.occupation_laws.get().is_some()
             || self.power_balances.get().is_some()
             || self.air_orders.get().is_some()
-            || self.guis.get().is_some()
+            || self.guis.read().unwrap_or_else(PoisonError::into_inner).is_some()
             || self.medals.get().is_some()
             || self.ace_events.get().is_some()
             || self.war_names.get().is_some()
-            || self.division_names.get().is_some()
+            || self.division_names.read().unwrap_or_else(PoisonError::into_inner).is_some()
             || self.province_regions.get().is_some()
             || self.province_states.get().is_some()
             || self.province_terrains.get().is_some()
@@ -1093,8 +1105,30 @@ impl Decoded {
         self.read(from, &self.buildings, "building definitions", content_reader_key_names::buildings::read)
     }
 
-    fn guis(&self, from: &dyn Holder) -> Result<&Arc<Guis>, String> {
-        self.read(from, &self.guis, "interface definitions", |layers| content_reader_gui::gui::native::read_shared_layers(layers, None))
+    fn has_sheddable(&self) -> bool {
+        self.guis.read().unwrap_or_else(PoisonError::into_inner).is_some()
+            || self.division_names.read().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
+    fn shed_heavy(&self) {
+        self.guis.write().unwrap_or_else(PoisonError::into_inner).take();
+        self.division_names.write().unwrap_or_else(PoisonError::into_inner).take();
+    }
+
+    fn guis(&self, from: &dyn Holder) -> Result<Arc<Guis>, String> {
+        if let Some(found) = self.guis.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            return found.clone();
+        }
+        let _loading = from.loading_guard();
+        let built = (|| {
+            let layers = from.layers()?;
+            scripted(from, || content_reader_gui::gui::native::read_shared_layers(&layers, None))?
+                .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
+        })();
+        drop(_loading);
+        from.release_if_unheld();
+        let mut slot = self.guis.write().unwrap_or_else(PoisonError::into_inner);
+        slot.get_or_insert(built).clone()
     }
 
     fn medals(&self, from: &dyn Holder) -> Result<&Medals, String> {
@@ -1440,12 +1474,14 @@ impl Decoded {
 
     pub fn gui_button_tooltip(&self, from: &dyn Holder, window: &str, button: &str) -> Result<Option<String>, String> {
         let mut warnings = Vec::new();
-        content_reader_gui::gui::native::window_button_tooltip(self.guis(from)?, window, button, &mut warnings).map(Some).map_err(|error| error.to_string())
+        let guis = self.guis(from)?;
+        content_reader_gui::gui::native::window_button_tooltip(&guis, window, button, &mut warnings).map(Some).map_err(|error| error.to_string())
     }
 
     pub fn gui_icon_sprite(&self, from: &dyn Holder, window: &str, icon: &str) -> Result<Option<String>, String> {
         let mut warnings = Vec::new();
-        content_reader_gui::gui::native::window_icon_sprite(self.guis(from)?, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())
+        let guis = self.guis(from)?;
+        content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())
     }
 
     pub fn decision_name_key(&self, from: &dyn Holder, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
@@ -1560,12 +1596,21 @@ impl Decoded {
     }
 
     pub fn division_name_group(&self, from: &dyn Holder, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
-        let names = loaded(from, &self.division_names, || {
-            let layers = from.layers()?;
-            scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES))?
-                .map(|(database, _)| database)
-                .map_err(|error| format!("Division name groups unavailable: {error}"))
-        })?;
+        let names = if let Some(found) = self.division_names.read().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            found.clone()?
+        } else {
+            let _loading = from.loading_guard();
+            let built = (|| {
+                let layers = from.layers()?;
+                scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES))?
+                    .map(|(database, _)| Arc::new(database))
+                    .map_err(|error| format!("Division name groups unavailable: {error}"))
+            })();
+            drop(_loading);
+            from.release_if_unheld();
+            let mut slot = self.division_names.write().unwrap_or_else(PoisonError::into_inner);
+            slot.get_or_insert(built).clone()?
+        };
         let name = names.resolve(group, order, ordered).map_err(|why| why.to_string())?;
         content_reader_localisation::localisation::plain_text(&name)
     }
@@ -1713,13 +1758,7 @@ impl Recorded {
     }
 
     fn shed_decoded(&self) {
-        let mut current = self.decoded.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(decoded) = Arc::get_mut(&mut current) {
-            decoded.guis.take();
-            decoded.division_names.take();
-        } else {
-            *current = Arc::default();
-        }
+        self.decoded().shed_heavy();
     }
 }
 
@@ -2085,6 +2124,10 @@ mod source {
 
         fn has_caches(&self) -> bool {
             self.content.has_caches() || self.decoded().any_loaded()
+        }
+
+        fn has_sheddable_caches(&self) -> bool {
+            self.content.has_sheddable_caches() || self.decoded().has_sheddable()
         }
 
         fn release_caches(&self) {

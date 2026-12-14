@@ -258,6 +258,7 @@ impl Driver {
                 Action::Frames { count, dt } => self.wait = f64::from(count) * dt,
                 Action::Wait(millis) => self.wait = millis as f64 / 1000.0,
                 Action::Settle | Action::Visible(_) => {}
+                Action::ReleaseCaches => shell.release_all_caches(),
                 Action::FullScreen(on) => shell.ask_window(crate::chrome::WindowAsk::FullScreen(on)),
                 Action::Scheme(scheme) => app.push(crate::script::scheme(shell, scheme)),
                 Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),

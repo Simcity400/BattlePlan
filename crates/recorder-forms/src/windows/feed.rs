@@ -296,6 +296,7 @@ pub fn feed_page(
     request: (&Ask, &[&str], Option<&str>),
     prev: Option<&LogCursor>,
 ) -> Result<LogCursor, Refusal> {
+    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
     let (ask, enabled, feed_country) = request;
     let read = Read { reader, line, generation, form, hour };
     let head = line.stretches.first().map_or(hour, |s| s.first);
@@ -309,6 +310,7 @@ pub fn feed_page(
         let gaps = dark_runs(form.name, &answers.take(standing)?, &reader.loads(line))?;
         (rows, gaps)
     };
+    let prof_after_births = prof_t0.map(|_| std::time::Instant::now());
     let mut page_reusable = false;
     let same_country = prev.is_some_and(|c| c.feed_country.as_deref() == feed_country);
     let prev_match = prev.filter(|c| c.page.ask.filter == ask.filter && c.feed.is_some());
@@ -411,6 +413,7 @@ pub fn feed_page(
         let entries_arc = index.entries_arc().unwrap_or_else(|| Arc::new(index.entries_slice().to_vec()));
         next_high = Some((hour, births.clone(), entries_arc));
     }
+    let prof_after_index = prof_t0.map(|_| std::time::Instant::now());
     let total = index.total();
     let rows = if page_reusable && let Some(cursor) = prev_match && cursor.page.ask == *ask {
         cursor.page.rows.clone()
@@ -461,6 +464,22 @@ pub fn feed_page(
         found.sort_by_key(|(position, ..)| *position);
         found.into_iter().rev().map(|(position, _, _, occurrence)| Row { position, occurrence }).collect()
     };
+    if let (Some(t0), Some(tb), Some(ti)) = (prof_t0, prof_after_births, prof_after_index) {
+        let tot = t0.elapsed().as_secs_f64() * 1000.0;
+        if tot >= 5.0 {
+            eprintln!(
+                "[PROF feed] {:.1}ms (births={:.1} idx={:.1} page={:.1}) h={} prev={:?} total={} rows={}",
+                tot,
+                tb.duration_since(t0).as_secs_f64() * 1000.0,
+                ti.duration_since(tb).as_secs_f64() * 1000.0,
+                ti.elapsed().as_secs_f64() * 1000.0,
+                hour,
+                prev.map(|c| c.hour),
+                total,
+                rows.len(),
+            );
+        }
+    }
     let from = rows.last().filter(|row| row.position > 0).map_or(head, |row| row.occurrence.born);
     let through = rows.first().filter(|_| ask.offset > 0).map_or(hour, |row| row.occurrence.born);
     let shown: Vec<_> = gaps.iter().filter(|run| run.last >= from && run.first <= through).cloned().collect();

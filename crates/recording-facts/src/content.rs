@@ -69,6 +69,12 @@ impl Heavy {
             || self.stack.get().is_some()
             || self.events.get().is_some()
     }
+
+    fn any_sheddable(&self) -> bool {
+        self.ideas.get().is_some()
+            || self.characters.get().is_some()
+            || self.stack.get().is_some()
+    }
 }
 
 pub(crate) struct Content {
@@ -119,6 +125,7 @@ impl Content {
                 static_ideas: heavy.static_ideas.clone(),
                 static_characters: heavy.static_characters.clone(),
                 names: heavy.names.clone(),
+                events: heavy.events.clone(),
                 ..Heavy::default()
             });
         }
@@ -263,6 +270,10 @@ impl Content {
         self.holding.load(Ordering::Acquire) || self.heavy().any_loaded()
     }
 
+    pub(crate) fn has_sheddable_caches(&self) -> bool {
+        self.holding.load(Ordering::Acquire) || self.heavy().any_sheddable()
+    }
+
     pub(crate) fn release_caches(&self) {
         let loading = {
             let mut state = self.cache_hold.lock().unwrap_or_else(PoisonError::into_inner);
@@ -323,8 +334,10 @@ impl Holder for Content {
             return existing.clone();
         }
         heavy.static_ideas.get_or_init(|| {
+            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let opened = self.opened()?;
             let layers = &opened.content.layers;
+            let _loading = layers.loading();
             let result = executable_tables::scope(opened.tables, || {
                 crate::definitions::registries().map_err(std::io::Error::other)?;
                 let defines = content_reader_defines::defines::for_layers(layers)?;
@@ -333,7 +346,14 @@ impl Holder for Content {
                 Ok::<_, std::io::Error>(Arc::new(ideas.to_static_lookup()))
             })
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+            drop(_loading);
             self.release_if_unheld(layers);
+            if let Some(t0) = prof_t0 {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 5.0 {
+                    eprintln!("[PROF def] {:.1}ms type=static_ideas", ms);
+                }
+            }
             result
         }).clone()
     }
@@ -341,8 +361,10 @@ impl Holder for Content {
     fn static_characters(&self) -> Result<Arc<StaticCharacters>, String> {
         let heavy = self.heavy();
         heavy.static_characters.get_or_init(|| {
+            let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
             let opened = self.opened()?;
             let layers = &opened.content.layers;
+            let _loading = layers.loading();
             let result = executable_tables::scope(opened.tables, || {
                 crate::definitions::registries().map_err(std::io::Error::other)?;
                 let defines = content_reader_defines::defines::for_layers(layers)?;
@@ -355,7 +377,14 @@ impl Holder for Content {
                 Ok::<_, std::io::Error>(Arc::new(merged.to_static_lookup()))
             })
             .map_err(|error| format!("The recording's politics content is unreadable: {error}"));
+            drop(_loading);
             self.release_if_unheld(layers);
+            if let Some(t0) = prof_t0 {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if ms >= 5.0 {
+                    eprintln!("[PROF def] {:.1}ms type=static_characters", ms);
+                }
+            }
             result
         }).clone()
     }
@@ -420,5 +449,9 @@ impl Holder for Content {
         if let Some(Ok(opened)) = self.opened.get() {
             Content::release_if_unheld(self, &opened.content.layers);
         }
+    }
+
+    fn loading_guard(&self) -> Option<Loading> {
+        self.opened().ok().map(|opened| opened.content.layers.loading())
     }
 }

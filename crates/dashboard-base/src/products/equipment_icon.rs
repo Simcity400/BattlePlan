@@ -1242,8 +1242,10 @@ impl From<Icon> for dataset::definitions::Picture {
 const MAX_CHOSEN_PICTURES: usize = 1_024;
 
 fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconContent, String> {
+    let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
     recording_facts::definitions::registries()?;
     let layers = &stack.content.layers;
+    let _loading = layers.loading();
     let (units, scripted, registry) = std::thread::scope(|scope| {
         use content_reader_layers::parallel::{join, spawn};
         let t_units = spawn(scope, || {
@@ -1265,8 +1267,15 @@ fn recorded_content(stack: &recording_facts::RecordedStack) -> Result<IconConten
     let built = IconContent::native(Arc::new(layers.clone()), units, &scripted, &registry).map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"));
     drop(scripted);
     drop(registry);
+    drop(_loading);
     if !layers.is_loading() {
         layers.release_caches();
+    }
+    if let Some(t0) = prof_t0 {
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if ms >= 5.0 {
+            eprintln!("[PROF def] {:.1}ms type=equipment_icon::recorded_content", ms);
+        }
     }
     built
 }

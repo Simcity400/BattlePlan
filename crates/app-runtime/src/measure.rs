@@ -840,7 +840,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn seeks(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], seconds: f64) -> Result<(), String> {
+    pub fn seeks(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], seconds: f64, release_caches: bool) -> Result<(), String> {
         let start = self.begun(shell, &name);
         turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
         let extent = extent(shell)?;
@@ -850,6 +850,9 @@ impl Session {
             let (mut ms, mut frames, mut same, mut visible, mut stuck) = (Vec::new(), Vec::new(), 0, 0, Vec::new());
             let mut frames_by_hour = Vec::new();
             for &hour in &hours {
+                if release_caches && pass == "cold" {
+                    shell.release_all_caches();
+                }
                 let begun = Reading::now(shell);
                 let settled = settle(shell, turn, &begun, seconds, Some(hour), vec![playback(PlaybackEvent::Seek(hour))])?;
                 if let Some(why) = settled.failed {
@@ -984,6 +987,8 @@ impl Session {
             let mut first = Some(vec![playback(PlaybackEvent::Speed(speed)), playback(PlaybackEvent::Play)]);
             let (mut frame_ms, mut frame_cpu_ms, mut gpu_ms) = (Vec::new(), Vec::new(), Vec::new());
             let (mut over, mut behind_frames, mut behind, mut widget_frames, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
+            let mut start_ms: Option<f64> = None;
+            let mut first_advance_ms: Option<f64> = None;
             let mut last = from;
             let mut work = Work::default();
             let mut passes = Passes::default();
@@ -1003,6 +1008,9 @@ impl Session {
                     gpu_ms.push(gpu);
                 }
                 frames += 1;
+                if start_ms.is_none() {
+                    start_ms = Some(round(wall.as_secs_f64() * 1000.0));
+                }
                 frame_ms.push(wall.as_secs_f64() * 1000.0);
                 frame_cpu_ms.push(shell.frame_cpu_ns() as f64 / 1e6);
                 work.add(shell);
@@ -1013,6 +1021,9 @@ impl Session {
                 let stride = dashboard_engine::cadence::stride(sample.hours_per_second, crate::shell::frame_rate(shell.app.settings().value(), None));
                 let slot = dashboard_engine::cadence::on_grid(last, stride);
                 let census = census(shell, |shown| (slot..=last).contains(&shown));
+                if first_advance_ms.is_none() && last != from && census.visible() > 0 && census.pending() == 0 {
+                    first_advance_ms = Some(round(begun.at.elapsed().as_secs_f64() * 1000.0));
+                }
                 widget_frames += census.visible();
                 behind += census.pending();
                 behind_frames += usize::from(census.pending() > 0);
@@ -1032,6 +1043,8 @@ impl Session {
                 "speed": index,
                 "hoursPerSecond": speed.hours_per_second(),
                 "readyMs": ready.done_ms,
+                "startMs": start_ms,
+                "firstAdvanceMs": first_advance_ms,
                 "seconds": round(wall),
                 "hoursAdvanced": last - from,
                 "frames": frames,
@@ -1065,7 +1078,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn export_scrub(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], drag_steps: u32, seconds: f64) -> Result<(), String> {
+    pub fn export_scrub(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], drag_steps: u32, seconds: f64, release_caches: bool) -> Result<(), String> {
         use app_state::export::{ExportEvent, Exporting, Preview};
         let start = self.begun(shell, &name);
         let live_before = shell.app.sample().map(|sample| sample.hour());
@@ -1088,43 +1101,56 @@ impl Session {
             let (shown, generation) = shell.export_preview_shown()?;
             (generation > after_gen).then_some((shown, generation))
         };
-        let mut jumps = Vec::new();
-        let mut jump_ms = Vec::new();
-        for &share in at {
-            let hour = hour_at((from, to), share);
-            let before_gen = shell.export_preview_shown().map_or(0, |(_, generation)| generation);
-            let before_shown = shell.export_preview_shown().map(|(shown, _)| shown);
-            let begun = Instant::now();
-            let mut pace = Pace::new();
-            let mut first = Some(vec![AppEvent::Export(ExportEvent::Seek(hour))]);
-            let mut frames = 0u32;
-            let mut done = None;
-            loop {
-                let dt = pace.wait();
-                turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
-                presented(shell)?;
-                frames += 1;
-                let elapsed = round(begun.elapsed().as_secs_f64() * 1000.0);
-                if let Some((shown, _)) = preview_settled(shell, hour, before_gen) {
-                    done = Some((elapsed, shown));
-                    break;
+        let run_jumps = |shell: &mut Shell, turn: &mut Turn<'_>, drop_caches: bool| -> Result<(Vec<Option<f64>>, Vec<Value>), String> {
+            let mut jumps = Vec::new();
+            let mut jump_ms = Vec::new();
+            for &share in at {
+                let hour = hour_at((from, to), share);
+                if drop_caches {
+                    shell.release_all_caches();
                 }
-                if elapsed > seconds * 1000.0 {
-                    break;
+                let before_gen = shell.export_preview_shown().map_or(0, |(_, generation)| generation);
+                let before_shown = shell.export_preview_shown().map(|(shown, _)| shown);
+                let begun = Instant::now();
+                let mut pace = Pace::new();
+                let mut first = Some(vec![AppEvent::Export(ExportEvent::Seek(hour))]);
+                let mut frames = 0u32;
+                let mut done = None;
+                loop {
+                    let dt = pace.wait();
+                    turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
+                    presented(shell)?;
+                    frames += 1;
+                    let elapsed = round(begun.elapsed().as_secs_f64() * 1000.0);
+                    if let Some((shown, _)) = preview_settled(shell, hour, before_gen) {
+                        done = Some((elapsed, shown));
+                        break;
+                    }
+                    if elapsed > seconds * 1000.0 {
+                        break;
+                    }
                 }
+                jump_ms.push(done.map(|(ms, _)| ms));
+                jumps.push(json!({
+                    "share": share,
+                    "targetHour": hour,
+                    "beforeShownHour": before_shown,
+                    "shownHour": done.map(|(_, shown)| shown),
+                    "wallMs": done.map(|(ms, _)| ms),
+                    "renderMs": done.and_then(|_| shell.export_preview_render_ms().map(round)),
+                    "frames": frames,
+                    "timedOut": done.is_none(),
+                }));
             }
-            jump_ms.push(done.map(|(ms, _)| ms));
-            jumps.push(json!({
-                "share": share,
-                "targetHour": hour,
-                "beforeShownHour": before_shown,
-                "shownHour": done.map(|(_, shown)| shown),
-                "wallMs": done.map(|(ms, _)| ms),
-                "renderMs": done.and_then(|_| shell.export_preview_render_ms().map(round)),
-                "frames": frames,
-                "timedOut": done.is_none(),
-            }));
-        }
+            Ok((jump_ms, jumps))
+        };
+        let (jump_ms, jumps) = run_jumps(shell, turn, release_caches)?;
+        let warm_jumps_summary = if release_caches {
+            let (warm_ms, _) = run_jumps(shell, turn, false)?;
+            summary(&warm_ms)
+        } else {
+            Value::Null
+        };
         let mut drag_report = Value::Null;
         if drag_steps > 0 {
             let slider = shell
@@ -1198,11 +1224,534 @@ impl Session {
             "target": target_kind,
             "extent": [from, to],
             "jumpsSummary": summary(&jump_ms),
+            "warmJumpsSummary": warm_jumps_summary,
             "jumps": jumps,
             "drag": drag_report,
             "livePlayheadBefore": live_before,
             "livePlayheadAfter": live_after,
             "livePlayheadUnchanged": live_before == live_after,
+        });
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
+
+    pub fn interactions(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
+        use app_state::frame::Expand;
+        use widget_core::tooltip::Click;
+
+        let start = self.begun(shell, &name);
+        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], vec![egui::Event::PointerGone])?;
+        presented(shell)?;
+        let ppp = shell.pixels_per_point.max(0.5);
+        let visible: Vec<(usize, app_state::layout::PlacementId, egui::Rect)> = shell
+            .dashboard
+            .widgets()
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.hidden && !w.map)
+            .map(|(at, w)| {
+                let r = shell.dashboard.shown_rect(w);
+                let rect = egui::Rect::from_min_max(egui::pos2(r.x0 / ppp, r.y0 / ppp), egui::pos2(r.x1 / ppp, r.y1 / ppp));
+                (at, w.placement, rect)
+            })
+            .filter(|(_, _, rect)| rect.is_positive())
+            .collect();
+
+        let wheel_event = |pt: egui::Pos2, dy: f32| {
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, dy),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+
+        let probe_points = |shell: &Shell, at: usize, rect: egui::Rect| -> Vec<egui::Pos2> {
+            let mut points = Vec::new();
+            let clipped = rect.intersect(shell.central);
+            if !clipped.is_positive() {
+                return points;
+            }
+            for node in shell.dashboard.semantics(at) {
+                if !matches!(node.role, scene_marks::Role::Row | scene_marks::Role::Cell | scene_marks::Role::ListItem | scene_marks::Role::Point | scene_marks::Role::Series) {
+                    continue;
+                }
+                if node.bounds.is_empty() || node.bounds.y0 < 32.0 {
+                    continue;
+                }
+                let cx = rect.min.x + (node.bounds.x0 + node.bounds.x1) * 0.5 / ppp;
+                let cy = rect.min.y + (node.bounds.y0 + node.bounds.y1) * 0.5 / ppp;
+                let pt = egui::pos2(cx, cy);
+                if clipped.contains(pt) {
+                    points.push(pt);
+                    if points.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            for [fx, fy] in [[0.35f32, 0.45], [0.5, 0.55], [0.65, 0.5], [0.25, 0.4], [0.4, 0.65]] {
+                let pt = clipped.min + egui::vec2(clipped.width() * fx, clipped.height() * fy);
+                if clipped.contains(pt) {
+                    points.push(pt);
+                }
+            }
+            points
+        };
+
+        let mut hover_targets: Vec<(usize, egui::Pos2)> = Vec::new();
+        let mut drill_candidate: Option<(usize, app_state::layout::PlacementId, egui::Pos2, egui::Rect)> = None;
+        for &(at, placement, rect) in &visible {
+            let candidates = probe_points(shell, at, rect);
+            let mut found_pt = None;
+            for pt in candidates {
+                turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerGone])?;
+                turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(pt)])?;
+                let mut tipped = shell.dashboard.tooltips().into_iter().find(|(idx, _)| *idx == at).map(|(_, t)| t);
+                let deadline = Instant::now() + Duration::from_secs_f64(seconds.min(3.0));
+                while tipped.is_none() && (shell.in_flight() > 0 || shell.dashboard.waiting()) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                    turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+                    tipped = shell.dashboard.tooltips().into_iter().find(|(idx, _)| *idx == at).map(|(_, t)| t);
+                }
+                if let Some(tip) = tipped {
+                    if drill_candidate.is_none() && matches!(tip.click, Some(Click::Drill | Click::OverTime)) {
+                        drill_candidate = Some((at, placement, pt, rect));
+                    }
+                    if found_pt.is_none() {
+                        found_pt = Some(pt);
+                    }
+                    if drill_candidate.is_some() {
+                        break;
+                    }
+                }
+            }
+            if let Some(pt) = found_pt
+                && hover_targets.len() < 4
+            {
+                hover_targets.push((at, pt));
+            }
+            if hover_targets.len() >= 4 && drill_candidate.is_some() {
+                break;
+            }
+        }
+
+        let measure_hover = |shell: &mut Shell, turn: &mut Turn<'_>, at: usize, pt: egui::Pos2, drop_caches: bool| -> Result<Option<f64>, String> {
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(egui::Pos2::ZERO), egui::Event::PointerGone])?;
+            presented(shell)?;
+            if drop_caches {
+                shell.release_all_caches();
+            }
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(pt)])?;
+            let mut shown = shell.dashboard.tooltips().iter().any(|(idx, _)| *idx == at);
+            while !shown && (shell.in_flight() > 0 || shell.dashboard.waiting()) && begun.elapsed().as_secs_f64() < seconds {
+                std::thread::sleep(Duration::from_millis(1));
+                turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+                shown = shell.dashboard.tooltips().iter().any(|(idx, _)| *idx == at);
+            }
+            presented(shell)?;
+            Ok(shown.then(|| round(begun.elapsed().as_secs_f64() * 1000.0)))
+        };
+
+        let mut hover_cold: Vec<Option<f64>> = Vec::new();
+        let mut hover_warm: Vec<Option<f64>> = Vec::new();
+        let mut hover_widgets: Vec<Value> = Vec::new();
+        for &(at, pt) in &hover_targets {
+            let cold = measure_hover(shell, turn, at, pt, true)?;
+            let warm = measure_hover(shell, turn, at, pt, false)?;
+            hover_cold.push(cold);
+            hover_warm.push(warm);
+            hover_widgets.push(json!({ "widget": widget(shell, at), "coldMs": cold, "warmMs": warm }));
+        }
+        turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(egui::Pos2::ZERO), egui::Event::PointerGone])?;
+        presented(shell)?;
+
+        let mut expand_report = Value::Null;
+        if let Some(&(at, placement, _)) = visible.first() {
+            let target_hour = playhead(shell).map(|s| s.hour());
+            let run_expand = |shell: &mut Shell, turn: &mut Turn<'_>, drop_caches: bool| -> Result<(Option<f64>, Option<f64>), String> {
+                if drop_caches {
+                    shell.release_all_caches();
+                }
+                let begun = Instant::now();
+                turn(shell, 1.0 / 60.0, vec![AppEvent::Expand(Expand::Toggle(placement))], Vec::new())?;
+                let mut done = None;
+                loop {
+                    presented(shell)?;
+                    let expanded = shell.app.expanded() == Some(placement);
+                    let ok = expanded && target_hour.is_none_or(|h| census(shell, |shown| shown == h).pending() == 0);
+                    if ok {
+                        done = Some(round(begun.elapsed().as_secs_f64() * 1000.0));
+                        break;
+                    }
+                    if begun.elapsed().as_secs_f64() >= seconds {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+                }
+                let restore_begun = Instant::now();
+                turn(shell, 1.0 / 60.0, vec![AppEvent::Expand(Expand::Restore)], Vec::new())?;
+                let mut restored = None;
+                loop {
+                    presented(shell)?;
+                    let ok = shell.app.expanded().is_none() && target_hour.is_none_or(|h| census(shell, |shown| shown == h).pending() == 0);
+                    if ok {
+                        restored = Some(round(restore_begun.elapsed().as_secs_f64() * 1000.0));
+                        break;
+                    }
+                    if restore_begun.elapsed().as_secs_f64() >= seconds {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+                }
+                Ok((done, restored))
+            };
+            let (cold_ms, cold_restore) = run_expand(shell, turn, true)?;
+            let (warm_ms, warm_restore) = run_expand(shell, turn, false)?;
+            expand_report = json!({
+                "widget": widget(shell, at),
+                "coldMs": cold_ms,
+                "warmMs": warm_ms,
+                "expandMs": cold_ms,
+                "restoreColdMs": cold_restore,
+                "restoreWarmMs": warm_restore,
+            });
+        }
+
+        let mut drill_report = Value::Null;
+        if let Some((at, placement, pt, rect)) = drill_candidate {
+            let target_hour = playhead(shell).map(|s| s.hour());
+            let run_drill = |shell: &mut Shell, turn: &mut Turn<'_>, drop_caches: bool| -> Result<Option<f64>, String> {
+                turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(egui::Pos2::ZERO), egui::Event::PointerGone])?;
+                presented(shell)?;
+                if drop_caches {
+                    shell.release_all_caches();
+                }
+                let begun = Instant::now();
+                turn(shell, 1.0 / 60.0, Vec::new(), crate::script::click(pt, egui::PointerButton::Primary))?;
+                let mut drilled_ms = None;
+                loop {
+                    presented(shell)?;
+                    let has_drill = shell.dashboard.drilling(placement).is_some_and(|d| !d.steps.is_empty());
+                    let ok = has_drill && target_hour.is_none_or(|h| census(shell, |shown| shown == h).pending() == 0);
+                    if ok {
+                        drilled_ms = Some(round(begun.elapsed().as_secs_f64() * 1000.0));
+                        break;
+                    }
+                    if begun.elapsed().as_secs_f64() >= seconds {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+                }
+                turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+                presented(shell)?;
+                let back_pt = shell.dashboard.semantics(at).into_iter().find_map(|node| {
+                    let is_back = node.role == scene_marks::Role::Button
+                        && !node.bounds.is_empty()
+                        && (node.label.as_deref().is_some_and(|l| l.starts_with("Back")) || (node.bounds.y0 < 40.0 && node.bounds.x0 < 48.0));
+                    is_back.then(|| {
+                        egui::pos2(
+                            rect.min.x + (node.bounds.x0 + node.bounds.x1) * 0.5 / ppp,
+                            rect.min.y + (node.bounds.y0 + node.bounds.y1) * 0.5 / ppp,
+                        )
+                    })
+                });
+                if let Some(back) = back_pt {
+                    turn(shell, 1.0 / 60.0, Vec::new(), crate::script::click(back, egui::PointerButton::Primary))?;
+                }
+                if shell.dashboard.drilling(placement).is_some_and(|d| !d.steps.is_empty()) {
+                    let esc = egui::Key::Escape;
+                    let key = |pressed| egui::Event::Key { key: esc, physical_key: Some(esc), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+                    turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(pt), key(true), key(false)])?;
+                }
+                let back_deadline = Instant::now() + Duration::from_secs_f64(seconds.min(10.0));
+                while Instant::now() < back_deadline {
+                    presented(shell)?;
+                    let still_drilled = shell.dashboard.drilling(placement).is_some_and(|d| !d.steps.is_empty());
+                    let pending = target_hour.is_some_and(|h| census(shell, |shown| shown == h).pending() > 0);
+                    if !still_drilled && !pending {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+                }
+                turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerGone])?;
+                presented(shell)?;
+                Ok(drilled_ms)
+            };
+            let cold_ms = run_drill(shell, turn, true)?;
+            let warm_ms = run_drill(shell, turn, false)?;
+            drill_report = json!({
+                "widget": widget(shell, at),
+                "coldMs": cold_ms,
+                "warmMs": warm_ms,
+                "wallMs": cold_ms,
+                "drilled": cold_ms.is_some() && warm_ms.is_some(),
+            });
+        }
+
+        let scroll_pt = egui::pos2((shell.central.max.x - 16.0).max(shell.central.min.x + 8.0), shell.central.center().y);
+        let mut scroll_cold = Vec::new();
+        shell.release_all_caches();
+        for _ in 0..6 {
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), wheel_event(scroll_pt, -3.0))?;
+            presented(shell)?;
+            scroll_cold.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+        let mut scroll_warm = Vec::new();
+        for _ in 0..6 {
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), wheel_event(scroll_pt, 3.0))?;
+            presented(shell)?;
+            scroll_warm.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+        turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerGone])?;
+        presented(shell)?;
+
+        let chart_widget = visible
+            .iter()
+            .copied()
+            .find(|&(at, _, rect)| {
+                rect.intersect(shell.central).is_positive()
+                    && shell.dashboard.semantics(at).iter().any(|n| matches!(n.role, scene_marks::Role::Series | scene_marks::Role::Point))
+            })
+            .or_else(|| visible.iter().copied().find(|&(_, _, rect)| rect.intersect(shell.central).is_positive()));
+        let mut zoom_cold = Vec::new();
+        let mut zoom_warm = Vec::new();
+        let mut pan_cold = Vec::new();
+        let mut pan_warm = Vec::new();
+        let mut chart_name = Value::Null;
+        if let Some((at, _, rect)) = chart_widget {
+            let clipped = rect.intersect(shell.central);
+            chart_name = json!(widget(shell, at));
+            let plot_pt = egui::pos2(clipped.center().x, clipped.min.y + clipped.height() * 0.55);
+            shell.release_all_caches();
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(plot_pt)])?;
+            presented(shell)?;
+            for _ in 0..5 {
+                let begun = Instant::now();
+                turn(shell, 1.0 / 60.0, Vec::new(), wheel_event(plot_pt, 3.0))?;
+                presented(shell)?;
+                zoom_cold.push(begun.elapsed().as_secs_f64() * 1000.0);
+            }
+            let step_dx = (clipped.width() * 0.05).clamp(8.0, 24.0);
+            shell.release_all_caches();
+            let mut cur = plot_pt;
+            turn(shell, 1.0 / 60.0, Vec::new(), crate::script::down(cur))?;
+            presented(shell)?;
+            for _ in 0..6 {
+                cur.x -= step_dx;
+                let begun = Instant::now();
+                turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(cur)])?;
+                presented(shell)?;
+                pan_cold.push(begun.elapsed().as_secs_f64() * 1000.0);
+            }
+            turn(shell, 1.0 / 60.0, Vec::new(), crate::script::up(cur))?;
+            presented(shell)?;
+            turn(shell, 1.0 / 60.0, Vec::new(), crate::script::down(cur))?;
+            presented(shell)?;
+            for _ in 0..6 {
+                cur.x += step_dx;
+                let begun = Instant::now();
+                turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(cur)])?;
+                presented(shell)?;
+                pan_warm.push(begun.elapsed().as_secs_f64() * 1000.0);
+            }
+            turn(shell, 1.0 / 60.0, Vec::new(), crate::script::up(cur))?;
+            presented(shell)?;
+            for _ in 0..5 {
+                let begun = Instant::now();
+                turn(shell, 1.0 / 60.0, Vec::new(), wheel_event(plot_pt, -3.0))?;
+                presented(shell)?;
+                zoom_warm.push(begun.elapsed().as_secs_f64() * 1000.0);
+            }
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerGone])?;
+            presented(shell)?;
+        }
+
+        let entry = json!({
+            "page": page(shell),
+            "scroll": {
+                "cold": spread(&mut scroll_cold),
+                "warm": spread(&mut scroll_warm),
+            },
+            "zoom": {
+                "widget": chart_name,
+                "cold": spread(&mut zoom_cold),
+                "warm": spread(&mut zoom_warm),
+            },
+            "pan": {
+                "cold": spread(&mut pan_cold),
+                "warm": spread(&mut pan_warm),
+            },
+            "hover": {
+                "cold": summary(&hover_cold),
+                "warm": summary(&hover_warm),
+                "summary": summary(&hover_cold),
+                "widgets": hover_widgets,
+            },
+            "expand": expand_report,
+            "drill": drill_report,
+        });
+        self.insert(shell, name, &start, entry);
+        Ok(())
+    }
+
+    pub fn map_interactions(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
+        let start = self.begun(shell, &name);
+        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], vec![egui::Event::PointerGone])?;
+        presented(shell)?;
+        let area = shell.central;
+        let center = area.center();
+        let wheel = |pt: egui::Pos2, dy: f32| {
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, dy),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let middle = |pt: egui::Pos2, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton { pos: pt, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE },
+            ]
+        };
+
+        let height_before = shell.map.camera().map(|c| c.height);
+        shell.release_all_caches();
+        turn(shell, 0.0, Vec::new(), vec![egui::Event::PointerMoved(center)])?;
+        presented(shell)?;
+        let mut zoom_cold = Vec::new();
+        for _ in 0..6 {
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), wheel(center, 2.0))?;
+            presented(shell)?;
+            zoom_cold.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+        let height_zoomed = shell.map.camera().map(|c| c.height);
+        let mut zoom_warm = Vec::new();
+        for _ in 0..6 {
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), wheel(center, -2.0))?;
+            presented(shell)?;
+            zoom_warm.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        let pos_before = shell.map.camera().map(|c| (c.x, c.z));
+        shell.release_all_caches();
+        let mut cur = center;
+        turn(shell, 0.0, Vec::new(), middle(cur, true))?;
+        presented(shell)?;
+        let mut pan_cold = Vec::new();
+        for _ in 0..8 {
+            cur += egui::vec2(24.0, 10.0);
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(cur)])?;
+            presented(shell)?;
+            pan_cold.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+        turn(shell, 0.0, Vec::new(), middle(cur, false))?;
+        presented(shell)?;
+        let pos_panned = shell.map.camera().map(|c| (c.x, c.z));
+
+        turn(shell, 0.0, Vec::new(), middle(cur, true))?;
+        presented(shell)?;
+        let mut pan_warm = Vec::new();
+        for _ in 0..8 {
+            cur -= egui::vec2(24.0, 10.0);
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(cur)])?;
+            presented(shell)?;
+            pan_warm.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+        turn(shell, 0.0, Vec::new(), middle(cur, false))?;
+        presented(shell)?;
+
+        let hover_pts = [
+            center,
+            center + egui::vec2(80.0, -30.0),
+            center + egui::vec2(-90.0, 40.0),
+            center + egui::vec2(50.0, 60.0),
+        ];
+        let mut hover_cold = Vec::new();
+        for pt in hover_pts {
+            shell.release_all_caches();
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(pt)])?;
+            presented(shell)?;
+            hover_cold.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+        let mut hover_warm = Vec::new();
+        for pt in hover_pts {
+            let begun = Instant::now();
+            turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(pt)])?;
+            presented(shell)?;
+            hover_warm.push(begun.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        let measure_click = |shell: &mut Shell, turn: &mut Turn<'_>, pt: egui::Pos2, drop_caches: bool| -> Result<Option<f64>, String> {
+            turn(shell, 0.0, Vec::new(), vec![egui::Event::PointerGone])?;
+            presented(shell)?;
+            if drop_caches {
+                shell.release_all_caches();
+            }
+            let begun = Instant::now();
+            turn(shell, 0.0, Vec::new(), crate::script::click(pt, egui::PointerButton::Primary))?;
+            let mut done = None;
+            loop {
+                presented(shell)?;
+                if !shell.map.loading() && shell.in_flight() == 0 {
+                    done = Some(round(begun.elapsed().as_secs_f64() * 1000.0));
+                    break;
+                }
+                if begun.elapsed().as_secs_f64() >= seconds {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
+            }
+            Ok(done)
+        };
+        let click_cold = measure_click(shell, turn, center, true)?;
+        let click_warm = measure_click(shell, turn, center + egui::vec2(40.0, -20.0), false)?;
+        turn(shell, 0.0, Vec::new(), vec![egui::Event::PointerGone])?;
+        presented(shell)?;
+
+        let entry = json!({
+            "page": page(shell),
+            "zoom": {
+                "cold": spread(&mut zoom_cold),
+                "warm": spread(&mut zoom_warm),
+                "heightBefore": height_before,
+                "heightZoomed": height_zoomed,
+                "moved": height_before != height_zoomed,
+            },
+            "pan": {
+                "cold": spread(&mut pan_cold),
+                "warm": spread(&mut pan_warm),
+                "posBefore": pos_before,
+                "posPanned": pos_panned,
+                "moved": pos_before != pos_panned,
+            },
+            "hover": {
+                "cold": spread(&mut hover_cold),
+                "warm": spread(&mut hover_warm),
+            },
+            "click": {
+                "coldMs": click_cold,
+                "warmMs": click_warm,
+            },
         });
         self.insert(shell, name, &start, entry);
         Ok(())

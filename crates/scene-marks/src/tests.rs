@@ -4072,3 +4072,64 @@ fn semantics_epoch_and_full_patch_track_structure_not_fraction() {
     restored.apply(&scene.patch());
     assert_eq!(restored.draw_list(), presented.draw_list(), "a returning mark reusing a cleared free slot uploads and renders on the restored renderer");
 }
+
+#[test]
+fn unchanged_frame_and_riding_slot_scroll_rebuild_zero_records() {
+    let header_stamp = Stamp::fresh();
+    let rows_stamp = Stamp::fresh();
+    let series_stamps: Vec<Stamp> = (0..16).map(|_| Stamp::fresh()).collect();
+    let draw = |b: &mut SceneBuilder, pan_x: f32| {
+        if !b.group(Key::of("header"), header_stamp) {
+            b.rect(Key::of("hdr-bg"), Rect::new(0.0, 0.0, 600.0, 32.0), &RectStyle::fill(Color::hex(0x1f242c)));
+            b.end_group();
+        }
+        if !b.group(Key::of("rows"), rows_stamp) {
+            for row in 0..64u32 {
+                let y = 40.0 + row as f32 * 18.0;
+                b.rect(Key::of(("row-bar", row)), Rect::new(12.0, y, 220.0 + (row % 16) as f32 * 8.0, y + 12.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+            }
+            b.end_group();
+        }
+        let window_key = Key::of("chart-window");
+        let _window = b.slot(window_key, Transform::translate(pan_x, 0.0));
+        for (s, &stamp) in series_stamps.iter().enumerate() {
+            let slot = b.ride(Key::of(("series", s as u32)), window_key, Transform::IDENTITY);
+            b.set_slot(slot);
+            if !b.group(Key::of(("chart-series", s as u32)), stamp) {
+                let y = 60.0 + s as f32 * 8.0;
+                b.rect(Key::of(("line", s as u32)), Rect::new(0.0, y, 400.0, y + 2.0), &RectStyle::fill(Color::hex(0xe0794a)));
+                b.end_group();
+            }
+        }
+        b.set_slot(SlotId::NONE);
+    };
+
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    draw(&mut b, 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let initial = scene.last_reconcile();
+    assert_eq!(initial.records_built, 81, "initial build creates 1 header + 64 rows + 16 chart marks: {initial:?}");
+    assert_eq!(initial.groups, 18, "initial build tracks header + rows + 16 series groups: {initial:?}");
+    let _ = scene.patch();
+
+    draw(&mut b, 0.0);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let quiet = scene.last_reconcile();
+    let quiet_patch = scene.patch();
+    assert_eq!(quiet.records_built, 0, "unchanged frame rebuilds zero records: {quiet:?}");
+    assert_eq!(quiet.marks_built, 0, "unchanged frame builds zero marks: {quiet:?}");
+    assert_eq!(quiet.groups_kept, 18, "every group is kept on an unchanged frame: {quiet:?}");
+    assert!(!quiet.restructured, "unchanged frame does not restructure: {quiet:?}");
+    assert!(quiet_patch.is_empty(), "unchanged frame emits an empty GPU patch: {quiet_patch:?}");
+
+    draw(&mut b, -14.5);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let panned = scene.last_reconcile();
+    let pan_patch = scene.patch();
+    assert_eq!(panned.records_built, 0, "riding-slot scroll rebuilds zero records: {panned:?}");
+    assert_eq!(panned.marks_built, 0, "riding-slot scroll builds zero marks: {panned:?}");
+    assert!(pan_patch.records.is_empty(), "riding-slot scroll uploads zero record bytes");
+    assert!(pan_patch.order.is_empty(), "riding-slot scroll uploads zero order entries");
+    assert_eq!(pan_patch.slots.len(), 1, "riding-slot scroll updates only the shared parent slot");
+}

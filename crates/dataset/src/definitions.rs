@@ -778,6 +778,10 @@ pub trait DefinitionSource: Send + Sync {
 
     fn shed_caches(&self, _evict_idle: bool) {}
 
+    fn has_sheddable_caches(&self) -> bool {
+        false
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -1142,6 +1146,10 @@ impl Definitions {
     pub fn has_caches(&self) -> bool {
         self.pictures_has_caches.as_ref().is_some_and(|check| check())
             || self.source().is_ok_and(DefinitionSource::has_caches)
+    }
+
+    pub fn has_sheddable_caches(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::has_sheddable_caches)
     }
 
     pub fn release_caches(&self) {

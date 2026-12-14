@@ -1029,7 +1029,7 @@ pub struct Shell {
     folders: Folders,
     pub(crate) counts: Counts,
     routing: Routing,
-    central: egui::Rect,
+    pub(crate) central: egui::Rect,
     pub(crate) pixels_per_point: f32,
     size: [u32; 2],
     visible: bool,
@@ -2078,6 +2078,16 @@ impl Shell {
             engine_heap::return_freed();
         });
         engine_heap::purge_all();
+    }
+
+    pub fn release_all_caches(&mut self) {
+        self.tab_prewarm.reset(None);
+        self.renderer.release_page_cache();
+        content_reader_layers::release_playback_caches();
+        for reader in self.readers.values() {
+            reader.native().release_all_caches();
+        }
+        recording::release_scratch();
     }
 
     pub fn fail_jobs(&mut self, jobs: u32) {

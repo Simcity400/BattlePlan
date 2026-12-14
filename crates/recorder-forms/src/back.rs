@@ -185,6 +185,7 @@ pub fn columns_of(registrations: &[Registration]) -> Vec<ColumnId> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     pub batches: u64,
+    pub tables_read: u64,
     pub built: u64,
     pub stepped: u64,
     pub reused: u64,
@@ -197,6 +198,7 @@ pub struct Work {
 impl std::ops::AddAssign for Work {
     fn add_assign(&mut self, other: Work) {
         self.batches += other.batches;
+        self.tables_read += other.tables_read;
         self.built += other.built;
         self.stepped += other.stepped;
         self.reused += other.reused;
@@ -728,6 +730,28 @@ impl<'r> Rows<'r> {
         self.plans.iter().any(|plan| plan.before.is_some())
     }
 
+    pub fn tables_planned(&self) -> u64 {
+        let mut distinct: Vec<(i32, usize)> = Vec::new();
+        for plan in &self.plans {
+            if let Some((before_hour, asks)) = &plan.before {
+                for (index, _) in asks.iter().enumerate() {
+                    let _ = index;
+                }
+                for input in plan.registration.inputs() {
+                    distinct.push((*before_hour, input.table.index()));
+                }
+            }
+            if plan.at.is_some() {
+                for input in plan.registration.inputs() {
+                    distinct.push((self.hour, input.table.index()));
+                }
+            }
+        }
+        distinct.sort_unstable();
+        distinct.dedup();
+        distinct.len() as u64
+    }
+
     pub fn hours(&self) -> u64 {
         let mut hours: Vec<i32> = self.plans.iter().flat_map(|plan| plan.before.iter().map(|(hour, _)| *hour).chain(plan.at.as_ref().map(|_| self.hour))).collect();
         hours.sort_unstable();
@@ -917,6 +941,7 @@ impl<'r> Rows<'r> {
         let asks = ask_tables(&mut batch, &before, &tables);
         let mut answers = batch.run(deadline);
         work.batches += 1;
+        work.tables_read += tables.len() as u64;
         let before_read = took(&mut answers, asks)?;
         let assembled_before = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", before.hour));
         let assembled_hour = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", hour.hour));
@@ -1360,6 +1385,8 @@ pub struct FormCache {
     varying: Vec<Key>,
     incremental: bool,
     always_varying: bool,
+    last_incremental: bool,
+    last_rows_resolved: u64,
 }
 
 impl FormCache {
@@ -1372,6 +1399,14 @@ impl FormCache {
 
     pub fn has_varying(&self) -> bool {
         self.always_varying || !self.varying.is_empty()
+    }
+
+    pub fn last_incremental(&self) -> bool {
+        self.last_incremental
+    }
+
+    pub fn last_rows_resolved(&self) -> u64 {
+        self.last_rows_resolved
     }
 }
 
@@ -1577,6 +1612,7 @@ impl FormedRead {
         let filled = self.naming.map(|naming| (naming, NamedColumns::of(naming, self.registration.descriptor(), &keys, |key| self.registration.descriptor().column(key).is_some_and(|spec| !kept(self.decl, spec)))));
         let (cache_mode, raw_cache_ds) = RawCacheMode::of(name, self.naming);
         let raw_shard = raw_cache_ds.map(|ds| facts.resolved.raw_shard(ds));
+        let last_rows_resolved = ordered.len() as u64;
         let ctx = ResolveCtx {
             name,
             hour: self.hour,
@@ -1686,7 +1722,7 @@ impl FormedRead {
                 || self.naming.is_none_or(|n| n.resolver.is_none_or(|r| !r.varies)));
         let always_varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| r.varies))
             && matches!(cache_mode, RawCacheMode::None);
-        let cache = FormCache { by_key, slots, varying, incremental, always_varying };
+        let cache = FormCache { by_key, slots, varying, incremental, always_varying, last_incremental: false, last_rows_resolved };
         let standing = self.standing();
         Ok((Arc::new(State { table, missing, population }), cache, standing))
     }
@@ -1757,6 +1793,8 @@ impl FormedRead {
         dirty.dedup();
         if dirty.is_empty() && !rank_moved {
             let standing = self.standing();
+            prev_cache.last_incremental = true;
+            prev_cache.last_rows_resolved = 0;
             if !attrs_changed {
                 return Ok((Arc::clone(prev_state), prev_cache, standing));
             }
@@ -1804,11 +1842,13 @@ impl FormedRead {
         let mut local_cache: HashMap<Box<[u8]>, Option<Arc<[Shown]>>> = HashMap::new();
         let mut pending: Vec<(Box<[u8]>, Option<Arc<[Shown]>>)> = Vec::new();
         let mut updates: HashMap<Key, RowUpdate, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+        let mut rows_resolved: u64 = 0;
         if !self.totals {
             let descriptor = self.registration.descriptor();
             let kept_columns: Vec<usize> = columns.iter().enumerate().filter(|(_, column)| descriptor.column(&column.key).is_none_or(|spec| kept(self.decl, spec))).map(|(at, _)| at).collect();
             let mut unpacked_rows: Vec<(Key, Option<(u64, RowKey, Vec<Shown>, Option<Vec<u8>>)>)> = Vec::with_capacity(dirty.len());
             for form_key in dirty {
+                rows_resolved += 1;
                 let mut unpacked: Option<(u64, RowKey, Vec<Shown>, Option<Vec<u8>>)> = None;
                 self.cells.visit_row(form_key, |held| -> Result<(), Refusal> {
                     let rank = held.get(usize::from(PACKED_RANK)).and_then(number_of).ok_or_else(|| damaged(name, "a rank with no number"))? as u64;
@@ -1874,6 +1914,7 @@ impl FormedRead {
             let name_key_col = self.naming.and_then(Naming::key).map(column_id);
             let cell_part_country = self.naming.is_some_and(|n| matches!(n.country.map(|c| c.part), Some(crate::named::Part::Cell(_))));
             for (rid, dirty_cols) in by_row {
+                rows_resolved += 1;
                 let can_patch_cells = !cell_part_country
                     && prev_cache.by_key.contains_key(&rid)
                     && !prev_cache.varying.contains(&rid)
@@ -1942,6 +1983,8 @@ impl FormedRead {
         if let Some(shard) = &raw_shard {
             shard.insert_batch(pending);
         }
+        prev_cache.last_incremental = true;
+        prev_cache.last_rows_resolved = rows_resolved;
         let in_place = !rank_moved
             && updates.iter().all(|(form_key, upd)| match (upd, prev_cache.by_key.get(form_key)) {
                 (RowUpdate::Alive { rank, key, .. }, Some(&(prev_rank, prev_idx))) => {
