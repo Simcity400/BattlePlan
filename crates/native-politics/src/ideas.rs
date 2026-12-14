@@ -1550,7 +1550,7 @@ impl IdeaTable {
         self.shown_held.clear();
         self.rows.clear();
         self.shown_held.populate(Population::default());
-        self.shown_held.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.shown_held.refuse(Some(widget_data::missing::Missing::from(why)));
         self.opening = true;
         self.refused = Some(why.to_string());
         self.records.dirty.insert(HEADER);

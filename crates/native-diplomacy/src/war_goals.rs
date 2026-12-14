@@ -217,7 +217,7 @@ struct Hourly<'a> {
     names: &'a Names,
     definitions: &'a Definitions,
     targets: BTreeMap<(u32, u8, u32), Vec<(u32, i64)>>,
-    wars: Result<HashSet<(u32, u32, u32)>, String>,
+    wars: Result<HashSet<(u32, u32, u32)>, widget_data::missing::Missing>,
     countries: In<'a>,
     tokens: In<'a>,
     states: In<'a>,
@@ -310,9 +310,9 @@ impl Hourly<'_> {
         flag(live.contains(&(actor, actor, recipient)) || live.contains(&(actor, recipient, actor)))
     }
 
-    fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, String> {
+    fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, widget_data::missing::Missing> {
         if !self.countries.complete() {
-            return Err(self.countries.refusal().to_string());
+            return Err(self.countries.refusal());
         }
         Ok(self.countries.find(u128::from(country)).and_then(|at| self.countries.number(fields.power, at)))
     }
@@ -331,7 +331,7 @@ impl WarGoals {
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_string());
     }
 
@@ -383,9 +383,9 @@ impl WarGoals {
             .collect()
     }
 
-    fn wars(&self, rows: &In<'_>, holders: &Holders, links: &In<'_>) -> Result<HashSet<(u32, u32, u32)>, String> {
+    fn wars(&self, rows: &In<'_>, holders: &Holders, links: &In<'_>) -> Result<HashSet<(u32, u32, u32)>, widget_data::missing::Missing> {
         if !rows.complete() {
-            return Err((rows.refused("Whether the two countries are at war is")).to_string());
+            return Err(rows.refused("Whether the two countries are at war is"));
         }
         let [first, second, retired] = self.fields.war;
         let slot = |raw: Option<i64>| id(raw).and_then(|id| holders.country_of(links, id));

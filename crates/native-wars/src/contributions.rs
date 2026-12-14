@@ -230,17 +230,17 @@ impl WarContributions {
             return;
         }
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_string());
     }
 
-    fn inputs(&self, at: &Hour<'_>) -> Result<Inputs, String> {
+    fn inputs(&self, at: &Hour<'_>) -> Result<Inputs, widget_data::missing::Missing> {
         let held = at.holders();
         let links = at.input(war_view::LINKS);
         let canonical = self.reader.canonical();
         let rows = at.input(PARTICIPATION_INPUT);
         if !rows.complete() {
-            return Err(rows.refusal().to_string());
+            return Err(rows.refusal());
         }
         let n = |input: &In<'_>, column: usize, row: u32| input.number(column, row).ok_or(war_view::CELL_NOT_RECORDED);
         let p = self.participation;
@@ -271,7 +271,7 @@ impl WarContributions {
         }
         let deliveries = at.input(HISTORY_INPUT);
         if !deliveries.complete() {
-            return Err(deliveries.refusal().to_string());
+            return Err(deliveries.refusal());
         }
         let h = self.history;
         let mut histories = HashMap::new();
@@ -285,13 +285,13 @@ impl WarContributions {
                 fuel_received: n(&deliveries, h[3], row)?,
             };
             if histories.insert(pair, history).is_some() {
-                return Err(AMBIGUOUS_HISTORY.to_owned());
+                return Err(AMBIGUOUS_HISTORY.into());
             }
         }
         Ok(Inputs { ledgers, histories })
     }
 
-    fn side(&self, inputs: &Result<Inputs, String>, seen: &Seen, own: &[u32], opponents: &[u32]) -> Result<Vec<(Scores, i64)>, String> {
+    fn side(&self, inputs: &Result<Inputs, widget_data::missing::Missing>, seen: &Seen, own: &[u32], opponents: &[u32]) -> Result<Vec<(Scores, i64)>, String> {
         let Inputs { ledgers, histories } = inputs.as_ref().map_err(Clone::clone)?;
         let factors = self.factors.as_ref().map_err(Clone::clone)?;
         let world = &seen.read.world;
@@ -309,7 +309,7 @@ impl WarContributions {
         Ok(scores.into_iter().map(|score| (score, derive::share_of(score.total(false), denominator))).collect())
     }
 
-    fn rows(&mut self, seen: &Seen, inputs: &Result<Inputs, String>, held: &Holders, hour: i32) -> HashMap<WarId, Vec<(u64, u32)>> {
+    fn rows(&mut self, seen: &Seen, inputs: &Result<Inputs, widget_data::missing::Missing>, held: &Holders, hour: i32) -> HashMap<WarId, Vec<(u64, u32)>> {
         let mut active = HashMap::with_capacity(seen.wars.len());
         for war in &seen.wars {
             let shown = war.shown.map(|g| &seen.groups[g].blob);

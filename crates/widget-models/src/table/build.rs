@@ -735,7 +735,7 @@ impl TableBuilder {
         self
     }
 
-    pub fn refused(&mut self, reason: &str) -> &mut Self {
+    pub fn refused(&mut self, reason: impl Into<widget_data::missing::Missing>) -> &mut Self {
         self.spec.refused = Some(reason.into());
         self
     }

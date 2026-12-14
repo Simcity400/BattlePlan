@@ -266,7 +266,7 @@ impl Licences {
         self.shown.clear();
         self.shown_ids.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.designs.forget();
         self.keyed.clear();
         self.mod_licensed.clear();

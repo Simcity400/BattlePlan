@@ -301,7 +301,7 @@ pub struct TableSpec {
     pub emphasis: bool,
     pub warnings: Arc<[Arc<str>]>,
     pub empty: Option<Empty>,
-    pub refused: Option<Arc<str>>,
+    pub refused: Option<widget_data::missing::Missing>,
     pub end_note: Option<Arc<str>>,
     pub end_why: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
@@ -1125,7 +1125,7 @@ impl TableModel {
         use widget_data::body::{EmptyReason, Refusal};
         let spec = self.spec();
         if let Some(reason) = &spec.refused {
-            let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() };
+            let refusal = Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.clone(), detail: reason.to_string() };
             return Some(widget_data::Body::Refused { refusal });
         }
         let rows = !self.is_empty() && super::order::shown_rows(&self.rows, self.hour).is_none_or(|v| v.contains(&true));
@@ -1452,7 +1452,7 @@ impl Codec for TableSpec {
         w.bool(self.emphasis);
         w.list(&self.warnings, |w, s| w.str(s));
         w.opt(&self.empty, |w, e| e.encode(w));
-        opt_str(w, &self.refused);
+        w.opt(&self.refused, |w, why| why.encode(w));
         opt_str(w, &self.end_note);
         opt_str(w, &self.end_why);
         opt_str(w, &self.title);
@@ -1494,7 +1494,7 @@ impl Codec for TableSpec {
             emphasis: r.bool()?,
             warnings: r.list(Reader::str)?.into(),
             empty: r.opt(Empty::decode)?,
-            refused: read_opt_str(r)?,
+            refused: r.opt(widget_data::missing::Missing::decode)?,
             end_note: read_opt_str(r)?,
             end_why: read_opt_str(r)?,
             title: read_opt_str(r)?,

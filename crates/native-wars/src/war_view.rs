@@ -135,14 +135,14 @@ impl Reader {
         self.fields.canonical
     }
 
-    fn tables(&self, at: &Hour<'_>) -> Result<(), String> {
+    fn tables(&self, at: &Hour<'_>) -> Result<(), widget_data::missing::Missing> {
         if let Some(why) = at.holders().holding().refused() {
-            return Err(why.to_owned().to_string());
+            return Err(why.clone());
         }
         for index in [LINKS, RELATIONS, OWNED, FACTIONS] {
             let read = at.input(index);
             if !read.complete() {
-                return Err(read.refusal().to_string());
+                return Err(read.refusal());
             }
         }
         Ok(())

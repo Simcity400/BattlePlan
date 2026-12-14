@@ -255,6 +255,8 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     assert_eq!(in_part.why.as_deref(), Some(words.as_str()), "and gives its reason as written");
     assert_eq!(unread(crate::missing::Missing::whole(words.as_str())).title.as_deref(), Some(super::STATE_NOT_RECORDED), "the state comes from its type, never from what the reason says");
     assert_eq!(refusal(None, &words).text(&plain).title.as_deref(), Some(super::STATE_NOT_RECORDED), "a refusal whose words say in part is still read by its type");
+    let refused_in_part = Body::Refused { refusal: Refusal { subject: None, cause: None, reason: crate::missing::Missing::part(words.as_str()), detail: String::new() } }.text(&plain);
+    assert_eq!(refused_in_part.title.as_deref(), Some(crate::missing::PART_NOT_RECORDED), "a refused reply read in part says so from its type");
     let recording = std::sync::Arc::new(unheld::Unheld::default());
     let (none, unavailable) = {
         let _entered = recording.enter();

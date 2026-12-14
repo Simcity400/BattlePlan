@@ -335,7 +335,7 @@ impl Fold for ValuesFold {
             _ => self.book.refusal().map(str::to_owned),
         };
         if let Some(why) = why {
-            self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.shown.populate(Population::default());
             return;
         }

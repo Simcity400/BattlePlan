@@ -2317,7 +2317,7 @@ impl Replayer {
     }
 }
 
-fn refusal(why: &str, in_part: Option<&Cell>) -> widget_data::missing::Missing {
+pub(crate) fn refusal(why: &str, in_part: Option<&Cell>) -> widget_data::missing::Missing {
     match in_part {
         Some(Cell::Value(Scalar::Int(1) | Scalar::Uint(1))) => widget_data::missing::Missing::part(why),
         _ => widget_data::missing::Missing::whole(why),

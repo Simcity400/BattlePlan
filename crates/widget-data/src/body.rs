@@ -179,7 +179,7 @@ pub enum Cause {
 pub struct Refusal {
     pub subject: Option<String>,
     pub cause: Option<Cause>,
-    pub reason: String,
+    pub reason: Missing,
     pub detail: String,
 }
 
@@ -854,7 +854,7 @@ impl DecisionInput {
                     refusal: Refusal {
                         subject: None,
                         cause: None,
-                        reason: "refused".to_owned(),
+                        reason: "refused".into(),
                         detail: "refused".to_owned(),
                     },
                 },
@@ -1152,7 +1152,7 @@ impl Body {
                 why: Some(reason.clone()),
                 ..StateText::default()
             },
-            Body::Refused { refusal } => data_missing(subject, Some(&Missing::from(refusal.reason.as_str())), refusal.cause.as_ref()),
+            Body::Refused { refusal } => data_missing(subject, Some(&refusal.reason), refusal.cause.as_ref()),
             Body::Failed { failure, retry } => failed_text(failure, *retry, subject),
             Body::Empty { reason } => match reason {
                 EmptyReason::Unbound { message } => StateText {

@@ -455,8 +455,8 @@ impl Fold for PowerBalance {
             if self.refused.as_deref() != Some(why.as_str()) {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
                 self.refused = Some(why.to_string());
+                self.shown.refuse(Some(why));
             }
             return;
         }

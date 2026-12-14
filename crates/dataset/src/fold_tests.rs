@@ -373,6 +373,17 @@ fn the_dataset_codec_reaches_every_state_alike_by_any_route() {
 }
 
 #[test]
+fn a_table_read_in_part_refuses_in_part_by_its_status_and_never_by_its_words() {
+    use replay_columnar::manifest::Status;
+    let part = crate::fold::refused_as("Factories are", Status::Truncated { missing: 3 });
+    assert!(part.in_part() && part.as_str() == "Factories are only partly recorded at this hour", "{part:?}");
+    for status in [Status::NotRecorded, Status::Complete] {
+        assert!(!crate::fold::refused_as("Factories are", status).in_part(), "{status:?} is not a read in part");
+    }
+    assert!(!widget_data::missing::Missing::from(part.as_str()).in_part(), "the same words given as text are whole: only the status makes a refusal in part");
+}
+
+#[test]
 fn a_changed_count_costs_a_few_bytes_in_a_delta() {
     let mut shown = crate::Shown::<u32>::new(vec![Column::new("name", "name"), Column::new("battalions", "Battalions")]);
     for slot in 0..200u32 {
@@ -886,7 +897,11 @@ fn a_complete_table_does_not_witness_a_deleted_slot() {
 
 #[test]
 fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_unknown_holders_and_clears_on_a_gap() {
-    let held = recording(7, |synthetic, hour| {
+    let held = recording(8, |synthetic, hour| {
+        if hour == 7 {
+            synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Snapshot { rows: &[holder("AAA", 1, 3, 70)], partial: Some(1), read: true, sample: replay_journal::synthetic::Sample::FromReadBit });
+            return;
+        }
         if hour == 3 {
             synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Unavailable { reason: "withheld for the test", read: false, sample: replay_journal::synthetic::Sample::FromReadBit }).unwrap();
             return;
@@ -895,13 +910,13 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
         snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, aaa, 70), holder("BBB", 2, 1, 10), holder("D01", 3, 9, 9)]);
     });
     let mut identities = Identities::default();
-    identities.known(0, 6);
+    identities.known(0, 7);
     identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(4), art: None });
     identities.vacant("D01", 0);
     identities.push("D01", 1, Identity { name: TextValue::from_option(Some("Delta Republic"), Reason::new("no name").unwrap()), paint: widget_data::model::Paint::Series(5), art: None });
     identities.vacant("D01", 2);
     let facts = Facts { identities: Arc::new(identities), ..Facts::default() };
-    let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 7, &[5]);
+    let (states, _) = drive_gapped(&held, &crate::countries::DATASET, &facts, &[], 8, &[5]);
     assert_eq!(keys(&states[0]), ["AAA#7", "BBB#1"], "one row per slot holding a country, keyed TAG#slot; a dynamic slot the game has not given a country is no row");
     assert_eq!(text(cell(&states[1], "D01#9", "name")), Some("Delta Republic"), "the dynamic slot is a row while the game's country holds it");
     assert!(!keys(&states[2]).contains(&"D01#9"), "and no row once the slot is vacant again");
@@ -912,6 +927,8 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert_eq!((keys(&states[4]), states[4].missing.is_none()), (vec!["AAA#3", "BBB#1"], true), "the rows come back when the holders do");
     assert!(states[5].missing.as_deref() == Some("no session at this hour") && states[5].table.is_empty(), "a gap clears the table and says why");
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
+    assert!(states[3].missing.as_ref().is_some_and(|why| !why.in_part()), "holders not read at all refuse the hour whole");
+    assert!(states[7].missing.as_ref().is_some_and(widget_data::missing::Missing::in_part) && states[7].table.is_empty(), "holders read only in part refuse the hour in part, so its body says Part Not Recorded: {:?}", states[7].missing);
 }
 
 fn army_facts() -> Facts {

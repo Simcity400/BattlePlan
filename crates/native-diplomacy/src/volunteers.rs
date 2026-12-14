@@ -123,7 +123,7 @@ impl Volunteers {
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_string());
     }
 

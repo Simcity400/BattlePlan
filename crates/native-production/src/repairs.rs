@@ -360,7 +360,7 @@ impl Fold for Repairs {
             self.id_slots.clear();
             self.unplaced.clear();
             self.shown.populate(Population::default());
-            self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.designs.forget();
             self.keyed.clear();
             self.refused = true;

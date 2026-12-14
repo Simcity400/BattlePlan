@@ -97,6 +97,13 @@ fn seed_of(registration: Registration) -> Seed {
     }
 }
 
+pub const CHAIN_ATTRIBUTES: u32 = 1 << 16;
+
+pub fn version_of_dataset(registration: Registration) -> u32 {
+    let version = registration.descriptor().version;
+    if registration.chain() { version + CHAIN_ATTRIBUTES } else { version }
+}
+
 pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
     match registration.streams().filter(|_| !registration.chain()) {
         Some(Kind::Log) => FormKind::Log,
@@ -382,7 +389,7 @@ impl RecordedForms {
         let seed = seed_of(registration);
         let kind = kind_of(decl, registration);
         let descriptor = registration.descriptor();
-        let version = descriptor.version;
+        let version = version_of_dataset(registration);
         if decl.shape == Shape::Counts {
             let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run, version);
             dataset.tables = vec![(tables.declare(state_spec(TableId::Form(counts_form), &[(ColumnKind::Number, Class::Rare)])), false)];
@@ -511,7 +518,7 @@ impl RecordedForms {
     fn inherit_log(dataset: &mut Recorded, tables: &mut FormTables<'_>, file: &RecordingFile, reader: &recording::Reader, join: &Join, read: Hour) -> Result<(), String> {
         let form = carry::parent_form(reader, &dataset.name)?;
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
+        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, version_of_dataset(dataset.registration));
         let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
         let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
         dataset.tables.push((table, true));
@@ -544,7 +551,7 @@ impl RecordedForms {
     ) {
         let gaps = carry::gaps(read, first);
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-        let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed, dataset.registration.descriptor().version);
+        let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed, version_of_dataset(dataset.registration));
         let table = tables.declare(state_spec(TableId::Form(gone), &[(ColumnKind::Number, Class::Rare)]));
         dataset.tables.push((table, false));
         let inherited = streams::Inherited { lines: lines.0, dark: lines.1, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
@@ -567,7 +574,7 @@ impl RecordedForms {
             return;
         }
         let (carry, seed) = (dataset.decl.carry, seed_of(dataset.registration));
-        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, dataset.registration.descriptor().version);
+        let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed, version_of_dataset(dataset.registration));
         let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
         let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
         dataset.tables.push((table, true));
