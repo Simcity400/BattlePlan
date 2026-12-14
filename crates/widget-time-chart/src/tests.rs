@@ -3461,6 +3461,7 @@ fn a_summarised_hover_asks_for_its_hour_and_shows_exact_values_once_they_arrive(
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     assert_eq!(value(&tip, "German Reich"), Some(TipValue::Figure("184 – 199".into())), "until the hour arrives the column's range stays: {tip:?}");
     assert_eq!(tip.note.as_deref(), Some(crate::RANGES), "and is marked as a range");
+    assert_eq!((tip.hour, tip.rows.iter().find_map(|r| tip.row_hour(r))), (Some(at), None), "a column's range is dated at the guide's hour, never at the column's first hour: {tip:?}");
     assert!(d.layout.hover.as_ref().is_some_and(|h| h.dots.is_empty()), "no point is placed on a range");
 
     let read = read_at(at, &[("GER", "German Reich", crate::Role::Primary, 191), ("GER~0", "Military", crate::Role::Part, 65), ("ITA", "Italy", crate::Role::Primary, 75)]);
@@ -3553,7 +3554,7 @@ fn hovering_before_the_first_recorded_hour_finds_nothing() {
     assert_eq!((settled.hover, settled.cursor), (None, None), "an hour before the first recorded hour is not inside the chart");
     let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(first + 3)).unwrap();
     let row = tip.rows.iter().find(|r| r.label == "Country 0").unwrap();
-    assert_eq!(row.hour, Some(first), "the held bucket is labelled from the first recorded hour");
+    assert_eq!((tip.hour, row.hour), (Some(first + 3), None), "a held bucket is dated at the guide's hour, which settles inside the chart, never at the bucket's start before the first recorded hour");
     assert_eq!(tip.note, None);
 }
 
@@ -3684,7 +3685,7 @@ fn an_edge_only_key_preserves_the_tooltip_dates_of_adjacent_partial_buckets() {
     let d = draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0);
     let tip = crate::family::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 80)).unwrap();
     let hour = |name: &str| tip.rows.iter().find(|r| r.label == name).and_then(|r| r.hour);
-    assert_eq!((hour("Country 7"), hour("Country 9")), (Some(H1936 + 64), Some(H1936 + 64)), "both rows date the summary from 64, never from 0: {tip:?}");
+    assert_eq!((tip.hour, hour("Country 7"), hour("Country 9")), (Some(H1936 + 80), None, None), "the card is dated at the guide's hour and neither summary row claims an hour of its own, never 0: {tip:?}");
 }
 
 #[test]

@@ -732,6 +732,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
                 Some(share) => with_share(s.row(), share),
                 None => s.row(),
             };
+            let row = if s.span.is_some() { TipRow { hour: None, ..row } } else { row };
             row.swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())
         })
         .collect();
