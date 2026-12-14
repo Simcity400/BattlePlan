@@ -28,7 +28,7 @@ fn held(node: &mut Node, availability: Availability<'_>) {
 }
 
 pub fn toggle(response: &Response, label: &str, value: Toggle, availability: Availability<'_>) {
-    response.widget_info(|| WidgetInfo::selected(WidgetType::CheckBox, availability.open(), value == Toggle::On, label));
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, availability.open(), value == Toggle::On, label));
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_role(Role::Switch);
         node.set_toggled(match value {

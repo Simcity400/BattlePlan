@@ -104,6 +104,7 @@ unify-once_cell = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-wgpu = { workspace = true }
 unify-windows = { workspace = true }
+unify-windows-sys-0-61 = { workspace = true }
 viewer-combat = { path = ".", features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }
 
@@ -130,6 +131,6 @@ unify-getrandom = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
 unify-wgpu = { workspace = true }
-unify-windows-sys-0-61 = { workspace = true }
+unify-windows-sys-0-101 = { workspace = true }
 viewer-combat = { path = ".", features = ["test-support"] }
 widget-models = { workspace = true, features = ["test-support"] }

@@ -28,7 +28,6 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-skrifa = { version = "0.47.0", default-features = false, features = ["autohint_shaping", "std"] }
 test-unify = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -37,7 +36,6 @@ unify-smallvec = { workspace = true }
 unify-thiserror = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-skrifa = { version = "0.47.0", default-features = false, features = ["autohint_shaping", "std"] }
 test-unify = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }

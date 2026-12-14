@@ -82,7 +82,7 @@ unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-thiserror = { workspace = true }
 unify-uuid-linux = { workspace = true }
-unify-windows-sys-0-61 = { workspace = true }
+unify-windows-sys-0-101 = { workspace = true }
 viewer-foundation = { workspace = true, features = ["test-support"] }
 viewer-gpu = { workspace = true, features = ["test-support"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }

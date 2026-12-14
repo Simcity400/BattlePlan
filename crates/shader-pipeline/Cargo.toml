@@ -78,5 +78,5 @@ unify-getrandom = { workspace = true }
 unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-thiserror = { workspace = true }
-uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
+uuid = { version = "1.29.3", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["default", "dx12", "fragile-send-sync-non-atomic-wasm", "gles", "metal", "parking_lot", "std", "vulkan", "web", "webgl", "webgpu", "wgpu-core", "wgsl"] }
