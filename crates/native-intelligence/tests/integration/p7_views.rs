@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::rows::count;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot, snapshot_in_part};
 use dataset::{Facts, Identities, Identity, Registration, State};
 use native_intelligence::coverage::{self, COVERAGE};
 use native_intelligence::coverage_view;
@@ -501,6 +501,10 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
 }
 
 fn coverage_campaign() -> Campaign {
+    coverage_campaign_shaped(false)
+}
+
+fn coverage_campaign_shaped(ten_in_part: bool) -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         snapshot(synthetic, TableId::TagNames, &[
             TagNameRow { number: 0, tag: b"KRR".to_vec() },
@@ -525,9 +529,18 @@ fn coverage_campaign() -> Campaign {
         rows.sort_by_key(|r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country));
         if hour != 10 {
             snapshot(synthetic, TableId::IntelNetworkSummaries, &rows);
+        } else if ten_in_part {
+            snapshot_in_part(synthetic, TableId::IntelNetworkSummaries, &rows);
         }
     });
     Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 15), (0, 18, 22)], span: Span::new(0, 22).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn an_hour_that_holds_the_networks_only_in_part_keeps_the_networks_it_read() {
+    let states = dataset_fixtures::states(&coverage_campaign_shaped(true), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
+    assert_eq!(states[&10].missing, None, "networks read in part keep their readings, never refused as not recorded");
+    assert_eq!(cell(&states[&10], "1>2", "covered-controlled"), &Cell::Value(Value::known(Fixed::from(3))), "a network it read keeps its reading");
 }
 
 #[test]
