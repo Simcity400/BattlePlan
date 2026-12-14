@@ -940,18 +940,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 }
             }
         }
-        if let Some(i) = logged.and_then(|l| sized.iter().position(|&(c, _)| c == l)).filter(|&i| total(&sized) > width && set(sized[i].0).is_none() && pictured(model, sized[i].0, placed)) {
-            let c = sized[i].0;
-            let floor = (who_art(model, st) + lane(c) + pad2).max(st.slim_width).max(least_head(model, c, sorted, cx)).ceil();
-            let cut = (sized[i].1 - floor).max(0.0).min(total(&sized) - width);
-            sized[i].1 -= cut;
-            squeezed |= cut > 0.0;
-        }
-        if model.spec().log.is_some() && total(&sized) > width {
-            let words: Vec<Option<f32>> = sized.iter().map(|&(c, _)| worded(model, c).then(|| st.slim_width.max(least_name_width(model, c, placed, cx)).max(least_head(model, c, sorted, cx)))).collect();
-            let over = total(&sized) - width;
-            squeezed |= give_way(&mut sized, &words, over);
-        }
         if total(&sized) > width {
             let lead = who_art(model, st) + st.flag_gap;
             for (c, w) in sized.iter_mut().filter(|(c, _)| Some(*c) != country && Some(*c) != logged && set(*c).is_none() && pictured(model, *c, placed)) {
@@ -979,6 +967,18 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 let art = (who_art(model, st) + st.cell_pad_x + st.cell_pad_x + lane(*c)).ceil();
                 *w = w.min(art);
             }
+        }
+        if let Some(i) = logged.and_then(|l| sized.iter().position(|&(c, _)| c == l)).filter(|&i| total(&sized) > width && set(sized[i].0).is_none() && pictured(model, sized[i].0, placed)) {
+            let c = sized[i].0;
+            let floor = (who_art(model, st) + lane(c) + pad2).max(st.slim_width).max(least_head(model, c, sorted, cx)).ceil();
+            let cut = (sized[i].1 - floor).max(0.0).min(total(&sized) - width);
+            sized[i].1 -= cut;
+            squeezed |= cut > 0.0;
+        }
+        if model.spec().log.is_some() && total(&sized) > width {
+            let words: Vec<Option<f32>> = sized.iter().map(|&(c, _)| worded(model, c).then(|| st.slim_width.max(least_name_width(model, c, placed, cx)).max(least_head(model, c, sorted, cx)))).collect();
+            let over = total(&sized) - width;
+            squeezed |= give_way(&mut sized, &words, over);
         }
         for c in flags_only.clone().into_iter().filter(|&c| cx.names && names(c)) {
             let Some(i) = sized.iter().position(|&(k, _)| k == c) else { continue };

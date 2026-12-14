@@ -2794,9 +2794,11 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
         let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
         assert!(d.layout.fit.cols.iter().any(|c| c.column == event.index()), "at {w} px a log keeps what happened, the last thing its rows give up: {:?}", d.layout.fit);
         assert!(d.layout.fit.content <= d.layout.fit.room + 0.5, "at {w} px the kept columns fit without scrolling");
-        for (key, _, word) in rows {
-            let said = marks_of(placed_row(&d, key), event.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ");
-            assert_eq!(said, word, "at {w} px row {key} says what happened in whole words, never a first word cut short");
+        for (key, name, word) in rows {
+            let texts = |column: usize| marks_of(placed_row(&d, key), column).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ");
+            assert_eq!(texts(event.index()), word, "at {w} px row {key} says what happened in whole words, never a first word cut short");
+            let named = texts(unit.index());
+            assert!(named.is_empty() || name.starts_with(named.trim_end_matches('\u{2026}')), "at {w} px row {key} names its unit by its opening words or leaves it to its picture, never a word from its middle: {named:?}");
         }
     }
 }

@@ -658,6 +658,10 @@ fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, wh
     let room = (right - x).max(0.0);
     let width = |s: &str, role: TypeRole| cc.cx.text.width(s, &cc.cx.ty(role));
     let joined = |n: &str| if who { format!(" \u{b7} {n}") } else { format!(" {n}") };
+    let first = widget_core::ctx::word_ends(&f.drawn).first().map_or(f.drawn.as_str(), |&end| &f.drawn[..end]);
+    if width(first, role) > room {
+        return None;
+    }
     let name_fits = width(&f.drawn, role) <= room;
     let note = note.map(|n| n.text().drawn.clone());
     if name_fits && note.as_ref().is_none_or(|n| width(&f.drawn, role) + width(&joined(n), st.note_font) <= room) {
