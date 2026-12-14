@@ -353,9 +353,8 @@ impl Native {
 
     pub fn window_live(&self, branch: u64) -> Result<Arc<Live>, String> {
         let shared = self.live(branch)?;
-        let on = shared.reader();
-        let own = Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone()));
-        Ok(Arc::new(Live::on_reader(own, catalogue::dataset, catalogue::recorded_series)))
+        let on = Arc::clone(shared.reader());
+        Ok(Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)))
     }
 
     pub fn facts(&self, branch: u64) -> Result<dataset::Facts, String> {

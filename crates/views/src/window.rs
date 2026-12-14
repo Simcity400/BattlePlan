@@ -22,6 +22,7 @@ pub struct LogAsk {
     pub filter: Option<dataset::log::Filter>,
     pub shallow: bool,
     pub feed_kinds: Option<Arc<[&'static str]>>,
+    pub feed_country: Option<Arc<str>>,
 }
 
 impl LogAsk {

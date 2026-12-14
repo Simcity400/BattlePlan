@@ -490,7 +490,7 @@ fn chart_scopes() -> [Scope; 2] {
 }
 
 fn page_scope() -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None, shallow: false, feed_kinds: None, feed_country: None }) }
 }
 
 #[test]
@@ -507,7 +507,7 @@ fn event_feed_pages_count_visible_events_and_preserve_their_popup_subjects_acros
     let dual = dual(&plan, 0, false);
     let (_, live) = dual.on_reader(None);
     let read = |hour, offset, limit, feed_kinds| {
-        let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow: false, feed_kinds }) };
+        let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow: false, feed_kinds, feed_country: None }) };
         let answer = ask_window(&live, &instance, &scope, hour).unwrap();
         let page = views::log::page(&answer.slice, hour).unwrap();
         let table = (program.project)(&options, &page, &views::Beside::NONE, hour).unwrap();
@@ -535,7 +535,7 @@ fn event_feed_pages_count_visible_events_and_preserve_their_popup_subjects_acros
 }
 
 fn filtered_scope(filter: &dataset::log::Filter) -> Scope {
-    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()), shallow: false, feed_kinds: None }) }
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()), shallow: false, feed_kinds: None, feed_country: None }) }
 }
 
 fn filters_of(state: &LogState) -> Vec<dataset::log::Filter> {
@@ -1689,7 +1689,7 @@ fn every_chart_views_marker_log_and_history_beside_its_chart_reads_through_the_r
         .flat_map(|view| {
             view.beside().iter().filter_map(move |read| {
                 let scope = match read.dataset.shape {
-                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: false, feed_kinds: None }) },
+                    dataset::Shape::Log => Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: false, feed_kinds: None, feed_country: None }) },
                     dataset::Shape::History => Scope { trailing: None, px: 0, zoom: None, log: None },
                     dataset::Shape::Table | dataset::Shape::Series => return None,
                 };

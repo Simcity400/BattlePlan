@@ -184,6 +184,9 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         feed_kinds: (view.kind == "event-feed").then(|| {
             view.options.iter().map(|spec| spec.name).filter(|&name| views::table::kinds::section(name).is_some() && options.toggle(name)).collect()
         }),
+        feed_country: (view.kind == "event-feed")
+            .then(|| views::series::single_country_tag(options).or_else(|| options.country(views::common::FOLLOW.name)).map(Arc::from))
+            .flatten(),
     });
     Some(Scope { trailing, px, zoom: None, log })
 }
@@ -227,7 +230,7 @@ fn side_scope(instance: &Instance) -> Option<Scope> {
     match instance.descriptor.shape {
         Shape::Table | Shape::Series => None,
         Shape::History => Some(Scope { trailing: None, px: 0, zoom: None, log: None }),
-        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None }) }),
+        Shape::Log => Some(Scope { trailing: None, px: 0, zoom: None, log: Some(views::LogAsk { offset: 0, limit: u32::MAX, filter: None, shallow: true, feed_kinds: None, feed_country: None }) }),
     }
 }
 

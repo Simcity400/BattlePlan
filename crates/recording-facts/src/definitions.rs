@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use content_reader_defines::defines::Defines;
 use content_reader_focus::focus::{Database as FocusDatabase, StaticFocuses, StaticIcon};
@@ -75,11 +75,6 @@ impl Deref for HeldLayers {
             Self::Direct(layers) => layers,
         }
     }
-}
-
-pub(crate) fn heavy_parse_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub enum HeldTags {
@@ -516,7 +511,6 @@ impl Decoded {
             let layers = from.layers()?;
             let terrain = self.terrains(from).ok();
             let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
-            let _heavy = heavy_parse_lock();
             scripted(from, || Leaders::<String>::load(&layers, &terrain))?
                 .map(|mut leaders| {
                     leaders.detach_sources();
@@ -529,7 +523,6 @@ impl Decoded {
     pub fn decisions(&self, from: &dyn Holder) -> Result<&Decisions, String> {
         loaded(from, &self.decisions, || {
             let layers = from.layers()?;
-            let _heavy = heavy_parse_lock();
             scripted(from, || content_reader_politics::decisions::read(&layers))?
                 .map(|mut db| {
                     db.strip_scripts();
@@ -543,14 +536,12 @@ impl Decoded {
         if continuous {
             loaded(from, &self.continuous_focuses, || {
                 let layers = from.layers()?;
-                let _heavy = heavy_parse_lock();
                 scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::Continuous))?
                     .map_err(|error| format!("The recording's continuous focuses are unreadable: {error}"))
             })
         } else {
             loaded(from, &self.focuses, || {
                 let layers = from.layers()?;
-                let _heavy = heavy_parse_lock();
                 scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::National))?
                     .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
             })
@@ -560,7 +551,6 @@ impl Decoded {
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
         loaded(from, &self.sprites, || {
             let layers = from.layers()?;
-            let _heavy = heavy_parse_lock();
             scoped(from, || content_reader_gfx::gfx::read(&layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
         })
     }
@@ -568,7 +558,6 @@ impl Decoded {
     pub fn equipment(&self, from: &dyn Holder) -> Result<&Arc<Equipment>, String> {
         loaded(from, &self.equipment, || {
             let layers = from.layers()?;
-            let _heavy = heavy_parse_lock();
             let db = scripted(from, || Equipment::shared_complete(&layers))?.map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
             if let Some(why) = &db.lost {
                 return Err(format!("The recording's equipment definitions are refused: {why}"));
@@ -1519,8 +1508,10 @@ impl Decoded {
 
     pub fn event_hidden(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {
         let events = from.events()?;
-        let found = scripted(from, || events.get(token.as_bytes()))??;
-        Ok(found.refused.is_none() && found.hidden)
+        if let Some(cached) = events.try_is_hidden_cached(token.as_bytes()) {
+            return cached;
+        }
+        scripted(from, || events.is_hidden(token.as_bytes()))?
     }
 
     pub fn ace_event(&self, from: &dyn Holder, token: &str) -> Result<bool, String> {

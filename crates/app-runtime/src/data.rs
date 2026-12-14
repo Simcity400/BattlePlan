@@ -234,7 +234,7 @@ pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u
 
 pub fn log_page_shallow(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64, shallow: bool) -> Result<Page, Failure> {
     let offset = u32::try_from(offset).map_err(|_| Failure::failed("data.unreadable", format!("{instance} holds more occurrences after the hours asked than the store's log read can skip ({offset})")))?;
-    let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow, feed_kinds: None }) };
+    let scope = Scope { trailing: None, px: 0, zoom: None, log: Some(LogAsk { offset, limit, filter: None, shallow, feed_kinds: None, feed_country: None }) };
     match store.ask(instance, &request(hour, generation, Some(scope))) {
         Found::Reading { shows, content: Content::Window(slice), .. } if shows == hour => match &slice.window.base {
             Base::Log(page) => Ok(page.as_ref().clone()),

@@ -62,6 +62,13 @@ impl Tenures {
         Ok(self.list.iter().filter(|tenure| tenure.covers(hour)).map(|tenure| (tenure.slot, Arc::clone(&tenure.tag))).collect())
     }
 
+    pub fn holds(&self, slot: u32, tag: &str, hour: i32) -> Option<bool> {
+        if self.unavailable.is_some() {
+            return None;
+        }
+        Some(self.list.iter().any(|tenure| tenure.slot == slot && &*tenure.tag == tag && tenure.covers(hour)))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn read(recording: &crate::testing::Recording, stretches: &[(u32, i32, i32)]) -> Self {
         use crate::fold::{HOLDER_TABLES, Holder, Holding};

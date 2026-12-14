@@ -12,7 +12,7 @@ use dataset::stream_out::Light;
 use dataset::keyed::{NameKey, Named};
 use dataset::{Facts, Instance, Registration};
 use widget_data::{Fixed, TextValue, Value};
-use recording::{At, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Standing, Standings, Stood, Stretch, TableId};
+use recording::{At, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Slot, Standing, Standings, Stood, Stretch, TableId};
 
 use crate::back::{companion_of, form_of, names_resolve, refused};
 use crate::decl::Decl;
@@ -219,6 +219,20 @@ impl LogForm {
         }))
     }
 
+    fn counted_as_cached(&self, cells: &[Cell<'static>], by: usize, cache: &mut HashMap<Box<[u8]>, Option<Arc<str>>>) -> Result<Option<Arc<str>>, Refusal> {
+        let Some(at) = self.key_at else { return Ok(None) };
+        let Some(raw) = cells.get(usize::from(FIRST_CELL + at)).and_then(bytes) else { return Ok(None) };
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        if let Some(hit) = cache.get(raw) {
+            return Ok(hit.clone());
+        }
+        let resolved = self.counted_as(cells, by)?;
+        cache.insert(Box::from(raw), resolved.clone());
+        Ok(resolved)
+    }
+
     fn hidden(&self, cells: &[Cell<'static>]) -> Result<bool, Refusal> {
         let Some((naming, ..)) = &self.named else { return Ok(false) };
         if naming.hides.is_none() || self.facts.show_hidden {
@@ -336,6 +350,8 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     Ok((total, found))
 }
 
+type FeedHigh = (i32, Vec<(Stretch, Range<u64>)>, Arc<Vec<native_politics::feed_view::FeedEntry>>);
+
 pub struct LogCursor {
     pub hour: i32,
     pub births: Vec<(Stretch, Range<u64>)>,
@@ -346,6 +362,8 @@ pub struct LogCursor {
     pub head: i32,
     pub tally: Option<Tally>,
     feed: Option<Arc<native_politics::feed_view::FeedIndex>>,
+    feed_high: Option<FeedHigh>,
+    feed_country: Option<Arc<str>>,
 }
 
 fn piece_row_count(pieces: &[Piece]) -> u64 {
@@ -363,33 +381,82 @@ fn find_source_pos(births: &[(Stretch, Range<u64>)], run: RunId, row: u64) -> Op
     None
 }
 
+const WAVE_CHUNKS: usize = 16;
+
+fn piece_chunks(pieces: &[Piece], reverse: bool) -> Vec<(Stretch, Range<u64>)> {
+    let mut chunks = Vec::new();
+    if reverse {
+        for piece in pieces.iter().rev() {
+            let mut end = piece.rows.end;
+            while end > piece.rows.start {
+                let start = end.saturating_sub(SCANNED).max(piece.rows.start);
+                chunks.push((piece.stretch, start..end));
+                end = start;
+            }
+        }
+    } else {
+        for piece in pieces {
+            let mut start = piece.rows.start;
+            while start < piece.rows.end {
+                let end = (start + SCANNED).min(piece.rows.end);
+                chunks.push((piece.stretch, start..end));
+                start = end;
+            }
+        }
+    }
+    chunks
+}
+
+fn read_log_wave(
+    reader: &Reader,
+    line: &Line,
+    generation: &Generation,
+    form: &LogForm,
+    hour: i32,
+    chunks: &[(Stretch, Range<u64>)],
+) -> Result<Vec<(RunId, LogAt)>, Refusal> {
+    let index = TableId::Form(form.index);
+    let at = at_of(reader, line, hour);
+    let mut batch = reader.batch(generation);
+    let mut planned = Vec::with_capacity(chunks.len());
+    for (stretch, range) in chunks {
+        let stretch_idx = line
+            .stretches
+            .iter()
+            .position(|held| held == stretch)
+            .ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
+        planned.push((stretch.run, range.end - range.start, batch.line_log(&at, index, stretch_idx, range.clone())));
+    }
+    let mut answers = batch.run(None);
+    let mut out = Vec::with_capacity(planned.len());
+    for (run, expected, slot) in planned {
+        let held = answers.take(slot)?;
+        if held.rows.len() as u64 != expected {
+            return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", run.0, held.rows.len(), expected)));
+        }
+        out.push((run, held));
+    }
+    Ok(out)
+}
+
 #[expect(clippy::too_many_arguments, reason = "a numbering pass reads one line of one form at one hour, from the tally of an earlier pass, into the occurrences found")]
 fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, births: &[(Stretch, Range<u64>)], from: Option<&Tally>, fresh_found: bool, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<Option<Tally>, Refusal> {
     let Some(numbering) = &form.numbering else { return Ok(None) };
     let total_rows: u64 = births.iter().map(|(_, rows)| rows.end - rows.start).sum();
     let index = TableId::Form(form.index);
     let owners: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
+    let mut key_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
 
     if !fresh_found
         && let Some((tally, added)) = from.and_then(|tally| births_extend(&tally.births, births).map(|added| (tally, added)))
     {
         let mut counts = tally.counts.clone();
-        for piece in &added {
-            let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
-            let mut start = piece.rows.start;
-            while start < piece.rows.end {
-                let end = (start + SCANNED).min(piece.rows.end);
-                let held = {
-                    let mut batch = reader.batch(generation);
-                    let slot = batch.line_log(&at_of(reader, line, hour), index, stretch, start..end);
-                    batch.run(None).take(slot)?
-                };
-                if held.rows.len() as u64 != end - start {
-                    return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
-                }
+        let chunks = piece_chunks(&added, false);
+        for wave in chunks.chunks(WAVE_CHUNKS) {
+            for (run, held) in read_log_wave(reader, line, generation, form, hour, wave)? {
                 for at in 0..held.rows.len() {
                     let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                    let number = match form.counted_as(cells, numbering.by)? {
+                    let number = match form.counted_as_cached(cells, numbering.by, &mut key_cache)? {
                         Some(place) => {
                             let count = counts.entry(place).or_insert(0);
                             *count = count.saturating_add(1);
@@ -397,11 +464,10 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                         }
                         None => widget_data::model::Cell::Value(Value::NotRecorded(dataset::rows::reason(numbering.missing))),
                     };
-                    if let Some(&owner) = owners.get(&(piece.stretch.run, row.row)) {
+                    if let Some(&owner) = owners.get(&(run, row.row)) {
                         *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
                     }
                 }
-                start = end;
             }
         }
         return Ok(Some(Tally { hour, births: births.to_vec(), counts }));
@@ -514,27 +580,43 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             let mut counts = tally.counts.clone();
             let read_hour = if sign < 0 { tally.hour } else { hour };
             if valid {
-            'diff: for piece in &diff {
-                let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
-                let mut start = piece.rows.start;
-                while start < piece.rows.end {
-                    let end = (start + SCANNED).min(piece.rows.end);
-                    let held = {
-                        let mut batch = reader.batch(generation);
-                        let slot = batch.line_log(&at_of(reader, line, read_hour), index, stretch, start..end);
-                        batch.run(None).take(slot)?
+                let chunks = piece_chunks(&diff, false);
+                'diff: for wave in chunks.chunks(WAVE_CHUNKS) {
+                    let read_chunks = read_log_wave(reader, line, generation, form, read_hour, wave)?;
+                    let counted_parts: Vec<Result<HashMap<Arc<str>, u32>, Refusal>> = if read_chunks.len() > 2 {
+                        reader.spread(read_chunks, |(_, held)| {
+                            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
+                            let mut local_counts: HashMap<Arc<str>, u32> = HashMap::new();
+                            for at in 0..held.rows.len() {
+                                let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                                if let Some(place) = form.counted_as_cached(cells, numbering.by, &mut local_cache)? {
+                                    *local_counts.entry(place).or_insert(0) += 1;
+                                }
+                            }
+                            Ok(local_counts)
+                        })
+                    } else {
+                        read_chunks
+                            .into_iter()
+                            .map(|(_, held)| {
+                                let mut local_counts: HashMap<Arc<str>, u32> = HashMap::new();
+                                for at in 0..held.rows.len() {
+                                    let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                                    if let Some(place) = form.counted_as_cached(cells, numbering.by, &mut key_cache)? {
+                                        *local_counts.entry(place).or_insert(0) += 1;
+                                    }
+                                }
+                                Ok(local_counts)
+                            })
+                            .collect()
                     };
-                    if held.rows.len() as u64 != end - start {
-                        return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
-                    }
-                    for at in 0..held.rows.len() {
-                        let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                        if let Some(place) = form.counted_as(cells, numbering.by)? {
+                    for part in counted_parts {
+                        for (place, delta) in part? {
                             if sign > 0 {
                                 let count = counts.entry(place).or_insert(0);
-                                *count = count.saturating_add(1);
-                            } else if let Some(count) = counts.get_mut(&place) && *count > 0 {
-                                *count -= 1;
+                                *count = count.saturating_add(delta);
+                            } else if let Some(count) = counts.get_mut(&place) && *count >= delta {
+                                *count -= delta;
                                 if *count == 0 {
                                     counts.remove(&place);
                                 }
@@ -544,9 +626,7 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                             }
                         }
                     }
-                    start = end;
                 }
-            }
             }
             if valid {
                 let mut assigned: Vec<(usize, widget_data::model::Cell)> = Vec::new();
@@ -555,22 +635,12 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                 {
                     let suffix = pieces(births, first_pos, total_rows);
                     let mut running = counts.clone();
-                    'suffix: for piece in suffix.iter().rev() {
-                        let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
-                        let mut end = piece.rows.end;
-                        while end > piece.rows.start {
-                            let start = end.saturating_sub(SCANNED).max(piece.rows.start);
-                            let held = {
-                                let mut batch = reader.batch(generation);
-                                let slot = batch.line_log(&at_of(reader, line, hour), index, stretch, start..end);
-                                batch.run(None).take(slot)?
-                            };
-                            if held.rows.len() as u64 != end - start {
-                                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
-                            }
+                    let chunks = piece_chunks(&suffix, true);
+                    'suffix: for wave in chunks.chunks(WAVE_CHUNKS) {
+                        for (run, held) in read_log_wave(reader, line, generation, form, hour, wave)? {
                             for at in (0..held.rows.len()).rev() {
                                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                                let number = match form.counted_as(cells, numbering.by)? {
+                                let number = match form.counted_as_cached(cells, numbering.by, &mut key_cache)? {
                                     Some(place) => {
                                         let Some(count) = running.get_mut(&place) else {
                                             valid = false;
@@ -586,11 +656,10 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                                     }
                                     None => widget_data::model::Cell::Value(Value::NotRecorded(dataset::rows::reason(numbering.missing))),
                                 };
-                                if let Some(&owner) = owners.get(&(piece.stretch.run, row.row)) {
+                                if let Some(&owner) = owners.get(&(run, row.row)) {
                                     assigned.push((owner, number));
                                 }
                             }
-                            end = start;
                         }
                     }
                 }
@@ -606,34 +675,48 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
 
     let mut counts: HashMap<Arc<str>, u32> = HashMap::new();
     let walked = pieces(births, 0, total_rows);
-    for piece in &walked {
-        let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
-        let mut start = piece.rows.start;
-        while start < piece.rows.end {
-            let end = (start + SCANNED).min(piece.rows.end);
-            let held = {
-                let mut batch = reader.batch(generation);
-                let slot = batch.line_log(&at_of(reader, line, hour), index, stretch, start..end);
-                batch.run(None).take(slot)?
-            };
-            if held.rows.len() as u64 != end - start {
-                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), end - start)));
-            }
+    let chunks = piece_chunks(&walked, false);
+    for wave in chunks.chunks(WAVE_CHUNKS) {
+        let read_chunks = read_log_wave(reader, line, generation, form, hour, wave)?;
+        type ChunkCounted = (HashMap<Arc<str>, u32>, Vec<(usize, Option<(Arc<str>, u32)>)>);
+        let count_chunk = |(run, held): (RunId, LogAt)| -> Result<ChunkCounted, Refusal> {
+            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
+            let mut local_counts: HashMap<Arc<str>, u32> = HashMap::new();
+            let mut local_owners: Vec<(usize, Option<(Arc<str>, u32)>)> = Vec::new();
             for at in 0..held.rows.len() {
                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                let number = match form.counted_as(cells, numbering.by)? {
-                    Some(place) => {
-                        let count = counts.entry(place).or_insert(0);
-                        *count = count.saturating_add(1);
-                        widget_data::model::Cell::Value(Value::known(Fixed::integer(i128::from(*count))))
+                let counted = form.counted_as_cached(cells, numbering.by, &mut local_cache)?.map(|place| {
+                    let c = local_counts.entry(Arc::clone(&place)).or_insert(0);
+                    *c = c.saturating_add(1);
+                    (place, *c)
+                });
+                if let Some(&owner) = owners.get(&(run, row.row)) {
+                    local_owners.push((owner, counted));
+                }
+            }
+            Ok((local_counts, local_owners))
+        };
+        let parts: Vec<Result<ChunkCounted, Refusal>> = if read_chunks.len() > 2 {
+            reader.spread(read_chunks, count_chunk)
+        } else {
+            read_chunks.into_iter().map(count_chunk).collect()
+        };
+        for part in parts {
+            let (local_counts, local_owners) = part?;
+            for (owner, counted) in local_owners {
+                let number = match counted {
+                    Some((place, in_chunk)) => {
+                        let prefix = counts.get(&place).copied().unwrap_or(0);
+                        widget_data::model::Cell::Value(Value::known(Fixed::integer(i128::from(prefix.saturating_add(in_chunk)))))
                     }
                     None => widget_data::model::Cell::Value(Value::NotRecorded(dataset::rows::reason(numbering.missing))),
                 };
-                if let Some(&owner) = owners.get(&(piece.stretch.run, row.row)) {
-                    *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
-                }
+                *found[owner].3.cells.get_mut(numbering.at).ok_or_else(|| damaged(form.name, "an occurrence shorter than its numbered column"))? = number;
             }
-            start = end;
+            for (place, delta) in local_counts {
+                let count = counts.entry(place).or_insert(0);
+                *count = count.saturating_add(delta);
+            }
         }
     }
     Ok(Some(Tally { hour, births: births.to_vec(), counts }))
@@ -691,6 +774,8 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 head: prev.head,
                 tally: prev.tally.clone(),
                 feed: None,
+                feed_high: None,
+                feed_country: None,
             });
         }
         let index = TableId::Form(form.index);
@@ -963,7 +1048,7 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                     let light = shown_gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
                     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
                     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps: shown_gaps, light, cost: Cost::default() };
-                    return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None });
+                    return Ok(LogCursor { hour, births, page, found, gaps, total, head, tally, feed: None, feed_high: None, feed_country: None });
                 }
             }
         }
@@ -1012,19 +1097,17 @@ pub fn scan_index_filtered(
     let recording::Carried::Log { rows: births } = births.body else { return Err(damaged(form.name, "a log form read back as a table")) };
     let keep_field = form.fields.get(keep_col).copied().flatten();
     let mut out = Vec::new();
+    let mut chunks = Vec::new();
     for (stretch, rows) in &births {
-        let stretch_idx = line.stretches.iter().position(|held| held == stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
         let mut start = rows.start;
         while start < rows.end {
             let end = (start + SCANNED).min(rows.end);
-            let held = {
-                let mut batch = reader.batch(generation);
-                let slot = batch.line_log(&at_of(reader, line, hour), index, stretch_idx, start..end);
-                batch.run(None).take(slot)?
-            };
-            if held.rows.len() as u64 != end - start {
-                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", stretch.run.0, held.rows.len(), end - start)));
-            }
+            chunks.push((*stretch, start..end));
+            start = end;
+        }
+    }
+    for wave in chunks.chunks(WAVE_CHUNKS) {
+        for (_, held) in read_log_wave(reader, line, generation, form, hour, wave)? {
             for at in 0..held.rows.len() {
                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
                 if let Some(field) = keep_field {
@@ -1038,7 +1121,6 @@ pub fn scan_index_filtered(
                     out.push(form.occurrence(row, cells, hour, false)?);
                 }
             }
-            start = end;
         }
     }
     Ok(Some(out))
@@ -1078,26 +1160,46 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
         children(reader, line, generation, form, hour, &mut found)?;
     }
     if !wanted.is_empty() {
-        let read: Vec<LogAt> = {
-            let mut batch = reader.batch(generation);
-            let slots: Vec<_> = wanted
-                .iter()
-                .map(|piece| {
-                    let stretch = line.stretches.iter().position(|held| *held == piece.stretch).ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
-                    Ok(batch.line_log(&at_of(reader, line, hour), index, stretch, piece.rows.clone()))
-                })
-                .collect::<Result<_, Refusal>>()?;
-            let mut answers = batch.run(None);
-            slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
-        };
-        for (piece, held) in wanted.iter().zip(&read) {
-            if held.rows.len() as u64 != piece.rows.end - piece.rows.start {
-                return Err(damaged(form.name, format!("session {} holds {} of the {} rows its births name", piece.stretch.run.0, held.rows.len(), piece.rows.end - piece.rows.start)));
+        let mut chunks: Vec<(Stretch, Range<u64>, u64)> = Vec::new();
+        for piece in &wanted {
+            let mut start = piece.rows.start;
+            while start < piece.rows.end {
+                let end = (start + SCANNED).min(piece.rows.end);
+                chunks.push((piece.stretch, start..end, piece.position + (start - piece.rows.start)));
+                start = end;
             }
-            for (at, row) in held.rows.iter().enumerate() {
-                let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                if !form.hidden(cells)? {
-                    found.push((piece.position + at as u64, piece.stretch.run, row.row, form.occurrence(row, cells, hour, include_children)?));
+        }
+        let total_wanted: u64 = chunks.iter().map(|(_, r, _)| r.end - r.start).sum();
+        for wave in chunks.chunks(WAVE_CHUNKS) {
+            let pairs: Vec<(Stretch, Range<u64>)> = wave.iter().map(|(s, r, _)| (*s, r.clone())).collect();
+            let read = read_log_wave(reader, line, generation, form, hour, &pairs)?;
+            if total_wanted > 128 && read.len() > 1 {
+                let items: Vec<(u64, RunId, LogAt)> = wave
+                    .iter()
+                    .zip(read)
+                    .map(|(&(_, _, pos), (run, held))| (pos, run, held))
+                    .collect();
+                let parts = reader.spread(items, |(base_pos, run, held)| -> Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal> {
+                    let mut local = Vec::with_capacity(held.rows.len());
+                    for (at, row) in held.rows.iter().enumerate() {
+                        let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                        if !form.hidden(cells)? {
+                            local.push((base_pos + at as u64, run, row.row, form.occurrence(row, cells, hour, include_children)?));
+                        }
+                    }
+                    Ok(local)
+                });
+                for part in parts {
+                    found.extend(part?);
+                }
+            } else {
+                for (&(_, _, base_pos), (run, held)) in wave.iter().zip(read) {
+                    for (at, row) in held.rows.iter().enumerate() {
+                        let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                        if !form.hidden(cells)? {
+                            found.push((base_pos + at as u64, run, row.row, form.occurrence(row, cells, hour, include_children)?));
+                        }
+                    }
                 }
             }
         }
@@ -1112,24 +1214,55 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
     let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
     let rows = found.iter().rev().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
     let page = Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: Cost::default() };
-    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head, tally, feed: None })
+    Ok(LogCursor { hour, births, page, found, gaps: all_gaps, total, head, tally, feed: None, feed_high: None, feed_country: None })
 }
 
 fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {
-    let Some(oldest) = found.iter().map(|(.., occurrence)| occurrence.born).min() else { return Ok(()) };
-    let newest = found
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut intervals: Vec<(i32, i32)> = found
         .iter()
-        .map(|(.., occurrence)| occurrence.born.max(occurrence.amended.unwrap_or(occurrence.born)))
-        .max()
-        .unwrap_or(hour)
-        .min(hour);
+        .map(|(.., occurrence)| {
+            let lo = occurrence.born.min(hour);
+            let hi = occurrence.born.max(occurrence.amended.unwrap_or(occurrence.born)).min(hour);
+            (lo, hi.max(lo))
+        })
+        .collect();
+    intervals.sort_unstable();
+    let mut merged: Vec<(i32, i32)> = Vec::with_capacity(intervals.len());
+    for (lo, hi) in intervals {
+        if let Some(last) = merged.last_mut()
+            && lo <= last.1.saturating_add(24)
+        {
+            last.1 = last.1.max(hi);
+        } else {
+            merged.push((lo, hi));
+        }
+    }
     let table = TableId::Form(form.children);
-    let births = {
+    let wanted: Vec<(Stretch, Range<u64>)> = {
         let mut batch = reader.batch(generation);
-        let slot = batch.born(line, table, oldest..=newest);
-        batch.run(None).take(slot)?
+        let slots: Vec<_> = merged.iter().map(|&(lo, hi)| batch.born(line, table, lo..=hi)).collect();
+        let mut answers = batch.run(None);
+        let mut out: Vec<(Stretch, Range<u64>)> = Vec::new();
+        for slot in slots {
+            for (stretch, rows) in answers.take(slot)?.stretches {
+                if rows.start >= rows.end {
+                    continue;
+                }
+                if let Some((last_stretch, last_rows)) = out.last_mut()
+                    && *last_stretch == stretch
+                    && rows.start <= last_rows.end
+                {
+                    last_rows.end = last_rows.end.max(rows.end);
+                } else {
+                    out.push((stretch, rows));
+                }
+            }
+        }
+        out
     };
-    let wanted: Vec<(Stretch, Range<u64>)> = births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect();
     if wanted.is_empty() {
         return Ok(());
     }
@@ -1139,16 +1272,28 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
 fn apply_children(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, wanted: &[(Stretch, Range<u64>)], found: &mut [(u64, RunId, u64, Occurrence)]) -> Result<(), Refusal> {
     let table = TableId::Form(form.children);
     let at: HashMap<(RunId, u64), usize> = found.iter().enumerate().map(|(at, (_, run, row, _))| ((*run, *row), at)).collect();
+    let mut chunks: Vec<(Stretch, Range<u64>)> = Vec::new();
     for (stretch, rows) in wanted {
-        let at_hour = at_of(reader, line, seen_through(line, stretch.run, hour));
         let mut start = rows.start;
         while start < rows.end {
             let end = (start + SCANNED).min(rows.end);
-            let held: LogAt = {
-                let mut batch = reader.batch(generation);
-                let slot = batch.log(&at_hour, table, start..end);
-                batch.run(None).take(slot)?
-            };
+            chunks.push((*stretch, start..end));
+            start = end;
+        }
+    }
+    let mut matched: Vec<(usize, i32, Vec<Cell<'static>>)> = Vec::new();
+    for wave in chunks.chunks(WAVE_CHUNKS) {
+        let mut batch = reader.batch(generation);
+        let slots: Vec<_> = wave
+            .iter()
+            .map(|(stretch, range)| {
+                let at_hour = at_of(reader, line, seen_through(line, stretch.run, hour));
+                batch.log(&at_hour, table, range.clone())
+            })
+            .collect();
+        let mut answers = batch.run(None);
+        for slot in slots {
+            let held: LogAt = answers.take(slot)?;
             for index in 0..held.rows.len() {
                 let (row, cells) = held.row(index).ok_or_else(|| damaged(form.name, "a child row with no cells"))?;
                 let parent = cells.get(usize::from(CHILD_PARENT)).and_then(number).ok_or_else(|| damaged(form.name, "a child row with no parent"))?;
@@ -1158,14 +1303,34 @@ fn apply_children(reader: &Reader, line: &Line, generation: &Generation, form: &
                 };
                 let Some(&owner) = at.get(&(origin, parent as u64)) else { continue };
                 let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
-                let key = found[owner].3.id.to_string();
-                let mut child_cells = if form.key_at.is_some() { form.whole_cells(cells, CHILD_FIRST_CELL)? } else { form.cells(cells, CHILD_FIRST_CELL, &key, hour, None, true)? };
-                let named = form.name_child(&mut child_cells, cells)?;
-                let child = Child { hour: child_hour, cells: child_cells, named };
-                found[owner].3.children.push(child);
+                matched.push((owner, child_hour, cells.to_vec()));
             }
-            start = end;
         }
+    }
+    let build = |(owner, child_hour, cells): (usize, i32, Vec<Cell<'static>>)| -> Result<(usize, Child), Refusal> {
+        let mut child_cells = if form.key_at.is_some() {
+            form.whole_cells(&cells, CHILD_FIRST_CELL)?
+        } else {
+            let key = found[owner].3.id.to_string();
+            form.cells(&cells, CHILD_FIRST_CELL, &key, hour, None, true)?
+        };
+        let named = form.name_child(&mut child_cells, &cells)?;
+        Ok((owner, Child { hour: child_hour, cells: child_cells, named }))
+    };
+    let built: Vec<(usize, Child)> = if matched.len() > 4 && form.key_at.is_some() {
+        reader
+            .spread(matched, |(owner, child_hour, cells)| -> Result<(usize, Child), Refusal> {
+                let mut child_cells = form.whole_cells(&cells, CHILD_FIRST_CELL)?;
+                let named = form.name_child(&mut child_cells, &cells)?;
+                Ok((owner, Child { hour: child_hour, cells: child_cells, named }))
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        matched.into_iter().map(build).collect::<Result<Vec<_>, _>>()?
+    };
+    for (owner, child) in built {
+        found[owner].3.children.push(child);
     }
     Ok(())
 }

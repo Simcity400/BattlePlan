@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
@@ -132,49 +132,77 @@ fn table_columns() -> Vec<Column> {
         .collect()
 }
 
-fn collect_customisable_keys(input: &In<'_>) -> HashMap<u64, BTreeSet<u128>> {
-    let mut map: HashMap<u64, BTreeSet<u128>> = HashMap::new();
-    for (_, key) in input.rows() {
-        map.entry((key >> 32) as u64).or_default().insert(key);
-    }
-    map
+#[derive(Default)]
+struct CustomisableKeys {
+    keys: HashSet<u128>,
+    counts: HashMap<u64, u32>,
 }
 
-fn apply_customisable_keys(
-    deleted: impl IntoIterator<Item = u128>,
-    touched: impl IntoIterator<Item = u128>,
-    map: &mut HashMap<u64, BTreeSet<u128>>,
-    dirty: &mut BTreeSet<u64>,
-) {
-    for key in deleted {
-        let variant = (key >> 32) as u64;
-        if let Some(set) = map.get_mut(&variant)
-            && set.remove(&key)
-        {
-            if set.is_empty() {
-                map.remove(&variant);
+impl CustomisableKeys {
+    fn from_input(input: &In<'_>) -> Self {
+        let mut out = Self::default();
+        for (_, key) in input.rows() {
+            if out.keys.insert(key) {
+                *out.counts.entry((key >> 32) as u64).or_insert(0) += 1;
             }
-            dirty.insert(variant);
         }
+        out
     }
-    for key in touched {
-        let variant = (key >> 32) as u64;
-        if map.entry(variant).or_default().insert(key) {
-            dirty.insert(variant);
-        }
-    }
-}
 
-fn apply_customisable_deltas(input: &In<'_>, map: &mut HashMap<u64, BTreeSet<u128>>, dirty: &mut BTreeSet<u64>) {
-    if input.quiet() {
-        return;
+    fn contains_variant(&self, variant: u64) -> bool {
+        self.counts.contains_key(&variant)
     }
-    apply_customisable_keys(
-        input.deleted().iter().map(|&(_, key)| key),
-        input.touched().into_iter().map(|(_, key)| key),
-        map,
-        dirty,
-    );
+
+    fn clear(&mut self) {
+        self.keys.clear();
+        self.counts.clear();
+    }
+
+    fn apply_keys(
+        &mut self,
+        deleted: impl IntoIterator<Item = u128>,
+        touched: impl IntoIterator<Item = u128>,
+        dirty: &mut BTreeSet<u64>,
+    ) {
+        for key in deleted {
+            if self.keys.remove(&key) {
+                let variant = (key >> 32) as u64;
+                if let Some(count) = self.counts.get_mut(&variant) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.counts.remove(&variant);
+                        dirty.insert(variant);
+                    }
+                }
+            }
+        }
+        for key in touched {
+            if self.keys.insert(key) {
+                let variant = (key >> 32) as u64;
+                let count = self.counts.entry(variant).or_insert(0);
+                if *count == 0 {
+                    dirty.insert(variant);
+                }
+                *count += 1;
+            }
+        }
+    }
+
+    fn apply_deltas(&mut self, input: &In<'_>, dirty: &mut BTreeSet<u64>) {
+        if input.quiet() {
+            return;
+        }
+        self.apply_keys(
+            input.deleted().iter().map(|&(_, key)| key),
+            input.touched().into_iter().map(|(_, key)| key),
+            dirty,
+        );
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.keys.capacity().saturating_mul(std::mem::size_of::<u128>() + 1)
+            .saturating_add(self.counts.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1))
+    }
 }
 
 fn ship_speed(extra: &In<'_>, design_col: usize, key: u128, index: &Result<u32, String>) -> Value {
@@ -222,8 +250,8 @@ pub struct EquipmentDesigns {
     unplaced: BTreeSet<u64>,
     scripted_variants: BTreeSet<u64>,
     last_hour: Option<i32>,
-    module_keys: HashMap<u64, BTreeSet<u128>>,
-    upgrade_keys: HashMap<u64, BTreeSet<u128>>,
+    module_keys: CustomisableKeys,
+    upgrade_keys: CustomisableKeys,
     customised_err: Option<String>,
     shown: Shown<(u32, u64)>,
     refused: bool,
@@ -250,8 +278,8 @@ impl EquipmentDesigns {
             unplaced: BTreeSet::new(),
             scripted_variants: BTreeSet::new(),
             last_hour: None,
-            module_keys: HashMap::new(),
-            upgrade_keys: HashMap::new(),
+            module_keys: CustomisableKeys::default(),
+            upgrade_keys: CustomisableKeys::default(),
             customised_err: None,
             shown: Shown::full(table_columns()),
             refused: true,
@@ -322,7 +350,7 @@ impl EquipmentDesigns {
         cells.push(Cell::Text(state));
         cells.push(Cell::Value(match &self.customised_err {
             None => {
-                let has = self.module_keys.contains_key(&variant) || self.upgrade_keys.contains_key(&variant);
+                let has = self.module_keys.contains_variant(variant) || self.upgrade_keys.contains_variant(variant);
                 Value::known(Fixed::integer(i128::from(has)))
             }
             Some(why) => Value::NotRecorded(reason(why)),
@@ -372,8 +400,8 @@ impl EquipmentDesigns {
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
         match (modules.complete(), upgrades.complete()) {
             (true, true) => {
-                self.module_keys = collect_customisable_keys(&modules);
-                self.upgrade_keys = collect_customisable_keys(&upgrades);
+                self.module_keys = CustomisableKeys::from_input(&modules);
+                self.upgrade_keys = CustomisableKeys::from_input(&upgrades);
                 self.customised_err = None;
             }
             (false, _) => {
@@ -540,8 +568,8 @@ impl Fold for EquipmentDesigns {
             }
         }
         if self.customised_err.is_none() {
-            apply_customisable_deltas(&modules, &mut self.module_keys, &mut dirty);
-            apply_customisable_deltas(&upgrades, &mut self.upgrade_keys, &mut dirty);
+            self.module_keys.apply_deltas(&modules, &mut dirty);
+            self.upgrade_keys.apply_deltas(&upgrades, &mut dirty);
         }
         if self.last_hour != Some(at.hour) && !self.scripted_variants.is_empty() {
             dirty.extend(self.scripted_variants.iter().copied());
@@ -598,18 +626,14 @@ impl Fold for EquipmentDesigns {
     }
 
     fn retained_bytes(&self) -> usize {
-        let keys_map = |map: &HashMap<u64, BTreeSet<u128>>| -> usize {
-            map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<BTreeSet<u128>>() + 1)
-                + map.values().map(|s| s.len().saturating_mul(std::mem::size_of::<u128>())).sum::<usize>()
-        };
         self.shown
             .memory_bytes()
             .saturating_add(self.designs.memory_bytes())
             .saturating_add(self.variant_owner.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<u32>() + 1))
             .saturating_add(self.unplaced.len().saturating_mul(std::mem::size_of::<u64>()))
             .saturating_add(self.scripted_variants.len().saturating_mul(std::mem::size_of::<u64>()))
-            .saturating_add(keys_map(&self.module_keys))
-            .saturating_add(keys_map(&self.upgrade_keys))
+            .saturating_add(self.module_keys.memory_bytes())
+            .saturating_add(self.upgrade_keys.memory_bytes())
     }
 
     fn pure_snapshot(&self) -> bool {
@@ -625,11 +649,11 @@ mod tests {
     fn moving_last_module_key_in_same_tick_preserves_customisable() {
         let variant = 5001u64;
         let key = (u128::from(variant) << 32) | 1;
-        let mut map = HashMap::from([(variant, BTreeSet::from([key]))]);
+        let mut keys = CustomisableKeys { keys: HashSet::from([key]), counts: HashMap::from([(variant, 1)]) };
         let mut dirty = BTreeSet::new();
         // When a module row moves to a new physical slot, the same key appears in both deleted and touched.
-        apply_customisable_keys([key], [key], &mut map, &mut dirty);
-        assert!(map.contains_key(&variant), "deleting before touching keeps the moved module key and Customisable = 1");
-        assert!(map[&variant].contains(&key));
+        keys.apply_keys([key], [key], &mut dirty);
+        assert!(keys.contains_variant(variant), "deleting before touching keeps the moved module key and Customisable = 1");
+        assert!(keys.keys.contains(&key));
     }
 }

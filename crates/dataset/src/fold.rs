@@ -229,6 +229,10 @@ pub trait Fold: Send {
 
     fn shed(&mut self) {}
 
+    fn window(&self) -> Option<i32> {
+        None
+    }
+
     fn next_wake(&self) -> Option<i32> {
         Some(i32::MIN)
     }
@@ -1115,6 +1119,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn shed(&mut self) {
         self.fold.shed();
+    }
+
+    fn window(&self) -> Option<i32> {
+        self.fold.window()
     }
 
     fn next_wake(&self) -> Option<i32> {

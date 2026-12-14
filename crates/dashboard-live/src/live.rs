@@ -185,9 +185,18 @@ impl Live {
         self.on.scoped(|| self.on.answer(asks, generation, deadline, self.registered).into_iter().zip(asks).map(|((answer, _), ask)| given::table(&ask.instance, answer)).collect())
     }
 
-    fn take_stock(&self, instance: &Instance, shift: u32, _span_first: i32) -> Stock {
+    fn take_stock(&self, instance: &Instance, shift: u32, span_first: i32) -> Stock {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default()
+        let mut stock = held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default();
+        if let Some((_, src_shift, src)) = held
+            .iter()
+            .filter(|((kept, at), _)| kept == instance && *at < shift)
+            .max_by_key(|((_, at), _)| *at)
+            .map(|((kept, at), s)| (kept, *at, s))
+        {
+            stock.coarsen_from(src, src_shift, shift, span_first);
+        }
+        stock
     }
 
     pub fn kept_held(&self) -> usize {
@@ -275,6 +284,7 @@ impl Live {
         let here = on.at(0);
         let going = || generation.load() == started;
         let eval = |ask: &WindowAsk| -> Result<WindowAnswer, Refusal> {
+                let prof_t0 = Instant::now();
                 if !going() {
                     return Err(Refusal::Cancelled);
                 }
@@ -340,6 +350,7 @@ impl Live {
                         let mut scope = ask.scope.clone();
                         if let Some(log) = scope.log.as_mut().filter(|log| log.feed_kinds.is_some()) {
                             log.offset = 0;
+                            log.feed_country = None;
                         }
                         let cacheable = scope.log.as_ref().is_some_and(|log| log.offset == 0);
                         let prev = if cacheable {
@@ -441,6 +452,10 @@ impl Live {
                     other => other?,
                 };
                 let frontier = on.frontier();
+                let prof_ms = prof_t0.elapsed().as_secs_f64() * 1000.0;
+                if prof_ms >= 5.0 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+                    eprintln!("[PROF win] {:.1}ms inst={} h={} shift={} log={} span={:?}", prof_ms, ask.instance, ask.at.hour, charted.shift, ask.scope.log.is_some(), (charted.first, charted.last));
+                }
                 Ok(WindowAnswer {
                     at: ask.at,
                     generation: started,

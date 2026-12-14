@@ -576,11 +576,9 @@ struct FramePool {
 }
 
 impl FramePool {
-    fn pick(&mut self, revision: recording::Revision, hour: i32) -> usize {
+    fn checkout(&mut self, revision: recording::Revision, hour: i32) -> HeldFrame {
         if let Some(pos) = self.frames.iter().position(|held| held.revision == revision && held.hour == hour) {
-            let held = self.frames.remove(pos);
-            self.frames.push(held);
-            return self.frames.len() - 1;
+            return self.frames.remove(pos);
         }
         let nearest = self
             .frames
@@ -591,21 +589,28 @@ impl FramePool {
             .filter(|(_, held)| held.hour.abs_diff(hour) <= HELD_FRAME_SPAN as u32)
             .map(|(pos, _)| pos);
         if let Some(pos) = nearest {
-            let held = self.frames.remove(pos);
-            self.frames.push(held);
-            return self.frames.len() - 1;
+            return self.frames.remove(pos);
         }
-        if self.frames.len() < HELD_FRAMES_CAP {
-            self.frames.push(HeldFrame::unread(revision, hour));
-            return self.frames.len() - 1;
-        }
-        let held = self.frames.remove(0);
-        self.frames.push(held);
-        self.frames.len() - 1
+        HeldFrame::unread(revision, hour)
     }
 
-    fn get_mut(&mut self, index: usize) -> &mut HeldFrame {
-        &mut self.frames[index]
+    fn checkin(&mut self, held: HeldFrame) {
+        if let Some(pos) = self.frames.iter().position(|existing| existing.revision == held.revision && existing.hour == held.hour) {
+            if held.loaded.len() > self.frames[pos].loaded.len() || held.cache.len() > self.frames[pos].cache.len() {
+                self.frames.remove(pos);
+                self.frames.push(held);
+            } else {
+                let existing = self.frames.remove(pos);
+                self.frames.push(existing);
+            }
+        } else {
+            while self.frames.len() >= HELD_FRAMES_CAP {
+                self.frames.remove(0);
+            }
+            self.frames.push(held);
+        }
+        let keep_slot = self.frames.len() - 1;
+        self.enforce_cap(keep_slot);
     }
 
     fn bytes(&self) -> usize {
@@ -704,17 +709,16 @@ impl ScriptedSource for OnLine {
         let answer = if needed.is_empty() {
             probed
         } else {
-            let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-            let slot = guard.pick(revision, hour);
+            let mut held = self.frames.lock().unwrap_or_else(PoisonError::into_inner).checkout(revision, hour);
             let out = recording::run_inline(|| {
-                let held = guard.get_mut(slot);
                 held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-                expand_on(&self.reader, &self.line, &scripting, content, held, (eval_scope, owned), key, text, &needed)
+                expand_on(&self.reader, &self.line, &scripting, content, &mut held, (eval_scope, owned), key, text, &needed)
             });
+            let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
             if self.release_gen.load(Ordering::Acquire) != gen_before {
                 guard.clear();
             } else {
-                guard.enforce_cap(slot);
+                guard.checkin(held);
             }
             out
         };
@@ -801,16 +805,20 @@ mod tests {
     fn frame_pool_separates_live_and_historical_hours() {
         let rev = recording::Revision { number: 1, length: 100, root: [0; 16] };
         let mut pool = FramePool::default();
-        let live = pool.pick(rev, 60_812_000);
-        assert_eq!(pool.get_mut(live).hour, 60_812_000);
-        let hist = pool.pick(rev, 60_811_000);
+        let live = pool.checkout(rev, 60_812_000);
+        assert_eq!(live.hour, 60_812_000);
+        pool.checkin(live);
+        let hist = pool.checkout(rev, 60_811_000);
+        assert_eq!(hist.hour, 60_811_000);
+        pool.checkin(hist);
         assert_eq!(pool.frames.len(), 2, "far historical hour gets its own held frame");
-        assert_eq!(pool.get_mut(hist).hour, 60_811_000);
-        let near_hist = pool.pick(rev, 60_811_024);
-        assert_eq!(pool.frames.len(), 2, "nearby historical hour reuses the historical frame instead of allocating");
-        assert_eq!(pool.get_mut(near_hist).hour, 60_811_000);
-        let back_live = pool.pick(rev, 60_812_000);
-        assert_eq!(pool.get_mut(back_live).hour, 60_812_000, "live hour frame stays intact");
+        let near_hist = pool.checkout(rev, 60_811_024);
+        assert_eq!(near_hist.hour, 60_811_000, "nearby historical hour reuses the historical frame instead of allocating");
+        pool.checkin(near_hist);
+        assert_eq!(pool.frames.len(), 2);
+        let back_live = pool.checkout(rev, 60_812_000);
+        assert_eq!(back_live.hour, 60_812_000, "live hour frame stays intact");
+        pool.checkin(back_live);
     }
 
     #[test]
