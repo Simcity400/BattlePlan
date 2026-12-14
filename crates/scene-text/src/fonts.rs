@@ -286,6 +286,24 @@ pub struct InstalledFamily {
     pub monospace: bool,
 }
 
+pub struct SystemFace {
+    pub name: String,
+    pub data: FontData,
+    pub index: u32,
+}
+
+const CJK_SAMPLES: [char; 3] = ['\u{4e2d}', '\u{3042}', '\u{d55c}'];
+
+static CJK_FACES: OnceLock<Vec<SystemFace>> = OnceLock::new();
+
+pub fn cjk_faces() -> &'static [SystemFace] {
+    CJK_FACES.get_or_init(|| Catalogue::system().covering(&CJK_SAMPLES))
+}
+
+pub fn cjk_faces_ready() -> Option<&'static [SystemFace]> {
+    CJK_FACES.get().map(Vec::as_slice)
+}
+
 pub struct Catalogue {
     db: Mutex<fontdb::Database>,
     families: Vec<InstalledFamily>,
@@ -388,6 +406,22 @@ impl Catalogue {
         let db = self.lock();
         let id = Self::best(&db, name, 400)?;
         db.with_face_data(id, |data, index| (data.to_vec(), index))
+    }
+
+    pub fn covering(&self, samples: &[char]) -> Vec<SystemFace> {
+        let mut db = self.lock();
+        let mut found: Vec<SystemFace> = Vec::new();
+        for &sample in samples {
+            let covers = |data: &[u8], index: u32| FontRef::from_index(data, index).is_ok_and(|font| charmap_covers(&font.charmap(), &[sample]));
+            if found.iter().any(|face| covers((*face.data).as_ref(), face.index)) {
+                continue;
+            }
+            let Some(id) = self.fallbacks.iter().copied().find(|id| db.with_face_data(*id, &covers).unwrap_or(false)) else { continue };
+            if let Some((data, index, name)) = Self::shared(&mut db, id) {
+                found.push(SystemFace { name, data, index });
+            }
+        }
+        found
     }
 
     fn shared(db: &mut fontdb::Database, id: fontdb::ID) -> Option<(FontData, u32, String)> {
@@ -576,5 +610,17 @@ mod tests {
         let face = fonts.first(TypeFamily::Display, 400.0);
         assert!(face.is_some());
         assert!(fonts.catalogue.is_none(), "bundled theme faces must not trigger system font discovery");
+    }
+
+    #[test]
+    fn covering_finds_one_face_per_script_and_leaves_out_what_no_face_covers() {
+        let face = |name: &str| bundled_fonts().iter().find(|font| font.name == name).map(|font| Arc::new(font.bytes) as FontData).unwrap();
+        let catalogue = Catalogue::named([("Latin", face("Inter latin")), ("Cyrillic", face("Inter cyrillic"))]);
+        let found = catalogue.covering(&['A', 'B', '\u{416}', '\u{4e2d}']);
+        let mut names: Vec<&str> = found.iter().map(|face| face.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Cyrillic", "Latin"], "a sample a found face already covers takes no other face, and one nothing covers is skipped");
+        assert!(found.iter().all(|face| FontRef::from_index((*face.data).as_ref(), face.index).is_ok()), "each face parses, so egui can load it");
+        assert!(Catalogue::named(std::iter::empty::<(&str, FontData)>()).covering(&['\u{4e2d}']).is_empty(), "no installed CJK font leaves the bundled fonts alone");
     }
 }

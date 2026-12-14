@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::rows::reason;
+use dataset::rows::{label, reason};
 use dataset::{ART, NAME, PAINT, State, TAG};
 use game_model::casualties::{LabelEntry, disambiguate_labels};
 use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
@@ -352,23 +352,6 @@ pub(crate) fn resolve_subject(owners: &BTreeMap<u64, Owner>, tag: &str) -> Resul
     }
 }
 
-fn format_integer(value: i128) -> String {
-    let negative = value < 0;
-    let digits = value.unsigned_abs().to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(negative));
-    if negative {
-        out.push('-');
-    }
-    for (i, ch) in digits.chars().enumerate() {
-        let left = digits.len() - i;
-        if i > 0 && left % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let read = read_pairs(state).map_err(views::not_recorded)?;
@@ -387,7 +370,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
         };
         return b.build().map_err(views::not_built);
     }
-    let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(reason(NOT_AT_WAR)));
+    let side = |from: u64, to: u64| read.pairs.get(&(from, to)).cloned().unwrap_or_else(|| Value::NotApplicable(label(NOT_AT_WAR)));
     let mut rows: Vec<(&Owner, Value, Value)> = opponents.into_iter().map(|id| (&read.owners[&id], side(id, subject), side(subject, id))).collect();
     rows.sort_by(|a, b| (size(&b.1) + size(&b.2)).cmp(&(size(&a.1) + size(&a.2))).then_with(|| a.0.tag.cmp(&b.0.tag)).then_with(|| a.0.key.cmp(&b.0.key)));
 
@@ -401,7 +384,7 @@ pub fn opponents(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let mut b = BarsBuilder::butterfly(hour, TAKEN_SIDE, DEALT_SIDE, Format::Integer);
     b.unit("Casualties");
     if let Some(total_dealt) = dealt_totals.get(&subject).and_then(Value::measured)
-        && let Ok(text) = Text::new(format!("Dealt in total: {}", format_integer(total_dealt.trunc())))
+        && let Ok(text) = Text::new(format!("Dealt in total: {}", widget_data::format::grouped_signed(total_dealt.trunc())))
     {
         b.caption(TextValue::Known(text), None);
     }

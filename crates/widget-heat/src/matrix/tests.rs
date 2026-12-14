@@ -296,7 +296,7 @@ fn hovering_a_heat_matrix_margin_anchors_to_its_own_hit() {
         b.column(&key, flag.clone());
         let row = b.row(&key, flag).absent(Entry::value(known(1)));
         if i == 0 {
-            row.trailing(widget_core::TextValue::NotApplicable(reason("No Agency")));
+            row.trailing(widget_core::TextValue::NotApplicable(Reason::label("No Agency").unwrap()));
         } else {
             row.margin(known(3)).cap(known(4));
         }

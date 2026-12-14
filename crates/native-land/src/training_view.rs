@@ -70,7 +70,7 @@ pub fn queue(options: &Options, state: &State, population: &Population, beside: 
         if parent.is_none()
             && let Some(n) = chosen::number(t, row, c[4])
         {
-            name = name.note(&format!("{n} {}", if n == 1 { "division" } else { "divisions" }));
+            name = name.note(&widget_data::format::counted(n, "division", "divisions"));
         }
         let train_bar = progress_bar(chosen::value(t, row, c[5]));
         let equip_bar = progress_bar(chosen::value(t, row, c[6]));

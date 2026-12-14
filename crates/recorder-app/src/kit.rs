@@ -19,6 +19,7 @@ pub fn fonts() -> egui::FontDefinitions {
             list.insert(0, name.clone());
         }
     }
+    chrome_controls::text::last_resort_fonts(&mut fonts, scene_text::cjk_faces_ready().unwrap_or_default().iter().map(|face| (face.name.as_str(), (*face.data).as_ref(), face.index)));
     fonts
 }
 

@@ -78,7 +78,8 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
             settings_row(m, "map.game_failed", false, Height::Row, |m| gear::unsaved_line(m, &scoped.write, acts));
         }
         if let Some(why) = &inputs.game.why {
-            unread(m, why, acts);
+            let unset = inputs.game.read.as_ref().is_some_and(|(_, game)| game.is_none());
+            unread(m, why, unset, acts);
         }
     });
     section(m, DISPLAY, None, |_| {}, |m| {
@@ -118,7 +119,7 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
                 m.labelled_noted(MAP_SCALE, MAP_SCALE_FOLLOWS, |m| {
                     let game = app_state::settings::map_percent(inputs.game.map_scale);
                     let mut shown = f64::from(game);
-                    let reason = format!("{}: {game}%", gear::FOLLOWING_GAME);
+                    let reason = format!("{}: {}", gear::FOLLOWING_GAME, widget_core::format::percent_text(game));
                     m.range(egui::Id::new(("settings scale", "map.map_scale")), &mut shown, &page::percent_steps(&app_state::settings::MAP_SCALE), MAP_SCALE, Availability::Held(&reason));
                 });
             }),
@@ -158,9 +159,8 @@ fn graphics(m: &mut Menu<'_>, settings: &Settings, inputs: &Inputs<'_>, scoped: 
     });
 }
 
-fn unread(m: &mut Menu<'_>, why: &str, acts: &mut Vec<Act>) {
+fn unread(m: &mut Menu<'_>, why: &str, unset: bool, acts: &mut Vec<Act>) {
     page::hairline(m, true);
-    let unset = why == dashboard_core::map_settings::NO_GAME_FOLDER;
     let shown = chrome_controls::status::failure(gear::GAME_SETTINGS_UNREADABLE, "", why);
     let shown = if unset { shown.action(app_base::map::OPEN_FOLDER_SETTINGS) } else { shown };
     let press = m.status(egui::Id::new("settings game unread"), &shown);
@@ -382,7 +382,7 @@ fn visual_mods(m: &mut Menu<'_>, inputs: &Inputs<'_>, scoped: &Global, acts: &mu
                     }
                     let id = egui::Id::new(("visual mod", "Global", row.id.as_str()));
                     let availability = match &row.problem {
-                        Some(problem) if !row.chosen => Availability::Held(problem),
+                        Some(problem) if !row.chosen => Availability::Held(problem.text()),
                         _ => Availability::Open,
                     };
                     if m.switch(id, row.chosen, &row.name, availability).to.is_some() {

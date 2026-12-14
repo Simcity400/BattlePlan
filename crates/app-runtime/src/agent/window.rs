@@ -123,7 +123,7 @@ impl Frames for Live<'_> {
         (self.shoot)(self.shell)
     }
 
-    fn popout_shot(&mut self) -> Result<app_capture::Shot, String> {
+    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String> {
         Err("The popped-out map is a window of its own; shoot the main window instead.".to_owned())
     }
 

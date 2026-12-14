@@ -26,8 +26,7 @@ fn withheld(population: &Population) -> Option<String> {
     match (&population.refused, population.unplaced) {
         (Some(why), _) => Some(why.as_str().to_owned()),
         (None, 0) => None,
-        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
-        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
+        (None, n) => Some(widget_models::bars::model::incomplete(usize::try_from(n).unwrap_or(usize::MAX), "not placed")),
     }
 }
 

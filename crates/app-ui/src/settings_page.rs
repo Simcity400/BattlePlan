@@ -74,7 +74,8 @@ pub const FFMPEG: &str = "FFmpeg";
 
 pub fn interface_held(chosen: u16, applied: u16, room: app_state::settings::Room) -> String {
     let [w, h] = app_state::settings::interface_needs(chosen);
-    format!("Held at {applied}%: the window is {} × {} at 100%, and {chosen}% needs {w} × {h}. {chosen}% stays chosen and applies when the window is that large.", room[0], room[1])
+    let (applied, chosen, full) = (widget_core::format::percent_text(applied), widget_core::format::percent_text(chosen), widget_core::format::percent_text(app_state::settings::UNSCALED));
+    format!("Held at {applied}: the window is {} × {} at {full}, and {chosen} needs {w} × {h}. {chosen} stays chosen and applies when the window is that large.", room[0], room[1])
 }
 
 pub use app_base::ui_types::Folder;
@@ -709,7 +710,7 @@ pub fn select<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str,
 }
 
 pub fn percent_readout(value: f64) -> String {
-    format!("{}%", value.round())
+    widget_core::format::percent_text(value.round())
 }
 
 pub fn percent_steps(range: &std::ops::RangeInclusive<f32>) -> Steps<'static> {
@@ -816,9 +817,9 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
             let note = if applied < chosen { format!("{} {INTERFACE_NOTE}", interface_held(chosen, applied, room)) } else { INTERFACE_NOTE.to_owned() };
             m.labelled_noted(INTERFACE_SCALE, &note, |m| {
                 let steps = app_state::settings::INTERFACE_SCALES;
-                let options: Vec<(u16, String)> = steps.iter().map(|step| (*step, format!("{step}%"))).collect();
+                let options: Vec<(u16, String)> = steps.iter().map(|step| (*step, widget_core::format::percent_text(step))).collect();
                 let held: Vec<(usize, &str)> = steps.iter().enumerate().filter(|(_, step)| !app_state::settings::interface_fits(**step, room)).map(|(at, _)| (at, NEEDS_LARGER_WINDOW)).collect();
-                let shown = format!("{chosen}%");
+                let shown = widget_core::format::percent_text(chosen);
                 let width = m.kit.c.settings_select_width;
                 if let Some(step) = m.select_marked(egui::Id::new("settings interface scale"), INTERFACE_SCALE, &chosen, &options, width, &crate::menu::build::Marks { held: &held, shown: Some(&shown), ..Default::default() }) {
                     out.push(with(&|s| s.map.interface_scale = step));

@@ -135,7 +135,7 @@ pub struct Widget {
     pub placement: PlacementId,
     pub kind: String,
     pub view: String,
-    pub title: Option<String>,
+    pub title: String,
     pub cell: Cell,
     pub rect: Rect,
     pub frame: &'static str,
@@ -364,21 +364,21 @@ impl App {
                     Frames::Undoable { placement: undoable, left, .. } if *undoable == arranged.id => ("undoable", None, Some(*left)),
                     _ => ("resting", None, None),
                 };
-                Some(Widget { placement: arranged.id, kind: placement.view.kind.clone(), view: placement.view.view.clone(), title: placement.title.clone(), cell: arranged.cell, rect: arranged.rect, frame, popover, undo_seconds })
+                Some(Widget { placement: arranged.id, kind: placement.view.kind.clone(), view: placement.view.view.clone(), title: pages.title(placement).to_owned(), cell: arranged.cell, rect: arranged.rect, frame, popover, undo_seconds })
             })
             .collect();
         let page = Page {
             id: pages.shown().clone(),
-            label: current.map(|page| page.label.clone()).unwrap_or_default(),
+            label: current.map(|page| pages.label(page).to_owned()).unwrap_or_default(),
             state: pages.kind(),
-            layout: current.and_then(|page| page.layouts.iter().find(|layout| layout.id == page.current)).map(|layout| layout.name.clone()).unwrap_or_default(),
+            layout: current.and_then(|page| page.layouts.iter().find(|layout| layout.id == page.current)).map(|layout| layout.shown_name().to_owned()).unwrap_or_default(),
             unsaved: unsaved_pages.contains(pages.shown()),
             derived: arrangement.derived,
             height: arrangement.height,
             widgets,
             expanded: self.expanded(),
         };
-        let page_list = document.pages.iter().map(|page| PageEntry { id: page.id.clone(), label: page.label.clone(), unsaved: unsaved_pages.contains(&page.id) }).collect();
+        let page_list = document.pages.iter().map(|page| PageEntry { id: page.id.clone(), label: pages.label(page).to_owned(), unsaved: unsaved_pages.contains(&page.id) }).collect();
         let held = self.map();
         let map = (!held.closed()).then(|| MapState {
             place: self.map_place(),

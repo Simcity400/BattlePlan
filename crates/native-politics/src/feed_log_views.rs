@@ -139,7 +139,7 @@ fn day_of(hour: i32) -> i64 {
 }
 
 fn days_text(days: i64) -> String {
-    if days == 1 { "1 day".to_owned() } else { format!("{days} days") }
+    widget_data::format::counted(days, "day", "days")
 }
 
 fn since(from: i32, hour: i32) -> String {

@@ -179,13 +179,13 @@ fn chosen_countries(options: &Options, produced: &Produced) -> Option<Vec<usize>
 fn percent(share: f64) -> String {
     let p = share * 100.0;
     if p >= 10.0 {
-        format!("{p:.0}%")
+        widget_data::format::percent_text(format_args!("{p:.0}"))
     } else if p >= 1.0 {
-        format!("{}%", (p * 10.0).round() / 10.0)
+        widget_data::format::percent_text((p * 10.0).round() / 10.0)
     } else if p > 0.0 {
-        "<1%".to_owned()
+        format!("<{}", widget_data::format::percent_text(1))
     } else {
-        "0%".to_owned()
+        widget_data::format::percent_text(0)
     }
 }
 
@@ -564,9 +564,9 @@ fn table(w: &'static Widget, options: &Options, state: &State, population: &Popu
     Valid::new(model.into_model().drilled(drillable(&r, &keys), total(&r, |_| false))).map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 
-fn lines_look(options: &Options, unit: &str) -> Look {
+fn lines_look(options: &Options, unit: &'static str) -> Look {
     match options.choice("count") == UNITS {
-        true => Look { measure: if unit == "Ships" { "Ships" } else { "Units" }, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
+        true => Look { measure: unit, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
         false => Look { measure: IC_UNIT, format: Format::Integer, decimals: AMOUNT.decimals, step: true, absent: ABSENT },
     }
 }

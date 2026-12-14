@@ -120,8 +120,7 @@ fn overlords(options: &Options, labels: &Labels, chosen: Option<&BTreeSet<usize>
 fn count_text(count: usize) -> TextValue {
     let text = match count {
         0 => "No subjects".to_owned(),
-        1 => "1 subject".to_owned(),
-        n => format!("{n} subjects"),
+        n => widget_data::format::counted(n, "subject", "subjects"),
     };
     TextValue::Known(Text::new(text).expect("a fixed count"))
 }

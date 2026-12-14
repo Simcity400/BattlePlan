@@ -7,6 +7,7 @@ use views::common::COUNTRY;
 use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Population, Program, Read, Side, Slice, Stepping, View};
 use widget_models::card::{ArtShape, CardBuilder, CardModel, HeroLook, ItemLook, named};
 use widget_data::date::format_day;
+use widget_data::format::grouped_signed;
 use widget_data::model::{Cell, Darkness, Paint, RowKey, Valid};
 use widget_data::value::Reason;
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Tone, Value};
@@ -205,18 +206,6 @@ fn country_name(labels: Option<&State>, tag: &str) -> Option<String> {
     t.cell(row, t.column(NAME.key)?).text().and_then(TextValue::text).map(|name| name.as_str().to_owned())
 }
 
-fn grouped(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (k, ch) in digits.chars().enumerate() {
-        if k > 0 && (digits.len() - k) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    if n < 0 { format!("{}{out}", widget_data::format::MINUS) } else { out }
-}
-
 fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
     let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
         views::Followed::Row(picked) => picked,
@@ -256,7 +245,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         (None, _) => rank,
     };
     let battles = match (whole_i64(t.cell(row, fought_c)), whole_i64(t.cell(row, won_c)), whole_i64(t.cell(row, lost_c))) {
-        (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped(f), grouped(w), grouped(l), j = widget_models::card::SUB_JOIN)),
+        (Some(f), Some(w), Some(l)) => known_text(&format!("{} Battles{j}{} Won{j}{} Lost", grouped_signed(f), grouped_signed(w), grouped_signed(l), j = widget_models::card::SUB_JOIN)),
         _ => TextValue::NotRecorded(cell_value(t.cell(row, fought_c), "Battle counts were not recorded").reason().cloned().unwrap_or_else(|| reason("Battle counts were not recorded"))),
     };
     let xp = xp_whole_value(&cell_value(t.cell(row, xp_c), "Commander experience was not recorded"));
@@ -277,8 +266,8 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     }
 
     let experience_text = match (xp.measured().and_then(|f| i64::try_from(f.trunc()).ok()), req.measured().and_then(|f| i64::try_from(f.trunc()).ok())) {
-        (Some(x), Some(r)) => known_text(&format!("{} / {}", grouped(x), grouped(r))),
-        (Some(x), None) => known_text(&grouped(x)),
+        (Some(x), Some(r)) => known_text(&format!("{} / {}", grouped_signed(x), grouped_signed(r))),
+        (Some(x), None) => known_text(&grouped_signed(x)),
         _ => TextValue::NotRecorded(xp.reason().cloned().unwrap_or_else(|| reason("Commander experience was not recorded"))),
     };
     {
@@ -477,7 +466,7 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
     let standing = [rank, skill].into_iter().flatten().collect::<Vec<_>>().join(" \u{00b7} ");
     let battles = match (number(FOUGHT.key), number(WON.key), number(LOST.key)) {
         (Some(f), Some(w), Some(l)) => {
-            let rate = decided_share(w, l).map_or_else(|| "no results".to_owned(), |pct| format!("{pct}%"));
+            let rate = decided_share(w, l).map_or_else(|| "no results".to_owned(), widget_data::format::percent_text);
             Some(known_text(&format!("{f} fought \u{00b7} {w} won \u{00b7} {l} lost \u{00b7} {} {UNRESOLVED} \u{00b7} {rate}", (f - w - l).max(0))))
         }
         _ => at(FOUGHT.key).and_then(Cell::value).and_then(Value::reason).map(|why| TextValue::NotRecorded(why.clone())),
@@ -489,7 +478,7 @@ fn career_of(beside: &Beside<'_>, key: &str) -> Career {
             .map(|r| {
                 let named = cell_text(t.cell(r, name), UNNAMED_TRAIT).text().map_or_else(|| widget_data::missing::DASH.to_owned(), |n| n.as_str().to_owned());
                 match (whole_i64(t.cell(r, xp)), whole_i64(t.cell(r, req))) {
-                    (Some(x), Some(q)) if q > 0 => format!("{named} {}%", ((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64),
+                    (Some(x), Some(q)) if q > 0 => format!("{named} {}", widget_data::format::percent_text(((x as f64 / q as f64) * 100.0).floor().min(100.0) as i64)),
                     _ => format!("{named} {}", widget_data::missing::DASH),
                 }
             })

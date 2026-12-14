@@ -78,7 +78,7 @@ fn trait_date(t: &Table, row: usize, date: usize, gain: usize) -> TextValue {
         (Some(hour), Some(_)) => format!("{GAINED} {}", format_date_time(hour)),
         _ => UNDATED.to_owned(),
     };
-    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNDATED)), TextValue::Known)
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(dataset::rows::label(UNDATED)), TextValue::Known)
 }
 
 type Held = (HashMap<String, Vec<Icon>>, HashMap<String, Vec<TipLine>>, HashMap<String, Art>);

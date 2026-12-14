@@ -127,7 +127,7 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
             let regions = if kind == Kind::Shares { ["Northern Reach", "Ostmark Gulf", "Lorvane Coast", "Pellar Basin", "Kesprais Sea"] } else { ["Front", "Reserve", "Garrison", "", ""] };
             for (i, region) in regions.into_iter().filter(|r| !r.is_empty()).enumerate() {
                 let p: Vec<i64> = (0..3).map(|k| wave(i * 3 + k, hour, 30.0)).collect();
-                let whole = if kind == Kind::Shares && i == 3 { Value::NotRecorded(reason("Air region unread")) } else { known(p.iter().sum()) };
+                let whole = if kind == Kind::Shares && i == 3 { Value::NotRecorded(Reason::label("Air region unread").expect("a label")) } else { known(p.iter().sum()) };
                 let row = b.share_row(&format!("r{i}"), Who::named(region, Paint::Series(0)), whole, ["axis", "allies", "comintern"].into_iter().zip(&p).map(|(k, v)| (Arc::from(k), known(*v))));
                 if kind == Kind::Shares {
                     row.readout(Readout::of(text(&format!("{} air wings", p.iter().sum::<i64>()))));

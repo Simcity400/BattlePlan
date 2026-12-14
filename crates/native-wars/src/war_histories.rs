@@ -467,8 +467,7 @@ fn project_countries(options: &Options, slice: &Slice, beside: &Beside<'_>, hour
     for lane in lanes {
         let ongoing = lane.wars.iter().filter(|(_, _, open, _)| *open).map(|(war, ..)| war).collect::<std::collections::BTreeSet<_>>().len();
         let fought = lane.wars.iter().map(|(war, ..)| war).collect::<std::collections::BTreeSet<_>>().len();
-        let plural = |n: usize| if n == 1 { "War" } else { "Wars" };
-        let sub = if ongoing > 0 { format!("{ongoing} {} Ongoing", plural(ongoing)) } else { format!("{fought} {}", plural(fought)) };
+        let sub = if ongoing > 0 { format!("{} Ongoing", widget_data::format::counted(ongoing, "War", "Wars")) } else { widget_data::format::counted(fought, "War", "Wars") };
         let lane_key = format!("country:{}", lane.key);
         let mut row = b.lane(&lane_key, lane.name.clone()).sub(sentence(sub));
         if let Some(paint) = lane.paint {

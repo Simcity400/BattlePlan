@@ -132,8 +132,8 @@ struct LiveProject {
 impl LiveProject {
     fn subtitle(&self) -> Option<TextValue> {
         let status = match self.state.as_str() {
-            STATE_RUNNING => self.progress.map(|p| format!("In progress \u{00b7} {p}%")).or_else(|| Some("In progress".to_owned())),
-            STATE_PAUSED => self.progress.map(|p| format!("Paused \u{00b7} {p}%")).or_else(|| Some("Paused".to_owned())),
+            STATE_RUNNING => self.progress.map(|p| format!("In progress \u{00b7} {}", widget_data::format::percent_text(p))).or_else(|| Some("In progress".to_owned())),
+            STATE_PAUSED => self.progress.map(|p| format!("Paused \u{00b7} {}", widget_data::format::percent_text(p))).or_else(|| Some("Paused".to_owned())),
             STATE_COMPLETED => match self.completed_at {
                 Some(h) => Some(format!("Completed \u{00b7} {}", format_day(h))),
                 None => Some("Completed".to_owned()),
@@ -294,7 +294,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 info.name.clone(),
                 info.art.clone(),
                 info.subtitle(),
-                matches!(info.state.as_str(), STATE_RUNNING | STATE_PAUSED).then_some(info.progress).flatten().map(|p| format!("{p}%")),
+                matches!(info.state.as_str(), STATE_RUNNING | STATE_PAUSED).then_some(info.progress).flatten().map(widget_data::format::percent_text),
             ),
             None => {
                 let def_id = proj_runs.last().map_or(0, |r| r.def_id);
@@ -332,7 +332,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                     .since(if piece.first && run.held_before { Since::HeldBefore } else { Since::Seen })
                     .until(if piece.last && run.unseen { Until::Unseen } else { Until::Seen });
                 if let Some((reading, read)) = piece.reading {
-                    entry = entry.fact(STATE, known(if reading.paused { STATE_PAUSED } else { IN_PROGRESS })).fact(PROGRESS, known(&format!("{}%", reading.progress)));
+                    entry = entry.fact(STATE, known(if reading.paused { STATE_PAUSED } else { IN_PROGRESS })).fact(PROGRESS, known(&widget_data::format::percent_text(reading.progress)));
                     if let Some(read) = read {
                         entry = entry.fact(READ, known(&format_day(read)));
                     }

@@ -34,7 +34,7 @@ pub fn job_of(app: &App) -> Option<&Job> {
 }
 
 fn page_label(pages: &Pages, page: &app_state::layout::PageId) -> String {
-    pages.document().pages.iter().find(|shown| shown.id == *page).map_or_else(|| MISSING.to_owned(), |shown| shown.label.clone())
+    pages.document().pages.iter().find(|shown| shown.id == *page).map_or_else(|| MISSING.to_owned(), |shown| pages.label(shown).to_owned())
 }
 
 pub fn crumbs(pages: &Pages, job: &Job) -> Vec<String> {
@@ -50,10 +50,7 @@ fn widget_title(pages: &Pages, page: &app_state::layout::PageId, id: app_state::
         return drill.title.clone();
     }
     let placement = pages.placements_of(page).and_then(|placements| placements.iter().find(|placement| placement.id == id));
-    placement.map_or_else(
-        || MISSING.to_owned(),
-        |placement| placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone()),
-    )
+    placement.map_or_else(|| MISSING.to_owned(), |placement| pages.title(placement).to_owned())
 }
 
 pub fn file_name(pages: &Pages, job: &Job) -> String {

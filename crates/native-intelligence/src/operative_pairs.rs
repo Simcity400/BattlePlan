@@ -116,8 +116,8 @@ impl Unknown<'_> {
     fn operatives(&self) -> Value {
         let counted = self.none + self.unheld;
         let unrecorded = |more: &str| {
-            let (n, s) = (self.unrecorded, if self.unrecorded == 1 { "" } else { "s" });
-            format!("The target country of {n}{more} working operative{s} was not recorded at this hour, so they are not counted")
+            let (n, noun) = (self.unrecorded, widget_data::format::plural(self.unrecorded, "operative", "operatives"));
+            format!("The target country of {n}{more} working {noun} was not recorded at this hour, so they are not counted")
         };
         match (counted, self.unrecorded) {
             (n, 0) => Value::known(Fixed::from(n)),

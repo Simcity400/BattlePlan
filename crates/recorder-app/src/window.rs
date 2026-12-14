@@ -157,12 +157,27 @@ impl PanelWindow {
         let gpu = Gpu::new(&window)?;
         let ctx = egui::Context::default();
         ctx.set_fonts(kit::fonts());
+        if scene_text::cjk_faces_ready().is_none() {
+            let proxy = proxy.clone();
+            let looking = std::thread::Builder::new().name("recorder-system-fonts".into()).spawn(move || {
+                scene_text::cjk_faces();
+                let _ = proxy.send_event(AppEvent::Fonts);
+            });
+            if let Err(error) = looking {
+                eprintln!("The panel couldn’t look for system CJK fonts, so it keeps its own: {error}");
+            }
+        }
         let dark = window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark);
         let kit = Kit::new(&kit::theme(&settings, kit::mode(&settings, dark)), kit::reduced(&settings), kit::type_factor(&settings));
         ctx.set_global_style(kit.style());
         let mut state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         state.init_accesskit(event_loop, &window, proxy.clone());
         Ok(Self { window, instance, gpu, ctx, state, kit, pictures: Pictures::default(), height: panel::OPENING_HEIGHT as f32 })
+    }
+
+    pub fn refont(&self) {
+        self.ctx.set_fonts(kit::fonts());
+        self.window.request_redraw();
     }
 
     pub fn event(&mut self, event: &WindowEvent) -> bool {

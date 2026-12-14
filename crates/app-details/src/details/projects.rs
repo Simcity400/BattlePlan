@@ -348,7 +348,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
         }
         _ => {
             if let Some(value) = cell_value(&state, at, native_research::projects::COL_PROGRESS) {
-                shown.push(TipRow::new(PROGRESS, TipValue::Figure(format!("{}%", plain(&value)))));
+                shown.push(TipRow::new(PROGRESS, TipValue::Figure(widget_data::format::percent_text(plain(&value)))));
             }
         }
     }

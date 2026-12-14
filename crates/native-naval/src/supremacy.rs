@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::level::RECORDED;
-use dataset::rows::{Population, count, reason};
+use dataset::rows::{Population, count, label, reason};
 use dataset::sided::{self, Measure};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
@@ -41,7 +41,7 @@ pub const ENEMY_TARGET_MISSING: &str = "An enemy relation's target country was n
 
 pub static SUPREMACY: Descriptor = Descriptor {
     name: "naval.supremacy",
-    version: 2,
+    version: 3,
     title: "Naval supremacy by sea region",
     shape: Shape::Table,
     key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the game's naval control state (0 contested, 1 friendly, 2 enemy), for 1 the friendly and for 2 the hostile dominance score in hundred-thousandths",
@@ -336,7 +336,7 @@ impl NavalSupremacy {
             && rf == 0
             && re == 0
         {
-            return Cell::Value(Value::NotApplicable(reason(NO_ACTIVITY)));
+            return Cell::Value(Value::NotApplicable(label(NO_ACTIVITY)));
         }
         let minimum = match self.minimum_for(region) {
             Ok(minimum) => minimum,
@@ -369,7 +369,7 @@ impl NavalSupremacy {
     fn control_cell(&mut self, region: u32, reading: &ControlReading) -> Cell {
         match self.control_state(region, reading) {
             Ok(Some(state)) => Cell::Value(Value::known(Fixed::from(i64::from(state)))),
-            Ok(None) => Cell::Value(Value::NotApplicable(reason(NO_ACTIVITY))),
+            Ok(None) => Cell::Value(Value::NotApplicable(label(NO_ACTIVITY))),
             Err(why) => Cell::Value(Value::NotRecorded(reason(&why))),
         }
     }

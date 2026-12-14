@@ -1066,9 +1066,8 @@ impl Fold for CasualtyBreakdownFold {
         let truncated_now = if lifetimes.complete() {
             None
         } else {
-            let refusal = lifetimes.refusal();
-            if refusal.contains("read only in part") {
-                Some(refusal)
+            if lifetimes.in_part() {
+                Some(lifetimes.refusal())
             } else {
                 self.refuse("War casualties were not recorded at this hour".to_owned());
                 return;
@@ -1668,7 +1667,7 @@ pub fn casualties(form: Form, options: &Options, state: &State, beside: &Beside<
     } else {
         by_war(tag, state, &pairs)?
     };
-    if parts.empty.as_deref() == Some(NO_CASUALTIES) {
+    if parts.empty.is_some() {
         let verb = if dealt { "dealt" } else { "taken" };
         parts.why = views::series::Labels::of(beside).tag_name(tag).map(|name| format!("{name} has {verb} no war casualties up to this date"));
     }

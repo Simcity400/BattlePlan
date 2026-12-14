@@ -79,7 +79,7 @@ pub const CLEAR_SEARCH: &str = "Clear Search";
 
 
 pub fn unreadable_count(count: usize) -> String {
-    if count == 1 { "1 Recording Unreadable".to_owned() } else { format!("{count} Recordings Unreadable") }
+    format!("{} Unreadable", widget_core::format::counted(count, "Recording", "Recordings"))
 }
 
 pub fn open_recovery(gone: bool) -> (&'static str, CampaignEvent) {
@@ -1715,7 +1715,7 @@ fn place_names(app: &App) -> Option<(String, String)> {
     match app.location() {
         Location::Analytics => {
             let document = app.pages().document();
-            document.pages.iter().find(|page| page.id == document.shown).map(|page| (ANALYTICS.to_owned(), page.label.clone()))
+            document.pages.iter().find(|page| page.id == document.shown).map(|page| (ANALYTICS.to_owned(), app.pages().label(page).to_owned()))
         }
         Location::Map => Some((String::new(), CAMPAIGN_MAP.to_owned())),
         Location::Settings(section) => Some((SETTINGS.to_owned(), crate::settings_page::section_label(section).to_owned())),
@@ -1811,7 +1811,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         .map(|page| PageRow {
             id: page.id.clone(),
             icon: crate::catalogue::page_icon(&page.id),
-            label: page.label.clone(),
+            label: app.pages().label(page).to_owned(),
             count: page.layouts.iter().find(|layout| layout.id == page.current).map_or(0, |layout| layout.placements.len()),
             unsaved: unsaved_page(app, page),
             current: location == Location::Analytics && document.shown == page.id,
@@ -3136,7 +3136,7 @@ pub(crate) mod tests {
         let mut app = listed_app(&["alpha"], &[]);
         assert!(app.step(AppEvent::Go(Location::Analytics)).applied());
         assert_eq!(crumb(&app, (1600.0, 900.0)), None, "the docked sidebar already names the page");
-        let page = app.pages().document().pages.iter().find(|page| page.id == app.pages().document().shown).map(|page| page.label.clone()).expect("a shown page");
+        let page = app.pages().document().pages.iter().find(|page| page.id == app.pages().document().shown).map(|page| app.pages().label(page).to_owned()).expect("a shown page");
         assert_eq!(crumb(&app, (800.0, 600.0)), Some((ANALYTICS.to_owned(), page.clone())), "a closed overlay sidebar leaves the bar to name the page");
         let Act::App(event) = sidebar_shown(&app, false) else { panic!("a settings change is an app event") };
         assert!(app.step(*event).applied());
@@ -3212,7 +3212,7 @@ pub(crate) mod tests {
         app.step(AppEvent::Pages(PagesEvent::Remove(app.pages().placements()[0].id)));
         assert_eq!(super::page_actions(&app), crate::frame::PageActions::Arranging { reset: true, dirty: true }, "removing a widget enables Reset and marks the draft unsaved");
         let first = written(&app.step(AppEvent::Pages(PagesEvent::Done)).effects());
-        let edited = app.pages().document().pages.iter().find(|page| page.id == app.pages().document().shown).expect("the shown page").label.clone();
+        let edited = app.pages().label(app.pages().document().pages.iter().find(|page| page.id == app.pages().document().shown).expect("the shown page")).to_owned();
         let marked = |nodes: &[Node]| nodes.iter().any(|(label, description, ..)| *label == edited && description.as_deref().is_some_and(|text| text.contains(PAGE_NOT_SAVED)));
         app.step(AppEvent::LayoutsWrite(SaveEvent::NotWritten(first, "The drive is full.".into())));
         let mut drive = Drive::new((1400.0, 900.0));
@@ -3384,7 +3384,7 @@ pub(crate) mod tests {
     fn a_page_row_dragged_below_another_moves_the_page_there() {
         let app = listed_app(&["charlie"], &[]);
         shown_for!(&app, shown);
-        let labels: Vec<String> = app.pages().document().pages.iter().map(|page| page.label.clone()).collect();
+        let labels: Vec<String> = app.pages().document().pages.iter().map(|page| app.pages().label(page).to_owned()).collect();
         assert!(labels.len() >= 3, "the default pages: {labels:?}");
         let mut drive = Drive::new((1200.0, 1200.0));
         let nodes = drive.settle(&shown);

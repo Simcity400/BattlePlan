@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
-use dataset::rows::{Population, reason};
+use dataset::rows::{Population, label, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{DivisionEquipmentCountRow, TableId};
 use widget_data::model::{Cell, Column, RowKey};
@@ -26,7 +26,7 @@ pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, NAME, COUNTER, DIVISIONS, MANPOWE
 
 pub static TEMPLATE_EQUIPMENT: Descriptor = Descriptor {
     name: "land.template-equipment",
-    version: 1,
+    version: 2,
     title: "Division equipment by template",
     shape: Shape::Table,
     key: "s<slot>/<template id>: one row for every template of which the recorder counted divisions for a country a slot holds; counted for the owner, expeditionary divisions for the country that sent them",
@@ -135,9 +135,9 @@ impl TemplateEquipment {
         let why = coverage(number(1)).or_else(|| unresolved.then(|| UNRESOLVED.to_owned()));
         let need_missing = by.text(self.figures[9], row).filter(|bytes| !bytes.is_empty()).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
         let needed = number(7);
-        let fill = share(number(8), needed, need_missing.as_deref().unwrap_or(NO_FILL));
-        let short = if needed.is_some() { count(number(2), NO_SHORT) } else { Value::NotRecorded(reason(need_missing.as_deref().unwrap_or(NO_SHORT))) };
-        let divisions = partial(count(number(0), NO_DIVISIONS), unresolved.then_some(UNRESOLVED));
+        let fill = share(number(8), needed, reason(need_missing.as_deref().unwrap_or(NO_FILL)));
+        let short = if needed.is_some() { count(number(2), reason(NO_SHORT)) } else { Value::NotRecorded(reason(need_missing.as_deref().unwrap_or(NO_SHORT))) };
+        let divisions = partial(count(number(0), label(NO_DIVISIONS)), unresolved.then_some(UNRESOLVED));
         let name = self.look.name(&self.names, template::tag(held, slot), &roster, template);
         let counter = self.look.counter(&icons, template);
         let cells = vec![
@@ -145,11 +145,11 @@ impl TemplateEquipment {
             Cell::Text(name),
             counter.map_or(Cell::Empty, Cell::Art),
             Cell::Value(divisions),
-            Cell::Value(share(number(3), number(4), NO_MANPOWER)),
-            Cell::Value(share(number(5), number(6), NO_STRENGTH)),
+            Cell::Value(share(number(3), number(4), label(NO_MANPOWER))),
+            Cell::Value(share(number(5), number(6), label(NO_STRENGTH))),
             Cell::Value(partial(fill, why.as_deref())),
             Cell::Value(partial(short, why.as_deref())),
-            Cell::Value(count(number(1), NO_UNKNOWN)),
+            Cell::Value(count(number(1), reason(NO_UNKNOWN))),
         ];
         self.shown.set(key, RowKey::new(format!("s{slot}/{template}")), cells);
     }

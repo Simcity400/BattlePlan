@@ -317,7 +317,7 @@ fn band_row(b: &mut TableBuilder, (who, columns): Columns<'_>, group: widget_mod
     let names: Vec<String> = rows.iter().map(|(stat, _)| text(&stat.name)).collect();
     let label = if rows.len() == 1 { rows[0].0.name.clone() } else { TextValue::Known(widget_data::Text::new(format!("{} {STATS}", rows.len()).as_str()).expect("a count is text")) };
     let key = format!("band:{}", rows.first().map_or("", |(stat, _)| stat.key.as_str()));
-    let why = rows.iter().flat_map(|(_, values)| values.iter()).find_map(|v| v.reason().cloned()).unwrap_or_else(|| widget_data::Reason::new(widget_data::missing::NOT_RECORDED).expect("fixed reason"));
+    let why = rows.iter().flat_map(|(_, values)| values.iter()).find_map(|v| v.reason().cloned()).unwrap_or_else(|| widget_data::Reason::label(widget_data::missing::NOT_RECORDED).expect("fixed label"));
     let listed = if rows.len() == 1 { String::new() } else { names.join(" \u{b7} ") };
     let mut row = b.row(&key).who(who, Who::new(label)).band(&listed).group(group);
     for &column in columns {

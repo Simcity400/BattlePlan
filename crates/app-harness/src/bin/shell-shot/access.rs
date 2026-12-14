@@ -56,7 +56,7 @@ fn control(ctl: Ctl, state: &State, speed: &str) -> Node {
             n.set_numeric_value(state.view.playhead);
             n.set_min_numeric_value(0.0);
             n.set_max_numeric_value(timeline::total());
-            n.set_value(format!("{} {} {}", d.day, timeline::MONTHS[d.month0], d.year));
+            n.set_value(format!("{} {} {}", d.day, timeline::month(d.month0), d.year));
             n.add_action(Action::Increment);
             n.add_action(Action::Decrement);
             n.add_action(Action::SetValue);

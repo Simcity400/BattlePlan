@@ -7,6 +7,7 @@ use crate::icons::Icon;
 use crate::menu::{Kind, Menu, build};
 use crate::missing::RECORDING_GAP;
 use crate::settings_page::{Height, HISTORY_SHOWN, lined, settings_row};
+use widget_core::format::counted;
 
 pub const COMPLETE: &str = "Complete";
 pub const DAMAGED: &str = "Damaged";
@@ -86,10 +87,6 @@ fn list(m: &mut Menu<'_>, label: &str, items: &[impl AsRef<str>]) {
             }
         });
     });
-}
-
-fn counted(count: usize, one: &str, many: &str) -> String {
-    if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
 }
 
 pub use widget_core::date::missing_time;

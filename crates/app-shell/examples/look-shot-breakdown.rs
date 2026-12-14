@@ -127,7 +127,7 @@ fn model(hour: i32, shape: &Shape, missing: bool) -> Result<Valid<BreakdownModel
             Some(o) => Who::new(name, Paint::Series(o)),
             None => Who::unpainted(name),
         };
-        b.part(&p.key, who, p.value.map_or_else(|| Value::NotRecorded(reason("Not recorded.")), whole));
+        b.part(&p.key, who, p.value.map_or_else(|| Value::NotRecorded(Reason::label("Not recorded").expect("a label")), whole));
         for c in &p.children {
             b.child(&p.key, &c.key, Who::unpainted(text_value(&c.name)?), whole(c.value));
         }

@@ -141,7 +141,7 @@ fn until(side: &mut MapSide, what: &str, mut done: impl FnMut(&MapSide, &viewer_
 }
 
 fn fills(side: &MapSide) -> &ModeFills {
-    side.parts().unwrap().1[0].any().downcast_ref::<ModeFills>().unwrap()
+    side.layer_parts().registered::<ModeFills>().expect("the side holds its mode fill, even while a reset is composing")
 }
 
 fn shown_mode(side: &MapSide) -> Option<MapMode> {
