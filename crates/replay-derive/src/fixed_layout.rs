@@ -656,19 +656,31 @@ mod tests {
                 keys.iter()
                     .map(|key| ModifierDefinitionRow {
                         index: key.index,
-                        token: key.index + 1,
+                        token: key.index + 0x6000,
                         ..Default::default()
                     })
                     .collect(),
             ));
         *frame.tables[TableId::LexicalTokens.index()] =
             TableView::Complete(TableRows::LexicalTokens(
-                keys.iter()
-                    .map(|key| LexicalTokenRow {
-                        token: key.index + 1,
-                        literal: key.name.as_bytes().to_vec(),
-                    })
-                    .collect(),
+                [
+                    (FixedToken::Fixed15Formatter, "long_float"),
+                    (FixedToken::IdleResearch, "empty"),
+                    (FixedToken::MaximumSpeed, "maximum_speed"),
+                    (FixedToken::StateInfrastructureBuilding, "infrastructure"),
+                    (FixedToken::NuclearBomb, "nuclear_bomb"),
+                    (FixedToken::ThermonuclearBomb, "thermonuclear_bomb"),
+                ]
+                .map(|(token, literal)| LexicalTokenRow {
+                    token: token.id(),
+                    literal: literal.as_bytes().to_vec(),
+                })
+                .into_iter()
+                .chain(keys.iter().map(|key| LexicalTokenRow {
+                    token: key.index + 0x6000,
+                    literal: key.name.as_bytes().to_vec(),
+                }))
+                .collect(),
             ));
         frame
     }
@@ -718,6 +730,19 @@ mod tests {
                 family.name
             );
         }
+        let mut renumbered = fixture();
+        let TableView::Complete(TableRows::LexicalTokens(tokens)) =
+            &mut *renumbered.tables[TableId::LexicalTokens.index()]
+        else {
+            panic!()
+        };
+        tokens
+            .iter_mut()
+            .find(|token| token.token == FixedToken::MaximumSpeed.id())
+            .unwrap()
+            .literal = b"renumbered_by_patch".to_vec();
+        let refusal = validate_recording(&renumbered, RAILWAY_SPEED).unwrap_err();
+        assert!(refusal.contains(RAILWAY_SPEED.name) && refusal.contains(FixedToken::MaximumSpeed.mismatch()));
     }
 
     #[test]
@@ -768,7 +793,7 @@ mod tests {
                 };
                 tokens
                     .iter_mut()
-                    .find(|token| token.token == key + 1)
+                    .find(|token| token.token == key + 0x6000)
                     .unwrap()
                     .literal = b"renumbered_by_patch".to_vec();
                 let refusal = validate_recording(&frame, family).unwrap_err();
@@ -850,7 +875,7 @@ mod tests {
         };
         tokens
             .iter_mut()
-            .find(|token| token.token == keys::SPOTTING_CHANCE_AGAINST + 1)
+            .find(|token| token.token == keys::SPOTTING_CHANCE_AGAINST + 0x6000)
             .unwrap()
             .literal = b"renumbered_by_patch".to_vec();
         let refusal = validate_recording(&spotting_mismatch, NAVAL_MISSIONS).unwrap_err();
@@ -866,7 +891,7 @@ mod tests {
             };
             tokens
                 .iter_mut()
-                .find(|token| token.token == key + 1)
+                .find(|token| token.token == key + 0x6000)
                 .unwrap()
                 .literal = b"renumbered_by_patch".to_vec();
             let owner = FAMILIES
