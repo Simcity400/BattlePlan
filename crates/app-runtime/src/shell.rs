@@ -3639,6 +3639,10 @@ impl Shell {
                 }
             }
         }
+        self.load_wanted_art();
+    }
+
+    fn load_wanted_art(&mut self) {
         let mut wanted_handles = self.dashboard.wanted_art();
         wanted_handles.extend(self.frame_wants.iter().cloned());
         wanted_handles.extend(self.leaders.wanted_art());
@@ -3870,7 +3874,10 @@ impl Shell {
     }
 
     fn header_shown(&mut self) -> Option<crate::chrome::HeaderShown> {
-        let (scope, reader) = self.country_scope()?;
+        let Some((scope, reader)) = self.country_scope() else {
+            self.load_wanted_art();
+            return None;
+        };
         self.art_pass(&reader);
         let (role, hour) = (scope.role, scope.hour);
         let failed_here = self.countries_failed.get(&role).filter(|(at, _)| *at == scope).map(|(_, why)| why.clone());
