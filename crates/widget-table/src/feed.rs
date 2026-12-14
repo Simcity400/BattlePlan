@@ -397,8 +397,9 @@ fn day_row(m: &Moment<'_>, band: Rect, (first, acts): (bool, bool), pen: &mut Pe
     let mut right = band.x1;
     if acts {
         let (cue, ink) = widget_core::paint::drill_cue(cx);
-        pen.text(right - cx.space(scene_style::SpaceRole::Xs) - cue.width, top, h, cue, ink);
-        right -= widget_core::paint::drill_cue_width(cx);
+        right -= cx.space(scene_style::SpaceRole::Xs) + cue.width;
+        pen.text(right, top, h, cue, ink);
+        right -= st.feed_part_gap;
     }
     if size == Size::Wide {
         let t = cx.shape(&hour_words(m.hour), TypeRole::Label, None);

@@ -1648,6 +1648,17 @@ fn a_pair_grows_in_and_thins_away_a_hidden_part_thins_and_a_drilled_country_slid
     assert!(slid(&p, ac).is_some_and(rests), "a flow first shown is drawn where it is, with nothing growing in");
     let cued = |p: &Panel<Flow>, key: &str| p.layout().unwrap().nodes.iter().find(|n| n.target == node(key)).is_some_and(|n| n.marks.iter().any(|mk| matches!(mk, Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == widget_core::paint::DRILL_CUE)));
     assert_eq!((cued(&p, "r:C"), cued(&p, "l:A")), (true, false), "a node that breaks down shows the cue at rest and one that does not shows none");
+    let drilled = countries(&[("A", "Cordilleran Federation Republic")], None);
+    let mut plain = (*drilled).clone();
+    plain.spec.0.drill = None;
+    let words = |m: &FlowModel, w: f32| {
+        let d = draw(&kit, m, w, 260.0);
+        let n = d.layout.nodes.iter().find(|n| n.target == node("r:Cordilleran Federation Republic")).expect("the node is drawn");
+        n.marks.iter().filter_map(|mk| if let Mark::Text { text, .. } = mk { Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()) } else { None }).filter(|t| t != widget_core::paint::DRILL_CUE).collect::<Vec<_>>()
+    };
+    for w in (240..=640).step_by(20).map(|w| w as f32) {
+        assert_eq!(words(&drilled, w), words(&plain, w), "at {w} px the cue takes only room the name and figure leave, never their words");
+    }
 
     show(&mut p, countries(&[("A", "C"), ("B", "D")], None), &tick);
     let bd = group(&p, &ribbon("l:B", "r:D"));

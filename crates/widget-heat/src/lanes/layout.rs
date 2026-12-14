@@ -446,7 +446,8 @@ fn geometry(model: &LanesModel, body: Rect, legend: &Legend, readouts: &[Said2],
         let lane_flag = |i: usize| facts::lane_art(model, i).is_some_and(widget_core::Art::is_flag);
         let mut named = (0..model.lanes.len()).filter(|&i| !facts::is_section(model, i)).peekable();
         let all_flagged = flags && named.peek().is_some() && named.all(lane_flag);
-        let wanted = wanted_name(model, flags, cx);
+        let drills = model.spec.0.drill.as_ref().is_some_and(|d| !d.parts.is_empty());
+        let wanted = wanted_name(model, flags, cx) + if drills { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
         let shown = !all_flagged || (cx.names && wanted.ceil() <= room - cx.styles.frame.named_time_plot_least);
         let flags_alone = st.flag_w + st.flag_gap + st.remove_size + st.pad;
         widget_core::fit::label_beside(room, if shown { wanted } else { flags_alone }, cx.styles.frame.time_plot_least)
@@ -667,9 +668,8 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         _ => name_band.x1 - st.pad,
     };
     let flag = art.as_ref().is_some_and(|(_, a)| a.is_flag());
-    let cue = m.spec.0.drill.as_ref().and_then(|d| d.part(key.as_str())).map(|_| widget_core::paint::drill_cue(cx));
-    let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
-    let shaped = cx.fit_name(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size - cue_w), flag, g.names);
+    let shaped = cx.fit_name(&name.drawn, TypeRole::Body, fits(value_room - x - st.remove_size), flag, g.names);
+    let cue = m.spec.0.drill.as_ref().and_then(|d| d.part(key.as_str())).map(|_| widget_core::paint::drill_cue(cx)).filter(|_| value_room - x - st.remove_size - shaped.width >= widget_core::paint::drill_cue_width(cx));
     let x_after = (x + shaped.width + st.flag_gap).round();
     let remove = if m.spec.0.drilled() { Rect::default() } else { Rect::from_size(x_after, f32::midpoint(band_h, -st.remove_size).round(), st.remove_size, st.remove_size) };
     let track = Rect::new(g.plot.x0, if g.stacked { g.label_h } else { st.track_inset }, g.plot.x1, height - st.track_inset);

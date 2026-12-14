@@ -412,9 +412,7 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let cx = pen.cx;
     let st = &cx.styles.flow;
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let cue = l.drills.then(|| widget_core::paint::drill_cue(cx));
-    let cue_w = if cue.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
-    let avail = (room - flag - st.label_gap - st.label_gap - cue_w).max(0.0);
+    let avail = (room - flag - st.label_gap - st.label_gap).max(0.0);
     let min_name = st.name_min_width.min(avail);
     let fig_max = (avail - min_name).max(0.0);
     let room_beside = |figure: &ShapedText| (avail - figure.width).max(0.0);
@@ -440,6 +438,9 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
         Some(n) => cx.fit_entire(&l.name.drawn, font, name_room).or_else(|| cx.fit_entire(&format!("+{n}"), font, name_room)).unwrap_or_else(|| cx.fit_name("", font, 0.0, false, FlagSet::Named)),
         None => cx.fit_name(&l.name.drawn, font, name_room, l.art.is_some_and(widget_core::Art::is_flag), l.names),
     };
+    let cue_w = widget_core::paint::drill_cue_width(cx);
+    let cue = l.drills.then(|| widget_core::paint::drill_cue(cx)).filter(|_| avail - figure.width - name.width >= cue_w);
+    let cue_w = if cue.is_some() { cue_w } else { 0.0 };
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
     let name_ink = ink_of(&l.name, name_ink, cx);
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();
