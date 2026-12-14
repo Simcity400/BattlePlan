@@ -151,7 +151,7 @@ impl RegionTemperatures {
             .get_or_insert_with(|| {
                 let content = if held.complete() {
                     recorded_content(held, column)?
-                } else if held.never_recorded() {
+                } else if held.unrecorded() {
                     definitions.temperature_content().map_err(|_| held.refusal())?
                 } else {
                     return Err(held.refusal());

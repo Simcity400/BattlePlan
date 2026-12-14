@@ -73,13 +73,24 @@ mod folded {
         Content { provinces: vec![province(None), province(Some(10)), province(Some(10)), province(Some(20))], ..Content::default() }
     }
 
-    fn campaign(recorded_content: bool, packed_weather: bool) -> Campaign {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stored {
+        Recorded,
+        Absent,
+        NotInSession,
+        Withheld,
+    }
+
+    fn campaign(stored: Stored, packed_weather: bool) -> Campaign {
         let recording = recording(1, |synthetic, hour| {
             let row = |id: u32, temperature: i64| WeatherProvinceRow { id, temperature: ProvinceTemperature::historical(temperature), ..Default::default() };
             let warm = i64::from(hour) * 100_000;
             snapshot(synthetic, TableId::WeatherProvinces, &[row(0, 0), row(1, 1_000_000 + warm), row(2, -500_000), row(3, -2_000_000)]);
-            if recorded_content {
-                snapshot(synthetic, TableId::TemperatureContent, &[TemperatureContentRow { slot: 0, content: Recorded::Value(TemperatureFacts::of(&content())) }]);
+            match stored {
+                Stored::Recorded => snapshot(synthetic, TableId::TemperatureContent, &[TemperatureContentRow { slot: 0, content: Recorded::Value(TemperatureFacts::of(&content())) }]),
+                Stored::Absent => {}
+                Stored::NotInSession => synthetic.unavailable_unwritten(&[TableId::TemperatureContent], format!("TemperatureContent {}", replay_data::scope::NOT_IN_SESSION).as_bytes()).unwrap(),
+                Stored::Withheld => synthetic.unavailable_unwritten(&[TableId::TemperatureContent], b"TemperatureContent was not read this hour").unwrap(),
             }
         });
         let mut names = Names::default();
@@ -90,7 +101,7 @@ mod folded {
 
     #[test]
     fn each_region_reads_the_mean_of_its_provinces_at_every_hour() {
-        let camp = campaign(true, false);
+        let camp = campaign(Stored::Recorded, false);
         let (registration, instance) = (Registration::Chain(&DATASET), WEATHER_TEMPERATURE.instance(WEATHER_TEMPERATURE.defaults()));
         let states = dataset_fixtures::states(&camp, registration, &instance);
         let series = dataset_fixtures::series(&camp, registration, &instance);
@@ -103,10 +114,14 @@ mod folded {
         assert_eq!(series.at(5, 20), Held::Value(-2_000_000), "a one-province region reads its province");
         assert!(at.table.position(&RowKey::from("#0")).is_none(), "no region holds province 0");
 
-        let older = dataset_fixtures::states(&campaign(false, true), registration, &instance);
-        let highlands = older[&3].table.position(&RowKey::from("#10")).unwrap();
-        assert_eq!(older[&3].table.cell(highlands, column).value().and_then(Value::measured), Fixed::new(400_000, DECIMALS).ok(), "a recording made before the content was recorded reads it from the weather files of its game facts");
-        let bare = dataset_fixtures::states(&campaign(false, false), registration, &instance);
+        for absent in [Stored::Absent, Stored::NotInSession] {
+            let older = dataset_fixtures::states(&campaign(absent, true), registration, &instance);
+            let highlands = older[&3].table.position(&RowKey::from("#10")).unwrap();
+            assert_eq!(older[&3].table.cell(highlands, column).value().and_then(Value::measured), Fixed::new(400_000, DECIMALS).ok(), "a recording made before the content was recorded reads it from the weather files of its game facts, absent or not in its session");
+        }
+        let unread = dataset_fixtures::states(&campaign(Stored::Withheld, true), registration, &instance);
+        assert!(unread[&3].missing.is_some(), "an hour whose recorded content was not read is unavailable, even with weather files in its game facts");
+        let bare = dataset_fixtures::states(&campaign(Stored::Absent, false), registration, &instance);
         assert!(bare[&3].missing.is_some(), "with neither, the region temperature is not recorded");
     }
 }
