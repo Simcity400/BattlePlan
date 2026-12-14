@@ -233,7 +233,8 @@ fn shared_and_lost_stretches_claim_nothing() {
 fn an_output_alone_line_is_a_project_settled_by_its_final_output() {
     let mut run = Run::new(writers, INPUTS);
     let mut edits = Edits::default();
-    edits.put(TableId::ConstructionLineOutput, output(9, 40, Some(Some(ConstructionCompletion { hour: 0, cancelled: false }))));
+    let finished = Some(Some(ConstructionCompletion { hour: 0, cancelled: false }));
+    edits.put(TableId::ConstructionLineOutput, ConstructionLineOutputRow { construction_raw: 40, repaired_levels: Recorded::Value(Some(1)), ..counted(9, 0, finished) });
     run.hour(&edits);
     let rows = run.rows::<P>(TableId::ConstructionProjects);
     assert_eq!(rows.len(), 1, "{}", run.why(TableId::ConstructionProjects));
@@ -242,6 +243,7 @@ fn an_output_alone_line_is_a_project_settled_by_its_final_output() {
     assert_eq!(row.census_read, None, "no queue read listed it");
     assert_eq!((row.country, row.building_type, row.target_state, row.first_read), (20, Some(5), Some(100), 0));
     assert_eq!((row.end, row.end_hour, row.end_known_at, row.construction_raw), (P::FINISHED, Some(0), Some(0), Recorded::Value(40)));
+    assert_eq!((row.built, row.repaired), (0, 1), "a repair begun and finished between two queue reads keeps the level it counted");
 }
 
 #[test]

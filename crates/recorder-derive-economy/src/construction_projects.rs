@@ -259,6 +259,7 @@ pub struct ConstructionProjects {
     reread: bool,
     saved: HashMap<u64, Line>,
     tallies: HashMap<u64, Tally>,
+    counted_at: Option<i32>,
 }
 
 fn add(count: &mut i64, by: i64) {
@@ -570,6 +571,7 @@ impl ConstructionProjects {
         let ids: Vec<u64> = self.lines.iter().filter(|(_, line)| open(line)).map(|(&id, _)| id).collect();
         let family = std::mem::take(&mut self.families[0]);
         for id in ids {
+            let counted = self.counted(id, hour.hour);
             let line = self.lines.get_mut(&id).expect("open line");
             let held = line.open.clone().expect("open");
             let key = held.keys[0];
@@ -581,7 +583,6 @@ impl ConstructionProjects {
                 Seen::Clear(family.changes.get(&key).map_or(&[][..], Vec::as_slice), newcomers.get(&key).copied())
             };
             let now = present.get(&id);
-            let counted = self.tallies.get(&id).and_then(Tally::counted);
             let end = match (held.counted, counted) {
                 (Some(was), Some(is)) if was.since == is.since => settle_counted(&mut line.row, &held, now, was, is),
                 _ => {
@@ -621,7 +622,7 @@ impl ConstructionProjects {
                 output_reason: P::OUTPUT_NOT_RECORDED,
                 ..Default::default()
             };
-            let counted = self.tallies.get(&line.id).and_then(Tally::counted);
+            let counted = self.counted(line.id, hour.hour);
             self.first(line.id, row, hour.hour);
             let held = self.lines.get_mut(&line.id).expect("first");
             if let Some(counted) = counted.filter(|_| !held.inferred) {
@@ -789,6 +790,12 @@ impl ConstructionProjects {
             }
             let line = self.lines.get_mut(&id).expect("line");
             Self::output_of(line, &output, hour, output.railway.then(|| proven(railway)).transpose()?);
+            if line.row.output_alone
+                && line.row.kind == P::BUILDING
+                && let Some(counted) = self.tallies.get(&id).and_then(Tally::counted)
+            {
+                (line.row.built, line.row.repaired) = (counted.built, counted.repaired);
+            }
             self.dirty.insert(id);
             let gone = line.open.is_none() && (line.row.output_alone || line.row.end != P::OPEN);
             if output.ended && gone && !self.closing.contains(&id) {
@@ -1086,11 +1093,16 @@ impl Writer for ConstructionProjects {
 }
 
 impl ConstructionProjects {
+    fn counted(&self, id: u64, hour: i32) -> Option<Counted> {
+        self.tallies.get(&id).and_then(Tally::counted).filter(|_| self.counted_at == Some(hour))
+    }
+
     fn tally(&mut self, hour: &Hour<'_>) -> io::Result<()> {
         let table = TableId::ConstructionLineOutput;
-        if !hour.complete(table) {
+        if !hour.complete(table) || hour.table(table).sampled_at() != Some(hour.hour) {
             return Ok(());
         }
+        self.counted_at = Some(hour.hour);
         let view = hour.table(table);
         let slots: Vec<u32> =
             if hour.fresh || hour.changes(table).status_changed { view.rows().collect() } else { hour.written_rows(table, Columns::These(&OUTPUT)) };

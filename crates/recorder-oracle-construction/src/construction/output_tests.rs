@@ -495,8 +495,9 @@ fn counted_levels_are_the_levels_the_remaining_count_completed() {
     let report = checked(&frames);
     assert!(report.differences.is_empty(), "{:?}", report.differences);
     assert_eq!(report.compared_tables["ConstructionLineOutput counted repairs"], 1);
-    output(&mut frames[1]).repaired_levels = Recorded::Value(Some(2));
-    assert_eq!(checked(&frames).differences.len(), 1);
+    output(&mut frames[1]).repair_ticks = 0;
+    output(&mut frames[1]).repair_raw = 0;
+    assert!(!checked(&frames).differences.is_empty(), "a repaired level needs a repair advance");
 }
 
 #[test]

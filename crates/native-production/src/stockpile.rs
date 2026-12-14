@@ -57,7 +57,7 @@ const PROD_LINES: usize = ARCHETYPES + 2;
 const LOGISTICS: usize = ARCHETYPES + 3;
 const COUNTRIES: usize = ARCHETYPES + 4;
 
-const ARCHETYPE_FIELDS: [&str; 4] = ["archetype_token", "origin_link", "creator_link", "equipment_token"];
+const ARCHETYPE_FIELDS: [&str; 3] = ["archetype_token", "origin_link", "creator_link"];
 const STOCK_FIELDS: [&str; 1] = ["amount"];
 const LINE_FIELDS: [&str; 4] = ["country", "variant", "cost_raw", "speed_raw"];
 const LOGISTICS_FIELDS: [&str; 4] = ["token", "balance_raw", "stock_raw", "available_raw"];
@@ -165,7 +165,6 @@ impl TypeAcc {
 struct Fields {
     archetype: usize,
     origin: usize,
-    equipment: usize,
     creator: usize,
     literal: usize,
     stock_amount: usize,
@@ -186,7 +185,6 @@ impl Fields {
         Self {
             archetype: c(TableId::VariantDefinitions, "archetype_token"),
             origin: c(TableId::VariantDefinitions, "origin_link"),
-            equipment: c(TableId::VariantDefinitions, "equipment_token"),
             creator: c(TableId::VariantDefinitions, "creator_link"),
             literal: c(TableId::LexicalTokens, "literal"),
             stock_amount: c(TableId::StockByVariant, "amount"),
@@ -407,13 +405,6 @@ impl Stockpile {
             }
         }
         Ok(stock.max(0))
-    }
-
-    fn equipment_name(&self, lexical: &dataset::fold::In<'_>, archetypes: &dataset::fold::In<'_>, variant: u64) -> Option<TextValue> {
-        let row = archetypes.find(u128::from(variant)).filter(|_| archetypes.complete())?;
-        let token = archetypes.number(self.fields.equipment, row).and_then(|t| u32::try_from(t).ok()).filter(|&t| t != 0)?;
-        let spelled = spell_token(lexical, self.fields.literal, token).ok().flatten()?;
-        Some(self.names.text(&spelled)).filter(|text| matches!(text, TextValue::Known(_)))
     }
 
     fn origin_of(&self, at: &Hour<'_>, archetypes: &dataset::fold::In<'_>, variant: u64) -> Option<u32> {
@@ -639,11 +630,7 @@ impl Stockpile {
                     let produced = if lines_refusal.is_some() { Cell::Empty } else { figure(design.daily.or(Some(0)), design.daily_missing) };
                     let origin = self.origin_of(at, &archetypes, variant).map_or(Cell::Empty, |slot| Cell::Value(Value::known(Fixed::integer(i128::from(slot)))));
                     let shown = self.designs.design(at, holders, variant);
-                    let named = match shown.name.clone() {
-                        known @ TextValue::Known(_) => known,
-                        unread => self.equipment_name(&lexical, &archetypes, variant).unwrap_or(unread),
-                    };
-                    self.shown.set((country_slot, token, Some(variant)), RowKey::new(format!("{type_key}/v#{variant}")), vec![Cell::Text(named), shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin]);
+                    self.shown.set((country_slot, token, Some(variant)), RowKey::new(format!("{type_key}/v#{variant}")), vec![shown.name_cell(), shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin]);
                 }
             }
         }

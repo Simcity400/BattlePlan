@@ -395,9 +395,8 @@ impl OutputCheck {
                             + i128::from(new.partial_health)
                             - i128::from(old.partial_health);
                         if let Some(repaired) = counted_change(&a.repaired_levels, &b.repaired_levels) {
-                            let healed = i128::from(new.healthy_level) - i128::from(old.healthy_level);
-                            if repaired < 0 || (new.level == old.level && repaired > healed.max(0)) {
-                                report.difference(format!("ConstructionLineOutput {handle}.repaired_levels {hour}..{}", frame.hour), repaired, format!("no more than the {healed} healthy levels the building gained"));
+                            if repaired < 0 || (repaired > 0 && b.repair_ticks <= a.repair_ticks) {
+                                report.difference(format!("ConstructionLineOutput {handle}.repaired_levels {hour}..{}", frame.hour), repaired, "no fall, and a repair advance for every repaired level");
                                 continue;
                             }
                             self.counted_repairs += 1;
