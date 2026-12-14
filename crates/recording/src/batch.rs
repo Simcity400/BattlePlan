@@ -1004,11 +1004,7 @@ fn born(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>)
     let resolved = ctx.line(line)?;
     let mut stretches = Vec::new();
     for (index, stretch) in resolved.line.stretches.iter().enumerate() {
-        let first = resolved.line.readings_from(index).max(*hours.start());
-        let last = stretch.last.min(*hours.end());
-        if first > last {
-            continue;
-        }
+        let Some((first, last)) = resolved.line.read_within(index, *hours.start(), *hours.end()) else { continue };
         let (_, info) = ctx.table(stretch.run, table)?;
         if !info.log {
             return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));

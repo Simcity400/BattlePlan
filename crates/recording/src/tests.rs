@@ -2510,18 +2510,20 @@ fn a_session_that_read_again_the_hour_its_parent_read_last_leaves_that_hour_to_t
     let clock = replay_data::rows::TableId::Clock;
     let unit = (0..clock.schema().len()).find(|&column| clock.field_name(column) == Some("unit")).expect("the clock's unit counter") as u16;
     let daily = TableId::Recorded(u16::MAX - 3);
+    let notes = TableId::Recorded(u16::MAX - 4);
     let written = |child_unit: i64, loaded: Option<Hour>| {
         let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
         let join = Join { parent: RunId(0), hour: JOIN, evidence: Evidence::Only, carried: true };
         for (run, first, last, join) in [(RunId(0), 0, JOIN, None), (RunId(1), JOIN, 20, Some(join))] {
             let reason = if join.is_some() { StartReason::Branch } else { StartReason::Start };
-            let (clock_at, log_at, daily_at) = {
+            let (clock_at, log_at, daily_at, notes_at) = {
                 let started = writer.begin_run(run, RunStart { first, reason, join, candidates: Vec::new(), branch: None, loaded: loaded.filter(|_| join.is_some()) }).expect("a run begins");
                 let counters = vec![(ColumnKind::Number, Class::Hourly); usize::from(unit) + 1];
                 (
                     started.declare(TableSpec::state(TableId::from(clock), Refresh::Hourly, false, &counters)),
                     started.declare(TableSpec::log(LOG, &[ColumnKind::Number])),
                     started.declare(TableSpec::state(daily, Refresh::Daily { slot: 5 }, false, &[(ColumnKind::Number, Class::Rare)])),
+                    started.declare(TableSpec::log(notes, &[ColumnKind::Number])),
                 )
             };
             for hour in first..=last {
@@ -2544,6 +2546,9 @@ fn a_session_that_read_again_the_hour_its_parent_read_last_leaves_that_hour_to_t
                     log.standing(recording_format::Standing::Complete);
                     log.born(Key::from(run.0) << 32 | Key::from(hour as u32), &[Written::number(i64::from(run.0) * 1_000 + i64::from(hour))]);
                 }
+                let notes = writer.run(run).expect("the run is open").log(notes_at).expect("the notes");
+                notes.standing(recording_format::Standing::Complete);
+                notes.born(Key::from(run.0) << 32 | Key::from(hour as u32), &[Written::number(i64::from(run.0) * 1_000 + i64::from(hour))]);
                 writer.end_hour(run, hour).expect("an hour ends");
             }
             writer.finish_run(run).expect("the run finishes");
@@ -2569,6 +2574,13 @@ fn a_session_that_read_again_the_hour_its_parent_read_last_leaves_that_hour_to_t
     let mut batch = reader.batch(&generation);
     let slot = batch.sampled(&reader_at(&reader, &line, JOIN + 1), daily);
     assert_eq!(batch.run(None).take(slot).expect("a daily table's reading").last, Some(JOIN), "the session's own reading of the join hour is still its last read of a daily table");
+    let born = |hours: std::ops::RangeInclusive<Hour>| {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.born(&line, notes, hours);
+        batch.run(None).take(slot).expect("the rows born in the hours").stretches.iter().map(|(stretch, rows)| (stretch.run.0, rows.end - rows.start)).filter(|&(_, count)| count > 0).collect::<Vec<_>>()
+    };
+    assert_eq!(born(JOIN..=JOIN), [(0, 1)], "the join hour holds the parent's rows alone");
+    assert_eq!(born(JOIN + 1..=JOIN + 1), [(1, 2)], "the session's rows of the hour it read again come into view with its first own hour");
 
     for (reader, why) in [(written(100 + i64::from(JOIN) - 50, None), "a counter behind the parent's reading"), (written(100 + i64::from(JOIN), Some(JOIN - 1)), "a load of the hour before")] {
         let line = reader.line(1, &Choices::default()).expect("the joined line");

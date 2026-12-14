@@ -247,12 +247,7 @@ impl Reader {
             return false;
         }
         for (index, stretch) in line.stretches.iter().enumerate() {
-            let from = line.readings_from(index);
-            if stretch.last < first || from > last {
-                continue;
-            }
-            let lo = from.max(first);
-            let hi = stretch.last.min(last);
+            let Some((lo, hi)) = line.read_within(index, first, last) else { continue };
             if self.inner.source.has_amendments(stretch.run, table, lo..=hi).unwrap_or(true) {
                 return true;
             }

@@ -584,7 +584,7 @@ impl Ledger {
         let open: Vec<(Opened, u64)> = self.open.iter().map(|(&opened, &id)| (opened, id)).collect();
         for (opened, id) in open {
             let Opened(seller, agreement, request) = opened;
-            let Some(contract) = self.contracts.get_mut(&id).filter(|contract| contract.born < seam.first) else { continue };
+            let Some(contract) = self.contracts.get_mut(&id).filter(|contract| contract.born < seam.first || seam.load_hour_taken_up()) else { continue };
             let key = seller.and_then(|seller| u32::try_from(seller).ok()).map(|seller| (u128::from(seller) << 72) | (u128::from(agreement) << 8) | u128::from(u8::from(!request)));
             if key.is_some_and(|key| held.contains(&key)) {
                 if let Some(missed) = &missed {
