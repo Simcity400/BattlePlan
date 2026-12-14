@@ -1304,6 +1304,9 @@ fn a_parts_own_parts_take_lightness_steps_of_its_colour_that_stay_apart_and_clea
             scene_style::Srgb8::new(c.r(), c.g(), c.b())
         }).collect();
         assert!(shaded.len() >= 3, "{mode:?}: a part shows at least three of its own parts in its colour: {}", shaded.len());
+        let parent = crate::breakdown::layout::colour_of(l.parts.iter().find(|p| p.name == "Guns").unwrap(), &cx);
+        let parent = scene_style::Srgb8::new(parent.r(), parent.g(), parent.b());
+        assert!(scene_style::delta_e(shaded[0], parent, scene_style::Vision::Normal) >= 6.0 - 0.01, "{mode:?}: the first shade {} stands apart from its part's own {}, the entry above it", shaded[0].to_hex(), parent.to_hex());
         for (n, a) in shaded.iter().enumerate() {
             assert!(kit.tokens.marks.contrast(*a) >= scene_style::mark_floor() - 0.01, "{mode:?}: shade {n} {} clears the mark floor", a.to_hex());
             for b in &shaded[n + 1..] {

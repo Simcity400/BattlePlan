@@ -48,7 +48,7 @@ pub fn shades(base: Colour, rules: Rules, tokens: &scene_style::Tokens) -> Vec<s
         Colour::Other => rules.other,
         Colour::Hatch => return Vec::new(),
     };
-    tokens.marks.steps(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
+    tokens.marks.steps_beside(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
 }
 
 pub const OTHER: &str = "Other";
