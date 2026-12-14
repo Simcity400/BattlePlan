@@ -319,11 +319,68 @@ impl LazyGeography {
     }
 }
 
+enum LazyEnablers {
+    Ready(Enablers),
+    Deferred {
+        cell: std::sync::OnceLock<Result<Enablers, String>>,
+        content: Arc<content_reader_layers::content::ResolvedContent>,
+        language: String,
+        tables: Option<engine_executable::executable_tables::Tables>,
+    },
+}
+
+impl LazyEnablers {
+    fn get(&self) -> Result<&Enablers, String> {
+        match self {
+            Self::Ready(enablers) => Ok(enablers),
+            Self::Deferred { cell, content, language, tables } => cell
+                .get_or_init(|| {
+                    engine_executable::executable_tables::scope(*tables, || {
+                        let layers = &content.layers;
+                        let _loading = layers.loading();
+                        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+                        hasher.update_str("tech_enablers/v1");
+                        hasher.update_fixed(&layers.context_digest());
+                        hasher.update_str(language);
+                        let enablers_key = hasher.finish();
+                        let res = layers
+                            .cached_serde("military", "tech_enablers", 1, enablers_key, |layers| {
+                                let scripted_cell = std::cell::OnceCell::new();
+                                content_reader_military::technology::read_enablers(layers, |limit| {
+                                    let scripted = scripted_cell
+                                        .get_or_init(|| {
+                                            dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
+                                                Arc::clone(content),
+                                                language.clone(),
+                                            )
+                                        })
+                                        .as_ref()
+                                        .map_err(Clone::clone)?;
+                                    scripted
+                                        .unrecorded_trigger_world()?
+                                        .evaluate(limit, crate::triggers::Scopes::empty())
+                                        .decided()
+                                })
+                            })
+                            .map_err(|error| format!("technology equipment enablers are unreadable: {error}"));
+                        drop(_loading);
+                        if !layers.is_loading() {
+                            layers.release_caches();
+                        }
+                        res
+                    })
+                })
+                .as_ref()
+                .map_err(Clone::clone),
+        }
+    }
+}
+
 pub struct IconContent {
     pub catalogue: Option<Arc<Catalogue>>,
     base_definitions: Option<Arc<dataset::definitions::Definitions>>,
     units: Arc<Database>,
-    enablers: Enablers,
+    enablers: LazyEnablers,
     load_warnings: Vec<String>,
     pools: equipment_graphics::Content,
     geography: LazyGeography,
@@ -400,7 +457,7 @@ impl IconContent {
             catalogue: None,
             base_definitions: None,
             units,
-            enablers,
+            enablers: LazyEnablers::Ready(enablers),
             pools,
             geography: LazyGeography::Ready(geography),
             dlc,
@@ -421,54 +478,13 @@ impl IconContent {
         let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let layers = Arc::new(content.layers.clone());
         let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
-        let (enablers, pools_and_warnings, en_ms) = std::thread::scope(|scope| {
-            use content_reader_layers::parallel::{join, spawn};
-            let t_pools = spawn(scope, || {
-                let t0 = std::time::Instant::now();
-                let mut warnings = Vec::new();
-                let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
-                let pools = equipment_graphics::Content::load(&layers, &names)?;
-                Ok::<_, io::Error>((pools, warnings, t0.elapsed().as_secs_f64() * 1000.0))
-            });
-            let t_en0 = std::time::Instant::now();
-            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-            hasher.update_str("tech_enablers/v1");
-            hasher.update_fixed(&layers.context_digest());
-            hasher.update_str(&language);
-            let enablers_key = hasher.finish();
-            let enablers = layers.cached_serde(
-                "military",
-                "tech_enablers",
-                1,
-                enablers_key,
-                |layers| {
-                    let scripted_cell = std::cell::OnceCell::new();
-                    content_reader_military::technology::read_enablers(layers, |limit| {
-                        let scripted = scripted_cell
-                            .get_or_init(|| {
-                                dashboard_text::scripted_text::ScriptedContent::read_triggers_only(
-                                    Arc::clone(&content),
-                                    language.clone(),
-                                )
-                            })
-                            .as_ref()
-                            .map_err(Clone::clone)?;
-                        scripted
-                            .unrecorded_trigger_world()?
-                            .evaluate(limit, crate::triggers::Scopes::empty())
-                            .decided()
-                    })
-                },
-            );
-            let en_ms = t_en0.elapsed().as_secs_f64() * 1000.0;
-            (enablers, join(t_pools), en_ms)
-        });
-        let enablers = enablers?;
-        let (pools, warnings, pools_ms) = pools_and_warnings?;
+        let mut warnings = Vec::new();
+        let names = equipment_graphics::Names::read(&layers, &default_map, &mut warnings)?;
+        let pools = equipment_graphics::Content::load(&layers, &names)?;
         if let Some(t0) = prof_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             if ms >= 15.0 {
-                eprintln!("[PROF equip-icon] {:.1}ms (pools={:.1} enablers={:.1})", ms, pools_ms, en_ms);
+                eprintln!("[PROF equip-icon] {:.1}ms (pools={:.1} enablers=lazy)", ms, ms);
             }
         }
         let dlc = layers.dlc_names()?;
@@ -476,6 +492,12 @@ impl IconContent {
             cell: std::sync::OnceLock::new(),
             layers: Arc::clone(&layers),
             default_map,
+        };
+        let enablers = LazyEnablers::Deferred {
+            cell: std::sync::OnceLock::new(),
+            content,
+            language,
+            tables: engine_executable::executable_tables::current(),
         };
         Ok(Self {
             catalogue: None,
@@ -569,7 +591,7 @@ impl IconContent {
         let geography = settled(geography)?;
         Ok(Self {
             units,
-            enablers,
+            enablers: LazyEnablers::Ready(enablers),
             pools,
             geography: LazyGeography::Ready(geography),
             dlc: layers.dlc_names()?,
@@ -609,7 +631,7 @@ impl IconContent {
             catalogue: None,
             base_definitions: None,
             units: Arc::new(units),
-            enablers,
+            enablers: LazyEnablers::Ready(enablers),
             load_warnings: Vec::new(),
             pools,
             geography: LazyGeography::Ready(Default::default()),
@@ -628,19 +650,21 @@ impl IconContent {
 
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = self.load_warnings.clone();
-        let refused = &self.enablers.refused;
-        if !refused.is_empty() {
-            warnings.push(format!(
-                "{} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: {}",
-                refused.len(),
-                refused.join("; ")
-            ));
-        }
-        if !self.enablers.unverified.is_empty() {
-            warnings.push(format!(
-                "technology equipment enablers are withheld because native technology reading failed: {}",
-                self.enablers.unverified.join("; ")
-            ));
+        if let Ok(enablers) = self.enablers.get() {
+            let refused = &enablers.refused;
+            if !refused.is_empty() {
+                warnings.push(format!(
+                    "{} technologies enable equipment through a script, which is not supported; icons that would use them are unknown: {}",
+                    refused.len(),
+                    refused.join("; ")
+                ));
+            }
+            if !enablers.unverified.is_empty() {
+                warnings.push(format!(
+                    "technology equipment enablers are withheld because native technology reading failed: {}",
+                    enablers.unverified.join("; ")
+                ));
+            }
         }
         warnings
     }
@@ -652,18 +676,20 @@ impl IconContent {
             .cloned()
             .map(|message| (content_reader_parser::DiagnosticKind::Warning, message))
             .collect();
-        warnings.extend(self.enablers.refused.iter().map(|definition| {
-            (content_reader_parser::DiagnosticKind::Unsupported,
-                format!("technology {definition} enables equipment through a script, which is not supported; icons that would use it are unknown"))
-        }));
-        warnings.extend(self.enablers.unverified.iter().map(|reason| {
-            (
-                content_reader_parser::DiagnosticKind::Unsettled,
-                format!(
-                    "technology equipment enablers withheld because native technology reading failed: {reason}"
-                ),
-            )
-        }));
+        if let Ok(enablers) = self.enablers.get() {
+            warnings.extend(enablers.refused.iter().map(|definition| {
+                (content_reader_parser::DiagnosticKind::Unsupported,
+                    format!("technology {definition} enables equipment through a script, which is not supported; icons that would use it are unknown"))
+            }));
+            warnings.extend(enablers.unverified.iter().map(|reason| {
+                (
+                    content_reader_parser::DiagnosticKind::Unsettled,
+                    format!(
+                        "technology equipment enablers withheld because native technology reading failed: {reason}"
+                    ),
+                )
+            }));
+        }
         warnings.extend(self.pools.refusals().into_iter().map(|(subject, reason)| {
             (
                 content_reader_parser::DiagnosticKind::Refused,
@@ -700,7 +726,7 @@ impl IconContent {
                     let mut bases = vec![key.as_str()];
                     bases.extend(model.archetype);
                     for name in [Some(key.as_str()), model.archetype].into_iter().flatten() {
-                        match self.enablers.single(name) {
+                        match self.enablers.get().and_then(|e| e.single(name)) {
                             Ok(Some(enabler)) => {
                                 bases.push(&enabler.id);
                                 match &enabler.parent {
@@ -1170,7 +1196,7 @@ fn fallback_fast(
         }
     }
     for name in [Some(key), model.archetype].into_iter().flatten() {
-        let enabler = match content.enablers.single(name) {
+        let enabler = match content.enablers.get().and_then(|e| e.single(name)) {
             Ok(Some(e)) => e,
             Ok(None) => continue,
             Err(err) => return FastOutcome::Decided(Err(err)),
@@ -1446,7 +1472,7 @@ fn fallback(
         }
     }
     for name in [Some(key), model.archetype].into_iter().flatten() {
-        let Some(enabler) = content.enablers.single(name)? else {
+        let Some(enabler) = content.enablers.get().and_then(|e| e.single(name))? else {
             continue;
         };
         for suffix in suffixes {
@@ -1691,13 +1717,20 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
         return facts;
     }
     type HeldIcons = Option<Arc<RecordedIcons>>;
+    const CHOSEN_SHARDS: usize = 64;
+    const SHARD_LIMIT: usize = MAX_CHOSEN_PICTURES / CHOSEN_SHARDS;
     let base = Arc::clone(&facts.definitions);
     let icons = Arc::new(std::sync::RwLock::new(Arc::new(std::sync::OnceLock::<HeldIcons>::new())));
-    let chosen = Arc::new(std::sync::RwLock::new(std::collections::HashMap::<VariantIconQuery, Result<Option<Picture>, String>>::new()));
+    let chosen: Arc<Vec<std::sync::RwLock<std::collections::HashMap<VariantIconQuery, Result<Option<Picture>, String>>>>> =
+        Arc::new((0..CHOSEN_SHARDS).map(|_| std::sync::RwLock::new(std::collections::HashMap::new())).collect());
     let icons_for_choose = Arc::clone(&icons);
     let chosen_for_choose = Arc::clone(&chosen);
     let choose = move |query: &VariantIconQuery| {
-        if let Some(known) = chosen_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        query.hash(&mut h);
+        let shard = &chosen_for_choose[(h.finish() as usize) & (CHOSEN_SHARDS - 1)];
+        if let Some(known) = shard.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
             return known.clone();
         }
         let slot = Arc::clone(&icons_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -1714,8 +1747,8 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
             None => base.variant_icon(query),
             Some(recorded) => recorded.choose(query),
         };
-        let mut cache = chosen_for_choose.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cache.len() >= MAX_CHOSEN_PICTURES {
+        let mut cache = shard.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= SHARD_LIMIT {
             cache.clear();
         }
         cache.insert(query.clone(), shown.clone());

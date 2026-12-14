@@ -105,22 +105,18 @@ pub struct Changed {
 type FastMap<K, V> = HashMap<K, V, FastHash>;
 type FastSet<K> = HashSet<K, FastHash>;
 
-struct Blake3StdHasher(blake3::Hasher);
-
-impl std::hash::Hasher for Blake3StdHasher {
-    fn finish(&self) -> u64 {
-        u64::from_le_bytes(self.0.finalize().as_bytes()[..8].try_into().expect("eight bytes"))
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
-    }
-}
-
 fn query_digest<T: std::hash::Hash>(query: &T) -> [u8; 16] {
-    let mut h = Blake3StdHasher(blake3::Hasher::new());
-    query.hash(&mut h);
-    h.0.finalize().as_bytes()[..16].try_into().expect("sixteen bytes")
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut h1 = FastHash.build_hasher();
+    query.hash(&mut h1);
+    let a = h1.finish();
+    let mut h2 = std::collections::hash_map::DefaultHasher::new();
+    query.hash(&mut h2);
+    let b = h2.finish();
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&a.to_le_bytes());
+    out[8..].copy_from_slice(&b.to_le_bytes());
+    out
 }
 
 pub(crate) struct ResolvedDesign {
@@ -132,6 +128,7 @@ pub(crate) struct ResolvedDesign {
 struct SharedDesignInner {
     names: Option<Weak<Names>>,
     resolved: FastMap<DesignQuery, Arc<ResolvedDesign>>,
+    fast_resolved: FastMap<(u64, u128), (Arc<ResolvedDesign>, [u8; 16])>,
     name_cache: FastMap<NameQuery, TextValue>,
     category_cache: FastMap<(String, bool), Result<Option<Category>, String>>,
     originals_tick: u64,
@@ -151,6 +148,7 @@ impl SharedDesignInner {
     fn ensure_names(&mut self, names: &Arc<Names>) {
         if !self.matches_names(names) {
             self.resolved.clear();
+            self.fast_resolved.clear();
             self.name_cache.clear();
             self.names = Some(Arc::downgrade(names));
         }
@@ -184,6 +182,8 @@ impl SharedDesignCache {
         }
         guard.resolved.clear();
         guard.resolved.shrink_to(0);
+        guard.fast_resolved.clear();
+        guard.fast_resolved.shrink_to(0);
         guard.name_cache.clear();
         guard.name_cache.shrink_to(0);
         guard.hour_originals = None;
@@ -724,22 +724,22 @@ impl Designs {
         (entry, digest, token, slots)
     }
 
-    fn resolve_design_readonly(&self, query: &DesignQuery) -> Design {
+    fn resolve_design_with_locals(
+        &self,
+        query: &DesignQuery,
+        name_local: &mut HashMap<NameQuery, TextValue>,
+        cat_local: &mut HashMap<String, Result<Option<Category>, String>>,
+    ) -> Design {
         let (name_query, picked) = match query {
             DesignQuery::Missing(why) => return Design::missing(why),
             DesignQuery::Read { name, picture } => (name, picture),
         };
-        let cache = self.definitions.design_cache();
-        let name = {
-            let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.matches_names(&self.names)
-                && let Some(cached) = guard.name_cache.get(name_query)
-            {
-                cached.clone()
-            } else {
-                drop(guard);
-                name_query.text(&self.names)
-            }
+        let name = if let Some(hit) = name_local.get(name_query) {
+            hit.clone()
+        } else {
+            let made = name_query.text(&self.names);
+            name_local.insert(name_query.clone(), made.clone());
+            made
         };
         let short = shown_text(&name).unwrap_or("Equipment").to_owned();
         let (picture, entry) = match picked {
@@ -750,19 +750,23 @@ impl Designs {
             Picked::Asked(query) => {
                 if query.capital {
                     Ok(Some(Category::CapitalShips))
+                } else if let Some(hit) = cat_local.get(&query.equipment) {
+                    hit.clone()
                 } else {
-                    let key = (query.equipment.clone(), false);
-                    let hit = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).category_cache.get(&key).cloned();
-                    hit.unwrap_or_else(|| category_of(&self.definitions, &query.equipment, false))
+                    let made = category_of(&self.definitions, &query.equipment, false);
+                    cat_local.insert(query.equipment.clone(), made.clone());
+                    made
                 }
             }
             Picked::Unpictured { equipment, capital, .. } => {
                 if *capital {
                     Ok(Some(Category::CapitalShips))
+                } else if let Some(hit) = cat_local.get(equipment) {
+                    hit.clone()
                 } else {
-                    let key = (equipment.clone(), false);
-                    let hit = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner).category_cache.get(&key).cloned();
-                    hit.unwrap_or_else(|| category_of(&self.definitions, equipment, false))
+                    let made = category_of(&self.definitions, equipment, false);
+                    cat_local.insert(equipment.clone(), made.clone());
+                    made
                 }
             }
             Picked::Unasked { why, .. } => Err(why.clone()),
@@ -780,6 +784,103 @@ impl Designs {
         Design { name, art, category }
     }
 
+    fn raw_fingerprint(
+        &self,
+        at: &Hour<'_>,
+        holders: &Holders,
+        variant: u64,
+        designer_hashes: &FastMap<u32, [u8; 16]>,
+        owner_hashes: &FastMap<(u32, u32), [u8; 16]>,
+    ) -> Option<(u128, u32, Option<(Option<u32>, Option<u32>)>)> {
+        let definitions = self.input(at, DEFINITIONS);
+        let lexical = self.input(at, LEXICAL);
+        let links = self.input(at, LINKS);
+        if !definitions.complete() || !lexical.complete() || !links.complete() {
+            return None;
+        }
+        let slot = definitions.find(u128::from(variant))?;
+        let variant_cols = self.variant;
+        let number = |field: usize| definitions.number(variant_cols[field], slot).unwrap_or(0);
+        let bytes = |field: usize| definitions.text(variant_cols[field], slot).unwrap_or_default();
+        let token = number(0) as u32;
+        let equip_bytes = lexical.find(u128::from(token)).and_then(|s| lexical.text(self.literal, s)).filter(|b| !b.is_empty())?;
+        let creator = number(1) as u32;
+        let origin = number(2) as u32;
+        let append = number(3) != 0;
+        let own = bytes(4);
+        let suffix = bytes(5);
+        let active = number(6) as u8;
+        let kind = number(7) as u32;
+        let icon = bytes(8);
+        let capital = (number(9) as u64 & variant_icons::CAPITAL_FLAG) != 0;
+        let resolve_slot = |raw: u32| -> Option<Option<u32>> {
+            if (raw as i32) <= 0 {
+                Some(None)
+            } else {
+                links.find(u128::from(raw)).and_then(|s| links.number(self.link, s)).and_then(|s| u32::try_from(s).ok()).map(Some)
+            }
+        };
+        let slot_a = resolve_slot(creator)?;
+        let slot_b = resolve_slot(origin)?;
+        let slots = Some((slot_a, slot_b));
+        let naming_tag_bytes: Option<&[u8]> = if own.is_empty() {
+            match naming_country(creator, origin) {
+                NamingCountry::Origin(_) => {
+                    let s = slot_b?;
+                    match holders.holding().holder(s) {
+                        Some(Holder::One { tag, .. }) => Some(tag.as_bytes()),
+                        _ => return None,
+                    }
+                }
+                NamingCountry::Creator(0) => None,
+                NamingCountry::Creator(_) => {
+                    let s = slot_a?;
+                    let originals = self.originals.as_ref().as_ref().ok()?;
+                    match originals.get(&s) {
+                        Some(tag) if !tag.is_empty() => Some(tag.as_slice()),
+                        Some(_) => match holders.holding().holder(s) {
+                            Some(Holder::One { tag, .. }) => Some(tag.as_bytes()),
+                            _ => return None,
+                        },
+                        None => return None,
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
+        let mut h1 = FastHash.build_hasher();
+        let mut h2 = std::collections::hash_map::DefaultHasher::new();
+        macro_rules! feed {
+            ($val:expr) => {
+                ($val).hash(&mut h1);
+                ($val).hash(&mut h2);
+            };
+        }
+        feed!(equip_bytes);
+        feed!(own);
+        feed!(naming_tag_bytes);
+        feed!(append);
+        feed!(suffix);
+        feed!(active);
+        feed!(kind);
+        feed!(icon);
+        feed!(capital);
+        if self.facts.is_ok() {
+            feed!(1u8);
+            let pool = kind == 1 && icon == b".";
+            if pool {
+                feed!(designer_hashes.get(&creator)?);
+            }
+            feed!(owner_hashes.get(&(creator, origin))?);
+        } else {
+            feed!(0u8);
+        }
+        let fp = (u128::from(h1.finish()) << 64) | u128::from(h2.finish());
+        Some((fp, token, slots))
+    }
+
     pub fn design_batch(&mut self, at: &Hour<'_>, holders: &Holders, variants: &[u64]) -> Vec<Design> {
         if variants.len() < 128 {
             return variants.iter().map(|&v| self.design(at, holders, v)).collect();
@@ -790,9 +891,11 @@ impl Designs {
             // pairs before spawning workers so workers do zero contended write locks on SharedDesignCache.
             let defs = self.input(at, DEFINITIONS);
             let cache = self.definitions.design_cache();
+            let mut designer_hashes: FastMap<u32, [u8; 16]> = HashMap::with_hasher(FastHash);
+            let mut owner_hashes: FastMap<(u32, u32), [u8; 16]> = HashMap::with_hasher(FastHash);
             if self.facts.is_ok() {
-                let mut creators = HashSet::new();
-                let mut pairs = HashSet::new();
+                let mut creators = HashSet::with_hasher(FastHash);
+                let mut pairs = HashSet::with_hasher(FastHash);
                 for &v in &missing {
                     if let Some(slot) = defs.find(u128::from(v)) {
                         let creator = defs.number(self.variant[1], slot).unwrap_or(0) as u32;
@@ -805,54 +908,153 @@ impl Designs {
                         }
                     }
                 }
+                let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.matches_facts(&self.facts) {
+                    for (&creator, (d, _)) in &guard.designer_cache {
+                        designer_hashes.insert(creator, query_digest(d));
+                    }
+                    for (&pair, (o, _)) in &guard.owner_cache {
+                        owner_hashes.insert(pair, query_digest(o));
+                    }
+                }
             }
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).min(missing.len());
-            let chunk = missing.len().div_ceil(threads);
+            use rayon::prelude::*;
+            let chunk = missing.len().div_ceil(12).max(64);
             let this: &Self = self;
-            type BatchItem = (u64, Option<DesignQuery>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
-            let resolved: Vec<BatchItem> = std::thread::scope(|scope| {
-                let handles: Vec<_> = missing
-                    .chunks(chunk)
-                    .map(|slice| {
-                        scope.spawn(move || {
-                            let cache = this.definitions.design_cache();
-                            slice
-                                .iter()
-                                .map(|&variant| {
-                                    let (query, token, slots, designer_id, owner_id) = this.query(at, holders, variant);
-                                    let digest = query_digest(&query);
-                                    if let Some(hit) = cache.get_resolved(&this.names, &query) {
-                                        (variant, None, hit, digest, token, slots)
-                                    } else {
-                                        let design = this.resolve_design_readonly(&query);
-                                        let designer_k = designer_id.and_then(|id| cache.designer_key_for(&this.facts, id));
-                                        let owner_k = owner_id.and_then(|id| cache.owner_key_for(&this.facts, id));
-                                        let shared = SharedKey::new(query.key_with(designer_k, owner_k));
-                                        let entry = Arc::new(ResolvedDesign { design, shared });
-                                        (variant, Some(query), entry, digest, token, slots)
-                                    }
-                                })
-                                .collect::<Vec<_>>()
+            let designer_hashes_ref = &designer_hashes;
+            let owner_hashes_ref = &owner_hashes;
+            type BatchItem = (u64, Option<DesignQuery>, Option<u128>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
+            let chunks_out: Vec<(Vec<BatchItem>, Vec<(NameQuery, TextValue)>, Vec<(String, Result<Option<Category>, String>)>)> = missing
+                .par_chunks(chunk)
+                .map(|slice| {
+                    let cache = this.definitions.design_cache();
+                    let mut out = Vec::with_capacity(slice.len());
+                    let mut slow_variants: Vec<(u64, Option<u128>)> = Vec::new();
+                    {
+                        let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let names_ok = guard.matches_names(&this.names);
+                        let has_fast = names_ok && !guard.fast_resolved.is_empty();
+                        for &variant in slice {
+                            let fp_info = this.raw_fingerprint(at, holders, variant, designer_hashes_ref, owner_hashes_ref);
+                            if has_fast
+                                && let Some((fp, token, slots)) = fp_info
+                                && let Some((hit, digest)) = guard.fast_resolved.get(&(variant, fp))
+                            {
+                                out.push((variant, None, None, Arc::clone(hit), *digest, Some(token), slots));
+                            } else {
+                                slow_variants.push((variant, fp_info.map(|(fp, ..)| fp)));
+                            }
+                        }
+                    }
+                    if slow_variants.is_empty() {
+                        return (out, Vec::new(), Vec::new());
+                    }
+                    let queries: Vec<_> = slow_variants
+                        .into_iter()
+                        .map(|(variant, fp_opt)| {
+                            let (query, token, slots, designer_id, owner_id) = this.query(at, holders, variant);
+                            let digest = query_digest(&query);
+                            (variant, fp_opt, query, digest, token, slots, designer_id, owner_id)
                         })
-                    })
-                    .collect();
-                handles.into_iter().flat_map(|h| h.join().expect("design batch worker panicked")).collect()
-            });
+                        .collect();
+                    let mut missed = Vec::new();
+                    let mut name_local: HashMap<NameQuery, TextValue> = HashMap::new();
+                    let mut cat_local: HashMap<String, Result<Option<Category>, String>> = HashMap::new();
+                    {
+                        let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let names_ok = guard.matches_names(&this.names);
+                        for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in queries {
+                            if names_ok
+                                && let Some(hit) = guard.resolved.get(&query)
+                            {
+                                out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
+                            } else {
+                                if names_ok
+                                    && let DesignQuery::Read { name, .. } = &query
+                                    && !name_local.contains_key(name)
+                                    && let Some(hit) = guard.name_cache.get(name)
+                                {
+                                    name_local.insert(name.clone(), hit.clone());
+                                }
+                                missed.push((variant, fp_opt, query, digest, token, slots, designer_id, owner_id));
+                            }
+                        }
+                        if !missed.is_empty() {
+                            for ((equip, capital), val) in &guard.category_cache {
+                                if !capital {
+                                    cat_local.insert(equip.clone(), val.clone());
+                                }
+                            }
+                        }
+                    }
+                    let mut new_names: Vec<(NameQuery, TextValue)> = Vec::new();
+                    let mut new_cats: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
+                    let initial_names = name_local.len();
+                    let initial_cats = cat_local.len();
+                    let mut query_local: HashMap<DesignQuery, Arc<ResolvedDesign>> = HashMap::new();
+                    for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in missed {
+                        if let Some(hit) = query_local.get(&query) {
+                            out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
+                            continue;
+                        }
+                        let design = this.resolve_design_with_locals(&query, &mut name_local, &mut cat_local);
+                        let designer_k = designer_id.and_then(|id| cache.designer_key_for(&this.facts, id));
+                        let owner_k = owner_id.and_then(|id| cache.owner_key_for(&this.facts, id));
+                        let shared = SharedKey::new(query.key_with(designer_k, owner_k));
+                        let entry = Arc::new(ResolvedDesign { design, shared });
+                        query_local.insert(query.clone(), Arc::clone(&entry));
+                        out.push((variant, Some(query), fp_opt, entry, digest, token, slots));
+                    }
+                    if name_local.len() > initial_names {
+                        new_names.extend(name_local);
+                    }
+                    if cat_local.len() > initial_cats {
+                        new_cats.extend(cat_local);
+                    }
+                    (out, new_names, new_cats)
+                })
+                .collect();
+            let mut resolved = Vec::with_capacity(missing.len());
+            let mut extra_names = Vec::new();
+            let mut extra_cats = Vec::new();
+            for (o, n, c) in chunks_out {
+                resolved.extend(o);
+                extra_names.extend(n);
+                extra_cats.extend(c);
+            }
             // Batch-insert all newly resolved entries under ONE single write lock.
-            {
+            let any_new = !extra_cats.is_empty()
+                || !extra_names.is_empty()
+                || resolved.iter().any(|(_, q, fp, ..)| q.is_some() || fp.is_some());
+            if any_new {
                 let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.ensure_names(&self.names);
-                for (_, query_opt, entry, _, _, _) in &resolved {
+                for (k, v) in extra_cats {
+                    guard.category_cache.entry((k, false)).or_insert(v);
+                }
+                for (k, v) in extra_names {
+                    if guard.name_cache.len() < SHARED_RESOLVED_LIMIT {
+                        guard.name_cache.entry(k).or_insert(v);
+                    }
+                }
+                for (variant, query_opt, fp_opt, entry, digest, _, _) in &resolved {
                     if let Some(query) = query_opt {
                         if guard.resolved.len() >= SHARED_RESOLVED_LIMIT {
                             guard.resolved.clear();
                         }
                         guard.resolved.entry(query.clone()).or_insert_with(|| Arc::clone(entry));
                     }
+                    if let Some(fp) = fp_opt {
+                        if guard.fast_resolved.len() >= SHARED_RESOLVED_LIMIT {
+                            guard.fast_resolved.clear();
+                        }
+                        guard.fast_resolved.entry((*variant, *fp)).or_insert_with(|| (Arc::clone(entry), *digest));
+                    }
                 }
             }
+            resolved.sort_unstable_by_key(|(v, ..)| *v);
             self.memo.reserve(resolved.len());
-            for (variant, _, entry, digest, token, slots) in resolved {
+            for (variant, _, _, entry, digest, token, slots) in resolved {
                 self.index_variant(variant, token, slots);
                 self.memo.insert(variant, (entry, digest));
             }

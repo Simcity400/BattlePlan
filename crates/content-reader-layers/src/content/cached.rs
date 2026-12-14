@@ -98,9 +98,10 @@ impl ResolvedLayers {
         key: Digest,
         decode: impl FnOnce(&Arc<Vec<u8>>, usize) -> Option<T>,
     ) -> Option<T> {
-        let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key)?;
+        let tracing = self.tracing_reads();
+        let (witnesses, bytes, at) = disk_cache::read_witnessed(path, version, key, tracing)?;
         let value = decode(&bytes, at)?;
-        if self.tracing_reads() {
+        if tracing {
             for witness in witnesses.0 {
                 self.trace_read(
                     &witness.path,

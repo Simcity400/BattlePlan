@@ -446,13 +446,21 @@ fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64,
     let mut pace = Pace::new();
     let mut first = Some(first);
     let mut out = Settled { frames: 0, passes: Passes::default(), first_frame_ms: None, same_frame: None, done_ms: None, failed: None, since: BTreeMap::new(), last: None };
+    let prof = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some();
     loop {
+        let t_pace = Instant::now();
         let dt = pace.wait();
+        let pace_ms = t_pace.elapsed().as_secs_f64() * 1000.0;
+        let t_turn = Instant::now();
         turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
+        let turn_ms = t_turn.elapsed().as_secs_f64() * 1000.0;
         let _ = shell.take_gpu_frame_ms();
         out.frames += 1;
         out.passes.add(shell);
         let elapsed = round(start.at.elapsed().as_secs_f64() * 1000.0);
+        if prof && (turn_ms >= 20.0 || pace_ms >= 20.0) {
+            eprintln!("[PROF settle] f={} elapsed={:.1}ms pace={:.1}ms turn={:.1}ms target={:?}", out.frames, elapsed, pace_ms, turn_ms, target);
+        }
         if let Some(why) = failed_open(shell) {
             out.failed = Some(why);
             return Ok(out);

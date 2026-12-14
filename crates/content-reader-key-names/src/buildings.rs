@@ -233,7 +233,7 @@ fn parse_with_registry(
     resources: Option<&[crate::resources::Resource]>,
     names: &KeyNames,
 ) -> io::Result<Buildings> {
-    let mut buildings = parse_declarations(input, resources, names)?;
+    let mut buildings = parse_declarations(input, resources, Some(names))?;
     resolve(&mut buildings);
     Ok(buildings)
 }
@@ -257,7 +257,7 @@ enum Node {
 fn parse_declarations(
     input: &[u8],
     resources: Option<&[crate::resources::Resource]>,
-    names: &KeyNames,
+    names: Option<&KeyNames>,
 ) -> io::Result<Buildings> {
     use Node::*;
     let mut undecided = Vec::new();
@@ -266,7 +266,7 @@ fn parse_declarations(
         input,
         native::Mode::KeepMark,
         native::Top::File(File),
-        Some(names),
+        names,
         &mut |node, field| {
             match (node, field.keyword().as_deref()) {
                 (File, Some(b"buildings")) => Shape::Object(Buildings),
@@ -791,11 +791,31 @@ fn resolve(buildings: &mut Buildings) {
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
-    layers.key_name_products()?.buildings.as_ref().map(|buildings| buildings.as_ref().clone())
+    let direct = layers.product("building types direct", 1, &[], |layers| {
+        if !layers.paths()?.any(is_building_file) {
+            return Err(invalid("no common/buildings file declares any building"));
+        }
+        match read_with_opt(layers, None) {
+            Ok(buildings) => Ok(Some(buildings)),
+            Err(_) => Ok(None),
+        }
+    })?;
+    if let Some(buildings) = direct.as_ref() {
+        return Ok(buildings.clone());
+    }
+    layers
+        .key_name_products()?
+        .buildings
+        .as_ref()
+        .map(|buildings| buildings.as_ref().clone())
         .ok_or_else(|| invalid("no common/buildings file declares any building"))
 }
 
 pub(crate) fn read_with(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Buildings> {
+    read_with_opt(layers, Some(names))
+}
+
+fn read_with_opt(layers: &ResolvedLayers, names: Option<&KeyNames>) -> io::Result<Buildings> {
     let paths = content_reader_layers::script_files::database_paths(layers, BUILDINGS)?;
     let (resources, warnings) = crate::resources::read(layers)?;
     if !warnings.is_empty() {

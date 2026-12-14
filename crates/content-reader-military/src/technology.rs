@@ -74,7 +74,15 @@ fn parse_with_registry(
     registry: &units::Registry,
     names: &KeyNames,
 ) -> Result<ParsedPresentation, ParseError> {
-    parse_with_tokens(input, registry, names, &mut Vec::new())
+    parse_with_tokens_opt(input, registry, Some(names), &mut Vec::new())
+}
+
+fn parse_with_registry_opt(
+    input: &[u8],
+    registry: &units::Registry,
+    names: Option<&KeyNames>,
+) -> Result<ParsedPresentation, ParseError> {
+    parse_with_tokens_opt(input, registry, names, &mut Vec::new())
 }
 
 fn parse_with_tokens(
@@ -83,7 +91,16 @@ fn parse_with_tokens(
     names: &KeyNames,
     tokens: &mut Vec<String>,
 ) -> Result<ParsedPresentation, ParseError> {
-    let (read, undecided, refused) = read_templates_with_tokens(input, registry, names, tokens);
+    parse_with_tokens_opt(input, registry, Some(names), tokens)
+}
+
+fn parse_with_tokens_opt(
+    input: &[u8],
+    registry: &units::Registry,
+    names: Option<&KeyNames>,
+    tokens: &mut Vec<String>,
+) -> Result<ParsedPresentation, ParseError> {
+    let (read, undecided, refused) = read_templates_with_tokens_opt(input, registry, names, tokens);
     if let Some(cause) = read.unsettled {
         return Err((cause.kind, invalid(format!("technology: {cause}")), true));
     }
@@ -736,16 +753,25 @@ fn read_templates_with_tokens(
     names: &KeyNames,
     tokens: &mut Vec<String>,
 ) -> (native::Read, Vec<modifiers::Undecided>, Vec<String>) {
+    read_templates_with_tokens_opt(input, registry, Some(names), tokens)
+}
+
+fn read_templates_with_tokens_opt(
+    input: &[u8],
+    registry: &units::Registry,
+    names: Option<&KeyNames>,
+    tokens: &mut Vec<String>,
+) -> (native::Read, Vec<modifiers::Undecided>, Vec<String>) {
     use Node::*;
     let mut undecided = Vec::new();
     let mut refused = Vec::new();
     let mut leading_limit = true;
-    let modifier_registry = &|key: &[u8]| modifiers::registered(key, Some(names));
+    let modifier_registry = &|key: &[u8]| modifiers::registered(key, names);
     let read = native::read_in_effect_scope(
         input,
         native::Mode::KeepMark,
         native::Top::File(File),
-        Some(names),
+        names,
         ScopeKind::Country.bit(),
         &mut |node, field| {
             match (node, field.keyword().as_deref()) {
@@ -810,7 +836,7 @@ fn read_templates_with_tokens(
                     }
                 }
                 (Technology, Some(b"on_research_complete")) => Shape::LimitedBody(Effect),
-                (Effect, _) => content_reader_script::effect_keys::shape(Some(names), field).map(|()| Effect),
+                (Effect, _) => content_reader_script::effect_keys::shape(names, field).map(|()| Effect),
                 (Technology, Some(b"parent" | b"enable_tactic")) => Shape::Current,
                 (
                     Technology,
@@ -1112,29 +1138,75 @@ pub fn read_enablers(
             return Ok(result);
         }
     };
-    let names = match layers.key_names() {
-        Ok(names) => names,
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
-        Err(error) => {
-            result
-                .unverified
-                .push(format!("native technology key names unavailable: {error}"));
-            return Ok(result);
-        }
-    };
-    let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
-        let bytes = match path.read(layers) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
-            Err(error) => return Ok(Err(format!("{path}: {error}"))),
-        };
-        match parse_with_registry(&bytes, &registry, &names) {
-            Ok((definitions, _)) => Ok(Ok(definitions)),
-            Err((_, error, _)) => Ok(Err(format!("{path}: {error}"))),
-        }
-    });
-    for (path, item) in paths.iter().zip(parsed) {
+    let first: Vec<io::Result<Result<Vec<Template>, Result<content_reader_layers::content::Bytes, String>>>> =
+        content_reader_layers::parallel::map(&paths, |path| {
+            let bytes = match path.read(layers) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                Err(error) => return Ok(Err(Err(format!("{path}: {error}")))),
+            };
+            match parse_with_registry_opt(&bytes, &registry, None) {
+                Ok((definitions, _)) => Ok(Ok(definitions)),
+                Err(_) => Ok(Err(Ok(bytes))),
+            }
+        });
+    let mut parsed: Vec<Result<Vec<Template>, String>> = Vec::with_capacity(paths.len());
+    let mut retry_bytes: Vec<(usize, content_reader_layers::content::Bytes)> = Vec::new();
+    for (idx, item) in first.into_iter().enumerate() {
         match item? {
+            Ok(definitions) => parsed.push(Ok(definitions)),
+            Err(Err(why)) => parsed.push(Err(why)),
+            Err(Ok(bytes)) => {
+                parsed.push(Ok(Vec::new()));
+                retry_bytes.push((idx, bytes));
+            }
+        }
+    }
+    if !retry_bytes.is_empty() {
+        let mut still_retry = Vec::new();
+        if let Ok(trig) = layers.trigger_key_names() {
+            let trig_retried: Vec<(usize, Result<Vec<Template>, content_reader_layers::content::Bytes>)> =
+                content_reader_layers::parallel::map(&retry_bytes, |(idx, bytes)| {
+                    match parse_with_registry(bytes, &registry, &trig) {
+                        Ok((definitions, _)) => (*idx, Ok(definitions)),
+                        Err(_) => (*idx, Err(bytes.clone())),
+                    }
+                });
+            for (idx, res) in trig_retried {
+                match res {
+                    Ok(definitions) => parsed[idx] = Ok(definitions),
+                    Err(bytes) => still_retry.push((idx, bytes)),
+                }
+            }
+        } else {
+            still_retry = retry_bytes;
+        }
+        if !still_retry.is_empty() {
+            let names = match layers.key_names() {
+                Ok(names) => names,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+                Err(error) => {
+                    result
+                        .unverified
+                        .push(format!("native technology key names unavailable: {error}"));
+                    return Ok(result);
+                }
+            };
+            let retried: Vec<(usize, Result<Vec<Template>, String>)> =
+                content_reader_layers::parallel::map(&still_retry, |(idx, bytes)| {
+                    let path = &paths[*idx];
+                    match parse_with_registry(bytes, &registry, &names) {
+                        Ok((definitions, _)) => (*idx, Ok(definitions)),
+                        Err((_, error, _)) => (*idx, Err(format!("{path}: {error}"))),
+                    }
+                });
+            for (idx, res) in retried {
+                parsed[idx] = res;
+            }
+        }
+    }
+    for (path, item) in paths.iter().zip(parsed) {
+        match item {
             Ok(definitions) => {
                 let source = path.to_string();
                 for definition in definitions {

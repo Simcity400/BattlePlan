@@ -933,7 +933,35 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
     match made {
         Made::Playing => side.frame(head).map(drop),
         Made::SamplePlaying => side.frame_playing(head).map(drop),
-        Made::Still => side.frame_still(head).map(drop),
+        Made::Still => {
+            let settle_in_turn = side.on_screen().is_some_and(|on| on.drawn.is_some());
+            let deadline = Instant::now() + Duration::from_millis(45);
+            side.frame_still(head)?;
+            if settle_in_turn && side.worker_composing() {
+                while side.worker_composing() && !side.compose_ready() && Instant::now() < deadline {
+                    if shared.asked().is_some_and(|newer| newer.serial != ask.serial) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if side.compose_ready() {
+                    side.frame_still(head)?;
+                }
+            }
+            if settle_in_turn {
+                while !side.worker_composing() && side.unsettled(&ask.view, head) && Instant::now() < deadline {
+                    if shared.asked().is_some_and(|newer| newer.serial != ask.serial) {
+                        return Ok(());
+                    }
+                    if side.answers_waiting() {
+                        side.frame_still(head)?;
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+            Ok(())
+        }
         Made::AtPlayingEnd => side.frame_at_playing_end(head).map(drop),
         Made::Stepped => side.catch_up(head),
     }

@@ -4997,7 +4997,14 @@ impl Shell {
         let reduced = self.look.reduced;
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
         let fades = if dt > 0.0 && !reduced { scene_controls::runtime::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
-        let max_passes = if self.first_frame_drawn { 1 } else { 3 };
+        let scrubbing = matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
+        let discrete_settle = self.first_frame_drawn && !clock.playing && !scrubbing;
+        let discrete_deadline = discrete_settle.then(|| std::time::Instant::now() + std::time::Duration::from_millis(45));
+        let max_passes = if !self.first_frame_drawn {
+            3
+        } else {
+            1
+        };
         for pass in 0..max_passes {
             let mut waits: Vec<u64> = Vec::new();
             if let Some(mut asks) = self.dashboard.asks(&clock) {
@@ -5043,6 +5050,8 @@ impl Shell {
                     self.answer_wait.unwrap_or_else(|| {
                         if clock.playing {
                             std::time::Duration::from_millis(5)
+                        } else if let Some(deadline) = discrete_deadline {
+                            deadline.saturating_duration_since(std::time::Instant::now())
                         } else if cold_turn {
                             std::time::Duration::from_millis(12)
                         } else {
@@ -5050,7 +5059,9 @@ impl Shell {
                         }
                     })
                 };
-                self.answered_in_frame(&waits, budget);
+                if !budget.is_zero() {
+                    self.answered_in_frame(&waits, budget);
+                }
             }
             let collected = self.collected();
             let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details()).collecting(&collected);
@@ -5058,7 +5069,7 @@ impl Shell {
             if pass == 0 {
                 self.passes.end(Pass::Dashboard);
             }
-            let budget = if !self.first_frame_drawn {
+            let budget = if !self.first_frame_drawn || discrete_settle {
                 u64::MAX
             } else {
                 crate::dashboard::update_budget(frame_rate(self.app.settings().value(), self.display_rate), self.passes.frame_ns())
@@ -5070,7 +5081,12 @@ impl Shell {
                 self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
                 break;
             }
-            if self.first_frame_drawn || self.held_pool.is_some() || !self.first_pictures_pending() {
+            if self.first_frame_drawn {
+                let more_time = discrete_deadline.is_some_and(|d| std::time::Instant::now() < d);
+                if !more_time || !self.first_pictures_pending() {
+                    break;
+                }
+            } else if self.held_pool.is_some() || !self.first_pictures_pending() {
                 break;
             }
         }

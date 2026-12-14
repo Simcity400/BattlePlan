@@ -164,11 +164,70 @@ impl KeyNameProducts {
             equipment_database: Some(equipment_database),
         })
     }
+    pub fn read_trigger_names(layers: &ResolvedLayers) -> io::Result<KeyNames> {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("trigger_key_names/v1");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
+        layers.cached_serde("key-names", "trigger_names", 1, key, |layers| {
+            use content_reader_layers::parallel::{join, spawn};
+            let (ideologies, resources, scripted, countries, aliases, characters) =
+                std::thread::scope(|scope| {
+                    let ideologies = spawn(scope, || crate::ideologies::read(layers));
+                    let resources = spawn(scope, || resources::read(layers));
+                    let countries = spawn(scope, || country_tags(layers));
+                    let aliases = spawn(scope, || crate::tag_aliases::names(layers));
+                    let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
+                    let characters = crate::characters::tokens(layers);
+                    (
+                        join(ideologies),
+                        join(resources),
+                        join(scripted),
+                        join(countries),
+                        join(aliases),
+                        characters,
+                    )
+                });
+            let (ideologies, _) = ideologies?;
+            let (resources, _) = resources?;
+            let mut names = KeyNames {
+                scripted: scripted?,
+                counts: count_trigger_names(&buildings::Buildings::default(), &ideologies, &resources),
+                countries: countries?,
+                aliases: aliases?,
+                characters: characters?,
+                province_buildings: BTreeMap::new(),
+                ..KeyNames::default()
+            };
+            if layers.paths()?.any(buildings::is_building_file) {
+                let b = buildings::read_with(layers, &names)?;
+                names.counts.buildings =
+                    count_trigger_names(&b, &ideologies, &Default::default()).buildings;
+                for (name, building) in &b.types {
+                    let provincial = building.provincial();
+                    let flag = b
+                        .repeated_types
+                        .get(name)
+                        .map_or(Some(provincial), |repeats| {
+                            repeats
+                                .iter()
+                                .all(|other| other.provincial() == provincial)
+                                .then_some(provincial)
+                        });
+                    names
+                        .province_buildings
+                        .insert(name.as_bytes().to_ascii_lowercase(), flag);
+                }
+            }
+            Ok(names)
+        })
+    }
 }
 
 pub trait KeyNamesExt {
     fn key_names(&self) -> io::Result<Arc<KeyNameProducts>>;
     fn key_name_products(&self) -> io::Result<Arc<KeyNameProducts>>;
+    fn trigger_key_names(&self) -> io::Result<Arc<KeyNames>>;
 }
 
 impl KeyNamesExt for ResolvedLayers {
@@ -184,6 +243,10 @@ impl KeyNamesExt for ResolvedLayers {
                 .as_ref()
                 .is_some_and(Result::is_err)
         })
+    }
+
+    fn trigger_key_names(&self) -> io::Result<Arc<KeyNames>> {
+        self.retained_recorded_product("trigger key names", 1, &[], KeyNameProducts::read_trigger_names)
     }
 }
 

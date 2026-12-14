@@ -1005,6 +1005,7 @@ impl Overlay {
             .map(|table| overlay_need(table, &initial_learned))
             .collect();
         let rows = Arc::new(store.handle().reader_at("overlay", &initial_needs, views::Pace::Step));
+        rows.set_lagging(true);
         let maker = Maker {
             content: Arc::clone(&self.content),
             shared: Arc::clone(&self.shared),

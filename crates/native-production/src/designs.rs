@@ -8,7 +8,7 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Scrip
 use replay_data::rows::{Recorded, TableId, VariantDesignState};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::format::{NumberFormat, Percent};
-use widget_data::{Art, Fixed, Format, TextValue, Value};
+use widget_data::{Art, Fixed, Format, Reason, TextValue, Value};
 
 use crate::organisations::{OrgColumns, known_text, lookup_organisation, spell_token, stirred};
 
@@ -205,12 +205,12 @@ impl CustomisableKeys {
     }
 }
 
-fn ship_speed(extra: &In<'_>, design_col: usize, key: u128, index: &Result<u32, String>) -> Value {
+fn ship_speed_at(extra: &In<'_>, design_col: usize, slot: Option<u32>, index: &Result<u32, String>) -> Value {
     let index = match index {
         Ok(index) => *index,
         Err(why) => return Value::NotRecorded(reason(why)),
     };
-    match extra.find(key).and_then(|slot| extra.opaque::<Recorded<VariantDesignState>>(design_col, slot)) {
+    match slot.and_then(|slot| extra.opaque::<Recorded<VariantDesignState>>(design_col, slot)) {
         Some(Ok(Recorded::Value(state))) if state.stat_cache.is_empty() => Value::NotRecorded(reason(&widget_data::missing::made_before(SHIP_SPEEDS))),
         Some(Ok(Recorded::Value(state))) => match state.stat_cache.iter().find(|entry| entry.index == index) {
             Some(entry) => Fixed::from_i64(entry.value, 5).map_or_else(|_| Value::NotRecorded(reason(NOT_CACHED)), Value::known),
@@ -221,14 +221,25 @@ fn ship_speed(extra: &In<'_>, design_col: usize, key: u128, index: &Result<u32, 
     }
 }
 
+fn ship_speed(extra: &In<'_>, design_col: usize, key: u128, index: &Result<u32, String>) -> Value {
+    ship_speed_at(extra, design_col, extra.find(key), index)
+}
+
+fn stat_value_at(stats: &In<'_>, column: usize, slot: Option<u32>, refusal: Option<&Reason>) -> Value {
+    if let Some(why) = refusal {
+        return Value::NotRecorded(why.clone());
+    }
+    match slot.and_then(|slot| stats.number(column, slot)) {
+        Some(raw) => Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason(NOT_CACHED)), Value::known),
+        None => Value::NotRecorded(reason(NOT_CACHED)),
+    }
+}
+
 fn stat_value(stats: &In<'_>, column: usize, variant: u64) -> Value {
     if !stats.complete() {
         return Value::NotRecorded(reason(&stats.refusal()));
     }
-    match stats.find(u128::from(variant)).and_then(|slot| stats.number(column, slot)) {
-        Some(raw) => Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason(NOT_CACHED)), Value::known),
-        None => Value::NotRecorded(reason(NOT_CACHED)),
-    }
+    stat_value_at(stats, column, stats.find(u128::from(variant)), None)
 }
 
 pub struct EquipmentDesigns {
@@ -444,17 +455,19 @@ impl EquipmentDesigns {
         let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         let rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = if ordered.len() >= 128 {
             // Pre-populate equip_cache and org_cache once for the small set of unique tokens/MIOs.
-            for &(_, variant, slot_row) in &ordered {
+            for &(_, _, slot_row) in &ordered {
                 let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
                 equip_cache.entry(token_id).or_insert_with(|| equipment_type(&self.names, &lexical, self.literal_col, token_id));
-                if stats.complete()
-                    && let Some(id) = stats.find(u128::from(variant)).map(|slot| stats.number(self.organisation_col, slot).unwrap_or(0) as u64)
-                    && id != 0
-                {
-                    org_cache.entry(id).or_insert_with(|| {
-                        let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, &links, self.link_col, &lexical, self.literal_col, &orgs, &self.org_cols, id);
-                        (found.name, found.art, found.scripted)
-                    });
+            }
+            if stats.complete() {
+                for (slot, _) in stats.rows() {
+                    let id = stats.number(self.organisation_col, slot).unwrap_or(0) as u64;
+                    if id != 0 {
+                        org_cache.entry(id).or_insert_with(|| {
+                            let found = lookup_organisation(&self.names, &self.definitions, (&self.scripted, at.hour), holders, &links, self.link_col, &lexical, self.literal_col, &orgs, &self.org_cols, id);
+                            (found.name, found.art, found.scripted)
+                        });
+                    }
                 }
             }
             let variants: Vec<u64> = ordered.iter().map(|&(_, variant, _)| variant).collect();
@@ -474,7 +487,10 @@ impl EquipmentDesigns {
             let definitions_ref = &definitions;
             let extra_ref = &extra;
             let stats_ref = &stats;
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).min(ordered.len());
+            let stats_complete = stats_ref.complete();
+            let stats_refusal = (!stats_complete).then(|| reason(&stats_ref.refusal()));
+            let stats_refusal_ref = stats_refusal.as_ref();
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(ordered.len());
             let chunk = ordered.len().div_ceil(threads);
             let (rows, scripted_chunks): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
                 let handles: Vec<_> = ordered
@@ -489,7 +505,8 @@ impl EquipmentDesigns {
                                 let key = u128::from(variant);
                                 let token_id = definitions_ref.number(equip_col, slot_row).unwrap_or(0) as u32;
                                 let equipment = equip_cache_ref[&token_id].clone();
-                                let obsolete = extra_ref.find(key).and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
+                                let extra_slot = extra_ref.find(key);
+                                let obsolete = extra_slot.and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
                                 let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
                                 let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
                                 let mut cells = Vec::with_capacity(14);
@@ -506,12 +523,17 @@ impl EquipmentDesigns {
                                     Some(why) => Value::NotRecorded(reason(why)),
                                 }));
                                 let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
+                                let stats_slot = stats_complete.then(|| stats_ref.find(key)).flatten();
                                 for (lane, column) in stat_cols.into_iter().enumerate() {
-                                    cells.push(Cell::Value(if ship && lane == SPEED_LANE { ship_speed(extra_ref, design_col, key, speed_ref) } else { stat_value(stats_ref, column, variant) }));
+                                    cells.push(Cell::Value(if ship && lane == SPEED_LANE {
+                                        ship_speed_at(extra_ref, design_col, extra_slot, speed_ref)
+                                    } else {
+                                        stat_value_at(stats_ref, column, stats_slot, stats_refusal_ref)
+                                    }));
                                 }
-                                let organisation = if stats_ref.complete() { stats_ref.find(key).map(|slot| stats_ref.number(organisation_col, slot).unwrap_or(0) as u64) } else { None };
+                                let organisation = stats_slot.map(|slot| stats_ref.number(organisation_col, slot).unwrap_or(0) as u64);
                                 let (mio, mio_art, mio_scripted) = match organisation {
-                                    None if !stats_ref.complete() => (TextValue::NotRecorded(reason(&stats_ref.refusal())), None, false),
+                                    None if !stats_complete => (TextValue::NotRecorded(stats_refusal_ref.cloned().unwrap_or_else(|| reason(&stats_ref.refusal()))), None, false),
                                     None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None, false),
                                     Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None, false),
                                     Some(id) => org_cache_ref[&id].clone(),

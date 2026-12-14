@@ -496,6 +496,168 @@ impl Leaders {
         }
     }
 
+    fn rebuild_all(&mut self, held: &Holders, at: &Hour<'_>) {
+        let holding = held.holding();
+        let characters = at.input(3);
+        let traits_in = at.input(4);
+        let portraits = at.input(5);
+        let traits_complete = traits_in.complete();
+        let chars_complete = characters.complete();
+        let chars_refused = (!chars_complete).then(|| TextValue::NotRecorded(reason(&characters.refused("The commander's name is"))));
+        let traits_refused = (!traits_complete).then(|| Cell::Text(TextValue::NotRecorded(reason(&traits_in.refused("The commander's traits are")))));
+
+        // Pre-populate small caches for unique rank labels (3) and unique trait (name, art) (~50).
+        let rank_fm = rank(&self.names, ARMY, 0);
+        let rank_cc = rank(&self.names, ARMY, 1);
+        let rank_navy = rank(&self.names, NAVY, 2);
+        let mut trait_cache: HashMap<Vec<u8>, (Cell, Cell)> = HashMap::new();
+        if traits_complete {
+            for token in self.traits.values() {
+                if !trait_cache.contains_key(token) {
+                    let pair = match std::str::from_utf8(token) {
+                        Ok(key) if !key.is_empty() => (Cell::Text(self.names.text(key)), Cell::Art(dataset::art::leader_trait(key))),
+                        _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
+                    };
+                    trait_cache.insert(token.clone(), pair);
+                }
+            }
+        }
+
+        // Partition leaders into shown (sorted by handle) vs withheld.
+        self.withheld.clear();
+        self.listed.clear();
+        let mut shown_leaders: Vec<(u64, Leader, u32)> = Vec::with_capacity(self.leaders.len());
+        for (&handle, &leader) in &self.leaders {
+            let slot = match leader.shown(self.force) {
+                Standing::Shown => holding.slots_of_id(leader.owner).find(|&s| holding.held(s) && held.country(s).is_some()),
+                _ => None,
+            };
+            match slot {
+                Some(country_slot) => shown_leaders.push((handle, leader, country_slot)),
+                None => match leader.shown(self.force) {
+                    Standing::Hidden => {}
+                    Standing::Scripted => {
+                        self.withheld.insert(handle, Standing::Scripted);
+                    }
+                    _ => {
+                        self.withheld.insert(handle, Standing::Unplaced);
+                    }
+                },
+            }
+        }
+        shown_leaders.sort_unstable_by_key(|&(handle, _, _)| handle);
+
+        // Pre-collect per-leader traits slice offsets for lock-free parallel building.
+        let mut rows: Vec<((u8, u64, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(shown_leaders.len() * 3 + 4);
+        for (at_idx, icon) in self.skill_icons.iter().enumerate() {
+            if let Some(art) = icon {
+                let row_key = RowKey::new(format!("{SKILL_PARENT}/{at_idx}"));
+                rows.push(((0, 0, at_idx as u64), row_key, skill_row_cells(SKILL_KEYS[at_idx], art.clone())));
+            }
+        }
+        self.skills_written = true;
+
+        let names_ref = &self.names;
+        let char_cols = self.character;
+        let portraits_col = self.portraits;
+        let traits_map = &self.traits;
+        let trait_dates_map = &self.trait_dates;
+        let trait_cache_ref = &trait_cache;
+        let chars_ref = &characters;
+        let portraits_ref = &portraits;
+        let chars_refused_ref = &chars_refused;
+        let traits_refused_ref = &traits_refused;
+        let rank_fm_ref = &rank_fm;
+        let rank_cc_ref = &rank_cc;
+        let rank_navy_ref = &rank_navy;
+
+        let build_slice = |slice: &[(u64, Leader, u32)]| -> (Vec<((u8, u64, u64), RowKey, Vec<Cell>)>, Vec<(u64, Vec<u32>)>) {
+            let mut out_rows = Vec::with_capacity(slice.len() * 3);
+            let mut out_listed = Vec::with_capacity(slice.len());
+            for &(handle, leader, country_slot) in slice {
+                let Some(country) = held.country(country_slot) else { continue };
+                let name = match chars_refused_ref {
+                    None => person(names_ref, person_of(chars_ref, char_cols, leader.character)),
+                    Some(err) => err.clone(),
+                };
+                let portrait = portrait_cell(portraits_ref, portraits_col, leader.character, leader.kind, "LD");
+                let rank_val = match (leader.kind, leader.category) {
+                    (ARMY, 0) => rank_fm_ref.clone(),
+                    (ARMY, 1) => rank_cc_ref.clone(),
+                    (NAVY, 2) => rank_navy_ref.clone(),
+                    _ => rank(names_ref, leader.kind, leader.category),
+                };
+                let key = handle.to_string();
+                let mut cells = Vec::with_capacity(COLUMNS.len());
+                cells.push(Cell::Empty);
+                cells.push(Cell::Text(name));
+                cells.push(portrait);
+                cells.push(Cell::Text(rank_val));
+                cells.push(country.cells[3].clone());
+                cells.push(country.cells[2].clone());
+                cells.push(traits_refused_ref.clone().unwrap_or(Cell::Empty));
+                cells.push(Cell::Value(leader.skill.map_or_else(|| Value::NotRecorded(reason(SKILL_MISSING)), integer)));
+                for n in leader.components {
+                    cells.push(Cell::Value(integer(n)));
+                }
+                cells.push(Cell::Empty);
+                cells.push(Cell::Empty);
+                out_rows.push(((1, handle, 0), RowKey::new(key.clone()), cells));
+                if traits_complete {
+                    let parent_cell = Cell::Text(TextValue::from_option(Some(key.as_str()), reason("The recording gives no key")));
+                    let mut ordinals = Vec::new();
+                    for (&(_, ordinal), token) in traits_map.range((handle, 0)..=(handle, u32::MAX)) {
+                        ordinals.push(ordinal);
+                        let (t_name, t_art) = trait_cache_ref
+                            .get(token)
+                            .cloned()
+                            .unwrap_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty));
+                        let mut t_cells = vec![Cell::Empty; COLUMNS.len()];
+                        t_cells[0] = parent_cell.clone();
+                        t_cells[1] = t_name;
+                        t_cells[2] = t_art;
+                        if let Some((hour, class)) = trait_dates_map.get(&(handle, token.clone())).copied() {
+                            t_cells[12] = Cell::Value(integer(i64::from(hour)));
+                            t_cells[13] = Cell::Value(integer(i64::from(class)));
+                        }
+                        out_rows.push(((1, handle, u64::from(ordinal) + 1), RowKey::new(format!("{key}/{ordinal}")), t_cells));
+                    }
+                    if !ordinals.is_empty() {
+                        out_listed.push((handle, ordinals));
+                    }
+                }
+            }
+            (out_rows, out_listed)
+        };
+
+        if shown_leaders.len() >= 64 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(shown_leaders.len());
+            let chunk = shown_leaders.len().div_ceil(threads);
+            let chunks: Vec<_> = std::thread::scope(|scope| {
+                let handles: Vec<_> = shown_leaders
+                    .chunks(chunk)
+                    .map(|slice| scope.spawn(move || build_slice(slice)))
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("leaders rebuild worker panicked")).collect()
+            });
+            for (part_rows, part_listed) in chunks {
+                rows.extend(part_rows);
+                for (handle, ordinals) in part_listed {
+                    self.listed.insert(handle, ordinals);
+                }
+            }
+        } else {
+            let (part_rows, part_listed) = build_slice(&shown_leaders);
+            rows.extend(part_rows);
+            for (handle, ordinals) in part_listed {
+                self.listed.insert(handle, ordinals);
+            }
+        }
+
+        self.shown.clear();
+        self.shown.set_sorted(rows);
+    }
+
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.listed.clear();
@@ -575,15 +737,13 @@ impl Fold for Leaders {
             self.shown.refuse(None);
             self.refused = false;
         }
-        self.write_skill_icons();
         if all {
-            dirty.extend(self.leaders.keys().copied());
-            dirty.extend(self.listed.keys().copied());
-            dirty.extend(self.withheld.keys().copied());
-            dirty.extend(self.shown.ids().filter(|(kind, ..)| *kind == 1).map(|(_, handle, _)| handle));
-        }
-        for handle in dirty {
-            self.row(handle, held, at);
+            self.rebuild_all(held, at);
+        } else {
+            self.write_skill_icons();
+            for handle in dirty {
+                self.row(handle, held, at);
+            }
         }
         let population = self.population();
         self.shown.populate(population);

@@ -1,9 +1,9 @@
-use content_reader_key_names::key_name_products::{KeyNameProducts, KeyNamesExt as _};
+use content_reader_key_names::key_name_products::KeyNamesExt as _;
 
 use std::{
     collections::{BTreeMap, HashMap},
     io,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock},
 };
 
 use content_reader_script::{
@@ -45,17 +45,24 @@ struct Parsed {
 }
 
 fn read_file(input: &[u8], names: &KeyNames) -> File {
-    let parsed = parse_with(input, names, false);
+    read_file_opt(input, Some(names)).0
+}
+
+fn read_file_opt(input: &[u8], names: Option<&KeyNames>) -> (File, bool) {
+    let (parsed, needs_names) = parse_with_opt(input, names, false);
     let items = &parsed.items[..parsed.known];
     let bodies = Bodies::new(items);
-    File {
-        entries: items
-            .iter()
-            .map(|item| (name(item), entry(item, &bodies)))
-            .collect(),
-        misreads: parsed.misreads,
-        unknown: parsed.unknown,
-    }
+    (
+        File {
+            entries: items
+                .iter()
+                .map(|item| (name(item), entry(item, &bodies)))
+                .collect(),
+            misreads: parsed.misreads,
+            unknown: parsed.unknown,
+        },
+        needs_names,
+    )
 }
 
 enum IndexedFile {
@@ -66,33 +73,42 @@ enum IndexedFile {
 }
 
 fn index_file(input: &[u8], names: &KeyNames) -> IndexedFile {
-    let parsed = parse_with(input, names, true);
+    index_file_opt(input, Some(names)).0
+}
+
+fn index_file_opt(input: &[u8], names: Option<&KeyNames>) -> (IndexedFile, bool) {
+    let (parsed, needs_names) = parse_with_opt(input, names, true);
+    if needs_names && names.is_none() {
+        return (IndexedFile::Lazy { spans: Vec::new() }, true);
+    }
     if !parsed.misreads.is_empty()
         || parsed.unknown.is_some()
         || parsed.has_variables
         || parsed.item_spans.len() != parsed.items.len()
         || parsed.item_spans.iter().any(|&(start, end)| start > end || end > input.len())
     {
-        return IndexedFile::Eager(read_file(input, names));
+        let (file, more) = read_file_opt(input, names);
+        return (IndexedFile::Eager(file), needs_names || more);
     }
     let spans = parsed.items[..parsed.known]
         .iter()
         .zip(&parsed.item_spans[..parsed.known])
         .map(|(item, &(start, end))| (name(item), start, end))
         .collect();
-    IndexedFile::Lazy { spans }
+    (IndexedFile::Lazy { spans }, needs_names)
 }
 
-fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed {
+fn parse_with_opt(input: &[u8], names: Option<&KeyNames>, discard_triggers: bool) -> (Parsed, bool) {
     let mut entries = 0;
     let mut holds = false;
     let mut untraced: Option<(usize, Misread)> = None;
-    let mut shaper = content_reader_script::trigger_grammar::Shaper::new(Some(names));
+    let mut shaper = content_reader_script::trigger_grammar::Shaper::new(names);
+    let mut needs_names = false;
     let read = native::read(
         input,
         native::Mode::KeepMark,
         native::Top::File(Node::Top),
-        Some(names),
+        names,
         &mut |node, field| match node {
             Node::Top => {
                 entries += 1;
@@ -103,7 +119,11 @@ fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed 
                     Shape::One
                 } else if field.keyword_is("text") {
                     holds = false;
-                    Shape::Object(Node::Text)
+                    if discard_triggers {
+                        Shape::DiscardBody(Node::Text)
+                    } else {
+                        Shape::Object(Node::Text)
+                    }
                 } else {
                     Shape::Skip
                 }
@@ -114,14 +134,22 @@ fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed 
                         Shape::Skip
                     } else {
                         holds = true;
-                        Shape::One
+                        if discard_triggers {
+                            Shape::Skip
+                        } else {
+                            Shape::One
+                        }
                     }
                 } else if field.keyword_is("random_list") {
                     if holds {
                         Shape::Skip
                     } else {
                         holds = true;
-                        Shape::Object(Node::RandomList)
+                        if discard_triggers {
+                            Shape::DiscardBody(Node::RandomList)
+                        } else {
+                            Shape::Object(Node::RandomList)
+                        }
                     }
                 } else if field.keyword_is("trigger") {
                     let target = Node::Trigger(content_reader_script::trigger_grammar::Node::Trigger);
@@ -137,9 +165,19 @@ fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed 
             Node::RandomList
                 if field.key.kind == Kind::Bare && parser::number_token(&field.key.text, false) =>
             {
-                Shape::Object(Node::Member)
+                if discard_triggers {
+                    Shape::DiscardBody(Node::Member)
+                } else {
+                    Shape::Object(Node::Member)
+                }
             }
-            Node::RandomList if field.keyword_is("seed") => Shape::One,
+            Node::RandomList if field.keyword_is("seed") => {
+                if discard_triggers {
+                    Shape::Skip
+                } else {
+                    Shape::One
+                }
+            }
             Node::RandomList => Shape::Skip,
             Node::Member => {
                 if field.keyword_is("localization_key") {
@@ -156,6 +194,8 @@ fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed 
                             )
                         });
                         Shape::SkipIfOpen
+                    } else if discard_triggers {
+                        Shape::Skip
                     } else {
                         Shape::One
                     }
@@ -170,7 +210,22 @@ fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed 
                     Shape::Skip
                 }
             }
-            Node::Trigger(node) => shaper.shape(node, field).map(Node::Trigger),
+            Node::Trigger(node) => {
+                if names.is_none()
+                    && (!discard_triggers
+                        || matches!(
+                            node,
+                            content_reader_script::trigger_grammar::Node::Limit(_)
+                                | content_reader_script::trigger_grammar::Node::Class(..)
+                        )
+                        || field.opens()
+                        || field.skips_block())
+                    && shaper.needs_names(node, field)
+                {
+                    needs_names = true;
+                }
+                shaper.shape(node, field).map(Node::Trigger)
+            }
         },
     );
     let (known, unknown, misreads) = match (untraced, read.unsettled) {
@@ -189,14 +244,17 @@ fn parse_with(input: &[u8], names: &KeyNames, discard_triggers: bool) -> Parsed 
         ),
         (None, None) => (read.items.len(), None, read.misreads),
     };
-    Parsed {
-        items: read.items,
-        item_spans: read.item_spans,
-        has_variables: read.has_variables,
-        known,
-        misreads,
-        unknown,
-    }
+    (
+        Parsed {
+            items: read.items,
+            item_spans: read.item_spans,
+            has_variables: read.has_variables,
+            known,
+            misreads,
+            unknown,
+        },
+        needs_names,
+    )
 }
 
 fn name(item: &Item) -> Vec<u8> {
@@ -386,6 +444,433 @@ enum LazySource {
     Path(script_files::ScriptPath),
 }
 
+enum OnDemandFile {
+    Lazy(HashMap<Vec<u8>, (usize, usize)>),
+    Eager {
+        entries: HashMap<Vec<u8>, Arc<Entry>>,
+        unknown: Option<String>,
+    },
+}
+
+impl OnDemandFile {
+    fn contains(&self, name: &[u8]) -> bool {
+        match self {
+            Self::Lazy(spans) => spans.contains_key(name),
+            Self::Eager { entries, .. } => entries.contains_key(name),
+        }
+    }
+
+    fn unknown(&self) -> Option<&str> {
+        match self {
+            Self::Lazy(_) => None,
+            Self::Eager { unknown, .. } => unknown.as_deref(),
+        }
+    }
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let last = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last {
+        if haystack[i] == first && &haystack[i..i + needle.len()] == needle {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+struct OnDemand {
+    paths: Vec<script_files::ScriptPath>,
+    layers: ResolvedLayers,
+    tables: Option<content_reader_script::ExecutableTables>,
+    trigger_names: OnceLock<Option<Arc<KeyNames>>>,
+    files: Mutex<Vec<Option<Arc<OnDemandFile>>>>,
+}
+
+/// Splits a large scripted-localisation file (containing no `@` file variables) into up to
+/// `max_chunks` balanced slices at depth-0 closing-brace boundaries, outside quotes and `#`
+/// comments. Each slice is a self-contained sequence of top-level blocks that can be indexed in
+/// parallel and merged with exact byte offsets.
+fn split_top_level_chunks(bytes: &[u8], max_chunks: usize) -> Option<Vec<(usize, usize)>> {
+    if bytes.len() < 256 * 1024 || max_chunks <= 1 || bytes.contains(&b'@') {
+        return None;
+    }
+    let target = (bytes.len() / max_chunks).max(128 * 1024);
+    let mut chunks = Vec::with_capacity(max_chunks);
+    let mut start = 0usize;
+    let mut depth: u32 = 0;
+    let mut seen_block = false;
+    let mut i = 0usize;
+    let len = bytes.len();
+    while i < len {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < len {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if c == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'{' {
+            depth = depth.saturating_add(1);
+            seen_block = true;
+        } else if b == b'}' {
+            if depth == 0 {
+                return None;
+            }
+            depth -= 1;
+            if depth == 0 && seen_block && (i + 1 - start) >= target {
+                chunks.push((start, i + 1));
+                start = i + 1;
+                seen_block = false;
+            }
+        }
+        i += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    if start < len {
+        chunks.push((start, len));
+    }
+    (chunks.len() > 1).then_some(chunks)
+}
+
+fn index_file_parallel_opt(
+    bytes: &[u8],
+    tables: Option<content_reader_script::ExecutableTables>,
+    trigger_names: impl FnOnce() -> Option<Arc<KeyNames>>,
+) -> Option<IndexedFile> {
+    let ranges = split_top_level_chunks(bytes, 16)?;
+    let mut results: Vec<(usize, usize, IndexedFile, bool)> = content_reader_layers::parallel::map(&ranges, |&(start, end)| {
+        let (res, needs) = content_reader_script::scope_tables(tables.clone(), || {
+            index_file_opt(&bytes[start..end], None)
+        });
+        (start, end, res, needs)
+    });
+    if results.iter().any(|(_, _, _, needs)| *needs) {
+        let names = trigger_names()?;
+        let retry_indices: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, _, _, needs))| needs.then_some(i))
+            .collect();
+        let retried: Vec<(usize, IndexedFile)> = content_reader_layers::parallel::map(&retry_indices, |&i| {
+            let (start, end, _, _) = results[i];
+            let res = content_reader_script::scope_tables(tables.clone(), || {
+                index_file(&bytes[start..end], &names)
+            });
+            (i, res)
+        });
+        for (i, res) in retried {
+            results[i].2 = res;
+            results[i].3 = false;
+        }
+    }
+    if results.iter().any(|(_, _, res, _)| !matches!(res, IndexedFile::Lazy { .. })) {
+        return None;
+    }
+    let total: usize = results
+        .iter()
+        .map(|(_, _, res, _)| match res {
+            IndexedFile::Lazy { spans } => spans.len(),
+            IndexedFile::Eager(_) => 0,
+        })
+        .sum();
+    let mut merged = Vec::with_capacity(total);
+    for (offset, _, res, _) in results {
+        if let IndexedFile::Lazy { spans } = res {
+            for (name, s, e) in spans {
+                merged.push((name, offset + s, offset + e));
+            }
+        }
+    }
+    Some(IndexedFile::Lazy { spans: merged })
+}
+
+fn encode_lazy_spans(spans: &[(Vec<u8>, usize, usize)]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(spans.len() * 40 + 8);
+    out.extend((spans.len() as u64).to_le_bytes());
+    for (name, start, end) in spans {
+        out.extend(u32::try_from(name.len()).ok()?.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend(u32::try_from(*start).ok()?.to_le_bytes());
+        out.extend(u32::try_from(*end).ok()?.to_le_bytes());
+    }
+    Some(out)
+}
+
+fn decode_lazy_spans(bytes: &[u8]) -> Option<HashMap<Vec<u8>, (usize, usize)>> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let count = usize::try_from(u64::from_le_bytes(bytes[0..8].try_into().ok()?)).ok()?;
+    let mut at = 8usize;
+    let mut map = HashMap::with_capacity(count);
+    for _ in 0..count {
+        let len = usize::try_from(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?)).ok()?;
+        at += 4;
+        let name = bytes.get(at..at + len)?.to_vec();
+        at += len;
+        let start = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
+        at += 4;
+        let end = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
+        at += 4;
+        map.insert(name, (start, end));
+    }
+    (at == bytes.len()).then_some(map)
+}
+
+impl OnDemand {
+    fn trigger_names(&self) -> Option<Arc<KeyNames>> {
+        self.trigger_names
+            .get_or_init(|| self.layers.trigger_key_names().ok())
+            .as_ref()
+            .map(Arc::clone)
+    }
+
+    fn index_at(&self, index: usize) -> Option<Arc<OnDemandFile>> {
+        {
+            let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(file) = guard.get(index).and_then(Option::as_ref) {
+                return Some(Arc::clone(file));
+            }
+        }
+        let path = self.paths.get(index)?;
+        let path_str = path.to_string();
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("scripted_loc_spans/v1");
+        hasher.update_fixed(&self.layers.context_digest());
+        hasher.update_str(&path_str);
+        let key = hasher.finish();
+        let cache_name = format!("spans_{index:04}");
+        if let Some(map) = self.layers.cached_entry("scripted_loc", &cache_name, 1, key, |bytes, at| {
+            decode_lazy_spans(&bytes[at..])
+        }) {
+            let built = Arc::new(OnDemandFile::Lazy(map));
+            let mut guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(slot) = guard.get_mut(index) {
+                return Some(Arc::clone(slot.get_or_insert_with(|| Arc::clone(&built))));
+            }
+            return Some(built);
+        }
+        let (indexed_opt, witnesses) = self.layers.witnessed(|layers| {
+            let bytes = path.read(layers).ok()?;
+            let indexed = if let Some(fast) = index_file_parallel_opt(&bytes, self.tables.clone(), || self.trigger_names()) {
+                fast
+            } else {
+                content_reader_script::scope_tables(self.tables.clone(), || {
+                    let (first, needs_names) = index_file_opt(&bytes, None);
+                    if needs_names {
+                        if let Some(names) = self.trigger_names() {
+                            index_file(&bytes, &names)
+                        } else {
+                            first
+                        }
+                    } else {
+                        first
+                    }
+                })
+            };
+            Some(indexed)
+        });
+        let indexed = indexed_opt?;
+        if !self.layers.is_loading() {
+            self.layers.release_caches();
+        }
+        let built = Arc::new(match indexed {
+            IndexedFile::Lazy { spans } => {
+                if let Some(cache_path) = self.layers.cache_entry_path("scripted_loc", &cache_name)
+                    && let Some(payload) = encode_lazy_spans(&spans)
+                {
+                    content_reader_layers::disk_cache::write_witnessed(cache_path, 1, key, &witnesses, &payload);
+                }
+                let mut map = HashMap::with_capacity(spans.len());
+                for (name, start, end) in spans {
+                    map.insert(name, (start, end));
+                }
+                OnDemandFile::Lazy(map)
+            }
+            IndexedFile::Eager(file) => {
+                let unknown = file
+                    .unknown
+                    .as_ref()
+                    .map(|u| format!("{path_str} is unknown from {u}"));
+                let mut entries = HashMap::with_capacity(file.entries.len());
+                for (name, entry) in file.entries {
+                    entries.insert(name, Arc::new(entry));
+                }
+                OnDemandFile::Eager { entries, unknown }
+            }
+        });
+        let mut guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = guard.get_mut(index) {
+            return Some(Arc::clone(slot.get_or_insert_with(|| Arc::clone(&built))));
+        }
+        Some(built)
+    }
+
+    fn load_cached_index(&self, index: usize) -> Option<Arc<OnDemandFile>> {
+        {
+            let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(file) = guard.get(index).and_then(Option::as_ref) {
+                return Some(Arc::clone(file));
+            }
+        }
+        let path = self.paths.get(index)?;
+        let path_str = path.to_string();
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("scripted_loc_spans/v1");
+        hasher.update_fixed(&self.layers.context_digest());
+        hasher.update_str(&path_str);
+        let key = hasher.finish();
+        let cache_name = format!("spans_{index:04}");
+        let map = self.layers.cached_entry("scripted_loc", &cache_name, 1, key, |bytes, at| {
+            decode_lazy_spans(&bytes[at..])
+        })?;
+        let built = Arc::new(OnDemandFile::Lazy(map));
+        let mut guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = guard.get_mut(index) {
+            return Some(Arc::clone(slot.get_or_insert_with(|| Arc::clone(&built))));
+        }
+        Some(built)
+    }
+
+    /// Scans files from highest index downward until `name` is found (or index 0 is reached).
+    /// Returns `(defined_file_index, uncertain_messages_at_or_after_defined)`.
+    fn locate(&self, name: &[u8]) -> (Option<usize>, Option<String>) {
+        // Check already-indexed files from the top first; if we hit an unindexed gap before
+        // finding `name`, locate the highest file whose raw bytes contain `name` and index
+        // all unindexed files from that candidate upward in parallel so huge files like
+        // `FR_SCRIPTING_FULL_AUTOMATED.txt` run concurrently with smaller files.
+        let mut cursor = self.paths.len();
+        let mut defined = None;
+        let mut unknowns_rev: Vec<String> = Vec::new();
+        while cursor > 0 {
+            let idx = cursor - 1;
+            if let Some(file) = self.load_cached_index(idx) {
+                if let Some(u) = file.unknown() {
+                    unknowns_rev.push(u.to_owned());
+                }
+                if file.contains(name) {
+                    defined = Some(idx);
+                    break;
+                }
+                cursor -= 1;
+                continue;
+            }
+            // Find the highest unindexed file <= idx whose raw bytes contain `name`.
+            let scan_indices: Vec<usize> = (0..=idx).collect();
+            let hits: Vec<bool> = content_reader_layers::parallel::map(&scan_indices, |&i| {
+                if let Some(f) = self.load_cached_index(i) {
+                    return f.contains(name);
+                }
+                let Some(path) = self.paths.get(i) else {
+                    return false;
+                };
+                let Ok(bytes) = path.read(&self.layers) else {
+                    return false;
+                };
+                contains_bytes(&bytes, name)
+            });
+            let floor = hits.iter().rposition(|&h| h).unwrap_or(0);
+            let to_index: Vec<usize> = {
+                let guard = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+                (floor..=idx)
+                    .filter(|&i| guard.get(i).is_some_and(Option::is_none))
+                    .collect()
+            };
+            if !to_index.is_empty() {
+                let _ = content_reader_layers::parallel::map(&to_index, |&i| {
+                    let _ = self.index_at(i);
+                });
+            }
+            for i in (floor..=idx).rev() {
+                let Some(file) = self.index_at(i) else {
+                    continue;
+                };
+                if let Some(u) = file.unknown() {
+                    unknowns_rev.push(u.to_owned());
+                }
+                if file.contains(name) {
+                    defined = Some(i);
+                    break;
+                }
+            }
+            if defined.is_some() {
+                break;
+            }
+            cursor = floor;
+        }
+        let uncertain = if unknowns_rev.is_empty() {
+            None
+        } else {
+            unknowns_rev.reverse();
+            Some(unknowns_rev.join("; "))
+        };
+        (defined, uncertain)
+    }
+
+    fn get(&self, name: &[u8]) -> Option<Arc<Entry>> {
+        let (defined, _) = self.locate(name);
+        let index = defined?;
+        let file = self.index_at(index)?;
+        match &*file {
+            OnDemandFile::Eager { entries, .. } => entries.get(name).cloned(),
+            OnDemandFile::Lazy(spans) => {
+                let &(start, end) = spans.get(name)?;
+                let path = self.paths.get(index)?;
+                let bytes = path.read(&self.layers).ok()?;
+                let slice = bytes.get(start..end)?;
+                let parsed = content_reader_script::scope_tables(self.tables.clone(), || {
+                    let (first, needs_names) = read_file_opt(slice, None);
+                    if needs_names {
+                        if let Some(names) = self.trigger_names() {
+                            read_file(slice, &names)
+                        } else {
+                            first
+                        }
+                    } else {
+                        first
+                    }
+                });
+                drop(bytes);
+                if !self.layers.is_loading() {
+                    self.layers.release_caches();
+                }
+                parsed
+                    .entries
+                    .into_iter()
+                    .rev()
+                    .find(|(n, _)| n.as_slice() == name)
+                    .map(|(_, e)| Arc::new(e))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct LazyNames {
     pub unknown: Vec<String>,
@@ -396,13 +881,24 @@ pub struct LazyNames {
     spans: BTreeMap<Vec<u8>, (usize, usize, usize)>,
     sources: Vec<Option<LazySource>>,
     layers: Option<ResolvedLayers>,
-    key_names: Option<Arc<KeyNameProducts>>,
+    key_names: OnceLock<Option<Arc<KeyNames>>>,
     tables: Option<content_reader_script::ExecutableTables>,
     cache: RwLock<HashMap<Vec<u8>, Arc<Entry>>>,
+    on_demand: Option<Arc<OnDemand>>,
 }
 
 impl LazyNames {
+    fn load_trigger_names(&self) -> Option<Arc<KeyNames>> {
+        self.key_names
+            .get_or_init(|| self.layers.as_ref()?.trigger_key_names().ok())
+            .as_ref()
+            .map(Arc::clone)
+    }
+
     pub fn uncertain(&self, name: &[u8]) -> Option<String> {
+        if let Some(od) = &self.on_demand {
+            return od.locate(name).1;
+        }
         let defined = self.defined_in.get(name).copied();
         let unknown: Vec<&str> = self
             .unknown
@@ -415,6 +911,9 @@ impl LazyNames {
     }
 
     pub fn contains_key(&self, name: &[u8]) -> bool {
+        if let Some(od) = &self.on_demand {
+            return od.locate(name).0.is_some();
+        }
         self.defined_in.contains_key(name)
     }
 
@@ -423,6 +922,13 @@ impl LazyNames {
             return Some(Arc::clone(entry));
         }
         if let Some(entry) = self.cache.read().ok().and_then(|c| c.get(name).cloned()) {
+            return Some(entry);
+        }
+        if let Some(od) = &self.on_demand {
+            let entry = od.get(name)?;
+            if let Ok(mut cache) = self.cache.write() {
+                cache.insert(name.to_vec(), Arc::clone(&entry));
+            }
             return Some(entry);
         }
         let &(file_idx, start, end) = self.spans.get(name)?;
@@ -435,9 +941,17 @@ impl LazyNames {
             }
         };
         let slice = bytes.get(start..end)?;
-        let key_names = self.key_names.as_ref()?;
         let parsed = content_reader_script::scope_tables(self.tables.clone(), || {
-            read_file(slice, key_names)
+            let (first, needs_names) = read_file_opt(slice, None);
+            if needs_names {
+                if let Some(key_names) = self.load_trigger_names() {
+                    read_file(slice, &key_names)
+                } else {
+                    first
+                }
+            } else {
+                first
+            }
         });
         drop(bytes);
         if release_layers
@@ -462,27 +976,6 @@ impl LazyNames {
 enum CachedFileIndex {
     Lazy(Vec<(Vec<u8>, u32, u32)>),
     NeedsEager,
-}
-
-fn encode_lazy_index(files: &[CachedFileIndex]) -> Option<Vec<u8>> {
-    use content_reader_layers::kept::put_bytes;
-    let mut out = Vec::with_capacity(files.len() * 128);
-    out.extend((files.len() as u64).to_le_bytes());
-    for file in files {
-        match file {
-            CachedFileIndex::Lazy(spans) => {
-                out.push(0);
-                out.extend((spans.len() as u64).to_le_bytes());
-                for (name, start, end) in spans {
-                    put_bytes(&mut out, name);
-                    out.extend(start.to_le_bytes());
-                    out.extend(end.to_le_bytes());
-                }
-            }
-            CachedFileIndex::NeedsEager => out.push(1),
-        }
-    }
-    Some(out)
 }
 
 fn decode_lazy_index(bytes: &[u8]) -> Option<Vec<CachedFileIndex>> {
@@ -522,9 +1015,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
         if let Some(cached_files) = layers.cached_entry("scripted-loc", "lazy_index", 1, key, |bytes, at| {
             decode_lazy_index(&bytes[at..]).filter(|files| files.len() == paths.len())
         }) {
-            let key_names = layers.key_names()?;
             let mut names = LazyNames {
-                key_names: Some(Arc::clone(&key_names)),
                 tables: content_reader_script::current_tables(),
                 sources: vec![None; paths.len()],
                 layers: Some(layers.clone()),
@@ -535,10 +1026,14 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
                 .enumerate()
                 .filter_map(|(i, f)| matches!(f, CachedFileIndex::NeedsEager).then_some(i))
                 .collect();
+            let eager_key_names = (!eager_indices.is_empty())
+                .then(|| layers.trigger_key_names())
+                .transpose()?;
             let eager_parsed: Vec<io::Result<(usize, File, String)>> =
                 content_reader_layers::parallel::map(&eager_indices, |&idx| {
                     let bytes = paths[idx].read(layers)?;
-                    Ok((idx, read_file(&bytes, &key_names), paths[idx].to_string()))
+                    let kn = eager_key_names.as_ref().expect("loaded when eager_indices non-empty");
+                    Ok((idx, read_file(&bytes, kn), paths[idx].to_string()))
                 });
             let mut eager_map: HashMap<usize, (File, String)> = HashMap::with_capacity(eager_indices.len());
             for item in eager_parsed {
@@ -586,9 +1081,24 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
             }
             return Ok(names);
         }
+        // Carried recording pack with cold disk cache: index files lazily on demand from
+        // last to first so lookups only parse files at or after their defining file instead
+        // of parsing tens of megabytes of unrelated scripted localisation files upfront.
+        let file_count = paths.len();
+        let on_demand = Arc::new(OnDemand {
+            paths,
+            layers: layers.clone(),
+            tables: content_reader_script::current_tables(),
+            trigger_names: OnceLock::new(),
+            files: Mutex::new(vec![None; file_count]),
+        });
+        return Ok(LazyNames {
+            on_demand: Some(on_demand),
+            ..LazyNames::default()
+        });
     }
-    let key_names = layers.key_names()?;
-    let (ordered_res, witnesses) = layers.witnessed(|layers| {
+    let key_names = layers.trigger_key_names()?;
+    let (ordered_res, _witnesses) = layers.witnessed(|layers| {
         let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
             content_reader_layers::parallel::map(
                 &(0..paths.len()).collect::<Vec<_>>(),
@@ -616,32 +1126,10 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
         Ok::<_, io::Error>(ordered)
     });
     let ordered = ordered_res?;
-    if carried
-        && let Some(cache_path) = layers.cache_entry_path("scripted-loc", "lazy_index")
-    {
-        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
-        hasher.update_str("scripted_loc_lazy_index/v1");
-        hasher.update_fixed(&layers.context_digest());
-        hasher.update_u64(paths.len() as u64);
-        let key = hasher.finish();
-        let cache_entries: Vec<CachedFileIndex> = ordered
-            .iter()
-            .map(|item| match item.as_ref().expect("every file indexed").0 {
-                IndexedFile::Lazy { ref spans } => CachedFileIndex::Lazy(
-                    spans
-                        .iter()
-                        .filter_map(|(n, s, e)| Some((n.clone(), u32::try_from(*s).ok()?, u32::try_from(*e).ok()?)))
-                        .collect(),
-                ),
-                IndexedFile::Eager(_) => CachedFileIndex::NeedsEager,
-            })
-            .collect();
-        if let Some(payload) = encode_lazy_index(&cache_entries) {
-            content_reader_layers::disk_cache::write_witnessed(cache_path, 1, key, &witnesses, &payload);
-        }
-    }
+    let kn_lock = OnceLock::new();
+    let _ = kn_lock.set(Some(key_names));
     let mut names = LazyNames {
-        key_names: Some(key_names),
+        key_names: kn_lock,
         tables: content_reader_script::current_tables(),
         sources: vec![None; paths.len()],
         layers: carried.then(|| layers.clone()),

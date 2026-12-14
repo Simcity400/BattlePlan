@@ -1866,7 +1866,7 @@ impl FormedRead {
                 Ok::<(), Refusal>(())
             })?;
             if raw_packed.len() > 256 {
-                let chunk_size = raw_packed.len().div_ceil(8).max(64);
+                let chunk_size = raw_packed.len().div_ceil(12).max(64);
                 let mut chunks: Vec<Vec<(Key, u64, usize, usize)>> = Vec::with_capacity(raw_packed.len().div_ceil(chunk_size));
                 let mut rest = raw_packed;
                 while !rest.is_empty() {
@@ -1932,7 +1932,7 @@ impl FormedRead {
         let finish = crate::named::finish_of(name);
         let has_finish = finish.is_some();
         let (rows_out_plain, rows_out_arc, varying) = if ordered.len() > 64 {
-            let chunk_size = ordered.len().div_ceil(8).max(32);
+            let chunk_size = ordered.len().div_ceil(12).max(32);
             let mut chunks: Vec<Vec<FormKeyRowRaw>> = Vec::with_capacity(ordered.len().div_ceil(chunk_size));
             let mut rest = ordered;
             while !rest.is_empty() {

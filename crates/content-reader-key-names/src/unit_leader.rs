@@ -51,6 +51,29 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         Ok(Self::read_files(files(layers)?, terrain, &|_| None, names))
     }
 
+    pub fn load_detached(
+        layers: &ResolvedLayers,
+        terrain: &dyn Fn(&str) -> Option<String>,
+    ) -> io::Result<Self> {
+        let loaded_files = files(layers)?;
+        let (mut fast, had_gaps) = Self::read_files_opt(&loaded_files, terrain, &|_| None, None);
+        if !had_gaps {
+            fast.detach_sources();
+            return Ok(fast);
+        }
+        if let Ok(trig) = layers.trigger_key_names() {
+            let (mut mid, mid_gaps) = Self::read_files_opt(&loaded_files, terrain, &|_| None, Some(&trig));
+            if !mid_gaps {
+                mid.detach_sources();
+                return Ok(mid);
+            }
+        }
+        let names = layers.key_names()?;
+        let mut full = Self::read_files(loaded_files, terrain, &|_| None, names);
+        full.detach_sources();
+        Ok(full)
+    }
+
     pub fn reread(&self, terrain: &dyn Fn(&str) -> Option<String>, registry: Registry<'_>) -> Self {
         Self::read_files(self.files.clone(), terrain, registry, self.names.clone())
     }
@@ -78,18 +101,28 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
     ) -> Self {
         let files: Vec<(String, content_reader_layers::content::Bytes)> = files.into_iter()
             .map(|(path, bytes)| (path, bytes.into())).collect();
-        let mut leaders = Self {
-            names,
-            ..Self::default()
-        };
-        for (path, bytes) in &files {
+        let (mut leaders, _) = Self::read_files_opt(&files, terrain, registry, Some(&names));
+        leaders.names = names;
+        leaders.files = files;
+        leaders
+    }
+
+    fn read_files_opt(
+        files: &[(String, content_reader_layers::content::Bytes)],
+        terrain: &dyn Fn(&str) -> Option<String>,
+        registry: Registry<'_>,
+        names: Option<&content_reader_script::key_names::KeyNames>,
+    ) -> (Self, bool) {
+        let mut leaders = Self::default();
+        for (path, bytes) in files {
             leaders.traits.register(bytes, path);
         }
         let mut adjusters = BTreeMap::new();
         let mut gaps = Vec::new();
-        for (path, bytes) in &files {
-            gaps.extend(leaders.read(bytes, path, terrain, registry, &mut adjusters));
+        for (path, bytes) in files {
+            gaps.extend(leaders.read(bytes, path, terrain, registry, names, &mut adjusters));
         }
+        let had_gaps = !gaps.is_empty();
         for reason in gaps {
             for effects in leaders.traits.traits.values_mut() {
                 if !effects.unsupported.contains(&reason) {
@@ -99,8 +132,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
             leaders.skills.refuse(reason.clone());
             leaders.traits.unsupported.push(reason);
         }
-        leaders.files = files;
-        leaders
+        (leaders, had_gaps)
     }
 
     fn read(
@@ -109,6 +141,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
         path: &str,
         terrain: &dyn Fn(&str) -> Option<String>,
         registry: Registry<'_>,
+        names: Option<&content_reader_script::key_names::KeyNames>,
         adjusters: &mut BTreeMap<usize, Vec<String>>,
     ) -> Option<String> {
         let mut schema = Schema {
@@ -129,7 +162,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
             bytes,
             native::Mode::KeepMark,
             native::Top::File(Node::Top),
-            Some(&self.names),
+            names,
             &mut |node, field| schema.shape(node, field),
         );
         let Schema {

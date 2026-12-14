@@ -245,12 +245,102 @@ impl SeenCopy {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct FastHash;
+
+struct FastHasher(u64);
+
+impl std::hash::BuildHasher for FastHash {
+    type Hasher = FastHasher;
+
+    fn build_hasher(&self) -> Self::Hasher {
+        FastHasher(0)
+    }
+}
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(5).wrapping_add(u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+enum UnitSlots {
+    One((u32, u32)),
+    Two([(u32, u32); 2]),
+    Many(Vec<(u32, u32)>),
+}
+
+impl UnitSlots {
+    fn push(&mut self, item: (u32, u32)) {
+        match self {
+            Self::One(a) => *self = Self::Two([*a, item]),
+            Self::Two([a, b]) => *self = Self::Many(vec![*a, *b, item]),
+            Self::Many(list) => list.push(item),
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut((u32, u32)) -> bool) -> bool {
+        match self {
+            Self::One(a) => keep(*a),
+            Self::Two([a, b]) => match (keep(*a), keep(*b)) {
+                (true, true) => true,
+                (true, false) => {
+                    *self = Self::One(*a);
+                    true
+                }
+                (false, true) => {
+                    *self = Self::One(*b);
+                    true
+                }
+                (false, false) => false,
+            },
+            Self::Many(list) => {
+                list.retain(|&entry| keep(entry));
+                !list.is_empty()
+            }
+        }
+    }
+
+    fn sort_and_slice(&mut self) -> &[(u32, u32)] {
+        match self {
+            Self::One(a) => std::slice::from_ref(a),
+            Self::Two(pair) => {
+                if pair[0] > pair[1] {
+                    pair.swap(0, 1);
+                }
+                pair.as_slice()
+            }
+            Self::Many(list) => {
+                list.sort_unstable();
+                list.as_slice()
+            }
+        }
+    }
+
+    fn extra_bytes(&self) -> usize {
+        match self {
+            Self::One(_) | Self::Two(_) => 0,
+            Self::Many(list) => list.capacity() * 8,
+        }
+    }
+}
+
 pub struct Vision {
     content: Arc<Content>,
     pub(super) columns: Option<Columns>,
     choice: Choice,
     global: Global,
-    unit_rows: HashMap<u64, Vec<(u32, u32)>>,
+    unit_rows: HashMap<u64, UnitSlots, FastHash>,
     levels: BTreeMap<u64, i8>,
     units: Dirty64,
     lanes_dirty: bool,
@@ -338,7 +428,7 @@ impl Vision {
             columns: None,
             choice: Choice::default(),
             global: Global::unread("not composed yet"),
-            unit_rows: HashMap::new(),
+            unit_rows: HashMap::with_hasher(FastHash),
             levels: BTreeMap::new(),
             units: Dirty64::default(),
             lanes_dirty: true,
@@ -681,17 +771,22 @@ impl Vision {
             match mark {
                 Intel::Gone(key, slot) => {
                     let unit = (key >> 32) as u64;
-                    if let Some(rows) = self.unit_rows.get_mut(&unit) {
-                        rows.retain(|&(ordinal, held)| !(held == slot && ordinal == key as u32));
-                        if rows.is_empty() {
-                            self.unit_rows.remove(&unit);
-                        }
+                    if let Some(rows) = self.unit_rows.get_mut(&unit)
+                        && !rows.retain(|(ordinal, held)| !(held == slot && ordinal == key as u32))
+                    {
+                        self.unit_rows.remove(&unit);
                     }
                     self.mark_unit(unit);
                 }
                 Intel::Came(key, slot) => {
                     let unit = (key >> 32) as u64;
-                    self.unit_rows.entry(unit).or_default().push((key as u32, slot));
+                    let entry = (key as u32, slot);
+                    match self.unit_rows.entry(unit) {
+                        std::collections::hash_map::Entry::Occupied(mut occ) => occ.get_mut().push(entry),
+                        std::collections::hash_map::Entry::Vacant(vac) => {
+                            vac.insert(UnitSlots::One(entry));
+                        }
+                    }
                     self.mark_unit(unit);
                 }
                 Intel::Written(slot) => {
@@ -717,8 +812,7 @@ impl Vision {
         let columns = self.columns();
         let ours = self.global.ours;
         let level = held(mirrors, TableId::UnitIntel).and_then(|rows| {
-            let held = self.unit_rows.get_mut(&unit)?;
-            held.sort_unstable();
+            let held = self.unit_rows.get_mut(&unit)?.sort_and_slice();
             held.iter().find(|&&(_, slot)| rows.live(slot) && rows.number(columns.intel_viewer, slot).value() == Some(ours)).and_then(|&(_, slot)| rows.number(columns.intel_level, slot).value())
         });
         let old = match level {
@@ -1069,12 +1163,19 @@ impl Layer for Vision {
         if let Some(rows) = mirrors.get(TableId::UnitIntel) {
             let read_levels = self.global.failed.is_none() && held(mirrors, TableId::UnitIntel).is_some();
             let ours = self.global.ours;
-            let mut best: HashMap<u64, (u32, u32, Option<i8>)> = HashMap::new();
+            let count = rows.slots();
+            self.unit_rows.reserve(count);
+            let mut best: HashMap<u64, (u32, u32, Option<i8>), FastHash> = HashMap::with_capacity_and_hasher(if read_levels { count / 2 } else { 0 }, FastHash);
             for slot in rows.rows() {
                 let Some(key) = rows.key(slot) else { continue };
                 let unit = (key >> 32) as u64;
                 let ordinal = key as u32;
-                self.unit_rows.entry(unit).or_default().push((ordinal, slot));
+                match self.unit_rows.entry(unit) {
+                    std::collections::hash_map::Entry::Occupied(mut occ) => occ.get_mut().push((ordinal, slot)),
+                    std::collections::hash_map::Entry::Vacant(vac) => {
+                        vac.insert(UnitSlots::One((ordinal, slot)));
+                    }
+                }
                 if read_levels && rows.number(columns.intel_viewer, slot).value() == Some(ours) {
                     let level = rows.number(columns.intel_level, slot).value();
                     best.entry(unit)
@@ -1148,8 +1249,8 @@ impl Layer for Vision {
     }
 
     fn held(&self) -> usize {
-        self.unit_rows.capacity() * 40
-            + self.unit_rows.values().map(|rows| rows.capacity() * 8).sum::<usize>()
+        self.unit_rows.capacity() * (8 + std::mem::size_of::<UnitSlots>() + 1)
+            + self.unit_rows.values().map(UnitSlots::extra_bytes).sum::<usize>()
             + self.levels.len() * 24
             + self.units.bytes()
             + self.intel.capacity() * std::mem::size_of::<Intel>()

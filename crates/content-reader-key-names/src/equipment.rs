@@ -708,7 +708,25 @@ impl Database {
         let spelling = self.module(name)?;
         self.module_conditions.get(&spelling.to_ascii_lowercase())
     }
+    pub(crate) fn shared_direct_if_complete(layers: &ResolvedLayers) -> io::Result<Option<Arc<Self>>> {
+        let direct = layers.retained_recorded_product("equipment database direct", 1, &[], |layers| {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("equipment_db_direct/v1");
+            hasher.update_fixed(&layers.context_digest());
+            let key = hasher.finish();
+            let db = layers.cached_serde("equipment", "db_direct", 1, key, |layers| {
+                let db = Self::load_with_names_opt(layers, None)?;
+                Ok(db.lost.is_none().then_some(db))
+            })?;
+            Ok(db.map(Arc::new))
+        })?;
+        Ok(direct.as_ref().as_ref().map(Arc::clone))
+    }
+
     pub fn shared(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+        if let Some(db) = Self::shared_direct_if_complete(layers)? {
+            return Ok(db);
+        }
         layers
             .key_name_products()?
             .equipment_database()
@@ -721,6 +739,10 @@ impl Database {
     }
 
     pub(crate) fn load_with_names(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Self> {
+        Self::load_with_names_opt(layers, Some(names))
+    }
+
+    fn load_with_names_opt(layers: &ResolvedLayers, names: Option<&KeyNames>) -> io::Result<Self> {
         let mut database = Self::default();
         let paths = files(layers)?;
         let loaded: Vec<io::Result<(String, content_reader_layers::content::Bytes, native::Read, Reading)>> =
@@ -732,7 +754,7 @@ impl Database {
                     &bytes,
                     native::Mode::KeepMark,
                     native::Top::File(Node::Top),
-                    Some(names),
+                    names,
                     &mut |node, field| shape(node, field, &mut reading),
                 );
                 Ok((text, bytes, read, reading))
@@ -809,14 +831,14 @@ impl Database {
             Some(names),
             &mut |node, field| shape(node, field, &mut reading),
         );
-        self.read_file_with(bytes, path, names, read, reading);
+        self.read_file_with(bytes, path, Some(names), read, reading);
     }
 
     fn read_file_with(
         &mut self,
         bytes: &[u8],
         path: &str,
-        names: &KeyNames,
+        names: Option<&KeyNames>,
         mut read: native::Read,
         mut reading: Reading,
     ) {
@@ -852,7 +874,7 @@ impl Database {
                 bytes,
                 native::Mode::KeepMark,
                 native::Top::File(Node::Top),
-                Some(names),
+                names,
                 &mut |node, field| shape(node, field, &mut reading),
             );
         }

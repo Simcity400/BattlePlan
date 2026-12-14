@@ -607,6 +607,61 @@ impl States {
     }
 }
 
+pub fn read_names(layers: &ResolvedLayers) -> io::Result<BTreeMap<u32, Result<String, String>>> {
+    #[derive(Clone, Copy)]
+    enum NameNode {
+        Top,
+        State,
+    }
+    let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
+    let parsed: Vec<io::Result<Vec<(u32, Result<String, String>)>>> =
+        content_reader_layers::parallel::map(&paths, |listed| {
+            let bytes = listed.read(layers)?;
+            let read = native::read(
+                &bytes,
+                native::Mode::KeepMark,
+                native::Top::File(NameNode::Top),
+                None,
+                &mut |node, field| match node {
+                    NameNode::Top if field.keyword_is("state") => Shape::Object(NameNode::State),
+                    NameNode::Top => Shape::Skip,
+                    NameNode::State if field.keyword_is("id") || field.keyword_is("name") => {
+                        Shape::One
+                    }
+                    NameNode::State => Shape::Skip,
+                },
+            );
+            let mut out = Vec::new();
+            for item in read.items.iter().filter(|item| item.keyword_is("state")) {
+                let items = block(&item.value, "state")?;
+                let mut id = u32::MAX;
+                let mut name_key: Result<String, String> = Ok(String::new());
+                for field in items {
+                    if field.keyword_is("id") {
+                        id = scanned(&field.value).map_or(u32::MAX, |v| v as u32);
+                    } else if field.keyword_is("name") {
+                        name_key = field
+                            .value
+                            .read_str()
+                            .map(str::to_owned)
+                            .map_err(|why| format!("state name: {why}"));
+                    }
+                }
+                if (id as i32) > 0 {
+                    out.push((id, name_key));
+                }
+            }
+            Ok(out)
+        });
+    let mut map = BTreeMap::new();
+    for entries in parsed {
+        for (id, name_key) in entries? {
+            map.insert(id, name_key);
+        }
+    }
+    Ok(map)
+}
+
 pub fn read(
     layers: &ResolvedLayers,
     defines: &Defines,

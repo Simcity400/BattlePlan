@@ -351,12 +351,12 @@ enum Node {
     Pool,
 }
 
-fn document(bytes: &[u8], names: &Names, key_names: &KeyNames) -> io::Result<Vec<Item>> {
+fn document(bytes: &[u8], names: &Names, key_names: Option<&KeyNames>) -> io::Result<Vec<Item>> {
     let read = native::read(
         bytes,
         native::Mode::SkipMark,
         native::Top::File(Node::File),
-        Some(key_names),
+        key_names,
         &mut |node, field| match node {
             Node::File => match names.bucket(&field.key.text, field.keyword_is("default")) {
                 Some(_) => Shape::Object(Node::Bucket),
@@ -414,13 +414,32 @@ impl Content {
         }
         let cached = layers.cached_serde("equipment_graphics", "pools", 1, hasher.finish(), |layers| {
             let mut content = Self::default();
-            let key_names = layers.key_names()?;
             let paths = layers.directory_files("gfx/interface/equipmentdesigner/graphic_db", ".txt")?;
-            let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
-                let bytes = path.read_uncovered(layers)?;
-                document(&bytes, names, &key_names)
-                    .map_err(|error| invalid(format!("{path}: {error}")))
-            });
+            let first: Vec<io::Result<Result<Vec<Item>, content_reader_layers::content::Bytes>>> =
+                content_reader_layers::parallel::map(&paths, |path| {
+                    let bytes = path.read_uncovered(layers)?;
+                    match document(&bytes, names, None) {
+                        Ok(items) => Ok(Ok(items)),
+                        Err(_) => Ok(Err(bytes)),
+                    }
+                });
+            let mut key_names = None;
+            let mut parsed: Vec<io::Result<Vec<Item>>> = Vec::with_capacity(paths.len());
+            for (path, item) in paths.iter().zip(first) {
+                match item? {
+                    Ok(items) => parsed.push(Ok(items)),
+                    Err(bytes) => {
+                        let kn = match &key_names {
+                            Some(kn) => kn,
+                            None => key_names.insert(layers.key_names()?),
+                        };
+                        parsed.push(
+                            document(&bytes, names, Some(kn))
+                                .map_err(|error| invalid(format!("{path}: {error}"))),
+                        );
+                    }
+                }
+            }
             for (path, items) in paths.iter().zip(parsed) {
                 content
                     .read_document(&items?, names, &path.text())
@@ -449,7 +468,7 @@ impl Content {
             ..KeyNames::default()
         };
         for text in texts {
-            content.read_document(&document(text, names, &key_names)?, names, "fixture")?;
+            content.read_document(&document(text, names, Some(&key_names))?, names, "fixture")?;
         }
         Ok(content)
     }

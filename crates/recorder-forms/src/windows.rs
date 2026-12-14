@@ -319,7 +319,8 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     let chunks = piece_chunks(&pieces(births, 0, u64::MAX), true);
     let mut matched: Vec<(u64, usize, RunId, u64)> = Vec::new();
     let mut rank = 0u64;
-    'scan: for wave in chunks.chunks(WAVE_CHUNKS) {
+    let wave_size = if known.is_none() && ask.limit == u32::MAX { chunks.len().max(1) } else { WAVE_CHUNKS };
+    'scan: for wave in chunks.chunks(wave_size) {
         if known.is_some_and(|_| rank >= wanted.end) {
             break;
         }
@@ -373,15 +374,47 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             let mut answers = batch.run(None);
             slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
         };
-        for &(r, stretch_idx, run, row_id) in &matched {
-            let pos = stretches.binary_search_by_key(&stretch_idx, |&(s, _)| s).map_err(|_| damaged(form.name, "a matched row outside stretch groups"))?;
-            let held = logs.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside stretch logs"))?;
-            let at_row = held
-                .rows
-                .binary_search_by_key(&row_id, |row| row.row)
-                .map_err(|_| damaged(form.name, "a matched row missing from its log rows"))?;
-            let (row, cells) = held.row(at_row).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-            ranked.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
+        if matched.len() >= 128 {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).min(matched.len());
+            let chunk = matched.len().div_ceil(threads);
+            let stretches_ref = &stretches;
+            let logs_ref = &logs;
+            let parts: Vec<Result<Vec<(u64, RunId, u64, Occurrence)>, Refusal>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = matched
+                    .chunks(chunk)
+                    .map(|slice| {
+                        scope.spawn(move || {
+                            let mut out = Vec::with_capacity(slice.len());
+                            for &(r, stretch_idx, run, row_id) in slice {
+                                let pos = stretches_ref.binary_search_by_key(&stretch_idx, |&(s, _)| s).map_err(|_| damaged(form.name, "a matched row outside stretch groups"))?;
+                                let held = logs_ref.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside stretch logs"))?;
+                                let at_row = held
+                                    .rows
+                                    .binary_search_by_key(&row_id, |row| row.row)
+                                    .map_err(|_| damaged(form.name, "a matched row missing from its log rows"))?;
+                                let (row, cells) = held.row(at_row).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                                out.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
+                            }
+                            Ok(out)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().expect("filtered occurrence worker panicked")).collect()
+            });
+            for part in parts {
+                ranked.extend(part?);
+            }
+        } else {
+            for &(r, stretch_idx, run, row_id) in &matched {
+                let pos = stretches.binary_search_by_key(&stretch_idx, |&(s, _)| s).map_err(|_| damaged(form.name, "a matched row outside stretch groups"))?;
+                let held = logs.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside stretch logs"))?;
+                let at_row = held
+                    .rows
+                    .binary_search_by_key(&row_id, |row| row.row)
+                    .map_err(|_| damaged(form.name, "a matched row missing from its log rows"))?;
+                let (row, cells) = held.row(at_row).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                ranked.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
+            }
         }
     }
     let mut found: Vec<(u64, RunId, u64, Occurrence)> = ranked.into_iter().map(|(rank, run, row, occurrence)| (total - 1 - rank, run, row, occurrence)).collect();
@@ -837,6 +870,9 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
         }
         let index = TableId::Form(form.index);
         let children_table = TableId::Form(form.children);
+        if hour - prev.hour > 1000 && form.numbering.is_none() {
+            return page_fresh(reader, line, generation, form, hour, ask, include_children, prev.tally.as_ref());
+        }
         let exact_amended = reader.log_amended_rows(line, index, (prev.hour + 1)..=hour);
         let mut patch_rows: Vec<(RunId, u64)> = Vec::new();
         let idx_am = match exact_amended {
@@ -845,8 +881,9 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 let key_field = form.key_at.map(|k| FIRST_CELL + k);
                 let tracks_key = form.numbering.is_some() || form.named.as_ref().is_some_and(|(naming, ..)| naming.hides.is_some());
                 let mut semantic_changed: Vec<(RunId, u64, bool, bool)> = Vec::new();
+                let mut seen_patch: std::collections::HashSet<(RunId, u64)> = std::collections::HashSet::with_capacity(list.len());
                 for &(run, row, field) in list {
-                    if !patch_rows.contains(&(run, row)) {
+                    if seen_patch.insert((run, row)) {
                         patch_rows.push((run, row));
                     }
                     let check_filter = ask.filter.is_some() && field == INDEX;
@@ -1006,7 +1043,9 @@ pub fn page_with_cursor_shallow(reader: &Reader, line: &Line, generation: &Gener
                 let recording::Carried::Log { rows: births } = births_carried.body else { return Err(damaged(form.name, "a log form read back as a table")) };
                 let new_gaps = dark_runs(form.name, &delta_standings, &reader.loads(line))?;
                 let new_child_stretches: Vec<(Stretch, Range<u64>)> = child_births.map_or_else(Vec::new, |births| births.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end).collect());
-                if let Some(added) = births_extend(&prev.births, &births) {
+                if let Some(added) = births_extend(&prev.births, &births)
+                    && (piece_row_count(&added) <= 512 || form.numbering.is_some())
+                {
                     let mut gaps = prev.gaps.clone();
                     for run in new_gaps {
                         match gaps.last_mut() {

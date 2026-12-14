@@ -331,6 +331,7 @@ pub struct Decoded {
     province_regions: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<BTreeMap<u32, Result<u32, String>>>,
     province_terrains: Loaded<BTreeMap<u32, Result<String, String>>>,
+    state_names: Loaded<BTreeMap<u32, Result<String, String>>>,
 }
 
 impl Decoded {
@@ -372,6 +373,7 @@ impl Decoded {
             || self.province_regions.get().is_some()
             || self.province_states.get().is_some()
             || self.province_terrains.get().is_some()
+            || self.state_names.get().is_some()
     }
 
     pub fn agency_upgrades(&self, from: &dyn Holder) -> Result<Vec<dataset::definitions::AgencyUpgradeBranch>, String> {
@@ -523,11 +525,7 @@ impl Decoded {
             let layers = from.layers()?;
             let terrain = self.terrains(from).ok();
             let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
-            scripted(from, || Leaders::<String>::load(&layers, &terrain))?
-                .map(|mut leaders| {
-                    leaders.detach_sources();
-                    leaders
-                })
+            scripted(from, || Leaders::<String>::load_detached(&layers, &terrain))?
                 .map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
         })
     }
@@ -559,7 +557,7 @@ impl Decoded {
     pub fn sprites(&self, from: &dyn Holder) -> Result<&SpriteSet, String> {
         loaded(from, &self.sprites, || {
             let layers = from.layers()?;
-            scoped(from, || content_reader_gfx::gfx::read(&layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
+            scoped(from, || content_reader_gfx::gfx::read_lazy(&layers)).map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
         })
     }
 
@@ -1260,8 +1258,25 @@ impl Decoded {
         Ok(terrain.category(name.as_bytes()).map(|at| Terrain { minimum_seazone_dominance: terrain.categories[at].minimum_seazone_dominance }))
     }
 
+    fn state_names(&self, from: &dyn Holder) -> Result<&BTreeMap<u32, Result<String, String>>, String> {
+        loaded(from, &self.state_names, || {
+            let layers = from.layers()?;
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("state_names/v1");
+            hasher.update_fixed(&layers.context_digest());
+            let key = hasher.finish();
+            let cached = layers.cached_serde("states", "state_names", 1, key, |layers| {
+                content_reader_states::states::read_names(layers)
+            });
+            cached.map_err(|error| format!("The recording's state definitions are unreadable: {error}"))
+        })
+    }
+
     pub fn state(&self, from: &dyn Holder, id: u32) -> Result<Option<State>, String> {
-        Ok(self.states(from)?.get(id).map(|state| State { name_key: state.name_key.clone() }))
+        if let Some(Ok(states)) = self.states.get() {
+            return Ok(states.get(id).map(|state| State { name_key: state.name_key.clone() }));
+        }
+        Ok(self.state_names(from)?.get(&id).map(|name_key| State { name_key: name_key.clone() }))
     }
 
     pub fn building(&self, from: &dyn Holder, token: &str) -> Result<Option<Building>, String> {

@@ -83,12 +83,21 @@ impl ScriptedTriggers {
         bytes: &[u8],
         names: &KeyNames,
     ) -> native::Read {
-        let mut shaper = crate::trigger_grammar::Shaper::new(Some(names));
-        native::read(
+        Self::parse_bodies_for_known_opt(known, bytes, Some(names)).0
+    }
+
+    pub fn parse_bodies_for_known_opt(
+        known: &std::collections::BTreeSet<Vec<u8>>,
+        bytes: &[u8],
+        names: Option<&KeyNames>,
+    ) -> (native::Read, bool) {
+        let mut shaper = crate::trigger_grammar::Shaper::new(names);
+        let mut needs_names = false;
+        let read = native::read(
             bytes,
             native::Mode::KeepMark,
             native::Top::File(Node::Top),
-            Some(names),
+            names,
             &mut |node, field| match node {
                 Node::Top
                     if known.contains(&c_string(&field.key.text).to_ascii_lowercase()) =>
@@ -96,9 +105,15 @@ impl ScriptedTriggers {
                     Shape::Body(Node::Trigger)
                 }
                 Node::Top => Shape::One,
-                node => shaper.shape(node, field),
+                node => {
+                    if names.is_none() && shaper.needs_names(node, field) {
+                        needs_names = true;
+                    }
+                    shaper.shape(node, field)
+                }
             },
-        )
+        );
+        (read, needs_names)
     }
 
     pub fn apply_bodies(&mut self, path: &str, read: native::Read, tooltip_bindings: bool) {

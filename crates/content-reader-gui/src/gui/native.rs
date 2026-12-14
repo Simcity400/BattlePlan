@@ -1786,31 +1786,167 @@ fn contains_ascii_icase(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
+fn scan_gui_names_lower(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let len = bytes.len();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0;
+    while i < len {
+        let b = bytes[i];
+        if b == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < len {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if c == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if (b == b'n' || b == b'N')
+            && i + 4 <= len
+            && (i == 0 || !is_ident(bytes[i - 1]))
+            && (bytes[i + 1] == b'a' || bytes[i + 1] == b'A')
+            && (bytes[i + 2] == b'm' || bytes[i + 2] == b'M')
+            && (bytes[i + 3] == b'e' || bytes[i + 3] == b'E')
+            && (i + 4 == len || !is_ident(bytes[i + 4]))
+        {
+            let mut j = i + 4;
+            while j < len && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            if j < len && bytes[j] == b'=' {
+                j += 1;
+                while j < len && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                    j += 1;
+                }
+                if j < len {
+                    if bytes[j] == b'"' {
+                        let start = j + 1;
+                        j = start;
+                        while j < len {
+                            let c = bytes[j];
+                            if c == b'\\' && j + 1 < len {
+                                j += 2;
+                                continue;
+                            }
+                            if c == b'"' {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        if j > start {
+                            out.push(bytes[start..j].to_ascii_lowercase());
+                        }
+                        if j < len && bytes[j] == b'"' {
+                            j += 1;
+                        }
+                        i = j;
+                        continue;
+                    } else {
+                        let start = j;
+                        while j < len && !matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n' | b'#' | b'{' | b'}' | b'=') {
+                            j += 1;
+                        }
+                        if j > start {
+                            out.push(bytes[start..j].to_ascii_lowercase());
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GuiNameIndex {
+    paths: Vec<Vec<u8>>,
+    by_name: std::collections::BTreeMap<Vec<u8>, Vec<u16>>,
+}
+
+fn gui_name_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiNameIndex>> {
+    layers.product("gui name index", 1, &[], |layers| {
+        let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+        hasher.update_str("gui_name_index/v1");
+        hasher.update_fixed(&layers.context_digest());
+        let key = hasher.finish();
+        layers.cached_serde("gui", "name_index", 1, key, |layers| {
+            let listed = layers.listed_layer_paths(b"interface/")?;
+            let paths: Vec<Vec<u8>> =
+                content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
+                    .into_iter()
+                    .filter(|path| path != LOAD_SCREEN.as_bytes())
+                    .collect();
+            let scanned: Vec<io::Result<Vec<Vec<u8>>>> = content_reader_layers::parallel::map(&paths, |path| {
+                let bytes = layers.read_path(path)?;
+                Ok(scan_gui_names_lower(&bytes))
+            });
+            let mut by_name: std::collections::BTreeMap<Vec<u8>, Vec<u16>> = std::collections::BTreeMap::new();
+            for (idx, names) in scanned.into_iter().enumerate() {
+                let Ok(file_idx) = u16::try_from(idx) else { break };
+                for name in names? {
+                    by_name.entry(name).or_default().push(file_idx);
+                }
+            }
+            Ok(GuiNameIndex { paths, by_name })
+        })
+    })
+}
+
 pub fn read_window_layers(layers: &ResolvedLayers, window: &str) -> io::Result<Guis> {
     let mut context = Context::new();
     let mut files: Vec<(String, Gui)> = Vec::new();
     let needle = window.as_bytes();
-    let listed = layers.listed_layer_paths(b"interface/")?;
     let label = |path: &[u8]| String::from_utf8_lossy(path).into_owned();
     if let Some(bytes) = content_reader_layers::content::open_request(layers, LOAD_SCREEN.as_bytes())?
         && contains_ascii_icase(&bytes, needle)
     {
         files.push((LOAD_SCREEN.to_owned(), context.read(&bytes)));
     }
-    let paths: Vec<Vec<u8>> =
-        content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
-            .into_iter()
-            .filter(|path| path != LOAD_SCREEN.as_bytes())
-            .collect();
-    let texts = layers
-        .read_paths(&paths)
-        .into_iter()
-        .collect::<io::Result<Vec<_>>>()?;
-    let (matched_paths, matched_texts): (Vec<_>, Vec<_>) = paths
-        .into_iter()
-        .zip(texts)
-        .filter(|(_, bytes)| contains_ascii_icase(bytes, needle))
-        .unzip();
+    let index = gui_name_index(layers)?;
+    let lower = window.as_bytes().to_ascii_lowercase();
+    let (matched_paths, matched_texts): (Vec<Vec<u8>>, Vec<content_reader_layers::content::Bytes>) =
+        if let Some(indices) = index.by_name.get(&lower) {
+            let cand_paths: Vec<Vec<u8>> = indices
+                .iter()
+                .filter_map(|&idx| index.paths.get(usize::from(idx)).cloned())
+                .collect();
+            let texts = layers
+                .read_paths(&cand_paths)
+                .into_iter()
+                .collect::<io::Result<Vec<_>>>()?;
+            (cand_paths, texts)
+        } else {
+            let texts = layers
+                .read_paths(&index.paths)
+                .into_iter()
+                .collect::<io::Result<Vec<_>>>()?;
+            index
+                .paths
+                .iter()
+                .cloned()
+                .zip(texts)
+                .filter(|(_, bytes)| contains_ascii_icase(bytes, needle))
+                .unzip()
+        };
     if !matched_paths.is_empty() {
         for (path, gui) in matched_paths.iter().zip(context.read_all(&matched_texts)) {
             files.push((label(path), gui));

@@ -201,10 +201,16 @@ impl LazyScriptedTriggers {
                 if let Some(hit) = cached_in_file {
                     Some(hit)
                 } else {
-                    let key_names = layers.key_names()?;
                     let path = &self.body_paths[file_idx];
                     let known: BTreeSet<Vec<u8>> = file_names.keys().cloned().collect();
-                    let read = ScriptedTriggers::parse_bodies_for_known(&known, &bytes, &key_names);
+                    let (fast_read, needs_names) =
+                        ScriptedTriggers::parse_bodies_for_known_opt(&known, &bytes, None);
+                    let read = if needs_names || fast_read.unsettled.is_some() {
+                        let key_names = layers.trigger_key_names()?;
+                        ScriptedTriggers::parse_bodies_for_known(&known, &bytes, &key_names)
+                    } else {
+                        fast_read
+                    };
                     let mut mini = ScriptedTriggers::default();
                     for (kf, orig) in file_names {
                         let name = if kf == folded {

@@ -143,7 +143,12 @@ pub fn write_witnessed(path: PathBuf, version: u32, key: Digest, witnesses: &Wit
     }
 }
 
-pub(crate) fn read_witnessed(path: &Path, version: u32, key: Digest) -> Option<(Witnesses, std::sync::Arc<Vec<u8>>, usize)> {
+pub(crate) fn read_witnessed(
+    path: &Path,
+    version: u32,
+    key: Digest,
+    want_witnesses: bool,
+) -> Option<(Witnesses, std::sync::Arc<Vec<u8>>, usize)> {
     let mut bytes = fs::read(path).ok()?;
     if bytes.len() < HEADER_LEN || bytes[0..8] != WITNESSED_MAGIC {
         return None;
@@ -151,7 +156,12 @@ pub(crate) fn read_witnessed(path: &Path, version: u32, key: Digest) -> Option<(
     bytes[..8].copy_from_slice(&MAGIC);
     let body = verify_frame(&bytes, version, key)?;
     let length = usize::try_from(u32::from_le_bytes(body.get(..4)?.try_into().ok()?)).ok()?;
-    let witnesses = rmp_serde::from_slice(body.get(4..4 + length)?).ok()?;
+    let witness_slice = body.get(4..4 + length)?;
+    let witnesses = if want_witnesses {
+        rmp_serde::from_slice(witness_slice).ok()?
+    } else {
+        Witnesses::default()
+    };
     let offset = HEADER_LEN + 4 + length;
     Some((witnesses, std::sync::Arc::new(bytes), offset))
 }
