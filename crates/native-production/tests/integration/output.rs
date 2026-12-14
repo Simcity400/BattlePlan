@@ -1794,7 +1794,7 @@ fn equipment_losses_after_a_load_at_the_parents_last_hour_say_they_may_miss_what
     let paused = format!("Anything in the hour of the load on {}, or done while the game was paused there, was not recorded", widget_data::date::format_day(4));
     let state = next.shown();
     let whole = state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
-    let both = format!("{paused}. An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(0));
+    let both = format!("{paused}. An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(0));
     assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == both), "the drain the collector could not count at the load and at the attach before it are both named, though each run's coverage starts again: {whole:?}");
 }
 
@@ -1822,7 +1822,7 @@ fn equipment_losses_handed_the_parents_reading_of_the_load_hour_count_it_and_may
     let paused = format!("Anything done while the game was paused at the load on {} was not recorded", widget_data::date::format_day(4));
     let state = next.shown();
     let whole = state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
-    let both = format!("{paused}. An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(0));
+    let both = format!("{paused}. An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(0));
     assert!(matches!(&whole, Value::Partial { reason, .. } if reason.as_str() == both), "the drain the collector could not count at the load and at the attach before it are both named, though each run's coverage starts again: {whole:?}");
 }
 
@@ -1831,7 +1831,7 @@ fn equipment_losses_carry_across_a_load() {
     let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
     let whole = |state: &State| state.table.cell(state.table.position(&RowKey::new("KQA#0")).expect("the country's row"), state.table.column(dataset::parts::VALUE).unwrap()).value().cloned().unwrap();
     let carried = dataset_fixtures::states(&loaded_losses(false), Registration::Chain(&losses::DATASET), &instance);
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(5));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(5));
     let lower = |raw: i128, why: &str| Value::partial(Fixed::new(raw, 5).unwrap(), Reason::new(why).unwrap(), Bound::AtLeast);
     assert_eq!([4, 9].map(|hour| whole(&carried[&hour])), [Value::known(Fixed::new(5_100_000, 5).unwrap()), lower(10_200_000, &in_part)], "the recorder counts losses again from zero after a load, and its ship tally starts again too; the branch's losses so far are carried on, at least, since a run that starts the hour after its parent's last missed that hour's update");
 
@@ -1872,7 +1872,7 @@ fn the_produced_total_carries_across_a_load() {
     let reg = Registration::Stream(&produced::DATASET);
     let whole = produced::key_of(0, produced::WHOLE);
     let carried = dataset_fixtures::series(&loaded_production(false), reg, &produced_instance("units", "without", "total"));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(5));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(5));
     assert_eq!(
         [4, 9].map(|hour| carried.at(hour, whole)),
         [amount(50), Held::AtLeast(100 * produced::UNIT_SCALE, Arc::from(first_hour.as_str()))],
@@ -1917,7 +1917,7 @@ fn produced_types_carry_across_a_load() {
     let units = |state: &State, row: &str| state.table.position(&RowKey::from(row)).map(|at| state.table.cell(at, state.table.column(produced_types::UNITS.key).unwrap()).clone());
     let carried = dataset_fixtures::states(&loaded_types(false), reg, &instance);
     let whole = |units: i64| Some(Cell::Value(Value::known(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap())));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(5));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(5));
     let bound = |units: i64, why: &str| Some(Cell::Value(Value::partial(Fixed::new(i128::from(units * produced::UNIT_SCALE), 5).unwrap(), dataset::rows::reason(why), Bound::AtLeast)));
     assert_eq!(
         [4, 9].map(|hour| units(&carried[&hour], "t#41")),

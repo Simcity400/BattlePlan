@@ -317,7 +317,7 @@ fn plain_destruction_reason(text: &str) -> String {
             other => other,
         }
     }
-    let whole = text.replace(EquipmentLossCoverageRow::DRAIN_TRUNCATED, "Equipment losses were read only in part and not recorded in this part of the recording");
+    let whole = text.replace(EquipmentLossCoverageRow::DRAIN_TRUNCATED, "Equipment losses were only partly recorded, so this part of the recording does not hold them");
     whole.split("; ").map(translate).collect::<Vec<_>>().join("; ")
 }
 

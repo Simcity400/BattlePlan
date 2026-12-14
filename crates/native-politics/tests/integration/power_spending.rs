@@ -933,7 +933,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
     let h7 = &by_hour[&7];
     assert_eq!(h7.missing, None);
     let before_gap = cell(h7, "QRR#0", VALUE).value().and_then(Value::measured).expect("the spending counted before the gap");
-    let in_part = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(6));
+    let in_part = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(6));
     assert!(matches!(cell(h7, "QRR#0", VALUE), Cell::Value(Value::Partial { reason, bound: Bound::AtLeast, .. }) if reason.as_str().ends_with(&in_part)), "a hole names the hour it could not count: {:?}", cell(h7, "QRR#0", VALUE));
 
     let h8 = &by_hour[&8];

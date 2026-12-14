@@ -478,7 +478,7 @@ fn a_production_lines_output_carries_across_a_load() {
     let row_a = format!("KQA#0/{LINE_A}");
     let row_b = format!("KQA#0/{LINE_B}");
     assert_eq!(cell(&by_hour[&2], &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(3));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(3));
     assert_eq!(
         cell(&by_hour[&5], &row_a, lines::PRODUCED.key),
         &Cell::Value(Value::partial(Fixed::from(470), dataset::rows::reason(&first_hour), Bound::AtLeast)),

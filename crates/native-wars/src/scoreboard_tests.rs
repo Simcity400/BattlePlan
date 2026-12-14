@@ -228,7 +228,7 @@ fn the_scoreboard_s_equipment_produced_carries_across_a_load() {
     let produced = |campaign: Campaign, hour: i32| cell(&dataset_fixtures::states(&campaign, registration, &defaults(registration))[&hour], "KQA#0", "produced").cloned();
     let at_least = |total: i64, why: &str| Some(Cell::Value(Value::partial(Fixed::from(total), dataset::rows::reason(why), widget_data::Bound::AtLeast)));
     let day = widget_data::date::format_day;
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", day(5));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", day(5));
     assert_eq!(
         [4, 9].map(|hour| produced(loaded(false), hour)),
         [Some(known(50)), at_least(100, &first_hour)],

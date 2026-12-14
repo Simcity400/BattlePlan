@@ -512,7 +512,7 @@ fn a_months_spending_carries_across_an_adjacent_load() {
     let jan = month_index(0);
     let key = |part| part_key(0, part);
     let running = dataset_fixtures::series(&campaign, Registration::Stream(&DATASET), &instance("dockyards"));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(10));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(10));
     assert_eq!(running.at(19, key(NEW)), Held::AtLeast(20_000, Arc::from(first_hour.as_str())), "the month so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows");
     assert_eq!(running.at(19, key(REFIT)), Held::AtLeast(5_000, Arc::from(first_hour.as_str())), "a part only the earlier run spent on keeps its spending, as the same lower bound");
     assert_eq!(running.at(19, key(REPAIR)), Held::Value(200_000), "repairs, summed from the rate the run reads again, miss nothing");

@@ -546,7 +546,7 @@ fn spending_construction_and_repairs_carry_their_totals_across_a_load() {
     let carried = loaded_campaign(false);
     let military = scope(&carried, "military");
     assert_eq!(value(&military[&5], "KRR#0/land/t7/v1001"), &ic(600_000), "before the load the run's own total");
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(6));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(6));
     let lower = |units: i64, why: &str| Value::partial(Fixed::from_i64(units, 5).unwrap(), dataset::rows::reason(why), Bound::AtLeast);
     assert_eq!(value(&military[&9], "KRR#0/land/t7/v1001"), &lower(640_000, &first_hour), "the branch's total so far is carried on, and a run that starts the hour after its parent's last misses the update its first read follows");
     assert_eq!(value(&military[&9], "KRR#0"), &lower(640_000, &first_hour));

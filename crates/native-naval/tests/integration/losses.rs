@@ -764,7 +764,7 @@ fn run_row(kind: u8, from: i32) -> NavalLossTotalRow {
 fn naval_losses_and_ship_classes_carry_across_a_load() {
     let carried = loaded_campaign(false);
     let losses = states(&carried, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
-    let first_hour = format!("An hour on {} was read only in part, so anything in it may not be counted", widget_data::date::format_day(5));
+    let first_hour = format!("An hour on {} was only partly recorded, so anything in it may not be counted", widget_data::date::format_day(5));
     assert_eq!(
         [4, 9].map(|hour| cell(&losses[&hour], "KRR#0", "lost:ships").clone()),
         [count(4), at_least(8, &first_hour)],
