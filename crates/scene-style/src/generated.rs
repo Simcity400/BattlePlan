@@ -3463,7 +3463,6 @@ pub struct TableStyle {
     pub share_track_width: f32,
     pub share_figure_slot: f32,
     pub two_way_slot: f32,
-    pub two_way_bar_height: f32,
     pub track_width: f32,
     pub track_min_width: f32,
     pub track_height: f32,
@@ -3605,7 +3604,6 @@ impl TableStyle {
         share_track_width: 56.0,
         share_figure_slot: 52.0,
         two_way_slot: 72.0,
-        two_way_bar_height: 12.0,
         track_width: 56.0,
         track_min_width: 24.0,
         track_height: 4.0,
@@ -3747,7 +3745,6 @@ impl TableStyle {
             share_track_width: scale.px(d.share_track_width),
             share_figure_slot: scale.px(d.share_figure_slot),
             two_way_slot: scale.px(d.two_way_slot),
-            two_way_bar_height: scale.px(d.two_way_bar_height),
             track_width: scale.px(d.track_width),
             track_min_width: scale.px(d.track_min_width),
             track_height: scale.px(d.track_height),
@@ -3821,7 +3818,7 @@ impl TableStyle {
     }
 
     pub(crate) fn read(r: &crate::live::Reader) -> Result<Self, String> {
-        let t = r.family("table", &["rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarMinWidth", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "twoWayBarHeight", "trackWidth", "trackMinWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarMark", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
+        let t = r.family("table", &["rowHeight", "columnHeadHeight", "subjectHeadHeight", "subjectArtW", "subjectArtH", "subjectGap", "subjectNameFont", "subjectSubFont", "subjectMarkFont", "subjectLinesCount", "actionGap", "headToolSize", "headToolBand", "cellPadX", "flagW", "flagH", "flagGap", "nameFont", "figureFont", "headFont", "divider", "headRule", "hoverBand", "selectedBand", "selectedEdge", "behindBarHeight", "behindBarMaxWidth", "behindBarMinWidth", "behindBarRadius", "partialTabW", "partialTabH", "enter", "exit", "mediaRowHeight", "mediaArtW", "mediaArtH", "subFont", "childRowHeight", "groupHeadHeight", "gapRowHeight", "markerRowHeight", "liveEndGap", "rowMarginX", "sortArrowWidth", "chevronSize", "textMinWidth", "textMaxWidth", "slimWidth", "growMaxWidth", "columnMinWidth", "columnMaxWidth", "textWidth", "wideWidth", "actionWidth", "actionHeight", "actionPadX", "markWidth", "markArt", "dateWidth", "dateMinWidth", "statusWidth", "statusDot", "statusGap", "winRateWidth", "skillWidth", "shareTrackWidth", "shareFigureSlot", "twoWaySlot", "trackWidth", "trackMinWidth", "trackHeight", "barGap", "shadedHeight", "shadedMinOpacity", "shadedSpanOpacity", "pairBarHeight", "pairBarGap", "splitGap", "treeIndent", "iconSize", "iconGap", "flagsGap", "overscanRowsCount", "paneGutter", "paneTitleHeight", "glyphSize", "rankFont", "rankInk", "groupFont", "noteFont", "missingFont", "missingInk", "primaryInk", "secondaryInk", "tertiaryInk", "accentInk", "positiveInk", "negativeInk", "warningInk", "accentMark", "positiveMark", "negativeMark", "measureMark", "behindBarMark", "tertiaryMark", "chevronMark", "controlBand", "controlHoverBand", "actionInk", "figureSampleCount", "trackGround", "axisRule", "skeletonGround", "showBehindBars", "showDividers", "showHeadRule", "showRankCues", "feedArtW", "feedArtH", "feedArtCompressedW", "feedArtCompressedH", "feedRowPadY", "feedDayWidth", "feedChosenMinWidth", "feedDayGap", "feedPartGap", "feedTick", "feedLeadChevron", "feedTargetWideCount", "feedTargetNarrowCount", "feedWideMin", "feedMediumMin", "feedCompressedMin", "feedCardYearMin", "feedChosenRatio", "feedTitleFont", "feedDayFont"])?;
         Ok(Self {
             row_height: t.density("rowHeight")?,
             column_head_height: t.real("columnHeadHeight")?,
@@ -3891,7 +3888,6 @@ impl TableStyle {
             share_track_width: t.real("shareTrackWidth")?,
             share_figure_slot: t.real("shareFigureSlot")?,
             two_way_slot: t.real("twoWaySlot")?,
-            two_way_bar_height: t.real("twoWayBarHeight")?,
             track_width: t.real("trackWidth")?,
             track_min_width: t.real("trackMinWidth")?,
             track_height: t.real("trackHeight")?,
