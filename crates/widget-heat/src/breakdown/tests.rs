@@ -639,6 +639,22 @@ fn a_card_leaves_out_the_share_its_row_draws_and_keeps_a_share_over_another_whol
     let said: Vec<(String, String)> = tip.lines().iter().map(|r| (r.label.clone(), r.value.printed().0)).collect();
     assert!(!said.iter().any(|(label, _)| label == crate::breakdown::facts::SHARE_OF_TOTAL), "the card does not repeat the share of the whole its row draws: {said:?}");
     assert!(said.contains(&("Share Of Land".to_owned(), "60%".to_owned())), "and keeps its share of its parent, which no row draws: {said:?}");
+
+    let mut b = BreakdownBuilder::new(10, Form::Parts, "Lost", Format::Integer);
+    b.title("Equipment Losses").unit("Units").whole(known(1000));
+    b.part("all", plain("All Branches"), known(1000));
+    b.child("all", "armor", plain("Armored"), known(800));
+    b.child(&child_key("all", "armor"), "heavy", plain("Heavy"), known(600));
+    b.child(&child_key("all", "armor"), "light", plain("Light"), known(200));
+    b.child("all", "infantry", plain("Infantry"), known(200));
+    let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
+    let l = p.layout().unwrap();
+    assert!(!l.level.skipped.is_empty(), "a lone top part is skipped, so the level's whole is that part");
+    let light = child_key(&child_key("all", "armor"), "light");
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), l, &row(&light)).unwrap();
+    let said: Vec<(String, String)> = tip.lines().iter().map(|r| (r.label.clone(), r.value.printed().0)).collect();
+    assert!(!said.iter().any(|(label, _)| label == crate::breakdown::facts::SHARE_OF_TOTAL), "a level whose whole is the total draws the share of the total: {said:?}");
+    assert!(said.contains(&("Share Of Armored".to_owned(), "25%".to_owned())), "{said:?}");
 }
 
 #[test]

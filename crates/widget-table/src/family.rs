@@ -535,7 +535,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let tips = cell.tip_rows(focus, &title, whole && unit.is_none()).into_iter().map(|tip| tip.unit(unit)).filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
         listed.extend(tips.map(|tip| {
             let part = shown_whole && matches!(tip.value, TipValue::Partial { .. });
-            tip.seen(part).about(fact.clone())
+            tip.seen(part)
         }));
     }
     rows.extend(listed.into_iter().map(|row| {

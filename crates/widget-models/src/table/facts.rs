@@ -534,6 +534,7 @@ impl CellFacts<'_> {
         let row = |i: &Item<'_>| said(i).then(|| i.row());
         let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row() });
         let mut rows = Vec::new();
+        let mut tips = Vec::new();
         match &self.shape {
             Shape::Blank | Shape::Mark(_) | Shape::Action(_) => {}
             Shape::Figure(f) => {
@@ -549,7 +550,7 @@ impl CellFacts<'_> {
                     None => rows.extend(row(&f.value).map(tone)),
                 }
                 rows.extend(f.note.as_ref().and_then(note));
-                rows.extend(self.tips.iter().map(tip_line));
+                tips.extend(self.tips.iter().map(tip_line));
             }
             Shape::Text { value, note: n, .. } => {
                 let t = value.text();
@@ -573,7 +574,8 @@ impl CellFacts<'_> {
             Shape::WinRate { won, lost, rate } => rows.extend([row(won), row(lost), row(rate).map(tone)].into_iter().flatten()),
             Shape::Pair { a, b, .. } => rows.extend([row(a), row(b)].into_iter().flatten()),
         }
-        rows
+        let fact = column_fact(self.key);
+        rows.into_iter().map(|row| row.about(fact.clone())).chain(tips).collect()
     }
 }
 

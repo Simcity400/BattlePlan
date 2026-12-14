@@ -334,15 +334,16 @@ fn share_of(over: impl Into<std::sync::Arc<str>>) -> widget_core::tooltip::Of {
     widget_core::tooltip::Of::field(FACT_SHARE).part(over)
 }
 
-fn over_level(layout: &BreakdownLayout) -> std::sync::Arc<str> {
+fn over_level(model: &BreakdownModel, layout: &BreakdownLayout) -> std::sync::Arc<str> {
     let top = layout.level.parent.is_none() && layout.level.other.is_none();
-    std::sync::Arc::from(if top { OVER_WHOLE } else { OVER_LEVEL })
+    let whole = layout.level.base.is_some() && layout.level.base == level::amount(&model.spec.0.whole);
+    std::sync::Arc::from(if top || whole { OVER_WHOLE } else { OVER_LEVEL })
 }
 
-fn drawn_over(layout: &BreakdownLayout, s: &Shown) -> std::sync::Arc<str> {
+fn drawn_over(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> std::sync::Arc<str> {
     match (layout.level.base, parent_of(layout, &s.piece)) {
         (None, Some(parent)) => piece_id(&parent.piece),
-        _ => over_level(layout),
+        _ => over_level(model, layout),
     }
 }
 
@@ -353,12 +354,12 @@ fn piece_id(piece: &Piece) -> std::sync::Arc<str> {
     }
 }
 
-fn drawn_facts(layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<str>>, seen: &mut widget_core::tooltip::Seen) {
+fn drawn_facts(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<str>>, seen: &mut widget_core::tooltip::Seen) {
     use widget_core::tooltip::Of;
     let piece = &s.piece;
     let share = match &part {
         Some(part) => Of::field(FACT_PART_SHARE).part(part.clone()),
-        None => share_of(drawn_over(layout, s)),
+        None => share_of(drawn_over(model, layout, s)),
     };
     let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return };
     let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
@@ -381,11 +382,11 @@ fn drawn_facts(layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<
     }
 }
 
-fn row_seen(layout: &BreakdownLayout, _: &Piece, s: &Shown) -> widget_core::tooltip::Seen {
+fn row_seen(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> widget_core::tooltip::Seen {
     let mut seen = widget_core::tooltip::Seen::new();
-    drawn_facts(layout, s, None, &mut seen);
+    drawn_facts(model, layout, s, None, &mut seen);
     for child in &s.own {
-        drawn_facts(layout, child, Some(piece_id(&child.piece)), &mut seen);
+        drawn_facts(model, layout, child, Some(piece_id(&child.piece)), &mut seen);
     }
     seen
 }
@@ -426,7 +427,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 Some((name, parent, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share).map(|row| row.about(share_of(parent)))),
                 None => {
                     if let Some(name) = level_parent.filter(|_| layout.level.depth > 0 || !layout.level.skipped.is_empty()) {
-                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share).map(|row| row.about(share_of(over_level(layout)))));
+                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share).map(|row| row.about(share_of(over_level(model, layout)))));
                     }
                 }
             }
@@ -456,7 +457,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             let said = notes(model, s);
             let art = layout::art_of_row(model, s);
             let note = (!said.is_empty()).then(|| said.join("\n"));
-            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note).beyond(&row_seen(layout, target, s)))
+            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).note(note).beyond(&row_seen(model, layout, s)))
         }
     }
 }

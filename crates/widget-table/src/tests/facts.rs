@@ -243,7 +243,7 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
         .icons(bare, Vec::new())
         .flags(flags, vec![Who::new(TextValue::NotRecorded(reason("Ally unread"))), Who::named("B")])
         .text_note(text, tv("Onward"), "draft")
-        .figure(fleet, Figure::of(Value::NotRecorded(label("Fleet unread"))).tips(vec![TipLine::value("Ships", known(3), Format::Integer).indent().divider()]))
+        .figure(fleet, Figure::of(Value::NotRecorded(label("Fleet unread"))).tips(vec![TipLine::value("Ships", known(3), Format::Integer).indent().divider(), TipLine::value("Docked", known(3), Format::Integer).indent()]))
         .value(swing, known(5));
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(3000.0, 300.0));
@@ -261,6 +261,7 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
     assert!(has_row(&tip, |r| r.label == "Fleet" && r.value == TipValue::NotRecorded(label("Fleet unread"))), "a custom tip is appended to the figure it explains: {said}");
     let ships = tip.rows.iter().find(|r| r.label == "Ships").expect("the custom tip row");
     assert!(ships.indent && ships.divider && !ships.strong, "the tooltip carries a line's emphasis as data");
+    assert!(["Ships", "Docked"].iter().all(|label| tip.lines().iter().any(|r| r.label == *label)), "two of a figure's own lines that hold the same number are two facts, both said: {said}");
     assert_eq!(cell_of(p, swing.index()).spoken, "+5", "a signed format is signed once");
 }
 
