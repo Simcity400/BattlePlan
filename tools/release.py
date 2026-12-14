@@ -1233,6 +1233,9 @@ def publish(args):
         if not args.draft:
             with clock.step("Feed check"):
                 feed_check(repo, channel, version, names)
+            if output_path := os.environ.get("GITHUB_OUTPUT"):
+                with open(output_path, "a", encoding="utf-8") as output:
+                    output.write(f"discord_release_tag={tag}\n")
     shutil.rmtree(work, ignore_errors=True)
     lines = [f"{step}: {seconds} s" for step, seconds in clock.steps]
     lines.append(f"{'Drafted' if draft else 'Published'} {version} in {clock.total()} s: {page}")
