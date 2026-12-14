@@ -339,6 +339,7 @@ pub struct Panel<F: Family> {
     scrolled: bool,
     rail_drag: Option<crate::list::RailDrag>,
     plate: Option<crate::natural::Plate>,
+    shown_hour: Option<i32>,
     whole: Option<Rect>,
     band: Option<Rect>,
     click: Option<crate::tooltip::Click>,
@@ -410,6 +411,7 @@ impl<F: Family> Panel<F> {
             scrolled: false,
             rail_drag: None,
             plate: None,
+            shown_hour: None,
             whole: None,
             band: None,
             click: None,
@@ -520,6 +522,14 @@ impl<F: Family> Panel<F> {
             self.plate = plate;
             self.detailed = None;
             self.dirty = true;
+        }
+    }
+
+    pub fn set_hour(&mut self, hour: Option<i32>) {
+        if self.shown_hour != hour {
+            let day = |hour: Option<i32>| hour.map(crate::date::format_day);
+            self.dirty |= !self.body().shows_picture() && day(self.shown_hour) != day(hour);
+            self.shown_hour = hour;
         }
     }
 
@@ -927,7 +937,8 @@ impl<F: Family> Panel<F> {
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
             _ => {
-                let text = state_body.text(&self.subject);
+                let page = crate::natural::page(&cx.styles.frame, (body.width(), body.height()));
+                let text = states::dated(state_body, state_body.text(&self.subject), self.shown_hour, page);
                 states::marks(state_body, &text, body, &body_cx, &mut self.out);
                 if let Some(laid) = self.laid.take() {
                     self.retired.extend(laid.inputs.map(|(m, _)| m));

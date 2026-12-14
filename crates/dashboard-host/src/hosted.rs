@@ -1348,6 +1348,7 @@ where
         }
         self.panel.set_body(body);
         self.panel.set_frame(frame);
+        self.panel.set_hour(Some(decision.hour));
         self.panel.set_playback(decision.playback);
         self.decision = Some(decision);
         built
