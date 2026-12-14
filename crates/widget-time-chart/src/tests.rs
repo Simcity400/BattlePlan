@@ -1774,6 +1774,20 @@ fn a_folded_legend_keeps_to_its_one_line_band_even_when_its_first_name_is_long()
 }
 
 #[test]
+fn a_keyed_stack_still_marks_each_flagged_layer_at_its_end() {
+    let kit = Kit::new();
+    let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
+    let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "Share Of World Tension", Format::Integer);
+    b.legend(true);
+    b.line("GER", who("German Reich", 0).art(flag("GER"))).readings([(H1936, known(60)), (H1936 + 100, known(64))]);
+    b.line("ITA", who("Greater Italy", 1).art(flag("ITA"))).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 1200.0, 420.0);
+    assert!(d.layout.legend.is_some(), "the legend names the layers");
+    let ends: Vec<(&str, bool, bool, bool)> = d.layout.labels.iter().map(|e| (e.key.as_str(), e.value_only, e.art.is_some(), e.name.is_some())).collect();
+    assert_eq!(ends, [("GER", false, true, false), ("ITA", false, true, false)], "a wide stack's end labels keep each layer's flag beside its figure, as a narrow one does, with the name left to the legend");
+}
+
+#[test]
 fn two_series_requesting_one_slot_get_distinct_colours_and_solid_lines() {
     let kit = Kit::new();
     let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
