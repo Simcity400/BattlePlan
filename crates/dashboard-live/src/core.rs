@@ -322,6 +322,7 @@ impl Source {
     fn restretch(&mut self) {
         self.stretch += 1;
         self.answers.retain(|a| !matches!(a.answer, Answer::Skipped));
+        self.read = None;
     }
 
     fn ask(&mut self, hour: i32, serial: u64, shown: u64, generation: u64) -> Request {
@@ -631,7 +632,6 @@ impl Engine {
         for source in &mut self.sources {
             source.asked.clear();
             source.stale.clear();
-            source.read = None;
             source.restretch();
         }
         self.pace = None;
@@ -927,7 +927,6 @@ impl Engine {
         if cleared {
             source.asked.clear();
             source.stale.clear();
-            source.read = None;
             source.restretch();
             self.publish();
         }
@@ -947,7 +946,6 @@ impl Engine {
         if cleared {
             source.asked.clear();
             source.stale.clear();
-            source.read = None;
             source.restretch();
             self.publish();
         }
@@ -963,6 +961,8 @@ impl Engine {
         if asked.stretch == source.stretch {
             source.answers.retain(|a| a.hour != request.hour);
             source.answers.push(Answered { hour: request.hour, answer: Answer::Skipped });
+        } else {
+            source.read = None;
         }
         true
     }
@@ -1325,6 +1325,40 @@ mod tests {
         let next_hour = slow.iter().find(|r| r.hour == 101).expect("a new stretch asks the next hour again");
         assert!(!lane.behind(1, next_hour), "in a stretch of its own the lane reads it");
         assert!(matches!(engine.decide(follow, true).body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }), "a skipped hour never draws as answered");
+    }
+
+    #[test]
+    fn pausing_on_an_hour_the_lane_skipped_reads_and_draws_it_also_when_the_skip_arrives_after_the_pause() {
+        for skip_after_pause in [false, true] {
+            let (mut engine, follow) = followed(40);
+            let mut lane = crate::cadence::Reads::default();
+            let fast = Clock { position: 100.0, speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+            let asked = engine.frame(&fast).requests;
+            let hour = |h: i32| asked.iter().find(|r| r.hour == h).unwrap_or_else(|| panic!("fast playback asks hour {h}: {asked:?}")).clone();
+            let (shown, skipped, read) = (hour(100), hour(101), hour(102));
+            lane.read(1, &shown);
+            lane.read(1, &read);
+            assert!(lane.behind(1, &skipped), "a lane that read 102 will not read 101 in this stretch");
+            engine.deliver(reading(&shown));
+            engine.deliver(reading(&read));
+            if !skip_after_pause {
+                assert!(engine.skipped(&skipped));
+            }
+            engine.frame(&Clock { position: 101.0, ..fast });
+            assert_eq!(engine.decide(follow, true).body, Body::Held { since: 100 }, "playing on, the widget holds hour 100 while the lane has skipped 101");
+            let paused = Clock { position: 101.2, playing: false, ..fast };
+            let mut again = engine.frame(&paused).requests;
+            if skip_after_pause {
+                assert!(engine.skipped(&skipped), "the lane's skip of 101 lands after the pause frame");
+                again.extend(engine.frame(&paused).requests);
+            }
+            let asked_again = again.iter().find(|r| r.hour == 101).unwrap_or_else(|| panic!("paused on 101 with 100 drawn (skip after pause: {skip_after_pause}), the engine asks 101 again: {again:?}")).clone();
+            assert!(!lane.behind(1, &asked_again), "in the paused stretch the lane reads it");
+            engine.deliver(reading(&asked_again));
+            engine.frame(&paused);
+            let decision = engine.decide(follow, false);
+            assert_eq!((decision.body, decision.hour), (Body::Picture, 101), "paused on 101 (skip after pause: {skip_after_pause}), the widget draws 101, not the older figure");
+        }
     }
 
     #[test]
