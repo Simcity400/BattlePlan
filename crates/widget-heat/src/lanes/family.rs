@@ -238,7 +238,7 @@ fn scored(value: TipValue, score: Option<&Score>) -> TipValue {
     let sep = crate::lanes::scores::SEPARATOR;
     match value {
         TipValue::Figure(f) => TipValue::Text(format!("{f}{sep}{pair}")),
-        TipValue::Text(t) => TipValue::Text(format!("{t}{sep}{}", crate::lanes::scores::leading(score).unwrap_or(pair))),
+        TipValue::Text(t) => TipValue::Text(crate::lanes::scores::state_and_share(&t, score).unwrap_or_else(|| format!("{t}{sep}{pair}"))),
         TipValue::Partial { figure, reason, bound } => TipValue::Partial { figure: format!("{figure}{sep}{pair}"), reason, bound },
         other => other,
     }
