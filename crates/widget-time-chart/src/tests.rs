@@ -3540,12 +3540,14 @@ fn a_stacked_hover_over_a_summarised_column_says_its_summary_and_a_layer_with_no
 
     let mut r = TimeChartBuilder::stacked(at, at, "Line Battalions", Format::Integer);
     r.line("inf", who("Infantry Battalions", 0)).reading(at, known(20));
+    r.fact("Uncapped sum", Format::Integer, [(at, known(31))]);
     let arrived = hovered.read(at, Ok(r.build().unwrap().into_model()));
     let d = draw(&kit, &m, None, &arrived, 800.0, 320.0);
     let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(at)).unwrap();
     let row = |name: &str| tip.rows.iter().find(|r| r.label == name).unwrap_or_else(|| panic!("{name} in {tip:?}"));
     assert!(matches!(row("Mobile Battalions").value, TipValue::NotApplicable) && row("Mobile Battalions").hour.is_none(), "a layer the hour's read does not hold has nothing then, with no stray date: {tip:?}");
     assert_eq!(row(crate::family::TOTAL).value, TipValue::Figure("20".into()), "and the total is the read's own sum: {tip:?}");
+    assert_eq!(row("Uncapped sum").value, TipValue::Figure("31".into()), "a fact about the whole chart comes from the hour's read too, where the summarised chart holds none: {tip:?}");
 }
 
 #[test]

@@ -51,13 +51,18 @@ pub const SHARE: ColumnSpec = ColumnSpec::new("share", CellKind::Value, "The cou
     .unit("%")
     .decimals(FIXED5);
 
+pub const SUM: ColumnSpec = ColumnSpec::new("sum", CellKind::Value, "The sum of every country's signed threat contribution before the game caps world tension (ThreatTotals.sum), in percentage points (hundred-thousandths); held on the world slot only while it differs from world tension by at least 0.05 points")
+    .label("Uncapped Sum")
+    .unit("%")
+    .decimals(FIXED5);
+
 pub static TENSION: Descriptor = Descriptor {
     name: "world.tension",
     version: 3,
     title: "World tension and country contributions",
     shape: Shape::Series,
     key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0; part 3 on slot 0 is the uncapped sum of every contribution (ThreatTotals.sum), held only while it differs from world tension by at least 0.05 percentage points",
-    columns: &[CONTRIBUTION, TOTAL, SHARE],
+    columns: &[CONTRIBUTION, TOTAL, SHARE, SUM],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],

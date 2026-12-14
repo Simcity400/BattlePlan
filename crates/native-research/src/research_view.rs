@@ -575,7 +575,8 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let mut filled = every.clone();
         filled.extend(idle.iter().map(|&(a, z)| (a, z.min(hour))));
         filled.sort_unstable();
-        if let Some(words) = blank_of(first, hour, &open, &filled, &holder, &gap_spans) {
+        let filtered = slot_runs.len() < every.len();
+        if let Some(words) = blank_of(first, hour, &open, &filled, &holder, &gap_spans).filter(|_| !filtered) {
             let _ = lane.blank(known(words));
         }
         for &(a, z) in &idle {
