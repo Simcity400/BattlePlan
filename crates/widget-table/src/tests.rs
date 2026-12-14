@@ -1884,6 +1884,8 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "the log's name never hides");
     let row = l.placed(&RowKey::from("b0")).unwrap();
     assert_eq!(row.height, kit.styles.table.row_height.get(TableState::default().choices.density(&m)), "a row with figures is one line, never a quiet second line");
+    let lines = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter(|mk| matches!(mk, crate::layout::Mark::Text { .. })).count());
+    assert_eq!(lines, Some(1), "and its long name is cut after a word on that line rather than wrapped onto a second");
     assert!(row.outs.iter().all(|o| o.column != result.index()) && !texts(row).iter().any(|t| t.contains("Attacker Won")), "the hidden result draws nowhere in the row: {:?}", texts(row));
     let tip = tooltip(&m, l, &TableTarget::Row(RowKey::from("b0"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Result"), "the card gives the folded column");

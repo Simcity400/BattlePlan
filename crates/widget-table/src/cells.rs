@@ -51,6 +51,7 @@ pub struct CellCx<'a, 'b> {
     pub marks: Vec<Mark>,
     pub areas: Vec<(crate::layout::TableTarget, Rect)>,
     pub partial: bool,
+    pub wraps: bool,
 }
 
 fn magnitude(kind: Kind, v: &Value) -> Option<f64> {
@@ -567,7 +568,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return format!("{}, {}", f.drawn, sub.drawn);
     }
     cc.partial |= flag_only;
-    if !flag_only && status.is_none() && name_h + name_h <= cc.height && let Some(printed) = two_lines(cc, f, note, who.is_some(), (x, right), role, ink) {
+    if !flag_only && status.is_none() && cc.wraps && name_h + name_h <= cc.height && let Some(printed) = two_lines(cc, f, note, who.is_some(), (x, right), role, ink) {
         return printed;
     }
     if let Some(n) = note.filter(|_| who.is_none()) {

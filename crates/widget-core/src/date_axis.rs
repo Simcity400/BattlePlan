@@ -278,12 +278,12 @@ pub fn ticks(axis: Axis<'_>, measure: &impl Fn(&str) -> f32, st: &DateAxisStyle)
     let first = label_step_for(axis, measure, st);
     let Some(chip) = axis.chip else { return ticks_at(axis, first, measure, st) };
     let all = ladder(st);
-    let finest = all.iter().position(|&s| s == first).unwrap_or(0);
+    let finest = |short: bool| all.iter().position(|&s| s == label_step_for(Axis { short, ..axis }, measure, st)).unwrap_or(0);
     let wanted = spanned_years(axis).min(2);
     let shorts: &[bool] = if axis.short { &[true] } else { &[false, true] };
     let tried: Vec<(Axis<'_>, Step, bool, usize)> = shorts
         .iter()
-        .flat_map(|&short| all[..=finest].iter().rev().map(move |&step| (short, step)))
+        .flat_map(|&short| all[..=finest(short)].iter().rev().map(move |&step| (short, step)))
         .map(|(short, step)| {
             let shown = Axis { short, ..axis };
             let open = ticks_at(Axis { clear: &[], ..shown }, step, measure, st);
@@ -348,7 +348,7 @@ mod tests {
         let st = style();
         let measure = |s: &str| s.chars().count() as f32 * 6.5;
         let (from, to) = (hour(1936, 1, 1) + 11, hour(1942, 1, 4));
-        for width in (140..=640).step_by(20).map(|w| w as f32) {
+        for width in (90..=640).step_by(10).map(|w| w as f32) {
             let chip = Chip { span: (width - 40.0, width + 40.0), hour: to };
             let axis = Axis { from, to, width, finest: Unit::Day, short: false, clear: &[], chip: Some(chip) };
             let per_hour = f64::from(width) / f64::from(to - from);
