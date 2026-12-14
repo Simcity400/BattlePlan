@@ -820,7 +820,7 @@ mod tests {
         assert_eq!((other(40), other(250)), (Some((less, less)), Some((less, less))), "Other keeps its history in a window read as columns");
         let threats = &crate::threat_events::THREAT_EVENTS;
         let mut log = dataset_fixtures::log(&campaign(), Registration::Stream(&crate::threat_events::DATASET), &threats.instance(threats.defaults()));
-        let threat_page = log.page(9, dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None });
+        let threat_page = log.page(9, dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None, sift: Default::default() });
         assert_eq!(threat_delta_raw(&threat_page.rows[1].occurrence.cells[crate::threat_events::ADDED]), Some(750_000), "the events table keeps the revised amount");
         let threat_win = Window::new(Base::Log(Box::new(threat_page)), 0, 9, Vec::new());
         let table_reads = [HOLDERS];

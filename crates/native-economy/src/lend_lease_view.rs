@@ -1,14 +1,40 @@
 use dataset::State;
 use views::table::{Shown, TableLook, table};
-use views::{Beside, Family, Options, Population, Program, Read, View};
+use views::common::COUNTRIES;
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Column, Table, Valid};
 use widget_data::{Direction, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::table::TableModel;
 
 use crate::lend_lease::LEND_LEASE;
+use crate::parties::{Party, kept};
 use crate::lend_lease_balance_view::AMOUNT_DECIMALS;
 
-const READS: &[Read] = &[Read { dataset: &LEND_LEASE, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &LEND_LEASE, params: &[] }, views::series::LABELS];
+
+pub const BOTH: &str = "both";
+pub const SENT: &str = "sent";
+pub const RECEIVED: &str = "received";
+
+pub const DIRECTION: OptionSpec = OptionSpec { name: "direction", label: "Direction", kind: OptionKind::Choice { choices: &[(BOTH, "Sent And Received"), (SENT, "Sent"), (RECEIVED, "Received")], default: BOTH } };
+
+pub fn empty_title(direction: &str) -> &'static str {
+    match direction {
+        SENT => "No Lend-Lease Sent",
+        RECEIVED => "No Lend-Lease Received",
+        _ => "No Active Lend-Lease Agreements",
+    }
+}
+
+const RECEIVER: Party = Party::Partner { name: "receiver", art: "receiver-art" };
+
+fn parties(direction: &str) -> &'static [Party] {
+    match direction {
+        SENT => &[Party::Own],
+        RECEIVED => &[RECEIVER],
+        _ => &[Party::Own, RECEIVER],
+    }
+}
 
 const LOOK: TableLook = TableLook {
     who: "Giver",
@@ -67,7 +93,10 @@ fn scheduled(state: &State) -> Result<State, String> {
 }
 
 fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    table(&LOOK, options, &scheduled(state).map_err(views::not_recorded)?, population, beside, hour)
+    let direction = options.choice(DIRECTION.name);
+    let shown = kept(state, options, beside, parties(direction));
+    let look = TableLook { empty: empty_title(direction), ..LOOK };
+    table(&look, options, &scheduled(&shown).map_err(views::not_recorded)?, population, beside, hour)
 }
 
 pub static LEND_LEASE_VIEW: View = View {
@@ -78,7 +107,7 @@ pub static LEND_LEASE_VIEW: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[],
+    options: &[COUNTRIES, DIRECTION],
     choose: None,
     program: Program::Stamped(views::Stamped::Table(lend_lease_table)),
 };

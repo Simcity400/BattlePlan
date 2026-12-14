@@ -2813,7 +2813,7 @@ fn time_chart_hosts_companion_log_and_steps_markers_and_overlay() {
 
     let base_page = Page {
         hour: 20,
-        ask: Ask { offset: 0, limit: u32::MAX, filter: None },
+        ask: Ask { offset: 0, limit: u32::MAX, filter: None, sift: Default::default() },
         total: 1,
         bounded: false,
         rows: vec![LogRow {

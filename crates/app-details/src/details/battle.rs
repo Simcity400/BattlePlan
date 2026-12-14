@@ -305,7 +305,7 @@ pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log"
 pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
     let instance = descriptor.instance(descriptor.defaults());
     let limit = ask.limit;
-    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter, shallow: false, feed_kinds: None };
+    let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter, shallow: false, feed_kinds: None, sift: Default::default() };
     let request = dashboard_live::Request { source: 0, hour, generation: 0, stretch: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
     let wanted = dashboard_live::Wanted::of([request.serial]);
     let delivery = logs.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?;
@@ -1838,7 +1838,7 @@ mod tests {
         let branch = opened.recording.branches[0].id;
         let logs = opened.native.live(branch).unwrap();
         for kind in [BattleKind::Land, BattleKind::Naval] {
-            let page = read_log(&logs, links(kind), 10, Ask { offset: 0, limit: 50, filter: None }).unwrap_or_else(|why| panic!("{kind:?}: the battle log is read through the reader: {why}"));
+            let page = read_log(&logs, links(kind), 10, Ask { offset: 0, limit: 50, filter: None, sift: Default::default() }).unwrap_or_else(|why| panic!("{kind:?}: the battle log is read through the reader: {why}"));
             assert_eq!((page.hour, page.total, page.rows.len()), (10, 0, 0), "{kind:?}: the campaign records no battle");
             let gaps = format!("{:?}", page.gaps);
             assert!(gaps.contains("not available") && gaps.contains("first: 0, last: 10"), "{kind:?}: hours without recorded combats are named, never an empty log: {gaps}");

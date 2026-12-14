@@ -140,7 +140,7 @@ pub fn names_children(decl: &Decl) -> bool {
 }
 
 pub fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
-    if keyed(decl) { (0..descriptor.columns.len()).map(|at| u16::try_from(at).ok()).collect() } else { fields(descriptor, decl) }
+    if keyed(decl) { descriptor.columns.iter().enumerate().map(|(at, column)| u16::try_from(at).ok().filter(|_| !column.parent_only)).collect() } else { fields(descriptor, decl) }
 }
 
 pub fn child_kinds(child_fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {

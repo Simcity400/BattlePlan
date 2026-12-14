@@ -1320,7 +1320,7 @@ fn a_land_battle_is_numbered_when_read_by_its_place_as_the_recordings_localisati
     let decl = crate::decl::written_of(name).expect("the land battles log is written");
     let instance = registration.descriptor().instance(registration.descriptor().defaults());
     let form = crate::windows::log_form(&reader, decl, registration, &instance, &facts).expect("the land battles log's form opens");
-    let page = |limit: u32| crate::windows::page(&reader, &line, &recording::Generation::new(0), &form, hours as i32 - 1, &dataset::log_read::Ask { offset: 0, limit, filter: None }).expect("the page reads");
+    let page = |limit: u32| crate::windows::page(&reader, &line, &recording::Generation::new(0), &form, hours as i32 - 1, &dataset::log_read::Ask { offset: 0, limit, filter: None, sift: Default::default() }).expect("the page reads");
     let shown = |page: &dataset::log_read::Page| -> Vec<(Option<String>, Cell)> {
         page.rows.iter().rev().map(|row| (row.occurrence.cells[native_land::battles_log::PLACE].text().and_then(widget_data::TextValue::text).map(|text| text.as_str().to_owned()), row.occurrence.cells[native_land::battles_log::NUMBER].clone())).collect()
     };
@@ -1333,6 +1333,13 @@ fn a_land_battle_is_numbered_when_read_by_its_place_as_the_recordings_localisati
         "each battle is numbered among the battles before it whose place reads the same in the recording's localisation, and a place with no name numbers none"
     );
     assert_eq!(shown(&page(2)), [(place("Province 40"), unnumbered), (place("Vorn Crossing"), n(3))], "a page of the newest battles still counts the battles before it");
+    let sift = dataset::log_read::Ask { offset: 0, limit: 10, filter: None, sift: dataset::log_sift::Sift { search: dataset::log_sift::Search::new("vorn"), ..Default::default() } };
+    let generation = recording::Generation::new(0);
+    let searched = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hours as i32 - 1, &sift, None).expect("a searched page reads");
+    assert_eq!(shown(&searched.page), [(place("Vorn Crossing"), n(1)), (place("Vorn Crossing"), n(2)), (place("Vorn Crossing"), n(3))], "a search keeps each battle's number among every battle before it");
+    let next = dataset::log_read::Ask { offset: 1, limit: 1, ..sift };
+    let paged = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hours as i32 - 1, &next, Some(&searched)).expect("the next searched page reads from the cursor");
+    assert_eq!(shown(&paged.page), [(place("Vorn Crossing"), n(2))], "a page read from an earlier searched cursor numbers its battles too");
 }
 
 #[test]
@@ -4242,4 +4249,13 @@ fn backward_seek_steps_hour_only_datasets_and_rebuilds_forward_only_datasets() {
     assert_eq!((fwd.stepped, fwd.built), (1, 0), "Series stream steps forward");
     let (_, back) = read(series_stream, Some(kept), first + 2);
     assert_eq!((back.stepped, back.built), (0, 1), "Series stream rebuilds fresh on a backward seek");
+}
+
+#[test]
+fn a_parent_only_column_keeps_the_decisions_child_layout_released_recordings_hold() {
+    use native_politics::feed_logs::{DECISIONS, decision};
+    let decl = crate::decl::written_of(DECISIONS.name).expect("the decisions log is written");
+    let fields = crate::logs::child_fields(&DECISIONS, decl);
+    assert_eq!(fields[decision::PRICE], None, "the price is a parent's display column, never stored on a child");
+    assert_eq!((fields.iter().flatten().count(), crate::logs::key_field(&fields)), (14, 14), "a child keeps its fourteen stored cells and its name key after them, as released recordings wrote it");
 }

@@ -27,6 +27,7 @@ pub mod level;
 pub mod live;
 pub mod log;
 pub mod log_read;
+pub mod log_sift;
 pub mod modifier_values;
 mod names;
 pub mod parts;

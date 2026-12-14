@@ -52,6 +52,7 @@ pub const KINDS: [(OptionSpec, &str); 19] = [
 ];
 
 const OPTIONS: &[OptionSpec] = &[
+    views::log::SEARCH,
     COUNTRIES,
     OptionSpec { label: "World News As", ..views::common::FOLLOW },
     KINDS[0].0,
@@ -692,7 +693,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_table, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_table, filter, sift: views::log::searched })),
 };
 
 pub static CARDS: View = View {
@@ -705,7 +706,7 @@ pub static CARDS: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_cards, filter })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_cards, filter, sift: views::log::searched })),
 };
 
 #[cfg(test)]
@@ -746,7 +747,7 @@ mod tests {
             row(12, 22, JOINED, "", Some(3), Some(2)),
             row(13, 24, AIR_ACE_EVENT, "Ace Promoted", Some(1), None),
         ];
-        let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
+        let page = Page { hour: 25, ask: Ask { offset: 0, limit: 100, filter: None, sift: Default::default() }, total: rows.len() as u64, bounded: false, rows, gaps: Vec::new(), light: None, cost: Cost::default() };
         let tallied = count_occurrences(page.rows.iter().map(|row| &row.occurrence));
         let grouped = moments(&page, |group| group.actor);
         let index: Vec<_> = page.rows.iter().enumerate().filter_map(|(i, row)| FeedEntry::of(i, &row.occurrence)).collect();

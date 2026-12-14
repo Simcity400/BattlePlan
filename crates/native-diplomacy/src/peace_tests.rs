@@ -64,7 +64,7 @@ fn instance() -> dataset::Instance {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 10, filter: None }
+    Ask { offset: 0, limit: 10, filter: None, sift: Default::default() }
 }
 
 fn shown(cell: &Cell) -> Option<&str> {

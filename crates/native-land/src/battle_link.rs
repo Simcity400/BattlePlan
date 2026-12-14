@@ -662,6 +662,7 @@ pub fn resolve_key_with(
             offset: 0,
             limit: u32::MAX,
             filter: Some(Filter::one(COL_COMBAT as u8, key.combat)),
+            sift: Default::default(),
         },
     )?;
     let dark_runs: Vec<HourSpan> = page
@@ -970,7 +971,7 @@ mod tests {
         let scope = Scope::new("rev-land", 1);
         let branch_span = HourSpan { first: 0, last: 24 };
 
-        let page_24 = baked_log.page(24, Ask { offset: 0, limit: 20, filter: None });
+        let page_24 = baked_log.page(24, Ask { offset: 0, limit: 20, filter: None, sift: Default::default() });
         let find_occ = |wanted: LandBattleKey| -> &Occurrence {
             page_24
                 .rows

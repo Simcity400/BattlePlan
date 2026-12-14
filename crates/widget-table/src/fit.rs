@@ -254,7 +254,7 @@ fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     }
     let (look, label) = (model.look(column), &model.columns()[column].label);
     let label_w = cx.text.width(&crate::layout::head_unit(label, look.unit.as_deref()).map_or_else(|| label.to_string(), |unit| format!("{label} ({unit})")), &cx.ty(st.head_font));
-    let arrow = if look.sortable && look.kind.sortable() { st.sort_arrow_width } else { 0.0 };
+    let arrow = if (look.sortable && look.kind.sortable()) || crate::order::sortable(model.spec(), column) { st.sort_arrow_width } else { 0.0 };
     label_w + arrow + st.cell_pad_x + st.cell_pad_x
 }
 

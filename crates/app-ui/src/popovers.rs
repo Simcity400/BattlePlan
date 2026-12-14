@@ -765,6 +765,7 @@ pub fn value_label(view: &ViewRef, option: &OptionEntry, value: &OptionValue) ->
         OptionValue::Country(None) => SELECTED_COUNTRY.to_owned(),
         OptionValue::NoCountry => NONE.to_owned(),
         OptionValue::Country(Some(tag)) => tag.clone(),
+        OptionValue::Text(text) => text.clone(),
         OptionValue::Number(_) | OptionValue::Countries(_) | OptionValue::Row(_) | OptionValue::Rows(_) => String::new(),
     }
 }
@@ -919,6 +920,12 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     let control = |m: &mut Menu<'_>, option: &OptionEntry| option_control(m, &placement.view, option, resolved.get(&option.name), &chosen, held_why(held, &option.name), inherit(catalogue, placement, option).as_ref());
     let (chart, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = app_state::layout::Catalogue::shown(entry, &resolved).into_iter().filter(|option| in_settings(&placement.view, option)).partition(|option| in_chart(&placement.view, option));
     let (kinds, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| views::table::kinds::section(&option.name).is_some());
+    let (typed, data): (Vec<&OptionEntry>, Vec<&OptionEntry>) = data.into_iter().partition(|option| matches!(option.kind, OptionKind::Text { .. }));
+    for option in typed {
+        if let Some(value) = control(m, option) {
+            acts.push(set(Change::Option(option.name.clone(), value)));
+        }
+    }
     if !kinds.is_empty() {
         m.caption("Filters");
         for &(caption, names) in views::table::kinds::SECTIONS {
@@ -1170,8 +1177,20 @@ pub fn option_control(m: &mut Menu<'_>, view: &ViewRef, option: &OptionEntry, va
             m.caption(&option.label);
             number_option(m, &option.label, *min..=*max, value)
         }
+        OptionKind::Text { max } => text_option(m, &option.label, *max, value),
         OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } | OptionKind::Keys => None,
     }
+}
+
+fn text_option(m: &mut Menu<'_>, label: &str, max: u16, value: Option<&OptionValue>) -> Option<OptionValue> {
+    let held = match value {
+        Some(OptionValue::Text(text)) => text.as_str(),
+        _ => "",
+    };
+    let mut text = held.to_owned();
+    m.field(Id::new(("text option", label)), &mut text, label, label, Some(crate::icons::Icon::Search));
+    let text: String = text.chars().take(usize::from(max)).collect();
+    (text != held).then_some(OptionValue::Text(text))
 }
 
 fn automatic(view: &ViewRef, option: &str) -> Option<&'static str> {

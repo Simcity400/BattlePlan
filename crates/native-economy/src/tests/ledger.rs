@@ -61,7 +61,7 @@ fn instance() -> dataset::Instance {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 10, filter: None }
+    Ask { offset: 0, limit: 10, filter: None, sift: Default::default() }
 }
 
 fn amount(raw: i64) -> Value {
@@ -140,7 +140,7 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     assert_eq!(union.total, 3, "filtering on both seller and buyer counts each shared contract once");
     assert_eq!(union.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>(), vec![3, 2, 1]);
 
-    let window = baked.page(9, Ask { offset: 2, limit: 1, filter: None });
+    let window = baked.page(9, Ask { offset: 2, limit: 1, filter: None, sift: Default::default() });
     assert_eq!((window.total, window.rows.len(), window.rows[0].occurrence.born), (3, 1, 1), "a window below the newest row");
 }
 
@@ -160,7 +160,7 @@ fn table(page: &Page, labels: State, countries: &[&str]) -> widget_models::table
 #[test]
 fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gaps_and_a_count() {
     assert_eq!(LEDGER_VIEW.hosted(), Ok(()));
-    assert_eq!(LEDGER_VIEW.options, &[views::common::COUNTRIES], "the market ledger uses the standard multi-country option");
+    assert!(LEDGER_VIEW.options.contains(&views::common::COUNTRIES), "the market ledger uses the standard multi-country option");
     let campaign = campaign();
     let mut baked = dataset_fixtures::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(11, all());
@@ -175,6 +175,22 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n == "3 Contracts"), "the count is plain: {:?}", model.spec().end_note);
     assert!(["date", "equipment", "status"].iter().all(|c| !model.look(model.column(c).unwrap()).hideable), "a compact ledger keeps what each contract trades and where it stands beside its date");
     let _ = request;
+
+    let mut accepted = page;
+    let contract = accepted.rows.iter().map(|row| &row.occurrence).find(|o| (o.born, o.id) == (2, 1)).expect("the contract").clone();
+    let mut want = contract.clone();
+    want.id = 9;
+    want.children.clear();
+    want.cells[ledger::DATE] = Cell::Int(i64::from(contract.born) - 1);
+    want.cells[ledger::EQUIPMENT] = Cell::Text(widget_data::TextValue::NotRecorded(dataset::rows::reason("terms unread")));
+    want.cells[ledger::ART] = Cell::Empty;
+    want.cells[ledger::CONTRACTED] = Cell::Value(Value::NotRecorded(dataset::rows::reason("terms unread")));
+    want.cells[ledger::STATUS] = Cell::Text(widget_data::TextValue::Known(widget_data::Text::new(ledger::REQUEST_ENDED).unwrap()));
+    accepted.rows.push(dataset::log_read::Row { position: 99, occurrence: want });
+    let model = table(&accepted, labels(&campaign, 9), &[]);
+    let equipment = model.column("equipment").unwrap();
+    let shown = |key: &str| widget_models::table::exact_text(&model, model.rows().position(&RowKey::from(key)).unwrap(), equipment);
+    assert_eq!(shown("2-9"), shown("2-1"), "a request accepted the hour it was posted, its terms unread, shows the equipment of the contract born beside it, though it is dated the hour before");
 
     let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });
     let model = table(&filtered, labels(&campaign, 9), &["KRR#0"]);

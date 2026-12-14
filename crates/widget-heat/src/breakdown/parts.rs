@@ -107,8 +107,10 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         top = bar_rect.y1 + st.bar_gap + bracket_room(c);
     }
     let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);
+    let spare = (content.y1 - top - list_nat_h).max(0.0);
+    let detail_h = if has_bar { detail_h.max(crate::breakdown::detail::wanted(c, &details, content.width()).min(spare)) } else { detail_h };
     if has_bar {
-        l.natural = widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + detail_h + body.height() - content.height());
+        l.natural = widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + crate::breakdown::detail::wanted(c, &details, content.width()) + body.height() - content.height());
     }
     let list_rect = Rect::new(group.x0, top, group.x1, (content.y1 - detail_h).max(top));
     if !details.is_empty() {

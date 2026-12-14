@@ -350,6 +350,19 @@ impl Labels {
         TextValue::NotRecorded(why)
     }
 
+    pub fn looks(&self) -> Vec<(String, String, Option<Arc<str>>)> {
+        self.slots.values().filter_map(|&row| {
+            let (name, _, art) = self.cells(row);
+            Some((self.tag_of(row), name.text()?.as_str().to_owned(), art.map(|art| art.handle)))
+        }).collect()
+    }
+
+    pub fn name_ranks(&self) -> Vec<(i64, u32)> {
+        let mut named: Vec<(String, u64)> = self.slots.iter().filter_map(|(&slot, &row)| Some((self.cells(row).0.text()?.as_str().to_lowercase(), slot))).collect();
+        named.sort_unstable();
+        named.into_iter().enumerate().filter_map(|(rank, (_, slot))| Some((i64::try_from(slot).ok()?, u32::try_from(rank).ok()?))).collect()
+    }
+
     pub fn shared(&self, slot: u64) -> bool {
         self.many.contains_key(&slot)
     }

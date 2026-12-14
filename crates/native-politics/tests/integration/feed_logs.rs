@@ -79,7 +79,7 @@ impl DefinitionSource for Content {
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
         let defined = matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_mission" | "synth_dec_abort" | "synth_dec_demand");
         let highlighted = matches!(token, "synth_dec_sweep" | "synth_dec_invite" | "synth_dec_rally");
-        Ok((defined || highlighted).then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: highlighted }))
+        Ok((defined || highlighted).then(|| definitions::Decision { category: "synth_cat_works".to_owned(), state_in_title: highlighted, cost: definitions::Decision::cost_of(if token == "synth_dec_mission" { b"15" } else { b"" }) }))
     }
 
     fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
@@ -339,7 +339,7 @@ fn campaign() -> Campaign {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 20, filter: None }
+    Ask { offset: 0, limit: 20, filter: None, sift: Default::default() }
 }
 
 fn words(cell: &Cell) -> Option<String> {
@@ -943,6 +943,8 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     assert!(model.rows().info(model.rows().position(&RowKey::from("1-0/0")).unwrap()).detail.is_none(), "an event of a decision opens nothing");
     let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
     assert_eq!(widget_models::table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
+    assert_eq!(widget_models::table::exact_text(&model, mission, model.column("cost").unwrap()), "15 PP", "a decision nothing was charged for shows the price its definition sets");
+    assert!(matches!(model.rows().cell(mission, model.column("cost").unwrap()), widget_models::table::TableCell::Text(TextValue::Known(_), _)), "and the price is a plain known figure, never a partial one");
     assert_eq!(tip(&model, mission, "Lifecycle").as_deref(), Some("Failed \u{b7} Timed out the same day"), "a timed-out mission's lifecycle line");
     assert_eq!(tip(&model, mission, "Failure Observed"), Some(widget_data::date::format_date_time(2)), "the hour the failure was recorded");
     let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
