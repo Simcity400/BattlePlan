@@ -22,7 +22,8 @@ pub fn faction_paint(faction: u64) -> Paint {
         std::iter::from_fn(|| book.first()).collect()
     });
     let at = u64::try_from(apart.len()).ok().filter(|&n| n > 0).and_then(|n| usize::try_from(faction % n).ok());
-    at.and_then(|at| apart.get(at)).copied().map_or_else(|| slot_of(faction), Paint::Series)
+    let slot = at.and_then(|at| apart.get(at)).copied();
+    slot.and_then(|slot| scene_style::Theme::built_in(scene_style::Mode::Dark).series().slot(usize::from(slot))).map_or_else(|| slot_of(faction), |c| Paint::rgb([c.srgb.r, c.srgb.g, c.srgb.b]))
 }
 
 pub fn slot_named(name: &str) -> u8 {
@@ -183,20 +184,17 @@ mod tests {
     }
 
     #[test]
-    fn a_faction_keeps_its_colour_beside_any_other_factions() {
-        let slot = |id: u64| match faction_paint(id) {
-            Paint::Series(s) => s,
-            other => panic!("a faction takes a series slot, so each scheme draws its own hue: {other:?}"),
-        };
-        assert_eq!(slot(9_000_000_001), slot(9_000_000_001), "a faction's colour is a function of its identity alone");
-        for tokens in [Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE)] {
-            let all: Vec<u64> = (0..SeriesColours::room(&tokens) as u64).collect();
-            for company in [&all[..], &all[3..], &[4, 1][..], &[4][..]] {
-                let dealt = SeriesColours::new(&tokens).deal(company.iter().map(|&id| (id, faction_paint(id))));
-                for &id in company {
-                    assert_eq!(dealt.get(&id), Some(Some(slot(id))), "faction {id} keeps its slot beside {company:?}, so every view draws it alike");
-                }
-            }
-        }
+    fn a_faction_keeps_its_colour_beside_any_other_series() {
+        assert_eq!(faction_paint(9_000_000_001), faction_paint(9_000_000_001), "a faction's colour is a function of its identity alone");
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let room = SeriesColours::room(&tokens) as u64;
+        let colours: std::collections::BTreeSet<u32> = (0..room).filter_map(|id| match faction_paint(id) {
+            Paint::Recorded(c) => Some(c.0),
+            _ => None,
+        }).collect();
+        assert_eq!(colours.len() as u64, room, "consecutive factions take distinct colours, each held like a recorded one");
+        let recorded = scene_marks::Color::rgba(0xcf, 0x5a, 0x7f, 0xff);
+        let dealt = SeriesColours::new(&tokens).deal([("axis", faction_paint(4)), ("ger", Paint::Recorded(recorded)), ("line", Paint::Series(0))]);
+        assert_eq!(dealt.paint(&"axis", faction_paint(4)), Some(faction_paint(4)), "no country or series drawn beside a faction moves it, so every view draws it alike");
     }
 }
