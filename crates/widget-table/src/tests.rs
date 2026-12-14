@@ -693,9 +693,10 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(said.contains(&"9.99M".to_owned()), "the least important figures turn compact: {said:?}");
     assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
     let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
-    let drawn = |label: &str| crowded.layout.fit.cols.iter().any(|c| &*large.columns()[c.column].label == label);
-    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == if drawn(&r.label) { "9.99M" } else { "9,999,999" })), "the hover gives a drawn figure in its row's form and a folded one whole: {:?} {:?}", tip.rows, crowded.layout.placed(&RowKey::from("A")).unwrap().cells().map(|c| (c.column, c.printed.clone())).collect::<Vec<_>>());
+    let compacted = crowded.layout.placed(&RowKey::from("A")).unwrap().cells().filter(|c| c.printed == "9.99M").count();
     let listed: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).filter(|l| l.starts_with('V')).collect();
+    assert!(listed.len() == compacted && compacted > 0, "the hover lists only the figures its row compacts: {listed:?}");
+    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives a compacted or folded figure in full, never in the row's short form: {:?}", tip.rows);
     assert!(!listed.contains(&"V0"), "the hover never lists a figure the row shows whole: {listed:?}");
     let mut t = TableBuilder::new(1);
     let name = t.who("item", "Equipment").pinned().id();

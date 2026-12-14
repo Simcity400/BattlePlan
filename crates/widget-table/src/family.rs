@@ -430,29 +430,6 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
     Some(Tooltip::new(title, None, Vec::new(), anchor).note(look.hint.as_ref().map(ToString::to_string)))
 }
 
-fn as_row(tips: &mut [TipRow], cell: &facts::CellFacts<'_>, format: &widget_core::Format, form: Option<&widget_core::format::Shared>, in_row: &str) {
-    let facts::Shape::Figure(f) = &cell.shape else { return };
-    let plain = f.prefix.is_none() && f.note.is_none() && f.of.is_none() && !f.value.text().look.is_missing();
-    for item in [Some(&f.value), f.of.as_ref()].into_iter().flatten() {
-        let whole = item.text().unabbreviated.clone();
-        let drawn = match form {
-            _ if plain => in_row.to_owned(),
-            Some(form) => crate::fit::printed(item.text(), item.value(), format, form),
-            None => continue,
-        };
-        if whole == drawn || !in_row.contains(drawn.as_str()) {
-            continue;
-        }
-        let swap = |s: &mut String| *s = s.split(' ').map(|word| if word == whole { drawn.as_str() } else { word }).collect::<Vec<_>>().join(" ");
-        for tip in tips.iter_mut() {
-            match &mut tip.value {
-                TipValue::Figure(s) | TipValue::Partial { figure: s, .. } => swap(s),
-                _ => {}
-            }
-        }
-    }
-}
-
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
     match target {
         TableTarget::Head(c) => return head_tip(model, l, model.column(c)?),
@@ -554,12 +531,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             continue;
         }
         let unit = crate::layout::head_unit(&model.columns()[column].label, look.unit.as_deref()).filter(|_| l.heads.iter().any(|h| h.column == column && !h.whole));
-        let mut tips: Vec<TipRow> = cell.tip_rows(focus, &title, whole && unit.is_none()).into_iter().map(|tip| tip.unit(unit)).collect();
-        if let Some(in_row) = out(column).and_then(|o| o.spoken.as_ref()).map(|s| s.printed.as_str()) {
-            let form = l.fit.cols.iter().find(|c| c.column == column).map(|c| c.form);
-            as_row(&mut tips, &cell, &model.columns()[column].format, form.as_ref(), in_row);
-        }
-        let tips = tips.into_iter().filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
+        let tips = cell.tip_rows(focus, &title, whole && unit.is_none()).into_iter().map(|tip| tip.unit(unit)).filter(|tip| !shown_whole || !matches!(tip.value, TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) || (tip.value.short().is_some() && !drawn.contains(&tip.value.printed().0)));
         listed.extend(tips.map(|tip| {
             let part = shown_whole && matches!(tip.value, TipValue::Partial { .. });
             tip.seen(part)

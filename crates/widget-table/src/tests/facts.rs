@@ -584,8 +584,7 @@ proptest! {
                 }
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
                 let shown_in_the_row = whole && matches!(TipValue::of(t), TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) && TipValue::of(t).short().is_none();
-                let as_drawn = |r: &TipRow| r.label == item.label && matches!(&r.value, TipValue::Figure(s) | TipValue::Partial { figure: s, .. } if !s.is_empty() && cell.printed.contains(s.as_str()));
-                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t) || as_drawn(r)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
+                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
                 prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));
             }
         }
