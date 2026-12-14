@@ -629,12 +629,12 @@ impl Book {
         held.chain(self.advisors.iter().map(|(key, (_, token, _))| (key, token.as_str()))).filter(|(_, token)| ideas.contains(&idea_of(token))).map(|(key, _)| (key >> 32) as u32).collect()
     }
 
-    fn refusal(ideas: &In<'_>, advisors: &In<'_>) -> Option<String> {
+    fn refusal(ideas: &In<'_>, advisors: &In<'_>) -> Option<widget_data::missing::Missing> {
         if !ideas.complete() {
-            return Some((ideas.refused("Ideas are")).to_string());
+            return Some(ideas.refused("Ideas are"));
         }
         if !advisors.complete() {
-            return Some((advisors.refused("Hired advisors are")).to_string());
+            return Some(advisors.refused("Hired advisors are"));
         }
         None
     }
