@@ -309,8 +309,8 @@ fn divisions_manpower_and_strength_split_by_army_group_on_the_chosen_side() {
             ArmyTotalRow { slot: 7, owner_divisions: Recorded::Value(5), host_divisions: Recorded::Value(5), owner_manpower: Recorded::Value(5_000), ..Default::default() },
             ArmyTotalRow { slot: 8, owner_divisions: Recorded::Value(9), owner_manpower: Recorded::Value(9_000), ..Default::default() },
         ]);
-        snapshot(synthetic, TableId::ArmyGroupTotals, &[group(0, 0, 1, Recorded::NotRecorded), group(0, 90, 4, Recorded::Value(4_000)), group(1, 91, 5, Recorded::Value(5_000)), at(8, 0, 95, 6, Recorded::Value(6_000)), at(8, 0, 96, 3, Recorded::Value(3_000)), at(8, 0, 97, 1, Recorded::Value(1_000)), at(8, 0, 98, 1, Recorded::Value(1_000))]);
-        snapshot(synthetic, TableId::OrdersGroups, &[named(90, b"First Army Group"), named(95, b"First Army Group"), named(96, b"Northern Front"), named(97, b"Army Group 12"), named(98, b"Army Group 2")]);
+        snapshot(synthetic, TableId::ArmyGroupTotals, &[group(0, 0, 1, Recorded::NotRecorded), group(0, 90, 4, Recorded::Value(4_000)), group(1, 91, 5, Recorded::Value(5_000)), at(8, 0, 95, 4, Recorded::Value(4_000)), at(8, 0, 94, 2, Recorded::Value(2_000)), at(8, 0, 96, 1, Recorded::Value(1_000)), at(8, 0, 97, 1, Recorded::Value(1_000)), at(8, 0, 98, 1, Recorded::Value(1_000))]);
+        snapshot(synthetic, TableId::OrdersGroups, &[named(90, b"First Army Group"), named(95, b"First Army Group"), named(94, b"First Army Group"), named(96, b"Northern Front"), named(97, b"Army Group 12"), named(98, b"Army Group 2")]);
     });
     let parts = |state: &State| state.table.columns().iter().filter(|c| c.key.starts_with(crate::army::PART)).map(|c| (c.key.to_string(), c.label.to_string())).collect::<Vec<_>>();
     let owner = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "owner"), ("parts", "group-manpower")], 2)[1];
@@ -334,7 +334,7 @@ fn divisions_manpower_and_strength_split_by_army_group_on_the_chosen_side() {
         Cell::Value(value) => value.measured(),
         _ => None,
     };
-    assert_eq!(other, Some(Fixed::integer(6_000)), "each country's bar reads its own group of that name");
+    assert_eq!(other, Some(Fixed::integer(6_000)), "each country's bar reads its own groups of that name, two of them added together");
     assert!(matches!(cell(owner, "AAA#7", "part::outside"), Cell::Value(Value::NotRecorded(_))), "an unknown manpower stays unknown");
     let strength = &drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "owner"), ("parts", "group-strength")], 2)[1];
     assert_eq!(measured(strength, "part:n:First Army Group"), Fixed::new(3_612_345, 5).ok(), "strength from hundred-thousandths, fractions kept");

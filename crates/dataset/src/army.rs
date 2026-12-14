@@ -409,7 +409,7 @@ pub struct Army {
     incomplete: BTreeMap<u32, Arc<str>>,
     series: crate::stream_out::SeriesOut,
     group_totals: HashMap<u32, BTreeMap<u64, [Option<i64>; 3]>>,
-    group_labels: HashMap<u64, String>,
+    group_labels: HashMap<u64, (String, String)>,
     group_fields: [usize; 3],
     group_name: usize,
     groups_refused: Option<Arc<str>>,
@@ -538,12 +538,12 @@ impl Army {
         }
     }
 
-    fn group_label(&mut self, group: u64, orders: &In<'_>) -> String {
+    fn group_piece(&mut self, group: u64, orders: &In<'_>) -> (String, String) {
         if group == 0 {
-            return OUTSIDE_GROUPS_LABEL.to_owned();
+            return (OUTSIDE_GROUPS_KEY.to_owned(), OUTSIDE_GROUPS_LABEL.to_owned());
         }
-        if let Some(label) = self.group_labels.get(&group) {
-            return label.clone();
+        if let Some(piece) = self.group_labels.get(&group) {
+            return piece.clone();
         }
         let stored = orders
             .find(u128::from(group))
@@ -552,27 +552,18 @@ impl Army {
             .flatten()
             .as_deref()
             .and_then(stored_name);
-        let label = match stored {
-            Some(name) => match self.names.text(&name) {
-                TextValue::Known(text) => text.as_str().to_owned(),
-                _ => name,
-            },
-            None => UNNAMED_GROUP.to_owned(),
+        let piece = match stored {
+            Some(name) => {
+                let label = match self.names.text(&name) {
+                    TextValue::Known(text) => text.as_str().to_owned(),
+                    _ => name.clone(),
+                };
+                (format!("n:{name}"), label)
+            }
+            None => (UNNAMED_GROUPS_KEY.to_owned(), UNNAMED_GROUP.to_owned()),
         };
-        self.group_labels.insert(group, label.clone());
-        label
-    }
-
-    fn group_piece(&mut self, group: u64, orders: &In<'_>) -> (String, String) {
-        let label = self.group_label(group, orders);
-        let key = if group == 0 {
-            OUTSIDE_GROUPS_KEY.to_owned()
-        } else if label == UNNAMED_GROUP {
-            UNNAMED_GROUPS_KEY.to_owned()
-        } else {
-            format!("n:{label}")
-        };
-        (key, label)
+        self.group_labels.insert(group, piece.clone());
+        piece
     }
 
     fn update_groups(&mut self, rows: &In<'_>, touched: &mut BTreeSet<u32>) -> bool {
