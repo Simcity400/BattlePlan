@@ -583,7 +583,7 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
     let known = spec.counted.or_else(|| spec.top.map(|top| (top, u32::try_from((0..t.len()).filter(|&i| !is_section(t, &cols, i)).count()).unwrap_or(u32::MAX)))).map(|(top, of)| (grown.unwrap_or(top), of));
     let (top, rows) = known.map_or((None, 0), |(top, of)| (Some(top), of as usize));
     let countries = (0..t.len()).any(|i| !matches!(cell(t, i, cols.country), Cell::Empty));
-    let counted = (matches!(spec.form, Form::Race | Form::Stacked | Form::Split) && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
+    let counted = (matches!(spec.form, Form::Race | Form::Shares | Form::Stacked | Form::Split) && countries && known.is_some()).then(|| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let ranked = known.filter(|_| countries).map(|_| widget_core::frame::counted(rows, top, widget_core::frame::COUNTRIES));
     let ranked_by = |by: &str| ranked.as_deref().map_or_else(|| format!("By {by}"), |ranked| format!("{ranked} \u{b7} By {by}"));
     let scope = match spec.form {
@@ -591,14 +591,17 @@ pub fn foot_drawing(model: &BarsModel, grown: Option<u32>, axis_unit: bool) -> w
             (Some((chosen, _)), Some(drawn)) => foot.replacen(&format!("Top {chosen} "), &format!("Top {drawn} "), 1),
             _ => foot.to_owned(),
         }).or_else(|| known.and(spec.left_header.as_deref()).map(ranked_by)),
-        Form::Shares if !spec.counts => spec.unit.as_deref().map(|unit| format!("{SHARE_OF} {unit}")),
-        Form::Race | Form::Stacked | Form::Split if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
+        Form::Shares if !spec.counts => match (counted.as_deref(), spec.unit.as_deref()) {
+            (counted, Some(unit)) => Some(counted.map_or_else(|| format!("{SHARE_OF} {unit}"), |counted| format!("{counted} \u{b7} {SHARE_OF} {unit}"))),
+            (counted, None) => counted.map(str::to_owned),
+        },
+        Form::Race | Form::Shares | Form::Stacked | Form::Split if counted.is_some() => counted.as_deref().map(|counted| unit.map_or_else(|| counted.to_owned(), |unit| format!("{counted} \u{b7} By {unit}"))),
         Form::Race if axis_unit => None,
         Form::Shares | Form::Stacked | Form::Race | Form::Split => unit.map(str::to_owned),
         _ if spec.tracks => unit.map(str::to_owned),
         _ => None,
     };
-    let total = spec.total.as_ref().map(|total| if spec.form == Form::Race && counted.is_some() { widget_core::frame::total_of_all(total, rows, top) } else { total.clone() });
+    let total = spec.total.as_ref().map(|total| if matches!(spec.form, Form::Race | Form::Shares) && counted.is_some() { widget_core::frame::total_of_all(total, rows, top) } else { total.clone() });
     widget_core::frame::Foot { scope: scope.map(|text| widget_core::frame::Scope { text, note: None }), total, share: None, part: None, dash: None }
 }
 

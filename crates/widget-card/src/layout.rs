@@ -198,7 +198,7 @@ impl Geo {
             item_height,
             flag,
             art,
-            subs: size > Size::Compressed,
+            subs: size > Size::Tiny,
             place: spec.place && size > Size::Compressed,
             date_w,
             date_short,

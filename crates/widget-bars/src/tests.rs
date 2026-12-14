@@ -146,6 +146,16 @@ fn a_race_of_countries_counts_its_top_and_its_total_says_it_covers_every_country
     assert_eq!((t.len(), drawn), (4, vec!["GER", "USA", "FRA"]), "the model keeps every row for a page to draw, and a tile draws the Top and the followed country");
     assert_eq!(crate::layout::foot(&kept).scope.map(|s| s.text).as_deref(), Some("Top 2 Of 4 Countries \u{b7} By Factories"), "and the foot still counts it");
     assert_eq!(BarsModel::from_bytes(&kept.to_bytes()).unwrap(), *kept, "the count round-trips");
+    let parts = [PartSpec::new("dd", "Destroyer", Paint::Series(0)), PartSpec::new("ss", "Submarine", Paint::Series(1))];
+    let mut b = BarsBuilder::shares(1, "Ships", Format::Integer, &parts);
+    b.counted().top(2);
+    for (slot, (tag, value)) in [("USA", 460), ("ENG", 145), ("CHL", 74)].into_iter().enumerate() {
+        let _ = b.share_row(tag, who(tag, u8::try_from(slot).unwrap()), known(value), [(Arc::from("dd"), known(value - 10)), (Arc::from("ss"), known(10))]).country(tag);
+    }
+    let mut mix = (*b.build().unwrap()).clone();
+    mix.spec.0.total = Some(widget_core::frame::Total { value: known(679), format: Format::Integer, unit: Some("Ships".into()), out: None });
+    let foot = crate::layout::foot(&mix);
+    assert_eq!((foot.scope.map(|s| s.text).as_deref(), foot.total.map(|t| t.said()).as_deref()), (Some("Top 2 Of 3 Countries"), Some("Total 679 Ships In All 3")), "a mix of countries' ships counts its Top the same way");
 }
 
 #[test]

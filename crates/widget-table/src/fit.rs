@@ -69,6 +69,19 @@ fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
     if model.spec().media { st.media_art_w } else { st.flag_w }
 }
 
+fn who_lead(model: &TableModel, column: usize, st: &TableStyle) -> f32 {
+    let mut dot = false;
+    for row in 0..model.rows.len() {
+        if let TableCell::Who(w) = model.rows.cell(row, column) {
+            if w.art.is_some() {
+                return who_art(model, st) + st.flag_gap;
+            }
+            dot |= w.paint.is_some();
+        }
+    }
+    if dot { st.status_dot + st.flag_gap } else { 0.0 }
+}
+
 pub fn rank_right(cx: &Ctx<'_>) -> f32 {
     cx.space(scene_style::SpaceRole::Xs) + cx.styles.ranked_row.rank_width
 }
@@ -179,6 +192,16 @@ fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ct
     }, cx)
 }
 
+fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let named: Vec<&str> = placed.iter().filter_map(|&row| cell_name(model, row, column)).collect();
+    let least = cx.least_widths(&named, st.name_font).into_iter().filter(|&w| w > 0.0).fold(f32::INFINITY, f32::min);
+    if !least.is_finite() {
+        return 0.0;
+    }
+    (who_art(model, st) + st.flag_gap + least + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+
 fn least_name<'m>(model: &'m TableModel, column: usize, placed: &[usize], word: impl Fn(usize, &'m str) -> (&'m str, bool), cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = |i: usize| cell_name(model, i, column).map(|t| word(i, t));
@@ -190,7 +213,7 @@ fn least_name<'m>(model: &'m TableModel, column: usize, placed: &[usize], word: 
         return 0.0;
     }
     let lead = match model.look(column).kind {
-        Kind::Who => who_art(model, st) + st.flag_gap,
+        Kind::Who => who_lead(model, column, st),
         Kind::Status => st.status_dot + st.status_gap,
         _ => 0.0,
     };
@@ -225,7 +248,7 @@ fn whole_names_width(model: &TableModel, column: usize, placed: &[usize], named:
     let names = sampled_text_width(model, column, placed.iter().copied(), cx);
     let content = match model.look(column).kind {
         Kind::Who if !named => who_art(model, st),
-        Kind::Who if names > 0.0 => who_art(model, st) + st.flag_gap + names,
+        Kind::Who if names > 0.0 => who_lead(model, column, st) + names,
         Kind::Status if names > 0.0 => st.status_dot + st.status_gap + names,
         _ => names,
     };
@@ -411,7 +434,7 @@ fn desired_content(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let sampled = sampled_text_width(model, column, 0..model.rows.len(), cx);
     let raw = hinted.max(sampled);
     match look.kind {
-        Kind::Who if raw > 0.0 => who_art(model, st) + st.flag_gap + raw,
+        Kind::Who if raw > 0.0 => who_lead(model, column, st) + raw,
         Kind::Status if raw > 0.0 => st.status_dot + st.status_gap + raw,
         _ => raw,
     }
@@ -463,7 +486,7 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
         },
         Kind::Who if !named => who_art(model, st),
         Kind::Who => match names() {
-            Some(w) => (who_art(model, st) + st.flag_gap + w).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
+            Some(w) => (who_lead(model, column, st) + w).clamp((st.slim_width - pad2).max(0.0), st.text_max_width - pad2),
             None => st.text_min_width - pad2,
         },
         Kind::Flags => {
@@ -597,6 +620,15 @@ fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorte
     let base = fit_in(width);
     if base.hidden.is_empty() || !model.spec().head || full <= 0.0 {
         return base;
+    }
+    let st = &cx.styles.table;
+    let beside_head = base.cols.last().filter(|c| !model.look(c.column).kind.numeric()).map_or(0.0, |c| {
+        let head = cx.text.width(&model.columns()[c.column].label, &cx.ty(st.head_font)) + st.sort_arrow_width + st.cell_pad_x;
+        c.width - c.lead - c.trail - st.cell_pad_x - head
+    });
+    let free = beside_head.max(0.0) + (base.room - base.content).max(0.0);
+    if base.content <= base.room + 0.5 && free >= terse {
+        return Fit { terse: free < full, ..base };
     }
     let named = fit_in((width - full).max(0.0));
     let pad2 = cx.styles.table.cell_pad_x + cx.styles.table.cell_pad_x;
@@ -811,9 +843,9 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 *w = w.min(art);
             }
         }
-        for c in flags_only.clone() {
+        for c in flags_only.clone().into_iter().filter(|&c| cx.names && names(c)) {
             let Some(i) = sized.iter().position(|&(k, _)| k == c) else { continue };
-            let named = least_name_width(model, c, placed, cx) + lane(c);
+            let named = shortest_named_width(model, c, placed, cx) + lane(c);
             if named > sized[i].1 && total(&sized) - sized[i].1 + named <= width {
                 sized[i].1 = named;
                 flags_only.retain(|&k| k != c);

@@ -78,6 +78,7 @@ pub struct Geometry {
     pub rows_top: f32,
     pub viewport: f32,
     pub names: (FlagSet, FlagSet),
+    pub alone: Arc<[usize]>,
     pub inline: bool,
 }
 
@@ -506,7 +507,7 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let axis = Rect::new(body.x0, (body.y1 - st.axis_height).max(y), body.x1, body.y1);
     let rows_top = y + st.top_pad;
     let viewport = (axis.y0 - rows_top).max(0.0);
-    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport, names: (FlagSet::Named, FlagSet::Named), inline }
+    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport, names: (FlagSet::Named, FlagSet::Named), alone: Arc::from([]), inline }
 }
 
 impl Geometry {
@@ -520,19 +521,23 @@ impl Geometry {
     }
 }
 
+fn cue_width(row: &widget_core::model::Row, cx: &Ctx<'_>) -> f32 {
+    if crate::model::detail_of(row).is_some_and(|(endpoint, _)| cx.offers(endpoint)) { widget_core::paint::drill_cue_width(cx) } else { 0.0 }
+}
+
 fn pair_rooms(room: f32, name: f32, fixed: f32, pair: f32) -> (f32, f32) {
     let shared = (room - fixed).max(0.0);
     let name_room = if name + fixed + pair <= room { room - fixed - pair } else { name.min(shared) };
     (name_room.max(0.0), (shared - name_room).max(0.0))
 }
 
-fn names_beside_flags(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx: &Ctx<'_>) -> (FlagSet, FlagSet) {
+fn names_beside_flags(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx: &Ctx<'_>) -> (FlagSet, Arc<[usize]>, FlagSet) {
     let st = &cx.styles.timeline;
     let t = &model.lanes;
     let font = cx.ty(st.name_font);
     let sep_w = cx.text.width("\u{2013}", &cx.ty(st.sub_font));
     let flag = |a: Option<&widget_core::Art>| a.is_some_and(widget_core::Art::is_flag);
-    let (mut names, mut pairs): (Vec<(String, f32)>, Vec<(String, f32)>) = (Vec::new(), Vec::new());
+    let (mut names, mut pairs): (Vec<(usize, String, f32)>, Vec<(String, f32)>) = (Vec::new(), Vec::new());
     for line in lines {
         let row = &t.rows()[line.index];
         let lane = facts::lane(t, line.index);
@@ -541,7 +546,7 @@ fn names_beside_flags(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx:
         }
         let chevron = if line.open.is_some() { st.chevron_width + st.chevron_gap } else { 0.0 };
         let media = if lane.flag.is_some() { st.flag_w + st.media_gap } else if lane.icon.is_some() { st.icon_size + st.media_gap } else if lane.swatch.is_some() { st.swatch_size + st.media_gap } else { 0.0 };
-        let room = geo.label.1 - geo.label.0 - st.indent * line.depth as f32 - chevron - media;
+        let room = geo.label.1 - geo.label.0 - st.indent * line.depth as f32 - chevron - media - cue_width(row, cx);
         let name = said(lane.name, facts::NAME).drawn;
         let a = cx.text.width(&name, &font);
         let (name_room, pair) = match lane.pair.map(|p| said(p, facts::NAME)) {
@@ -559,11 +564,15 @@ fn names_beside_flags(model: &TimelineModel, lines: &[Line], geo: &Geometry, cx:
             pairs.push(pair);
         }
         if flag(lane.flag) {
-            names.push((name, name_room));
+            names.push((line.index, name, name_room));
         }
     }
-    let set = |named: &[(String, f32)]| cx.flag_set(named.iter().map(|(name, room)| (name.as_str(), *room)), st.name_font);
-    (set(&names), set(&pairs))
+    let least = cx.least_widths(&names.iter().map(|(_, name, _)| name.as_str()).collect::<Vec<_>>(), st.name_font);
+    let fits: Vec<bool> = names.iter().zip(&least).map(|((_, name, room), &least)| name.is_empty() || least <= *room).collect();
+    let set = FlagSet::all(cx.names && (fits.is_empty() || fits.contains(&true)));
+    let mut alone: Vec<usize> = if set.named() { names.iter().zip(&fits).filter(|&(_, &fits)| !fits).map(|((row, ..), _)| *row).collect() } else { Vec::new() };
+    alone.sort_unstable();
+    (set, Arc::from(alone), cx.flag_set(pairs.iter().map(|(name, room)| (name.as_str(), *room)), st.name_font))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -604,9 +613,7 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
         if line.open.is_some() {
             chrome += st.chevron_width + st.chevron_gap;
         }
-        if crate::model::detail_of(&t.rows()[line.index]).is_some_and(|(endpoint, _)| cx.offers(endpoint)) {
-            chrome += widget_core::paint::drill_cue_width(cx);
-        }
+        chrome += cue_width(&t.rows()[line.index], cx);
         if lane.flag.is_some() {
             chrome += st.flag_w + st.media_gap;
         } else if lane.icon.is_some() {
@@ -658,7 +665,7 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
     let mut named_lanes = lines.iter().filter(|line| listed(line) && kind_of(&t.rows()[line.index]) != Some(Kind::Group) && facts::lane(t, line.index).name.text().is_some()).peekable();
     let flagged = named_lanes.peek().is_some() && named_lanes.all(|line| facts::lane(t, line.index).flag.is_some_and(widget_core::Art::is_flag));
     let some = |w: f32| (w > 0.0).then_some(w);
-    Labels { named: some(named), titled: some(titled), stacked: some(stacked), bare: some(bare), least: some(least), flagged }
+    Labels { named: some(named), titled: some(titled), stacked: some(stacked), bare: some(bare), least: some(least).filter(|l| l.is_finite()), flagged }
 }
 
 fn least_label_width(model: &TimelineModel, lines: &[Line], listed: &dyn Fn(&Line) -> bool, cx: &Ctx<'_>) -> f32 {
@@ -674,11 +681,11 @@ fn least_label_width(model: &TimelineModel, lines: &[Line], listed: &dyn Fn(&Lin
         .enumerate()
         .map(|(k, line)| {
             let lane = facts::lane(t, line.index);
-            let chrome = st.indent * line.depth as f32 + if line.open.is_some() { st.chevron_width + st.chevron_gap } else { 0.0 } + if lane.flag.is_some() { st.flag_w + st.media_gap } else { 0.0 };
+            let chrome = st.indent * line.depth as f32 + if line.open.is_some() { st.chevron_width + st.chevron_gap } else { 0.0 } + if lane.flag.is_some() { st.flag_w + st.media_gap } else { 0.0 } + cue_width(&t.rows()[line.index], cx);
             let pair = lane.pair.map_or(0.0, |_| st.pair_gap + sep_w + st.pair_gap + if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 } + pair_least[k]);
             chrome + name_least[k] + pair
         })
-        .fold(0.0, f32::max)
+        .fold(f32::INFINITY, f32::min)
 }
 
 fn desired_outcome_width(model: &TimelineModel, lines: &[Line], compact: bool, cx: &Ctx<'_>) -> Option<f32> {
@@ -847,7 +854,8 @@ fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &Time
         }
         extent
     };
-    let geo = Geometry { names: names_beside_flags(model, &lines, &geo, cx), ..geo.fitted(extent, cx) };
+    let (named, alone, paired) = names_beside_flags(model, &lines, &geo, cx);
+    let geo = Geometry { names: (named, paired), alone, ..geo.fitted(extent, cx) };
     let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series && p.layout.alike == alike).map(|p| Prior { model: p.model, layout: p.layout });
     let room = Room { width: geo.plot.1 - geo.plot.0, pad: cx.styles.timeline.event_size };
     let window = shown(model, state.zoom.as_ref(), room);
@@ -1054,11 +1062,10 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     if hovered {
         m.push(Mark::Band(band));
     }
-    let acts = c.model.lanes.row(lane.key).and_then(crate::model::detail_of).is_some_and(|(endpoint, _)| cx.offers(endpoint));
-    let right = if acts {
+    let right = if cue_width(&c.model.lanes.rows()[line.index], cx) > 0.0 {
         let (cue, ink) = widget_core::paint::drill_cue(cx);
         m.push(Mark::Text { origin: Tween::from(Point::new((right - cue.width).round(), widget_core::ctx::baseline(0.0, h, &cue))), text: cue, ink });
-        right - widget_core::paint::drill_cue_width(cx)
+        right - cue_width(&c.model.lanes.rows()[line.index], cx)
     } else {
         right
     };
@@ -1125,7 +1132,8 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let (name_line, sub_line) = (cx.ty(font).line_height, cx.ty(st.sub_font).line_height);
     let sub_lines = sub_said.as_ref().map(|f| cx.wrap_within(&f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor() as usize)).unwrap_or_default();
     let titled = lane.kind == Kind::Group;
-    let unnamed = !titled && lane.flag.is_some_and(widget_core::Art::is_flag) && !c.geo.names.0.named();
+    let set = if c.geo.alone.binary_search(&line.index).is_ok() { FlagSet::Bare } else { c.geo.names.0 };
+    let unnamed = !titled && lane.flag.is_some_and(widget_core::Art::is_flag) && !set.named();
     let name_line = if unnamed { 0.0 } else { name_line };
     let (name_mid, sub_mid) = match sub_lines.len() {
         0 | 1 if two && !unnamed => (mid - st.name_rise, mid + st.sub_drop),
@@ -1153,7 +1161,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
         None => (room, false),
     };
-    let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, (!titled && lane.flag.is_some_and(widget_core::Art::is_flag), c.geo.names.0), c);
+    let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, (!titled && lane.flag.is_some_and(widget_core::Art::is_flag), set), c);
     shows(&mut m, "name", shown);
     if end <= x {
         alone(&mut m, flag_at);

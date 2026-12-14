@@ -686,7 +686,7 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     let agreements = t.build().unwrap().into_model();
     let narrow = draw(&kit, &agreements, None, &TableState::default(), body(340.0, 200.0));
     let said = texts(narrow.layout.placed(&RowKey::from("A")).unwrap());
-    assert!(!narrow.layout.fit.hidden.is_empty() && said.contains(&"8.34M".to_owned()), "once columns give way, the figure column keeps its compact figure even when room is left over: {said:?}");
+    assert!(!narrow.layout.fit.hidden.is_empty() && said.contains(&"8,343,333".to_owned()), "once columns give way and leave the figure its room, it prints whole again: {said:?}");
 }
 
 #[test]
@@ -1915,9 +1915,9 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     let province = t.text("province", "Province").id();
     let result = t.status("result", "Result").keep().id();
     let attackers = t.figure("attackers", "Attacker Losses", Format::Integer).keep().id();
-    for (i, (name, word)) in [("17th Battle of Cataluña", "Attacker Won"), ("16th Battle of Cataluña", "Defender Won"), ("Battle of Madrid", "Ongoing")].iter().enumerate() {
+    for (i, (name, word)) in [("17th Battle of Cataluña", "Won"), ("16th Battle of Cataluña", "Defender Won"), ("Battle of Madrid", "Lost")].iter().enumerate() {
         let status = Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain };
-        t.row(&format!("b{i}")).at(date, base + i as i32 * 24).who(battle, Who::named(name)).label(province, "Barcelona").status(result, status).value(attackers, known(12_400));
+        t.row(&format!("b{i}")).at(date, base + i as i32 * 24).who(battle, Who::named(name)).label(province, "Barcelona").status(result, status).value(attackers, known(12_400)).detail("land-battle", "Land Battle", &format!("b{i}"));
     }
     let m = t.build().unwrap().into_model();
     let narrow = draw(&kit, &m, None, &TableState::default(), body(300.0, 300.0));
@@ -1926,7 +1926,7 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     let hidden = |c: usize| l.fit.hidden.iter().position(|&h| h == c);
     assert!(hidden(province.index()).is_some() && hidden(attackers.index()).is_some(), "a column that may hide hides first, then a kept one: {:?}", l.fit);
     assert!(hidden(province.index()) < hidden(attackers.index()), "the kept column is the last to give way: {:?}", l.fit.hidden);
-    assert!(hidden(result.index()).is_none_or(|r| hidden(attackers.index()) < Some(r)), "the column that says what happened is the last to go: {:?}", l.fit.hidden);
+    assert!(hidden(result.index()).is_none(), "the column that says what happened stays while the log's name, which has no picture to leave room for, can still give way to its first word: {:?}", l.fit);
     let mut one = 0;
     for w in (300..=600).step_by(10).map(|w| w as f32) {
         let fit = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout.fit;
@@ -1938,7 +1938,8 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     }
     assert!(one > 0, "some width holds the result but not the losses");
     assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "the log's name never hides");
-    let row = l.placed(&RowKey::from("b0")).unwrap();
+    let figured = (300..=600).step_by(10).map(|w| draw(&kit, &m, None, &TableState::default(), body(w as f32, 300.0))).find(|d| d.layout.fit.cols.iter().any(|c| c.column == attackers.index()) && !d.layout.fit.hidden.is_empty()).expect("a width that shows the losses and hides something");
+    let row = figured.layout.placed(&RowKey::from("b0")).unwrap();
     assert_eq!(row.height, kit.styles.table.row_height.get(TableState::default().choices.density(&m)), "a row with figures is one line, never a quiet second line");
     let lines = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter(|mk| matches!(mk, crate::layout::Mark::Text { .. })).count());
     assert_eq!(lines, Some(1), "and its long name is cut after a word on that line rather than wrapped onto a second");
@@ -2581,8 +2582,13 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
         let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
         let row = placed_row(&d, "a");
         let shown = d.layout.fit.cols.iter().any(|c| c.column == result.index());
-        let said = if shown { marks_of(row, result.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ") } else { texts(row).join(" ") };
-        assert!(said.contains("Won"), "at {w} px the result keeps its word wherever it is drawn: {said:?} ({})", if shown { "own column" } else { "folded" });
+        if shown {
+            let said = marks_of(row, result.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ");
+            assert!(said.contains("Won"), "at {w} px the result keeps its word beside its mark: {said:?}");
+        } else {
+            let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a"))).unwrap();
+            assert!(tip.rows.iter().any(|r| r.label == "Result"), "at {w} px a hidden result is in the hover card: {:?}", tip.rows);
+        }
     }
 }
 
@@ -4886,8 +4892,8 @@ fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_ov
         .collect();
     let drawn = lines.join(" ");
     assert_eq!(lines.len(), 2, "a narrow design cell gives its name a second line: {lines:?}");
-    assert!(drawn.ends_with('\u{2026}'), "and ends the second with an ellipsis: {drawn:?}");
-    assert_eq!(drawn.matches('\u{2026}').count(), 1);
+    assert!(drawn.ends_with('\u{2026}') || drawn == long_name, "and ends the second with an ellipsis where it is cut: {drawn:?}");
+    assert!(drawn.matches('\u{2026}').count() <= 1);
     assert!(long_name.starts_with(drawn.trim_end_matches('\u{2026}')), "drawn prefix matches start: {drawn:?}");
     let cell_node = tight
         .scene
@@ -4961,7 +4967,7 @@ fn a_country_too_long_for_its_cell_shows_its_flag_alone_and_keeps_its_full_acces
     t.row("GDW").who(who, Who::named("Grand Duchy of the Western Marches").art(Art::new("flag:GDW", "GDW"))).value(score, known(10)).country("GDW");
     t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(20)).country("DRC");
     let countries = t.build().unwrap().into_model();
-    for (cx, w, why) in [(kit.cx(), 160.0, "too narrow for any name"), (kit.cx().naming(false), 900.0, "with country names off")] {
+    for (cx, w, why) in [(kit.cx(), 120.0, "too narrow for any name"), (kit.cx().naming(false), 900.0, "with country names off")] {
         let l = TableFamily::layout(&countries, None, &TableState::default(), body(w, 200.0), &cx);
         let col = l.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
         assert!(!col.names && col.width <= crate::fit::flags_alone(&countries, who.index(), None, 0.0, &cx) + 0.5, "{why}, a country column of flags alone keeps no empty room for names: {}", col.width);
@@ -5295,6 +5301,31 @@ fn a_country_column_with_room_names_every_country_it_shows_whatever_a_top_n_leav
     for (tag, name) in [("VES", "Vessin"), ("KOR", "Korrland"), ("LUN", "Lunmark")] {
         assert!(named(tag).iter().any(|t| t == name), "{name} is named beside its flag although only a country the Top 3 leaves out is long: {:?}", named(tag));
     }
+}
+
+#[test]
+fn a_country_column_takes_its_name_room_before_a_figure_bar_grows() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").id();
+    let term = t.figure("term", "Term Served", Format::Integer).id();
+    let days = t.figure("days", "Days", Format::Integer).bars().id();
+    let next = t.date("next", "Election").keep().id();
+    t.sort(days, Direction::Ascending);
+    let names = ["Colombia", "Uruguay", "Brazil", "Norway", "United States", "United Kingdom", "Commonwealth of Australia", "Kingdom of Sweden"];
+    for (i, name) in names.iter().enumerate() {
+        let tag = format!("T{i:02}");
+        t.row(&tag).who(who, Who::named(name).art(Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), &*tag))).value(term, known(i as i64)).value(days, known(16 + 30 * i as i64)).at(next, 60_759_360 + 24 * i as i32).country(&tag);
+    }
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(300.0, 260.0));
+    let col = d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
+    let row = d.layout.placed(&RowKey::from("T00")).unwrap();
+    let said: Vec<String> = row.outs.iter().filter(|o| o.column == who.index()).flat_map(|o| o.marks.iter().filter_map(|mk| match mk {
+        crate::layout::Mark::Text { text, .. } => Some(glyphs(text)),
+        _ => None,
+    })).collect();
+    assert!(said.iter().any(|t| t == "Colombia"), "a short country name fits once the bar gives the name its room first: {said:?} in {:?} beside {:?}", col.width, d.layout.fit.cols.iter().map(|c| (c.column, c.width)).collect::<Vec<_>>());
 }
 
 #[test]

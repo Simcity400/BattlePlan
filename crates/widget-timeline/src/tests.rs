@@ -2341,6 +2341,21 @@ fn a_compact_timeline_names_its_flags_by_their_unique_prefix_while_the_plot_keep
     let said = |k: &str| -> Vec<String> { d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).collect() };
     assert!(said("ger").iter().all(|t| widget_core::testing::beside_flag(t, "German Reich")) && said("boh").iter().all(|t| widget_core::testing::beside_flag(t, "Protektorat B\u{f6}hmen-M\u{e4}hren")), "member countries keep a prefix that tells them apart, or their flags alone: {:?} {:?}", said("ger"), said("boh"));
     assert!(said("axis").iter().any(|t| t == "Axis"), "and an alliance under its leader's flag keeps its own name, which no flag says: {:?}", said("axis"));
+    let members = [("ger", "German Reich"), ("ita", "Greater Italy"), ("bal", "Balkan Legionary State"), ("can", "Dominion of Canada"), ("ind", "Dominion of India"), ("hun", "Kingdom of Hungary"), ("yug", "Kingdom of Yugoslavia")];
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    b.group("axis", text("Axis")).opens(true).flag(flag("GER")).detail("faction", "axis");
+    b.run("axis", "r", FIRST + 10 * DAY, None).label(text("Axis"));
+    for (k, name) in members {
+        b.lane(k, text(name)).within("axis").flag(flag(&k.to_uppercase())).detail("country", k);
+        b.run(k, "r", FIRST + 10 * DAY, None).label(text("Member"));
+    }
+    let factions = b.build().unwrap().into_model();
+    let d = draw(&kit, &factions, 317.0, 400.0);
+    let said = |k: &str| -> Vec<String> { d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).filter(|t| t.chars().any(char::is_alphabetic)).collect() };
+    for (k, name) in members {
+        assert!(said(k).iter().all(|t| widget_core::testing::beside_flag(t, name)), "{name} shows a prefix that tells it apart or its flag alone: {:?}", said(k));
+    }
+    assert!(["ger", "ita", "bal"].iter().all(|k| !said(k).is_empty()), "a member whose prefix fits keeps it though another member's longer prefix does not fit, so the plot's room past its share goes to the names first: {:?} {:?} {:?}", said("ger"), said("ita"), said("bal"));
 
     let with_members = |count| {
         let mut b = TimelineBuilder::new(FIRST, FIRST);

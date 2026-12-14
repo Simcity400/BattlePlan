@@ -556,6 +556,14 @@ fn the_size_ladder_moves_the_bar_under_the_name_then_moves_data_lines_and_rates_
     assert!(tip.rows.iter().any(|r| r.label == "Place"), "the hover card still gives the place: {:?}", tip.rows);
     let said = &placed(&compressed.layout, "goal:2").spoken.spoken;
     assert!(said.contains(widget_core::missing::NOT_RECORDED) && !said.contains("expiry was not recorded"), "and a missing expiry is still spoken as missing: {said}");
+    let mut b = CardBuilder::new(HOUR, "Justified", percent());
+    b.item("civil", text("Civil War")).flag(flag("SPR")).sub(text("Spain")).state(StateMark::Ended, text("Used"));
+    b.item("bare", text("Puppet")).flag(flag("COR")).state(StateMark::Running, text("At war"));
+    let targets = b.build().unwrap().into_model();
+    let compressed = draw(&kit, &targets, 260.0, 400.0);
+    assert_eq!(compressed.layout.geo.size, crate::layout::Size::Compressed);
+    assert_eq!(shown_as(&targets, &compressed.layout, "civil", "sub"), Some(Shown::Exact), "a goal keeps the line naming its target, which is part of what the goal is");
+    assert_eq!(placed(&compressed.layout, "civil").slot.height, placed(&compressed.layout, "bare").slot.height, "in the height its row already holds");
 }
 
 #[test]
