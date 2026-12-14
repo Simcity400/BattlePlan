@@ -10,6 +10,8 @@ use replay_frame::frame::DecodedFrame;
 use super::{
     ContentRead, Report, complete, convoy_total, country_tag, invalid, lexical_tokens,
     required_context, required_country_tag, tag_text,
+    FixedToken,
+    fixed,
 };
 
 pub fn compare_province_names(
@@ -534,9 +536,8 @@ pub fn compare_railway_infrastructure(
             report.difference(&label, "unavailable", "required healthy/MAX fraction");
             continue;
         };
-        let name = *names
-            .get(&engine_native_parts::cbuilding_database::INFRASTRUCTURE_TOKEN)
-            .ok_or_else(|| invalid("infrastructure token has no recorded spelling"))?;
+        let name = fixed(names, FixedToken::StateInfrastructureBuilding)
+            .ok_or_else(|| invalid(FixedToken::StateInfrastructureBuilding.mismatch()))?;
         let token =
             std::str::from_utf8(name).map_err(|_| invalid("infrastructure token is not UTF-8"))?;
         let definition = buildings.by_token(token)?;

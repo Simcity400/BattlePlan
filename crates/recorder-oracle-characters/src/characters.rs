@@ -1,5 +1,5 @@
 
-use super::{Report, TokenNames, complete, invalid, required_country_tag};
+use super::{Report, TokenNames, complete, invalid, required_country_tag, FixedToken, is_fixed};
 use content_reader_military::leader_traits::LeaderTraits;
 use content_reader_parser::parser::c_string;
 use content_reader_save::characters as saved;
@@ -1138,7 +1138,7 @@ fn compare_traits(
             continue;
         };
         count += 1;
-        if row.token_id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN as i32 {
+        if u32::try_from(row.token_id).is_ok_and(|id| is_fixed(tokens, id, FixedToken::Fixed15Formatter)) {
             formatted_tokens.push(key);
         } else {
             trait_token_value(

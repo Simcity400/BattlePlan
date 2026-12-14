@@ -406,15 +406,13 @@ fn bind_raiding_save_fields(
     }
     let lexical = frame.complete::<tables::LexicalTokens>()?;
     let mut keys = [b"".as_slice(); 2];
-    for (key, token) in keys.iter_mut().zip([
-        engine_native_naval::naval_mission_inputs::RAID_SPOTTING_SAVE_TOKEN,
-        engine_native_naval::naval_mission_inputs::RAID_REGION_SAVE_TOKEN,
-    ]) {
-        let mut rows = lexical.iter().filter(|row| row.token == token);
+    for (key, token) in keys.iter_mut().zip([recorder_oracle_support::support::FixedToken::NavalMissionSpotting, recorder_oracle_support::support::FixedToken::RaidingRegion]) {
+        let mut rows = lexical.iter().filter(|row| row.token == token.id());
         *key = rows
             .next()
             .map(|row| row.literal.as_slice())
             .ok_or_else(|| invalid("retained raiding save token unavailable"))?;
+        token.verify(key).map_err(invalid)?;
         if rows.next().is_some() {
             return Err(invalid("retained raiding save token duplicated"));
         }

@@ -13,7 +13,6 @@ pub const COMPOSITION: usize = 0x530;
 pub const REQUIREMENTS: usize = COMPOSITION + 8;
 pub const FULFILLMENT: usize = COMPOSITION + 0x70;
 pub const COMPOSITION_TOKEN: usize = COMPOSITION + 0xd8;
-pub const NO_AI_COMPOSITION_TOKEN: u32 = 0x4c17;
 pub const ENTRIES_VTABLE_RVA: Rva = Rva(0x029f_b6a8);
 pub const COMPOSITION_ENTRIES: usize = 8;
 pub const COMPOSITION_ENTRY_BYTES: usize = 16;

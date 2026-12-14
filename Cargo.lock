@@ -4171,6 +4171,7 @@ dependencies = [
  "engine-native-politics",
  "engine-occupation",
  "engine-railways",
+ "engine-sites",
  "game-base",
  "replay-data",
  "replay-frame",
@@ -5602,6 +5603,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
+ "engine-reference-values",
  "game-base",
  "game-model",
  "proptest",
@@ -6537,6 +6539,10 @@ dependencies = [
 [[package]]
 name = "engine-reference-values"
 version = "0.1.0"
+dependencies = [
+ "sha2",
+ "test-unify",
+]
 
 [[package]]
 name = "engine-research"
@@ -6926,14 +6932,18 @@ dependencies = [
 name = "game-base"
 version = "0.1.0"
 dependencies = [
+ "engine-reference-values",
  "replay-spool",
+ "test-unify",
 ]
 
 [[package]]
 name = "game-model"
 version = "0.1.0"
 dependencies = [
+ "engine-reference-values",
  "game-base",
+ "test-unify",
 ]
 
 [[package]]
@@ -8266,6 +8276,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
+ "engine-reference-values",
  "game-model",
  "proptest",
  "recorder-derive-framework",
@@ -8336,6 +8347,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
+ "engine-reference-values",
  "game-model",
  "proptest",
  "recorder-derive-framework",
@@ -8372,6 +8384,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
+ "engine-reference-values",
  "game-model",
  "native-economy",
  "native-naval",
@@ -8410,6 +8423,7 @@ dependencies = [
  "either",
  "engine-allocation",
  "engine-executable",
+ "engine-reference-values",
  "game-model",
  "proptest",
  "recorder-derive-framework",
@@ -9830,8 +9844,8 @@ dependencies = [
  "content-reader-parser",
  "content-reader-regions",
  "either",
+ "engine-allocation",
  "engine-executable",
- "engine-native-parts",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -11823,6 +11837,7 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "engine-native-land",
+ "engine-reference-values",
  "recorder-derive-framework",
  "recorder-oracle-support",
  "replay",
@@ -11896,6 +11911,7 @@ dependencies = [
  "engagement-fold",
  "engine-native-land",
  "engine-native-parts",
+ "engine-reference-values",
  "recorder-derive-framework",
  "recorder-oracle-support",
  "replay",
@@ -15999,6 +16015,7 @@ dependencies = [
  "engine-heap",
  "engine-native-land",
  "engine-native-parts",
+ "engine-reference-values",
  "getrandom 0.4.3",
  "job-priority",
  "libc",

@@ -210,8 +210,16 @@ fn unspelled_tokens_keep_their_identity_and_queue_position() {
     assert_eq!(details.queued[2], Spelled::Text("synthetic_third".to_owned()));
     assert!(matches!(details.allowed_policies[1], Spelled::Unspelled { token: 88, .. }));
 
-    row.state.policy = UNSELECTED_POLICY;
-    assert_eq!(extract_details(&row, &lexical).policy, None);
+    let unselected = engine_executable::fixed_tokens::FixedToken::Unselected;
+    row.state.policy = unselected.id();
+    assert!(matches!(
+        extract_details(&row, &lexical).policy,
+        Some(Spelled::Unspelled { reason, .. }) if reason == unselected.mismatch()
+    ));
+    let mut proven = rows.clone();
+    proven.push(LexicalTokenRow { token: unselected.id(), literal: b"undefined".to_vec() });
+    let proven: Result<&[LexicalTokenRow], String> = Ok(&proven);
+    assert_eq!(extract_details(&row, &proven).policy, None);
 
     let unread: Result<&[LexicalTokenRow], String> = Err("truncated".to_owned());
     let details = extract_details(&row, &unread);

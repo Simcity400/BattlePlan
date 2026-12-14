@@ -1,4 +1,4 @@
-use super::{Report, complete, country_tag, invalid, required_country_tag};
+use super::{Report, complete, country_tag, invalid, required_country_tag, FixedToken, is_fixed};
 use content_reader_save::{characters as characters_saved, projects as saved};
 use replay_data::{rows::CountryRow, rows::RaidScope, rows::RaidSource, rows::tables};
 use replay_frame::frame::DecodedFrame;
@@ -25,7 +25,7 @@ fn token<'a>(
     report: &mut Report,
     label: &str,
 ) -> Option<&'a [u8]> {
-    if value == engine_native_memory::cpdx_lexer::FIXED15_TOKEN {
+    if value == FixedToken::Fixed15Formatter.id() && tokens.get(&value).is_some_and(|spelling| FixedToken::Fixed15Formatter.spells(spelling)) {
         report.limitation("the token writer formats reserved lexical token 0x167 as fixed15 numeric text; its raw dictionary literal cannot certify this saved field", label);
         return None;
     }

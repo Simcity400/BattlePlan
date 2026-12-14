@@ -31,7 +31,7 @@ pub fn walk(
             let mut has_war = false;
             for ordinal in 0..owned.count {
                 let relation = element(memory, owned, ordinal)?;
-                if field::<u32>(memory, relation, crelation::TYPE_ID)? != crate::cwar_relation::TYPE
+                if field::<u32>(memory, relation, crelation::TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::WarRelation)
                 {
                     continue;
                 }

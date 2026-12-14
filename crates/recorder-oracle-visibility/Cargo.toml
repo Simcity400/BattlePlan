@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 engine-native-parts.workspace = true
+engine-reference-values.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 content-reader-save.workspace = true

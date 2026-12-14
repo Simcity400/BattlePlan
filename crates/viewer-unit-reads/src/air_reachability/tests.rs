@@ -1231,7 +1231,7 @@ fn strategic_witness_uses_full_region_states_and_active_building_vectors() {
     }
     table::<tables::ProvinceBuildings>(&mut frame)[0].active = false;
     assert_eq!(admit(&frame, &[401]), Some(false));
-    const RAIL_WAY: u32 = cbuilding_template::RAIL_WAY_TOKEN;
+    const RAIL_WAY: u32 = engine_executable::fixed_tokens::FixedToken::RailwayBuildingTemplate.id();
     const OTHER: u32 = RAIL_WAY + 1;
     table::<tables::ProvinceBuildings>(&mut frame)[0].level = -1;
     table::<tables::ProvinceBuildings>(&mut frame)[0].building_type = RAIL_WAY;

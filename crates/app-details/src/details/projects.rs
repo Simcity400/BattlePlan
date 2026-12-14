@@ -361,10 +361,11 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
         }
         None => return (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links),
     };
-    let hours: Vec<i32> = frame
-        .complete::<tables::ProjectHistory>()
-        .map(|rows| {
-            let mut hours: Vec<i32> = native_research::detail::project::attempts(&native_research::detail::project::history_of(rows, subject.owner, subject.local)).into_iter().map(|(_, row)| row.date).collect();
+    let hours: Vec<i32> = completion_marker(&frame)
+        .ok()
+        .and_then(|marker| frame.complete::<tables::ProjectHistory>().ok().map(|rows| (marker, rows)))
+        .map(|(marker, rows)| {
+            let mut hours: Vec<i32> = native_research::detail::project::attempts(&native_research::detail::project::history_of(rows, subject.owner, subject.local), marker).into_iter().map(|(_, row)| row.date).collect();
             hours.sort_unstable();
             hours.dedup();
             hours
@@ -544,7 +545,11 @@ fn iterations(
         Ok(rows) => native_research::detail::project::history_of(rows, project.owner, project.local_id),
         Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(&why.to_string())))),
     };
-    let split = native_research::detail::project::attempts(&listing);
+    let marker = match completion_marker(frame) {
+        Ok(marker) => marker,
+        Err(why) => return shown.push(indented(TipRow::new(ITERATIONS, dash(&why)))),
+    };
+    let split = native_research::detail::project::attempts(&listing, marker);
     let (earlier, current): (Vec<_>, Vec<_>) = split.into_iter().partition(|(earlier, _)| *earlier);
     let list = |shown: &mut Shown, rows: Vec<(bool, &ProjectHistoryRow)>| {
         for (_, row) in rows {
@@ -621,7 +626,17 @@ fn choice_proven(then: &DecodedFrame, listing: &[&ProjectHistoryRow], row: &Proj
         history: native_research::detail::project::history_of(history, project.owner, project.local_id),
         owned: owners_of(then, slot).contains(&project.owner),
     };
-    same_project(listing, row, project.definition_id, &hour).map_err(str::to_owned)
+    same_project(listing, row, project.definition_id, &hour, completion_marker(then)?).map_err(str::to_owned)
+}
+
+fn completion_marker(frame: &DecodedFrame) -> Result<u32, String> {
+    let marker = engine_executable::fixed_tokens::FixedToken::Unselected;
+    let rows = frame.complete::<tables::LexicalTokens>().map_err(|why| why.to_string())?;
+    let at = rows
+        .binary_search_by_key(&marker.id(), |row| row.token)
+        .map_err(|_| marker.unproven().to_owned())?;
+    marker.verify(&rows[at].literal)?;
+    Ok(marker.id())
 }
 
 fn scopes(frame: &DecodedFrame, row: &ProjectHistoryRow) -> dashboard_effects::effect_description::IterationScopes {

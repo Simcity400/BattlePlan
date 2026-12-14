@@ -11,7 +11,7 @@ use replay_data::{
 };
 use replay_frame::frame::DecodedFrame;
 
-use super::{Report, complete, country_tag, daily_read, invalid, required_country_tag};
+use super::{Report, complete, country_tag, daily_read, invalid, required_country_tag, FixedToken, fixed};
 
 macro_rules! production_fields {
     ($report:expr, $subject:expr, $row:expr, $saved:expr, $links:expr) => {{

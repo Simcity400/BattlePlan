@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, NameKey, Named};
@@ -119,7 +120,6 @@ const APPEARANCE: usize = 13;
 const PARTIES: usize = 14;
 
 const COST_MODIFIER_INDEX: u128 = 0x26;
-const IMPROVE_RELATIONS_TOKEN: u32 = 0x2CD7;
 const OTHER_CATEGORY: &str = "notIdentified";
 const COVERAGE_NOT_RECORDED: &str = "Whether all political power spending was recorded is not known";
 const COVERAGE_INCOMPLETE: &str = "Spending was not recorded whole";
@@ -1760,8 +1760,15 @@ impl PowerSpending {
                 } else {
                     Said::missing("This diplomatic action's name could not be read from the recording")
                 }
-            } else if charged && item_token == Some(IMPROVE_RELATIONS_TOKEN) {
-                Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
+            } else if charged && item_token == Some(FixedToken::ImproveRelationsRelation.id()) {
+                let improve = FixedToken::ImproveRelationsRelation;
+                match self.lexical(&at.input(LEXICAL), improve.id()) {
+                    Ok(Some(spelling)) if improve.spells(spelling.as_bytes()) => {
+                        Said::looked(&self.names, "DIPLOMACY_IMPROVERELATION")
+                    }
+                    Ok(_) => Said::missing(improve.mismatch()),
+                    Err(why) => Said::missing(&why),
+                }
             } else {
                 Said::missing("This diplomatic action is not one the recording names")
             };

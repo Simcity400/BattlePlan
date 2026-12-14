@@ -116,7 +116,7 @@ fn fixture() -> Vec<u8> {
         }
     }
     p64(&mut bytes, RELATION, VTABLE_RVA.0 as u64);
-    p32(&mut bytes, RELATION + TYPE_ID, TYPE_VALUE);
+    p32(&mut bytes, RELATION + TYPE_ID, engine_sites::FixedToken::SubjectRelation.id());
     p32(&mut bytes, RELATION + OVERLORD, 3);
     p32(&mut bytes, RELATION + SUBJECT, 2);
     p32(&mut bytes, RELATION + START_HOUR, i32::MIN as u32);
@@ -129,7 +129,7 @@ fn fixture() -> Vec<u8> {
     p64(&mut bytes, name + msvc_string::LENGTH, 4);
     p64(&mut bytes, name + msvc_string::CAPACITY, 15);
     p64(&mut bytes, RETIRED_RELATION, VTABLE_RVA.0 as u64);
-    p32(&mut bytes, RETIRED_RELATION + TYPE_ID, TYPE_VALUE);
+    p32(&mut bytes, RETIRED_RELATION + TYPE_ID, engine_sites::FixedToken::SubjectRelation.id());
     bytes[RETIRED_RELATION + crelation::RETIRED] = 7;
     p32(&mut bytes, 0x1a000 + TYPE_ID, 0x1234);
     bytes
@@ -493,7 +493,7 @@ fn overlord_census_of(countries: usize, is_subject: impl Fn(usize) -> bool) -> (
     for subject in (2..=countries).filter(|&slot| is_subject(slot)) {
         let relation = space.alloc(0x68);
         p64(&mut space.bytes, relation, VTABLE_RVA.0 as u64);
-        p32(&mut space.bytes, relation + TYPE_ID, TYPE_VALUE);
+        p32(&mut space.bytes, relation + TYPE_ID, engine_sites::FixedToken::SubjectRelation.id());
         p32(&mut space.bytes, relation + OVERLORD, 1);
         p32(&mut space.bytes, relation + SUBJECT, subject as u32);
         p32(&mut space.bytes, relation + START_HOUR, subject as u32);
@@ -803,7 +803,7 @@ fn batched_subjects_stop_where_the_serial_walk_stops() {
             healthy[relation + TYPE_ID..relation + TYPE_ID + 4]
                 .try_into()
                 .unwrap(),
-        ) != TYPE_VALUE
+        ) != engine_sites::FixedToken::SubjectRelation.id()
         {
             continue;
         }
@@ -897,7 +897,7 @@ fn batched_subjects_skip_null_and_alias_slots_and_refuse_late_invalid_names() {
                 bytes[relation + TYPE_ID..relation + TYPE_ID + 4]
                     .try_into()
                     .unwrap(),
-            ) == TYPE_VALUE
+            ) == engine_sites::FixedToken::SubjectRelation.id()
         })
         .nth(150)
         .unwrap();

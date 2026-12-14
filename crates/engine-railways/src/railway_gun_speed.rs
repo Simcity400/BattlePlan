@@ -11,7 +11,6 @@ use engine_native_parts::{
 use crate::cequipment_upgrades_instance;
 use engine_native_politics::{equipment_module_entry, equipment_upgrade_entry};
 
-pub use engine_native_memory::cpdx_lexer::MAXIMUM_SPEED_TOKEN;
 const SPEED_STAT: u32 = 0x3e;
 
 fn speed_stat() -> u32 {
@@ -273,7 +272,7 @@ pub fn variant_speed(
     let mio = at(variant, after_strength(MIO_BONUS))?;
     authenticate(memory, base, mio, MIO_VTABLE_RVA)?;
     sum.factor = sum.factor.wrapping_add(
-        first_value(memory, array(memory, mio, 8, 16)?, MAXIMUM_SPEED_TOKEN)?.unwrap_or(0),
+        first_value(memory, array(memory, mio, 8, 16)?, engine_sites::fixed(engine_sites::FixedToken::MaximumSpeed))?.unwrap_or(0),
     );
     authenticate(
         memory,

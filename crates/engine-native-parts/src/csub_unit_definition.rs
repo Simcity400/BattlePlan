@@ -323,7 +323,6 @@ pub const CONSTRUCTOR_RVA: Rva = Rva(0x0109_ee10);
 pub const NULL_OBJECT_RVA: Rva = Rva(0x033e_7be0);
 pub const GET_NULL_OBJECT_RVA: Rva = Rva(0x00bf_1d50);
 pub const NULL_VTABLE_RVA: Rva = Rva(0x029c_1178);
-pub const NULL_TOKEN: u32 = 0x165;
 
 pub const MOVEMENT_TERRAIN_ADJUSTERS: usize = 0x3f8;
 pub const MOVEMENT_AIR_DEFENSE: usize = 0x220;

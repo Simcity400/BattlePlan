@@ -356,7 +356,7 @@ impl<'a, M: Memory> World<'a, M> {
 
     pub fn war_endpoints(&self, war: usize) -> Result<[CountryIdentity; 2], &'static str> {
         verify_vtable(self.memory, self.base, war, cwar_relation::VTABLE_RVA)?;
-        if value::<u32>(self.memory, war, crelation::TYPE_ID)? != cwar_relation::TYPE {
+        if value::<u32>(self.memory, war, crelation::TYPE_ID)? != engine_sites::fixed(engine_sites::FixedToken::WarRelation) {
             return Err("event feed war type mismatch");
         }
         Ok([

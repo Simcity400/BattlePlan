@@ -1,40 +1,45 @@
 
 use super::{Node, Shaper};
+use engine_executable::fixed_tokens::{self, FixedToken::*};
 use crate::native::{Field, Shape};
 
 impl Shaper<'_> {
     pub(super) fn body_value_needs_names(token: u32, keyword: Option<&[u8]>) -> bool {
         matches!(
-            (token, keyword),
-            (0x3BE4 | 0x37DC, Some(b"building"))
+            (fixed_tokens::of(token).ok().flatten(), keyword),
+            (Some(NonDamagedBuildingLevelTrigger | AnyProvinceBuildingLevelTrigger), Some(b"building"))
         )
     }
 
     pub(super) fn body_value(&mut self, token: u32, field: &Field<'_>, key: Option<&[u8]>) -> Shape<Node> {
-        match (token, key) {
-            (0x4967 | 0x49DA | 0x49DB | 0x49DC | 0x47B9, Some(b"target")) if field.opens() => {
+        let selector = match fixed_tokens::of(token) {
+            Ok(selector) => selector,
+            Err(why) => return Shape::Unsettled(why.to_owned()),
+        };
+        match (selector, key) {
+            (Some(AnyCountryOfTrigger | AnyCountryWithOriginalTagOfTrigger | AnyOtherCountryOfTrigger | AnyOtherCountryWithOriginalTagOfTrigger | AllCountryOfTrigger), Some(b"target")) if field.opens() => {
                 Shape::ValueList
             }
-            (0x4363, Some(b"target")) if field.opens() => Shape::ValueList,
-            (0x27FA | 0x474B | 0x474C | 0x40DF, Some(b"collection")) => Self::collection(field),
-            (0x40DF, Some(b"countries")) if field.opens() => Shape::ValueList,
-            (0x3CBD | 0x3CBE | 0x3CCE | 0x3CCF | 0x3CC0 | 0x3CC1 | 0x3E53, Some(b"id"))
-            | (0x3CBD, Some(b"range"))
-            | (0x3CCE, Some(b"side")) => Shape::Current,
-            (0x39CE, Some(b"regions"))
-            | (0x3164, Some(b"resources"))
-            | (0x4D7E | 0x4D7F, Some(b"states" | b"types" | b"exclude")) => Shape::RawList,
-            (0x3C75, Some(b"sub_unit_def_weights")) => Shape::Object(Node::ScalarFields),
-            (0x3366 | 0x4CBB, Some(b"idea" | b"ignore")) if field.opens() => Shape::RawList,
-            (0x37F7, Some(b"categories" | b"slots")) if field.opens() => Shape::CheckedList {
+            (Some(AnyStateOfTrigger), Some(b"target")) if field.opens() => Shape::ValueList,
+            (Some(HasResourcesInCollectionTrigger | AnyCollectionElementTrigger | AllCollectionElementsTrigger | CollectionContainsTrigger), Some(b"collection")) => Self::collection(field),
+            (Some(CollectionContainsTrigger), Some(b"countries")) if field.opens() => Shape::ValueList,
+            (Some(IsPowerBalanceInRangeTrigger | HasPowerBalanceTrigger | IsPowerBalanceSideActiveTrigger | HasPowerBalanceModifierTrigger | PowerBalanceValueTrigger | PowerBalanceDailyChangeTrigger | PowerBalanceWeeklyChangeTrigger), Some(b"id"))
+            | (Some(IsPowerBalanceInRangeTrigger), Some(b"range"))
+            | (Some(IsPowerBalanceSideActiveTrigger), Some(b"side")) => Shape::Current,
+            (Some(NumPlanesStationedInRegionsTrigger), Some(b"regions"))
+            | (Some(HasResourcesRightsTrigger), Some(b"resources"))
+            | (Some(NumDivisionsInStatesTrigger | NumBattalionsInStatesTrigger), Some(b"states" | b"types" | b"exclude")) => Shape::RawList,
+            (Some(NavalStrengthComparisonTrigger), Some(b"sub_unit_def_weights")) => Shape::Object(Node::ScalarFields),
+            (Some(HasAvailableIdeaWithTraitsTrigger | HasAllowedIdeaWithTraitsTrigger), Some(b"idea" | b"ignore")) if field.opens() => Shape::RawList,
+            (Some(AmountTakenIdeasTrigger), Some(b"categories" | b"slots")) if field.opens() => Shape::CheckedList {
                 stores_value: false,
             },
-            (0x3BE4, Some(b"building")) => self.building(field, false, 0x140491A40),
-            (0x39E7 | 0x3A2B, Some(b"type")) if field.opens() => Shape::Skip,
-            (0x3E81 | 0x3F14, Some(b"compare")) if !comparison(field) => Shape::Skip,
-            (0x37DC, Some(b"province")) => Shape::Object(Node::KeyReader(0x140491320)),
-            (0x37DC, Some(b"building")) => self.building(field, true, 0x140491100),
-            (0x37DC, Some(b"level"))
+            (Some(NonDamagedBuildingLevelTrigger), Some(b"building")) => self.building(field, false, 0x140491A40),
+            (Some(ArmyManpowerInStateTrigger | DivisionsInBorderStateTrigger), Some(b"type")) if field.opens() => Shape::Skip,
+            (Some(CareerProfileCheckRatioTrigger | CareerProfileCheckPlaythroughRatioTrigger), Some(b"compare")) if !comparison(field) => Shape::Skip,
+            (Some(AnyProvinceBuildingLevelTrigger), Some(b"province")) => Shape::Object(Node::KeyReader(0x140491320)),
+            (Some(AnyProvinceBuildingLevelTrigger), Some(b"building")) => self.building(field, true, 0x140491100),
+            (Some(AnyProvinceBuildingLevelTrigger), Some(b"level"))
                 if !matches!(
                     field.operator,
                     content_reader_parser::parser::Operator::Less | content_reader_parser::parser::Operator::Greater
@@ -42,15 +47,15 @@ impl Shaper<'_> {
             {
                 Shape::Skip
             }
-            (0x37B9, Some(b"equipment")) => Shape::Object(Node::KeyReader(0x1414C4850)),
-            (0x2828 | 0x2938, Some(b"path")) => Shape::RawList,
-            (0x2828 | 0x2938, Some(b"controller_priority")) => Shape::Object(Node::Mtth),
-            (0x4C9D, Some(b"input")) | (0x31C7, Some(b"collection")) => Self::collection(field),
-            (0x31C7, Some(b"buildings")) => Shape::RawList,
-            (0x31C7, Some(b"unit_category")) if field.opens() => {
+            (Some(HasLicenseTrigger), Some(b"equipment")) => Shape::Object(Node::KeyReader(0x1414C4850)),
+            (Some(CanBuildRailwayTrigger | HasRailwayConnectionTrigger), Some(b"path")) => Shape::RawList,
+            (Some(CanBuildRailwayTrigger | HasRailwayConnectionTrigger), Some(b"controller_priority")) => Shape::Object(Node::Mtth),
+            (Some(CollectionSizeTrigger), Some(b"input")) | (Some(CountInCollectionTrigger), Some(b"collection")) => Self::collection(field),
+            (Some(CountInCollectionTrigger), Some(b"buildings")) => Shape::RawList,
+            (Some(CountInCollectionTrigger), Some(b"unit_category")) if field.opens() => {
                 Shape::CheckedList { stores_value: true }
             }
-            (0x31C7, Some(b"unit")) if field.opens() => Shape::Skip,
+            (Some(CountInCollectionTrigger), Some(b"unit")) if field.opens() => Shape::Skip,
             _ => Shape::One,
         }
     }

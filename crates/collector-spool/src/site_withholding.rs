@@ -5,16 +5,19 @@ use std::io;
 
 pub(crate) fn apply(source: &mut FrameInput) -> io::Result<()> {
     for table in TableId::ALL {
-        if let Some(key) = read_accounting::withheld(table) {
-            source.tables[table.index()] = TableView::Unavailable {
-                reason: engine_allocation::string(
-                    engine_sites::located()
-                        .and_then(|located| located.message(key))
-                        .unwrap_or("a game site this table reads is withheld on this build"),
-                )?,
-            }
-            .into();
+        let reason = if let Some(key) = read_accounting::withheld(table) {
+            engine_sites::located()
+                .and_then(|located| located.message(key))
+                .unwrap_or("a game site this table reads is withheld on this build")
+        } else if let Some(token) = read_accounting::withheld_fixed(table) {
+            engine_executable::fixed_tokens::check(token).err().unwrap_or(token.mismatch())
+        } else {
+            continue;
+        };
+        source.tables[table.index()] = TableView::Unavailable {
+            reason: engine_allocation::string(reason)?,
         }
+        .into();
     }
     Ok(())
 }
@@ -191,7 +194,7 @@ mod tests {
                 memory.array(DIPLOMACY + engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS, RELATIONS, 1);
                 memory.word(RELATIONS, ATTACHE_REL as u64);
                 memory.word(ATTACHE_REL, (BASE + cattache_relation::VTABLE_RVA.0) as u64);
-                memory.u32(ATTACHE_REL + crelation::TYPE_ID, cattache_relation::TYPE);
+                memory.u32(ATTACHE_REL + crelation::TYPE_ID, engine_sites::FixedToken::AttacheRelation.id());
                 memory.u32(ATTACHE_REL + crelation::FIRST_COUNTRY, 1);
                 memory.u32(ATTACHE_REL + crelation::SECOND_COUNTRY, 2);
             }
@@ -236,5 +239,35 @@ mod tests {
             assert_eq!(lines[1].kind, CountryStabilityLineRow::STATIC);
             assert_eq!(lines[1].identity, b"pride_sunk");
         }
+    }
+
+    #[test]
+    fn a_fixed_keyword_read_under_a_table_withholds_only_that_table_by_its_row() {
+        let war = engine_sites::FixedToken::WarRelation;
+        {
+            let _reads = read_accounting::table(TableId::FeedGuarantees);
+            engine_sites::with_synthetic_fixed_withheld(war, || engine_sites::fixed(war));
+        }
+        assert_eq!(read_accounting::withheld_fixed(TableId::FeedGuarantees), Some(war));
+        assert_eq!(read_accounting::withheld_fixed(TableId::Countries), None);
+        let mut frame = FrameInput {
+            branch: 1,
+            hour: 0,
+            metrics: Metrics::default(),
+            tables: std::array::from_fn(|index| {
+                TableView::Complete(TableRows::empty(TableId::ALL[index])).into()
+            }),
+        };
+        apply(&mut frame).unwrap();
+        let TableInput::Sampled(TableView::Unavailable { reason }) =
+            &frame.tables[TableId::FeedGuarantees.index()]
+        else {
+            panic!("FeedGuarantees stayed available after its fixed keyword failed");
+        };
+        assert!(reason.contains(war.label()), "{reason}");
+        assert!(matches!(
+            frame.tables[TableId::Countries.index()],
+            TableInput::Sampled(TableView::Complete(_))
+        ));
     }
 }

@@ -16,7 +16,7 @@ use viewer_runtime::resource_origins::{
     self,
     Definition,
     Folds,
-    INFRASTRUCTURE_TOKEN,
+    INFRASTRUCTURE,
     Input,
     Origin,
     ResourceOperands,
@@ -153,6 +153,7 @@ pub struct ResourceIcons {
     whole: Result<(), String>,
     icons: BTreeMap<u32, Result<Option<Laid>, String>>,
     quiet: std::collections::HashSet<u32>,
+    infrastructure_token: Option<u32>,
     numbers: HashMap<u32, resource_origins::StateIcon>,
     relink: bool,
     statuses: HashMap<TableId, Option<Status>>,
@@ -190,6 +191,7 @@ impl ResourceIcons {
             icons: BTreeMap::new(),
             numbers: HashMap::new(),
             quiet: std::collections::HashSet::new(),
+            infrastructure_token: None,
             relink: false,
             statuses: HashMap::new(),
             states: Dirty::default(),
@@ -286,6 +288,7 @@ impl ResourceIcons {
         let Some(origins) = content.origins() else { return };
         let link = |raw: u32| slot_of(mirrors, columns, raw);
         let spelled = |token: u32| mirrors.get(TableId::LexicalTokens).and_then(|mirror| mirror.slot(u128::from(token)).and_then(|slot| mirror.text(columns.literal, slot).value()).and_then(|id| mirror.string(id)));
+        self.infrastructure_token = spelled(INFRASTRUCTURE.id()).is_some_and(|spelling| INFRASTRUCTURE.spells(spelling)).then_some(INFRASTRUCTURE.id());
         let definition_rows: Vec<(u32, u32, u8)> = mirrors
             .get(TableId::ResourceDefinitions)
             .map(|mirror| mirror.rows().filter_map(|slot| Some((mirror.key(slot)? as u32, mirror.number(columns.definition_token, slot).value()?, mirror.number(columns.definition_active, slot).value().unwrap_or(0)))).collect())
@@ -318,7 +321,7 @@ impl ResourceIcons {
                 rows.sort_by_key(|row| row.0);
             }
         }
-        self.quiet = grants.as_ref().map_or_else(|_| Default::default(), |grants| grants.iter().filter(|(token, list)| **token != INFRASTRUCTURE_TOKEN && list.as_ref().is_ok_and(Vec::is_empty)).map(|(token, _)| *token).collect());
+        self.quiet = grants.as_ref().map_or_else(|_| Default::default(), |grants| grants.iter().filter(|(token, list)| Some(**token) != self.infrastructure_token && list.as_ref().is_ok_and(Vec::is_empty)).map(|(token, _)| *token).collect());
         let shared = Shared { definitions, grants, oil_factors, overrides };
         if shared.definitions != self.shared.definitions || shared.grants != self.shared.grants {
             self.shared = shared;
@@ -558,7 +561,7 @@ impl Values for At<'_> {
     }
 
     fn infrastructure(&self, state: u32) -> Option<(i16, i16)> {
-        let (mirror, slot) = self.row(TableId::StateBuildings, pair(state, INFRASTRUCTURE_TOKEN))?;
+        let (mirror, slot) = self.row(TableId::StateBuildings, pair(state, self.layer.infrastructure_token?))?;
         Some((mirror.number(self.columns.level, slot).value().unwrap_or(0), mirror.number(self.columns.healthy, slot).value().unwrap_or(0)))
     }
 

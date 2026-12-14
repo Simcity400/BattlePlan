@@ -390,7 +390,9 @@ impl Feed {
 
     fn guarantees(&mut self, hour: &Hour<'_>, names: Option<&Names<'_>>, first: i32, ordinal: &mut u32, out: &mut Rows) -> io::Result<()> {
         let whole = self.relations_whole || hour.fresh;
-        let Some(read) = inputs::guarantees(hour, whole) else {
+        let guarantee = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::GuaranteeRelation)
+            .map_err(io::Error::other)?;
+        let Some(read) = inputs::guarantees(hour, whole, guarantee) else {
             self.relations_whole = true;
             return Ok(());
         };

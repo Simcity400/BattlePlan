@@ -6430,7 +6430,7 @@ mod tests {
             );
             return;
         }
-        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKEN_IDS)
+        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS)
             .enter();
         let exclusive_roles = [
             Role::World,
@@ -9231,7 +9231,7 @@ mod tests {
 
     #[test]
     fn fixed_layout_refusal_survives_daily_carry_and_independent_keyframes() {
-        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKEN_IDS)
+        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS)
             .enter();
         use replay_frame::frame::FrameDecoder;
         let (mut campaign, _) = campaign();
@@ -9241,7 +9241,7 @@ mod tests {
             static_token_maximum: 0x6000,
             gap: Ok(()),
             modifiers: [Ok(()); engine_fixed_layout::fixed_layout::GAP as usize],
-            tokens: [Ok(()); engine_fixed_layout::fixed_layout::TOKEN_IDS.len()],
+            tokens: [Ok(()); engine_fixed_layout::fixed_layout::TOKENS.len()],
         };
         report.modifiers[key as usize] = Err("definition token spells a different script name");
         let mut decoder = FrameDecoder::new();

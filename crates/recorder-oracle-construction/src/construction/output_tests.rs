@@ -155,7 +155,7 @@ fn replay_keeping(frames: Vec<DecodedFrame>, kept: &[TableId]) -> Recording {
 
 #[test]
 fn output_only_projects_recover_identity_on_a_later_publication() {
-    use engine_native_parts::cbuilding_database::RAILWAY_TEMPLATE_TOKEN;
+    const RAILWAY_TEMPLATE_TOKEN: u32 = FixedToken::RailwayBuildingTemplate.id();
     use replay::campaign::SeekResult;
     use replay_data::rows::{ConstructionCompletion, ConstructionProjectRow as Project, ProvinceRow};
 

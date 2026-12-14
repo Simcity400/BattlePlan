@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
@@ -42,7 +43,6 @@ const PHASE_ACTIVE: u32 = 0x18;
 const PHASE_COMPLETED: u32 = 0xe8;
 const PHASE_PAUSED: u32 = 0x168;
 const PHASE_CANCELLED: u32 = 0x1e8;
-pub const COMPLETION_MARKER: u32 = 0x4c17;
 const PROGRAM_REFERENCE: u32 = 83;
 const CHARACTER_REFERENCE: u32 = 73;
 const SCIENTIST_PORTRAIT_ROLE: u32 = 4;
@@ -643,7 +643,8 @@ impl Projects {
     fn read_completion(&self, table: &In<'_>, slot: u32) -> Option<CompletionEntry> {
         let reward = table.number(self.history_cols[0], slot).and_then(|v| u32::try_from(v).ok())?;
         let option = table.number(self.history_cols[1], slot).and_then(|v| u32::try_from(v).ok())?;
-        if reward != COMPLETION_MARKER || option != COMPLETION_MARKER {
+        let marker = FixedToken::Unselected.id();
+        if reward != marker || option != marker {
             return None;
         }
         let date = table.number(self.history_cols[2], slot).and_then(|v| i32::try_from(v).ok())?;
@@ -912,7 +913,8 @@ impl Fold for Projects {
             .map(str::to_owned)
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!slices.complete()).then(|| slices.refused("Special projects are")))
-            .or_else(|| (!projects.complete()).then(|| projects.refused("Special projects are")));
+            .or_else(|| (!projects.complete()).then(|| projects.refused("Special projects are")))
+            .or_else(|| self.lexicon.fixed(&tokens, FixedToken::Unselected).err());
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
@@ -1881,8 +1883,8 @@ pub(crate) mod tests {
                     owner: 100,
                     project: 1,
                     ordinal: 0,
-                    prototype_reward_handle: COMPLETION_MARKER,
-                    option_handle: COMPLETION_MARKER,
+                    prototype_reward_handle: FixedToken::Unselected.id(),
+                    option_handle: FixedToken::Unselected.id(),
                     date: 20,
                     ..Default::default()
                 }]

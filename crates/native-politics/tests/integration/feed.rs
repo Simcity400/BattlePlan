@@ -147,7 +147,7 @@ impl DefinitionSource for Content {
 
 fn names() -> Names {
     let mut names = Names::default();
-    names.insert("synth_bomb", "Sun Lance");
+    names.insert("nuclear_bomb", "Sun Lance");
     names.insert("synth_cat_civic", "Civic Works");
     names.insert("synth_state_glass", "Glass Coast");
     names.insert("VOS_VICTORY_POINTS_321", "Vossic Harbor");
@@ -293,7 +293,7 @@ fn campaign() -> Campaign {
     let rec = recording(1, |s, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 1, tag: b"QEL".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("QEL", 1, 1, QEL), holder("VOS", 2, 2, VOS)]);
-        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: game_model::nukes::NUCLEAR_BOMB_TOKEN, literal: b"synth_bomb".to_vec() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: engine_reference_values::fixed_tokens::FixedToken::NuclearBomb.id(), literal: b"nuclear_bomb".to_vec() }]);
         snapshot(s, TableId::NuclearStrikes, &strikes(ord));
         empty_derived!(s);
         snapshot(
@@ -480,7 +480,14 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
         let h = i32::try_from(ord).unwrap();
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 1, tag: b"QEL".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("QEL", 1, 1, QEL), holder("VOS", 2, 2, VOS)]);
-        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: PROJ_DEF, literal: b"synth_proj_prism".to_vec() }]);
+        snapshot(
+            s,
+            TableId::LexicalTokens,
+            &[
+                LexicalTokenRow { token: PROJ_DEF, literal: b"synth_proj_prism".to_vec() },
+                LexicalTokenRow { token: engine_reference_values::fixed_tokens::FixedToken::Unselected.id(), literal: b"undefined".to_vec() },
+            ],
+        );
         snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
         snapshot(s, TableId::Countries, &base_countries());
         snapshot(s, TableId::CountryLinks, &base_links());
@@ -536,8 +543,8 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
                 owner: ZAR,
                 project: 1,
                 ordinal: 0,
-                prototype_reward_handle: game_model::special_projects::COMPLETION_MARKER,
-                option_handle: game_model::special_projects::COMPLETION_MARKER,
+                prototype_reward_handle: engine_reference_values::fixed_tokens::FixedToken::Unselected.id(),
+                option_handle: engine_reference_values::fixed_tokens::FixedToken::Unselected.id(),
                 date: 3,
                 ..ProjectHistoryRow::default()
             }]

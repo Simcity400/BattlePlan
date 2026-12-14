@@ -11,7 +11,7 @@ use replay_data::{
 };
 use replay_frame::frame::DecodedFrame;
 
-use super::{Report, complete, country_tag, invalid, serialized_text};
+use super::{Report, complete, country_tag, invalid, serialized_text, FixedToken, fixed};
 
 mod railways;
 mod theatres;
@@ -273,7 +273,7 @@ pub fn compare_ship(
                 "sunk ship class token {token} lacks its recorded lexical entry"
             ))
         })?;
-        if token == engine_native_memory::cpdx_lexer::FIXED15_TOKEN {
+        if token == FixedToken::Fixed15Formatter.id() && FixedToken::Fixed15Formatter.spells(literal) {
             return Err(invalid(
                 "sunk ship class uses the fixed15 formatter token, not a directly serialized lexical spelling",
             ));

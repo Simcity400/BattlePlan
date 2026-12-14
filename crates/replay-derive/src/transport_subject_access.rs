@@ -50,6 +50,10 @@ pub fn current(
     Ok(Some(packet))
 }
 
+fn subject_relation() -> Result<u32, &'static str> {
+    engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::SubjectRelation)
+}
+
 pub fn matches(
     subject: &ZeroSubjectInputs,
     target: Fact<u32>,
@@ -57,12 +61,11 @@ pub fn matches(
 ) -> Fact<bool> {
     let parties = match (subject.relation_type, subject.parties) {
         (None, None) => return Ok(false),
-        (Some(kind), None) if kind != engine_native::crelation::subject::TYPE_VALUE => {
-            return Ok(false);
-        }
-        (Some(kind), Some(parties)) if kind == engine_native::crelation::subject::TYPE_VALUE => {
-            parties
-        }
+        (Some(kind), parties) => match (kind == subject_relation()?, parties) {
+            (false, None) => return Ok(false),
+            (true, Some(parties)) => parties,
+            _ => return Err("transport subject native branches malformed".into()),
+        },
         _ => return Err("transport subject native branches malformed".into()),
     };
     let mut equal = |party: Option<u32>| -> Fact<bool> {
@@ -111,7 +114,7 @@ mod tests {
     #[test]
     fn raw_zero_alias_and_unreached_second_preserve_native_order() {
         let subject = |parties| ZeroSubjectInputs {
-            relation_type: Some(engine_native::crelation::subject::TYPE_VALUE),
+            relation_type: Some(engine_executable::fixed_tokens::FixedToken::SubjectRelation.id()),
             parties: Some(parties),
         };
         assert_eq!(
@@ -155,7 +158,7 @@ mod tests {
             sample_hour: crate::rows::PacketHour::Host,
             target_raw: Some(u32::MAX),
             subject: Some(ZeroSubjectInputs {
-                relation_type: Some(engine_native::crelation::subject::TYPE_VALUE),
+                relation_type: Some(engine_executable::fixed_tokens::FixedToken::SubjectRelation.id()),
                 parties: Some([Some(u32::MAX), None]),
             }),
             ..Default::default()

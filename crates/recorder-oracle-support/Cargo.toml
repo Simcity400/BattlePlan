@@ -17,6 +17,7 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
+engine-reference-values.workspace = true
 replay.workspace = true
 engine-executable = { workspace = true, optional = true }
 replay-data.workspace = true

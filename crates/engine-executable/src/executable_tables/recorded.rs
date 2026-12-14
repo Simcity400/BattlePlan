@@ -705,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_keyword_digest_mismatch_keeps_names_but_withholds_fixed_ids() {
+    fn recorded_keywords_prove_fixed_rows_from_their_own_spellings() {
         let mut table = tables(
             Err(Withheld::new(FOLDING, "synthetic")),
             Err(Withheld::new(CURSORS, "synthetic")),
@@ -715,21 +715,17 @@ mod tests {
             size: build.exe_size,
             sha256: build.exe_sha256,
         };
-        let rows = vec![(17, "synthetic_name")];
-        let direct =
-            keywords::KeywordTables::recorded(rows.clone(), Vec::new(), Some(&table.identity));
+        let unselected = crate::fixed_tokens::FixedToken::Unselected;
+        let rows = vec![(unselected.id(), "synthetic_name")];
         table.keywords = Ok(keywords::KeywordTables::pinned(rows, Vec::new()));
         assert_eq!(
-            table.keywords.as_ref().unwrap().fixed_token(17).unwrap(),
-            "synthetic_name"
+            table.keywords.as_ref().unwrap().fixed(unselected),
+            Ok("synthetic_name")
         );
 
-        let decoded = decode(&encode(&table)).unwrap();
-        let recorded = decoded.keywords.unwrap();
-        assert_eq!(recorded.fixed_ids(), direct.fixed_ids());
-        assert_eq!(recorded.fixed_ids(), Err(keywords::FIXED_NAMES_WITHHELD));
-        assert!(recorded.fixed_token(17).is_err());
-        assert_eq!(recorded.name(17), Some("synthetic_name"));
+        let recorded = decode(&encode(&table)).unwrap().keywords.unwrap();
+        assert_eq!(recorded.fixed(unselected), Err(unselected.mismatch()));
+        assert_eq!(recorded.name(unselected.id()), Some("synthetic_name"));
     }
 
     #[test]

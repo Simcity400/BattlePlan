@@ -338,7 +338,7 @@ fn commander_values(
     );
     for (index, (a, b)) in a.traits.iter().zip(&b.traits).enumerate() {
         let label = format!("{label} assigned trait {index}");
-        if a.token_id == engine_native_memory::cpdx_lexer::FIXED15_TOKEN as i32 || a.token.contains(&0) {
+        if (a.token_id == FixedToken::Fixed15Formatter.id() as i32 && FixedToken::Fixed15Formatter.spells(&a.token)) || a.token.contains(&0) {
             r.limitation("reserved numeric or interior-NUL trait token has no proven literal text projection",label);
         } else {
             equal(r, label, a.token.as_slice(), b.as_slice());
@@ -464,7 +464,7 @@ fn timed_traits(
         let label = format!("{label} timed trait {index}");
         equal(r, format!("{label} days"), a.remaining_days, b.days);
         match u32::try_from(a.token_id).ok().and_then(|id| tokens.get(&id)) {
-            Some(literal) if a.token_id != 0x167 && !literal.contains(&0) => {
+            Some(literal) if !(a.token_id == FixedToken::Fixed15Formatter.id() as i32 && FixedToken::Fixed15Formatter.spells(literal)) && !literal.contains(&0) => {
                 equal(r, format!("{label} token"), *literal, b.token.as_slice())
             }
             _ => r.limitation(

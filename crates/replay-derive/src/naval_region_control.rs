@@ -6,7 +6,6 @@ use std::{
     sync::OnceLock,
 };
 type Fact<T> = Result<T, String>;
-pub const NAVAL_BLOCKADE_RELATION_TYPE: u32 = 0x27f8;
 
 pub struct Snapshot<'a> {
     pub rows: Vec<&'a NavalSupremacyRow>,
@@ -164,13 +163,14 @@ impl<'a> World<'a> {
         let by = self
             .blockaders
             .get_or_init(|| {
+                let blockade = engine_executable::fixed_tokens::check(engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation)?;
                 let mut by: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
                 for tuple in self
                     .frame
                     .complete::<tables::RelationTuples>()
                     .map_err(|e| e.to_string())?
                 {
-                    if tuple.type_id != NAVAL_BLOCKADE_RELATION_TYPE {
+                    if tuple.type_id != blockade {
                         continue;
                     }
                     if let (Ok(blockaded), Ok(blockader)) = (
@@ -558,6 +558,7 @@ mod tests {
     fn one_context_shares_every_region_as_a_fresh_one_does() {
         use replay_data::rows::{FactionMemberRow, RelationTupleRow, TableId, TableRows};
         use replay_frame::frame::{SharedView, TableView};
+        synthetic_game::enter();
         let mut frame = DecodedFrame {
             branch: 1,
             hour: 25,
@@ -623,7 +624,7 @@ mod tests {
             TableView::Complete(TableRows::Subjects(vec![])).into();
         frame.tables[TableId::RelationTuples.index()] =
             TableView::Complete(TableRows::RelationTuples(vec![RelationTupleRow {
-                type_id: NAVAL_BLOCKADE_RELATION_TYPE,
+                type_id: engine_executable::fixed_tokens::FixedToken::NavalBlockadeRelation.id(),
                 first_country: 104,
                 second_country: 101,
                 ..Default::default()

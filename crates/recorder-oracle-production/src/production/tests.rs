@@ -2480,6 +2480,7 @@ fn organisations_compare_every_saved_detail_and_detect_queue_points_policy_store
         (2, b"trait_b".as_slice()),
         (3, b"policy_a".as_slice()),
         (4, b"flag_a".as_slice()),
+        (FixedToken::Unselected.id(), b"undefined".as_slice()),
     ]);
     let mut report = Report::default();
     mios::compare(&frame, &saved, &links, &tokens, &mut report).unwrap();
@@ -2541,7 +2542,7 @@ fn organisations_compare_every_saved_detail_and_detect_queue_points_policy_store
     row.queued.reverse();
     row.queued.pop();
     row.state.points += 1;
-    row.state.policy = 0x4c17;
+    row.state.policy = FixedToken::Unselected.id();
     row.variables.entries[0].value_raw += 1;
     row.flags[0].remaining_days -= 1;
     *frame.tables[TableId::IndustrialOrganisationDetails.index()] =
