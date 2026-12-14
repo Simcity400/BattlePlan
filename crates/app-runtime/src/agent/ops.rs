@@ -20,7 +20,20 @@ pub trait Frames {
     fn view(&self) -> &Shell;
     fn turn(&mut self, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), String>;
     fn shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+        self.shot()?.crop(clip[0], clip[1], clip[2], clip[3])
+    }
     fn popout_shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn set_drawing(&mut self, _on: bool) {}
+    fn draw_once(&mut self) -> Result<(), String> {
+        self.turn(0.0, Vec::new(), Vec::new())
+    }
+    fn wait_wake(&self, within: Duration) {
+        std::thread::sleep(within);
+    }
+    fn as_headless_mut(&mut self) -> Option<&mut super::host::Headless> {
+        None
+    }
     fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String>;
     fn size(&self) -> [u32; 2];
     fn scale(&self) -> f32;
@@ -98,6 +111,10 @@ impl<F: Frames> Operator<F> {
 
     pub fn into_memory(self) -> Memory {
         self.memory
+    }
+
+    pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 }
 
@@ -247,14 +264,22 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-pub(super) fn crop(shot: &app_capture::Shot, region: [f32; 4], ppp: f32) -> Result<app_capture::Shot, Failure> {
+pub(super) fn crop_bounds(size: [u32; 2], region: [f32; 4], ppp: f32) -> Result<[u32; 4], Failure> {
     if !region.iter().all(|v| v.is_finite()) {
         return Err(Failure::usage("region.invalid", "The region needs finite coordinates."));
     }
     let clamp = |v: f32, max: u32| ((v * ppp).round().max(0.0) as u32).min(max);
-    let (x0, y0, x1, y1) = (clamp(region[0], shot.width), clamp(region[1], shot.height), clamp(region[2], shot.width), clamp(region[3], shot.height));
-    shot.crop(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
-        .map_err(|why| Failure::usage("region.invalid", why))
+    let (x0, y0, x1, y1) = (clamp(region[0], size[0]), clamp(region[1], size[1]), clamp(region[2], size[0]), clamp(region[3], size[1]));
+    let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if w == 0 || h == 0 {
+        return Err(Failure::usage("region.invalid", format!("crop {x0},{y0},{w},{h} is not inside the {}x{} picture", size[0], size[1])));
+    }
+    Ok([x0, y0, w, h])
+}
+
+pub(super) fn crop(shot: &app_capture::Shot, region: [f32; 4], ppp: f32) -> Result<app_capture::Shot, Failure> {
+    let [x0, y0, w, h] = crop_bounds([shot.width, shot.height], region, ppp)?;
+    shot.crop(x0, y0, w, h).map_err(|why| Failure::usage("region.invalid", why))
 }
 
 fn shrink(shot: app_capture::Shot, edge: u32) -> app_capture::Shot {
@@ -421,7 +446,7 @@ impl<F: Frames> Operator<F> {
 
     pub(super) fn breathe(&self) {
         if !self.frames.window() {
-            std::thread::sleep(Duration::from_millis(5));
+            self.frames.wait_wake(Duration::from_millis(5));
         }
     }
 
