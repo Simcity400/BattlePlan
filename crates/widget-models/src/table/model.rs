@@ -391,26 +391,30 @@ pub enum Restates {
     Sub,
 }
 
+const RESTATES_COLUMN: u8 = 0;
+const RESTATES_NOTE: u8 = RESTATES_COLUMN + 1;
+const RESTATES_SUB: u8 = RESTATES_NOTE + 1;
+
 impl Restates {
     fn encode(&self, w: &mut Writer) {
         match self {
             Restates::Column(column) => {
-                w.u8(0);
+                w.u8(RESTATES_COLUMN);
                 w.str(column);
             }
             Restates::Note(column) => {
-                w.u8(1);
+                w.u8(RESTATES_NOTE);
                 w.str(column);
             }
-            Restates::Sub => w.u8(2),
+            Restates::Sub => w.u8(RESTATES_SUB),
         }
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
         match r.u8()? {
-            0 => Ok(Restates::Column(r.str()?)),
-            1 => Ok(Restates::Note(r.str()?)),
-            2 => Ok(Restates::Sub),
+            RESTATES_COLUMN => Ok(Restates::Column(r.str()?)),
+            RESTATES_NOTE => Ok(Restates::Note(r.str()?)),
+            RESTATES_SUB => Ok(Restates::Sub),
             tag => Err(CodecError::BadTag(tag)),
         }
     }
