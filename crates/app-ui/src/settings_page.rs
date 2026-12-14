@@ -74,7 +74,7 @@ pub const FFMPEG: &str = "FFmpeg";
 
 pub fn interface_held(chosen: u16, applied: u16, room: app_state::settings::Room) -> String {
     let [w, h] = app_state::settings::interface_needs(chosen);
-    let (applied, chosen, full) = (widget_core::format::percent_text(applied), widget_core::format::percent_text(chosen), widget_core::format::percent_text(100));
+    let (applied, chosen, full) = (widget_core::format::percent_text(applied), widget_core::format::percent_text(chosen), widget_core::format::percent_text(app_state::settings::UNSCALED));
     format!("Held at {applied}: the window is {} × {} at {full}, and {chosen} needs {w} × {h}. {chosen} stays chosen and applies when the window is that large.", room[0], room[1])
 }
 
