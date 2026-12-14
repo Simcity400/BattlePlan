@@ -1526,7 +1526,7 @@ fn whole_figures_print_with_separators_and_a_column_turns_compact_only_together(
     assert_eq!(totals, ["6,570,000", "768", "572"], "a wide matrix gives its Total the room to read in full");
     let (totals, .., a_c, b_c) = printed_at(&build([6_570_000, 768, 572], [5_233_838, 239_000, 2]), 300.0);
     assert_eq!(totals, ["6.57M", "768", "572"], "a Total too wide for its column turns the whole column compact");
-    assert_eq!((a_c.as_str(), b_c.as_str()), ("5.23M", "239K"), "a cell column too narrow for one figure is compact throughout");
+    assert_eq!((a_c.as_str(), b_c.as_str()), ("5.2M", "239.0K"), "a cell column too narrow for one figure is compact throughout, each cell keeping its own suffix and the cells sharing one count of decimals");
 }
 
 #[test]
