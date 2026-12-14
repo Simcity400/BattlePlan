@@ -12,9 +12,27 @@ pub enum Offer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseHighlight {
+    pub label: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNote {
+    pub version: String,
+    pub date: Option<String>,
+    pub changes: u32,
+    #[serde(default)]
+    pub more: Option<u32>,
+    pub highlights: Option<Vec<ReleaseHighlight>>,
+    pub pulls: Vec<(u64, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Found {
     UpToDate { version: String },
     Available { version: String, offer: Offer },
+    AvailableWithNotes { version: String, offer: Offer, notes: Vec<ReleaseNote> },
     Disabled { why: String },
 }
 
@@ -49,6 +67,7 @@ pub struct Update {
     state: Updating,
     due: f64,
     mint: Mint,
+    release_notes: Vec<ReleaseNote>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,11 +167,15 @@ impl Update {
             Some(why) => Updating::Disabled { why },
             None => Updating::Idle,
         };
-        Update { state, due: FIRST_CHECK_SECONDS, mint: Mint::default() }
+        Update { state, due: FIRST_CHECK_SECONDS, mint: Mint::default(), release_notes: Vec::new() }
     }
 
     pub fn state(&self) -> &Updating {
         &self.state
+    }
+
+    pub fn release_notes(&self) -> &[ReleaseNote] {
+        &self.release_notes
     }
 
     pub fn installable(&self) -> bool {
@@ -276,11 +299,19 @@ impl Machine for Update {
                 if self.due > 0.0 { Outcome::none() } else { self.recheck(false) }
             }
             (Updating::Disabled { .. } | Updating::Downloading { .. } | Updating::Installing { .. }, UpdateEvent::ChannelChanged) => Outcome::Ignored(Ignored::NotNow),
-            (_, UpdateEvent::ChannelChanged) => self.check(true, None),
+            (_, UpdateEvent::ChannelChanged) => {
+                self.release_notes.clear();
+                self.check(true, None)
+            }
             (Updating::Checking { .. }, UpdateEvent::Checked { found, .. }) => {
+                self.release_notes.clear();
                 self.state = match found {
                     Found::UpToDate { version } => Updating::UpToDate { version },
                     Found::Available { version, offer } => Updating::Available { version, offer },
+                    Found::AvailableWithNotes { version, offer, notes } => {
+                        self.release_notes = notes;
+                        Updating::Available { version, offer }
+                    }
                     Found::Disabled { why } => Updating::Disabled { why },
                 };
                 Outcome::none()
