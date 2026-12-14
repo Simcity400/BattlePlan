@@ -537,7 +537,7 @@ fn left_width(geo: &Geo, cx: &Ctx<'_>) -> f32 {
 }
 
 pub fn title_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
-    (geo.x1 - geo.x0 - left_width(geo, cx) - reading_width(geo, meter, cx)).max(0.0)
+    (geo.x1 - geo.x0 - geo.cue - left_width(geo, cx) - reading_width(geo, meter, cx)).max(0.0)
 }
 
 fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &crate::meter::MeterSpec), geo: &Geo, slot: Slot, cx: &Ctx<'_>) -> DrawnRow {

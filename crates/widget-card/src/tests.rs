@@ -1382,6 +1382,31 @@ fn wrapped_hero_paints_in_its_hit_rect() {
     assert_eq!(outside_target(&d.layout), Vec::<String>::new());
 }
 
+#[test]
+fn a_row_that_opens_its_popup_measures_its_title_beside_the_cue_it_draws() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Progress", Format::Integer);
+    b.art_shape(ArtShape::Square);
+    b.flag(flag("ARV"));
+    let _ = b.item("R0", text("a")).date(HOUR).figure("Figure", text("A  \u{c0}A\u{c0}aaaa\u{c0}aaAAAa Aaa"));
+    let _ = b.item("R1", text("\u{c0} \u{c0}A A AaA c\u{db}rV \u{fd}\u{c6}Tnu P"))
+        .place(TextValue::Partial { text: Text::new("Partly").unwrap(), reason: reason("cut short by a recording gap"), bound: Bound::Partial })
+        .meter(Value::NotApplicable(reason("Idle")), known(132))
+        .figure("Figure", TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .flag(flag("COR"))
+        .detail("open");
+    let _ = b.item("R2", TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .date_not_recorded(reason("Not dated"))
+        .meter(known(235), known(114))
+        .figure("Figure", TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .state(StateMark::Waiting, text("State"))
+        .sub(TextValue::NotRecorded(reason("Not recorded at this hour")))
+        .art(Art::new("flag:2", "XX"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 555.149_05, 4000.0);
+    assert_eq!(outside_target(&d.layout), Vec::<String>::new(), "a row is as tall as the title it draws beside its cue");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(64)))]
 
