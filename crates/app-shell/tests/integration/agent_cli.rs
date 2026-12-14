@@ -123,7 +123,7 @@ fn the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope(
     let mut settings = app_state::settings::Settings::default();
     settings.appearance.scheme = app_state::settings::Scheme::Light;
     let mut pages = app_shell::catalogue::build().document();
-    pages.pages[0].label = "My overview".into();
+    pages.pages[0].label = Some("My overview".into());
     let documents = [
         ("settings.json", serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()),
         ("pages.json", serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()),

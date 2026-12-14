@@ -1614,7 +1614,7 @@ fn an_undo_made_on_one_layout_cannot_write_into_the_layout_saved_from_it() {
     let token = layout_write(&app.step(AppEvent::Pages(PagesEvent::Save(SaveAs::New))).effects());
     app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
     app.step(AppEvent::Pages(PagesEvent::Back));
-    assert_eq!(app.pages().document().shown().label, crate::layout::NEW_PAGE);
+    assert_eq!(app.pages().label(app.pages().document().shown()), crate::layout::NEW_PAGE);
     assert_eq!(app.frames().kind(), "resting", "the undo belonged to the first layout");
     assert_eq!(app.step(AppEvent::Frames(FramesEvent::Undo)), Outcome::Ignored(Ignored::NotNow));
     assert_eq!(app.pages().placements()[0].zoom, 100, "the new layout keeps its own settings");

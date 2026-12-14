@@ -88,13 +88,13 @@ fn document() -> PagesDocument {
     let mut document = Catalogue::default().document();
     let mut alpha = document.pages[0].clone();
     alpha.id = PageId(ALPHA.to_owned());
-    alpha.label = "Alpha".to_owned();
+    alpha.label = Some("Alpha".to_owned());
     alpha.layouts.truncate(1);
     alpha.current = alpha.layouts[0].id;
     alpha.layouts[0].placements = vec![placed(&catalogue, "factories", "race", 1, 0), placed(&catalogue, "army-size", "race", 2, 1)];
     let mut beta = alpha.clone();
     beta.id = PageId(BETA.to_owned());
-    beta.label = "Beta".to_owned();
+    beta.label = Some("Beta".to_owned());
     beta.layouts[0].placements = vec![placed(&catalogue, "army-size", "table", 1, 0)];
     document.pages = vec![alpha.clone(), beta];
     document.shown = alpha.id;

@@ -80,7 +80,7 @@ fn two_layouts() -> Pages {
     let mut doc = catalogue().document();
     let mut second = doc.pages[0].layouts[0].clone();
     second.id = LayoutId(2);
-    second.name = "Second".into();
+    second.name = Some("Second".into());
     second.placements.pop();
     doc.pages[0].layouts.push(second);
     let mut pages = Pages::new(catalogue(), Some(doc));
@@ -249,8 +249,9 @@ fn save_as_a_new_page_puts_the_draft_on_a_page_after_this_one_and_leaves_this_pa
     let draft = pages.placements().to_vec();
     let effects = pages.step(PagesEvent::Save(SaveAs::New)).effects();
     let [PagesEffect::Save(doc)] = &effects[..] else { panic!("saving as a page writes the document: {effects:?}") };
-    let labels: Vec<&str> = doc.pages.iter().map(|page| page.label.as_str()).collect();
+    let labels: Vec<&str> = doc.pages.iter().map(|page| pages.label(page)).collect();
     assert_eq!(labels, ["Overview", layout::NEW_PAGE, "Army"], "the new page sits right after the page it came from");
+    assert!(doc.pages.iter().all(|page| page.label.is_none()), "no page saves a name the user did not give it");
     assert_eq!(doc.pages[0].layout().placements, saved, "the page it came from keeps its saved layout");
     assert_eq!((doc.shown().layout().placements.clone(), doc.shown().layouts.len()), (draft, 1), "the new page shows the draft as its one layout");
     assert_ne!(doc.shown, overview);
@@ -259,7 +260,7 @@ fn save_as_a_new_page_puts_the_draft_on_a_page_after_this_one_and_leaves_this_pa
     assert!(crate::document::Document::check(doc).is_ok());
     pages.step(PagesEvent::Name("Logistics".into()));
     pages.step(PagesEvent::Confirm);
-    assert_eq!((pages.kind(), pages.document().shown().label.as_str()), ("viewing", "Logistics"));
+    assert_eq!((pages.kind(), pages.document().shown().label.as_deref()), ("viewing", Some("Logistics")));
 }
 
 #[test]
@@ -286,6 +287,8 @@ fn changes_outside_editing_save_into_the_layout_and_inside_go_to_the_draft() {
     let effects = pages.step(PagesEvent::Change(id, Change::Title(Some(" Mine ".into())))).effects();
     assert!(matches!(&effects[..], [PagesEffect::Save(_)]), "{effects:?}");
     assert_eq!(pages.document().shown().layout().placements[0].title.as_deref(), Some("Mine"));
+    assert!(pages.step(PagesEvent::Change(id, Change::Title(Some("BARS".into())))).applied());
+    assert_eq!((pages.placement(id).unwrap().title.as_deref(), pages.title(pages.placement(id).unwrap())), (None, "BARS"), "a widget named back to its built-in title holds no title of its own");
     pages.step(PagesEvent::Edit);
     assert_eq!(pages.step(PagesEvent::Change(id, Change::Zoom(150))), Outcome::none());
     assert_eq!(pages.document().shown().layout().placements[0].zoom, 100);
@@ -359,11 +362,15 @@ fn page_structure_keeps_one_page_and_one_layout() {
     assert_eq!((pages.shown(), pages.kind()), (&PageId("page-1".into()), "renaming-page"), "a new page opens with its name in edit");
     pages.step(PagesEvent::Name("  Logistics ".into()));
     pages.step(PagesEvent::Confirm);
-    assert_eq!(pages.document().shown().label, "Logistics");
+    assert_eq!(pages.document().shown().label.as_deref(), Some("Logistics"));
     pages.step(PagesEvent::BeginRename(PageId("page-1".into())));
     pages.step(PagesEvent::Name(" ".into()));
     assert_eq!(pages.step(PagesEvent::Confirm), Outcome::none(), "an empty name keeps the old one");
-    assert_eq!(pages.document().shown().label, "Logistics");
+    assert_eq!(pages.document().shown().label.as_deref(), Some("Logistics"));
+    pages.step(PagesEvent::BeginRename(PageId("page-1".into())));
+    pages.step(PagesEvent::Name(layout::NEW_PAGE.into()));
+    assert!(pages.step(PagesEvent::Confirm).applied());
+    assert_eq!((pages.document().shown().label.as_deref(), pages.label(pages.document().shown())), (None, layout::NEW_PAGE), "a page named back to its built-in name holds no name of its own");
     assert_eq!(pages.step(PagesEvent::MovePage(PageId("page-1".into()), Shift::Down)), Outcome::Ignored(Ignored::NotNow));
     assert!(!pages.at_defaults(), "a page added or removed is off the defaults, so Reset pages is offered");
     pages.step(PagesEvent::ResetPages);
@@ -730,7 +737,8 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
 
     let placements = &restored.shown().layout().placements;
     assert_eq!(placements.len(), before + 1);
-    let added = placements.iter().find(|placement| placement.title.as_deref() == Some("Division race")).expect("added preset placement is present");
+    let added = placements.iter().find(|placement| placement.preset.as_ref() == Some(&preset.id)).expect("added preset placement remembers its preset");
+    assert_eq!((added.title.as_deref(), catalogue.title(added)), (None, "Division race"), "the preset's title is looked up, never saved as the user's");
     assert_eq!(added.view, view("bars"));
     assert_eq!(added.options.get("metric"), Some(&OptionValue::Choice("divisions".into())));
     assert_eq!(added.options.get("top"), None, "a bound option the preset leaves alone follows Settings › Widgets");
@@ -750,6 +758,49 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
     dynamic.set_recording_presets(Vec::new());
     assert!(dynamic.catalogue().preset(&recorded.id).is_none(), "a recording preset absent from the next recording is not offered");
     assert!(dynamic.catalogue().preset(&preset.id).is_some(), "static presets survive recording preset updates");
+}
+
+#[test]
+fn settings_saved_by_an_earlier_release_load_with_our_built_in_names_absent_and_a_users_own_names_survive() {
+    let catalogue = catalogue();
+    let mut doc = catalogue.document();
+    let army = doc.pages.iter_mut().find(|page| page.id == PageId("land".into())).expect("the sample Army page");
+    let placements = std::mem::take(&mut army.layout_mut().placements);
+    let mut preset = catalogue.preset_placement(&PresetId("bars:divisions".into()), layout::fresh_placement(&placements), None).expect("the sample preset places");
+    (preset.preset, preset.title) = (None, Some("Division race".into()));
+    let mut renamed = catalogue.placement(&view("chart"), PlacementId(preset.id.0 + 1), None).expect("a chart places");
+    renamed.title = Some("Mine".into());
+    let mut viewed = catalogue.placement(&view("bars"), PlacementId(preset.id.0 + 2), None).expect("bars place");
+    viewed.title = Some("BARS".into());
+    army.layout_mut().placements = [preset, renamed, viewed].into_iter().fold(placements, layout::add);
+    let mut older = serde_json::to_value(&doc).unwrap();
+    for page in older["pages"].as_array_mut().unwrap() {
+        let label = if page["id"] == "land" { "Army" } else { "Logistics" };
+        page["label"] = label.into();
+        for layout in page["layouts"].as_array_mut().unwrap() {
+            layout["name"] = layout::DEFAULT_LAYOUT.into();
+        }
+    }
+    let crate::document::Stored(saved) = serde_json::from_str::<crate::document::Stored<crate::layout::PagesDocument>>(&format!(r#"{{"version":2,"document":{older}}}"#)).expect("a version 2 document is read");
+
+    let pages = Pages::new(catalogue, Some(saved));
+    let loaded = pages.document();
+    let names: Vec<(Option<&str>, &str)> = loaded.pages.iter().map(|page| (page.label.as_deref(), pages.label(page))).collect();
+    assert_eq!(names, [(Some("Logistics"), "Logistics"), (None, "Army")], "a saved built-in page name is dropped and still shows; a rename is kept");
+    assert!(loaded.pages.iter().flat_map(|page| &page.layouts).all(|layout| layout.name.is_none() && layout.shown_name() == layout::DEFAULT_LAYOUT), "the built-in layout name is not the user's");
+    let shown: Vec<(Option<&str>, Option<&str>, &str)> = loaded.page(&PageId("land".into())).unwrap().layout().placements.iter().map(|placement| (placement.preset.as_ref().map(|id| id.0.as_str()), placement.title.as_deref(), pages.title(placement))).collect();
+    assert_eq!(
+        shown,
+        [(None, None, "TABLE"), (Some("bars:divisions"), None, "Division race"), (None, Some("Mine"), "Mine"), (None, None, "BARS")],
+        "a preset's copied title becomes the preset it came from, a view's own title is dropped, and the user's title is kept"
+    );
+
+    let written = serde_json::to_string(&crate::document::Stored(loaded.clone())).unwrap();
+    for ours in ["\"Army\"", "\"Default\"", "\"Division race\"", "\"BARS\""] {
+        assert!(!written.contains(ours), "{ours} is not written back: {written}");
+    }
+    let crate::document::Stored(again) = serde_json::from_str::<crate::document::Stored<crate::layout::PagesDocument>>(&written).unwrap();
+    assert_eq!(again, *loaded, "the user's own names round-trip through a save");
 }
 
 #[test]

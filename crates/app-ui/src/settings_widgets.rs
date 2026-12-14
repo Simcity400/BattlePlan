@@ -97,10 +97,6 @@ fn placement_of<'a>(app: &'a App, at: &Overriding) -> Option<&'a Placement> {
     placements.iter().find(|placement| placement.id == at.placement)
 }
 
-fn widget_title(placement: &Placement) -> String {
-    placement.title.clone().or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title.to_owned())).unwrap_or_else(|| placement.view.kind.clone())
-}
-
 fn held_value(app: &App, key: Key, at: &Overriding, placement: &Placement) -> String {
     let catalogue = app.pages().catalogue();
     if let Some(name) = &at.option {
@@ -136,9 +132,9 @@ pub fn held(app: &App, key: Key) -> Vec<Held> {
     found
         .iter()
         .map(|(at, placement)| {
-            let page = pages.document().page(&at.page).map_or_else(String::new, |page| page.label.clone());
-            let title = widget_title(placement);
-            let shared = found.iter().filter(|(other, held)| other.page == at.page && widget_title(held) == title).count() > 1;
+            let page = pages.document().page(&at.page).map_or_else(String::new, |page| pages.label(page).to_owned());
+            let title = pages.title(placement).to_owned();
+            let shared = found.iter().filter(|(other, held)| other.page == at.page && pages.title(held) == title).count() > 1;
             let title = match crate::catalogue::find(&placement.view) {
                 Some(view) if shared => format!("{title} · {}", view.label),
                 _ => title,

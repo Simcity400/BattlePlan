@@ -106,7 +106,7 @@ fn fixture_pages() -> PagesDocument {
     let mut document = Catalogue::default().document();
     let page = &mut document.pages[0];
     page.id = PageId("fixture".to_owned());
-    page.label = "Fixture".to_owned();
+    page.label = Some("Fixture".to_owned());
     page.layouts[0].placements = placements;
     document.shown = page.id.clone();
     document

@@ -176,7 +176,7 @@ mod tests {
             assert!(built.view(&preset.view).is_some(), "preset {} view is in the catalogue", preset.id.0);
 
             let placement = built.place_preset(preset, PlacementId(1), None).unwrap_or_else(|| panic!("preset {} options validate against {}/{}", preset.id.0, preset.view.kind, preset.view.view));
-            assert_eq!(placement.title.as_deref(), Some(preset.title.as_str()));
+            assert_eq!((placement.preset.as_ref(), placement.title.as_deref(), built.title(&placement)), (Some(&preset.id), None, preset.title.as_str()), "preset {} is remembered, and its title looked up rather than saved", preset.id.0);
             assert_eq!(built.unavailable(&placement), None, "preset {} placement is available", preset.id.0);
             assert!(preset.matches(&placement), "preset {} matches the placement it creates", preset.id.0);
 

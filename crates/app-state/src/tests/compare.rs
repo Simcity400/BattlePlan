@@ -95,7 +95,7 @@ fn a_stored_layout_without_alignment_reads_as_calendar_and_one_with_anchors_and_
     let app = start();
     let mut placement = app.pages().placements()[0].clone();
     placement.reads = Reads::Role(Role(1));
-    let anchored = Layout { id: LayoutId(2), name: "Compared".into(), placements: vec![placement], alignment: Alignment::Anchors(BTreeMap::from([(A, 12), (B, 0)])) };
+    let anchored = Layout { id: LayoutId(2), name: Some("Compared".into()), placements: vec![placement], alignment: Alignment::Anchors(BTreeMap::from([(A, 12), (B, 0)])) };
     let back: Layout = serde_json::from_str(&serde_json::to_string(&anchored).unwrap()).unwrap();
     assert_eq!(back, anchored);
 }
