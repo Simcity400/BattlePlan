@@ -102,6 +102,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     environment: ${{ inputs.channel == 'stable' && 'release-stable' || 'release' }}
+    outputs:
+      discord_release_tag: ${{ steps.publish_release.outputs.discord_release_tag }}
     permissions:
       contents: write
       actions: read
@@ -161,6 +163,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Sign, check and publish
+        id: publish_release
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel || 'nightly' }}
@@ -180,6 +183,28 @@ jobs:
         run: |
           python tools/release.py publish --channel "$CHANNEL" --candidate candidate --commit "$COMMIT" --version "$VERSION" $DRAFT \
             --signer tools/release-signer/target/release/battleplan-release-signer.exe
+
+  announce_discord:
+    name: Announce release on Discord
+    needs: publish
+    if: ${{ needs.publish.outputs.discord_release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Post the published changelog to Discord
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.publish.outputs.discord_release_tag }}
+          RELEASE_CHANNEL: ${{ inputs.channel || 'nightly' }}
+          DISCORD_RELEASES_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASES_WEBHOOK_URL }}
+        run: |
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern notes.json --dir "$RUNNER_TEMP"
+          python3 tools/announce-discord-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" "$RUNNER_TEMP/notes.json"
 
   finalize:
     name: Set main's workspace version
