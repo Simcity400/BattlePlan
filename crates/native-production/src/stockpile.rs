@@ -37,10 +37,10 @@ const COLUMNS: [ColumnSpec; 7] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE, OR
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 6,
+    version: 7,
     title: "Equipment stockpile",
     shape: Shape::Table,
-    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes; the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
+    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named by its design name, else its type's name; the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
@@ -615,7 +615,7 @@ impl Stockpile {
                 self.shown.set(
                     (country_slot, token, None),
                     RowKey::new(type_key.clone()),
-                    vec![Cell::Text(name), art, Cell::Value(stored_val), Cell::Value(produced_val), Cell::Value(need_val), Cell::Value(balance_val), Cell::Empty],
+                    vec![Cell::Text(name.clone()), art, Cell::Value(stored_val), Cell::Value(produced_val), Cell::Value(need_val), Cell::Value(balance_val), Cell::Empty],
                 );
                 if token == 0 {
                     continue;
@@ -632,7 +632,7 @@ impl Stockpile {
                     self.shown.set(
                         (country_slot, token, Some(variant)),
                         RowKey::new(format!("{type_key}/v#{variant}")),
-                        vec![shown.name_cell(), shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
+                        vec![if shown.name.text().is_some() { shown.name_cell() } else { Cell::Text(name.clone()) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
                     );
                 }
             }
