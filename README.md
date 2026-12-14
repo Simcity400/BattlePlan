@@ -27,7 +27,12 @@ BattlePlan is in early alpha, so expect bugs.
 | Windows | Replay and analyse campaigns | Record while HOI4 is running |
 | Linux | Replay and analyse campaigns | Not available yet |
 
-The Windows installer includes both apps. Linux packages include the desktop app and command-line tool, but not the recorder. Use the app settings to choose between the stable and nightly update channels.
+The Windows installer includes two apps:
+
+- **BattlePlan** (`battleplan.exe`): Open `.battleplan` files, replay campaigns and explore them with widgets.
+- **BattlePlan Recorder** (`battleplan-recorder.exe`): Run this while you play HOI4 to record a campaign.
+
+Linux packages include the desktop app and command-line tool, but not the recorder. Use the app settings to choose between the stable and nightly update channels.
 
 ## Record a campaign
 
