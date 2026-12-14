@@ -2085,7 +2085,7 @@ fn a_log_cursor_patches_amendments_in_place_and_matches_fresh_pages() {
     let generation = recording::Generation::default();
 
     for filter in [None, Some(Filter::one(indexed, 3))] {
-        let ask = Ask { filter, offset: 0, limit: 10 };
+        let ask = Ask { filter, offset: 0, limit: 10, sift: Default::default() };
         let c100 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 100, &ask, None, true).expect("h100");
         let c101 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 101, &ask, Some(&c100), true).expect("h101");
         let c102 = crate::windows::page_with_cursor_shallow(&reader, &line, &generation, &form, 102, &ask, Some(&c101), true).expect("h102");
@@ -3625,8 +3625,8 @@ fn a_log_cursor_drops_rows_pushed_below_window_by_hidden_births_matching_fresh_p
     let country_col = reg.descriptor().columns.iter().position(|c| c.key == "country").expect("country col") as u8;
 
     for filter in [None, Some(dataset::log::Filter::one(country_col, 0))] {
-        let ask = dataset::log_read::Ask { offset: 0, limit: 2, filter: filter.clone() };
-        let next_ask = dataset::log_read::Ask { offset: 2, limit: 2, filter: filter.clone() };
+        let ask = dataset::log_read::Ask { offset: 0, limit: 2, filter: filter.clone(), sift: Default::default() };
+        let next_ask = dataset::log_read::Ask { offset: 2, limit: 2, filter: filter.clone(), sift: Default::default() };
         let mut held: Option<crate::windows::LogCursor> = None;
         for hour in 0..4 {
             let next = crate::windows::page_with_cursor(&reader, &line, &generation, &form, hour, &ask, held.as_ref()).expect("cursor page");
@@ -3688,7 +3688,7 @@ fn a_carried_log_amendment_invalidates_tally_and_never_numbers_zero() {
     let instance = reg.descriptor().instance(reg.descriptor().defaults());
     let form = crate::windows::log_form(&reader, decl, reg, &instance, &facts).expect("form");
     let generation = recording::Generation::new(0);
-    let ask = dataset::log_read::Ask { offset: 0, limit: 10, filter: None };
+    let ask = dataset::log_read::Ask { offset: 0, limit: 10, filter: None, sift: Default::default() };
 
     let c1 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 1, &ask, None).expect("hour 1");
     let c2 = crate::windows::page_with_cursor(&reader, &line, &generation, &form, 2, &ask, Some(&c1)).expect("hour 2");

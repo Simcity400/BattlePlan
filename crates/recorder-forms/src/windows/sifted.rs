@@ -87,7 +87,7 @@ pub fn sifted_page(reader: &Reader, line: &Line, generation: &Generation, form: 
             children(reader, line, generation, form, hour, &mut found)?;
         }
     }
-    let tally = numbered(reader, line, generation, form, hour, &births, None, &mut found)?;
+    let tally = numbered(reader, line, generation, form, hour, &births, None, true, &mut found)?;
     found.sort_by_key(|(position, ..)| std::cmp::Reverse(*position));
     let rows: Vec<Row> = found.iter().map(|(position, _, _, occurrence)| Row { position: *position, occurrence: occurrence.clone() }).collect();
     let shown: Vec<Run> = match ask.sift.order {

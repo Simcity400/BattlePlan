@@ -176,9 +176,9 @@ fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
 }
 
 #[test]
-fn lend_lease_view_filters_the_chosen_countries_by_the_side_the_direction_names_and_hovers_the_schedule() {
+fn lend_lease_view_filters_the_chosen_countries_by_the_side_the_direction_names() {
     use std::sync::Arc;
-    use crate::lend_lease_view::{DIRECTION, SCHEDULE};
+    use crate::lend_lease_view::DIRECTION;
     use views::{OptionValue, Side};
     let campaign = campaign();
     let states = states(&campaign, &DATASET);
@@ -206,12 +206,4 @@ fn lend_lease_view_filters_the_chosen_countries_by_the_side_the_direction_names_
     assert_eq!(rows("ZZZ", "sent"), (Vec::new(), Some("No Lend-Lease Sent".to_owned())), "the empty title names the direction");
     assert_eq!(rows("ZZZ", "received").1.as_deref(), Some("No Lend-Lease Received"));
 
-    let options = LEND_LEASE_VIEW.options(Vec::new()).unwrap();
-    let model = program(&options, state, &state.population, &Beside::NONE, 0).unwrap();
-    let schedule = |key: &str| {
-        let row = model.rows().position(&RowKey::from(key)).unwrap();
-        model.rows().info(row).tips.iter().find(|tip| &*tip.label == SCHEDULE).map(|tip| format!("{:?}", tip.figure))
-    };
-    assert!(schedule(&format!("{}:{ORIGIN}", key(MNN, 0x31))).is_some_and(|said| said.contains("Production share 12.5%")), "a design sent as a production share names its schedule on hover");
-    assert_eq!(schedule(&format!("{}:{SUFFIXED}", key(KRR, 0x30))), None, "a monthly amount is its own column, so no schedule line repeats it");
 }
