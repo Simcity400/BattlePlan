@@ -51,10 +51,31 @@ struct Upgrade {
     since: TextValue,
 }
 
-fn known_text(cell: &Cell) -> Option<&str> {
-    match cell {
-        Cell::Text(TextValue::Known(t)) => Some(t.as_str()),
+fn known_parts(cell: &Cell) -> Option<Vec<&str>> {
+    cell.list()?.iter().map(|part| match part {
+        TextValue::Known(t) => Some(t.as_str()),
         _ => None,
+    }).collect()
+}
+
+fn subtitle(cell: &Cell) -> Option<TextValue> {
+    let parts = cell.list()?;
+    if let Some(why) = parts.iter().find_map(|part| match part {
+        TextValue::Pending(why) => Some(why),
+        _ => None,
+    }) {
+        return Some(TextValue::Pending(why.clone()));
+    }
+    let said: Vec<&str> = parts.iter().filter_map(|part| part.text().map(Text::as_str)).collect();
+    let why = parts.iter().find_map(|part| match part {
+        TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => Some(reason.clone()),
+        TextValue::Known(_) | TextValue::Pending(_) => None,
+    });
+    match (Text::new(said.join(BETWEEN)), why) {
+        (Ok(text), None) => Some(TextValue::Known(text)),
+        (Ok(text), Some(reason)) => Some(TextValue::Partial { text, reason, bound: Bound::Partial }),
+        (Err(_), Some(why)) => Some(TextValue::NotRecorded(why)),
+        (Err(_), None) => None,
     }
 }
 
@@ -62,8 +83,8 @@ fn upgrades_of(rows: &[(&str, &[Cell])], name_col: usize, sub_col: usize, since_
     let mut entries: Vec<(Option<(String, String)>, Vec<usize>)> = Vec::new();
     for (at, (key, cells)) in rows.iter().enumerate() {
         let group = key.split_once("/member#").and_then(|(_, fields)| fields.rsplit('#').next());
-        let same = match (group, known_text(&cells[name_col]), known_text(&cells[sub_col])) {
-            (Some(group), Some(name), Some(sub)) if sub.contains(BETWEEN) => Some((name.to_owned(), group.to_owned())),
+        let same = match (group, known_str(&cells[name_col]), known_parts(&cells[sub_col]).as_deref()) {
+            (Some(group), Some(name), Some([_, _])) => Some((name.to_owned(), group.to_owned())),
             _ => None,
         };
         match entries.iter_mut().find(|(seen, _)| same.is_some() && *seen == same) {
@@ -78,13 +99,12 @@ fn upgrades_of(rows: &[(&str, &[Cell])], name_col: usize, sub_col: usize, since_
             let unnamed = if key.contains("/programme#") { UNNAMED_PROJECT } else { UNNAMED_UPGRADE };
             let title = named_or(&cells[name_col], unnamed);
             let Some((name, _)) = same else {
-                let sub = match &cells[sub_col] {
-                    Cell::Text(sub) => Some(sub.clone()),
-                    _ => None,
-                };
-                return Upgrade { key: key.to_owned(), title, sub, since: since_text(&cells[since_col]) };
+                return Upgrade { key: key.to_owned(), title, sub: subtitle(&cells[sub_col]), since: since_text(&cells[since_col]) };
             };
-            let split: Vec<(&str, &str)> = members.iter().filter_map(|&at| known_text(&rows[at].1[sub_col])?.rsplit_once(BETWEEN)).collect();
+            let split: Vec<(&str, &str)> = members.iter().filter_map(|&at| match known_parts(&rows[at].1[sub_col])?.as_slice() {
+                [member, group] => Some((*member, *group)),
+                _ => None,
+            }).collect();
             let group = split.first().map(|(_, group)| *group).filter(|group| split.iter().all(|(_, g)| g == group));
             let mut words = split.iter().map(|(member, _)| *member).collect::<Vec<_>>().join(", ");
             if let Some(group) = group.filter(|group| *group != name) {
@@ -413,7 +433,8 @@ mod tests {
         let member = format!("{fk}/member#55#1#104");
         let (_, _, keys) = dataset_fixtures::keyed_states(&camp, registration, &instance).into_iter().find(|(hour, ..)| *hour == 15).unwrap();
         let Some(dataset::keyed::Named::Cells(named)) = crate::faction_rules::named(&camp.facts, &member, keys.get(&member), 15) else { panic!("missing member label") };
-        assert_eq!(named[1].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Member \u{b7} Armor Corps"));
+        let part = |said: &str| TextValue::Known(widget_data::Text::new(said).unwrap());
+        assert_eq!(named[1], Cell::List([part("Member"), part("Armor Corps")].into()), "a member's subtitle carries the member and its upgrade group as parts");
         assert_eq!(named[1], cell(15, &member, "subtitle"));
         assert!(matches!(cell(5, &format!("{fk}/rule#0"), "since"), Cell::Value(Value::NotRecorded(why)) if why.as_str() == SINCE_BEFORE), "rule present at stretch start has no recorded start date");
         assert_eq!(cell(15, &format!("{fk}/rule#1"), "since"), Cell::Value(Value::known(widget_data::Fixed::from(10))), "rule enacted during a witnessed stretch keeps its exact hour");
@@ -453,22 +474,27 @@ mod tests {
 
     #[test]
     fn member_contributions_of_one_upgrade_read_as_one_row_naming_each_member_and_an_unnamed_project_is_named() {
-        let text = |s: &str| Cell::Text(TextValue::Known(widget_data::Text::new(s).unwrap()));
+        let known = |s: &str| TextValue::Known(widget_data::Text::new(s).unwrap());
+        let text = |s: &str| Cell::Text(known(s));
+        let parts = |said: &[&str]| Cell::List(said.iter().map(|s| known(s)).collect());
         let hour = |h: i64| Cell::Value(Value::known(widget_data::Fixed::from(h)));
         let rows: Vec<(String, Vec<Cell>)> = vec![
-            ("f/programme#0".to_owned(), vec![Cell::Text(TextValue::NotRecorded(dataset::rows::reason("The project has no name"))), text("Shared programme"), hour(30)]),
-            ("f/member#1#1#9".to_owned(), vec![text("Manpower Contribution"), text("Aldenmark \u{b7} Manpower Contribution"), hour(20)]),
-            ("f/member#2#2#9".to_owned(), vec![text("Manpower Contribution"), text("Bexmark \u{b7} Manpower Contribution"), hour(5)]),
-            ("f/member#3#3#8".to_owned(), vec![text("Plate"), text("Corvia \u{b7} Armor Corps"), hour(7)]),
+            ("f/programme#0".to_owned(), vec![Cell::Text(TextValue::NotRecorded(dataset::rows::reason("The project has no name"))), parts(&["Shared programme"]), hour(30)]),
+            ("f/member#1#1#9".to_owned(), vec![text("Manpower Contribution"), parts(&["Aldenmark", "Manpower Contribution"]), hour(20)]),
+            ("f/member#2#2#9".to_owned(), vec![text("Manpower Contribution"), parts(&["Bexmark", "Manpower Contribution"]), hour(5)]),
+            ("f/member#3#3#8".to_owned(), vec![text("Plate"), parts(&["Corvia \u{b7} Vale", "Armor Corps"]), hour(7)]),
+            ("f/member#4#4#8".to_owned(), vec![text("Plate"), Cell::List([known("Dunmark"), TextValue::Partial { text: widget_data::Text::new("Upgrade group not recorded").unwrap(), reason: dataset::rows::reason("Unread"), bound: widget_data::Bound::Partial }].into()), hour(9)]),
         ];
         let borrowed: Vec<(&str, &[Cell])> = rows.iter().map(|(k, c)| (k.as_str(), c.as_slice())).collect();
         let shown = upgrades_of(&borrowed, 0, 1, 2);
         let read = |t: &TextValue| t.text().map(|t| t.as_str().to_owned());
-        assert_eq!(shown.iter().map(|u| u.key.as_str()).collect::<Vec<_>>(), ["f/programme#0", "f/member#1#1#9", "f/member#3#3#8"], "two members' Manpower Contribution read as one row");
+        assert_eq!(shown.iter().map(|u| u.key.as_str()).collect::<Vec<_>>(), ["f/programme#0", "f/member#1#1#9", "f/member#3#3#8", "f/member#4#4#8"], "two members' Manpower Contribution read as one row");
         assert!(matches!(&shown[0].title, TextValue::Partial { text, .. } if text.as_str() == UNNAMED_PROJECT), "an unnamed project takes a named fallback, never a dash");
         assert_eq!(shown[1].sub.as_ref().and_then(read).as_deref(), Some("Aldenmark, Bexmark"), "naming each member once, without repeating the upgrade's own name");
         assert_eq!(read(&shown[1].since).as_deref(), Some(format!("Since {}", format_day(5)).as_str()), "since the first member took it");
-        assert_eq!(shown[2].sub.as_ref().and_then(read).as_deref(), Some("Corvia \u{b7} Armor Corps"), "a group named apart from its upgrade keeps its name");
+        assert_eq!(shown[2].sub.as_ref().and_then(read).as_deref(), Some("Corvia \u{b7} Vale \u{b7} Armor Corps"), "a group named apart from its upgrade keeps its name, and a member's own name is never cut at its words");
+        assert!(matches!(&shown[3].sub, Some(TextValue::Partial { text, .. }) if text.as_str() == "Dunmark \u{b7} Upgrade group not recorded"), "a part with a reason leaves the subtitle partial and its row apart: {:?}", shown[3].sub);
+        assert_eq!(shown[0].sub.as_ref().and_then(read).as_deref(), Some("Shared programme"));
     }
 
     #[test]

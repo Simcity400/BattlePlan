@@ -421,6 +421,7 @@ pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
     match kind {
         CellKind::Text => Cell::Text(TextValue::NotRecorded(why)),
         CellKind::Value => Cell::Value(widget_data::Value::NotRecorded(why)),
+        CellKind::List => Cell::List(std::sync::Arc::from([TextValue::NotRecorded(why)])),
         CellKind::Paint | CellKind::Art => Cell::Empty,
     }
 }

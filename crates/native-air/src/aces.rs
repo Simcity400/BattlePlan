@@ -6,7 +6,7 @@ use dataset::designs::{self, Design, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
-use dataset::rows::{Population, label, reason};
+use dataset::rows::{Population, reason};
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, Facts, Identities, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
 use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
@@ -17,7 +17,7 @@ pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The 
 pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Text, "The owning country's tag and holder slot (TAG#slot)").label("Country Tag");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The owning country's flag handle").label("Flag");
 pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No Wing when unassigned").label("Air Wing");
-pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::Text, "The assigned wing's aircraft design names in equipment order, or None when unassigned").label("Aircraft");
+pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::List, "The assigned wing's aircraft design names in equipment order; empty when unassigned").label("Aircraft");
 pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft Icon");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace Since").unit("Hour");
 pub const STATUS: ColumnSpec = ColumnSpec::new("status", CellKind::Text, "Alive or Killed from AirAces.alive").label("Status");
@@ -26,7 +26,7 @@ pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The ki
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
-    version: 4,
+    version: 5,
     title: "Aces",
     shape: Shape::Table,
     key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status, hour of death and killer",
@@ -34,7 +34,7 @@ pub static ACES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while TagHolders or AirAces is not complete; ace full names format through ACE_FULL_NAME in the recording's names and fall back to partial given+surname with why when unavailable; ace portraits resolve through the recording's sprite catalogue and are empty when unresolved; an ace whose owner country has no link or holder shows its country as not recorded and is counted as unplaced; wing name and aircraft show as not recorded naming the refusal when AirWings or WingEquipment is not complete",
+    missing: "The hour is refused while TagHolders or AirAces is not complete; ace full names format through ACE_FULL_NAME in the recording's names and fall back to partial given+surname with why when unavailable; ace portraits resolve through the recording's sprite catalogue and are empty when unresolved; an ace whose owner country has no link or holder shows its country as not recorded and is counted as unplaced; wing name shows as not recorded and the aircraft list holds one not-recorded item naming the refusal when AirWings or WingEquipment is not complete",
 };
 
 const ACE_FIELDS: [&str; 8] = ["country", "assigned_wing", "alive", "death", "name", "surname", "callsign", "presentation"];
@@ -235,38 +235,15 @@ fn portrait_of(definitions: &Definitions, key: &NameKey) -> Option<Cell> {
     })
 }
 
-fn joined(designs: &[Design]) -> (TextValue, Cell) {
-    let mut names: Vec<String> = Vec::with_capacity(designs.len());
-    let mut partial_why: Option<String> = None;
-    let mut missing_why: Option<String> = None;
-    let first_art = designs.first().map_or(Cell::Empty, Design::art_cell);
-    for design in designs {
-        match &design.name {
-            TextValue::Known(text) => names.push(text.as_str().to_owned()),
-            TextValue::Partial { text, reason, .. } => {
-                names.push(text.as_str().to_owned());
-                partial_why.get_or_insert_with(|| reason.as_str().to_owned());
-            }
-            TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
-                missing_why.get_or_insert_with(|| reason.as_str().to_owned());
-            }
-        }
-    }
-    let text = if names.is_empty() {
-        TextValue::NotRecorded(missing_why.as_deref().map_or_else(|| label("Aircraft not recorded"), reason))
-    } else if let Some(why) = missing_why.or(partial_why) {
-        partial_text(&names.join(" · "), &why)
-    } else {
-        known_text(&names.join(" · "))
-    };
-    (text, first_art)
-}
-
-fn aircraft_cells(key: &NameKey, design: impl FnMut(&NameKey) -> Option<Design>) -> Option<(TextValue, Cell)> {
+fn aircraft_cells(key: &NameKey, design: impl FnMut(&NameKey) -> Option<Design>) -> Option<(Cell, Cell)> {
     Some(match key.list() {
-        [NameKey::Code(NO_AIRCRAFT)] => (known_text("None"), Cell::Empty),
-        [NameKey::Code(AIRCRAFT_REFUSED), why] => (TextValue::NotRecorded(reason(why.text()?)), Cell::Empty),
-        [NameKey::Code(DESIGNED), NameKey::List(designs)] => joined(&designs.iter().map(design).collect::<Option<Vec<Design>>>()?),
+        [NameKey::Code(NO_AIRCRAFT)] => (Cell::List(Arc::from([])), Cell::Empty),
+        [NameKey::Code(AIRCRAFT_REFUSED), why] => (Cell::List(Arc::from([TextValue::NotRecorded(reason(why.text()?))])), Cell::Empty),
+        [NameKey::Code(DESIGNED), NameKey::List(designs)] => {
+            let designs = designs.iter().map(design).collect::<Option<Vec<Design>>>()?;
+            let art = designs.first().map_or(Cell::Empty, Design::art_cell);
+            (Cell::List(designs.into_iter().map(|design| design.name).collect()), art)
+        }
         _ => return None,
     })
 }
@@ -325,7 +302,7 @@ fn killer_of_key(facts: &Facts, key: &NameKey, asked: i32) -> Option<Cell> {
 pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
     let [name, portrait, aircraft, killer] = key?.list() else { return None };
     let (aircraft, aircraft_art) = aircraft_cells(aircraft, |design| designs::design_of_key(&facts.names, &facts.definitions, design))?;
-    Some(Named::Cells(vec![Cell::Text(name_of_key(&facts.names, name)?), portrait_of(&facts.definitions, portrait)?, Cell::Text(aircraft), aircraft_art, killer_of_key(facts, killer, asked)?]))
+    Some(Named::Cells(vec![Cell::Text(name_of_key(&facts.names, name)?), portrait_of(&facts.definitions, portrait)?, aircraft, aircraft_art, killer_of_key(facts, killer, asked)?]))
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AceEntry {
@@ -615,7 +592,7 @@ impl Aces {
         }
     }
 
-    fn resolve_aircraft(&mut self, at: &Hour<'_>, holders: &Holders, wings: &In<'_>, equip: &In<'_>, wing_id: u64) -> ((TextValue, Cell), NameKey) {
+    fn resolve_aircraft(&mut self, at: &Hour<'_>, holders: &Holders, wings: &In<'_>, equip: &In<'_>, wing_id: u64) -> ((Cell, Cell), NameKey) {
         let refused = |why: &str| NameKey::List(vec![NameKey::Code(AIRCRAFT_REFUSED), NameKey::Recorded(Arc::from(why))]);
         let early = if wing_id == 0 {
             Some(NameKey::Code(NO_AIRCRAFT))
@@ -832,7 +809,7 @@ impl Fold for Aces {
                     country_tag,
                     flag,
                     wing,
-                    Cell::Text(aircraft),
+                    aircraft,
                     aircraft_art,
                     since,
                     status,

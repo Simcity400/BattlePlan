@@ -239,13 +239,13 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     assert_eq!(cell(h0, "ace#101", COUNTRY.key), &Cell::Text(TextValue::Known(Text::new("Korrland").unwrap())));
     assert_eq!(cell(h0, "ace#101", COUNTRY_TAG.key), &Cell::Text(TextValue::Known(Text::new("KRR#0").unwrap())));
     assert_eq!(cell(h0, "ace#101", WING.key), &Cell::Text(TextValue::Known(Text::new("Zeqq First Wing").unwrap())));
-    assert_eq!(cell(h0, "ace#101", AIRCRAFT.key), &Cell::Text(TextValue::Known(Text::new("Korr Pattern Interceptor · Bramm Striker").unwrap())));
+    assert_eq!(cell(h0, "ace#101", AIRCRAFT.key), &Cell::List(["Korr Pattern Interceptor", "Bramm Striker"].map(|name| TextValue::Known(Text::new(name).unwrap())).into()), "each design is one item, in equipment order");
     assert_eq!(cell(h0, "ace#101", AIRCRAFT_ART.key), &Cell::Art(art::equipment(EquipmentIcon::Sprite("GFX_zq_plane"), "Korr Pattern Interceptor")));
     assert_eq!(cell(h0, "ace#101", SINCE.key), &Cell::Value(Value::known(Fixed::from(0))));
     assert_eq!(cell(h0, "ace#101", STATUS.key), &Cell::Text(TextValue::Known(Text::new("Alive").unwrap())));
     assert_eq!(cell(h0, "ace#101", KILLER.key), &Cell::Empty);
     assert_eq!(cell(h0, "ace#102", WING.key), &Cell::Text(TextValue::Known(Text::new("No Wing").unwrap())));
-    assert_eq!(cell(h0, "ace#102", AIRCRAFT.key), &Cell::Text(TextValue::Known(Text::new("None").unwrap())));
+    assert_eq!(cell(h0, "ace#102", AIRCRAFT.key), &Cell::List(Arc::from([])), "an unassigned ace flies no aircraft");
 
     let h3 = &by_hour[&3];
     assert_eq!(h3.population.unplaced, 1);
@@ -263,11 +263,11 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     let h5 = &by_hour[&5];
     assert_eq!(h5.missing, None);
     assert!(matches!(cell(h5, "ace#101", WING.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().ends_with("at this hour")));
-    assert!(matches!(cell(h5, "ace#101", AIRCRAFT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().ends_with("at this hour")));
+    assert!(matches!(cell(h5, "ace#101", AIRCRAFT.key), Cell::List(items) if matches!(&items[..], [TextValue::NotRecorded(_)])));
 
     let h6 = &by_hour[&6];
     assert_eq!(cell(h6, "ace#101", WING.key), &Cell::Text(TextValue::Known(Text::new("Zeqq First Wing").unwrap())));
-    assert!(matches!(cell(h6, "ace#101", AIRCRAFT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().ends_with("at this hour")));
+    assert!(matches!(cell(h6, "ace#101", AIRCRAFT.key), Cell::List(items) if matches!(&items[..], [TextValue::NotRecorded(_)])));
 
     assert!(by_hour[&7].missing.as_deref().is_some_and(|why| why.contains("Aces are")));
     assert!(by_hour[&8].missing.as_deref().is_some_and(|why| why.contains("Countries are")));
@@ -329,9 +329,16 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
         assert!(tips.contains(&label), "the hover gives {label}: {tips:?}");
     }
     assert!(!tips.contains(&"Became an Ace"), "the date is the Ace Since column's, never repeated under another name: {tips:?}");
-    let listed = |planes: &str| aces_view::aircraft_list(&TextValue::Known(widget_data::Text::new(planes).unwrap())).text().map(|t| t.as_str().to_owned());
-    assert_eq!(listed("Bf 109 \u{b7} Bf 109 \u{b7} Bf 109 \u{b7} Ju 87"), Some("Bf 109 \u{d7}3 \u{b7} Ju 87".to_owned()), "repeated aircraft are listed once with their count");
-    assert_eq!(listed("A \u{b7} B \u{b7} C \u{b7} D \u{b7} E"), Some("A \u{b7} B \u{b7} C \u{b7} +2 More".to_owned()), "and the list stops at three");
+    let plane = |name: &str| TextValue::Known(widget_data::Text::new(name).unwrap());
+    let listed = |planes: &[&str]| aces_view::aircraft_list(&planes.iter().map(|name| plane(name)).collect::<Vec<_>>()).text().map(|t| t.as_str().to_owned());
+    assert_eq!(listed(&["Bf 109", "Bf 109", "Bf 109", "Ju 87"]), Some("Bf 109 \u{d7}3 \u{b7} Ju 87".to_owned()), "repeated aircraft are listed once with their count");
+    assert_eq!(listed(&["A", "B", "C", "D", "E"]), Some("A \u{b7} B \u{b7} C \u{b7} +2 More".to_owned()), "and the list stops at three");
+    assert_eq!(listed(&["Bf 109 \u{b7} Ju 87"]), Some("Bf 109 \u{b7} Ju 87".to_owned()), "a design's own name is one aircraft, whatever it contains");
+    assert_eq!(listed(&[]), Some("None".to_owned()), "a wing with no aircraft says so");
+    let unread = widget_data::Reason::new("Equipment names were not recorded at this hour").unwrap();
+    let some = aces_view::aircraft_list(&[plane("Bf 109"), TextValue::NotRecorded(unread.clone())]);
+    assert!(matches!(&some, TextValue::Partial { text, reason, .. } if text.as_str() == "Bf 109" && *reason == unread), "a design with no name leaves the list partial, with its reason: {some:?}");
+    assert_eq!(aces_view::aircraft_list(&[TextValue::NotRecorded(unread.clone())]), TextValue::NotRecorded(unread), "and with no name at all the aircraft are not recorded");
     let mennish = aces_view::DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN")]))]).unwrap();
     let killed = project(&mennish, h4, &h4.population, &Beside::NONE, 4).unwrap();
     let lines: Vec<(String, Option<String>)> = killed.rows().info(0).tips.iter().map(|line| (line.label.to_string(), match &line.figure { widget_models::table::TipFigure::Text(text) => text.text().map(|t| t.as_str().to_owned()), widget_models::table::TipFigure::Value(..) => None })).collect();

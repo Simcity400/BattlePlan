@@ -107,6 +107,7 @@ pub enum Cell {
     Paint(Paint),
     Key(RowKey),
     Int(i64),
+    List(Arc<[TextValue]>),
 }
 
 impl Cell {
@@ -119,6 +120,7 @@ impl Cell {
             (Cell::Value(a), Cell::Value(b)) => a == b,
             (Cell::Paint(a), Cell::Paint(b)) => a == b,
             (Cell::Int(a), Cell::Int(b)) => a == b,
+            (Cell::List(a), Cell::List(b)) => Arc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same_storage(b))),
             _ => false,
         }
     }
@@ -165,18 +167,30 @@ impl Cell {
         }
     }
 
+    pub fn list(&self) -> Option<&[TextValue]> {
+        match self {
+            Cell::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
     pub fn heap_bytes(&self) -> usize {
         match self {
             Cell::Empty | Cell::Paint(_) | Cell::Int(_) => 0,
             Cell::Key(k) => k.as_str().len(),
             Cell::Art(a) => a.handle.len().saturating_add(a.short.len()),
-            Cell::Text(t) => match t {
-                TextValue::Known(s) => s.as_str().len(),
-                TextValue::Partial { text, reason, .. } => text.as_str().len().saturating_add(reason.as_str().len()),
-                TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => r.as_str().len(),
-            },
+            Cell::Text(t) => text_bytes(t),
+            Cell::List(items) => items.iter().map(|t| text_bytes(t).saturating_add(size_of::<TextValue>())).fold(0, usize::saturating_add),
             Cell::Value(v) => v.reason().map_or(0, |r| r.as_str().len()),
         }
+    }
+}
+
+fn text_bytes(t: &TextValue) -> usize {
+    match t {
+        TextValue::Known(s) => s.as_str().len(),
+        TextValue::Partial { text, reason, .. } => text.as_str().len().saturating_add(reason.as_str().len()),
+        TextValue::NotRecorded(r) | TextValue::NotApplicable(r) | TextValue::Pending(r) => r.as_str().len(),
     }
 }
 
@@ -415,9 +429,10 @@ enum CellTag {
     Paint,
     Key,
     Int,
+    List,
 }
 
-const CELLS: &[CellTag] = &[CellTag::Empty, CellTag::Value, CellTag::Text, CellTag::Art, CellTag::Paint, CellTag::Key, CellTag::Int];
+const CELLS: &[CellTag] = &[CellTag::Empty, CellTag::Value, CellTag::Text, CellTag::Art, CellTag::Paint, CellTag::Key, CellTag::Int, CellTag::List];
 
 impl Codec for Cell {
     fn encode(&self, w: &mut Writer) {
@@ -429,6 +444,7 @@ impl Codec for Cell {
             Cell::Paint(_) => CellTag::Paint,
             Cell::Key(_) => CellTag::Key,
             Cell::Int(_) => CellTag::Int,
+            Cell::List(_) => CellTag::List,
         };
         w.u8(index_of(CELLS, &tag));
         match self {
@@ -439,6 +455,7 @@ impl Codec for Cell {
             Cell::Paint(p) => p.encode(w),
             Cell::Key(k) => k.encode(w),
             Cell::Int(i) => w.i64(*i),
+            Cell::List(items) => w.list(items, |w, t| t.encode(w)),
         }
     }
 
@@ -452,6 +469,7 @@ impl Codec for Cell {
             CellTag::Paint => Cell::Paint(Paint::decode(r)?),
             CellTag::Key => Cell::Key(RowKey::decode(r)?),
             CellTag::Int => Cell::Int(r.i64()?),
+            CellTag::List => Cell::List(r.list(TextValue::decode)?.into()),
         })
     }
 }

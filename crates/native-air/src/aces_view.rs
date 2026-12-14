@@ -29,24 +29,43 @@ fn withheld(population: &Population) -> Option<String> {
 pub const AIRCRAFT_LISTED: usize = 3;
 pub const EVERY_COUNTRY: &str = "Every Country";
 const AIRCRAFT_SPLIT: &str = " \u{b7} ";
+const NO_AIRCRAFT: &str = "None";
+const AIRCRAFT_UNRECORDED: &str = "Aircraft not recorded";
 
-pub fn aircraft_list(planes: &TextValue) -> TextValue {
-    let Some(text) = planes.text() else { return planes.clone() };
+pub fn aircraft_list(planes: &[TextValue]) -> TextValue {
+    if planes.is_empty() {
+        return known(NO_AIRCRAFT);
+    }
     let mut kinds: Vec<(&str, usize)> = Vec::new();
-    for name in text.as_str().split(AIRCRAFT_SPLIT) {
+    let (mut partial, mut missing): (Option<&Reason>, Option<&Reason>) = (None, None);
+    for plane in planes {
+        let name = match plane {
+            TextValue::Known(text) => text.as_str(),
+            TextValue::Partial { text, reason, .. } => {
+                partial.get_or_insert(reason);
+                text.as_str()
+            }
+            TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                missing.get_or_insert(reason);
+                continue;
+            }
+        };
         match kinds.iter_mut().find(|(seen, _)| *seen == name) {
             Some((_, n)) => *n += 1,
             None => kinds.push((name, 1)),
         }
     }
+    if kinds.is_empty() {
+        return TextValue::NotRecorded(missing.cloned().unwrap_or_else(|| dataset::rows::label(AIRCRAFT_UNRECORDED)));
+    }
     let mut said: Vec<String> = kinds.iter().take(AIRCRAFT_LISTED).map(|&(name, n)| if n > 1 { format!("{name} \u{d7}{n}") } else { name.to_owned() }).collect();
     if kinds.len() > AIRCRAFT_LISTED {
         said.push(format!("+{} More", kinds.len() - AIRCRAFT_LISTED));
     }
-    let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return planes.clone() };
-    match planes {
-        TextValue::Partial { reason, bound, .. } => TextValue::Partial { text: listed, reason: reason.clone(), bound: *bound },
-        _ => TextValue::Known(listed),
+    let Ok(listed) = Text::new(said.join(AIRCRAFT_SPLIT)) else { return TextValue::NotRecorded(dataset::rows::label(AIRCRAFT_UNRECORDED)) };
+    match missing.or(partial) {
+        Some(why) => TextValue::Partial { text: listed, reason: why.clone(), bound: widget_data::Bound::Partial },
+        None => TextValue::Known(listed),
     }
 }
 
@@ -123,7 +142,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
         if let Cell::Art(art) = t.cell(row, flag) {
             flagged = flagged.art(art.clone());
         }
-        let planes = aircraft_list(&text_cell(t, row, aircraft));
+        let planes = t.cell(row, aircraft).list().map_or_else(|| TextValue::NotRecorded(reason(ABSENT)), aircraft_list);
         let wing_who = Who::new(text_cell(t, row, wing));
         let since_val = t.cell(row, since).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
 

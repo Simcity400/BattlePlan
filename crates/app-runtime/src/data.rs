@@ -106,6 +106,7 @@ fn cell_kind(kind: CellKind) -> &'static str {
         CellKind::Value => "value",
         CellKind::Paint => "paint",
         CellKind::Art => "art",
+        CellKind::List => "list",
     }
 }
 
@@ -280,6 +281,7 @@ pub fn cell(cell: &Cell, reasons: &mut Reasons) -> Value {
         Cell::Paint(p) => Value::String(paint(*p)),
         Cell::Key(key) => Value::String(key.as_str().to_owned()),
         Cell::Int(n) => json!(n),
+        Cell::List(items) => Value::Array(items.iter().map(|item| cell(&Cell::Text(item.clone()), reasons)).collect()),
     }
 }
 
@@ -600,7 +602,21 @@ fn sort_key(cell: &Cell) -> (u8, SortValue<'_>) {
         Cell::Value(Number::NotRecorded(_)) | Cell::Text(TextValue::NotRecorded(_)) => (CellState::NotRecorded.rank(), SortValue::Empty),
         Cell::Value(Number::NotApplicable(_)) | Cell::Text(TextValue::NotApplicable(_)) => (CellState::NotApplicable.rank(), SortValue::Empty),
         Cell::Value(Number::Pending(_)) | Cell::Text(TextValue::Pending(_)) => (CellState::Pending.rank(), SortValue::Empty),
+        Cell::List(items) => match items.first() {
+            Some(first) => sort_key_of_text(first),
+            None => (u8::MAX, SortValue::Empty),
+        },
         Cell::Empty => (u8::MAX, SortValue::Empty),
+    }
+}
+
+fn sort_key_of_text(text: &TextValue) -> (u8, SortValue<'_>) {
+    match text {
+        TextValue::Known(text) => (0, SortValue::Text(text.as_str().into())),
+        TextValue::Partial { text, bound: b, .. } => (bound(*b).rank(), SortValue::Text(text.as_str().into())),
+        TextValue::NotRecorded(_) => (CellState::NotRecorded.rank(), SortValue::Empty),
+        TextValue::NotApplicable(_) => (CellState::NotApplicable.rank(), SortValue::Empty),
+        TextValue::Pending(_) => (CellState::Pending.rank(), SortValue::Empty),
     }
 }
 
@@ -1031,8 +1047,15 @@ fn csv_cell_direct(found: &Cell) -> (String, String) {
         Cell::Paint(p) => (paint(*p), "recorded".into()),
         Cell::Key(key) => (key.as_str().to_owned(), "recorded".into()),
         Cell::Int(n) => (n.to_string(), "recorded".into()),
+        Cell::List(items) => {
+            let read: Vec<(String, String)> = items.iter().map(|item| csv_cell_direct(&Cell::Text(item.clone()))).collect();
+            let state = read.iter().map(|(_, state)| state.as_str()).find(|state| *state != "recorded").unwrap_or("recorded").to_owned();
+            (read.into_iter().map(|(value, _)| value).collect::<Vec<_>>().join(LISTED), state)
+        }
     }
 }
+
+const LISTED: &str = "; ";
 
 fn csv_name_of(state: &State, row: usize) -> (String, String) {
     match state.table.column(dataset::NAME.key) {
