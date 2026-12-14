@@ -184,6 +184,10 @@ pub struct Chip {
     pub hour: i32,
 }
 
+pub fn hidden_by(chip: i32, tick: &DateTick) -> bool {
+    tick.label.as_deref().and_then(year_named).is_some() && !replaced(chip, tick)
+}
+
 fn replaced(chip: i32, tick: &DateTick) -> bool {
     let (Some(c), Some(d), Some(label)) = (game_date(chip), game_date(tick.hour), tick.label.as_deref()) else { return false };
     if label.starts_with('\'') || label.chars().all(|ch| ch.is_ascii_digit()) {

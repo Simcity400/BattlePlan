@@ -472,9 +472,13 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let keep = cx.styles.frame.time_plot_least;
     let wanted = |desired: Option<f32>, standard: f32| desired.filter(|d| *d > 0.0).unwrap_or(standard);
     let roomy = |d: Option<f32>| d.is_some_and(|d| d.ceil() <= w - st.plot_gap - cx.styles.frame.named_time_plot_least);
-    let named = cx.names && roomy(labels.stacked);
+    let share = cx.styles.frame.named_time_plot_least.min((w * cx.styles.frame.plot_least_ratio).floor()).max(keep);
+    let flag_room = (w - st.plot_gap - share).floor();
+    let cut_names = labels.flagged && cx.names && !roomy(labels.stacked) && labels.least.is_some_and(|l| l.ceil() <= flag_room);
+    let named = cx.names && (roomy(labels.stacked) || cut_names);
     let (desired_label, inline) = match () {
         () if labels.flagged && !named => (labels.bare, false),
+        () if cut_names => (labels.stacked.map(|s| s.min(flag_room)), false),
         () if roomy(labels.named) => (labels.named, true),
         () if roomy(labels.titled) => (labels.titled, true),
         () => (labels.stacked, false),
@@ -568,6 +572,7 @@ struct Labels {
     titled: Option<f32>,
     stacked: Option<f32>,
     bare: Option<f32>,
+    least: Option<f32>,
     flagged: bool,
 }
 
@@ -646,10 +651,31 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
     };
     let widest = |of: fn(&Widths) -> f32, named: bool| sample_widest_with(lines, sample, |line| label_len(line, named), |line| of(&widths(line)));
     let (named, titled, stacked, bare) = (widest(|w| w.named, true), widest(|w| w.titled, true), widest(|w| w.stacked, true), widest(|w| w.bare, false));
+    let least = least_label_width(model, lines, &listed, cx);
     let mut named_lanes = lines.iter().filter(|line| listed(line) && kind_of(&t.rows()[line.index]) != Some(Kind::Group) && facts::lane(t, line.index).name.text().is_some()).peekable();
     let flagged = named_lanes.peek().is_some() && named_lanes.all(|line| facts::lane(t, line.index).flag.is_some_and(widget_core::Art::is_flag));
     let some = |w: f32| (w > 0.0).then_some(w);
-    Labels { named: some(named), titled: some(titled), stacked: some(stacked), bare: some(bare), flagged }
+    Labels { named: some(named), titled: some(titled), stacked: some(stacked), bare: some(bare), least: some(least), flagged }
+}
+
+fn least_label_width(model: &TimelineModel, lines: &[Line], listed: &dyn Fn(&Line) -> bool, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.timeline;
+    let t = &model.lanes;
+    let shown: Vec<&Line> = lines.iter().filter(|line| listed(line) && kind_of(&t.rows()[line.index]) != Some(Kind::Group)).collect();
+    let names: Vec<&str> = shown.iter().map(|line| facts::lane(t, line.index).name.text().map_or("", |s| s.as_str())).collect();
+    let pairs: Vec<&str> = shown.iter().map(|line| facts::lane(t, line.index).pair.and_then(TextValue::text).map_or("", |s| s.as_str())).collect();
+    let (name_least, pair_least) = (cx.least_widths(&names, st.name_font), cx.least_widths(&pairs, st.name_font));
+    let sep_w = cx.text.width("\u{2013}", &cx.ty(st.sub_font));
+    shown
+        .iter()
+        .enumerate()
+        .map(|(k, line)| {
+            let lane = facts::lane(t, line.index);
+            let chrome = st.indent * line.depth as f32 + if line.open.is_some() { st.chevron_width + st.chevron_gap } else { 0.0 } + if lane.flag.is_some() { st.flag_w + st.media_gap } else { 0.0 };
+            let pair = lane.pair.map_or(0.0, |_| st.pair_gap + sep_w + st.pair_gap + if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 } + pair_least[k]);
+            chrome + name_least[k] + pair
+        })
+        .fold(0.0, f32::max)
 }
 
 fn desired_outcome_width(model: &TimelineModel, lines: &[Line], compact: bool, cx: &Ctx<'_>) -> Option<f32> {

@@ -1681,7 +1681,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let measured = prior.as_mut().map(|p| std::mem::take(&mut p.layout.tick_widths)).unwrap_or_default();
     let sliding = state.zoom.is_none() && matches!(spec.span, Span::Trailing { .. });
     let resting = (!sliding && in_view && playback_in(model, state, window).is_none()).then(|| {
-        let chip = widget_core::date_chip::place(model.hour(), true, plot.x1, Rect::new(plot.x0, 0.0, body.x1, cx.styles.date_chip.height), None, cx);
+        let chip = widget_core::date_chip::place_after(model.hour(), true, plot.x1, Rect::new(plot.x0, 0.0, body.x1, cx.styles.date_chip.height), None, cx);
         let (a, b) = chip.clearance(cx);
         widget_core::date_axis::Chip { span: (a - plot.x0, b - plot.x0), hour: model.hour() }
     });
@@ -1895,7 +1895,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     }
     let prior_chip = |p: &Prior<'_>| p.layout.playhead.clone();
     let (shown_hour, shown_x) = layout.playback.map_or((model.hour(), plot.x1), |(hour, at)| (hour, layout.to_px(at)));
-    layout.playhead = (in_view && layout.months.is_none()).then(|| date_chip(shown_hour, shown_x, &layout, prior.as_ref().and_then(prior_chip).as_ref(), cx));
+    let resting_chip = |hour: i32, x: f32, l: &ChartLayout, prior: Option<&DateChip>| widget_core::date_chip::place_after(hour, true, x, Rect::new(l.plot.x0, l.axis_band.y0, l.body.x1, l.axis_band.y1), prior, cx);
+    layout.playhead = (in_view && layout.months.is_none()).then(|| {
+        let prior = prior.as_ref().and_then(prior_chip);
+        if layout.playback.is_none() { resting_chip(shown_hour, shown_x, &layout, prior.as_ref()) } else { date_chip(shown_hour, shown_x, &layout, prior.as_ref(), cx) }
+    });
     layout.hover = hover(model, &layout, state, prior.as_ref().and_then(|p| p.layout.hover.as_ref()).and_then(|h| h.chip.as_ref()), cx);
     layout.hidden_ticks = hidden_ticks(&layout, cx);
     if let Some(p) = &prior {
@@ -1941,7 +1945,13 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     let parted = l.form == Form::Lines && model.has_parts();
     dots.retain(|d| l.form != Form::Lines || (parted && Some(&d.key) == nearest.as_ref()));
     let px = l.to_px(at);
-    let chip = Some(date_chip(hour, px, l, prior, cx));
+    let years: Vec<(f32, f32)> = l.time_ticks.iter().filter(|(t, _)| widget_core::date_axis::hidden_by(hour, t)).filter_map(|(t, text)| {
+        let x = l.to_px((i64::from(t.hour) - i64::from(l.origin)) as f32);
+        Some((x, x + text.as_ref()?.width))
+    }).collect();
+    let with_end: Vec<(f32, f32)> = years.iter().copied().chain(l.playhead.as_ref().map(|c| (c.rect.x0, c.rect.x1))).collect();
+    let room = Rect::new(l.plot.x0, l.axis_band.y0, l.body.x1, l.axis_band.y1);
+    let chip = widget_core::date_chip::place_clear(hour, true, px, room, prior, &with_end, cx).or_else(|| widget_core::date_chip::place_clear(hour, true, px, room, prior, &years, cx));
     let held = HoverPlace::held(model, state, hour);
     Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
 }

@@ -64,6 +64,12 @@ pub struct SlottedDate {
     slots: Option<(TypeRole, crate::date::SlotWidths)>,
 }
 
+pub fn plain_date(label: String, role: TypeRole, cx: &Ctx<'_>) -> SlottedDate {
+    let text = cx.shape(&label, role, None);
+    let width = text.width;
+    SlottedDate { texts: vec![label.clone()], label, parts: vec![(text, 0.0)], width, slots: None }
+}
+
 pub fn slotted_date(hour: i32, year: bool, role: TypeRole, cx: &Ctx<'_>, prior: Option<&SlottedDate>) -> SlottedDate {
     let prior = prior.filter(|p| p.slots.is_some_and(|(r, _)| r == role));
     let known: std::cell::RefCell<Vec<(String, ShapedText)>> = std::cell::RefCell::new(prior.map(|p| p.texts.iter().cloned().zip(p.parts.iter().map(|(t, _)| t.clone())).collect()).unwrap_or_default());

@@ -4241,3 +4241,41 @@ fn a_chart_whose_plot_cannot_carry_a_scale_is_a_named_readout() {
     assert!(readout.said.truncated);
     assert_eq!(TimeChart::tooltip(&m, &narrow.layout, &ChartTarget::Readout, None).unwrap().title, readout.spoken);
 }
+
+#[test]
+fn the_pointers_date_chip_hides_no_year_but_its_own_and_leaves_the_end_chip_where_both_fit() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let m = power(hour(1942, 1, 4));
+    for (w, h) in [(300.0, 200.0), (560.0, 300.0), (900.0, 300.0)] {
+        for month in 1..=12u8 {
+            for year in [1938, 1939, 1940] {
+                let at = hour(year, month, 15);
+                let d = draw(&kit, &m, None, &ChartState { hover: Some(at), ..ChartState::default() }, w, h);
+                let l = &d.layout;
+                let Some(chip) = l.hover.as_ref().and_then(|h| h.chip.as_ref()) else { continue };
+                for (t, text) in l.time_ticks.iter().filter(|(t, _)| !l.tick_shown(t.hour)) {
+                    let Some(label) = t.label.as_deref() else { continue };
+                    let named = label.trim_start_matches('\'');
+                    let own = widget_core::date::game_date(at).is_some_and(|d| d.year.to_string().ends_with(named));
+                    assert!(own || !label.chars().all(|c| c.is_ascii_digit() || c == '\'') || text.is_none() || l.playhead_chip(&cx).is_some_and(|p| { let (a, b) = p.clearance(&cx); let x = l.to_px((t.hour - l.origin) as f32); x < b && x + text.as_ref().unwrap().width > a }), "at {w} px hovering {year}-{month} hides the {label} tick, a year the chip does not name: chip {:?}", chip.rect);
+                }
+                if let Some(end) = l.playhead.as_ref() {
+                    let apart = end.rect.x1 + cx.styles.date_chip.clear <= chip.rect.x0 || chip.rect.x1 + cx.styles.date_chip.clear <= end.rect.x0;
+                    assert_eq!(l.playhead_chip(&cx).is_some(), apart, "at {w} px hovering {year}-{month} shows the end chip exactly when the two chips do not overlap");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_compact_chart_names_two_years_beside_its_resting_date_chip() {
+    let kit = Kit::new();
+    let m = power(hour(1942, 1, 4));
+    for w in (220..=420).step_by(20).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &ChartState::default(), w, 200.0).layout;
+        let years: Vec<&str> = l.time_ticks.iter().filter(|(t, _)| l.tick_shown(t.hour)).filter_map(|(t, _)| t.label.as_deref()).filter(|label| label.chars().all(|c| c.is_ascii_digit() || c == '\'')).collect();
+        assert!(years.len() >= 2, "at {w} px the axis names two years beside its chip: {years:?}");
+    }
+}

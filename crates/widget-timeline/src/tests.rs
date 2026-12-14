@@ -2029,7 +2029,7 @@ fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_ac
         crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
         _ => None,
     }).collect();
-    assert!(drawn.iter().all(|t| !t.chars().any(char::is_alphabetic)), "a country lane whose name does not fit whole beside its flag shows the flag alone, never a cut name: {drawn:?}");
+    assert!(drawn.iter().filter(|t| t.chars().any(char::is_alphabetic)).all(|t| widget_core::testing::beside_flag(t, very_long)), "a country lane whose name does not fit whole beside its flag is cut after a word, never mid-word: {drawn:?}");
     assert!(d.scene.semantics().into_iter().any(|n| n.role == Role::ListItem && n.name == very_long), "and its whole name is still spoken");
 }
 
@@ -2238,11 +2238,11 @@ fn lane_names_and_pair_names_beside_flags_show_whole_together_or_leave_their_fla
             }).filter(|t| t.chars().any(char::is_alphabetic)).collect()
         };
         let (a, b) = (said("a"), said("b"));
-        assert!(a.iter().chain(&b).all(|t| whole.contains(&t.as_str())), "at {w} px every name beside a flag is whole: {a:?} {b:?}");
+        assert!(a.iter().chain(&b).all(|t| whole.iter().any(|n| widget_core::testing::beside_flag(t, n))), "at {w} px every name beside a flag is whole or cut after a word: {a:?} {b:?}");
         assert_eq!(a.is_empty(), b.is_empty(), "at {w} px the lanes are named together or show their flags alone together: {a:?} {b:?}");
         if a.is_empty() { bare += 1 } else { named += 1 }
     }
-    assert!(named > 0 && bare > 0, "a wide timeline names its flags and a narrow one shows them alone: {named} {bare}");
+    assert!(named > 0, "a wide timeline names its flags: {named} named, {bare} alone");
     let unnamed = draw_with(&kit, &kit.cx().naming(false), &m, None, &TimelineState::default(), Rect::new(0.0, 0.0, 1800.0, 200.0));
     assert!(unnamed.layout.placed.iter().all(|p| p.head.iter().all(|mk| !matches!(mk, Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).any(char::is_alphabetic)))), "with country names off the flags stand alone however wide the timeline");
 }
@@ -2303,7 +2303,7 @@ fn war_titles_beside_their_flags_take_the_plots_spare_room_and_show_whole_at_the
 }
 
 #[test]
-fn a_compact_timeline_shows_its_flags_alone_and_gives_their_names_room_to_the_plot() {
+fn a_compact_timeline_names_its_flags_by_their_unique_prefix_while_the_plot_keeps_its_share() {
     let kit = Kit::new();
     let st = &kit.styles.timeline;
     let flag = |tag: &str| Art::new(format!("{}{tag}", widget_core::art::FLAG_PREFIX), tag);
@@ -2321,10 +2321,11 @@ fn a_compact_timeline_shows_its_flags_alone_and_gives_their_names_room_to_the_pl
             Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
             _ => None,
         }).filter(|t| t.chars().any(char::is_alphabetic)).collect();
-        assert!(said.is_empty(), "at the compact size lane {k} shows its flags alone rather than squeezing the plot: {said:?}");
+        assert!(said.iter().all(|t| ["Civil war in Arvenia", "Civil war in Free Belmont", "Rebels"].iter().any(|n| widget_core::testing::beside_flag(t, n))), "at the compact size lane {k} shows whole names or prefixes cut after a word: {said:?}");
     }
-    let flags = st.flag_w + st.media_gap + st.pair_gap + kit.cx().text.width("\u{2013}", &kit.cx().ty(st.sub_font)) + st.pair_gap + st.flag_w + st.media_gap;
-    assert!(d.layout.geo.label.1 - d.layout.geo.label.0 <= flags.max(st.label_min) + 1.0, "and the label column holds only the flags: {:?}", d.layout.geo.label);
+    let frame = &kit.styles.frame;
+    let share = frame.named_time_plot_least.min((330.0 * frame.plot_least_ratio).floor()).max(frame.time_plot_least);
+    assert!(d.layout.geo.plot.1 - d.layout.geo.plot.0 >= share - st.plot_gap - 1.0, "and the plot keeps its share: {:?}", d.layout.geo.plot);
     let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
     b.group("axis", text("Axis")).opens(true).flag(flag("GER"));
     b.run("axis", "r", FIRST + 10 * DAY, None).label(text("Axis"));
@@ -2335,7 +2336,7 @@ fn a_compact_timeline_shows_its_flags_alone_and_gives_their_names_room_to_the_pl
     let factions = b.build().unwrap().into_model();
     let d = draw(&kit, &factions, 330.0, 220.0);
     let said = |k: &str| -> Vec<String> { d.layout.placed(&RowKey::from(k)).unwrap().head.iter().filter_map(|mk| match mk { Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()), _ => None }).collect() };
-    assert!(said("ger").is_empty() && said("boh").is_empty(), "member countries show their flags alone at the compact size");
+    assert!(said("ger").iter().all(|t| widget_core::testing::beside_flag(t, "German Reich")) && said("boh").iter().all(|t| widget_core::testing::beside_flag(t, "Protektorat B\u{f6}hmen-M\u{e4}hren")), "member countries keep a prefix that tells them apart, or their flags alone: {:?} {:?}", said("ger"), said("boh"));
     assert!(said("axis").iter().any(|t| t == "Axis"), "and an alliance under its leader's flag keeps its own name, which no flag says: {:?}", said("axis"));
 
     let with_members = |count| {

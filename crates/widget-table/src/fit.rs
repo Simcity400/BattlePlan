@@ -808,6 +808,14 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
                 *w = w.min(art);
             }
         }
+        for c in flags_only.clone() {
+            let Some(i) = sized.iter().position(|&(k, _)| k == c) else { continue };
+            let named = least_name_width(model, c, placed, cx) + lane(c);
+            if named > sized[i].1 && total(&sized) - sized[i].1 + named <= width {
+                sized[i].1 = named;
+                flags_only.retain(|&k| k != c);
+            }
+        }
     }
     let grows = |c: usize| model.look(c).grow && set(c).is_none() && !flags_only.contains(&c);
     let raw = total(&sized);
