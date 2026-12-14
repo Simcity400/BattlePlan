@@ -641,6 +641,7 @@ fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) ->
         .filter(|key| col.missing.contains(key) || crate::layout::drawn_in(model, key, l.window))
         .filter_map(|key| {
             let value = match col.parts.iter().find(|p| &p.key == key) {
+                Some(p) if p.value.is_zero() && col.whole() && col.missing.is_empty() => return None,
                 Some(p) => p.value.clone(),
                 None if col.missing.contains(key) => unread(YEAR_PART_UNREAD),
                 None => return None,
@@ -690,7 +691,9 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     for row in &mut rows {
         row.hour = None;
     }
-    Some(Tooltip::new(title, None, rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)))
+    let drawn: Vec<&str> = s.labels.iter().map(|label| label.text.as_str()).collect();
+    let title_seen = drawn.contains(&title.as_str()) || drawn.join(" ") == title;
+    Some(Tooltip { title_seen, ..Tooltip::new(title, None, rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)) })
 }
 
 fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Option<&Exactly>) -> Option<Tooltip> {
