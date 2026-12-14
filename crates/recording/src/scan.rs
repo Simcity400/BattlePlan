@@ -108,11 +108,16 @@ pub fn changed(ctx: &Ctx<'_>, from: &At, to: &At, columns: &[ColumnId]) -> Resul
 pub struct TableMaskChanges {
     branch: replay_frame::BranchId,
     changes: [Option<u64>; replay_frame::rows::TABLE_COUNT],
+    sampled: [Option<crate::Sampled>; replay_frame::rows::TABLE_COUNT],
 }
 
 impl TableMaskChanges {
     fn all(branch: replay_frame::BranchId) -> Self {
-        Self { branch, changes: [None; replay_frame::rows::TABLE_COUNT] }
+        Self {
+            branch,
+            changes: [None; replay_frame::rows::TABLE_COUNT],
+            sampled: [None; replay_frame::rows::TABLE_COUNT],
+        }
     }
 
     pub fn branch(&self) -> replay_frame::BranchId {
@@ -122,12 +127,16 @@ impl TableMaskChanges {
     pub fn changed_fields(&self, table: replay_frame::rows::TableId) -> Option<u64> {
         self.changes[table.index()]
     }
+
+    pub fn sampled(&self, table: replay_frame::rows::TableId) -> Option<crate::Sampled> {
+        self.sampled[table.index()]
+    }
 }
 
 pub fn table_changes(ctx: &Ctx<'_>, from: &At, to: &At, watched: &[(TableId, u64)]) -> Result<TableMaskChanges, Refusal> {
     let placed = ctx.place(to)?;
     let branch = placed.line.branch;
-    if from.revision != to.revision || from.line != to.line || from.hour > to.hour {
+    if from.revision != to.revision || from.line != to.line {
         return Ok(TableMaskChanges::all(branch));
     }
     let Ok(before) = ctx.place(from) else {
@@ -136,7 +145,7 @@ pub fn table_changes(ctx: &Ctx<'_>, from: &At, to: &At, watched: &[(TableId, u64
     if before.index != placed.index {
         return Ok(TableMaskChanges::all(branch));
     }
-    let (low, high) = (from.hour, to.hour);
+    let (low, high, _) = ordered(from.hour, to.hour);
     let run = placed.stretch.run;
     let mut out = TableMaskChanges::all(branch);
     for &(table, mask) in watched {
@@ -184,6 +193,7 @@ pub fn table_changes(ctx: &Ctx<'_>, from: &At, to: &At, watched: &[(TableId, u64
             }
         }
         out.changes[recorded.index()] = Some(changed);
+        out.sampled[recorded.index()] = crate::reads::column_sampled(ctx, run, info, to.hour, placed.stretch.first);
     }
     Ok(out)
 }

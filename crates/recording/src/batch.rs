@@ -83,6 +83,7 @@ pub(crate) enum Ask {
     Lifetimes { line: Line, table: TableId, hours: RangeInclusive<Hour> },
     Log { at: At, table: TableId, rows: Range<u64> },
     LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64>, fields: Option<Box<[u16]>> },
+    LineLogRows { at: At, table: TableId, stretch: usize, rows: Vec<u64> },
     Spans { at: At, form: FormId, scope: Scope },
     Carried { at: At, form: FormId },
     CarriedView { at: At, form: FormId },
@@ -101,6 +102,7 @@ impl Ask {
             | Ask::Next { at, .. }
             | Ask::Log { at, .. }
             | Ask::LineLog { at, .. }
+            | Ask::LineLogRows { at, .. }
             | Ask::Spans { at, .. }
             | Ask::Carried { at, .. }
             | Ask::CarriedView { at, .. }
@@ -314,6 +316,10 @@ impl<'r> Batch<'r> {
 
     pub fn line_log_fields(&mut self, at: &At, table: TableId, stretch: usize, rows: Range<u64>, fields: &[u16]) -> Slot<LogAt> {
         self.ask(Ask::LineLog { at: *at, table, stretch, rows, fields: Some(fields.into()) })
+    }
+
+    pub fn line_log_rows(&mut self, at: &At, table: TableId, stretch: usize, rows: Vec<u64>) -> Slot<LogAt> {
+        self.ask(Ask::LineLogRows { at: *at, table, stretch, rows })
     }
 
     pub fn spans(&mut self, at: &At, form: FormId, keys: Keys<'_>) -> Slot<SpansAt> {
@@ -1042,7 +1048,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::TableChanges { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::TableChanges { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::LineLogRows { .. } | Ask::Appended { .. } | Ask::Standings { .. } | Ask::Cells { .. } => Ok(Planned::Later),
         Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
     }
 }
@@ -1144,6 +1150,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::Lifetimes { line, table, hours }, Planned::Later) => crate::lives::lifetimes(ctx, line, *table, hours.clone()).map(Answer::Lifetimes),
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
         (Ask::LineLog { at, table, stretch, rows, fields }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone(), fields.as_deref()).map(Answer::Log),
+        (Ask::LineLogRows { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log_rows(ctx, at, *table, *stretch, rows).map(Answer::Log),
         (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
         (Ask::Standings { line, table, hours }, Planned::Later) => crate::scan::standings(ctx, line, *table, hours.clone()).map(Answer::Standings),
         (Ask::Cells { at, column, ordinals }, Planned::Later) => crate::scan::cells(ctx, at, *column, ordinals).map(Answer::Cells),

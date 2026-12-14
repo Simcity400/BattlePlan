@@ -33,7 +33,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &HOLDERS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| Box::new(HolderHistory::new(Arc::clone(&facts.tenures), Arc::clone(&facts.identities))),
 };

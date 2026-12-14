@@ -2096,7 +2096,11 @@ impl<P: PlaybackProducts> MapSide<P> {
                 *again = false;
             }
         }
-        let composed_here = !after_reset && self.drawn.is_some() && !self.composing && !self.superseded && compose.contains(&true);
+        let composed_here = (!after_reset || matches!(self.feed, Feed::Reader(_)))
+            && self.drawn.is_some()
+            && !self.composing
+            && !self.superseded
+            && compose.contains(&true);
         if self.superseded && !self.composing && reader_ready && !compose.contains(&true) && self.applied.is_some() {
             self.superseded = false;
         }
@@ -2844,7 +2848,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(());
         }
         let _lap = replay_frame::cpu::scope("frame.refresh.uploads", Some("other"));
-        let budget = (!gpu.whole && !viewer_runtime::publication_check::on())
+        let budget = (!gpu.whole && self.clock.playing() && !viewer_runtime::publication_check::on())
             .then_some(Duration::from_millis(8));
         self.upload_with(budget, |layer| layer.upload(gpu))
     }
@@ -3123,7 +3127,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         for (at, wanted) in compose.iter_mut().enumerate() {
             let resets = self.reads[at].as_ref().is_ok_and(|tables| {
                 any_reset
-                    || backward
+                    || (backward && self.layers[at].timed())
                     || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table)))
                     || (!self.ready[at] && tables.iter().any(|table| widened.contains(table)))
             });
@@ -3131,6 +3135,14 @@ impl<P: PlaybackProducts> MapSide<P> {
             if !held[at] {
                 self.layer_hours[at] = Some(last_step.last());
                 *wanted |= resets || was_parked;
+                if backward
+                    && !*wanted
+                    && self.offered.get(at).and_then(|&o| o).is_some_and(|o| o > last_step.last())
+                    && let Some(mirrors) = self.mirrors.as_deref()
+                {
+                    self.layers[at].void_ahead(mirrors, Some(last_step.last()));
+                    self.offered[at] = Some(last_step.last());
+                }
             }
         }
     }

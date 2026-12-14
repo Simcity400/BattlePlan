@@ -69,7 +69,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &RESOURCES,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Resources::new(facts), facts, DATASET.inputs),
 };

@@ -509,6 +509,60 @@ fn number(cell: Option<&Cell<'static>>) -> Option<u64> {
     }
 }
 
+pub(crate) fn line_log_rows(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, rows: &[u64]) -> Result<LogAt, Refusal> {
+    let placed = ctx.place(at)?;
+    let (_, info) = ctx.table(placed.stretch.run, table)?;
+    if !info.log {
+        return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));
+    }
+    let walk = log_walk(ctx, &placed, info)?;
+    let stretches = &placed.line.line.stretches;
+    if !walk.stretches.contains(&stretch) {
+        return Err(Refusal::refused("not carried", format!("{}: stretch {stretch} of the line is not carried into hour {}", info.title, at.hour)));
+    }
+    let run = stretches[stretch].run;
+    let (_, held) = ctx.table(run, table)?;
+    let through = cut(stretches, &walk.stretches, run, at.hour);
+    ctx.admit()?;
+    let (rows, mut cells, columns) = ctx.inner.source.log_through_rows(run, table, rows, through).map_err(|error| Refusal::from(unreadable(&error)))?;
+    if rows.is_empty() {
+        return Ok(LogAt { at: *at, run, standing: held.standing_at(through), columns, rows, cells });
+    }
+    let mut later: Vec<RunId> = Vec::new();
+    for &index in walk.stretches.iter().filter(|&&index| index > stretch) {
+        let other = stretches[index].run;
+        if other != run && !later.contains(&other) {
+            later.push(other);
+        }
+    }
+    for other in later {
+        let Some(amended) = companion(ctx.run(other)?, &info.title, AMENDED) else { continue };
+        let through = cut(stretches, &walk.stretches, other, at.hour);
+        let first = ctx.run(other)?.first;
+        if first > through {
+            continue;
+        }
+        ctx.admit()?;
+        let born = ctx.inner.source.births(other, amended.table, first..=through).map_err(|error| Refusal::from(unreadable(&error)))?;
+        if born.is_empty() {
+            continue;
+        }
+        let (made, made_cells, width) = page(ctx, other, amended.table, born, through, None)?;
+        for at in 0..made.len() {
+            let row = &made_cells[at * width..(at + 1) * width];
+            if number(row.get(usize::from(AMENDED_RUN))) != Some(u64::from(run.0)) {
+                continue;
+            }
+            let Some(origin) = number(row.get(usize::from(AMENDED_ROW))) else { continue };
+            let Ok(index) = rows.binary_search_by_key(&origin, |row| row.row) else { continue };
+            for (column, cell) in row[usize::from(AMENDED_CELLS)..].iter().enumerate().take(columns) {
+                cells[index * columns + column] = cell.clone();
+            }
+        }
+    }
+    Ok(LogAt { at: *at, run, standing: held.standing_at(through), columns, rows, cells })
+}
+
 pub(crate) fn line_log(ctx: &Ctx<'_>, at: &At, table: TableId, stretch: usize, rows: Range<u64>, fields: Option<&[u16]>) -> Result<LogAt, Refusal> {
     let placed = ctx.place(at)?;
     let (_, info) = ctx.table(placed.stretch.run, table)?;

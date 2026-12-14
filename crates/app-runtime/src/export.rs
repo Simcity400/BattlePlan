@@ -1313,8 +1313,10 @@ impl PreviewSession {
     }
 
     pub(crate) fn render(&mut self, hour: i32, work: Work, control: &Control) -> Result<PreviewTexture, String> {
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let work = Work { job: work.job, generation: self.generation };
         let frame = self.plan.preview_frame(PreviewTarget::AxisHour(hour), work).map_err(|error| error.to_string())?;
+        let prof_t1 = prof_t0.map(|_| std::time::Instant::now());
         let run = Run {
             recipe: &self.recipe,
             reader: &self.reader,
@@ -1327,8 +1329,22 @@ impl PreviewSession {
             work,
         };
         self.painter.settle(&frame, &run, &mut Quiet).map_err(|stopped| stopped.why())?;
+        let prof_t2 = prof_t0.map(|_| std::time::Instant::now());
         std::mem::swap(&mut self.painter.target, &mut self.swap);
         self.painter.draw(&self.device, frame.key, None)?;
+        if let (Some(t0), Some(t1), Some(t2)) = (prof_t0, prof_t1, prof_t2) {
+            let total = t0.elapsed().as_secs_f64() * 1000.0;
+            if total >= 15.0 {
+                eprintln!(
+                    "[PROF preview-render] {:.1}ms (plan={:.1} settle={:.1} draw={:.1}) h={}",
+                    total,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t2.elapsed().as_secs_f64() * 1000.0,
+                    hour,
+                );
+            }
+        }
         let bands = match &self.painter.subject {
             Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),
             Subject::Page(_) => Vec::new(),

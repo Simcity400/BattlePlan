@@ -5984,6 +5984,9 @@ pub fn playback(
         layers.layers.push(layer);
     }
     layers.finish()?;
+    if !options.cache_dir.as_os_str().is_empty() {
+        layers.set_cache_dir(&options.cache_dir);
+    }
     for layer in &mut layers.layers {
         if layer.facts.is_some() {
             layer.files = Default::default();

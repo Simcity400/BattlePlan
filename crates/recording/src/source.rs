@@ -94,6 +94,19 @@ pub trait Source: Send + Sync {
         self.log_through(run, table, rows, through)
     }
 
+    fn log_through_rows(&self, run: RunId, table: TableId, rows: &[u64], through: Hour) -> io::Result<(Vec<LogRow>, Vec<Cell<'static>>, usize)> {
+        let mut out_rows = Vec::with_capacity(rows.len());
+        let mut out_cells = Vec::new();
+        let mut columns = 0usize;
+        for &row_id in rows {
+            let (r, c, cols) = self.log_through(run, table, row_id..row_id + 1, through)?;
+            columns = cols;
+            out_rows.extend(r);
+            out_cells.extend(c);
+        }
+        Ok((out_rows, out_cells, columns))
+    }
+
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>>;
 
     fn has_amendments(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<bool> {

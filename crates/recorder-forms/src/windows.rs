@@ -353,42 +353,33 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     };
     let mut ranked: Vec<(u64, RunId, u64, Occurrence)> = Vec::with_capacity(matched.len());
     if !matched.is_empty() {
-        // Coalesce nearby matched row IDs per stretch into tight ranges so we avoid
-        // decompressing and amending thousands of unmatched rows between sparse hits.
-        const MAX_GAP: u64 = 16;
-        const MAX_SPAN: u64 = 64;
-        let mut by_row: Vec<(usize, u64)> = matched.iter().map(|&(_, stretch_idx, _, row_id)| (stretch_idx, row_id)).collect();
-        by_row.sort_unstable();
-        by_row.dedup();
-        let mut ranges: Vec<(usize, Range<u64>)> = Vec::new();
-        for (stretch_idx, row_id) in by_row {
-            if let Some(last) = ranges.last_mut()
-                && last.0 == stretch_idx
-                && row_id <= last.1.end.saturating_add(MAX_GAP)
-                && row_id.saturating_sub(last.1.start) < MAX_SPAN
-            {
-                last.1.end = last.1.end.max(row_id + 1);
-            } else {
-                ranges.push((stretch_idx, row_id..row_id + 1));
-            }
+        let mut by_stretch: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+        for &(_, stretch_idx, _, row_id) in &matched {
+            by_stretch.entry(stretch_idx).or_default().push(row_id);
+        }
+        let mut stretches: Vec<(usize, Vec<u64>)> = Vec::with_capacity(by_stretch.len());
+        for (stretch_idx, mut row_ids) in by_stretch {
+            row_ids.sort_unstable();
+            row_ids.dedup();
+            stretches.push((stretch_idx, row_ids));
         }
         let at = at_of(reader, line, hour);
         let logs: Vec<LogAt> = {
             let mut batch = reader.batch(generation);
-            let slots: Vec<_> = ranges
+            let slots: Vec<_> = stretches
                 .iter()
-                .map(|&(stretch_idx, ref range)| batch.line_log(&at, index, stretch_idx, range.clone()))
+                .map(|&(stretch_idx, ref row_ids)| batch.line_log_rows(&at, index, stretch_idx, row_ids.clone()))
                 .collect();
             let mut answers = batch.run(None);
             slots.into_iter().map(|slot| answers.take(slot)).collect::<Result<_, _>>()?
         };
         for &(r, stretch_idx, run, row_id) in &matched {
-            let pos = ranges.partition_point(|&(s, ref range)| s < stretch_idx || (s == stretch_idx && range.end <= row_id));
-            let held = logs.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside coalesced ranges"))?;
+            let pos = stretches.binary_search_by_key(&stretch_idx, |&(s, _)| s).map_err(|_| damaged(form.name, "a matched row outside stretch groups"))?;
+            let held = logs.get(pos).ok_or_else(|| damaged(form.name, "a matched row outside stretch logs"))?;
             let at_row = held
                 .rows
                 .binary_search_by_key(&row_id, |row| row.row)
-                .map_err(|_| damaged(form.name, "a matched row missing from its log range"))?;
+                .map_err(|_| damaged(form.name, "a matched row missing from its log rows"))?;
             let (row, cells) = held.row(at_row).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
             ranked.push((r, run, row_id, form.occurrence(row, cells, hour, include_children)?));
         }

@@ -313,6 +313,7 @@ pub fn feed_page(
     prev: Option<&LogCursor>,
 ) -> Result<LogCursor, Refusal> {
     let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
+    let gen_start = generation.load();
     let (ask, enabled, feed_country) = request;
     let read = Read { reader, line, generation, form, hour };
     let head = line.stretches.first().map_or(hour, |s| s.first);
@@ -461,6 +462,9 @@ pub fn feed_page(
                 Ok(())
             })?;
         }
+        if generation.load() != gen_start {
+            return Err(Refusal::Cancelled);
+        }
         let shallow_found: Vec<(u64, RunId, u64, Occurrence)> = if raw_shallow.len() > 64 {
             let chunk_size = raw_shallow.len().div_ceil(8).max(32);
             let mut chunks = Vec::with_capacity(raw_shallow.len().div_ceil(chunk_size));
@@ -474,7 +478,12 @@ pub fn feed_page(
             let parts = reader.spread(chunks, |chunk| {
                 chunk
                     .into_iter()
-                    .map(|(position, run, row, cells)| form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ)))
+                    .map(|(position, run, row, cells)| {
+                        if generation.load() != gen_start {
+                            return Err(Refusal::Cancelled);
+                        }
+                        form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ))
+                    })
                     .collect::<Result<Vec<_>, _>>()
             });
             let mut out = Vec::new();
@@ -485,9 +494,17 @@ pub fn feed_page(
         } else {
             raw_shallow
                 .into_iter()
-                .map(|(position, run, row, cells)| form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ)))
+                .map(|(position, run, row, cells)| {
+                    if generation.load() != gen_start {
+                        return Err(Refusal::Cancelled);
+                    }
+                    form.occurrence(&row, &cells, hour, false).map(|occ| (position, run, row.row, occ))
+                })
                 .collect::<Result<Vec<_>, _>>()?
         };
+        if generation.load() != gen_start {
+            return Err(Refusal::Cancelled);
+        }
         if raw_full.len() > 4 {
             raw_full.sort_unstable_by_key(|(_, _, row, _)| row.born);
         }
@@ -504,7 +521,12 @@ pub fn feed_page(
             let parts = reader.spread(chunks, |chunk| {
                 chunk
                     .into_iter()
-                    .map(|(position, run, row, cells)| form.occurrence(&row, &cells, hour, true).map(|occ| (position, run, row.row, occ)))
+                    .map(|(position, run, row, cells)| {
+                        if generation.load() != gen_start {
+                            return Err(Refusal::Cancelled);
+                        }
+                        form.occurrence(&row, &cells, hour, true).map(|occ| (position, run, row.row, occ))
+                    })
                     .collect::<Result<Vec<_>, _>>()
             });
             let mut out = Vec::new();
@@ -515,7 +537,12 @@ pub fn feed_page(
         } else {
             raw_full
                 .into_iter()
-                .map(|(position, run, row, cells)| form.occurrence(&row, &cells, hour, true).map(|occ| (position, run, row.row, occ)))
+                .map(|(position, run, row, cells)| {
+                    if generation.load() != gen_start {
+                        return Err(Refusal::Cancelled);
+                    }
+                    form.occurrence(&row, &cells, hour, true).map(|occ| (position, run, row.row, occ))
+                })
                 .collect::<Result<Vec<_>, _>>()?
         };
         if !full_found.is_empty() {

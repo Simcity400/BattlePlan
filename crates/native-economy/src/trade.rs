@@ -91,7 +91,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &TRADE,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(Trade::new(facts), facts, DATASET.inputs),
 };

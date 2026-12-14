@@ -276,7 +276,7 @@ fn bits(scalar: &Scalar<'_>) -> u64 {
     }
 }
 
-fn sampled_hour(sampled: Option<Sampled>) -> Option<Hour> {
+pub(crate) fn sampled_hour(sampled: Option<Sampled>) -> Option<Hour> {
     sampled.and_then(|sampled| match sampled {
         Sampled::Hour(hour) => Some(hour),
         Sampled::Unread => None,

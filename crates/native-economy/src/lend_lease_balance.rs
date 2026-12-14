@@ -53,7 +53,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &LEND_LEASE_BALANCE,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |_, facts| fold::lent(LendLeaseBalance::new(), facts, DATASET.inputs),
 };

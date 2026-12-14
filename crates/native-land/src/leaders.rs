@@ -70,7 +70,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::LeaderTraitDates, columns: &TRAIT_DATE_FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::Hour,
     series: false,
     open: |instance, facts| {
         let force = if instance.params.get("force") == Some("navy") { NAVY } else { ARMY };
