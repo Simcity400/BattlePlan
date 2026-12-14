@@ -1,5 +1,5 @@
 use scene_marks::{Color, Key, Rect, RectStyle, SceneBuilder, Shadow};
-use scene_style::{ChromeStyle, Colour, ColourRole, ElevationRole, GlassSurface, ShadowLayer, Tokens, relative_luminance};
+use scene_style::{ChromeStyle, Colour, ColourRole, ElevationRole, FloatingSurface, ShadowLayer, Tokens, relative_luminance};
 
 use crate::Kind;
 use crate::state::Toggle;
@@ -85,8 +85,8 @@ pub fn control_shadow(tokens: &Tokens) -> ShadowLayer {
     tokens.lens.face(scene_style::LensFaceRole::Plain).shadow[0]
 }
 
-pub fn floating_surface(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, surface: GlassSurface, radius: f32, elevation: Option<ElevationRole>) {
-    let mut material = p.tokens.material(surface);
+pub fn floating_surface(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, surface: FloatingSurface, radius: f32, elevation: Option<ElevationRole>) {
+    let mut material = p.tokens.floating_material(surface);
     material.radius = radius;
     material.edge = p.tokens.colour(p.c.overlay_edge);
     material.highlight = p.tokens.colour(p.c.overlay_highlight);

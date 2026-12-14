@@ -17,6 +17,25 @@ impl GlassTier {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatingSurface {
+    Menu,
+    Hover,
+    Popup,
+    Dialog,
+}
+
+impl FloatingSurface {
+    pub const ALL: [Self; 4] = [Self::Menu, Self::Hover, Self::Popup, Self::Dialog];
+
+    pub(crate) fn surface(self) -> GlassSurface {
+        match self {
+            Self::Menu | Self::Hover | Self::Popup => GlassSurface::Overlay,
+            Self::Dialog => GlassSurface::Window,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowLayer {
     pub x: f32,
@@ -389,8 +408,6 @@ fn extreme(samples: &[Rgb], tint: Colour, window: [f64; 2], top: bool) -> f64 {
     let mut darkest = ls.fold(f64::INFINITY, f64::min);
     let floor = window[0];
     if floor > 0.0 {
-        // The darkest tinted colour can lie between samples, where the luminance
-        // floor cuts an edge of the linear RGB cube. Check those intersections.
         for channel in 0..3 {
             let (a, b) = ((channel + 1) % 3, (channel + 2) % 3);
             for x in [0.0, 1.0] {

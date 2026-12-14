@@ -190,6 +190,7 @@ impl Side {
             && self.map_current == other.map_current
             && self.analytics_open == other.analytics_open
             && self.pages == other.pages
+            && self.archive == other.archive
             && self.library == other.library
             && self.settings_current == other.settings_current
     }
@@ -518,11 +519,13 @@ mod tests {
             analytics_open: true,
             pages: vec![],
             archive: false,
-            library: Arc::from([]),
+            library: Arc::default(),
             sole: None,
             settings_current: false,
         };
         assert!(make(Some(12.0)).same_layout(&make(Some(64.0))), "sliding tint_at keeps the sidebar layout cached");
         assert!(!make(None).same_layout(&make(Some(12.0))), "showing or hiding tint_at still invalidates layout");
+        let opened = Side { archive: true, ..make(None) };
+        assert!(!opened.same_layout(&make(None)), "opening an empty archive still needs space for search");
     }
 }

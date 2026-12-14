@@ -146,10 +146,16 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         out.b.clip(r);
     }
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, &head_clips, cx, out));
-    if let Some(h) = l.head {
-        column_grips(model, l, state, &head_clips, cx, out);
-        head_cue(model, l, state, h, &head_clips, cx, out);
-        subject_tools(model, l, state, h, &head_clips, cx, out);
+    let active = state.resize_column();
+    if let Some(h) = l.head
+        && (active.is_some() || matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))))
+    {
+        let stamp = drawn_stamp((l.chrome, active, &state.list.hover));
+        out.group(Key::of(("table", "header controls")), stamp, |out| {
+            column_grips(model, l, active, &head_clips, cx, out);
+            head_cue(model, l, state, h, &head_clips, cx, out);
+            subject_tools(model, l, state, h, &head_clips, cx, out);
+        });
     }
     if let Some(more) = &l.more {
         more_columns(model, l, more, state.list.hover.as_ref() == Some(&TableTarget::Columns), cx, out);
@@ -344,11 +350,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
 
 }
 
-fn column_grips(model: &TableModel, l: &TableLayout, state: &TableState, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
-    let active = state.resize_column();
-    if active.is_none() && !matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))) {
-        return;
-    }
+fn column_grips(model: &TableModel, l: &TableLayout, active: Option<&str>, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     out.b.set_clip(ClipId::WIDGET);
     let st = &cx.styles.table;
     for (i, head) in l.heads.iter().enumerate() {

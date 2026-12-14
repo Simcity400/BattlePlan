@@ -111,6 +111,7 @@ pub enum Kind {
     Keycap { lit: bool, opacity: f32 },
     Span { from: f32, to: f32, height: f32, role: ColourRole, round: bool },
     Ring { left: f32, role: ColourRole },
+    Spinner { reduced: bool },
     Focus { radius: f32 },
 }
 
@@ -138,6 +139,7 @@ pub struct Sheet {
     pub laid: Arc<Laid>,
     pub opacity: f32,
     pub radius: Option<scene_style::RadiusRole>,
+    pub surface: scene_style::FloatingSurface,
     pub elevation: Option<scene_style::ElevationRole>,
     pub scrim: Option<Rect>,
     pub layer: egui::LayerId,

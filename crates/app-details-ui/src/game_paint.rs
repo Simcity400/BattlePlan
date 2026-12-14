@@ -84,7 +84,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
     if shown.is_none() || held.own_close() {
         let side = chrome.icon_button_size;
         let close = Rect::new(w - pad - side, pad, w - pad, pad + side);
-        crate::plate::plate(&mut f, key(Hit::Close).child("plate"), close, tokens, tokens.radius.get(chrome.chip_radius), false);
+        crate::plate::plate(&mut f, key(Hit::Close).child("plate"), close, tokens, tokens.radius.get(chrome.chip_radius), scene_style::FloatingSurface::Popup, false);
         nodes.push(controls::icon_button(&mut f, &kit, &controls::IconButton { key: key(Hit::Close), rect: close, icon: Icon::Close, name: &format!("Close {said}"), enabled: true, focused: held.ring(Hit::Close) }));
         hits.push((close, Hit::Close));
     }
@@ -106,7 +106,7 @@ pub(crate) fn tooltip(f: &mut SceneBuilder, label: &str, anchor: Rect, room: Rec
     let below = anchor.y1 + c.tooltip_offset;
     let y = if below + h <= room.y1 - inset { below } else { (anchor.y0 - c.tooltip_offset - h).max(room.y0 + inset) };
     let rect = Rect::new(x, y, x + w, y + h);
-    crate::plate::plate(f, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), true);
+    crate::plate::plate(f, key.child("plate"), rect, tokens, tokens.radius.get(c.tooltip_radius), scene_style::FloatingSurface::Hover, true);
     f.text(key, Point::new(rect.x0 + c.tooltip_pad_x, rect.y0 + c.tooltip_pad_y + shaped.ascent), &shaped, tokens.colour(c.overlay_ink).into());
     access::Node { key, parent: None, role: egui::accesskit::Role::Tooltip, actionable: false, name: scene_marks::spoken(label).into_owned(), value: None, bounds: rect }
 }

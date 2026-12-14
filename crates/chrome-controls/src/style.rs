@@ -35,10 +35,12 @@ pub fn visuals(tokens: &Tokens, c: &ChromeStyle) -> egui::Visuals {
     visuals.error_fg_color = ink(ColourRole::TextNegative);
     let chrome = chrome_fill(tokens);
     visuals.panel_fill = chrome;
-    visuals.window_fill = paint(tokens.colour(c.overlay_plate).over(tokens.colour(c.overlay_ground)));
-    visuals.window_stroke = Stroke::new(line, ink(c.overlay_edge));
-    visuals.window_corner_radius = radius(tokens, c.overlay_radius);
-    visuals.menu_corner_radius = radius(tokens, c.overlay_radius);
+    let popup = crate::menu::surface_frame(c, tokens, tokens.floating_material(scene_style::FloatingSurface::Hover));
+    visuals.window_fill = popup.fill;
+    visuals.window_stroke = popup.stroke;
+    visuals.window_corner_radius = popup.corner_radius;
+    visuals.menu_corner_radius = popup.corner_radius;
+    visuals.popup_shadow = popup.shadow;
     visuals.extreme_bg_color = ink(c.button_band);
     visuals.text_edit_bg_color = Some(ink(c.button_band));
     visuals.faint_bg_color = ink(c.row_hover_band);

@@ -299,6 +299,7 @@ impl Overlay {
             interactable: showing,
             scrim: false,
             radius: Some(RadiusRole::Panel),
+            material: scene_style::FloatingSurface::Menu,
             elevation: None,
         };
         let floating = kit.floating().compact();

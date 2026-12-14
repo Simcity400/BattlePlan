@@ -69,6 +69,7 @@ fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, Ga
         picture: row.picture,
         stand_in: dataset::art::EVENT_UNKNOWN.to_owned(),
         options: row.options,
+        options_note: row.options_note,
         seen: row.seen,
     };
     Ok(Facts::new(reading.asked.clone(), None, shown, Vec::new()))
@@ -672,8 +673,6 @@ impl Games {
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
             let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
-            // An event's subject contains the window and response at its firing.
-            // Advancing playback cannot change it or require fresh reader frames.
             if window.endpoint != EVENT && held.target_hour != window.hour {
                 held.target_hour = window.hour;
                 held.drawn = None;
@@ -1237,6 +1236,7 @@ mod tests {
             description: Err("The window's description was not recorded".to_owned()),
             picture: Ok("GFX_report_event_generic_factory".to_owned()),
             options: vec![(Ok("Hold the line".to_owned()), false), (Ok("Fall back".to_owned()), true)],
+            options_note: None,
             seen: Vec::new(),
         };
         let asked_row = Asked { kind: EVENT.to_owned(), subject: row.subject(), ..asked.clone() };

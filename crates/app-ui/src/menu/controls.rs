@@ -314,6 +314,7 @@ impl Menu<'_> {
             }
             kit_ui::menu_keys(&m.ctx(), &ids);
         });
+        self.scope.child(&ctx, &out);
         if out.closed {
             ctx.data_mut(|data| data.remove::<String>(id.with("find")));
             kit_ui::popover_close(&ctx, id, true);
@@ -513,7 +514,8 @@ impl Menu<'_> {
             Height::Tight => metrics.tight,
         };
         let glyph = self.kit.icon_button().glyph;
-        let style = Style { min_size: Size { width: auto(), height: length(min) }, flex_grow: 1.0, flex_shrink: 1.0, ..row(metrics.gap) };
+        let inset = if self.kit.density == kit_ui::Density::Menu { metrics.pad_x } else { 0.0 };
+        let style = Style { min_size: Size { width: auto(), height: length(min) }, padding: pad(inset, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(metrics.gap) };
         let (response, inner) = self.hit(id, Look::Row { checked: false, danger: false }, Sense::click(), style, |m, _| {
             m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, |m| m.label(label, metrics.label, c.overlay_ink, false));
             let inner = trailing(m);
@@ -762,8 +764,14 @@ impl Menu<'_> {
         let c = self.kit.c;
         let mut out = PopoverHeadingOutcome::default();
         let base = self.auto_id();
-        self.boxed(Style { size: Size { width: auto(), height: length(self.kit.menu.heading_height) }, margin: taffy::Rect { left: length(0.0), right: length(0.0), top: length(0.0), bottom: length(c.popover_gap) }, padding: taffy::Rect { left: length(self.kit.menu.pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
+        self.boxed(Style { size: Size { width: auto(), height: length(self.kit.menu.heading_height) }, padding: taffy::Rect { left: length(self.kit.menu.pad_x), right: length(0.0), top: length(0.0), bottom: length(0.0) }, ..row(c.menu_item_gap) }, |m| {
             m.label(title, c.heading_font, c.overlay_ink, false);
+            if let Some(add) = actions.add {
+                out.add = m.icon_button(base.with("add"), Icon::Plus, add, false, Availability::Open).clicked();
+            }
+            if let Some(export) = actions.export {
+                out.export = m.icon_button(base.with("export"), Icon::Upload, export, false, Availability::Open).clicked();
+            }
             if let Some(reset) = actions.reset {
                 out.reset = m.icon_button(base.with("reset"), Icon::Undo, reset, false, Availability::Open).clicked();
             }

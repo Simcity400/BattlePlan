@@ -131,7 +131,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "folders.detect", section: Section::Folders, title: DETECT_FOLDERS, keywords: "auto locate scan steam" },
     SettingEntry { id: "folders.recordings", section: Section::Folders, title: "Recordings Folder", keywords: "library replays campaigns" },
     SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour Scheme", keywords: "dark light system mode color" },
-    SettingEntry { id: "appearance.themes", section: Section::Appearance, title: "Themes", keywords: "theme palette custom colours fonts corners glass backdrop import export new" },
+    SettingEntry { id: "appearance.themes", section: Section::Appearance, title: "Themes", keywords: "theme palette custom colours fonts corners glass backdrop opacity menus hovers popups dialogs transparency import export new" },
     SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Motion", keywords: "animation reduced transitions" },
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
     SettingEntry { id: "appearance.smooth_numbers", section: Section::Appearance, title: SMOOTH_NUMBERS, keywords: "figures digits fade playback animation" },
@@ -605,9 +605,7 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
         let inner = Style { size: taffy::Size { width: percent(1.0), height: auto() }, max_size: taffy::Size { width: length(c.settings_max_width), height: auto() }, ..build::column(0.0) };
         m.boxed(inner, |m| {
             for save in crate::chrome::failed_saves(app) {
-                let shown = save.status();
-                let press = m.status(egui::Id::new(("failed save", save.key)), &shown);
-                acts.extend(kit_ui::status_act(press, &shown, || Some(Act::app(save.retry.clone()))));
+                save.row(m, acts);
                 m.space(c.settings_row_pad_x);
             }
             let compact = compact(&c, window);

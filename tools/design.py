@@ -1254,6 +1254,15 @@ class Gen:
 
     def appearance(self):
         a = self.t["appearance"]
+        opacity = a["floatingOpacity"]
+        defaults = []
+        for surface in ("menus", "hovers", "popups", "dialogs"):
+            where = f"appearance.floatingOpacity.{surface}"
+            value = whole(opacity[surface], where, low=50)
+            if int(value) > 100:
+                fail(f"{where}: opacity cannot exceed 100 percent")
+            defaults.append(value)
+        self.w(f"pub const FLOATING_OPACITY: [u8; 4] = [{', '.join(defaults)}];")
         claimed = {}
         for key, const in (("glass", "GLASS_SETTING"), ("chromeGlass", "CHROME_GLASS_SETTING")):
             entry, where = a[key], f"appearance.{key}"

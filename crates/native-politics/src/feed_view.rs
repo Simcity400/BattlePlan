@@ -20,6 +20,7 @@ const NOT_A_READING: &str = "The log holds no reading here";
 const NO_COUNTRY: &str = "The recording names no country here";
 const NO_ACTOR: &str = "World news names no single country";
 const NO_CHOICE: &str = "No option chosen was recorded for this event";
+const SELECT_RECIPIENT: &str = "Select a recipient to see their response";
 const NO_TARGETS: &str = "This moment names no other country";
 const NO_VIEWERS: &str = "Only world news is seen by countries";
 const NO_KIND: &str = "Country events, air ace events and world news are named by their title";
@@ -149,8 +150,6 @@ enum Class {
     War,
 }
 
-// A page counts what can be drawn, not raw log rows. The reader keeps only
-// these keys until it knows which groups need their full text and children.
 #[derive(Clone)]
 pub struct FeedEntry {
     source: usize,
@@ -364,20 +363,21 @@ fn moments(page: &Page, select: impl Fn(&FeedGroup) -> Option<u64>) -> Vec<Momen
         let first = at(group.rows[0]);
         let class = class_of(group.kind);
         let side = select(&group);
-        let received = |o: &&Occurrence| slot(&o.cells[column::ACTOR]) == side;
-        let source = match class {
-            Class::News => group.rows.iter().copied().map(at).find(received),
+        let recipient = match class {
+            Class::News => side.and_then(|id| group.rows.iter().copied().map(at).find(|o| slot(&o.cells[column::ACTOR]) == Some(id))),
             _ => Some(first),
         };
-        let mut item = text(&source.unwrap_or(first).cells[column::EVENT]);
-        let mut art = picture(&source.unwrap_or(first).cells[column::ART]);
-        let mut description = source.and_then(|o| said(o, DESCRIPTION).next());
-        let chosen = source.and_then(|o| said(o, CHOSEN_OPTION).next());
+        let content = recipient.unwrap_or(first);
+        let actor = slot(&content.cells[column::ACTOR]);
+        let mut item = text(&content.cells[column::EVENT]);
+        let mut art = picture(&content.cells[column::ART]);
+        let mut description = said(content, DESCRIPTION).next();
+        let chosen = recipient.and_then(|o| said(o, CHOSEN_OPTION).next());
         let mut offered = Vec::new();
-        let windows = group.windows.iter().copied().map(at).filter(received);
+        let windows = group.windows.iter().copied().map(at).filter(|w| slot(&w.cells[column::ACTOR]) == actor);
         let mut matching = windows.filter(|w| match &item {
             TextValue::Known(title) => words(&w.cells[column::EVENT]) == Some(title.as_str()),
-            _ => fired.get(&(group.hour, side)) == Some(&1),
+            _ => fired.get(&(group.hour, actor)) == Some(&1),
         });
         if let (Some(w), None) = (matching.next(), matching.next()) {
             if matches!(w.cells[column::EVENT], Cell::Text(TextValue::Known(_))) {
@@ -387,7 +387,9 @@ fn moments(page: &Page, select: impl Fn(&FeedGroup) -> Option<u64>) -> Vec<Momen
             if let Some(value @ TextValue::Known(_)) = said(w, DESCRIPTION).next() {
                 description = Some(value);
             }
-            offered = said(w, OPTION_OFFERED).collect();
+            if recipient.is_some() {
+                offered = said(w, OPTION_OFFERED).collect();
+            }
         }
         Moment {
             key: format!("{}-{}", first.born, first.id),
@@ -504,6 +506,7 @@ pub struct EventShown {
     pub description: Result<String, String>,
     pub picture: Result<String, String>,
     pub options: Vec<(Result<String, String>, bool)>,
+    pub options_note: Option<String>,
     pub seen: Vec<String>,
 }
 
@@ -566,6 +569,10 @@ impl EventShown {
         }
         out.push(FIELD);
         out.push_str(&self.seen.iter().map(|s| s.replace([FIELD, ITEM], "")).collect::<Vec<_>>().join(&ITEM.to_string()));
+        if let Some(note) = &self.options_note {
+            out.push(FIELD);
+            out.extend(note.chars().filter(|&c| c != FIELD));
+        }
         out
     }
 
@@ -584,7 +591,8 @@ impl EventShown {
             Some((got(o.get(1..)?)?, picked))
         }).collect::<Option<Vec<_>>>()?;
         let seen = fields.next()?.split(ITEM).filter(|s| !s.is_empty()).map(str::to_owned).collect();
-        fields.next().is_none().then_some(EventShown { news, offered, title, description, picture, options, seen })
+        let options_note = fields.next().map(str::to_owned);
+        fields.next().is_none().then_some(EventShown { news, offered, title, description, picture, options, options_note, seen })
     }
 }
 
@@ -628,7 +636,10 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         if let Some(side) = m.side {
             r = r.who(actor, flag(&labels, side, m.hour));
         }
-        if let Some(first) = &m.chosen {
+        let options_note = (m.class == Class::News && m.side.is_none() && !m.seen.is_empty()).then_some(SELECT_RECIPIENT);
+        if let Some(note) = options_note {
+            r = r.text(chosen, TextValue::NotApplicable(reason(note)));
+        } else if let Some(first) = &m.chosen {
             r = r.text(chosen, first.clone());
         }
         match m.class {
@@ -644,6 +655,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 description: m.description.as_ref().map_or_else(|| Err(NO_DESCRIPTION.to_owned()), shown_text),
                 picture: picture_of(m.art.as_ref()),
                 options: offered_options(m).iter().map(|(option, picked)| (shown_text(option), *picked)).collect(),
+                options_note: options_note.map(str::to_owned),
                 seen: m.seen.iter().map(|&s| name(&labels, s, m.hour).0).collect(),
             };
             let _ = r.detail(DETAIL, "Event", &shown.subject());
