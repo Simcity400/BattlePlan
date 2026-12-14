@@ -37,10 +37,10 @@ const COLUMNS: [ColumnSpec; 7] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE, OR
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 9,
+    version: 10,
     title: "Equipment stockpile",
     shape: Shape::Table,
-    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named by its design name, else its own equipment's name, else its type's name, and listed only while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
+    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named by its design name, else its own equipment's name, and listed only while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design) and every design has a name of its own beside the type's; the companion series is keyed by (slot << 32) | token and holds units stored in hundred-thousandths",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
@@ -630,20 +630,26 @@ impl Stockpile {
                     continue;
                 }
                 let whole = stock_refusal.is_none() && !blocked && acc.stock_missing.is_none() && acc.variants.values().all(|design| !design.stock_missing) && acc.variants.values().filter_map(|design| design.stock).sum::<i128>() == acc.stock_sum;
+                let type_name = name.text().map(|t| t.as_str().to_owned());
+                let mut designs = Vec::new();
                 for (&variant, design) in acc.variants.iter().filter(|(_, design)| whole && design.active()) {
                     let figure = |sum: Option<i128>, missing: bool| match sum.filter(|_| !missing).and_then(|raw| Fixed::new(raw, 5).ok()) {
                         Some(value) => Cell::Value(Value::known(value)),
                         None => Cell::Empty,
                     };
-                    let stored = if stock_refusal.is_some() { Cell::Empty } else { figure(design.stock.or(Some(0)), design.stock_missing) };
+                    let stored = figure(design.stock.or(Some(0)), design.stock_missing);
                     let produced = if lines_refusal.is_some() { Cell::Empty } else { figure(design.daily.or(Some(0)), design.daily_missing) };
                     let origin = self.origin_of(at, &archetypes, variant).map_or(Cell::Empty, |slot| Cell::Value(Value::known(Fixed::integer(i128::from(slot)))));
                     let shown = self.designs.design(at, holders, variant);
-                    self.shown.set(
-                        (country_slot, token, Some(variant)),
-                        RowKey::new(format!("{type_key}/v#{variant}")),
-                        vec![if matches!(&shown.name, TextValue::Known(own) if Some(own.as_str()) != name.text().map(|t| t.as_str())) { shown.name_cell() } else { Cell::Text(self.equipment_name(&lexical, &archetypes, variant).unwrap_or_else(|| name.clone())) }, shown.art_cell(), stored, produced, Cell::Empty, Cell::Empty, origin],
-                    );
+                    let own = |text: &TextValue| matches!(text, TextValue::Known(own) if Some(own.as_str()) != type_name.as_deref());
+                    let named = Some(shown.name.clone()).filter(own).or_else(|| self.equipment_name(&lexical, &archetypes, variant).filter(own));
+                    designs.push((variant, named, shown.art_cell(), stored, produced, origin));
+                }
+                if designs.iter().all(|(_, named, ..)| named.is_some()) {
+                    for (variant, named, art, stored, produced, origin) in designs {
+                        let named = named.map_or(Cell::Empty, Cell::Text);
+                        self.shown.set((country_slot, token, Some(variant)), RowKey::new(format!("{type_key}/v#{variant}")), vec![named, art, stored, produced, Cell::Empty, Cell::Empty, origin]);
+                    }
                 }
             }
         }
