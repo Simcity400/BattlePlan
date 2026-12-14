@@ -22,6 +22,8 @@ pub struct ReleaseNote {
     pub version: String,
     pub date: Option<String>,
     pub changes: u32,
+    #[serde(default)]
+    pub more: Option<u32>,
     pub highlights: Option<Vec<ReleaseHighlight>>,
     pub pulls: Vec<(u64, String)>,
 }
