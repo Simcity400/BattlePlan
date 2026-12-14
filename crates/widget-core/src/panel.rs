@@ -1034,7 +1034,7 @@ impl<F: Family> Panel<F> {
             return false;
         }
         self.scene.advance(clock.dt);
-        self.pose.pass_text(cx.styles.time_chart.follow_rest_opacity);
+        self.pose.pass_text(cx.styles.ranked_row.pass_text_opacity);
         let moved = self.pose.apply(self.out.picture(), clock, cx.tokens, &mut self.scene);
         self.dirty |= self.pose.take_reordered();
         self.rested = (clock.dt > 0.0 && !moved && self.scene.is_settled()).then_some(rest);

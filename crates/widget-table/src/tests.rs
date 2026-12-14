@@ -3154,6 +3154,40 @@ fn rows_of_an_unranked_table_that_print_the_same_figure_keep_their_order_while_p
     assert_eq!(show(12, 400, 412, &playing), "Beta", "once the figures part, the rows take their places");
 }
 
+#[test]
+fn a_row_passing_behind_another_while_playing_fades_to_the_pass_opacity_and_returns_whole() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let model = |hour: i32, a: i64, b: i64| {
+        let mut t = TableBuilder::new(hour);
+        let name = t.who("name", "Country").pinned().id();
+        let v = t.figure("v", "Value", Format::Integer).id();
+        t.sort(v, Direction::Descending).ranked();
+        t.row("A").who(name, Who::named("Alpha")).value(v, known(a));
+        t.row("B").who(name, Who::named("Beta")).value(v, known(b));
+        widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap()
+    };
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    let mut p = table_panel();
+    p.set_model(model(10, 20, 10), None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    p.set_model(model(11, 10, 20), None);
+    p.rebuild(&cx, Fades::NONE);
+    let slot = |p: &widget_core::Panel<TableFamily>, key: &str| p.layout().unwrap().placed.iter().find(|q| q.key == RowKey::from(key)).map(|q| scene_marks::Key::of(("table", "line", &q.id))).unwrap();
+    let (a, b) = (slot(&p, "A"), slot(&p, "B"));
+    let mut faded = 1.0_f32;
+    for _ in 0..120 {
+        p.pose(&cx, &playing);
+        let opacity = |key| p.scene().transform(key).map_or(1.0, |t| t.opacity);
+        assert_eq!(opacity(b), 1.0, "the row taking the better place passes in front at full ink");
+        faded = faded.min(opacity(a));
+    }
+    let pass = kit.styles.ranked_row.pass_text_opacity;
+    assert!(faded < 1.0 && (faded - pass).abs() < 0.2, "the row passing behind fades towards rankedRow.passTextOpacity ({pass}) mid-pass: {faded}");
+    assert_eq!(p.scene().transform(a).map(|t| t.opacity), Some(1.0), "and is whole again once the pass ends");
+}
+
 fn line_keys(l: &TableLayout) -> Vec<String> {
     l.order.lines.iter().map(|x| x.key.as_str().to_owned()).collect()
 }

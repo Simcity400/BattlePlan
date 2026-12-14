@@ -271,7 +271,8 @@
  "rankedRow": {
   "rankWidth": 20,
   "rankCueWidth": 14,
-  "flagGap": 8
+  "flagGap": 8,
+  "passTextOpacity": 0.3
  },
  "legend": {
   "rowHeight": 22,
