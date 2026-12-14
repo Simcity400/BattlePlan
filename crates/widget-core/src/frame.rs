@@ -234,6 +234,13 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
             }
         }
         (None, Some(scope)) => placed.scope = scoped(out, chosen.scope.as_deref().unwrap_or(&scope.text), &scope, left_slot, total_part, cx),
+        (None, None) if total_part => {
+            let words = cx.shape(widget_data::frame::PART_NOT_RECORDED, f.foot_font, None);
+            if words.width <= left_slot.width() {
+                out.b.text(Key::of(("frame", "scope", "part")), Point::new(left_slot.x0.round(), baseline(left_slot.y0, left_slot.height(), &words)), &words, cx.ink(f.foot_ink));
+                placed.scope = Some(Rect::new(left_slot.x0, left_slot.y0, left_slot.x0 + words.width, left_slot.y1));
+            }
+        }
         (None, None) => {}
     }
     (rest, placed)
@@ -670,6 +677,10 @@ mod tests {
         let (_, roomy) = laid(900.0, &keyed, None);
         let (_, tight) = laid(cx.text.width("Top 10 Of 369 Countries", &cx.ty(cx.styles.frame.foot_font)) + 30.0, &keyed, None);
         assert!(roomy >= plain + words && tight < plain + words, "the cue carries its words where they fit, and stands alone where they do not: {roomy} {tight} {plain}");
+        let mut out: crate::Out<()> = crate::Out::new();
+        let bare = FootContent { title: "Territory", path: None, share: None, scope: None, total: Some(&total), part: None, dash: None };
+        let (_, placed) = foot(&mut out, &bare, scene_marks::Rect::new(0.0, 0.0, 600.0, 100.0), None, &cx);
+        assert!(placed.scope.is_some_and(|r| (r.width() - words).abs() < 0.5), "a foot with no scope still says Part Not Recorded beside a partial Total: {:?}", placed.scope);
     }
 
     #[test]

@@ -978,10 +978,12 @@ fn a_set_shown_together_is_whole_while_it_fits_else_each_figure_takes_its_own_su
         print(values, format, first)
     };
     assert_eq!(print(&[3_700.0, 3_520.0], &Format::Integer, 0), ["3,700", "3,520"], "the first form is every figure in full");
-    assert_eq!(print(&[629.1, 415.0, 0.0], &Format::Number(number(1)), 0), ["629.1", "415.0", "0"], "a whole figure takes the set's decimal and an exact zero stays 0");
+    assert_eq!(print(&[629.1, 415.0, 0.0], &Format::Number(number(1)), 0), ["629.1", "415.0", "0.0"], "every figure, a whole one and zero too, takes the set's decimal");
     assert_eq!(print(&[0.4, 0.21, 12.0], &Format::Amount, 0), ["0.40", "0.21", "12.00"], "every figure in a set shows as many decimals as the set needs");
     assert_eq!(print(&[0.4, 0.21], &Format::Amount, 1), ["0.4", "0.2"], "a narrower form drops a decimal from every figure at once");
-    assert_eq!(print(&[1_234.5, 12.3, -5.0], &Format::Decimal1, 0), ["1,234", "12.3", "\u{2212}5.0"], "figures from a thousand stay whole, as everywhere");
+    assert_eq!(print(&[1_234.5, 12.3, -5.0], &Format::Decimal1, 0), ["1,234.5", "12.3", "\u{2212}5.0"], "a figure from a thousand takes the set's decimal too, so a column reads at one precision");
+    assert_eq!(print(&[1_234.5, 12.3, -5.0], &Format::Decimal1, 1), ["1,234", "12", "\u{2212}5"], "and a narrower form drops it from every figure at once");
+    assert_eq!(print(&[12.31, 0.84, 0.02, 0.0], &Format::Amount, 0), ["12.31", "0.84", "0.02", "0.00"], "zero reads at the set's precision among decimals");
     assert_eq!(print(&[12.0, 415.0], &Format::Amount, 0), ["12", "415"], "a set that needs no decimal shows none");
     assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), 0), ["60.3%", "43.0%"], "a percentage column reads at one precision");
     assert_eq!(compact(&[3_700.0, 3_520.0], &Format::Integer), ["3.70K", "3.52K"], "compact figures share their decimals, trailing zeros kept");

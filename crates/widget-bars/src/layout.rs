@@ -1965,7 +1965,8 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
                 let named = crate::ratio::named(spec.left_header.as_deref().unwrap_or_default(), spec.right_header.as_deref().unwrap_or_default());
                 [head(&named), head(crate::ratio::RATIO)].map(|w| drawn.max(w).ceil())
             });
-            let ratio = widths.and_then(|[one, word]| [one, word].into_iter().find(|&w| room(w, false) >= least_plot));
+            let names_at = |w: f32| label_beside(room(w, true), wanted(room(w, true)), least_plot.max(keep));
+            let ratio = widths.and_then(|[one, word]| [one, word].into_iter().find(|&w| room(w, false) >= least_plot && (w <= word || names_at(w) >= names_at(word))));
             g.show_readout = ratio.is_some();
             g.readout_w = ratio.unwrap_or(0.0);
             let named_beside = |ratio_w: f32, pair: bool| {

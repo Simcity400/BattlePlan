@@ -761,7 +761,7 @@ fn heads_whole(model: &TableModel, fit: &Fit, sorted: Option<usize>, cx: &Ctx<'_
             let arrow = if sorted == Some(c.column) { st.sort_arrow_width } else { 0.0 };
             let room = (x1 - x0 - arrow).max(0.0);
             let label = fit::head_label(model, c.column, room, cx);
-            cx.text.width(label, &font) <= room
+            cx.text.width(&label, &font) <= room
         })
 }
 
@@ -1414,12 +1414,12 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };
     let rest = (sortable && sorted.is_none()).then_some(first).filter(|_| {
         let label = crate::fit::head_label(model, c.column, (x1 - x0 - arrow).max(0.0), cx);
-        cx.text.width(label, &cx.ty(st.head_font)) + arrow <= x1 - x0
+        cx.text.width(&label, &cx.ty(st.head_font)) + arrow <= x1 - x0
     });
     let lead = if sorted.is_some() || rest.is_some() { arrow } else { 0.0 };
     let room = (x1 - x0 - lead).max(0.0);
     let drawn = crate::fit::head_label(model, c.column, room, cx);
-    let text = cx.fit_whole(drawn, st.head_font, room);
+    let text = cx.fit_whole(&drawn, st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
     let x = if c.end { x1 - text.width } else { x0 + lead };
     let arrow_x = (if c.end { x1 - text.width } else { x0 + lead } - f32::midpoint(arrow, 0.0)).round();
@@ -1442,7 +1442,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    let whole = drawn == &*col.label && !text.truncated && !text.glyphs.is_empty() && head_unit(&col.label, look.unit.as_deref()).is_none();
+    let full = head_unit(&col.label, look.unit.as_deref()).map_or_else(|| col.label.to_string(), |unit| format!("{} ({unit})", col.label));
+    let whole = *drawn == *full && !text.truncated && !text.glyphs.is_empty();
     Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, rest, parts, scrolled: !c.pinned, whole }
 }
 
@@ -2077,6 +2078,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         marks: Vec::new(),
         areas: Vec::new(),
         partial: false,
+        drawn_value: None,
         under: (g.fit.anchor == Some(c.column) && !g.fit.stacked.is_empty()).then(|| cells::stacked_line(model, row, &g.fit.stacked)),
     };
     if tree_cell {

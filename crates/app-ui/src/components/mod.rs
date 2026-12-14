@@ -1815,7 +1815,7 @@ mod tests {
         assert!(sheet.laid.size.1 > short.1, "and wraps onto a second line inside it rather than running past its edge: {:?} against {:?}", sheet.laid.size, short);
         assert!(short.0 < styles.chrome.tooltip_min_width, "a label following a wide card sizes to its own text: {short:?}");
 
-        let note = "Effective actions per minute: this player's orders per minute they played since the stretch began. Orders are the gameplay commands players give the game, such as moving units, starting production or picking a focus; clicks, selection and camera moves are not orders.";
+        let note = "Effective actions per minute: this player's orders per minute they played since this history began. Orders are the gameplay commands players give the game, such as moving units, starting production or picking a focus; clicks, selection and camera moves are not orders.";
         let card = Tooltip::new("eAPM", None, Vec::new(), tip.anchor).note(Some(note.to_owned()));
         let laid = {
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new("noted card"), &card, anchor, within, Some(pointer)));

@@ -430,7 +430,7 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let mut drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
     drawn.sort_unstable();
-    assert_eq!(drawn, ["1.0K", "1.4K", "11.6K", "15.6K", "4.2K"], "a set of labels takes one form, each label cut toward zero from its own value at the set's decimals");
+    assert_eq!(drawn, ["1.00K", "1.47K", "11.67K", "15.68K", "4.29K"], "a set of labels shares one count of decimals, each label cut toward zero from its own value, so 15,681 reads 15.68K beside the bar's 15,681, never the padded 15.60K");
     let mut b = TimeChartBuilder::lines(H1936, play, "Aircraft", Format::Integer);
     for (k, v) in [("ENG", 15_681), ("USA", 11_677), ("GER", 4_295), ("ITA", 840)] {
         b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
@@ -438,7 +438,7 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let mut drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
     drawn.sort_unstable();
-    assert_eq!(drawn, ["0.84K", "11.67K", "15.68K", "4.29K"], "a set that needs two decimals cuts each label from its value, so 15,681 reads 15.68K beside the bar's 15,681, never the padded 15.60K");
+    assert_eq!(drawn, ["11.67K", "15.68K", "4.29K", "840"], "a label under a thousand stays whole beside the compacted ones");
     let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
     for (k, v) in [("A", 2_000), ("B", 1_320), ("C", 594)] {
         b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
@@ -869,9 +869,9 @@ fn markers_leave_playback_alone_and_an_end_label_focuses_its_series() {
     let followed = b.build().unwrap().into_model();
     let l = draw(&kit, &followed, None, &ChartState::default(), 800.0, 260.0).layout;
     let esp = l.line(&RowKey::from("ESP")).unwrap();
-    let rest = kit.styles.time_chart.follow_rest_opacity;
-    assert!(rest < 1.0 && esp.top && esp.width == focus && esp.opacity == 1.0, "the followed country is on top at full strength with the focus stroke");
-    assert!(l.lines.iter().filter(|x| x.key.as_str() != "ESP").all(|x| x.opacity == rest), "and every other line is muted, so one line always reads");
+    let rest = kit.cx().stroke(kit.styles.time_chart.rest_stroke);
+    assert!(esp.top && esp.width == focus && esp.opacity == 1.0, "the followed country is on top at full strength with the focus stroke");
+    assert!(l.lines.iter().filter(|x| x.key.as_str() != "ESP").all(|x| x.width == rest && rest < focus && x.opacity == kit.styles.time_chart.follow_rest_opacity), "and every other line rests on a thinner stroke, readable at the mark floor, so the followed line leads by its weight");
     let strong: Vec<(&str, bool)> = l.labels.iter().map(|e| (e.key.as_str(), e.strong)).collect();
     assert_eq!(strong, [("ESP", true), ("GER", false)], "and its end label alone is set strong");
     let l = hovered_in(&kit, &followed, ChartTarget::Label(RowKey::from("GER")));
@@ -883,8 +883,8 @@ fn markers_leave_playback_alone_and_an_end_label_focuses_its_series() {
     b.line("GER~1", who("German Reich · Own Losses", 1).role(crate::Role::Comparison)).reading(H1936, known(2));
     b.follow("ESP~0");
     let l = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 260.0).layout;
-    let strength: Vec<(&str, bool)> = l.lines.iter().map(|x| (x.key.as_str(), x.opacity == 1.0)).collect();
-    assert_eq!(strength, [("ESP~0", true), ("ESP~1", true), ("GER~0", false), ("GER~1", false)], "both measures of the followed country keep full strength");
+    let strength: Vec<(&str, bool)> = l.lines.iter().map(|x| (x.key.as_str(), x.width > kit.cx().stroke(kit.styles.time_chart.rest_stroke))).collect();
+    assert_eq!(strength, [("ESP~0", true), ("ESP~1", true), ("GER~0", false), ("GER~1", false)], "both measures of the followed country lead by their weight");
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 100, "V", Format::Integer);
     b.line("ESP", who("Spain", 0)).reading(H1936, known(5));
     b.line("GER", who("German Reich", 1)).reading(H1936, known(9));
@@ -1822,7 +1822,7 @@ fn paired_measures_of_one_country_are_a_solid_and_a_dashed_line_in_its_hue_on_th
     }
     for line in &d.layout.lines {
         let followed = line.key.as_str().starts_with('L');
-        assert_eq!((line.top, line.opacity == 1.0), (followed, followed), "ranking by losses still highlights both measures of the followed country");
+        assert_eq!((line.top, line.width > kit.cx().stroke(kit.styles.time_chart.rest_stroke)), (followed, followed), "ranking by losses still highlights both measures of the followed country");
     }
     let narrow = draw(&kit, &m, None, &ChartState::default(), 290.0, 200.0);
     let (_, entries, _) = narrow.layout.legend.as_ref().expect("the dash key stays in a narrow tile");

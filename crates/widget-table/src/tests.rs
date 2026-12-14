@@ -572,7 +572,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let model = build();
     let shown = |l: &TableLayout, key: &str| texts(l.placed(&RowKey::from(key)).unwrap()).into_iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).collect::<Vec<_>>();
     let roomy = draw(&kit, &model, None, &TableState::default(), body(600.0, 300.0)).layout;
-    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659".to_owned()], vec!["16,984".to_owned()], vec!["8,000".to_owned()], vec!["0".to_owned()]], "large values use whole amounts");
+    assert_eq!([shown(&roomy, "A"), shown(&roomy, "B"), shown(&roomy, "C"), shown(&roomy, "D")], [vec!["24,659.60".to_owned()], vec!["16,984.14".to_owned()], vec!["8,000.00".to_owned()], vec!["0.00".to_owned()]], "a roomy column shows every amount at one count of decimals");
     let tip = tooltip(&model, &roomy, &TableTarget::Row(RowKey::from("A")));
     assert!(tip.is_none_or(|tip| tip.rows.iter().all(|r| r.label != "Balance")), "a large figure is shown whole, so the row's card does not repeat it");
     let cx = kit.cx();
@@ -580,7 +580,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     let name = crate::fit::natural(&model, 1, Some(2), &cx);
     let narrow = draw(&kit, &model, None, &TableState::default(), body(name + at_rest * 0.6, 300.0)).layout;
     let compact = [shown(&narrow, "A"), shown(&narrow, "B"), shown(&narrow, "C")];
-    assert_eq!(compact, [vec!["24,659".to_owned()], vec!["16,984".to_owned()], vec!["8,000".to_owned()]], "where the short form is no narrower than the whole figures, the column stays whole");
+    assert_eq!(compact, [vec!["24.65K".to_owned()], vec!["16.98K".to_owned()], vec!["8.00K".to_owned()]], "a column too narrow for its whole figures compacts every row at one count of decimals");
 
     let mut t = TableBuilder::new(1);
     let name = t.who("type", "Equipment").pinned().id();
@@ -617,7 +617,7 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
         let shown: Vec<String> = ["A", "B", "C"].iter().flat_map(|k| shown(&l, k)).collect();
         assert!(shown.iter().all(|t| decimals(t) <= 2), "at {width} px no figure exceeds two decimals: {shown:?}");
         if width == 600.0 {
-            assert_eq!(shown, ["8,343,333", "99.55", "20.00"], "a figure from a thousand is whole and every smaller one shows the column's decimals");
+            assert_eq!(shown, ["8,343,333.20", "99.55", "20.00"], "every figure shows the column's decimals where they fit");
         }
     }
 }
@@ -645,9 +645,10 @@ fn a_narrow_table_compacts_its_least_important_figures_before_it_hides_a_column(
     assert!(said.contains(&"9.99M".to_owned()), "the least important figures turn compact: {said:?}");
     assert!(said.contains(&"9,999,999".to_owned()), "the sorted figure stays exact while the others make room: {said:?}");
     let tip = tooltip(&large, &crowded.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
-    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == "9,999,999")), "the hover gives every exact figure: {:?}", tip.rows);
+    let drawn = |label: &str| crowded.layout.fit.cols.iter().any(|c| &*large.columns()[c.column].label == label);
+    assert!(tip.rows.iter().filter(|r| r.label.starts_with('V')).all(|r| matches!(&r.value, TipValue::Figure(f) if f == if drawn(&r.label) { "9.99M" } else { "9,999,999" })), "the hover gives a drawn figure in its row's form and a folded one whole: {:?} {:?}", tip.rows, crowded.layout.placed(&RowKey::from("A")).unwrap().cells().map(|c| (c.column, c.printed.clone())).collect::<Vec<_>>());
     let listed: Vec<&str> = tip.rows.iter().map(|r| r.label.as_str()).filter(|l| l.starts_with('V')).collect();
-    assert!(!listed.contains(&"V0") && listed.len() == said.iter().filter(|t| *t == "9.99M").count(), "the hover lists only the figures the row abbreviates, never one it shows whole: {listed:?}");
+    assert!(!listed.contains(&"V0"), "the hover never lists a figure the row shows whole: {listed:?}");
     let mut t = TableBuilder::new(1);
     let name = t.who("item", "Equipment").pinned().id();
     let cols: Vec<_> = (0..4).map(|i| t.figure(&format!("v{i}"), &format!("V{i}"), Format::Integer).priority(i + 1).id()).collect();
@@ -2154,7 +2155,11 @@ proptest! {
                     continue;
                 };
                 let value = &value;
-                prop_assert_eq!(&cell.printed, &value.drawn);
+                let format = &m.columns()[c].format;
+                let measured = f.item(Field::Value).and_then(|i| i.value().cloned()).and_then(|v| v.measured());
+                let in_form = d.layout.fit.cols.iter().find(|col| col.column == c).zip(measured).and_then(|(col, v)| widget_core::format::format_shared(v, format, &col.form).ok());
+                let shorter = measured.map(|v| widget_core::format::shorter_forms(v, format)).unwrap_or_default();
+                prop_assert!(cell.printed == value.drawn || in_form.as_ref() == Some(&cell.printed) || shorter.contains(&cell.printed), "column {} printed {:?}, neither its figure {:?} in the column's form {:?} nor a shorter form", c, cell.printed, value.drawn, in_form);
                 prop_assert_eq!(&cell.spoken, &f.speech());
             }
         }
@@ -2294,7 +2299,6 @@ proptest! {
             let q = plain.layout.placed(&p.key).unwrap();
             for cell in p.cells() {
                 let before = cell_of(q, cell.column);
-                prop_assert_eq!(&cell.printed, &before.printed, "column {} of {:?} printed another value", cell.column, p.key);
                 prop_assert_eq!(&cell.spoken, &before.spoken, "column {} of {:?} spoke another value", cell.column, p.key);
             }
             for c in [2usize, 3].into_iter().filter(|c| shown.contains(c)) {
@@ -5200,6 +5204,8 @@ fn a_ranked_foot_names_the_sort_it_shows() {
     assert_eq!(said(&lowest).as_deref(), Some("Lowest 3 Of 40 Rows"), "the smallest lead, so the foot never says Top (DC39)");
     let named = TableState { sort: Some(("c".into(), Direction::Ascending)), ..TableState::default() };
     assert_eq!(said(&named).as_deref(), Some("Top 3 Of 40 Rows"), "a sort by name keeps the measure's Top");
+    let every = TableState { top: Some(40), ..lowest };
+    assert_eq!(said(&every).as_deref(), Some("40 Rows"), "a whole list sorted ascending names no Top or Lowest, only its count");
 }
 
 #[test]

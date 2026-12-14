@@ -577,7 +577,8 @@ proptest! {
                 }
                 let listed = matches!(f.shape, crate::facts::Shape::List(ref l) if !l.items.is_empty() && l.items.iter().all(|i| tip.rows.iter().any(|r| tip_says(r, i.text()))));
                 let shown_in_the_row = whole && matches!(TipValue::of(t), TipValue::NotRecorded(_) | TipValue::NotApplicable(_) | TipValue::Pending(_)) && TipValue::of(t).short().is_none();
-                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
+                let as_drawn = |r: &TipRow| r.label == item.label && matches!(&r.value, TipValue::Figure(s) | TipValue::Partial { figure: s, .. } if !s.is_empty() && cell.printed.contains(s.as_str()));
+                let tipped = shown_in_the_row || tip.rows.iter().any(|r| tip_says(r, t) || as_drawn(r)) || (tip.title == t.drawn && x.shown == Shown::Exact) || (item.field == Field::Value && x.shown == Shown::Exact && listed);
                 prop_assert!(tipped, "{} ({:?}) is not in the tooltip with its state: {}", x.fact, t, rows_said(&tip));
             }
         }
@@ -684,10 +685,10 @@ fn a_column_head_is_one_line_and_names_a_distinct_unit_on_hover_and_in_speech() 
     let head = |key: &str| d.layout.heads.iter().find(|h| &*m.columns()[h.column].key == key).expect("header");
     assert_eq!(glyphs(&head("f").text), "Factories");
     assert_eq!(glyphs(&head("p").text), "PP cost");
-    assert_eq!(glyphs(&head("s").text), "Spent");
+    assert_eq!(glyphs(&head("s").text), "Spent (PP)", "a distinct unit is said on the head's one line where it fits");
     assert!(d.layout.heads.iter().all(|h| (h.rect.height() - kit.styles.table.column_head_height).abs() < 0.5), "every head is one line: no unit line under it");
     let tip = |key: &str| crate::tooltip(&m, &d.layout, &TableTarget::Head(key.into())).map(|t| t.title);
-    assert_eq!(tip("s").as_deref(), Some("Spent (PP)"), "a distinct unit is named on the head's hover");
+    assert_eq!(tip("s"), None, "a head that says its unit needs no hover");
     assert_eq!(tip("f"), None, "a unit the label already says needs no hover");
     let nodes = d.scene.semantics();
     let fac_node = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Factories")).expect("factories header");

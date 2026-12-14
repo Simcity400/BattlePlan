@@ -143,7 +143,7 @@ fn a_months_spending_runs_from_the_months_first_hour_by_purpose_and_names_what_i
     assert_eq!(dock.at(FEB, key(CONVERTED)), Held::Absent, "a purpose with no spending row is absent, never zero");
     assert_eq!(dock.at(FEB, key(UNRECORDED)), Held::Absent);
 
-    assert!(missing(&dock.at(1410, key(NEW)), "began before this stretch"), "February began before the stretch while the recording was counting: {:?}", dock.at(1410, key(NEW)));
+    assert!(missing(&dock.at(1410, key(NEW)), "began before this history"), "February began before the stretch while the recording was counting: {:?}", dock.at(1410, key(NEW)));
     assert_eq!(dock.at(MAR, key(NEW)), Held::Value(1_000), "March is counted from the last hour of February, read inside the stretch");
     assert_eq!(dock.at(1410, key(REPAIR)), Held::Value(60_000), "repairs are counted from the stretch's first hour");
 

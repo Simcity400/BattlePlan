@@ -767,33 +767,35 @@ const MOST_SIGNIFICANT: usize = 4;
 
 pub fn set_forms(values: &[Fixed], format: &Format) -> Vec<Shared> {
     let declared = shared_form(format, false);
-    let most = declared.decimals.map(|limit| values.iter().filter_map(|v| shown_to(*v, format, limit).ok()).map(|text| fraction_digits(&text)).max().unwrap_or(0));
+    let most = declared.decimals.map(|limit| values.iter().map(|v| decimal_of(*v, format).cut(usize::from(limit)).fraction.trim_end_matches('0').len()).max().unwrap_or(0));
     let first = Shared { decimals: most.map(|n| u8::try_from(n).unwrap_or(MAX_DISPLAY_DECIMALS)).or(declared.decimals), padded: most.is_some(), ..declared };
     let full = std::iter::successors(Some(first), Shared::fewer);
     let compact = set_compact(values, format).into_iter().flat_map(|first| std::iter::successors(Some(first), Shared::fewer));
     full.chain(compact).collect()
 }
 
-fn fraction_digits(text: &str) -> usize {
-    text.split_once('.').map_or(0, |(_, fraction)| fraction.chars().take_while(char::is_ascii_digit).count())
+fn decimal_of(value: Fixed, format: &Format) -> Decimal {
+    match format {
+        Format::Number(number) if number.percent == Percent::Fraction => Decimal::of(value).shifted(2),
+        _ => Decimal::of(value),
+    }
 }
 
-fn padded(text: String, decimals: usize) -> String {
-    let Some(start) = text.find(|c: char| c.is_ascii_digit()) else { return text };
-    if decimals == 0 || text.contains('<') || !text[..start].chars().all(|c| matches!(c, '+' | MINUS)) {
-        return text;
-    }
-    let whole_end = text[start..].find(|c: char| !(c.is_ascii_digit() || c == ',')).map_or(text.len(), |at| start + at);
-    let whole = &text[start..whole_end];
-    let (fraction, rest) = match text[whole_end..].strip_prefix('.') {
-        Some(after) => after.split_at(after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len())),
-        None => ("", &text[whole_end..]),
+fn at_decimals(value: Fixed, format: &Format, decimals: usize) -> Option<String> {
+    let (signed, percent, suffix) = match format {
+        Format::Decimal1 | Format::Width | Format::Amount => (false, false, String::new()),
+        Format::RecordedPercent(_) | Format::Percent2 => (false, true, String::new()),
+        Format::Number(number) => (number.signed, number.percent != Percent::No, number.suffix()),
+        _ => return None,
     };
-    let zero = whole.bytes().all(|b| b == b'0' || b == b',') && fraction.bytes().all(|b| b == b'0');
-    if zero || whole.bytes().filter(u8::is_ascii_digit).count() > 3 || fraction.len() >= decimals {
-        return text;
+    let cut = decimal_of(value, format).cut(decimals);
+    let pct = if percent { "%" } else { "" };
+    if !cut.zero && cut.whole == "0" && cut.fraction.bytes().all(|b| b == b'0') {
+        return Some(render(cut, Style { decimals, signed, percent, suffix: &suffix }));
     }
-    format!("{}.{fraction:0<decimals$}{rest}", &text[..whole_end])
+    let sign = if cut.negative && !cut.zero { MINUS.to_string() } else if signed && !cut.zero { "+".to_owned() } else { String::new() };
+    let point = if decimals == 0 { "" } else { "." };
+    Some(format!("{sign}{}{point}{:0<decimals$}{pct}{suffix}", group(&cut.whole), cut.fraction))
 }
 
 fn tier_of(digits: usize) -> Option<usize> {
@@ -868,8 +870,10 @@ pub fn format_shared(value: Fixed, format: &Format, shared: &Shared) -> Result<S
         return Ok(text);
     }
     let decimals = shared.decimals.unwrap_or(MAX_DISPLAY_DECIMALS);
-    let text = shown_to(value, format, decimals)?;
-    Ok(if shared.padded { padded(text, usize::from(decimals)) } else { text })
+    match shared.padded.then(|| at_decimals(value, format, usize::from(decimals))).flatten() {
+        Some(text) => Ok(text),
+        None => shown_to(value, format, decimals),
+    }
 }
 
 pub fn listed(names: &[String]) -> Option<String> {

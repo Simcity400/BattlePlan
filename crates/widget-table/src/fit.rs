@@ -200,7 +200,7 @@ fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
         return 0.0;
     }
     let (look, label) = (model.look(column), &model.columns()[column].label);
-    let label_w = cx.text.width(label, &cx.ty(st.head_font));
+    let label_w = cx.text.width(&crate::layout::head_unit(label, look.unit.as_deref()).map_or_else(|| label.to_string(), |unit| format!("{label} ({unit})")), &cx.ty(st.head_font));
     let arrow = if look.sortable && look.kind.sortable() { st.sort_arrow_width } else { 0.0 };
     label_w + arrow + st.cell_pad_x + st.cell_pad_x
 }
@@ -293,6 +293,10 @@ pub(crate) fn compared(model: &TableModel, column: usize) -> std::ops::Range<usi
     range
 }
 
+fn whole_form(model: &TableModel, column: usize) -> Shared {
+    ladder(model, column).first().copied().unwrap_or_else(|| column_form(model, column, false))
+}
+
 fn ladder(model: &TableModel, column: usize) -> Vec<Shared> {
     let values: Vec<widget_core::Fixed> = compared(model, column).flat_map(|c| column_values(model, c)).collect();
     set_forms(&values, &model.columns()[column].format)
@@ -352,7 +356,7 @@ fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Share
 fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let figure = cx.ty(st.figure_font);
-    let (format, form) = (&model.columns()[column].format, column_form(model, column, false));
+    let (format, form) = (&model.columns()[column].format, whole_form(model, column));
     let widest = placed
         .iter()
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&printed(item.text(), item.value(), format, &form), &figure)))
@@ -362,7 +366,7 @@ fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'
 
 fn drawn_sample(model: &TableModel, column: usize, largest: usize) -> Option<String> {
     let format = &model.columns()[column].format;
-    let form = column_form(model, column, false);
+    let form = whole_form(model, column);
     let mut values: Vec<widget_core::Fixed> = column_values(model, column).collect();
     let magnitude = |v: &widget_core::Fixed| v.approx_f64().abs();
     if values.len() > largest && largest > 0 {
@@ -372,12 +376,19 @@ fn drawn_sample(model: &TableModel, column: usize, largest: usize) -> Option<Str
     values.iter().filter_map(|&v| format_shared(v, format, &form).ok()).max_by_key(|text| text.chars().count())
 }
 
-pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx: &Ctx<'_>) -> &'a str {
+pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx: &Ctx<'_>) -> std::borrow::Cow<'a, str> {
     let label = &*model.columns()[column].label;
-    match model.look(column).short.as_deref() {
-        Some(short) if cx.text.width(label, &cx.ty(cx.styles.table.head_font)) > room => short,
-        _ => label,
+    let width = |text: &str| cx.text.width(text, &cx.ty(cx.styles.table.head_font));
+    if let Some(unit) = crate::layout::head_unit(label, model.look(column).unit.as_deref()) {
+        let with = format!("{label} ({unit})");
+        if width(&with) <= room {
+            return std::borrow::Cow::Owned(with);
+        }
     }
+    std::borrow::Cow::Borrowed(match model.look(column).short.as_deref() {
+        Some(short) if width(label) > room => short,
+        _ => label,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
