@@ -239,11 +239,21 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
     let steps = folds(beside, content.total);
     let worded = total_part || scope.as_ref().is_some_and(|s| widget_data::frame::keyed(&s.text).part);
     let words = if worded && content.path.is_none() { cx.text.width(widget_data::frame::PART_NOT_RECORDED, &cx.ty(f.foot_font)) + f.foot_word_gap } else { 0.0 };
-    let fits = |fold: &Fold, extra: f32| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, cx)) + extra <= last.width();
+    let kept = std::mem::take(&mut out.foot_words);
+    let measured: std::cell::RefCell<Vec<FootWord>> = std::cell::RefCell::new(Vec::new());
+    let word = |text: &str, style: scene_style::TypeStyle| -> ShapedText {
+        if let Some((.., shaped)) = measured.borrow().iter().find(|(was, at, _)| was == text && *at == style) {
+            return shaped.clone();
+        }
+        let shaped = kept.iter().find(|(was, at, _)| was == text && *at == style).map_or_else(|| cx.text.shape(text, &style, None), |(.., shaped)| shaped.clone());
+        measured.borrow_mut().push((text.to_owned(), style, shaped.clone()));
+        shaped
+    };
+    let fits = |fold: &Fold, extra: f32| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, &word, cx)) + extra <= last.width();
     let chosen = steps.iter().find(|fold| fits(fold, words)).or_else(|| steps.iter().find(|fold| fits(fold, 0.0))).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
     let left = match &chosen.total {
         Some(t) => {
-            let area = total(out, t, chosen.short, last, cx);
+            let area = total(out, t, chosen.short, last, &word, cx);
             placed.total = Some(area);
             area.x0 - f.foot_slot_gap
         }
@@ -418,24 +428,25 @@ fn crumbs<T: Hash + Clone>(out: &mut Out<T>, drill: &Drill, frame_title: &str, s
     collapsed
 }
 
-fn total_width(total: &Total, short: bool, cx: &Ctx<'_>) -> f32 {
+type FootWord = (String, scene_style::TypeStyle, ShapedText);
+
+fn total_width(total: &Total, short: bool, word: &impl Fn(&str, scene_style::TypeStyle) -> ShapedText, cx: &Ctx<'_>) -> f32 {
     let f = &cx.styles.frame;
     let words = total.words(short);
     let cue = total.lower().map_or(0.0, |_| f.foot_dot_size + f.foot_word_gap);
-    words.iter().map(|(t, strong)| cx.text.width(t, &cx.ty(if *strong { f.foot_figure_font } else { f.foot_font }))).sum::<f32>() + f.foot_word_gap * words.len().saturating_sub(1) as f32 + cue
+    words.iter().map(|(t, strong)| word(t, cx.ty(if *strong { f.foot_figure_font } else { f.foot_font })).width).sum::<f32>() + f.foot_word_gap * words.len().saturating_sub(1) as f32 + cue
 }
 
-fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Rect, cx: &Ctx<'_>) -> Rect {
+fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Rect, word: &impl Fn(&str, scene_style::TypeStyle) -> ShapedText, cx: &Ctx<'_>) -> Rect {
     let f = &cx.styles.frame;
     let words = total.words(short);
     let gap = f.foot_word_gap;
     let dot = total.lower().map_or(0.0, |_| f.foot_dot_size + gap);
-    let kept = std::mem::take(&mut out.foot_words);
     let shaped: Vec<(ShapedText, bool)> = words
         .iter()
         .map(|(t, strong)| {
             let style = cx.ty(if *strong { f.foot_figure_font } else { f.foot_font });
-            let text = kept.iter().find(|(was, at, _)| was == t && *at == style).map_or_else(|| cx.text.shape(t, &style, None), |(.., shaped)| shaped.clone());
+            let text = word(t, style);
             out.foot_words.push((t.to_string(), style, text.clone()));
             (text, *strong)
         })
