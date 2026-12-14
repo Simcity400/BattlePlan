@@ -2903,33 +2903,53 @@ mod tests {
         let (revision, line) = reader_line(14, 12);
         for skip_gaps in [false, true] {
             let cut = if skip_gaps { 0.25 } else { 0.0 };
-            let timeline = TrackTimeline::from_line(TrackId(0), revision, &line);
-            let plan = FramePlan::build(FramePlanRequest {
+            let plan = FramePlan::build_video(VideoPlanRequest {
                 schedule: ScheduleRequest {
                     from_hour: 10,
                     to_hour: 15,
                     fps: 30,
                     hours_per_second: 30.0,
                     skip_gaps,
-                    gap_cut_seconds: cut,
-                    is_loop: false,
-                    loop_kind: LoopKind::Forward,
-                    tracks: vec![timeline.clone()],
+                    cut_card_seconds: cut,
                 },
-                participants: vec![ParticipantSpec {
+                profile: ValidationProfile::Cli,
+                reference_track: TrackId(1),
+                coverage: CoverageScope::Page { fallback_tracks: Vec::new() },
+                tracks: vec![SourceTrack { id: TrackId(1), revision, line: line.clone(), label: "Loaded".into(), offset: 0 }],
+                participants: vec![ParticipantBinding {
                     placement: PlacementKey(1),
-                    track: TrackId(0),
-                    policy: ViewWindowPolicy::Instantaneous,
+                    label: "Panel One".into(),
+                    tracks: vec![TrackId(1)],
+                    visible: true,
+                    policy: ViewWindowPolicy::Moment,
+                    time: ParticipantTime::Follow,
                 }],
-                still_hour: None,
+                follow_pinned: false,
                 reduced_motion: false,
             })
             .unwrap();
             for hour in [10, 11, 12, 13, 14, 15] {
                 let target = PreviewTarget::AxisHour(hour);
-                let expected = plan.preview_cursor(target, work(7)).unwrap().next_frame().unwrap().unwrap();
+                let expected = plan.preview_cursor(target, work(7)).unwrap().collect::<Result<Vec<_>, _>>().unwrap().pop().unwrap();
                 let actual = plan.preview_frame(target, work(7)).unwrap();
-                assert_eq!(actual, expected, "preview_frame mismatch at hour {hour} (skip_gaps={skip_gaps})");
+                assert_eq!(actual.key, expected.key, "key mismatch at hour {hour} (skip_gaps={skip_gaps})");
+                assert_eq!(actual.scheduled, expected.scheduled, "scheduled mismatch at hour {hour} (skip_gaps={skip_gaps})");
+                assert_eq!(actual.virtual_time, expected.virtual_time, "virtual_time mismatch at hour {hour} (skip_gaps={skip_gaps})");
+                assert_eq!(actual.participants.len(), expected.participants.len());
+                for (a, e) in actual.participants.iter().zip(&expected.participants) {
+                    assert_eq!((a.placement, a.track, a.revision, a.line, a.policy, a.effective_mode), (e.placement, e.track, e.revision, e.line, e.policy, e.effective_mode));
+                    match (&a.state, &e.state) {
+                        (ParticipantState::Ready(a), ParticipantState::Ready(e)) => {
+                            assert_eq!(
+                                (a.source_hour, a.requested_fraction_bits, a.pose_fraction.to_bits(), a.window, a.next_pose_hour, a.stretch_index),
+                                (e.source_hour, e.requested_fraction_bits, e.pose_fraction.to_bits(), e.window, e.next_pose_hour, e.stretch_index),
+                                "participant sample mismatch at hour {hour} (skip_gaps={skip_gaps})",
+                            );
+                        }
+                        (ParticipantState::Absent(a), ParticipantState::Absent(e)) => assert_eq!(a, e),
+                        other => panic!("participant state mismatch at hour {hour} (skip_gaps={skip_gaps}): {other:?}"),
+                    }
+                }
             }
         }
     }
