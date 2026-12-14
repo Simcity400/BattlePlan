@@ -7,7 +7,7 @@ mod tests;
 use scene_marks::Rect;
 use widget_core::fact::Shown;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{Seen, TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue, Value};
 use widget_models::upgrades::{Branch, Held, Upgrade, UpgradesDelta, UpgradesModel};
 
@@ -95,7 +95,7 @@ impl Family for Upgrades {
     }
 
     fn resting(model: &UpgradesModel, layout: &UpgradesLayout, _: &UpgradesState) -> Option<UpgradesTarget> {
-        [UpgradesTarget::Lead, UpgradesTarget::Latest].into_iter().find(|target| tooltip(model, layout, target).is_some())
+        [UpgradesTarget::Lead, UpgradesTarget::Latest].into_iter().find(|target| tooltip(model, layout, target).is_some_and(|tip| tip.adds()))
     }
 }
 
@@ -215,16 +215,17 @@ pub fn tooltip(model: &UpgradesModel, l: &UpgradesLayout, target: &UpgradesTarge
                 let held = marks::count(&held);
                 rows.push(TipRow::new(UPGRADES, if held.look.is_missing() { TipValue::of(&held) } else { TipValue::Figure(format!("{} / {}", held.drawn, marks::count(&of).drawn)) }));
             }
-            if let Some(why) = &lead.work {
+            if let Some(why) = lead.work.as_ref().filter(|_| l.size != Size::Wide) {
                 rows.push(TipRow::new(marks::WORK_NOT_RECORDED, TipValue::NotRecorded(why.clone())));
             }
-            Some(Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour))
+            let tip = Tooltip::new(words(&lead.name), Some(model.hour), rows, l.placed(l.lead)).art(lead.flag.clone()).sub(Some(words(&lead.sub))).shown_at(model.hour);
+            Some(tip.beyond(&Seen::of(&l.lead_text.said)))
         }
         UpgradesTarget::Latest => {
             let at = l.latest?;
             let branch = tree.branches.as_ref().ok()?.get(at.branch)?;
             let upgrade = branch.upgrades.get(at.upgrade)?;
-            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)))
+            Some(upgrade_tip(model, branch, upgrade, l.placed(l.lead)).beyond(&Seen::of(&l.lead_text.said)))
         }
         UpgradesTarget::Branch(key) => {
             let branches = tree.branches.as_ref().ok()?;
