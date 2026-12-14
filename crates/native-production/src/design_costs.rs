@@ -220,8 +220,8 @@ impl DesignCosts {
         if !totals.complete() {
             self.bank.stale();
             let why = totals.refusal();
-            if self.unread.as_ref() != Some(&why) {
-                self.unread = Some(why);
+            if self.unread.as_deref() != Some(why.as_str()) {
+                self.unread = Some(why.to_string());
                 self.last_cost.clear();
                 changed.all = true;
             }

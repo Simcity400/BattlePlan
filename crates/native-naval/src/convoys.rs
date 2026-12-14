@@ -294,7 +294,7 @@ impl ConvoyFold {
     fn sync_clients(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.clients.clear();
-            return set_err(&mut self.clients_ok, table.refused("Convoy clients were"));
+            return set_err(&mut self.clients_ok, (table.refused("Convoy clients were")).to_string());
         }
         if self.needs_sync || table.whole || table.moved || self.clients_ok.is_err() {
             self.clients.clear();
@@ -330,7 +330,7 @@ impl ConvoyFold {
     fn sync_origins(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.origins.clear();
-            return set_err(&mut self.origins_ok, table.refused("Resource origins were"));
+            return set_err(&mut self.origins_ok, (table.refused("Resource origins were")).to_string());
         }
         if self.needs_sync || table.whole || table.moved || self.origins_ok.is_err() {
             self.origins.clear();
@@ -368,7 +368,7 @@ impl ConvoyFold {
     fn sync_routes(&mut self, table: &In<'_>) -> bool {
         if !table.complete() {
             self.routes.clear();
-            return set_err(&mut self.routes_ok, table.refused("Trade routes were"));
+            return set_err(&mut self.routes_ok, (table.refused("Trade routes were")).to_string());
         }
         if self.needs_sync || table.whole || table.moved || self.routes_ok.is_err() {
             self.routes.clear();
@@ -605,7 +605,7 @@ impl Fold for ConvoyFold {
             self.efficiencies.clear();
             self.links.clear();
             let why = if !eff.complete() {
-                eff.refused("Convoy health is")
+                eff.refused("Convoy health is").to_string()
             } else {
                 String::from("Convoy health cannot be placed on a country at this hour")
             };
@@ -613,7 +613,7 @@ impl Fold for ConvoyFold {
             if !self.refused || eff.moved || links.moved || self.shown.missing() != Some(why.as_str()) {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             self.needs_sync = false;
@@ -643,7 +643,7 @@ impl Fold for ConvoyFold {
         *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

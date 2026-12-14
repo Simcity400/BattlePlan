@@ -347,12 +347,13 @@ impl AgencyUpgrades {
         self.shown.populate(Population { refused: (unplaced > 0).then(|| reason(UNPLACED_WHY)), unplaced, breakdown: None });
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.read_before = false;
         if !self.refused {
             self.shown.clear();
             self.shown.populate(Population::default());
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
         }
     }
@@ -370,7 +371,7 @@ impl Fold for AgencyUpgrades {
         self.lexicon.hour(&tokens);
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!levels.complete()).then(|| levels.refused("Agency upgrade levels are")))
             .or_else(|| (!agencies.complete()).then(|| agencies.refused("Intelligence agencies are")))
             .or_else(|| (!tokens.complete()).then(|| tokens.refused("Names are")));

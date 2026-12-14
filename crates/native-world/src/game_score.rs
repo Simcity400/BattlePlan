@@ -379,7 +379,7 @@ fn scores(options: &Options, state: &State, population: &Population, beside: &Be
     b.sort(sort_col, Direction::Descending);
     if let Some(zero) = zero {
         let ranked = live.map(|key| format!("{RANKED_BY} {}", measure(key).label));
-        b.end_note(ranked.as_deref().unwrap_or(zero.empty.label())).empty(zero.empty.label(), zero.empty.why());
+        b.end_note(ranked.as_deref().unwrap_or(zero.empty.label())).empty(zero.empty.label(), zero.empty.why().map(|why| why.as_str()));
         if let Some(why) = zero.empty.why() {
             b.end_why(why);
         }

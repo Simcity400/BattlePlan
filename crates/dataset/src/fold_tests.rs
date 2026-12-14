@@ -353,9 +353,23 @@ fn the_dataset_codec_reaches_every_state_alike_by_any_route() {
             row.1 += step - 13;
         }
         rows.push((100 + u32::try_from(step).unwrap(), step));
-        states.push(Arc::new(table(&rows)));
+        let mut state = table(&rows);
+        state.missing = match step % 4 {
+            1 => Some(widget_data::missing::Missing::whole("This was not recorded at this hour")),
+            2 => Some(widget_data::missing::Missing::part("This was only partly recorded at this hour")),
+            3 => Some(widget_data::missing::Missing::part(widget_data::body::Why::sentence("Holders were read in part"))),
+            _ => None,
+        };
+        states.push(Arc::new(state));
     }
     timeline::check_routes(&mut StateCodec::default(), &states).unwrap();
+    let mut codec = StateCodec::default();
+    let mut bytes = Vec::new();
+    for state in &states {
+        bytes.clear();
+        timeline::Codec::encode_full(&mut codec, state, &mut bytes);
+        assert_eq!(timeline::Codec::decode_full(&mut codec, &bytes).unwrap().missing, state.missing, "a refusal keeps whether it was read in part and how its reason ends");
+    }
 }
 
 #[test]
@@ -686,7 +700,7 @@ proptest::proptest! {
                     model.clear();
                 }
                 Edit::Refuse(on) => {
-                    let why: Option<Arc<str>> = on.then(|| Arc::from("refused"));
+                    let why: Option<widget_data::missing::Missing> = on.then(|| widget_data::missing::Missing::from("refused"));
                     cells.refuse(why.clone());
                     rows.refuse(why.clone());
                     direct.refuse(why);
@@ -784,7 +798,7 @@ fn a_cell_shown_cannot_place_is_named_not_dropped() {
 #[test]
 fn a_rejected_cell_delta_preserves_its_missing_reason_and_population() {
     let mut base = table(&[(1, 10), (2, 20)]);
-    base.missing = Some(Arc::from("not recorded at this hour"));
+    base.missing = Some(widget_data::missing::Missing::from("not recorded at this hour"));
     let mut next = table(&[(1, 11), (2, 20)]);
     next.population = crate::rows::Population { unplaced: 2, ..crate::rows::Population::default() };
     let (base, next) = (Arc::new(base), Arc::new(next));
@@ -1138,7 +1152,7 @@ mod lists {
             let (rail, licence) = (only_slot(&railway), only_slot(&licences));
             let lists = (railway.u32s(route, rail).map(Result::unwrap), licences.u64s(equipment, licence).map(Result::unwrap));
             if hour == 2 {
-                assert!(!market.complete() && market.refusal() == "This was not recorded at this hour", "the market was not recorded at hour 2");
+                assert!(!market.complete() && market.refusal().as_str() == "This was not recorded at this hour", "the market was not recorded at hour 2");
                 let slot = market.find(u128::from(COUNTRY)).expect("the last recorded row is still held");
                 assert_eq!(market.opaque::<SharedMarketPool>(inventory, slot).map(Result::unwrap).as_deref(), Some(&pool(&[(11, 100_000), (12, 500_000)])), "a cell read does not say the table was not recorded: only complete() and refusal() do");
                 seen.push((None, lists));

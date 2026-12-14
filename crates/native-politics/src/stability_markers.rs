@@ -189,8 +189,8 @@ impl Chosen {
 
 type Band = (i32, Option<i32>, Darkness, Arc<str>);
 
-fn whole(first: i32, why: &Arc<str>) -> Band {
-    (first, None, Darkness::Blind, Arc::clone(why))
+fn whole(first: i32, why: &str) -> Band {
+    (first, None, Darkness::Blind, Arc::from(why))
 }
 
 fn reason(text: &str) -> widget_data::value::Reason {
@@ -252,8 +252,8 @@ pub fn markers(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     if let Some(runs) = runs_of(beside, &IDEAS, first, hour, Some(&mut gaps)) {
         let unnamed = match beside.of(&NAMES) {
-            Some(Side::Without(why)) => Some(why),
-            Some(Side::Read(state)) => state.missing.as_ref(),
+            Some(Side::Without(why)) => Some(&**why),
+            Some(Side::Read(state)) => state.missing.as_deref(),
             None => None,
         };
         if let Some(why) = unnamed {

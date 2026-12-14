@@ -335,7 +335,7 @@ impl Fold for ValuesFold {
             _ => self.book.refusal().map(str::to_owned),
         };
         if let Some(why) = why {
-            self.shown.refuse(Some(Arc::from(why.as_str())));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
             self.shown.populate(Population::default());
             return;
         }
@@ -358,7 +358,7 @@ impl Fold for ValuesFold {
         self.book.forget();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

@@ -684,10 +684,11 @@ impl Aces {
         };
         (killer_text(ace_part, country_part), NameKey::List(vec![NameKey::Code(KILLED), ace_key, country_key]))
     }
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -721,7 +722,7 @@ impl Fold for Aces {
 
         let refusal = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!aces_in.complete()).then(|| aces_in.refused("Aces are")));
         if let Some(why) = refusal {
             if !self.refused || aces_in.moved || at.input(0).moved {

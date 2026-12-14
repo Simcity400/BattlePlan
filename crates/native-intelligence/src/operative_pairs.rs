@@ -293,13 +293,13 @@ impl Fold for Pairs {
         }
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!members.complete()).then(|| members.refused("Operatives are")));
         if let Some(why) = why {
             if !self.refused || members.moved || holders.moved {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                 self.refused = true;
             }
             return;
@@ -319,7 +319,7 @@ impl Fold for Pairs {
         *self = Pairs::new(Arc::clone(&self.names));
         shown.clear();
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.shown = shown;
         self.refused = true;
     }

@@ -475,7 +475,7 @@ impl Fold for PactKinds {
 
     fn gap(&mut self, why: &str) {
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.lexicon.forget();
         self.raw_types.clear();
         self.counts.clear();

@@ -1,6 +1,6 @@
 use dataset::State;
 use widget_data::model::Cell;
-use widget_data::body::{Action, Ask, Blocked};
+use widget_data::body::{Action, Ask, Blocked, Why};
 use widget_data::{Art, TextValue};
 
 use crate::common::{COUNTRIES, COUNTRY, SCOPE, scope};
@@ -135,7 +135,7 @@ pub fn choose(choices: &Choices) -> Blocked {
     Blocked::Choose(Ask::control(Action::Choose(choices.choose)))
 }
 
-pub fn not_here(option: &OptionSpec, why: &str) -> Blocked {
+pub fn not_here(option: &OptionSpec, why: impl Into<Why>) -> Blocked {
     let ask = Ask::titled(&format!("No {}", option.label)).because(why);
     Blocked::NotHere(match option.kind.choices() {
         Some(choices) => ask.offering(Action::Choose(choices.choose)),
@@ -145,8 +145,8 @@ pub fn not_here(option: &OptionSpec, why: &str) -> Blocked {
 
 pub fn chosen_gone(option: &OptionSpec, many: bool) -> Blocked {
     let what = option.label.to_lowercase();
-    let why = if many { format!("None of the chosen {what} is in this recording at this hour.") } else { format!("The chosen {what} is not in this recording at this hour.") };
-    let ask = Ask::titled(&format!("Chosen {} Not Found", option.label)).because(&why);
+    let why = if many { Why::sentence(&format!("None of the chosen {what} is in this recording at this hour")) } else { Why::sentence(&format!("The chosen {what} is not in this recording at this hour")) };
+    let ask = Ask::titled(&format!("Chosen {} Not Found", option.label)).because(why);
     Blocked::Gone(match option.kind.choices() {
         Some(choices) => ask.offering(Action::Choose(choices.choose)),
         None => ask,
@@ -351,7 +351,7 @@ mod tests {
         let (country, skill) = (t.column("country").unwrap(), t.column("skill").unwrap());
         let tag = |row: usize| t.cell(row, country).text().and_then(TextValue::text).map(|text| text.as_str().to_owned()).unwrap_or_default();
         let best = (0..t.len()).filter(|&row| scope.holds(&tag(row))).max_by_key(|&row| t.cell(row, skill).value().and_then(widget_data::Value::measured));
-        Ok(best.map_or_else(|| Followed::Absent("no leader in the scope".to_owned()), |row| Followed::Row(t.rows()[row].key.as_str().to_owned())))
+        Ok(best.map_or_else(|| Followed::Absent(Why::phrase("no leader in the scope")), |row| Followed::Row(t.rows()[row].key.as_str().to_owned())))
     }
 
     static TOP_LEADER: Choices = Choices {

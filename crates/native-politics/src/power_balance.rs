@@ -445,7 +445,7 @@ impl Fold for PowerBalance {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!balances.complete()).then(|| balances.refusal()))
             .or_else(|| (!members.complete()).then(|| members.refusal()));
         if let Some(why) = why {
@@ -455,8 +455,8 @@ impl Fold for PowerBalance {
             if self.refused.as_deref() != Some(why.as_str()) {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why.as_str())));
-                self.refused = Some(why);
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+                self.refused = Some(why.to_string());
             }
             return;
         }
@@ -534,7 +534,7 @@ impl Fold for PowerBalance {
         self.members_stale = true;
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_owned());
     }
 

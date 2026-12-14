@@ -113,7 +113,7 @@ impl ResourceDefs {
 
     fn update_defs(&mut self, defs_in: &In<'_>) -> bool {
         if !defs_in.complete() {
-            let why = defs_in.refusal();
+            let why = defs_in.refusal().to_string();
             let changed = self.defs_complete || self.defs_refusal.as_deref() != Some(why.as_str());
             self.defs.clear();
             self.watched_tokens.clear();
@@ -151,7 +151,7 @@ impl ResourceDefs {
 
     fn update_tokens(&mut self, tokens_in: &In<'_>) -> bool {
         if !tokens_in.complete() {
-            let why = tokens_in.refusal();
+            let why = tokens_in.refusal().to_string();
             let changed = self.tokens_complete || self.tokens_refusal.as_deref() != Some(why.as_str());
             self.tokens_complete = false;
             self.tokens_refusal = Some(why);

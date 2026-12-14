@@ -17,7 +17,7 @@ use replay_data::rows::{LOGS, TableId as RecordedTable};
 use widget_data::TextValue;
 use widget_data::model::{Cell as Shown, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, PACKED_RANK, PACKED_ROW, ROW, cell_key, column_id, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_IN_PART, ATTR_KEY, ATTR_LABELS, ATTR_MISSING, ATTR_POPULATION, NAME, PACKED_RANK, PACKED_ROW, ROW, cell_key, column_id, column_of, row_of};
 use crate::decl::{Decl, decl_of, kept};
 use crate::drive::{Driver, Folding};
 use crate::named::{Columns as NamedColumns, Naming, Shared, naming_of};
@@ -1546,7 +1546,7 @@ impl FormedRead {
         self.registration.descriptor().word(&mut columns);
         let columns = with_resolved_columns(columns, self.decl, self.registration, self.naming);
         let missing = match &attr_row[usize::from(ATTR_MISSING)] {
-            Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
+            Cell::Missing(id) => Some(refusal(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?, attr_row.get(usize::from(ATTR_IN_PART)))),
             _ => None,
         };
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
@@ -1642,7 +1642,7 @@ impl FormedRead {
                 return self.assemble_with_cache(reader, run, countries, facts);
             }
             let missing = match &attr_row[usize::from(ATTR_MISSING)] {
-                Cell::Missing(id) => Some(Arc::from(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?)),
+                Cell::Missing(id) => Some(refusal(text(id.0).ok_or_else(|| damaged(name, "a refusal with no text"))?, attr_row.get(usize::from(ATTR_IN_PART)))),
                 _ => None,
             };
             let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)])
@@ -2313,5 +2313,12 @@ impl Replayer {
             }
         }
         Ok(())
+    }
+}
+
+fn refusal(why: &str, in_part: Option<&Cell>) -> widget_data::missing::Missing {
+    match in_part {
+        Some(Cell::Value(Scalar::Int(1) | Scalar::Uint(1))) => widget_data::missing::Missing::part(why),
+        _ => widget_data::missing::Missing::whole(why),
     }
 }

@@ -98,7 +98,7 @@ pub fn chosen(program: &LogProgram, specs: &[OptionSpec], options: &Options, bes
         Some(Side::Read(state)) => state,
     };
     if let Some(why) = &state.missing {
-        return Chosen::Refused(Arc::clone(why));
+        return Chosen::Refused(Arc::from(&**why));
     }
     let table = &state.table;
     let (Some(tag_col), Some(slot_col)) = (table.column(dataset::TAG.key), table.column(dataset::holders::SLOT.key)) else {
@@ -166,14 +166,14 @@ fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Ve
     })
 }
 
-fn showing(tags: &[Arc<str>], beside: &Beside<'_>) -> Option<String> {
+fn showing(tags: &[Arc<str>], beside: &Beside<'_>) -> Option<widget_data::body::Why> {
     match tags {
         [tag] => {
             let labels = crate::labels::Labels::of(beside);
             let [slot] = labels.slots(tag)[..] else { return None };
-            labels.who(slot).0.text().map(|name| format!("Showing {} only.", name.as_str()))
+            labels.who(slot).0.text().map(|name| widget_data::body::Why::sentence(&format!("Showing {} only", name.as_str())))
         }
-        many => Some(format!("Showing {} chosen countries only.", many.len())),
+        many => Some(widget_data::body::Why::sentence(&format!("Showing {} chosen countries only", many.len()))),
     }
 }
 
@@ -186,8 +186,8 @@ pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, mod
     match clearing(program, options) {
         Some((option, tags)) => {
             let ask = Ask::titled(&empty.message).offering(Action::Pick(Pick::every(option, CLEAR_FILTER)));
-            Err(Blocked::NoMatch(match empty.why.as_deref().map(str::to_owned).or_else(|| showing(&tags, beside)) {
-                Some(why) => ask.because(&why),
+            Err(Blocked::NoMatch(match empty.why.clone().or_else(|| showing(&tags, beside)) {
+                Some(why) => ask.because(why),
                 None => ask,
             }))
         }
@@ -330,7 +330,7 @@ mod tests {
         let beside = Beside::new(READS, &holders);
         let filtered = super::options_for(&ONE, &[], &chooser("KQA"), &beside).unwrap();
         let clear = Action::Pick(Pick::every(COUNTRY.name, super::CLEAR_FILTER));
-        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Showing Kaqa only.").offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
+        assert_eq!(super::matched(&ONE, &filtered, &beside, empty(None)).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because(widget_data::body::Why::sentence("Showing Kaqa only")).offering(clear.clone())), "the filter is named by the country's recorded name, with the way to clear it");
         assert_eq!(super::matched(&ONE, &filtered, &beside, empty(Some("Kaqa has fought no land battle"))).unwrap_err(), Blocked::NoMatch(Ask::titled("No Matching Battles").because("Kaqa has fought no land battle").offering(clear)), "a view's own reason line wins");
         let unfiltered = super::matched(&ONE, &Options::defaults(&[COUNTRY]), &beside, empty(None)).unwrap();
         assert_eq!(unfiltered.spec().empty.as_ref().map(|e| &*e.message), Some("No Battles"), "with no filter the log says what it lacks, never Matching");

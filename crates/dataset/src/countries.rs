@@ -1,5 +1,5 @@
-use std::sync::Arc;
 
+use widget_data::missing::Missing;
 use widget_data::model::Column;
 
 use crate::descriptor::{ART, Cadence, Descriptor, NAME, PAINT, Shape, TAG};
@@ -45,10 +45,10 @@ impl Countries {
         Self { shown: Shown::new(COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect()), refused: false }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: &Missing) {
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(why.clone()));
         self.refused = true;
     }
 }
@@ -80,7 +80,7 @@ impl Fold for Countries {
     }
 
     fn gap(&mut self, why: &str) {
-        self.refuse(why);
+        self.refuse(&Missing::from(why));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

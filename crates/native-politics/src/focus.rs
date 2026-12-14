@@ -347,7 +347,8 @@ impl Focuses {
         self.track.clear();
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.stale = true;
         let dated: Vec<u32> = self.dated.iter().filter(|(_, dated)| dated.contiguous).map(|(&id, _)| id).collect();
         for id in dated {
@@ -368,8 +369,8 @@ impl Focuses {
         self.emitted.clear();
         self.emitted_done.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn details(&mut self, token: &str, continuous: bool, tag: Option<&str>) -> FocusLook {

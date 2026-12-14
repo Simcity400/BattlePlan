@@ -882,7 +882,8 @@ impl LeaderCareerFold {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.listed_traits.clear();
         self.listed_training.clear();
@@ -890,10 +891,10 @@ impl LeaderCareerFold {
         self.by_token.clear();
         self.keyed.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
         if self.why.as_deref() != Some(why) {
-            self.why = Some(why.to_owned());
+            self.why = Some(why.to_owned().to_string());
             self.records.insert(HEADER);
         }
     }
@@ -1180,7 +1181,7 @@ impl Fold for LeaderCareerFold {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {

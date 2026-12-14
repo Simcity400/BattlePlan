@@ -909,14 +909,14 @@ impl Fold for Projects {
         let refusal = holders
             .holding()
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!slices.complete()).then(|| slices.refused("Special projects are")))
             .or_else(|| (!projects.complete()).then(|| projects.refused("Special projects are")));
         if let Some(why) = refusal {
             self.clear_cache();
             self.shown.clear();
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -1189,7 +1189,7 @@ impl Fold for Projects {
         self.clear_cache();
         self.first_state.clear();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 
@@ -1578,7 +1578,7 @@ impl Fold for ProjectNames {
         self.lexicon.hour(&tokens);
         if !projects.complete() {
             let why = projects.refused("Special projects are");
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -1605,7 +1605,7 @@ impl Fold for ProjectNames {
         self.keyed.retain(|_| false);
         self.lexicon.forget();
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 

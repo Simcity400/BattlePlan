@@ -1024,7 +1024,7 @@ impl Fold for Army {
             shape = true;
             all = true;
         }
-        let mix_refused = (!mix.complete()).then(|| Arc::from(mix.refusal()));
+        let mix_refused = (!mix.complete()).then(|| Arc::from(&*mix.refusal()));
         if mix_refused != self.mix_refused {
             self.mix_refused = mix_refused;
             all = true;
@@ -1033,19 +1033,19 @@ impl Fold for Army {
         let equipment_refused = [(&inputs.counts, "Division equipment was"), (&inputs.designs, "The designs divisions hold were"), (&inputs.stats, "Design costs were")]
             .into_iter()
             .find(|(table, _)| !table.complete())
-            .map(|(table, what)| Arc::from(table.refused(what)));
+            .map(|(table, what)| Arc::from(&*table.refused(what)));
         if equipment_refused != self.equipment_refused {
             self.equipment_refused = equipment_refused;
             all = true;
             shape = true;
         }
-        let why = held.holding().refused().map(str::to_owned).or_else(|| (!totals.complete()).then(|| totals.refusal()));
+        let why = held.holding().refused().cloned().or_else(|| (!totals.complete()).then(|| totals.refusal()));
         let reopened = why.is_none() && self.refused;
         all |= reopened;
         shape |= reopened;
         let mut figured: HashMap<u32, Figures> = HashMap::new();
         if !totals.complete() {
-            self.series.dark(crate::stream::Dark::Blind(Arc::from(totals.refusal())));
+            self.series.dark(crate::stream::Dark::Blind(Arc::from(&*totals.refusal())));
         } else {
             let relist = self.series.lit() || all;
             if relist {
@@ -1071,7 +1071,7 @@ impl Fold for Army {
                 self.index.clear();
                 self.incomplete.clear();
                 self.unplaced = None;
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(why));
                 self.refused = true;
             }
             return;
@@ -1127,7 +1127,7 @@ impl Fold for Army {
         shown.clear();
         shown.reset(base_columns());
         shown.populate(Population::default());
-        shown.refuse(Some(Arc::from(why)));
+        shown.refuse(Some(why.into()));
         self.shown = shown;
         self.refused = true;
     }

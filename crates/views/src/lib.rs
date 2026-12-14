@@ -179,12 +179,12 @@ impl<'a> Beside<'a> {
 
 pub use widget_data::body::{Ask, Blocked};
 
-pub fn not_recorded(reason: impl fmt::Display) -> Blocked {
-    Blocked::NotRecorded(reason.to_string())
+pub fn not_recorded(reason: impl Into<widget_data::missing::Missing>) -> Blocked {
+    Blocked::NotRecorded(reason.into())
 }
 
 pub fn not_built(why: impl fmt::Display) -> Blocked {
-    Blocked::NotRecorded(why.to_string())
+    Blocked::NotRecorded(why.to_string().into())
 }
 
 pub type PerHour<M> = fn(&Options, &State, &Population, &Beside<'_>, i32) -> Result<Valid<M>, Blocked>;

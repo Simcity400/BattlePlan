@@ -459,10 +459,10 @@ fn by_measure_shows_facing_sides_war_and_viewpoint_choice_ended_wars_and_as_of()
 
     let s5 = side_at(5);
     let b5 = views::Beside::new(view.beside(), &s5);
-    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(), views::choices::not_here(&crate::war_choice::WAR_OPTION, NO_WAR), "not being at war is said as a fact, with the war chooser beside it");
+    assert_eq!(project(&options, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(), views::choices::not_here(&crate::war_choice::WAR_OPTION, crate::war_choice::no_war()), "not being at war is said as a fact, with the war chooser beside it");
     assert_eq!(
         project(&bystander, &hours[&5], &dataset::rows::population(&hours[&5]), &b5, 5).unwrap_err(),
-        views::choices::not_here(&crate::war_choice::WAR_OPTION, NO_WAR),
+        views::choices::not_here(&crate::war_choice::WAR_OPTION, crate::war_choice::no_war()),
         "before the player's country fights, a chosen country gets the same words: only the player's wars are recorded"
     );
     assert!(NO_WAR.contains("player's country") && !NO_WAR.contains("broken out"), "no war of the player's country is all the recording can say, never that no war broke out anywhere: {NO_WAR}");

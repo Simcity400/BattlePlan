@@ -360,7 +360,7 @@ fn aux_read(seat: Option<Seat<'_>>, aux: Option<&Aux<'_>>) -> AuxRead {
             if let Some(tid) = chars.number(cfields[1], row).and_then(|v| u32::try_from(v).ok()).filter(|&v| v != 0) {
                 let (lex, lfield) = aux.tokens;
                 if !lex.complete() {
-                    read.tokens_refusal = Some(lex.refused("Advisor names are"));
+                    read.tokens_refusal = Some((lex.refused("Advisor names are")).to_string());
                 } else if let Some(lrow) = lex.find(u128::from(tid))
                     && let Ok(Some(literal)) = utf8_nonempty(lex.text(lfield, lrow))
                 {
@@ -631,10 +631,10 @@ impl Book {
 
     fn refusal(ideas: &In<'_>, advisors: &In<'_>) -> Option<String> {
         if !ideas.complete() {
-            return Some(ideas.refused("Ideas are"));
+            return Some((ideas.refused("Ideas are")).to_string());
         }
         if !advisors.complete() {
-            return Some(advisors.refused("Hired advisors are"));
+            return Some((advisors.refused("Hired advisors are")).to_string());
         }
         None
     }
@@ -1049,7 +1049,7 @@ fn columns(descriptor: &Descriptor) -> Vec<Column> {
 
 fn country_ctx(appearance: &In<'_>, fields: [usize; 3], id: u32, slot: u32, tag: &str) -> CountryCtx {
     let app = if !appearance.complete() {
-        Err(appearance.refusal())
+        Err(appearance.refusal().to_string())
     } else if let Some(row) = appearance.find(u128::from(id)) {
         let cosmetic = utf8_nonempty(appearance.text(fields[0], row)).ok().flatten().unwrap_or_default().to_owned();
         let name_tag = utf8_nonempty(appearance.text(fields[1], row)).ok().flatten().unwrap_or_default().to_owned();
@@ -1539,7 +1539,8 @@ impl IdeaTable {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.mode == Mode::Names {
             return;
         }
@@ -1549,9 +1550,9 @@ impl IdeaTable {
         self.shown_held.clear();
         self.rows.clear();
         self.shown_held.populate(Population::default());
-        self.shown_held.refuse(Some(Arc::from(why.as_str())));
+        self.shown_held.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
         self.opening = true;
-        self.refused = Some(why);
+        self.refused = Some(why.to_string());
         self.records.dirty.insert(HEADER);
     }
 
@@ -1812,7 +1813,7 @@ impl Fold for IdeaTable {
         let appearance = at.input(APPEARANCE_IN);
         let characters = at.input(CHARACTERS_IN);
         let tokens = at.input(LEXICAL_IN);
-        let aux_now = [&appearance, &characters, &tokens].map(|table| (!table.complete()).then(|| table.refusal()));
+        let aux_now = [&appearance, &characters, &tokens].map(|table| (!table.complete()).then(|| table.refusal().to_string()));
         if appearance.whole || aux_now[0] != self.aux_ready[0] {
             changed.all = true;
         } else {
@@ -2119,7 +2120,7 @@ impl Fold for IdeaCategoriesFold {
                 if row_id == 0
                     && let Some(why) = cats.gap
                 {
-                    self.shown.refuse(Some(Arc::from(why)));
+                    self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
                     return;
                 }
                 let refused = cats.gap.as_deref().map(reason);
@@ -2128,7 +2129,7 @@ impl Fold for IdeaCategoriesFold {
             Err(why) => {
                 self.shown.clear();
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(why)));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             }
         }
     }
@@ -2137,7 +2138,7 @@ impl Fold for IdeaCategoriesFold {
         self.shown.clear();
         self.populated = false;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

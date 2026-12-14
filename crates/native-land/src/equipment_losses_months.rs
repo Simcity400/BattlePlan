@@ -307,7 +307,7 @@ fn resolve_type_part(
     }
     let archetype = || -> Result<String, String> {
         if !variants.complete() {
-            return Err(variants.refusal());
+            return Err(variants.refusal().to_string());
         }
         let token = variants
             .find(u128::from(variant))
@@ -353,7 +353,8 @@ impl EquipmentMonths {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.armies.clear();
         self.headers.rows.clear();
         self.listed.clear();

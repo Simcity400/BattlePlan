@@ -277,7 +277,7 @@ pub const FEEDS: &[Feed] = &[Feed::Day, Feed::Cards];
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
     pub message: Arc<str>,
-    pub why: Option<Arc<str>>,
+    pub why: Option<widget_data::body::Why>,
     pub unavailable: bool,
 }
 
@@ -1136,7 +1136,7 @@ impl TableModel {
         if empty.is_some_and(|e| e.unavailable) {
             return Some(widget_data::Body::NotApplicable { reason: empty.map_or_else(String::new, |e| e.message.to_string()) });
         }
-        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), why: empty.and_then(|e| e.why.as_deref()).map(str::to_owned) } })
+        Some(widget_data::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), why: empty.and_then(|e| e.why.clone()) } })
     }
 }
 
@@ -1417,12 +1417,12 @@ impl Codec for Gap {
 impl Codec for Empty {
     fn encode(&self, w: &mut Writer) {
         w.str(&self.message);
-        opt_str(w, &self.why);
+        w.opt(&self.why, |w, why| why.encode(w));
         w.bool(self.unavailable);
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Empty { message: r.str()?, why: read_opt_str(r)?, unavailable: r.bool()? })
+        Ok(Empty { message: r.str()?, why: r.opt(widget_data::body::Why::decode)?, unavailable: r.bool()? })
     }
 }
 

@@ -139,7 +139,8 @@ impl AutonomyLevels {
         linked.or_else(|| holding.slots_of_id(id).find(|&s| holding.held(s)))
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -147,8 +148,8 @@ impl AutonomyLevels {
         self.keys.clear();
         self.next_expiry = None;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn read_subject(&self, input: &fold::In<'_>, slot: u32) -> Option<SubjectSpec> {
@@ -235,7 +236,7 @@ impl AutonomyLevels {
             let why = autonomy_in.refusal();
             let changed = self.autonomy_refusal.as_deref() != Some(why.as_str()) || !self.autonomy.is_empty();
             self.autonomy.clear();
-            self.autonomy_refusal = Some(why);
+            self.autonomy_refusal = Some(why.to_string());
             return changed;
         }
         if autonomy_in.whole || self.autonomy_refusal.is_some() {
@@ -310,10 +311,10 @@ impl Fold for AutonomyLevels {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let holding = held.holding();
-        let holding_refused_changed = self.seen_holding_refused.as_deref() != holding.refused();
+        let holding_refused_changed = self.seen_holding_refused.as_deref() != holding.refused().map(|why| why.as_str());
         let holders_changed = holding.version() != self.seen_holding || held.whole() || holding_refused_changed;
         self.seen_holding = holding.version();
-        self.seen_holding_refused = holding.refused().map(str::to_owned);
+        self.seen_holding_refused = holding.refused().cloned().map(String::from);
 
         let links_changed = self.update_links(&at.input(2));
         let subjects_in = at.input(3);
@@ -381,7 +382,7 @@ impl Fold for AutonomyLevels {
         }
         self.keys = next_keys;
         self.next_expiry = next_expiry;
-        let pop_refused = holding_refused.map(reason).or_else(|| holding.unresolved().map(|w| reason(&w)));
+        let pop_refused = holding_refused.map(|why| reason(why.as_str())).or_else(|| holding.unresolved().map(|w| reason(&w)));
         self.shown.populate(Population { refused: pop_refused, unplaced, breakdown: None });
     }
 

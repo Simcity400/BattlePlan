@@ -2088,7 +2088,7 @@ impl Stream for FeedLog {
             self.look.update_parties(parties);
         }
         let events = at.input(OWN);
-        let why = self.holding.refused().map(str::to_owned).or_else(|| (!events.complete()).then(|| events.refused("Events are")));
+        let why = self.holding.refused().cloned().or_else(|| (!events.complete()).then(|| events.refused("Events are")));
         if let Some(why) = why {
             self.darken(at.hour, Dark::Blind(Arc::from(why)));
             self.settle();

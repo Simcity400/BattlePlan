@@ -191,7 +191,7 @@ pub struct TimelineSpec {
     pub gaps: Vec<Gap>,
     pub legend: Vec<Entry>,
     pub empty: Text,
-    pub why: Option<Arc<str>>,
+    pub why: Option<widget_data::body::Why>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub plated: bool,
@@ -923,8 +923,8 @@ impl TimelineBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, label: Text, why: &str) -> &mut Self {
-        self.spec.why = Some(Arc::from(why));
+    pub fn empty_because(&mut self, label: Text, why: impl Into<widget_data::body::Why>) -> &mut Self {
+        self.spec.why = Some(why.into());
         self.empty(label)
     }
 
@@ -1079,7 +1079,7 @@ impl Codec for TimelineSpec {
         w.list(&self.gaps, |w, g| g.encode(w));
         w.list(&self.legend, |w, e| e.encode(w));
         w.str(self.empty.as_str());
-        w.opt(&self.why, |w, y| w.str(y));
+        w.opt(&self.why, |w, y| y.encode(w));
         self.placed.encode(w);
         w.list(&self.hidden, |w, id| w.str(id));
         w.bool(self.plated);
@@ -1092,7 +1092,7 @@ impl Codec for TimelineSpec {
         let gaps = r.list(Gap::decode)?;
         let legend = r.list(Entry::decode)?;
         let empty = Text::new(r.str()?).map_err(|_| CodecError::BadText)?;
-        let why = r.opt(Reader::str)?;
+        let why = r.opt(widget_data::body::Why::decode)?;
         let placed = widget_data::legend_at::LegendAt::decode(r)?;
         let hidden = r.list(Reader::str)?;
         let plated = r.bool()?;

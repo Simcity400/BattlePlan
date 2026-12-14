@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use dataset::banked::Banked;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
@@ -174,7 +173,7 @@ impl Measure {
             if flipped {
                 self.mark_all(holding, dirty);
                 self.values.clear();
-                self.refusal = Some(why);
+                self.refusal = Some(why.to_string());
             }
             return flipped;
         }
@@ -305,14 +304,15 @@ fn value_of(r: &mut Reader<'_>) -> Result<Option<i64>, CodecError> {
 }
 
 impl Scoreboard {
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn scalars(&self) -> Vec<u8> {
@@ -372,8 +372,8 @@ impl Fold for Scoreboard {
         let produced = at.input(self.measures[PRODUCED_AT].source.input);
         self.bank_produced(&produced, recovering || produced.whole || produced.moved);
         let listing = &self.measures[..LISTING];
-        let why = holding.refused().map(str::to_owned).or_else(|| {
-            listing.iter().all(|m| m.refusal.is_some()).then(|| "No scoreboard measure is known at this hour".to_owned())
+        let why = holding.refused().cloned().or_else(|| {
+            (listing.iter().all(|m| m.refusal.is_some()).then(|| "No scoreboard measure is known at this hour".to_owned())).map(widget_data::missing::Missing::from)
         });
         if let Some(why) = why {
             self.refuse(why);

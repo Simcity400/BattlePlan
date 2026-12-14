@@ -103,7 +103,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             let unavailable = spec.empty.as_ref().is_some_and(|e| e.unavailable);
             let said = match l.panes.iter().find_map(|p| p.nothing.as_ref()) {
                 Some(topped) => Nothing::of(Some(topped), true),
-                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), why: spec.empty.as_ref().filter(|_| !unavailable).and_then(|e| e.why.as_deref()), pick: None, ranked: !unavailable && !model.is_empty() },
+                None => Nothing { said: spec.empty.as_ref().filter(|_| !unavailable).map(|e| &*e.message), why: spec.empty.as_ref().filter(|_| !unavailable).and_then(|e| e.why.as_ref()), pick: None, ranked: !unavailable && !model.is_empty() },
             };
             nothing("table", model.hour, &said, l.body, cx, out);
             return;

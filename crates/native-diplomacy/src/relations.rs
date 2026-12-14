@@ -1,5 +1,4 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
@@ -127,7 +126,8 @@ impl Relations {
         linked.or_else(|| holding.slots_of_id(id).find(|&s| holding.held(s)))
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
@@ -142,8 +142,8 @@ impl Relations {
         self.last_unresolved = None;
         self.emitted_pairs.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn update_links(&mut self, links_in: &fold::In<'_>) -> bool {
@@ -217,7 +217,7 @@ impl Relations {
             let why = reads_in.refusal();
             let changed = self.slice_refusal.as_deref() != Some(why.as_str()) || !self.slice_owners.is_empty();
             self.slice_owners.clear();
-            self.slice_refusal = Some(why);
+            self.slice_refusal = Some(why.to_string());
             return (changed, Vec::new());
         }
         if reads_in.whole || self.slice_refusal.is_some() {
@@ -482,7 +482,7 @@ impl Fold for Relations {
 
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!opinions_in.complete()).then(|| opinions_in.refused("Diplomatic opinions are")));
         if let Some(why) = why {
             self.refuse(why);

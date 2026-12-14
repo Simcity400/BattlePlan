@@ -621,7 +621,8 @@ impl CasualtyTotals {
         })
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.lives.dark();
         self.gapped = true;
         if self.refused.as_deref() == Some(why.as_str()) {
@@ -630,8 +631,8 @@ impl CasualtyTotals {
         self.shown.clear();
         self.emitted.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn carry_unknown(&mut self) {
@@ -725,7 +726,7 @@ impl Fold for CasualtyTotals {
         let reload = input.whole || input.moved || recovering;
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!lifetimes.complete()).then(|| lifetimes.refused("Casualties are")))
             .or_else(|| (!input.complete()).then(|| input.refused("Casualties are")));
         if let Some(why) = why {

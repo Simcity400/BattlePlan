@@ -82,7 +82,7 @@ fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], through: i32,
 
 fn faction_labels(beside: &Beside<'_>) -> (Labels, BTreeMap<u64, Vec<(i32, TextValue)>>, Option<Arc<str>>) {
     match beside.of(&FACTION_NAMES) {
-        Some(Side::Read(names)) => (Labels::read(names), name_runs(names), names.missing.clone()),
+        Some(Side::Read(names)) => (Labels::read(names), name_runs(names), names.missing.as_ref().map(Arc::from)),
         Some(Side::Without(why)) => (
             Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
             BTreeMap::new(),

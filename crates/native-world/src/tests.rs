@@ -501,7 +501,7 @@ fn nuclear_arsenal_race_projects_from_baked_series_and_countries_labels() {
     let pop = dataset::rows::population(&zeros);
     let sides = [views::Side::Read(Arc::new(baked_countries[&10].clone())), views::Side::Read(Arc::new(types[&10].clone()))];
     let none = race(&view.options(top()).unwrap(), &zeros, &pop, &views::Beside::new(view.beside(), &sides), 10).unwrap();
-    assert_eq!((none.rows.len(), none.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)))), (0, Some(("No Nuclear Weapons".to_owned(), Some(format!("Every Country \u{b7} {}", widget_data::date::format_day(10)))))), "a race no country holds a place names what it counts, and its quiet line gives the scope and date instead of saying it again");
+    assert_eq!((none.rows.len(), none.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string)))), (0, Some(("No Nuclear Weapons".to_owned(), Some(format!("Every Country \u{b7} {}", widget_data::date::format_day(10)))))), "a race no country holds a place names what it counts, and its quiet line gives the scope and date instead of saying it again");
 }
 
 fn part_of(state: &State, part: Option<&str>) -> Option<(String, Cell, Cell)> {

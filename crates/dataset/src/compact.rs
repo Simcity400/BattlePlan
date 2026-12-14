@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use engine_allocation::zstd::{Compressor, Decompressor, Holder};
 
@@ -60,6 +59,7 @@ pub(crate) fn zstd_decompress_block(stored: &[u8], raw_len: usize) -> Vec<u8> {
 }
 
 use widget_data::model::{Cell, Codec, Column, Paint, Reader, RowKey, Table, Writer};
+use widget_data::missing::Missing;
 use widget_data::{Fixed, Value};
 
 use crate::rows::Population;
@@ -378,7 +378,7 @@ impl RowBlock {
 
 pub(crate) struct CompactStore {
     pub(crate) columns: Vec<Column>,
-    pub(crate) missing: Option<Arc<str>>,
+    pub(crate) missing: Option<Missing>,
     pub(crate) population: Population,
     blocks: Vec<RowBlock>,
     block_starts: Vec<u32>,
@@ -941,7 +941,7 @@ impl CompactStore {
         let mut total = size_of::<Self>()
             + self.columns.capacity().saturating_mul(size_of::<Column>())
             + self.columns.iter().map(|c| c.key.len().saturating_add(c.label.len())).sum::<usize>()
-            + self.missing.as_deref().map_or(0, str::len)
+            + self.missing.as_ref().map_or(0, Missing::memory_bytes)
             + self.population.memory_bytes()
             + self.blocks.capacity().saturating_mul(size_of::<RowBlock>())
             + self.block_starts.capacity().saturating_mul(size_of::<u32>())
@@ -1033,7 +1033,7 @@ impl<'a> ShownView<'a> {
         }
     }
 
-    pub fn missing(&self) -> Option<&'a Arc<str>> {
+    pub fn missing(&self) -> Option<&'a Missing> {
         match self.inner {
             ShownViewInner::Full(s) => s.missing.as_ref(),
             ShownViewInner::Compact(c) => c.missing.as_ref(),

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
@@ -169,15 +168,16 @@ impl CoverageFold {
         linked.or_else(|| holding.slots_of_id(raw).find(|&s| holding.held(s)))
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn update_links(&mut self, links_in: &In<'_>) -> bool {
@@ -236,9 +236,9 @@ impl CoverageFold {
         } else {
             let why = input.refusal();
             if input.in_part() {
-                ReadKind::Truncated(why)
+                ReadKind::Truncated(why.to_string())
             } else {
-                ReadKind::Missing(why)
+                ReadKind::Missing(why.to_string())
             }
         };
         if matches!(next_kind, ReadKind::Missing(_)) {
@@ -367,7 +367,7 @@ impl Fold for CoverageFold {
         self.seen_holding = u64::MAX;
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = Some(why.to_owned());
     }
 

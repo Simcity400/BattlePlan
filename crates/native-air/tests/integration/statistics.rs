@@ -214,7 +214,7 @@ fn statistics_view_draws_butterfly_bars_with_localised_headers_ratios_and_refusa
     let quiet_model = statistics_view::project(&quiet, &by_hour[&0], &Population::default(), &beside, 0).unwrap();
     assert_eq!(quiet_model.rows.len(), 0, "regions where every statistic is zero draw no rows of zeros");
     assert_eq!(
-        quiet_model.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))),
+        quiet_model.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string))),
         Some((statistics_view::NO_AIR_ACTIVITY.to_owned(), Some("Calmark".to_owned()))),
         "they say once that there was no air activity, scoped to the chosen country"
     );

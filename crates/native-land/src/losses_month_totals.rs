@@ -742,7 +742,7 @@ impl Carried {
         if self.refused {
             self.since = None;
         }
-        self.shown.refuse(why.map(Arc::from));
+        self.shown.refuse(why.map(widget_data::missing::Missing::from));
     }
 
     fn build_row(
@@ -1108,7 +1108,8 @@ impl MonthTotals {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.armies.clear();
         self.manpower.rows.clear();
         self.undated = 0;

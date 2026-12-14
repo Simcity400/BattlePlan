@@ -279,14 +279,15 @@ impl TerritoryRegions {
         resolved
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.regions.clear();
         self.totals = None;
         self.shown.clear();
         self.emitted.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
-        self.refusal = Some(why.to_owned());
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
+        self.refusal = Some(why.to_owned().to_string());
     }
 
     fn rebuild(&mut self, held: &Holders) {
@@ -514,7 +515,7 @@ impl Fold for TerritoryRegions {
         }
 
         let was_refused = self.refusal.is_some();
-        let names = HolderNames { blind: holding.refused().map(str::to_owned), unknown: holding.unresolved().map(|why| format!("{TAGS_UNKNOWN}: {why}")) };
+        let names = HolderNames { blind: holding.refused().cloned().map(String::from), unknown: holding.unresolved().map(|why| format!("{TAGS_UNKNOWN}: {why}")) };
         let mut changed = was_refused || held.renamed() || holding.version() != self.seen || names != self.holder_names;
         self.seen = holding.version();
         self.holder_names = names;

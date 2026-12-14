@@ -81,7 +81,7 @@ pub fn clock_table(_: &Options, state: &State, population: &Population, beside: 
             Some(why) => {
                 let seen = Value::partial(widget_data::Fixed::ZERO, reason(why), widget_data::Bound::AtLeast);
                 let said = widget_data::body::nothing(EMPTY, [&seen]);
-                t.empty(said.label(), said.why())
+                t.empty(said.label(), said.why().map(|why| why.as_str()))
             }
         };
     }

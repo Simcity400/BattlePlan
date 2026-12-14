@@ -194,7 +194,7 @@ impl MinesFold {
         }
         self.active_regions.clear();
         self.refused = refusal.is_some();
-        self.shown.refuse(refusal);
+        self.shown.refuse(refusal.map(widget_data::missing::Missing::from));
     }
 
     fn sync_mines(&mut self, mines: &In<'_>, rebuild: bool) {

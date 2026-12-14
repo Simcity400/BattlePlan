@@ -258,7 +258,7 @@ fn bombing_damage_view_projects_butterfly_ranked_by_the_chosen_side_without_rati
         }
         let state = State::new(table);
         let model = project(&followed, &state, &dataset::rows::population(&state), &Beside::NONE, 0).unwrap();
-        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned))))
+        (bar_keys(&model).len(), model.spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string))))
     };
     assert_eq!(nothing(Value::Zero), (0, Some(("No Country Above Zero".to_owned(), None))), "with no country holding a place, the followed one included, the top says so rather than listing a lone zero");
     assert_eq!(

@@ -404,7 +404,7 @@ impl Fold for Totals {
         if let Some(why) = at.try_holders().and_then(|h| h.holding().refused()) {
             let why = why.to_owned();
             let ids = self.lower_all(at.hour, &why);
-            self.refused = Some(why);
+            self.refused = Some(why.to_string());
             if std::mem::take(&mut self.rebuilding) {
                 self.emit();
             } else if !ids.is_empty() {

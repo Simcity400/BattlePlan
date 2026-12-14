@@ -27,7 +27,7 @@ pub struct Lit {
 
 pub struct Nothing<'a> {
     pub said: Option<&'a str>,
-    pub why: Option<&'a str>,
+    pub why: Option<&'a crate::body::Why>,
     pub pick: Option<&'a crate::body::Pick>,
     pub ranked: bool,
 }
@@ -38,11 +38,10 @@ impl<'a> Nothing<'a> {
     }
 }
 
-pub fn with_day(why: Option<&str>, hour: i32) -> String {
+pub fn with_day(why: Option<&crate::body::Why>, hour: i32) -> String {
     let day = crate::date::format_day(hour);
     match why {
-        Some(why) if why.contains(&day) => why.to_owned(),
-        Some(why) => format!("{} \u{b7} {day}", why.trim_end().trim_end_matches('.')),
+        Some(why) => why.on(&day),
         None => day,
     }
 }
@@ -50,7 +49,7 @@ pub fn with_day(why: Option<&str>, hour: i32) -> String {
 pub fn dated(body: &Body, text: StateText, hour: Option<i32>, page: bool) -> StateText {
     let telling = matches!(body, Body::Empty { .. } | Body::Blocked { .. } | Body::NotApplicable { .. } | Body::Choose { .. } | Body::NotRecorded { span: None, .. });
     match hour.filter(|_| page && telling && text.title.is_some()) {
-        Some(hour) => StateText { why: Some(with_day(text.why.as_deref(), hour)), ..text },
+        Some(hour) => StateText { why: Some(with_day(body.why().filter(|_| text.why.is_some()), hour)), ..text },
         None => text,
     }
 }
@@ -59,13 +58,13 @@ pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<
     out.clock(hour);
     let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN });
     let page = crate::natural::page(&cx.styles.frame, (body.width(), body.height()));
-    let why = if page { Some(with_day(said.why, hour)) } else { said.why.map(str::to_owned) };
+    let why = if page { Some(with_day(said.why, hour)) } else { said.why.map(ToString::to_string) };
     let actions: Vec<Action> = said.pick.cloned().map(Action::Pick).into_iter().collect();
     let mut content = std::hash::DefaultHasher::new();
     let finish = |h: &std::hash::DefaultHasher| std::hash::Hasher::finish(h);
     (family, message, &why, &actions, [body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);
     out.group(Key::of((family, "nothing")), Stamp::of(finish(&content)), |out| {
-        let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()), why: why.clone() } };
+        let state = Body::Empty { reason: crate::body::EmptyReason::Nothing { message: Some(message.to_owned()), why: why.clone().map(crate::body::Why::dated) } };
         let text = StateText { title: Some(message.to_owned()), why, actions, ..StateText::default() };
         marks(&state, &text, body, cx, out);
     });
@@ -339,7 +338,7 @@ fn failure_icon<T: Hash + Clone>(d: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::{Ask, Block};
+    use crate::body::{Ask, Block, Why};
 
     fn subject() -> crate::body::Subject {
         crate::body::Subject { subject: "wars".into(), things: "wars".into(), loading_label: None, pinned: false }
@@ -349,12 +348,14 @@ mod tests {
     fn a_page_sized_state_sentence_names_the_date_it_is_shown_at_once() {
         let hour = 52_000;
         let day = crate::date::format_day(hour);
-        let no_war = Body::Blocked { block: Block::NotHere, ask: Ask::titled("No War").because("United Kingdom has fought in no war up to this hour.") };
+        let no_war = Body::Blocked { block: Block::NotHere, ask: Ask::titled("No War").because(Why::sentence("United Kingdom has fought in no war up to this hour")) };
         let text = no_war.text(&subject());
-        assert_eq!(dated(&no_war, text.clone(), Some(hour), true).why, Some(format!("United Kingdom has fought in no war up to this hour \u{b7} {day}")), "an expanded state sentence ends with the date it holds at");
+        assert_eq!(text.why.as_deref(), Some("United Kingdom has fought in no war up to this hour."), "a sentence alone ends with its full stop");
+        assert_eq!(dated(&no_war, text.clone(), Some(hour), true).why, Some(format!("United Kingdom has fought in no war up to this hour \u{b7} {day}")), "an expanded state sentence ends with the date it holds at, in place of its stop");
         assert_eq!(dated(&no_war, text.clone(), Some(hour), false).why, text.why, "a tile keeps its sentence as it was");
         assert_eq!(dated(&no_war, text.clone(), None, true).why, text.why, "with no hour known it says nothing of one");
-        assert_eq!(with_day(Some(&format!("Every Country \u{b7} {day}")), hour), format!("Every Country \u{b7} {day}"), "a scope that already says the date keeps it once");
+        assert_eq!(with_day(Some(&Why::dated(format!("Every Country \u{b7} {day}"))), hour), format!("Every Country \u{b7} {day}"), "a scope its view dated at the hour shown keeps the date once");
+        assert_eq!(with_day(Some(&Why::phrase(format!("Ended {day}."))), hour), format!("Ended {day}. \u{b7} {day}"), "what a reason says is never read: only its type says it is dated or ends a sentence");
         assert_eq!(with_day(None, hour), day, "a state with no sentence takes the date alone");
         let failed = Body::Failed { failure: crate::body::Failure { reason: Some("Disk".into()), detail: String::new() }, retry: crate::body::Retry::Render };
         assert_eq!(dated(&failed, failed.text(&subject()), Some(hour), true).why, failed.text(&subject()).why, "a failure is not dated");

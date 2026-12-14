@@ -2044,13 +2044,13 @@ impl Feed {
     fn war_rows(&mut self, wars: &In<'_>, countries: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         let (wars_ok, countries_ok, links_ok) = (wars.complete(), countries.complete(), links.complete());
         if !wars_ok {
-            dark.push(wars.refused("War relations are"));
+            dark.push((wars.refused("War relations are")).to_string());
         }
         if !countries_ok {
-            dark.push(countries.refused("Countries are"));
+            dark.push((countries.refused("Countries are")).to_string());
         }
         if !links_ok {
-            dark.push(links.refused("Countries are"));
+            dark.push((links.refused("Countries are")).to_string());
         }
         if wars_ok && links_ok {
             let scan = if (wars.whole && !wars.resumed) || !self.war_starts_synced || wars.moved || links.moved { wars.rows() } else { wars.touched() };
@@ -2205,7 +2205,7 @@ impl Feed {
     fn capitulation_rows(&mut self, caps: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         if !caps.complete() {
             self.caps_synced = false;
-            dark.push(caps.refused("Capitulations are"));
+            dark.push((caps.refused("Capitulations are")).to_string());
             return;
         }
         if !links.complete() {
@@ -2238,10 +2238,10 @@ impl Feed {
     fn faction_rows(&mut self, factions: &In<'_>, members: &In<'_>, links: &In<'_>, tokens: &In<'_>, holders_changed: bool, at_hour: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         let (factions_ok, members_ok) = (factions.complete(), members.complete());
         if !factions_ok {
-            dark.push(factions.refused("Factions are"));
+            dark.push((factions.refused("Factions are")).to_string());
         }
         if !members_ok {
-            dark.push(members.refused("Faction members are"));
+            dark.push((members.refused("Faction members are")).to_string());
         }
         if !factions_ok || !members_ok {
             self.prev_factions = None;
@@ -2332,7 +2332,7 @@ impl Feed {
     fn subject_rows(&mut self, subjects_in: &In<'_>, links: &In<'_>, at_hour: i32, first: i32, born: &mut Vec<BornEntry>, dark: &mut Vec<String>) {
         if !subjects_in.complete() {
             self.subjects_synced = false;
-            dark.push(subjects_in.refused("Subject relations are"));
+            dark.push((subjects_in.refused("Subject relations are")).to_string());
             return;
         }
         let scan = if (subjects_in.whole && !subjects_in.resumed) || !self.subjects_synced || subjects_in.moved || links.moved { subjects_in.rows() } else { subjects_in.touched() };
@@ -2419,7 +2419,7 @@ impl Feed {
             self.history_synced = true;
         } else {
             self.history_synced = false;
-            dark.push(history.refused("Special project history is"));
+            dark.push((history.refused("Special project history is")).to_string());
         }
 
         if projects.complete() {
@@ -2452,12 +2452,12 @@ impl Feed {
             self.projects_synced = true;
         } else {
             self.projects_synced = false;
-            dark.push(projects.refused("Special projects are"));
+            dark.push((projects.refused("Special projects are")).to_string());
         }
 
         if !slices.complete() {
             self.slices_synced = false;
-            dark.push(slices.refused("Special projects are"));
+            dark.push((slices.refused("Special projects are")).to_string());
             return;
         }
         let scan_all = (slices.whole && !slices.resumed) || !self.slices_synced || history_recovered;
@@ -2656,12 +2656,12 @@ impl Stream for Feed {
         if events.complete() {
             self.feed_rows(&events, &appearance, &parties, &history, at.hour, first, &mut born, &mut amended, &mut dark);
         } else {
-            dark.push(events.refused("Events are"));
+            dark.push((events.refused("Events are")).to_string());
         }
         if strikes.complete() {
             self.strike_rows(&strikes, &tokens, at.hour, &mut born);
         } else {
-            dark.push(strikes.refused("Nuclear strikes are"));
+            dark.push((strikes.refused("Nuclear strikes are")).to_string());
         }
         self.war_rows(&wars, &countries, &links, at.hour, first, &mut born, &mut dark);
         self.capitulation_rows(&caps, &links, at.hour, first, &mut born, &mut dark);

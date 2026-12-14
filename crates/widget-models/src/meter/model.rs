@@ -444,7 +444,7 @@ impl MeterBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, label: &str, why: &str) -> &mut Self {
+    pub fn empty_because(&mut self, label: &str, why: impl Into<widget_data::body::Why>) -> &mut Self {
         self.spec.empty = Some(widget_data::body::Empty::because(label, why));
         self
     }
@@ -597,7 +597,7 @@ impl Codec for MeterSpec {
         w.bool(self.ends);
         w.opt(&self.empty, |w, e| {
             w.str(e.label());
-            w.opt(&e.why(), |w, why| w.str(why));
+            w.opt(&e.why(), |w, why| why.encode(w));
         });
     }
 
@@ -605,8 +605,8 @@ impl Codec for MeterSpec {
         let (figure, media, height, ends) = (pick(FIGURES, r)?, pick(MEDIA, r)?, pick(HEIGHTS, r)?, r.bool()?);
         let empty = r.opt(|r| {
             let label = r.str()?;
-            Ok(match r.opt(Reader::str)? {
-                Some(why) => widget_data::body::Empty::because(&label, &why),
+            Ok(match r.opt(widget_data::body::Why::decode)? {
+                Some(why) => widget_data::body::Empty::because(&label, why),
                 None => widget_data::body::Empty::new(&label),
             })
         })?;

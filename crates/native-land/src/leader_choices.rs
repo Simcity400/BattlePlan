@@ -130,7 +130,7 @@ pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>
             best = Some((candidate, key));
         }
     }
-    Ok(best.map_or_else(|| Followed::Absent(NO_COMMANDER.to_owned()), |(_, key)| Followed::Row(key.to_owned())))
+    Ok(best.map_or_else(|| Followed::Absent(widget_data::body::Why::phrase(NO_COMMANDER)), |(_, key)| Followed::Row(key.to_owned())))
 }
 
 fn integer(n: i64) -> Value {
@@ -439,10 +439,11 @@ impl LeaderChoices {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -485,7 +486,7 @@ impl Fold for LeaderChoices {
         for (_, key) in battles.touched().into_iter().chain(battles.deleted().iter().copied()) {
             dirty.insert(key as u64);
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
+        let why = holding.refused().cloned().or_else(|| (!leaders.complete()).then(|| leaders.refused("Commanders are")));
         if let Some(why) = why {
             if !self.refused || leaders.moved || holders.moved {
                 self.refuse(&why);

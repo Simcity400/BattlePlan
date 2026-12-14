@@ -296,7 +296,8 @@ fn quality(quality: Quality) -> &'static str {
 fn notes(state: &State, reasons: &mut Reasons) -> Map<String, Value> {
     let mut notes = Map::new();
     if let Some(missing) = &state.missing {
-        notes.insert("missing".into(), envelope::cell(CellState::NotRecorded, None, reasons.index(missing)));
+        let held = if missing.in_part() { CellState::Partial } else { CellState::NotRecorded };
+        notes.insert("missing".into(), envelope::cell(held, None, reasons.index(missing)));
     }
     let population = &state.population;
     if let Some(why) = &population.refused {

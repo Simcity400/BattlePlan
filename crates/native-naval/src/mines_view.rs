@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(picked.rows.cell(0, whole_col), &Cell::Value(Value::Zero), "an idle chosen region holds a known zero");
         assert_eq!(picked.rows.cell(0, picked.rows.column(col::READOUT).unwrap()), &Cell::Text(TextValue::Known(Text::new("0 mines").unwrap())));
 
-        let said = |model: &Valid<BarsModel>| model.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)));
+        let said = |model: &Valid<BarsModel>| model.spec.0.empty.as_ref().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string)));
         let none_laid = project(&options, &State::new(Table::new(table_columns(&[1, 2]))), &Population::default(), &beside, 10).unwrap();
         assert_eq!(said(&none_laid), Some((NO_MINEFIELDS.to_owned(), Some(EVERY_COUNTRY.to_owned()))), "a complete reading with no mines names what there is none of and its scope, and nothing of the hour: a stamped model holds for every hour");
         let unchosen_opts = MINEFIELDS.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KQC")]))]).unwrap();

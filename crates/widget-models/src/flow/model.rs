@@ -88,7 +88,7 @@ pub struct FlowSpec {
     pub others: Arc<str>,
     pub joiner: Arc<str>,
     pub none: Arc<str>,
-    pub why: Option<Arc<str>>,
+    pub why: Option<widget_data::body::Why>,
     pub top: Option<u32>,
     pub verbs: (Arc<str>, Arc<str>),
     pub tint: Tint,
@@ -586,8 +586,8 @@ impl FlowBuilder {
         self
     }
 
-    pub fn none_because(&mut self, label: &str, why: &str) -> &mut Self {
-        self.spec.why = Some(Arc::from(why));
+    pub fn none_because(&mut self, label: &str, why: impl Into<widget_data::body::Why>) -> &mut Self {
+        self.spec.why = Some(why.into());
         self.none(label)
     }
 
@@ -737,7 +737,7 @@ impl Codec for FlowSpec {
         for s in [&self.other, &self.others, &self.joiner, &self.none] {
             w.str(s);
         }
-        w.opt(&self.why, |w, y| w.str(y));
+        w.opt(&self.why, |w, y| y.encode(w));
         w.opt(&self.top, |w, t| w.i64(i64::from(*t)));
         w.str(&self.verbs.0);
         w.str(&self.verbs.1);
@@ -757,7 +757,7 @@ impl Codec for FlowSpec {
         let others = r.str()?;
         let joiner = r.str()?;
         let none = r.str()?;
-        let why = r.opt(Reader::str)?;
+        let why = r.opt(widget_data::body::Why::decode)?;
         let top = r.opt(|r| u32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let verbs = (r.str()?, r.str()?);
         let tint = pick(TINTS, r)?;

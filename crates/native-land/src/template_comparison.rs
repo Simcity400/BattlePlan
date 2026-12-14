@@ -18,7 +18,7 @@ use crate::templates::{COUNTER, COUNTRY, FIELDED, NAME, ORDINAL, TEMPLATES};
 pub const KIND: &str = "template-comparison";
 const CHOOSE: &str = "Choose Templates";
 const NOT_READ: &str = "The division templates were not read at this hour";
-pub const NONE_FIELDED: &str = "None of this country\u{2019}s templates fields a division at this hour.";
+pub const NONE_FIELDED: &str = "None of this country\u{2019}s templates fields a division at this hour";
 const LEADING: usize = 2;
 
 static TEMPLATE_CHOICES: Choices = Choices { dataset: &TEMPLATES, key: "", label: NAME.key, art: Some(COUNTER.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Template", every: None, unset: Unset::Lead(most_fielded_of) };
@@ -51,7 +51,7 @@ pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<F
     }
     fielded.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
     if fielded.is_empty() {
-        return Ok(Followed::Absent(NONE_FIELDED.to_owned()));
+        return Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_FIELDED)));
     }
     Ok(Followed::Row(fielded.into_iter().take(LEADING).map(|(.., key)| key.to_owned()).collect()))
 }
@@ -230,7 +230,7 @@ mod tests {
             assert_eq!(most_fielded_of(tag, &rostered(), &Beside::NONE), Err(crate::templates::UNLINKED_DIVISION.to_owned()), "unknown counts prevent ranking the country's templates");
         }
         assert_eq!(most_fielded_of("KQA", &rostered(), &Beside::NONE), Ok(Followed::Row(vec!["14".to_owned(), "12".to_owned()])), "most fielded first, a tie broken by roster order, any slot of the tag");
-        assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(NONE_FIELDED.to_owned())), "a country fielding none says so rather than guessing");
+        assert_eq!(most_fielded_of("KQC", &rostered(), &Beside::NONE), Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_FIELDED))), "a country fielding none says so rather than guessing");
         let followed = DEFAULT.options([(views::common::COUNTRY.name.to_owned(), OptionValue::Country(Some("KQA".into())))]).unwrap();
         assert_eq!(DEFAULT.prompt(&followed), None, "with a country followed the body does not ask");
         let sides = [Side::Read(Arc::new(rostered())), Side::Without(Arc::from("no countries"))];

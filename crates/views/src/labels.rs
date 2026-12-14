@@ -285,7 +285,7 @@ impl Labels {
 
     pub fn read(state: &Arc<State>) -> Labels {
         if let Some(why) = &state.missing {
-            return Labels { why: Some(Arc::clone(why)), ..Labels::default() };
+            return Labels { why: Some(Arc::from(&**why)), ..Labels::default() };
         }
         if let Some(tenancy) = Tenancy::read(&state.table) {
             let mut slots: HashMap<u64, usize> = HashMap::new();

@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
@@ -225,13 +224,14 @@ impl WarContributions {
         self.active_wars.clear();
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn inputs(&self, at: &Hour<'_>) -> Result<Inputs, String> {
@@ -240,7 +240,7 @@ impl WarContributions {
         let canonical = self.reader.canonical();
         let rows = at.input(PARTICIPATION_INPUT);
         if !rows.complete() {
-            return Err(rows.refusal());
+            return Err(rows.refusal().to_string());
         }
         let n = |input: &In<'_>, column: usize, row: u32| input.number(column, row).ok_or(war_view::CELL_NOT_RECORDED);
         let p = self.participation;
@@ -271,7 +271,7 @@ impl WarContributions {
         }
         let deliveries = at.input(HISTORY_INPUT);
         if !deliveries.complete() {
-            return Err(deliveries.refusal());
+            return Err(deliveries.refusal().to_string());
         }
         let h = self.history;
         let mut histories = HashMap::new();

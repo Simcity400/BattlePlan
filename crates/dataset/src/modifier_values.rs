@@ -120,7 +120,7 @@ impl ModifierBook {
         self.features = None;
         self.refused = None;
         if !definitions.complete() {
-            self.refused = Some(definitions.refused("Modifiers are"));
+            self.refused = Some(definitions.refused("Modifiers are").to_string());
             return true;
         }
         if features.complete() {

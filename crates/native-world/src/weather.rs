@@ -213,7 +213,7 @@ impl Fold for RegionalWeather {
         if !regions.complete() {
             let why: Arc<str> = Arc::from(regions.refusal());
             self.shown.clear();
-            self.shown.refuse(Some(Arc::clone(&why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(&why)));
             self.series.dark(Dark::Blind(why));
             self.refused = true;
             return;
@@ -250,7 +250,7 @@ impl Fold for RegionalWeather {
 
     fn gap(&mut self, why: &str) {
         self.shown.clear();
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 

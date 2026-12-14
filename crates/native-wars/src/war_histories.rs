@@ -109,7 +109,7 @@ impl Book {
         let text = |row: &[Cell], column: Option<usize>| column.and_then(|c| row.get(c)).and_then(Cell::text).and_then(TextValue::text).map(|t| t.as_str().to_owned());
         let int = |row: &[Cell], column: Option<usize>| column.and_then(|c| row.get(c)).and_then(whole);
         let value = |row: &[Cell], column: Option<usize>| column.and_then(|c| row.get(c)).and_then(Cell::text).cloned();
-        let mut book = Self { wars: HashMap::new(), falls: HashMap::new(), missing: state.missing.clone() };
+        let mut book = Self { wars: HashMap::new(), falls: HashMap::new(), missing: state.missing.as_ref().map(Arc::from) };
         for row in table.rows() {
             let cells = row.cells.as_slice();
             let Some(id) = text(cells, war) else { continue };
@@ -310,7 +310,7 @@ fn empty(b: &mut TimelineBuilder, dark: bool, whole: bool) {
     let label = |text: &str| Text::new(text).expect("a fixed label");
     match (dark, whole) {
         (true, _) => b.empty_because(label(widget_data::body::STATE_NOT_RECORDED), "Wars are not recorded at this hour"),
-        (false, true) => b.empty_because(label(NO_WARS), crate::war_choice::NO_WAR),
+        (false, true) => b.empty_because(label(NO_WARS), crate::war_choice::no_war()),
         (false, false) => b.empty(label(NO_WARS)),
     };
 }

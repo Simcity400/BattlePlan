@@ -1585,7 +1585,7 @@ fn a_breakdown_shows_the_chosen_countrys_parts_and_children_and_names_a_split_no
     assert!(matches!(gamma.rows.cell(unsplit, gamma.rows.column(widget_models::breakdown::col::VALUE).unwrap()).value(), Some(Value::NotRecorded(why)) if why.as_str() == "Gamma's split was not read"));
     let off = program(&RING_VIEW.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("AAA")))), ("labels".to_owned(), OptionValue::Toggle(false))]).unwrap(), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert!(!off.spec.0.labels);
-    let empty = |tag: &str| program(&with(Some(tag)), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap().spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(str::to_owned)));
+    let empty = |tag: &str| program(&with(Some(tag)), &state, &crate::Population::default(), &crate::Beside::NONE, 9).unwrap().spec.0.empty.clone().map(|e| (e.label().to_owned(), e.why().map(ToString::to_string)));
     assert_eq!(empty("DDD"), Some((crate::breakdown::NOTHING.to_owned(), None)), "a whole recorded as zero says the view's own words for nothing");
     assert_eq!(empty("EEE"), Some(("Nothing Seen".to_owned(), Some("Spending in hours the recording missed is not counted".to_owned()))), "a lower bound of zero says what is known, with its reason, never that nothing happened");
 }
@@ -2470,7 +2470,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     assert!(mix_model.spec.0.counts && mix_model.spec.0.segment_labels, "a new mix draws stacks as long as their totals, as every mix does, with each part's share on it");
     assert!(!shared.spec.0.counts && !shared.spec.0.segment_labels, "Show As Share and Labels On Bars reach the bars");
     let manpower = widget_models::bars::project(&mix_bind(&mix_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("manpower")))]).unwrap()), &army_state.table, 5).unwrap();
-    let said = manpower.spec.0.empty.as_ref().map(|e| (e.label(), e.why()));
+    let said = manpower.spec.0.empty.as_ref().map(|e| (e.label(), e.why().map(|why| why.as_str())));
     assert_eq!((manpower.rows.len(), said), (0, Some((crate::army_size::NO_BREAKDOWN, Some(crate::army_size::no_breakdown("Fielded Manpower").as_str())))), "a measure without parts says so in a short label instead of drawing grey bars, and why beneath it");
     assert_eq!(manpower.spec.0.empty.as_ref().and_then(|e| e.pick()), Some(&crate::army_size::broken_down()), "and offers the measure that has one as its one control");
     assert_eq!(crate::unoffered(mix_view, "manpower"), Some(crate::NO_PARTS));

@@ -387,11 +387,12 @@ impl Bombing {
         }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.emitted.clear();
         self.shown.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
         self.keyed.clear();
     }
@@ -599,7 +600,7 @@ impl Fold for Bombing {
 
         let refusal = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!links.complete()).then(|| links.refused("Countries are")))
             .or_else(|| (!bombing.complete()).then(|| bombing.refused("Bombing damage is")));
         if let Some(why) = refusal {

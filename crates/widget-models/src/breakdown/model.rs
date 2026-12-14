@@ -493,7 +493,7 @@ impl BreakdownBuilder {
         self
     }
 
-    pub fn empty_because(&mut self, sentence: &str, why: &str) -> &mut Self {
+    pub fn empty_because(&mut self, sentence: &str, why: impl Into<widget_data::body::Why>) -> &mut Self {
         self.spec.empty = Some(widget_data::body::Empty::because(sentence, why));
         self
     }

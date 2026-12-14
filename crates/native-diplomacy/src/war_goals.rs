@@ -312,7 +312,7 @@ impl Hourly<'_> {
 
     fn power(&self, fields: &Fields, country: u32) -> Result<Option<i64>, String> {
         if !self.countries.complete() {
-            return Err(self.countries.refusal());
+            return Err(self.countries.refusal().to_string());
         }
         Ok(self.countries.find(u128::from(country)).and_then(|at| self.countries.number(fields.power, at)))
     }
@@ -323,15 +323,16 @@ impl WarGoals {
         Self { shown: Shown::new(table_columns()), fields: Fields::new(), names, definitions, keys: BTreeSet::new(), refused: None, seen: u64::MAX, unended: false }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.keys.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn goals(&self, rows: &In<'_>) -> Option<Vec<Goal>> {
@@ -384,7 +385,7 @@ impl WarGoals {
 
     fn wars(&self, rows: &In<'_>, holders: &Holders, links: &In<'_>) -> Result<HashSet<(u32, u32, u32)>, String> {
         if !rows.complete() {
-            return Err(rows.refused("Whether the two countries are at war is"));
+            return Err((rows.refused("Whether the two countries are at war is")).to_string());
         }
         let [first, second, retired] = self.fields.war;
         let slot = |raw: Option<i64>| id(raw).and_then(|id| holders.country_of(links, id));

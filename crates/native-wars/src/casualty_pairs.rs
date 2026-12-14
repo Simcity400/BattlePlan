@@ -148,7 +148,8 @@ impl CasualtyPairs {
         self.seen = u64::MAX;
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.lives.dark();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
@@ -156,8 +157,8 @@ impl CasualtyPairs {
         self.shown.clear();
         self.ids.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
-        self.refused = Some(why);
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
+        self.refused = Some(why.to_string());
     }
 
     fn rebuild(&mut self, holders: &Holders, hour: i32) {
@@ -285,7 +286,7 @@ impl Fold for CasualtyPairs {
         let recovering = self.refused.is_some();
         let why = holding
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!lives.complete()).then(|| lives.refused("Casualties between countries are")))
             .or_else(|| (!totals.complete()).then(|| totals.refused("Casualties between countries are")));
         if let Some(why) = why {

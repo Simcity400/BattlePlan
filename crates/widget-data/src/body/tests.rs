@@ -132,7 +132,7 @@ fn precedence_follows_the_current_interface() {
     assert_eq!(
         decide(facts),
         Body::NotApplicable {
-            reason: ABSENT_MESSAGE.into()
+            reason: "This country does not exist at this date.".into()
         }
     );
 
@@ -248,8 +248,13 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!(said.title.as_deref(), Some(super::STATE_NOT_RECORDED));
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
-    let in_part = refusal(None, &format!("Operatives are {}", crate::missing::AT_HOUR_IN_PART)).text(&plain);
+    let words = format!("Operatives are {}", crate::missing::AT_HOUR_IN_PART);
+    let unread = |missing: crate::missing::Missing| Body::NotRecorded { reason: Some(missing), span: None }.text(&plain);
+    let in_part = unread(crate::missing::Missing::part(words.as_str()));
     assert_eq!(in_part.title.as_deref(), Some(crate::missing::PART_NOT_RECORDED), "an hour read only in part says Part Not Recorded, not Not Recorded");
+    assert_eq!(in_part.why.as_deref(), Some(words.as_str()), "and gives its reason as written");
+    assert_eq!(unread(crate::missing::Missing::whole(words.as_str())).title.as_deref(), Some(super::STATE_NOT_RECORDED), "the state comes from its type, never from what the reason says");
+    assert_eq!(refusal(None, &words).text(&plain).title.as_deref(), Some(super::STATE_NOT_RECORDED), "a refusal whose words say in part is still read by its type");
     let recording = std::sync::Arc::new(unheld::Unheld::default());
     let (none, unavailable) = {
         let _entered = recording.enter();
@@ -333,9 +338,9 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     let toggle = Action::Pick(Pick::toggle("showFactories", true, "Show Factories"));
     let blocked = [
         (Blocked::Choose(Ask::titled("No Columns Chosen").offering(toggle.clone())), BodyKind::Choose, Some(toggle)),
-        (Blocked::Gone(Ask::titled("Chosen War Not Found").because("The chosen war is not in this recording at this hour.").offering(Action::Choose("Choose A War"))), BodyKind::Gone, Some(Action::Choose("Choose A War"))),
+        (Blocked::Gone(Ask::titled("Chosen War Not Found").because(Why::sentence("The chosen war is not in this recording at this hour")).offering(Action::Choose("Choose A War"))), BodyKind::Gone, Some(Action::Choose("Choose A War"))),
         (Blocked::NoMatch(Ask::titled("No Matching Battles").offering(Action::Pick(Pick::every("country", "Clear Filter")))), BodyKind::NoMatch, Some(Action::Pick(Pick::every("country", "Clear Filter")))),
-        (Blocked::NotHere(Ask::titled("No Faction").because("Not in a faction at this date.")), BodyKind::NotHere, None),
+        (Blocked::NotHere(Ask::titled("No Faction").because(Why::sentence("Not in a faction at this date"))), BodyKind::NotHere, None),
     ];
     for (refusal, kind, control) in blocked {
         let (_, ask) = refusal.ask().expect("a refusal the user can act on carries its ask");
@@ -349,8 +354,8 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!(body.reason(), ask.why.as_deref(), "the reason the agent and the hover give is the quiet line");
     }
     let missing = Blocked::not_recorded("Factories were not recorded at this hour");
-    assert_eq!(missing.recorded_reason(), Some("Factories were not recorded at this hour"), "the recording lacks something only when a view says so, with its reason");
-    assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".to_owned()), span: None });
+    assert_eq!(missing.recorded_reason().map(|why| why.as_str()), Some("Factories were not recorded at this hour"), "the recording lacks something only when a view says so, with its reason");
+    assert_eq!(missing.body(), Body::NotRecorded { reason: Some("Factories were not recorded at this hour".into()), span: None });
 
     for set in [Pick::new("rankBy", "land", "Rank By Land"), Pick::toggle("refits", true, "Count Refits"), Pick::every("country", "Clear Filter")] {
         let empty = Empty::new("One Ship Type At A Time").offering(Some(set));

@@ -131,7 +131,7 @@ impl Fold for Theatres {
                 self.shown.clear();
                 self.stale = true;
                 self.shown.populate(Population::default());
-                self.shown.refuse(Some(Arc::from(table.refused("Air theatres are"))));
+                self.shown.refuse(Some(widget_data::missing::Missing::from(table.refused("Air theatres are"))));
             }
             return;
         }
@@ -157,7 +157,7 @@ impl Fold for Theatres {
         self.shown.clear();
         self.stale = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
@@ -222,12 +222,13 @@ impl TheatreRegions {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.held.clear();
         self.stale = true;
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
     }
 
     fn pairs(&self, at: &Hour<'_>) -> Result<BTreeSet<(u64, u32)>, String> {

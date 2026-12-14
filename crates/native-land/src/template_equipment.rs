@@ -159,11 +159,12 @@ impl TemplateEquipment {
         Population { refused: (unplaced > 0).then(|| reason(UNPLACED)), unplaced, breakdown: None }
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.unplaced.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }
@@ -203,7 +204,7 @@ impl Fold for TemplateEquipment {
                 dirty.insert(key);
             }
         }
-        let why = holding.refused().map(str::to_owned).or_else(|| {
+        let why = holding.refused().cloned().or_else(|| {
             [(counts, TableId::DivisionEquipmentCounts), (by, TableId::DivisionEquipmentByTemplate)].into_iter().find(|(table, _)| !table.complete()).map(|(table, _)| table.refused("Division equipment was"))
         });
         if let Some(why) = why {

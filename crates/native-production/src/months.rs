@@ -792,12 +792,12 @@ impl Counting {
         }
         if let Some(why) = self.holding.refused() {
             let why = why.to_owned();
-            return Err(self.darken(why));
+            return Err(self.darken(why.to_string()));
         }
         for input in [TOTALS, COUNTRIES, COVERAGE] {
             let read = at.input(input);
             if !read.complete() {
-                return Err(self.darken(read.refusal()));
+                return Err(self.darken(read.refusal().to_string()));
             }
         }
         let all = self.observe(&at.input(COVERAGE), at.hour);

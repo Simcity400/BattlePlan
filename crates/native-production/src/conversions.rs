@@ -362,7 +362,7 @@ impl Conversions {
             return;
         }
         self.stale = None;
-        let unread: Option<Arc<str>> = (!sources.complete()).then(|| Arc::from(if sources.never_recorded() { SOURCES_PREDATE.to_owned() } else { sources.refusal() }));
+        let unread: Option<Arc<str>> = (!sources.complete()).then(|| Arc::from(if sources.never_recorded() { SOURCES_PREDATE.to_owned() } else { sources.refusal().to_string() }));
         let c = &self.cols;
         let mut read = Vec::new();
         let mut seen: BTreeMap<u64, Seen> = BTreeMap::new();
@@ -503,11 +503,12 @@ impl Conversions {
         self.shown.populate(Population { refused, unplaced, breakdown: None });
     }
 
-    fn refuse(&mut self, why: &str) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         self.shown.clear();
         self.designs.forget();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
         self.refused = true;
     }
 }

@@ -1173,7 +1173,7 @@ pub fn holders_of(countries: &crate::State, first: i32) -> crate::State {
     use widget_data::model::{Cell, Column, RowKey, Table};
     let mut table = Table::new(crate::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     if let Some(why) = &countries.missing {
-        return crate::State::refused(&table, std::sync::Arc::clone(why));
+        return crate::State::refused(&table, why);
     }
     let t = &countries.table;
     let cell = |row: usize, key: &str| t.column(key).map_or(Cell::Empty, |c| t.cell(row, c).clone());

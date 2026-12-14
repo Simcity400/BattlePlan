@@ -60,6 +60,7 @@ pub const ATTR_COLUMNS: u16 = 0;
 pub const ATTR_MISSING: u16 = 1;
 pub const ATTR_POPULATION: u16 = 2;
 pub const ATTR_LABELS: u16 = 3;
+pub const ATTR_IN_PART: u16 = 4;
 pub const ATTR_KEY: Key = 0;
 
 fn hashed(text: &str) -> [u8; 32] {
@@ -291,7 +292,7 @@ impl ChainWriter {
     }
 
     fn write_attrs(&self, tables: &mut FormTables<'_>, state: &ShownView<'_>, columns: Option<&Labels<'_>>, missing: bool, population: bool) {
-        let reason = state.missing().map(|why| tables.intern(why));
+        let reason = state.missing().map(|why| (tables.intern(why), why.in_part()));
         let table = tables.state(self.attrs);
         let ordinal = table.born(ATTR_KEY);
         if let Some(labels) = columns {
@@ -302,8 +303,14 @@ impl ChainWriter {
         }
         if missing {
             match reason {
-                Some(reason) => table.set(ordinal, ATTR_MISSING, FileCell::Missing(reason)),
-                None => table.set(ordinal, ATTR_MISSING, FileCell::bytes(&[])),
+                Some((reason, part)) => {
+                    table.set(ordinal, ATTR_MISSING, FileCell::Missing(reason));
+                    table.set(ordinal, ATTR_IN_PART, FileCell::number(i64::from(part)));
+                }
+                None => {
+                    table.set(ordinal, ATTR_MISSING, FileCell::bytes(&[]));
+                    table.set(ordinal, ATTR_IN_PART, FileCell::number(0));
+                }
             }
         }
         if population {

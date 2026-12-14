@@ -7,17 +7,22 @@ use widget_data::{Direction, Fixed, Format, NumberFormat, Percent, Text, TextVal
 use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
+use widget_data::body::Why;
 use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
 const NO_GOALS: &str = "No Faction Goals";
-pub const NO_FACTION: &str = "Not in a faction at this date.";
+pub const NO_FACTION: &str = "Not in a faction at this date";
 
-pub fn named_absence(why: &str, options: &views::Options, beside: &views::Beside<'_>) -> String {
+pub fn no_faction() -> Why {
+    Why::sentence(NO_FACTION)
+}
+
+pub fn named_absence(why: &Why, options: &views::Options, beside: &views::Beside<'_>) -> Why {
     let name = || options.country(views::common::COUNTRY.name).and_then(|tag| views::series::Labels::of(beside).tag_name(tag));
-    match why {
-        NO_FACTION => name().map_or_else(|| why.to_owned(), |name| format!("{name} is in no faction at this date.")),
-        _ => why.to_owned(),
+    match name().filter(|_| *why == no_faction()) {
+        Some(name) => Why::sentence(&format!("{name} is in no faction at this date")),
+        None => why.clone(),
     }
 }
 const ABSENT: &str = "The recording holds no figure for this goal at this hour.";
@@ -25,7 +30,7 @@ const MISSING: &str = "Faction goals were not recorded";
 const NO_NAME: &str = "The recording holds no name for this goal.";
 
 fn faction_of(country: &str, members: &State) -> Result<Followed<String>, String> {
-    Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(NO_FACTION.to_owned()), |member| Followed::Row(member.faction)))
+    Ok(of_country(members, country)?.map_or_else(|| Followed::Absent(no_faction()), |member| Followed::Row(member.faction)))
 }
 
 fn no_goals(hour: i32, said: &str, why: Option<&str>) -> Result<Valid<TableModel>, views::Blocked> {
@@ -222,7 +227,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
             OptionKind::Choice { choices, .. } => choices.iter().find(|(key, _)| *key == filter).map_or(filter, |(_, label)| *label),
             _ => filter,
         };
-        let ask = views::Ask::titled(NO_MATCHING_GOALS).because(&format!("Showing {} goals only.", chosen.to_lowercase()));
+        let ask = views::Ask::titled(NO_MATCHING_GOALS).because(Why::sentence(&format!("Showing {} goals only", chosen.to_lowercase())));
         return Err(views::Blocked::NoMatch(ask.offering(widget_data::body::Action::Pick(widget_data::body::Pick::new(GOALS_FILTER.name, "all", views::log::CLEAR_FILTER)))));
     }
     b.build().map_err(views::not_built)

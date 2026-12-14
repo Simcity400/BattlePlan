@@ -258,21 +258,22 @@ impl Licences {
         }
     }
 
-    fn refuse(&mut self, why: String) {
+    fn refuse(&mut self, why: impl Into<widget_data::missing::Missing>) {
+        let why: &widget_data::missing::Missing = &why.into();
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
         self.shown.clear();
         self.shown_ids.clear();
         self.shown.populate(Population::default());
-        self.shown.refuse(Some(Arc::from(why.as_str())));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(why.as_str())));
         self.designs.forget();
         self.keyed.clear();
         self.mod_licensed.clear();
         self.mod_licensed_loaded = false;
         self.raw_outputs.clear();
         self.raw_outputs_loaded = false;
-        self.refused = Some(why);
+        self.refused = Some(why.to_string());
     }
 
     fn sync_line_mods(&mut self, mods: &In<'_>) -> bool {
@@ -523,7 +524,7 @@ impl Fold for Licences {
         let why = holders
             .holding()
             .refused()
-            .map(str::to_owned)
+            .cloned()
             .or_else(|| (!records.complete()).then(|| records.refused("Licences are")))
             .or_else(|| (!links.complete()).then(|| links.refused("Which country each licence names is")));
         if let Some(why) = why {

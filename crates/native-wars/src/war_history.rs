@@ -986,7 +986,7 @@ fn text(value: &str) -> Cell {
 
 fn complete(at: &Hour<'_>, index: usize) -> Result<(), String> {
     let input = at.input(index);
-    if input.complete() { Ok(()) } else { Err(input.refusal()) }
+    if input.complete() { Ok(()) } else { Err(input.refusal().to_string()) }
 }
 
 impl WarLabels {

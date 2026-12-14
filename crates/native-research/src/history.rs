@@ -828,7 +828,7 @@ impl Fold for Technologies {
         let assignments = at.input(0);
         if !assignments.complete() {
             let why = assignments.refused("Research assignments are");
-            self.shown.refuse(Some(Arc::from(why)));
+            self.shown.refuse(Some(widget_data::missing::Missing::from(why)));
             self.refused = true;
             return;
         }
@@ -847,7 +847,7 @@ impl Fold for Technologies {
     }
 
     fn gap(&mut self, reason: &str) {
-        self.shown.refuse(Some(Arc::from(reason)));
+        self.shown.refuse(Some(widget_data::missing::Missing::from(reason)));
         self.refused = true;
     }
 

@@ -137,12 +137,12 @@ impl Reader {
 
     fn tables(&self, at: &Hour<'_>) -> Result<(), String> {
         if let Some(why) = at.holders().holding().refused() {
-            return Err(why.to_owned());
+            return Err(why.to_owned().to_string());
         }
         for index in [LINKS, RELATIONS, OWNED, FACTIONS] {
             let read = at.input(index);
             if !read.complete() {
-                return Err(read.refusal());
+                return Err(read.refusal().to_string());
             }
         }
         Ok(())
