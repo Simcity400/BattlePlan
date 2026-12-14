@@ -82,7 +82,7 @@ jobs:
 
           if (totals := line_totals()) is not None:
               added, removed = totals
-              card["footer"] = {"text": f"+{added:,} / −{removed:,}"}
+              card["footer"] = {"text": f"🟢 +{added:,}   🔴 −{removed:,}"}
 
           url = os.environ.get("DISCORD_GITHUB_FEED_WEBHOOK_URL", "")
           if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+", url):
