@@ -625,6 +625,23 @@ fn a_part_whose_split_is_not_recorded_says_so_on_its_card_rather_than_repeating_
 }
 
 #[test]
+fn a_card_leaves_out_the_share_its_row_draws_and_keeps_a_share_over_another_whole() {
+    let kit = Kit::new();
+    let p = panel(&kit, spending(10, 500, 300, 500), (640.0, 320.0));
+    let l = p.layout().unwrap();
+    let heavy = child_key("land", "heavy");
+    let drawn: Vec<String> = l.list.as_ref().unwrap().rows.iter().find(|r| r.piece == row(&heavy)).expect("a small level lists its parts' parts").marks.iter().filter_map(|m| match m {
+        crate::breakdown::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    }).collect();
+    assert!(drawn.iter().any(|t| t == "30%"), "the row draws its share of the whole: {drawn:?}");
+    let tip = crate::breakdown::tooltip(p.model().unwrap(), l, &row(&heavy)).unwrap();
+    let said: Vec<(String, String)> = tip.lines().iter().map(|r| (r.label.clone(), r.value.printed().0)).collect();
+    assert!(!said.iter().any(|(label, _)| label == crate::breakdown::facts::SHARE_OF_TOTAL), "the card does not repeat the share of the whole its row draws: {said:?}");
+    assert!(said.contains(&("Share Of Land".to_owned(), "60%".to_owned())), "and keeps its share of its parent, which no row draws: {said:?}");
+}
+
+#[test]
 fn every_view_draws_the_same_parts_and_a_ring_names_them_beside_the_dial() {
     let kit = Kit::new();
     for form in [Form::Parts, Form::Ring, Form::Mosaic] {

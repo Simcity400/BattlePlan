@@ -285,6 +285,7 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let row = model.runs.row(run)?;
             let f = facts::run(model, row)?;
             let (title, named) = f.titled(&lane);
+            let in_detail = !named && f.label.is_some() && f.label == lane.sub_name;
             let end = f.end.map_or(model.hour.saturating_add(1), |e| e.saturating_add(1));
             let anchor = Rect::new(l.x(f.start).max(l.geo.plot.0), band.y0, l.x(end).min(l.geo.plot.1).max(l.x(f.start)), band.y1);
             let mut rows = f.tip_rows(&lane, named, model.hour);
@@ -298,7 +299,13 @@ pub fn tooltip(model: &TimelineModel, l: &TimelineLayout, target: &TimelineTarge
             let tip = Tooltip::new(title, None, rows, anchor).sub(Some(f.span()));
             let tip = if named { tip.pictures(lane.flag.or(f.icon).or(lane.icon), lane.pair_flag) } else { tip.art(f.icon.cloned()) };
             Some(match l.placed(target.lane()) {
-                Some(p) => tip.beyond(&lane_seen(p)),
+                Some(p) => {
+                    let mut seen = lane_seen(p);
+                    if in_detail && drawn_whole(p).1.is_some() {
+                        seen.shows(widget_core::tooltip::Of::name(), tip.title.clone());
+                    }
+                    tip.beyond(&seen)
+                }
                 None => tip,
             })
         }

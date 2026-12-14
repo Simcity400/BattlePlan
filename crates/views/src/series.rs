@@ -659,10 +659,10 @@ pub fn scope(options: &Options, labels: &Labels) -> String {
     }
 }
 
-pub fn scope_on(options: &Options, labels: &Labels, hour: i32) -> String {
+pub fn scope_on(options: &Options, labels: &Labels, hour: i32) -> widget_data::body::Why {
     match hour {
-        crate::stamp::UNSTAMPED => scope(options, labels),
-        hour => format!("{} \u{b7} {}", scope(options, labels), widget_data::date::format_day(hour)),
+        crate::stamp::UNSTAMPED => widget_data::body::Why::phrase(scope(options, labels)),
+        hour => widget_data::body::Why::dated(format!("{} \u{b7} {}", scope(options, labels), widget_data::date::format_day(hour))),
     }
 }
 

@@ -1262,6 +1262,24 @@ fn a_flag_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
 }
 
 #[test]
+fn a_runs_card_leaves_out_the_lane_its_row_names_and_a_title_the_lanes_detail_names() {
+    let kit = Kit::new();
+    let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+    let _ = b.lane("law", text("Economy Law")).sub(text("Total Mobilization")).sub_names(text("Total Mobilization"));
+    b.run("law", "old", FIRST, Some(FIRST + 100 * DAY)).label(text("Civilian Economy"));
+    b.run("law", "now", FIRST + 101 * DAY, None).label(text("Total Mobilization"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 840.0, 300.0);
+    assert_eq!(shown_as(&d.layout, "law", "sub"), Some(Shown::Exact), "the lane draws its detail under its name");
+    let old = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("law"), run_key("law", "old"))).unwrap();
+    assert!(old.rows.iter().any(|r| r.label == crate::facts::LANE), "a run's card names its lane: {:?}", old.rows);
+    assert!(!old.lines().iter().any(|r| r.label == crate::facts::LANE), "but does not say it again when its row names the lane whole: {:?}", old.lines());
+    assert!(!old.title_seen, "a run the lane's detail does not name keeps its title");
+    let now = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("law"), run_key("law", "now"))).unwrap();
+    assert!(now.title_seen, "the run the lane's detail names is not titled again");
+}
+
+#[test]
 fn a_lanes_card_leaves_out_the_detail_its_row_already_draws() {
     let kit = Kit::new();
     let since = FIRST + 100 * DAY;

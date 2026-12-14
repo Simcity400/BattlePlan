@@ -367,7 +367,7 @@ impl RunFacts<'_> {
         let mut rows = Vec::new();
         if !named {
             let name = said(lane.name, LANE);
-            rows.push(TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) }));
+            rows.push(TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) }).about(widget_core::tooltip::Of::name()));
         }
         if let Some(l) = self.label_said().filter(|l| l.look != Look::Figure || l.reason.is_some()) {
             rows.push(TipRow::of(LABEL, &l));

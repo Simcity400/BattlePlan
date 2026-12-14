@@ -2806,7 +2806,7 @@ fn place(
             r.shows(Field::Value, f.look);
             if g.show_pair {
                 let col_w = f32::midpoint(g.pair_w - st.net_gap, 0.0);
-                for (fact, x1, field) in [(inflow, g.pair_x + col_w, Field::Inflow), (outflow, g.pair_x + g.pair_w, Field::Outflow)] {
+                for (fact, x1, field, said) in [(inflow, g.pair_x + col_w, Field::Inflow, crate::facts::INFLOW), (outflow, g.pair_x + g.pair_w, Field::Outflow, crate::facts::OUTFLOW)] {
                     let Some(pf) = fact else { continue };
                     let shown = g.figure(pf.value(), pf.format());
                     let vt = cx.shape(&shown.drawn, TypeRole::Data, None);
@@ -2814,6 +2814,9 @@ fn place(
                     let ink = if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted };
                     r.text(None, Tween::from(x0.round()), vt, ink, (x0, x1));
                     r.shows(field, shown.look);
+                    if !shown.look.is_missing() {
+                        r.said.shows(crate::facts::fact(said), shown.drawn.clone());
+                    }
                 }
             }
             r.areas.push((BarTarget::Row(key.clone()), band));

@@ -471,7 +471,12 @@ impl TipRow {
     }
 
     fn repeats(&self, earlier: &TipRow) -> bool {
-        (&self.of, &self.label, &self.value, self.hour, self.swatch, &self.art, self.indent) == (&earlier.of, &earlier.label, &earlier.value, earlier.hour, earlier.swatch, &earlier.art, earlier.indent)
+        let same_fact = match (&self.of, &earlier.of) {
+            (Some(of), Some(was)) => of == was,
+            (None, None) => self.label == earlier.label,
+            _ => false,
+        };
+        same_fact && (&self.value, self.hour, self.swatch, &self.art, self.indent) == (&earlier.value, earlier.hour, earlier.swatch, &earlier.art, earlier.indent)
     }
 
     fn heads(&self, title: &str, sub: Option<&str>) -> bool {
@@ -855,6 +860,10 @@ mod tests {
         assert_eq!(traits[3].1, "Trait 3, Trait 4, Trait 5 +11", "the folded line names what it holds as a list does, never a bare count");
         assert_eq!(lines.last(), Some(&("Not Recorded".to_owned(), "Attack, Defence".to_owned())), "every missing field is said on one line");
         assert_eq!(Tooltip::new("t", None, vec![text("Price", "3.5K"), text("Ratio", "1.25")], at).lines().len(), 2, "a figure is never taken for an identity");
+        let waiting = super::Of::field("column").part("waiting");
+        let restated = Tooltip::new("Alicante", None, vec![text("Ships Waiting", "0").about(waiting.clone()), text("Ships waiting", "0").about(waiting), text("Repair Dockyards", "0")], at);
+        let said: Vec<String> = restated.lines().into_iter().map(|row| row.label).collect();
+        assert_eq!(said, ["Ships Waiting", "Repair Dockyards"], "a line about a fact the card already said, at the same value, is a repeat whatever its words");
     }
 
     #[test]

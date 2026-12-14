@@ -858,9 +858,12 @@ fn net_bars_show_the_in_out_pair_when_wide() {
     }
     assert_eq!(shown_as(&m, &wide.layout, "oil", "caption"), None, "a row's caption is read in its tooltip, not drawn on its line");
     assert_eq!(shown_as(&m, &wide.layout, "tungsten", "value"), Some(Shown::Withheld));
+    let said = |layout: &crate::BarsLayout| -> Vec<String> { crate::tooltip(&m, layout, &BarTarget::Row(RowKey::from("oil"))).unwrap().lines().into_iter().map(|r| r.label).collect() };
+    assert!(!said(&wide.layout).iter().any(|label| label == "In" || label == "Out"), "the card does not repeat the in/out pair its row draws: {:?}", said(&wide.layout));
     let narrow = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 320.0, 220.0));
     assert!(!narrow.layout.geo.show_pair, "the in/out pair moves to the tooltip at minimum size");
     assert_eq!(shown_as(&m, &narrow.layout, "oil", "in"), None);
+    assert!(["In", "Out"].iter().all(|pair| said(&narrow.layout).iter().any(|label| label == pair)), "and says it when the row does not: {:?}", said(&narrow.layout));
     let page = layout_of(&kit, &m, None, 1600.0, 240.0);
     let g = &page.geo;
     assert!(g.plot_right - g.plot_left <= kit.styles.bars.track_max_width + 0.5, "a page-wide net bar keeps a reading width: {} px", g.plot_right - g.plot_left);

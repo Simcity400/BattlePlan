@@ -326,7 +326,25 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
 const BREAKDOWN: &str = "Breakdown";
 const FACT_AMOUNT: &str = "amount";
 const FACT_SHARE: &str = "share";
-const FACT_WHOLE_SHARE: &str = "whole share";
+const FACT_PART_SHARE: &str = "part share";
+const OVER_WHOLE: &str = "whole";
+const OVER_LEVEL: &str = "level";
+
+fn share_of(over: impl Into<std::sync::Arc<str>>) -> widget_core::tooltip::Of {
+    widget_core::tooltip::Of::field(FACT_SHARE).part(over)
+}
+
+fn over_level(layout: &BreakdownLayout) -> std::sync::Arc<str> {
+    let top = layout.level.parent.is_none() && layout.level.other.is_none();
+    std::sync::Arc::from(if top { OVER_WHOLE } else { OVER_LEVEL })
+}
+
+fn drawn_over(layout: &BreakdownLayout, s: &Shown) -> std::sync::Arc<str> {
+    match (layout.level.base, parent_of(layout, &s.piece)) {
+        (None, Some(parent)) => piece_id(&parent.piece),
+        _ => over_level(layout),
+    }
+}
 
 fn piece_id(piece: &Piece) -> std::sync::Arc<str> {
     match piece {
@@ -338,6 +356,10 @@ fn piece_id(piece: &Piece) -> std::sync::Arc<str> {
 fn drawn_facts(layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<str>>, seen: &mut widget_core::tooltip::Seen) {
     use widget_core::tooltip::Of;
     let piece = &s.piece;
+    let share = match &part {
+        Some(part) => Of::field(FACT_PART_SHARE).part(part.clone()),
+        None => share_of(drawn_over(layout, s)),
+    };
     let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return };
     let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
     let amount = row.marks.iter().find_map(|m| match m {
@@ -354,8 +376,8 @@ fn drawn_facts(layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<
     if let Some(amount) = amount.filter(|_| drew("amount")) {
         seen.shows(of(FACT_AMOUNT), amount);
     }
-    if let Some(share) = layout::share_drawn(s).filter(|_| drew("share")) {
-        seen.shows(of(FACT_SHARE), share);
+    if let Some(drawn) = layout::share_drawn(s).filter(|_| drew("share")) {
+        seen.shows(share, drawn);
     }
 }
 
@@ -397,15 +419,14 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                     rows.push(TipRow::new(per, avg));
                 }
             }
-            let within = parent_of(layout, target).map(|p| (p.name.clone(), s.within));
-            let top = within.is_none() && layout.level.depth == 0 && layout.level.skipped.is_empty();
-            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)).map(|row| row.about(widget_core::tooltip::Of::field(if top { FACT_SHARE } else { FACT_WHOLE_SHARE }))));
+            let within = parent_of(layout, target).map(|p| (p.name.clone(), piece_id(&p.piece), s.within));
+            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)).map(|row| row.about(share_of(OVER_WHOLE))));
             let level_parent = layout.level.parent.map(|p| level::plain_name(&model.rows, p));
             match within {
-                Some((name, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share).map(|row| row.about(widget_core::tooltip::Of::field(FACT_SHARE)))),
+                Some((name, parent, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share).map(|row| row.about(share_of(parent)))),
                 None => {
                     if let Some(name) = level_parent.filter(|_| layout.level.depth > 0 || !layout.level.skipped.is_empty()) {
-                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share).map(|row| row.about(widget_core::tooltip::Of::field(FACT_SHARE))));
+                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share).map(|row| row.about(share_of(over_level(layout)))));
                     }
                 }
             }
