@@ -14,7 +14,7 @@
   <a href="https://github.com/Simcity400/BattlePlan/issues">Issues</a>
 </p>
 
-BattlePlan records your Hearts of Iron IV campaign while you play, then replays it in a Windows desktop app. Scrub to any hour, follow the front on a map drawn the way the game draws it, and dig into a campaign's military, economic and political history in a dashboard you arrange yourself.
+BattlePlan records Hearts of Iron IV campaigns on Windows and lets you replay and analyse them in the desktop app on Windows or Linux. Scrub to any hour, follow the front on a map drawn the way the game draws it, and dig into a campaign's military, economic and political history in a dashboard you arrange yourself.
 
 ## What you get
 
@@ -35,7 +35,7 @@ BattlePlan records your Hearts of Iron IV campaign while you play, then replays 
 
 ## Install
 
-[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows or Linux. Linux packages include the replay app and command line. The Windows installer adds `battleplan-cli` to your PATH and installs two apps.
+[Download BattlePlan](https://github.com/Simcity400/BattlePlan/releases) for Windows or Linux. Linux packages include the replay and analysis app and command line, but not the recorder. To record a campaign, use Windows. The Windows installer adds `battleplan-cli` to your PATH and installs two apps.
 
 - **BattlePlan**: the replay app, with the campaign map and the dashboard.
 - **BattlePlan Recorder**: a small tray app that records while you play.
