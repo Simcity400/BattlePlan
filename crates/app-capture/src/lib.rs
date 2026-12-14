@@ -18,16 +18,6 @@ pub struct Difference {
     pub over: u64,
 }
 
-const RASTER_NOISE: u8 = 4;
-const STRAY_PIXELS: u64 = 16;
-const STRAY_MAX: u8 = 24;
-
-impl Difference {
-    pub fn is_raster_noise(&self) -> bool {
-        self.over <= STRAY_PIXELS && self.max <= STRAY_MAX
-    }
-}
-
 impl Shot {
     pub fn write_png(&self, path: &Path) -> std::io::Result<()> {
         self.png_into(std::fs::File::create(path)?)
@@ -52,7 +42,7 @@ impl Shot {
         let info = r.next_frame(&mut buf).map_err(std::io::Error::other)?;
         buf.truncate(info.buffer_size());
         if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-            return Err(std::io::Error::other("golden is not 8-bit RGBA"));
+            return Err(std::io::Error::other("picture is not 8-bit RGBA"));
         }
         Ok(Shot { width: info.width, height: info.height, rgba: buf })
     }
@@ -71,10 +61,6 @@ impl Shot {
             }
         }
         Some(Difference { max, over })
-    }
-
-    pub fn compare_to_golden(&self, golden: &Shot) -> Option<Difference> {
-        self.compare(golden, RASTER_NOISE)
     }
 
     pub fn crop(&self, x: u32, y: u32, w: u32, h: u32) -> Result<Shot, String> {
