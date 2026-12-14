@@ -30,6 +30,10 @@ on:
         description: Stable only; build the candidate now, so the release later only promotes it
         type: boolean
         default: false
+      discord_replay_tag:
+        description: Repost one existing published release to Discord without building or publishing anything
+        type: string
+        default: ""
 
 concurrency:
   group: ${{ (inputs.channel == 'stable' || inputs.channel == 'preview') && !inputs.draft && format('release-{0}', inputs.channel) || format('release-run-{0}', github.run_id) }}
@@ -41,6 +45,7 @@ permissions:
 
 jobs:
   resolve:
+    if: ${{ inputs.discord_replay_tag == '' }}
     name: Resolve the release
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -187,7 +192,7 @@ jobs:
   announce_discord:
     name: Announce release on Discord
     needs: publish
-    if: ${{ needs.publish.outputs.discord_release_tag != '' }}
+    if: ${{ !cancelled() && (needs.publish.outputs.discord_release_tag != '' || (github.event_name == 'workflow_dispatch' && inputs.discord_replay_tag != '')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -199,10 +204,18 @@ jobs:
       - name: Post the published changelog to Discord
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.publish.outputs.discord_release_tag }}
+          RELEASE_TAG: ${{ inputs.discord_replay_tag || needs.publish.outputs.discord_release_tag }}
+          REPLAY_TAG: ${{ inputs.discord_replay_tag }}
           RELEASE_CHANNEL: ${{ inputs.channel || 'nightly' }}
           DISCORD_RELEASES_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASES_WEBHOOK_URL }}
         run: |
+          if [[ -n "$REPLAY_TAG" ]]; then
+            [[ "$RELEASE_CHANNEL" == stable || "$RELEASE_CHANNEL" == nightly ]] || exit 1
+            [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || exit 1
+            release=$(gh release view --repo "$GITHUB_REPOSITORY" "$RELEASE_TAG" --json isDraft,isPrerelease)
+            if [[ "$RELEASE_CHANNEL" == nightly ]]; then expected=true; else expected=false; fi
+            jq -e --argjson expected "$expected" '.isDraft == false and .isPrerelease == $expected' <<< "$release" >/dev/null
+          fi
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern notes.json --dir "$RUNNER_TEMP"
           python3 tools/announce-discord-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" "$RUNNER_TEMP/notes.json"
 
