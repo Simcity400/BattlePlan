@@ -471,8 +471,8 @@ fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
         let facts = crate::facts::compose(model, row, column, None);
         let item = *facts.items().first()?;
         let said = crate::facts::said(item.text());
-        let nothing = item.value().is_some_and(widget_core::Value::is_zero) || said.is_empty() || said == crate::facts::NONE;
-        (!nothing).then(|| format!("{} {said}", model.columns()[column].label))
+        let said = if said.is_empty() && item.value().is_some_and(widget_core::Value::is_zero) { "0" } else { said };
+        (!said.is_empty() && said != crate::facts::NONE).then(|| format!("{} {said}", model.columns()[column].label))
     }).collect()
 }
 
@@ -978,14 +978,13 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let shut = BTreeMap::new();
     let page_of = |body: Rect| widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
     let page = page_of(body);
-    let opened = |m: &TableModel, open: &BTreeMap<RowKey, bool>, page: bool| -> Option<BTreeMap<RowKey, bool>> {
-        page.then(|| {
-            let adds = adding_children(m);
-            (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(adds[r]))).collect()
-        })
+    let families = Families::of(model);
+    let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>| -> BTreeMap<RowKey, bool> {
+        let adds = families.adding(m);
+        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(adds[r]))).collect()
     };
-    let opened_now = opened(model, &state.open, page);
-    let opened_before = before.as_ref().and_then(|b| opened(b.model, &b.state.open, page_of(b.body)));
+    let opened_now = page.then(|| opened(model, &families, &state.open));
+    let opened_before = before.as_ref().filter(|b| page_of(b.body)).map(|b| opened(b.model, &Families::of(b.model), &b.state.open));
     let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
         (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { opened_before.as_ref().unwrap_or(&b.state.open) }, std::mem::take(&mut o.order)),
@@ -1118,6 +1117,12 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         base
     };
     let tall = rows_top - body.y0 + panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
+    let every = panes.first().filter(|p| grows && p.ghost.is_some()).map(|p| {
+        let ranked = p.lines.clone().filter(|&line| order.lines.get(line).is_some_and(|l| l.is_row())).count();
+        let shown = p.pick.as_ref().map_or(ranked, Vec::len);
+        tall + ranked.saturating_sub(shown) as f32 * base
+    });
+    let grows = every.is_some();
     let frame = &cx.styles.frame;
     let rail = if fit.content > fit.room { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 };
     let viewport = (viewport - rail).max(1.0);
@@ -1162,7 +1167,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall + rail).growing(grows),
+        None => Natural::size(fit.natural * pane_count as f32 + gutter * (pane_count - 1) as f32, tall + rail).growing(grows).every(every.map(|every| every + rail)),
     };
     let max_scroll_x = (fit.content - fit.room).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
@@ -1300,6 +1305,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
         opened: opened_now.as_ref(),
+        families: &families,
         cx,
     };
     let mut placed = Vec::new();
@@ -1674,6 +1680,7 @@ struct Step<'a, 'b> {
     treed: bool,
     acting: Option<usize>,
     opened: Option<&'a BTreeMap<RowKey, bool>>,
+    families: &'a Families,
     cx: &'a Ctx<'b>,
 }
 
@@ -1960,7 +1967,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         digits: g.digits,
         next_rank,
         level: l.level,
-        open: info.branch.then(|| match g.opened {
+        open: (info.branch && g.families.kids.get(row).copied().unwrap_or(false)).then(|| match g.opened {
             Some(opened) => opened.get(key).copied().unwrap_or(false),
             None => order::is_open(&model.rows, row, &g.state.open),
         }),
@@ -2046,21 +2053,81 @@ fn telling(model: &TableModel, column: usize) -> bool {
     !matches!(model.look(column).kind, Kind::Mark | Kind::Action)
 }
 
-fn repeats_parent(model: &TableModel, row: usize, column: usize) -> bool {
-    let Some(parent) = model.rows.info(row).parent.as_ref().and_then(|key| model.rows.position(key)) else { return false };
-    let (cell, above) = (model.rows.cell(row, column), model.rows.cell(parent, column));
-    telling(model, column) && (cell == above || (!cell.applies() && above.applies()))
+#[derive(Default)]
+struct Families {
+    parent: Vec<Option<usize>>,
+    kids: Vec<bool>,
+    shown: Vec<bool>,
+    shared: Vec<bool>,
+    printed: Vec<String>,
+    columns: usize,
 }
 
-fn adding_children(model: &TableModel) -> Vec<bool> {
-    let mut adds = vec![false; model.len()];
-    for row in 0..model.len() {
-        let Some(parent) = model.rows.info(row).parent.as_ref().and_then(|key| model.rows.position(key)) else { continue };
-        if !adds[parent] && (crate::model::INFO + 2..model.columns().len()).any(|column| telling(model, column) && !repeats_parent(model, row, column)) {
-            adds[parent] = true;
+impl Families {
+    fn of(model: &TableModel) -> Self {
+        let rows = model.len();
+        let parent: Vec<Option<usize>> = (0..rows).map(|row| model.rows.info(row).parent.as_ref().and_then(|key| model.rows.position(key)).filter(|&p| p != row)).collect();
+        if parent.iter().all(Option::is_none) {
+            return Self { parent, ..Self::default() };
         }
+        let columns = model.columns().len();
+        let visible = order::shown_rows(&model.rows, model.hour);
+        let shown: Vec<bool> = (0..rows).map(|row| visible.as_ref().is_none_or(|v| v[row])).collect();
+        let mut kin = vec![false; rows];
+        for (row, p) in parent.iter().enumerate() {
+            if let Some(p) = *p {
+                kin[row] = true;
+                kin[p] = true;
+            }
+        }
+        let printed: Vec<String> = (0..rows * columns)
+            .map(|at| {
+                let (row, column) = (at / columns, at % columns);
+                if !kin[row] || column == crate::model::INFO {
+                    return String::new();
+                }
+                crate::facts::compose(model, row, column, None).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
+            })
+            .collect();
+        let mut kids = vec![false; rows];
+        let mut shared = vec![true; rows * columns];
+        for (row, p) in parent.iter().enumerate() {
+            let Some(p) = *p else { continue };
+            if !shown[row] {
+                continue;
+            }
+            kids[p] = true;
+            for column in 0..columns {
+                if printed[row * columns + column] != printed[p * columns + column] {
+                    shared[p * columns + column] = false;
+                }
+            }
+        }
+        Self { parent, kids, shown, shared, printed, columns }
     }
-    adds
+
+    fn repeats(&self, model: &TableModel, row: usize, column: usize) -> bool {
+        let Some(p) = self.parent.get(row).copied().flatten() else { return false };
+        if !telling(model, column) {
+            return false;
+        }
+        let said = |row: usize| self.printed[row * self.columns + column].as_str();
+        let filler = |text: &str| text.is_empty() || text == crate::facts::NONE;
+        let named = model.look(column).kind == Kind::Text && column != crate::model::INFO + 1 && said(row) == self.printed[row * self.columns + crate::model::INFO + 1];
+        let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
+        self.shared[p * self.columns + column] || (filler(said(row)) && !filler(said(p))) || (!cell.applies() && above.applies()) || named
+    }
+
+    fn adding(&self, model: &TableModel) -> Vec<bool> {
+        let mut adds = vec![false; model.len()];
+        for (row, p) in self.parent.iter().enumerate() {
+            let Some(p) = *p else { continue };
+            if !adds[p] && self.shown[row] && (crate::model::INFO + 2..model.columns().len()).any(|column| telling(model, column) && !self.repeats(model, row, column)) {
+                adds[p] = true;
+            }
+        }
+        adds
+    }
 }
 
 fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
@@ -2122,7 +2189,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     if tree_cell {
         let lane = st.tree_indent;
         let indent = fit::tree_offset(model, row, c.column, cx);
-        if info.branch {
+        if r.open.is_some() {
             let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
             let my = f32::midpoint(height, 0.0);
             let s = st.chevron_size;
@@ -2152,7 +2219,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let placed = cells::place(&mut cc);
     let CellCx { mut marks, mut areas, partial, .. } = cc;
-    if !tree_cell && repeats_parent(model, row, c.column) {
+    if !tree_cell && g.families.repeats(model, row, c.column) {
         marks.retain(Mark::is_shown);
     }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));

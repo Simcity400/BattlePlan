@@ -4469,7 +4469,7 @@ impl Shell {
             return None;
         };
         let lent = self.lent(expansion.placement);
-        let room = Room { area: (area.width(), area.height()), column_least: self.styles.frame.tile_width, lends: lent.is_some(), details: Some(Details::of(&self.styles.details)), gap };
+        let room = Room { area: (area.width(), area.height()), column_least: self.styles.frame.tile_width, aspect: self.styles.time_chart.max_aspect, lends: lent.is_some(), details: Some(Details::of(&self.styles.details)), gap };
         let held = self.plate.filter(|(at, _)| *at == expansion.placement).map(|(_, plate)| plate);
         let plate = held.and_then(|held| self.dashboard.plate(expansion.placement, room).or(held));
         self.plate = Some((expansion.placement, plate));

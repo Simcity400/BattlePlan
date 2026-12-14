@@ -1204,7 +1204,9 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
 
     let row_h = st.row_height;
     let contenders = data_rows(t, &cols);
-    let more = drawn.iter().filter(|&&i| !is_section(t, &cols, i)).count() < contenders;
+    let listed = |drawn: &[usize]| drawn.iter().filter(|&&i| !is_section(t, &cols, i)).count();
+    let topped = listed(&drawn);
+    let more = topped < contenders;
     let grown = spec.top.filter(|_| more && widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()))).and_then(|top| {
         let spare = ((viewport - rows_h) / row_h).floor();
         (spare >= 1.0).then(|| top.saturating_add(spare as u32).min(u32::try_from(contenders).unwrap_or(u32::MAX)))
@@ -1252,7 +1254,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         Form::Split => widget_core::natural::Natural::size(drawn_right + (body.x1 - geo.right) - body.x0, tall),
         _ => widget_core::natural::Natural::size(((geo.plot_left - body.x0) + st.track_max_width + (drawn_right - geo.plot_right) + (body.x1 - geo.right) - geo.held).ceil(), tall),
     }
-    .growing(more);
+    .growing(listed(&drawn) < contenders)
+    .every(more.then(|| tall + (contenders - topped) as f32 * st.row_height));
 
     let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { cols.mapped(t, &n.rows) }, &n.spec.0));
     let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {

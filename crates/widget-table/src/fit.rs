@@ -662,7 +662,13 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
     let total = |list: &[(usize, f32)]| rank.get() + edges + list.iter().map(|(_, w)| w).sum::<f32>();
     let wish = ranked + edges + widths.iter().map(|&(c, w)| {
         let l = model.look(c);
-        if l.grow && l.kind.text_like() && set(c).is_none() { w.max((desired_content(model, c, cx) + pad2).ceil()) } else { w }
+        if l.grow && l.kind.text_like() && set(c).is_none() {
+            w.max((desired_content(model, c, cx) + pad2).ceil())
+        } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
+            w.max((flag_names_width(model, c, cx) + pad2).ceil())
+        } else {
+            w
+        }
     }).sum::<f32>();
     let mut shown = widths;
     let shrinks = |c: usize| model.look(c).kind.text_like() && set(c).is_none();

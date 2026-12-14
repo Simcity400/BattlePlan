@@ -949,7 +949,7 @@ mod tests {
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
         use crate::natural::{Plate, Room};
-        let room = Room { area: (1600.0, 860.0), column_least: styles.frame.tile_width, lends: false, details: None, gap: 12.0 };
+        let room = Room { area: (1600.0, 860.0), column_least: styles.frame.tile_width, aspect: styles.time_chart.max_aspect, lends: false, details: None, gap: 12.0 };
         let mut expanded: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
         expanded.set_body(Body::Picture);
         expanded.set_state(5);
