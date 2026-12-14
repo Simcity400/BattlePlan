@@ -52,20 +52,21 @@ pub fn next_read(queued: &[Queued], clock: i32, speed: f64, pace: f64) -> Option
 }
 
 #[derive(Debug, Default)]
-pub struct Reads(std::collections::HashMap<(u64, crate::core::SourceId), (u64, i32)>);
+pub struct Reads(std::collections::HashMap<(u64, crate::core::SourceId), (u64, u64, i32)>);
 
 impl Reads {
     pub fn behind(&self, page: u64, request: &crate::core::Request) -> bool {
-        request.generation != 0 && self.0.get(&(page, request.source)).is_some_and(|&(generation, hour)| generation == request.generation && request.hour <= hour)
+        request.generation != 0 && self.0.get(&(page, request.source)).is_some_and(|&(generation, stretch, hour)| generation == request.generation && (request.stretch, request.hour) <= (stretch, hour))
     }
 
     pub fn read(&mut self, page: u64, request: &crate::core::Request) {
         if request.generation == 0 {
             return;
         }
-        let newest = self.0.entry((page, request.source)).or_insert((request.generation, request.hour));
-        if (request.generation, request.hour) > *newest {
-            *newest = (request.generation, request.hour);
+        let read = (request.generation, request.stretch, request.hour);
+        let newest = self.0.entry((page, request.source)).or_insert(read);
+        if read > *newest {
+            *newest = read;
         }
     }
 
@@ -138,7 +139,7 @@ mod tests {
                 let mut batches: Vec<Vec<Request>> = Vec::new();
                 for hour in clock + 1..=clock + AHEAD {
                     let asked = sources.iter().enumerate().filter(|&(source, &(of, ahead))| of == at && hour - clock <= ahead && !read[source].contains(&hour));
-                    let batch: Vec<Request> = asked.map(|(source, _)| Request { source, hour, generation: 1, serial: 0, window: None }).filter(|request| !reads[at].behind(1, request)).collect();
+                    let batch: Vec<Request> = asked.map(|(source, _)| Request { source, hour, generation: 1, stretch: 0, serial: 0, window: None }).filter(|request| !reads[at].behind(1, request)).collect();
                     if !batch.is_empty() {
                         batches.push(batch);
                     }

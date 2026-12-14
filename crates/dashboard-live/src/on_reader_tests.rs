@@ -1092,14 +1092,14 @@ fn compared_case(case: u64, plan: &Plan, listed: &[(Registration, Instance, Toda
         if let Some(want) = &gap {
             gap_hours += 1;
             for (_, instance, _) in listed.iter().filter(|(_, _, how)| *how != Today::Refused) {
-                let request = Request { source: 0, hour, generation: 1, serial: 0, window: None };
+                let request = Request { source: 0, hour, generation: 1, stretch: 0, serial: 0, window: None };
                 match new_live.found(instance, &request) {
                     Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
                     other => note(format!("{instance} handed to its widget"), hour, format!("inside the recording gap {}..={} it is handed {}", want.first, want.last, handed(other.as_ref()))),
                 }
             }
             feed_gap_hours += 1;
-            let request = Request { source: 0, hour, generation: 1, serial: 0, window: Some(page_scope()) };
+            let request = Request { source: 0, hour, generation: 1, stretch: 0, serial: 0, window: Some(page_scope()) };
             match new_live.found(&feed, &request) {
                 Some(Found::Gap(got)) if (got.first, got.last) == (want.first, want.last) => {}
                 Some(Found::Reading { content: Content::Window(slice), .. }) if matches!(&slice.window.base, Base::Log(page) if matches!(page.light, Some(dataset::stream::Dark::Gap(_)))) => {}
@@ -2538,4 +2538,26 @@ fn seeking_stored_forms_reassembles_zero_on_quiet_hours_and_only_changed_rows_on
         sparse_resolved[0], sparse_resolved[1],
         "sparse seek form row work must stay invariant to total row count (32 vs 256 rows): {sparse_resolved:?}"
     );
+}
+
+#[test]
+fn a_change_probe_moves_on_only_the_weak_entry_it_probed_when_readers_swap_it_between_locks() {
+    let instance = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
+    let revision = dataset::live::Revision { number: 1, length: 1, root: [0; 16] };
+    let state = |n: usize| Arc::new(State::new(widget_core::model::Table::new((0..n).map(|at| widget_core::model::Column::new(format!("c{at}"), "C")).collect())));
+    let (probed, swapped) = (state(1), state(2));
+    let entry = |state: &Arc<State>, hour: i32| super::WeakFollowed { instance: instance.clone(), revision, run: RunId(0), hour, state: Arc::downgrade(state), standing: dataset::live::Standing::Complete, watched: Vec::new(), uses_identities: false, tick: 0 };
+    let mut kept = super::Kept::default();
+    kept.push_weak_followed(entry(&probed, 10));
+    kept.push_weak_followed(entry(&swapped, 20));
+    let held = super::WeakHeld { instance: &instance, state: &probed, revision, run: RunId(0), hour: 10 };
+    assert!(!kept.advance_weak_followed(&held, 15, 1), "a probe of the entry it took leaves alone the entry another reader put in its place");
+    assert_eq!((kept.weak_followed.len(), kept.weak_followed[0].hour), (1, 20), "the replacement keeps the hour its state was read at");
+    let replacement = super::WeakHeld { state: &swapped, hour: 20, ..held };
+    assert!(kept.advance_weak_followed(&replacement, 25, 2), "a probe of the entry still held moves it on");
+    assert_eq!(kept.weak_followed[0].hour, 25);
+    assert!(!kept.advance_weak_followed(&replacement, 30, 3), "an entry another reader already moved on is not moved again from the hour the probe began at");
+    assert!(!kept.advance_weak_followed(&super::WeakHeld { run: RunId(1), hour: 25, ..replacement }, 30, 4), "nor from another run");
+    assert!(!kept.advance_weak_followed(&super::WeakHeld { revision: dataset::live::Revision { number: 2, ..revision }, hour: 25, ..replacement }, 30, 5), "nor from another revision");
+    assert_eq!(kept.weak_followed[0].hour, 25);
 }

@@ -139,8 +139,19 @@ fn scripted<T>(from: &dyn Holder, work: impl FnOnce() -> T) -> Result<T, String>
     scoped(from, || registries().map(|()| work()))
 }
 
+fn auxiliary<T>(names: &str, table: impl FnOnce(&'static executable_tables::auxiliary::AuxiliaryTables) -> &'static engine_executable::availability::Verified<T>) -> Result<&'static T, String> {
+    if !executable_tables::is_initialized() {
+        return Err(format!("The recording's {names} are unavailable: it carries no executable tables"));
+    }
+    executable_tables::auxiliary_part(table).map_err(|withheld| format!("The recording's {names} are unavailable: {withheld}"))
+}
+
+fn category_names() -> Result<&'static [(&'static str, u64)], String> {
+    auxiliary("unit category names", |tables| &tables.category_names).map(Vec::as_slice)
+}
+
 fn role_of(mask: u64) -> Result<Role, String> {
-    let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+    let table = category_names()?;
     let mut unknown = mask;
     let mut names = Vec::new();
     for &(name, bit) in table {
@@ -1349,7 +1360,7 @@ impl Decoded {
 
     pub fn equipment_stat(&self, from: &dyn Holder, index: u32) -> Result<Option<dataset::definitions::EquipmentStat>, String> {
         scoped(from, || {
-            let table = executable_tables::auxiliary_part(|tables| &tables.stat_metadata).map_err(|withheld| format!("The recording's equipment stat names are unavailable: {withheld}"))?;
+            let table = auxiliary("equipment stat names", |tables| &tables.stat_metadata)?;
             Ok(table.get(index as usize).map(|&(keyword, label_key, higher_is_better)| dataset::definitions::EquipmentStat { keyword: keyword.to_owned(), label_key: label_key.to_owned(), higher_is_better }))
         })
     }
@@ -1369,7 +1380,7 @@ impl Decoded {
 
     pub fn unit_category_mask(&self, from: &dyn Holder, name: &str) -> Result<Option<u64>, String> {
         scoped(from, || {
-            let table = executable_tables::auxiliary_part(|tables| &tables.category_names).map_err(|withheld| format!("The recording's unit category names are unavailable: {withheld}"))?;
+            let table = category_names()?;
             Ok(table.iter().find(|(key, _)| name.eq_ignore_ascii_case(key)).map(|&(_, mask)| mask))
         })
     }

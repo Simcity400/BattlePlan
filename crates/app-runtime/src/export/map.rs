@@ -56,6 +56,7 @@ pub const FOLLOW_SMOOTH_SECONDS: f64 = 0.5;
 pub(super) struct FollowCamera {
     spec: app_state::export::CameraSpec,
     hours: Vec<i32>,
+    still: bool,
     frames: viewer::embed::reader_frames::Frames,
     branch: u64,
     radius: usize,
@@ -70,7 +71,8 @@ impl FollowCamera {
             return Ok(None);
         }
         let plan = super::plan(run.recipe, run.reader)?;
-        let mut cursor = if plan.is_still() { plan.still_cursor(run.work) } else { plan.video_cursor(run.work) }.map_err(|error| error.to_string())?;
+        let still = plan.is_still();
+        let mut cursor = if still { plan.still_cursor(run.work) } else { plan.video_cursor(run.work) }.map_err(|error| error.to_string())?;
         let mut hours = std::collections::BTreeSet::new();
         while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| error.to_string())? {
             if let Some(position) = position(&frame) {
@@ -87,7 +89,16 @@ impl FollowCamera {
         let radius = (FOLLOW_SMOOTH_SECONDS * fps.min(hours_per_second)).round().max(1.0) as usize;
         let native = run.reader.native();
         let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
-        Ok(Some(FollowCamera { spec: (*job.framed.camera).clone(), hours: hours.into_iter().collect(), frames, branch: job.branch, radius, views: None, followed: None }))
+        Ok(Some(FollowCamera { spec: (*job.framed.camera).clone(), hours: hours.into_iter().collect(), still, frames, branch: job.branch, radius, views: None, followed: None }))
+    }
+
+    pub(super) fn sync_still_hour(&mut self, hour: i32) {
+        if self.still && self.hours.as_slice() != [hour] {
+            self.hours.clear();
+            self.hours.push(hour);
+            self.views = None;
+            self.followed = None;
+        }
     }
 
     fn prepare(&mut self, map: &MapView, size: [u32; 2], control: &Control) -> Result<(), Stopped> {
@@ -313,11 +324,21 @@ impl Map {
         {
             self.surface.map.place(place);
         }
+        if job.config.output == app_state::export::Output::Picture
+            && let Some(follow) = self.follow.as_mut()
+        {
+            follow.sync_still_hour(job.preview_hour());
+        }
     }
 
     pub(super) fn settle(&mut self, frame: &PlannedFrame, text: &TextSystem, control: &Control, watch: &mut dyn Watch) -> Result<(), Stopped> {
         watch.at(Stage::Read, frame.key.frame_index);
         self.shown = None;
+        if let Some(follow) = self.follow.as_mut()
+            && let Some(pos) = position(frame)
+        {
+            follow.sync_still_hour(pos.floor() as i32);
+        }
         if self.follow.as_ref().is_some_and(|follow| follow.views.is_none()) {
             let mut quiet = Quiet::default();
             while self.surface.map.follow_provinces().is_none() {
@@ -422,5 +443,37 @@ mod tests {
         for turn in 0..QUIET_TURNS * 3 {
             assert!(!quiet.turn(false, waits(i32::try_from(turn / (QUIET_TURNS - 1)).unwrap())), "a changed wait inside every bound keeps the map going");
         }
+    }
+
+    #[test]
+    fn picture_follow_camera_rebuilds_views_when_its_date_changes_and_video_keeps_them() {
+        let root = std::env::temp_dir().join(format!("battleplan-follow-still-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let recording = root.join("campaign.battleplan");
+        dashboard_base::test_fixtures::fixture_recording(&recording, b"follow-still", 4);
+        let bytes = std::fs::read(&recording).unwrap();
+        let reader = recording::Reader::open(Arc::new(bytes), recording::Limits::ASSIGNED).unwrap();
+        let make = |still, hours: Vec<i32>| FollowCamera {
+            spec: app_state::export::CameraSpec::default(),
+            hours: hours.clone(),
+            still,
+            frames: viewer::embed::reader_frames::Frames::new(&reader, recording::Choices::default()),
+            branch: 0,
+            radius: 1,
+            views: Some(hours.into_iter().map(|h| (h, video_export::camera::View { x: h as f32, z: 0.0, height: 100.0 })).collect()),
+            followed: Some(super::super::follow::Followed { targets: Vec::new(), held: Vec::new(), fronts: Vec::new() }),
+        };
+
+        let mut picture = make(true, vec![10]);
+        picture.sync_still_hour(10);
+        assert!(picture.views.is_some() && picture.followed.is_some(), "same picture date reuses its Follow views");
+        picture.sync_still_hour(25);
+        assert_eq!(picture.hours, vec![25], "changing the picture date retargets Follow to the new hour");
+        assert!(picture.views.is_none() && picture.followed.is_none(), "changing the picture date drops the previous date's Follow camera and bands");
+
+        let mut video = make(false, vec![10, 25]);
+        video.sync_still_hour(25);
+        assert!(video.views.is_some() && video.followed.is_some(), "moving exports keep their full-range Follow views across scrubbed hours");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

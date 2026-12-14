@@ -223,7 +223,17 @@ fn definitions_are_read_in_the_recording_s_own_tables_on_a_worker_and_refused_by
         }
     })
     .join();
+    let untabled = std::thread::spawn({
+        let held = held(None);
+        move || {
+            let decoded = crate::definitions::Decoded::default();
+            [("unit category names", decoded.unit_category_mask(&held, "convoy").map(drop)), ("equipment stat names", decoded.equipment_stat(&held, 0).map(drop))]
+        }
+    })
+    .join();
     std::fs::remove_dir_all(&root).unwrap();
+    let untabled = untabled.expect("a recording with no executable tables refuses what they name, never a panic");
+    assert!(untabled.iter().all(|(names, read)| read.as_ref().is_err_and(|why| why.contains(names) && why.ends_with("it carries no executable tables"))), "the absent tables are named: {untabled:?}");
     let loaders = loaders.expect("every definition loader without the recording's registries refuses, never a panic");
     let unnamed: Vec<_> = loaders.iter().filter(|(_, read)| !read.as_ref().is_err_and(|why| why.starts_with(crate::definitions::NO_REGISTRIES))).collect();
     assert!(unnamed.is_empty(), "these loaders read without the recording's registries instead of refusing by name: {unnamed:?}");

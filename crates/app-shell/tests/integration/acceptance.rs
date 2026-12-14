@@ -984,8 +984,9 @@ fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone
     assert!(gap > 0.0 && (tile[1] - area[1]).abs() < 0.5, "the first tile starts at the top of the grid with space beside it: {tile:?} in {area:?}");
     assert_eq!(expanded["app"]["page"]["expanded"], 1, "Ctrl+Enter on the focused widget expands it");
     assert_eq!(rect(&expanded, 1), vec![area[0] + gap, area[1], area[2] - gap, area[3]], "the expanded widget fills the grid between its two side gutters");
-    let others: Vec<&Value> = expanded["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["placement"] != 1).collect();
-    assert!(!others.is_empty() && others.iter().all(|w| w["excluded"] == true && w["hidden"] == true), "no other widget is laid out or drawn: {others:?}");
+    let lent = u64::from(app_runtime::dashboard::COMPANION.0);
+    let others: Vec<&Value> = expanded["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["placement"] != 1 && w["placement"] != lent).collect();
+    assert!(!others.is_empty() && others.iter().all(|w| w["excluded"] == true && w["hidden"] == true), "no other widget is laid out or drawn, the pane the expanded widget lends its companion being its own: {others:?}");
     assert!(expanded["focus"].as_str().unwrap().contains("Widget(PlacementId(1))"), "the keys go to the expanded widget: {}", expanded["focus"]);
     let named = |snapshot: &Value, prefix: &str| labels(snapshot).into_iter().filter(|label| label.starts_with(prefix)).collect::<Vec<_>>();
     assert_eq!(named(&expanded, "Configure "), [format!("Configure {title}")], "only the expanded widget's controls are in the accessibility tree");
@@ -1783,9 +1784,13 @@ fn a_comparison_widget_exports_the_same_picture_as_its_own_campaign_and_a_mixed_
     }
     let other = app_harness::Shot::read_png(&run.dir.join("other.png")).unwrap();
     let own = app_harness::Shot::read_png(&run.dir.join("own.png")).unwrap();
-    let figures = own.rgba.len() * 3 / 4;
-    assert!(other.rgba[..figures] == own.rgba[..figures], "the assigned campaign supplies the figures even when another campaign is shown");
-    assert!(other.rgba[figures..] != own.rgba[figures..], "the comparison also identifies its campaign in the footer");
+    let row = own.width as usize * 4;
+    let differing: Vec<usize> = (0..own.height as usize).filter(|y| other.rgba[y * row..(y + 1) * row] != own.rgba[y * row..(y + 1) * row]).collect();
+    let line = differing.first().zip(differing.last()).map(|(first, last)| last - first + 1);
+    assert!(
+        line.is_some_and(|tall| tall < 12),
+        "the assigned campaign supplies the figures even when another campaign is shown, and the pictures differ only in the one line of the foot that names the campaign, right under the content: rows {differing:?}"
+    );
     let mixed = run.snapshot("mixed.json");
     assert!(mixed["app"]["export"]["why"].as_str().is_some_and(|why| why.contains("one campaign")), "{:#}", mixed["app"]["export"]);
     assert!(!run.dir.join("mixed.png").exists());
@@ -4254,7 +4259,7 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
     let run = Run::new("table-wheel-keys");
     let recording = twenty_armies(&run);
     let mut table = place_view("army-size", "table", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 7 });
-    table.options.insert("top".into(), OptionValue::Count(Some(20)));
+    table.options.insert("top".into(), OptionValue::Count(None));
     pages_file(&run, &custom_page(vec![table]));
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);

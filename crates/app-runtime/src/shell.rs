@@ -578,6 +578,7 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
+    Skipped { generation: u64, ask: u64, requests: Vec<dashboard_engine::Request> },
     Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
     Watching { folder: PathBuf, result: Result<Option<crate::watch::Watcher>, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
@@ -2188,6 +2189,13 @@ impl Shell {
                 Done::Delivered { generation, ask: arrived, deliveries } => {
                     dashboard_base::stamps::first("first answers applied");
                     self.dashboard.arrived(generation, deliveries);
+                    outstanding.retain(|ask| *ask != arrived);
+                    if outstanding.is_empty() {
+                        break;
+                    }
+                }
+                Done::Skipped { generation, ask: arrived, requests } => {
+                    self.dashboard.skipped(generation, &requests);
                     outstanding.retain(|ask| *ask != arrived);
                     if outstanding.is_empty() {
                         break;
@@ -4614,32 +4622,46 @@ impl Shell {
                 self.pool.run_each(lane_name.to_owned(), move |emit| {
                     let guard = &mut guard;
                     loop {
-                        let next = {
+                        let (next, refused) = {
                             let mut held = lane.state.lock().unwrap_or_else(PoisonError::into_inner);
                             let state = &mut *held;
                             let playing = state.clock_speed > 0.0;
+                            let mut refused: Vec<(u64, u64, Vec<dashboard_engine::Request>)> = Vec::new();
                             for entry in &mut state.queue {
-                                entry.items.retain(|(_, r)| entry.wanted.wants(r) && !(playing && state.reads.behind(entry.page_gen, r)));
+                                let mut behind = Vec::new();
+                                entry.items.retain(|(_, r)| {
+                                    let kept = entry.wanted.wants(r);
+                                    if kept && playing && state.reads.behind(entry.page_gen, r) {
+                                        behind.push(r.clone());
+                                        return false;
+                                    }
+                                    kept
+                                });
+                                if !behind.is_empty() {
+                                    refused.push((entry.page_gen, if entry.items.is_empty() { entry.ask } else { 0 }, behind));
+                                }
                             }
                             state.queue.retain(|entry| !entry.items.is_empty());
                             let queued: Vec<dashboard_engine::cadence::Queued> = state.queue.iter().map(|e| dashboard_engine::cadence::Queued { paused: e.req_gen == 0, page: e.page_gen, generation: e.req_gen, hour: e.hour }).collect();
-                            match dashboard_engine::cadence::next_read(&queued, state.clock_hour, state.clock_speed, state.ema_sec) {
-                                Some(i) => {
-                                    let next = state.queue.swap_remove(i);
-                                    if playing {
-                                        for (_, request) in &next.items {
-                                            state.reads.read(next.page_gen, request);
-                                        }
+                            let next = dashboard_engine::cadence::next_read(&queued, state.clock_hour, state.clock_speed, state.ema_sec).map(|i| state.queue.swap_remove(i));
+                            match &next {
+                                Some(next) if playing => {
+                                    for (_, request) in &next.items {
+                                        state.reads.read(next.page_gen, request);
                                     }
-                                    next
                                 }
+                                Some(_) => {}
                                 None => {
                                     state.active = false;
                                     guard.0 = None;
-                                    return;
                                 }
                             }
+                            (next, refused)
                         };
+                        for (generation, ask, requests) in refused {
+                            emit(Done::Skipped { generation, ask, requests });
+                        }
+                        let Some(next) = next else { return };
                         let started = std::time::Instant::now();
                         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match next.reader.live(next.branch) {
                             Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &next.items, &next.wanted)),
@@ -9179,6 +9201,7 @@ impl Shell {
                 dashboard_base::stamps::first("first answers applied");
                 self.dashboard.arrived(generation, deliveries);
             }
+            Done::Skipped { generation, requests, .. } => self.dashboard.skipped(generation, &requests),
             Done::Picked { folder, path: Some(path) } => {
                 let next = folder.with(self.app.settings().value(), Some(path));
                 self.step(AppEvent::Settings(next), &mut queue);

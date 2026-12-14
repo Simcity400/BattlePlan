@@ -3147,7 +3147,8 @@ fn a_marker_gliding_out_of_the_plot_stays_in_its_lane() {
     let mut shown = scene_marks::Presented::default();
     shown.apply(&d.first);
     let clips = shown.clips.clone();
-    assert!(lane_clips.iter().all(|&c| c > 0 && clips.get(c as usize - 1) == Some(&l.marker_lane)), "marker ticks clip to their lane: {lane_clips:?} of {clips:?}");
+    let lane = Rect::new(l.marker_lane.x0, l.marker_lane.y0, l.body.x1, l.marker_lane.y1);
+    assert!(lane_clips.iter().all(|&c| c > 0 && clips.get(c as usize - 1) == Some(&lane)), "marker ticks clip to their lane, which runs on past the plot to the widget's edge so a count beside a marker stays drawn: {lane_clips:?} of {clips:?}");
 }
 
 #[test]

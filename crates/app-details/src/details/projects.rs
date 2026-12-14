@@ -157,10 +157,13 @@ pub fn named(names: &dataset::Names, key: &str) -> TipValue {
     }
 }
 
-fn option_label(names: &dataset::Names, key: &str, reward_name: &str) -> String {
-    match names.get(key) {
-        Ok(Some(name)) if !name.trim().is_empty() => name,
-        Ok(_) => reward_name.to_owned(),
+fn option_label(names: &dataset::Names, option: &content_reader_military::special_projects::PrototypeOption) -> String {
+    let localised = |key: &str| names.get(key).map(|name| name.filter(|name| !name.trim().is_empty()));
+    let key = option.name.as_deref().unwrap_or(&option.token);
+    let described = || option.description.as_deref().map_or(Ok(None), localised);
+    match localised(key).and_then(|name| name.map_or_else(described, |name| Ok(Some(name)))) {
+        Ok(Some(label)) => label,
+        Ok(None) => key.to_owned(),
         Err(why) => plain(&dash(&why)),
     }
 }
@@ -514,15 +517,12 @@ fn pending(
     match found {
         Ok(reward) => {
             let key = reward.name.clone().unwrap_or_else(|| reward.token.clone());
-            let reward_name = named(names, &key);
-            let reward_label = plain(&reward_name);
-            shown.push(indented(TipRow::new(PENDING, reward_name)));
+            shown.push(indented(TipRow::new(PENDING, named(names, &key))));
             if let Some(description) = &reward.description {
                 shown.push(indented(TipRow::new(plain(&named(names, description)), text(""))));
             }
             for option in &reward.options {
-                let key = option.name.clone().unwrap_or_else(|| option.token.clone());
-                shown.push(TipRow::new(OPTION, text(option_label(names, &key, &reward_label))).strong());
+                shown.push(TipRow::new(OPTION, text(option_label(names, option))).strong());
                 match content {
                     Ok(content) => effects_rows(shown, &content.project_output(frame, subject.slot, at.clone(), &option.output), subject.slot, hour),
                     Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
@@ -569,10 +569,7 @@ fn iterations(
                     let reward_name = plain(&named(names, found.name.as_deref().unwrap_or(&found.token)));
                     let option_name = option.as_ref().map_or_else(
                         |why| plain(&dash(why)),
-                        |option| {
-                            let name = found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).and_then(|candidate| candidate.name.clone()).unwrap_or_else(|| option.clone());
-                            option_label(names, &name, &reward_name)
-                        },
+                        |option| found.options.iter().find(|candidate| candidate.token.eq_ignore_ascii_case(option)).map_or_else(|| plain(&named(names, option)), |candidate| option_label(names, candidate)),
                     );
                     (reward_name, option_name)
                 }
@@ -897,11 +894,17 @@ fn runs_text(runs: &[GameRun]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use content_reader_military::special_projects::PrototypeOption;
+
     #[test]
-    fn a_reward_option_the_game_gives_no_name_is_named_by_its_reward_never_its_token() {
+    fn a_reward_option_is_named_by_its_name_then_its_description_and_otherwise_by_its_own_id_never_its_reward() {
         let mut names = dataset::Names::default();
         names.insert("sp_reward_option_named", "Push Through");
-        assert_eq!(super::option_label(&names, "sp_reward_option_named", "Test Failure"), "Push Through");
-        assert_eq!(super::option_label(&names, "sp_land_generic_reward_option_test_failure", "Test Failure"), "Test Failure", "most options carry only a description in the game's text, so the label is the reward's");
+        names.insert("sp_reward_option_careful_desc", "Proceed with care and lose less of the prototype.");
+        let option = |token: &str, name: Option<&str>, description: Option<&str>| PrototypeOption { token: token.to_owned(), name: name.map(str::to_owned), description: description.map(str::to_owned), ..PrototypeOption::default() };
+        assert_eq!(super::option_label(&names, &option("named", Some("sp_reward_option_named"), Some("sp_reward_option_careful_desc"))), "Push Through");
+        assert_eq!(super::option_label(&names, &option("careful", None, Some("sp_reward_option_careful_desc"))), "Proceed with care and lose less of the prototype.", "most options carry only a description in the game's text");
+        assert_eq!(super::option_label(&names, &option("sp_option_second", None, Some("sp_option_second_desc"))), "sp_option_second", "an option with no text of its own is told apart from its siblings by its recorded id");
+        assert_eq!(super::option_label(&names, &option("token", Some("sp_unlocalised_name"), None)), "sp_unlocalised_name");
     }
 }
