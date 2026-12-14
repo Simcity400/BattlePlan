@@ -2005,7 +2005,7 @@ fn a_progress_column_fills_a_track_from_the_left_and_a_signed_column_diverges_fr
 }
 
 #[test]
-fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_before_it_scrolls() {
+fn at_its_least_width_a_table_wraps_a_long_name_and_hides_kept_columns_last_before_it_scrolls() {
     let kit = Kit::new();
     let base = 60_759_360;
     let mut t = TableBuilder::log(base + 100, None);
@@ -2040,9 +2040,9 @@ fn at_its_least_width_a_table_keeps_one_line_rows_and_hides_kept_columns_last_be
     assert!(l.fit.cols.iter().any(|c| c.column == battle.index()), "the log's name never hides");
     let figured = (300..=600).step_by(10).map(|w| draw(&kit, &m, None, &TableState::default(), body(w as f32, 300.0))).find(|d| d.layout.fit.cols.iter().any(|c| c.column == attackers.index()) && !d.layout.fit.hidden.is_empty()).expect("a width that shows the losses and hides something");
     let row = figured.layout.placed(&RowKey::from("b0")).unwrap();
-    assert_eq!(row.height, kit.styles.table.row_height.get(TableState::default().choices.density(&m)), "a row with figures is one line, never a quiet second line");
-    let lines = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter(|mk| matches!(mk, crate::layout::Mark::Text { .. })).count());
-    assert_eq!(lines, Some(1), "and its long name is cut after a word on that line rather than wrapped onto a second");
+    assert_eq!(row.height, kit.styles.table.media_row_height.get(TableState::default().choices.density(&m)), "a long name beside figures gives the rows a second line");
+    let said: Vec<String> = row.outs.iter().find(|o| o.column == battle.index()).map(|o| o.marks.iter().filter_map(|mk| match mk { crate::layout::Mark::Text { text, .. } => Some(glyphs(text)), _ => None }).collect()).unwrap_or_default();
+    assert!(said.first().is_some_and(|first| first.starts_with("17th")), "a name too long even for two lines keeps at least its first word: {said:?}");
     let tip = tooltip(&m, l, &TableTarget::Row(RowKey::from("b0"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Attacker Losses"), "the card gives the folded column");
     let wide = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
