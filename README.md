@@ -39,7 +39,7 @@ The recorder reads the game state. It doesn't record your screen, control the ga
 
 You can continue the same recording the next time you load the campaign. If you load an earlier save, BattlePlan records a new branch without overwriting the old timeline.
 
-**After a HOI4 patch:** Every game patch needs a BattlePlan update before you can record again. Check [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases) before recording on a new game version.
+**After a HOI4 patch:** I update BattlePlan manually for each HOI4 patch. If your game version hasn’t been verified yet, the recorder will warn you and some data may be missing. Check [GitHub Releases](https://github.com/Simcity400/BattlePlan/releases) for supported versions.
 
 ## Watch a replay
 
@@ -49,7 +49,7 @@ Open the `.battleplan` file in the **BattlePlan desktop app**. You don't need HO
 - Open **Campaign History** in the top bar to switch branches.
 - Add and rearrange widgets to compare military, economic and political data.
 
-To share a replay, send the `.battleplan` file, not your HOI4 save. The other person should have the matching game files, DLC and mods. A shared recording can contain data from the mods you played with, including unpublished mods.
+To share a replay, send the `.battleplan` file, not your HOI4 save. The file keeps the recorded game state. For the original artwork, the other person needs the matching game files, DLC and mods; missing artwork shows as placeholders. A shared recording can contain data from the mods you played with, including unpublished mods.
 
 ## Mods
 
