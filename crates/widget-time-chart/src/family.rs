@@ -637,6 +637,7 @@ fn unread(why: &'static str) -> Value {
 fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) -> Vec<TipRow> {
     model
         .keys()
+        .filter(|key| col.missing.contains(key) || crate::layout::drawn_in(model, key, l.window))
         .filter_map(|key| {
             let value = match col.parts.iter().find(|p| &p.key == key) {
                 Some(p) => p.value.clone(),
@@ -672,6 +673,9 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
                 continue;
             }
             let Some(said) = said_at(model, key, at) else { continue };
+            if said.measured == Some(Fixed::ZERO) && !crate::layout::drawn_in(model, key, l.window) {
+                continue;
+            }
             rows.push(said.row().swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned()));
             rows.extend(fact_rows(model, key.as_str(), at, true));
         }

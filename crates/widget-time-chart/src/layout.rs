@@ -637,7 +637,7 @@ fn readout_of(model: &TimeChartModel, body: Rect, cx: &Ctx<'_>) -> Option<Readou
     Some(Readout { rect: body, figure, said, spoken, stamp: Stamp::fresh() })
 }
 
-fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
+pub(crate) fn drawn_in(model: &TimeChartModel, key: &RowKey, (lo, hi): (f32, f32)) -> bool {
     let Some(trace) = model.trace(key) else { return false };
     let held = trace.scaled(Scale::Linear).range(lo.max(0.0) as u64, (hi.max(0.0) as u64).saturating_add(1), 0);
     held.has_value() && (held.drawn_min() != 0.0 || held.drawn_max() != 0.0)
@@ -688,7 +688,30 @@ fn figure_parts(text: &str) -> Option<(&str, &str, &str)> {
     (!rest.chars().any(|c| c.is_ascii_digit())).then_some((&text[..int_end], frac, rest))
 }
 
-fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], cx: &Ctx<'_>) {
+fn recut(reading: Option<&Answer>, suffix: &str, decimals: usize, format: &widget_core::Format) -> Option<String> {
+    let Some(Answer::At { value, .. }) = reading else { return None };
+    let value = value.measured()?;
+    let exp: u8 = match suffix.chars().next() {
+        Some('K') => 3,
+        Some('M') => 6,
+        Some('B') => 9,
+        Some('T') => 12,
+        _ => 0,
+    };
+    let places = u8::try_from(decimals).ok()?;
+    let denominator = 10_i128.checked_pow(u32::from(value.scale()) + u32::from(exp))?;
+    let scaled = value.units().checked_mul(10_i128.checked_pow(u32::from(places))?)?;
+    let rounded = scaled.unsigned_abs().checked_add(denominator.unsigned_abs() / 2)? / denominator.unsigned_abs();
+    let rounded = i128::try_from(rounded).ok()? * scaled.signum();
+    let signed = matches!(format, widget_core::Format::Number(number) if number.signed);
+    let number = widget_core::NumberFormat::new(places).fixed();
+    let number = if signed { number.signed() } else { number };
+    let shown = widget_core::format::format_shown(widget_core::Fixed::new(rounded, places).ok()?, &widget_core::Format::Number(number)).ok()?;
+    let (head, frac, _) = figure_parts(&shown)?;
+    Some(format!("{head}.{frac:0<decimals$}{suffix}"))
+}
+
+fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_core::Format, share: bool, cx: &Ctx<'_>) {
     let st = &cx.styles.time_chart;
     let mut most: Vec<(String, usize)> = Vec::new();
     for l in labels.iter() {
@@ -701,8 +724,15 @@ fn shared_decimals(labels: &mut [EndLabel], before: &[EndLabel], cx: &Ctx<'_>) {
     }
     for l in labels.iter_mut() {
         let Some((head, frac, suffix)) = figure_parts(&l.drawn) else { continue };
-        let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > frac.len()) else { continue };
-        let padded = format!("{head}.{frac:0<n$}{suffix}");
+        let Some(&(_, n)) = most.iter().find(|(s, _)| s == suffix).filter(|(_, n)| *n > 0) else { continue };
+        let padded = match (share, recut(l.reading.as_ref(), suffix, n, format)) {
+            (false, Some(rounded)) => rounded,
+            _ if n > frac.len() => format!("{head}.{frac:0<n$}{suffix}"),
+            _ => continue,
+        };
+        if padded == l.drawn {
+            continue;
+        }
         let font = if l.strong { st.end_label_focus_font } else { TypeRole::Data };
         let value = before.iter().find(|b| b.key == l.key && b.drawn == padded && b.strong == l.strong).map_or_else(|| cx.shape(&padded, font, None), |b| b.value.clone());
         l.width += value.width - l.value.width;
@@ -1080,7 +1110,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if form != Form::Share {
             whole_figures(&mut labels, before, &spec.format, cx);
         }
-        shared_decimals(&mut labels, before, cx);
+        shared_decimals(&mut labels, before, &spec.format, form == Form::Share, cx);
     }
     let month_colours: Vec<(Color, f32)> = if spec.months.is_some() {
         keys.iter()
