@@ -296,8 +296,8 @@ fn quality(quality: Quality) -> &'static str {
 fn notes(state: &State, reasons: &mut Reasons) -> Map<String, Value> {
     let mut notes = Map::new();
     if let Some(missing) = &state.missing {
-        let held = if missing.in_part() { CellState::Partial } else { CellState::NotRecorded };
-        notes.insert("missing".into(), envelope::cell(held, None, reasons.index(missing)));
+        let said = if missing.in_part() { envelope::cell(CellState::Partial, Some(Value::Null), reasons.index(missing)) } else { envelope::cell(CellState::NotRecorded, None, reasons.index(missing)) };
+        notes.insert("missing".into(), said);
     }
     let population = &state.population;
     if let Some(why) = &population.refused {
@@ -1048,12 +1048,13 @@ fn csv_cell_direct(found: &Cell) -> (String, String) {
         Cell::Paint(p) => (paint(*p), "recorded".into()),
         Cell::Key(key) => (key.as_str().to_owned(), "recorded".into()),
         Cell::Int(n) => (n.to_string(), "recorded".into()),
-        Cell::List(items) => {
-            let read: Vec<(String, String)> = items.iter().map(|item| csv_cell_direct(&Cell::Text(item.clone()))).collect();
-            let state = read.iter().map(|(_, state)| state.as_str()).find(|state| *state != "recorded").unwrap_or("recorded").to_owned();
-            (read.into_iter().map(|(value, _)| value).collect::<Vec<_>>().join(LISTED), state)
-        }
+        Cell::List(items) => csv_list(items.iter().map(|item| csv_cell_direct(&Cell::Text(item.clone()))).collect()),
     }
+}
+
+fn csv_list(read: Vec<(String, String)>) -> (String, String) {
+    let state = read.iter().map(|(_, state)| state.as_str()).find(|state| *state != "recorded").unwrap_or("recorded").to_owned();
+    (read.into_iter().map(|(value, _)| value).collect::<Vec<_>>().join(LISTED), state)
 }
 
 const LISTED: &str = "; ";
@@ -1299,9 +1300,15 @@ fn csv_cell(value: &Value, reasons: &[Value]) -> (String, String) {
         Value::Null => (String::new(), "empty".into()),
         Value::String(text) => (text.clone(), "recorded".into()),
         Value::Number(n) => (n.to_string(), "recorded".into()),
+        Value::Array(items) => csv_list(items.iter().map(|item| csv_cell(item, reasons)).collect()),
         Value::Object(object) => {
             let state = envelope::state_of(value).map_or("recorded", CellState::name);
-            let shown = object.get("partial").or(object.get("atLeast")).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_else(|| state.to_owned());
+            let shown = object.get("partial").or(object.get("atLeast")).map(|v| match v {
+                Value::Null => String::new(),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            });
+            let shown = shown.unwrap_or_else(|| state.to_owned());
             let why = object.get("reason").or(object.get(state)).map(reason).unwrap_or_default();
             (shown, format!("{state}: {why}"))
         }
