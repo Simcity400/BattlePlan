@@ -25,7 +25,9 @@ mod folded {
 
     use super::super::*;
 
-    struct Regions;
+    struct Regions {
+        packed_weather: bool,
+    }
 
     impl DefinitionSource for Regions {
         fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
@@ -55,35 +57,40 @@ mod folded {
         fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
             Ok((id == 10 || id == 20).then(|| StrategicRegion { name_key: format!("STRAT_ZQ_{id}"), sea: Ok(false), naval_terrain: None }))
         }
+        fn temperature_content(&self) -> Result<Arc<Content>, String> {
+            if !self.packed_weather {
+                return Err("the recording's game facts hold no weather files".to_owned());
+            }
+            Ok(Arc::new(content()))
+        }
         fn digest(&self, hash: &mut Hasher) {
-            hash.update(b"test-temperature-regions-v1");
+            hash.update(if self.packed_weather { b"test-temperature-regions-v2-packed" } else { b"test-temperature-regions-v2-bare" });
         }
     }
 
-    fn content() -> TemperatureContentRow {
+    fn content() -> Content {
         let province = |region: Option<u32>| Province { active: true, neighbours: Vec::new(), region, terrain: Ok(None) };
-        let content = Content { provinces: vec![province(None), province(Some(10)), province(Some(10)), province(Some(20))], ..Content::default() };
-        TemperatureContentRow { slot: 0, content: Recorded::Value(TemperatureFacts::of(&content)) }
+        Content { provinces: vec![province(None), province(Some(10)), province(Some(10)), province(Some(20))], ..Content::default() }
     }
 
-    fn campaign(recorded_content: bool) -> Campaign {
+    fn campaign(recorded_content: bool, packed_weather: bool) -> Campaign {
         let recording = recording(1, |synthetic, hour| {
             let row = |id: u32, temperature: i64| WeatherProvinceRow { id, temperature: ProvinceTemperature::historical(temperature), ..Default::default() };
             let warm = i64::from(hour) * 100_000;
             snapshot(synthetic, TableId::WeatherProvinces, &[row(0, 0), row(1, 1_000_000 + warm), row(2, -500_000), row(3, -2_000_000)]);
             if recorded_content {
-                snapshot(synthetic, TableId::TemperatureContent, &[content()]);
+                snapshot(synthetic, TableId::TemperatureContent, &[TemperatureContentRow { slot: 0, content: Recorded::Value(TemperatureFacts::of(&content())) }]);
             }
         });
         let mut names = Names::default();
         names.insert("STRAT_ZQ_10", "Korval Highlands");
-        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(Regions))), ..Facts::default() };
+        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(Regions { packed_weather }))), ..Facts::default() };
         Campaign { facts, recording, stretches: vec![(0, 0, 5)], span: Span::new(0, 5).unwrap(), witnessed: BTreeMap::new() }
     }
 
     #[test]
     fn each_region_reads_the_mean_of_its_provinces_at_every_hour() {
-        let camp = campaign(true);
+        let camp = campaign(true, false);
         let (registration, instance) = (Registration::Chain(&DATASET), WEATHER_TEMPERATURE.instance(WEATHER_TEMPERATURE.defaults()));
         let states = dataset_fixtures::states(&camp, registration, &instance);
         let series = dataset_fixtures::series(&camp, registration, &instance);
@@ -96,7 +103,10 @@ mod folded {
         assert_eq!(series.at(5, 20), Held::Value(-2_000_000), "a one-province region reads its province");
         assert!(at.table.position(&RowKey::from("#0")).is_none(), "no region holds province 0");
 
-        let older = dataset_fixtures::states(&campaign(false), registration, &instance);
-        assert!(older[&3].missing.is_some(), "a recording made before the weather content was recorded holds no region temperature");
+        let older = dataset_fixtures::states(&campaign(false, true), registration, &instance);
+        let highlands = older[&3].table.position(&RowKey::from("#10")).unwrap();
+        assert_eq!(older[&3].table.cell(highlands, column).value().and_then(Value::measured), Fixed::new(400_000, DECIMALS).ok(), "a recording made before the content was recorded reads it from the weather files of its game facts");
+        let bare = dataset_fixtures::states(&campaign(false, false), registration, &instance);
+        assert!(bare[&3].missing.is_some(), "with neither, the region temperature is not recorded");
     }
 }

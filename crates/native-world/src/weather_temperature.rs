@@ -23,7 +23,7 @@ pub const COL_TEMPERATURE: &str = "temperature";
 pub const DECIMALS: u8 = 5;
 const UNIT: &str = "°C";
 
-pub const TEMPERATURE: ColumnSpec = ColumnSpec::new(COL_TEMPERATURE, CellKind::Value, "The mean temperature of the strategic region's provinces at the hour, every province weighted equally and the sum divided with truncation, in degrees Celsius, from the recording's province temperatures and the weather content it recorded").label("Temperature").unit(UNIT).decimals(DECIMALS);
+pub const TEMPERATURE: ColumnSpec = ColumnSpec::new(COL_TEMPERATURE, CellKind::Value, "The mean temperature of the strategic region's provinces at the hour, every province weighted equally and the sum divided with truncation, in degrees Celsius, from the recording's province temperatures and the weather content it recorded, or, for a recording made before that, the weather files of its game facts").label("Temperature").unit(UNIT).decimals(DECIMALS);
 
 pub static WEATHER_TEMPERATURE: Descriptor = Descriptor {
     name: "world.weather-temperature",
@@ -35,7 +35,7 @@ pub static WEATHER_TEMPERATURE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while WeatherProvinces or TemperatureContent is not complete or the recording's temperature pass does not certify the hour; region 0 and empty regions are no row unless hidden regions are shown",
+    missing: "The hour is refused, naming why, while WeatherProvinces is not complete, the recording's temperature pass does not certify the hour, or neither TemperatureContent nor the weather files in the recording's game facts give the weather content; region 0 and empty regions are no row unless hidden regions are shown",
 };
 
 const FIELDS: [&str; 5] = ["temperature.temperature", "temperature.drift", "temperature.staged", "temperature.working", "temperature_pass"];
@@ -99,8 +99,17 @@ impl ProvinceRows for Provinces<'_> {
     }
 }
 
+fn recorded_content(held: &In<'_>, column: usize) -> Result<Arc<Content>, String> {
+    let slot = held.find(0).ok_or(crate::weather::ABSENT)?;
+    match held.opaque::<TemperatureFacts>(column, slot) {
+        Some(Ok(facts)) => Ok(Arc::new(facts.content())),
+        Some(Err(error)) => Err(error.to_string()),
+        None => Err(crate::weather::ABSENT.to_owned()),
+    }
+}
+
 struct Weather {
-    content: Content,
+    content: Arc<Content>,
     plan: Plan,
     members: BTreeMap<u32, Vec<u32>>,
 }
@@ -137,15 +146,10 @@ impl RegionTemperatures {
     }
 
     fn weather(&mut self, held: &In<'_>) -> Result<&Weather, String> {
-        let column = self.content_column;
+        let (column, definitions) = (self.content_column, &self.definitions);
         self.weather
             .get_or_insert_with(|| {
-                let slot = held.find(0).ok_or(crate::weather::ABSENT)?;
-                let content = match held.opaque::<TemperatureFacts>(column, slot) {
-                    Some(Ok(facts)) => facts.content(),
-                    Some(Err(error)) => return Err(error.to_string()),
-                    None => return Err(crate::weather::ABSENT.to_owned()),
-                };
+                let content = if held.complete() { recorded_content(held, column)? } else { definitions.temperature_content().map_err(|_| held.refusal())? };
                 let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
                 for (province, held) in content.provinces.iter().enumerate() {
                     if let (Some(region), Ok(province)) = (held.region, u32::try_from(province)) {
@@ -182,11 +186,9 @@ impl Fold for RegionTemperatures {
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
         let (provinces, held) = (at.input(0), at.input(1));
-        for input in [&provinces, &held] {
-            if !input.complete() {
-                self.refuse(&input.refusal());
-                return;
-            }
+        if !provinces.complete() {
+            self.refuse(&provinces.refusal());
+            return;
         }
         if held.whole || !held.touched().is_empty() {
             self.weather = None;
