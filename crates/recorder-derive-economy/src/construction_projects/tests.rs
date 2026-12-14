@@ -45,14 +45,14 @@ fn output(id: u64, construction: i64, ended: Option<Option<ConstructionCompletio
         building_type: Recorded::Value(Some(5)),
         target_state: Recorded::Value(Some(100)),
         observed_since_creation: true,
-        built_levels: Recorded::NotRecorded,
-        repaired_levels: Recorded::NotRecorded,
+        built_levels: Recorded::Value(None),
+        repaired_levels: Recorded::Value(None),
         ..Default::default()
     }
 }
 
 fn counted(id: u64, built: i64, ended: Option<Option<ConstructionCompletion>>) -> ConstructionLineOutputRow {
-    ConstructionLineOutputRow { built_levels: Recorded::Value(built), repaired_levels: Recorded::Value(0), ..output(id, 0, ended) }
+    ConstructionLineOutputRow { built_levels: Recorded::Value(Some(built)), repaired_levels: Recorded::Value(Some(0)), ..output(id, 0, ended) }
 }
 
 fn idle(run: &mut Run, hour: &mut i32, next: i32) {

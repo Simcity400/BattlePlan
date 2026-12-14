@@ -349,12 +349,8 @@ impl Totals {
     }
 }
 
-fn counted(line: &Line, count: i64) -> Recorded<i64> {
-    if line.railway || line.levels_unknown {
-        Recorded::NotRecorded
-    } else {
-        Recorded::Value(count)
-    }
+fn counted(line: &Line, count: i64) -> Recorded<Option<i64>> {
+    Recorded::Value((!line.railway && !line.levels_unknown).then_some(count))
 }
 
 fn add(lines: &mut OutputMap<Line>, entry: &Entry, hour: i32) -> Result<(), &'static str> {
@@ -695,8 +691,8 @@ mod tests {
         assert!(!partner.exact);
         assert_eq!((partner.construction_raw, partner.ticks), (0, 0));
         let built = |row: &ConstructionLineOutputRow| (row.built_levels.clone(), row.repaired_levels.clone());
-        assert_eq!(built(partner), (Recorded::Value(1), Recorded::Value(0)));
-        assert_eq!(built(rows.iter().find(|row| row.line == LINE_A).unwrap()), (Recorded::Value(2), Recorded::Value(0)));
+        assert_eq!(built(partner), (Recorded::Value(Some(1)), Recorded::Value(Some(0))));
+        assert_eq!(built(rows.iter().find(|row| row.line == LINE_A).unwrap()), (Recorded::Value(Some(2)), Recorded::Value(Some(0))));
         let mut unknown = OutputMap::default();
         add(&mut unknown, &counted(LINE_A, 1), 100).unwrap();
         let unread = Entry { levels: Some(crate::construction_ic::Levels { unknown: true, ..Default::default() }), ..counted(LINE_A, 0) };
@@ -706,8 +702,8 @@ mod tests {
         let mut totals = Totals::default();
         totals.shared.lines = unknown;
         let rows = totals.rows(124, 100, &[], &[]).unwrap();
-        assert_eq!(built(&rows[0]), (Recorded::NotRecorded, Recorded::NotRecorded));
-        assert_eq!(built(&rows[1]), (Recorded::NotRecorded, Recorded::NotRecorded));
+        assert_eq!(built(&rows[0]), (Recorded::Value(None), Recorded::Value(None)));
+        assert_eq!(built(&rows[1]), (Recorded::Value(None), Recorded::Value(None)));
         let mut after_spend = Totals::default();
         add(
             &mut after_spend.shared.lines,

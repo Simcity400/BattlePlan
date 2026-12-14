@@ -210,7 +210,7 @@ impl Tally {
     }
 
     fn observe(&mut self, output: &ConstructionLineOutputRow) {
-        let (Recorded::Value(built), Recorded::Value(repaired)) = (&output.built_levels, &output.repaired_levels) else {
+        let (Recorded::Value(Some(built)), Recorded::Value(Some(repaired))) = (&output.built_levels, &output.repaired_levels) else {
             self.unknown = true;
             return;
         };
