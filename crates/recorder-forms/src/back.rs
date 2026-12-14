@@ -692,10 +692,11 @@ impl<'r> Rows<'r> {
                     Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
                     Registration::Stream(dataset) => dataset.kind != Kind::Series,
                 };
+                let forward_only = registration.seed() != Seed::Hour;
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
-                    Some(kept) if kept.steppable && hour > kept.hour && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
+                    Some(kept) if kept.steppable && (!forward_only || hour > kept.hour) && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
                 let kept = match way {
