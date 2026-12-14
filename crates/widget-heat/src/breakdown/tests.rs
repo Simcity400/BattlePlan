@@ -1343,8 +1343,13 @@ fn a_label_on_a_dimmed_mark_is_drawn_whole_in_an_ink_that_reads_on_the_fill_actu
                 let whole = crate::breakdown::layout::on_fill(scene_marks::Color::rgba(0, 0, 0, u8::MAX), &cx).a().min(crate::breakdown::layout::on_fill(scene_marks::Color::rgba(255, 255, 255, u8::MAX), &cx).a());
                 assert!(ink.a() >= whole, "{mode:?} {form:?}: the label is not faded with its mark ({} < {whole})", ink.a());
                 let over = |top: scene_marks::Color, under: scene_marks::Color| widget_core::ctx::mix(under, scene_marks::Color::rgba(top.r(), top.g(), top.b(), u8::MAX), f32::from(top.a()) / 255.0);
-                if let Some((_, fill)) = fills.iter().find(|(r, _)| r.contains(*origin) || r.contains(scene_marks::Point::new(origin.x + 1.0, origin.y - 1.0))) {
-                    let drawn = over(*fill, ground);
+                let at = |r: &scene_marks::Rect| r.contains(*origin) || r.contains(scene_marks::Point::new(origin.x + 1.0, origin.y - 1.0));
+                let beneath = l.picture.iter().filter_map(|m| match m {
+                    crate::breakdown::Mark::Fill { rect, colour, .. } if colour.a() == u8::MAX && at(rect) => Some(*colour),
+                    _ => None,
+                }).last().unwrap_or(ground);
+                if let Some((_, fill)) = fills.iter().find(|(r, _)| at(r)) {
+                    let drawn = over(*fill, beneath);
                     let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
                     let ratio = scene_style::contrast_ratio(s(over(*ink, drawn)), s(drawn));
                     assert!(ratio >= 4.5, "{mode:?} {form:?}: a label over a dimmed mark reads at {ratio:.2}:1");

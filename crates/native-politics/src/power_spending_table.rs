@@ -4,7 +4,7 @@ use dataset::{COMPOSITION, State};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Param, Population, Program, Read, View};
 use widget_data::model::{Cell, Table, Valid};
-use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, Percent, TextValue, Value};
+use widget_data::{Bound, Direction, Fixed, Format, NumberFormat, TextValue, Value};
 use widget_models::table::{Kind, TableBuilder, TableModel, Who};
 
 use crate::power_spending::{GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
@@ -128,8 +128,8 @@ fn share_of(part: &Value, whole: &Value) -> Value {
     let (Some(pu), Some(wu)) = (rescale(p, scale), rescale(w, scale)) else {
         return Value::NotRecorded(reason(NO_SHARE_WHOLE));
     };
-    let tenths = (pu.saturating_mul(1_000).saturating_add(wu / 2)) / wu;
-    let Ok(share) = Fixed::new(tenths, 1) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
+    let millionths = (pu.saturating_mul(1_000_000).saturating_add(wu / 2)) / wu;
+    let Ok(share) = Fixed::new(millionths, 6) else { return Value::NotRecorded(reason(NO_SHARE_WHOLE)) };
     if whole.reason().or_else(|| part.reason()).is_some() {
         Value::partial(share, reason(SHARE_OF_COUNTED), Bound::Partial)
     } else {
@@ -184,7 +184,7 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
     let mut b = TableBuilder::new(hour);
     let item_col = b.who("item", "Spent On").pinned().id();
     let spent_col = b.figure("spent", "Spent", Format::Number(NumberFormat::new(spec.decimals))).bars().id();
-    let share_col = b.figure_as("share", "Share", Format::Number(NumberFormat::new(1).percent(Percent::Points)), Kind::Share).id();
+    let share_col = b.figure_as("share", "Share", Format::Share, Kind::Share).id();
     let date_col = b.date("last", "Last").id();
     b.sort(spent_col, Direction::Descending);
     b.title(&summary(&whole_val, gained_val, lost_val, spec));
@@ -350,7 +350,7 @@ mod tests {
         assert!(matches!(who, widget_models::table::TableCell::Who(w) if w.art.as_ref().is_some_and(|a| &*a.handle == "GFX_laws")), "the category's art beside its name: {who:?}");
         let share = model.column("share").unwrap();
         let army = model.rows().position(&RowKey::from("laws/army")).unwrap();
-        assert_eq!(model.rows().cell(army, share).value().and_then(Value::exact), Some(Fixed::new(400, 1).unwrap()), "a split's share is its share of the whole, as its category's is");
+        assert_eq!(model.rows().cell(army, share).value().and_then(Value::exact), Some(Fixed::new(400_000, 6).unwrap()), "a split's share is its share of the whole, as its category's is");
     }
 
     #[test]

@@ -120,7 +120,7 @@ impl CellCx<'_, '_> {
     fn whole_figure(&mut self, right: f32, f: &Formatted, value: Option<&Value>, role: TypeRole, ink: Color, room: f32) -> f32 {
         let style = self.cx.ty(role);
         let format = &self.model.columns()[self.column].format;
-        let column = crate::fit::printed(f, value, format, &self.col.form);
+        let column = crate::fit::drawn(self.model, (self.row, self.column), f, value, &self.col.form);
         let shown = if self.cx.text.width(&column, &style) <= room {
             column
         } else {

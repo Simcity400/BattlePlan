@@ -3547,7 +3547,7 @@ impl TableStyle {
         subject_name_font: TypeRole::BodyStrong,
         subject_sub_font: TypeRole::Label,
         subject_mark_font: TypeRole::Micro,
-        subject_lines_count: 2,
+        subject_lines_count: 1,
         action_gap: 2.0,
         head_tool_size: 22.0,
         head_tool_band: ColourRole::FillControlHover,

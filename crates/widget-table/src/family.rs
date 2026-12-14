@@ -527,7 +527,8 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let whole = out(column).is_some_and(|o| !o.partial);
         let shown_whole = whole && !focus;
         let cell = facts::compose(model, row, column, None);
-        let mut tips = cell.tip_rows(focus, &title, whole);
+        let unit = crate::layout::head_unit(&model.columns()[column].label, look.unit.as_deref()).filter(|_| l.heads.iter().any(|h| h.column == column && !h.whole));
+        let mut tips: Vec<TipRow> = cell.tip_rows(focus, &title, whole && unit.is_none()).into_iter().map(|tip| tip.unit(unit)).collect();
         if let Some(drawn) = out(column).and_then(|o| o.spoken.as_ref()).map(|s| s.printed.as_str()) {
             let form = l.fit.cols.iter().find(|c| c.column == column).map(|c| c.form);
             as_row(&mut tips, &cell, &model.columns()[column].format, form.as_ref(), drawn);

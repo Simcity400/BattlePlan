@@ -214,7 +214,7 @@ fn push_run(runs: &mut Vec<(i32, Placement)>, hour: i32, placement: Placement) {
 fn refusal(standing: &Standing) -> Option<String> {
     match standing {
         Standing::Complete => None,
-        Standing::Truncated { .. } => Some("Countries were read only in part at this hour".to_owned()),
+        Standing::Truncated { .. } => Some("Countries were only partly recorded at this hour".to_owned()),
         Standing::NotRecorded(_) | Standing::Withheld(_) => Some("Countries were not recorded at this hour".to_owned()),
         Standing::Unavailable(_) => Some("Countries were not available at this hour".to_owned()),
     }

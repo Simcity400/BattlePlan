@@ -986,10 +986,13 @@ fn a_set_shown_together_is_whole_while_it_fits_else_each_figure_takes_its_own_su
     assert_eq!(print(&[12.31, 0.84, 0.02, 0.0], &Format::Amount, 0), ["12.31", "0.84", "0.02", "0.00"], "zero reads at the set's precision among decimals");
     assert_eq!(print(&[12.0, 415.0], &Format::Amount, 0), ["12", "415"], "a set that needs no decimal shows none");
     assert_eq!(print(&[60.37, 43.0], &Format::RecordedPercent(1), 0), ["60.3%", "43.0%"], "a percentage column reads at one precision");
+    assert_eq!(set_forms(&[f(64.32), f(61.5)], &Format::RecordedPercent(2)).len(), 1, "a percentage keeps the game's precision at every width, so no narrower form drops it (64.32% read 64% on a card)");
     assert_eq!(compact(&[3_700.0, 3_520.0], &Format::Integer), ["3.70K", "3.52K"], "compact figures share their decimals, trailing zeros kept");
     assert_eq!(compact(&[13_400.0, 181.0, 9_700.0], &Format::Integer), ["13.4K", "181", "9.7K"], "a figure under a thousand stays whole, and the compacted ones share as many decimals as one needs");
     assert_eq!(compact(&[1_963.0, 840.0], &Format::Integer), ["1.96K", "840"], "never 0.84K");
-    assert_eq!(compact(&[3_830_000.0, 506_000.0], &Format::Integer), ["3.83M", "506K"], "each figure takes its own suffix");
+    assert_eq!(compact(&[3_830_000.0, 506_000.0], &Format::Integer), ["3.8M", "506.0K"], "each figure takes its own suffix, and the set one count of decimals");
+    assert_eq!(compact(&[297_400.0, 17_300.0], &Format::Integer), ["297.4K", "17.3K"], "never 297K beside 17.3K");
+    assert_eq!(compact(&[1_040_000.0, 916_000.0], &Format::Integer), ["1M", "916K"], "never 1.04M beside 916K");
     assert_eq!(compact(&[5_000.0, 2_000.0, 1_940.0, 372.0, 58.0, 3.0], &Format::Integer), ["5.00K", "2.00K", "1.94K", "372", "58", "3"], "no small figure is lost to <0.01M");
     assert_eq!(compact(&[54_887.0, 4_870.0], &Format::Integer), ["54.88K", "4.87K"], "never 54,887 beside 4.87K");
     assert_eq!(compact(&[1_000.0, 1_000.0, 2_500.0], &Format::Integer), ["1.0K", "1.0K", "2.5K"], "a compact set shows only the decimals some figure needs");
@@ -1000,6 +1003,9 @@ fn a_set_shown_together_is_whole_while_it_fits_else_each_figure_takes_its_own_su
     let forms = set_forms(&fixed, &Format::Integer);
     let fewer: Vec<String> = fixed.iter().map(|v| format_shared(*v, &Format::Integer, forms.last().unwrap()).unwrap()).collect();
     assert_eq!(fewer, ["13K", "181"], "a narrower form drops a decimal from every compacted figure at once and never touches a figure under a thousand");
+    let mixed: Vec<Fixed> = [297_400.0, 17_300.0].iter().map(|x| f(*x)).collect();
+    let forms = set_forms(&mixed, &Format::Integer);
+    assert_eq!(mixed.iter().map(|v| format_shared(*v, &Format::Integer, forms.last().unwrap()).unwrap()).collect::<Vec<_>>(), ["297K", "17K"], "across suffixes too");
     let wide: Vec<Fixed> = [194_632.0, 2_733.0, 762.0].iter().map(|x| f(*x)).collect();
     let forms = set_forms(&wide, &Format::Integer);
     let first = forms.iter().find(|form| form.compacted()).unwrap();

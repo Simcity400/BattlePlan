@@ -6,7 +6,7 @@ use views::common::{COUNTRIES, FOLLOW};
 use views::matrix::{MatrixLook, ORDER, Ranking, Status, matrix};
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::format::{Shared, format_shared, shared_form};
+use widget_data::format::{Shared, format_shared, set_forms, shared_form};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::heat::{Category, MatrixModel, Ramp, Scale};
@@ -209,8 +209,10 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
     let chosen = options.countries(COUNTRIES.name);
     let filter_slots: BTreeSet<u32> = chosen.iter().flat_map(|tag| labels.slots(tag)).filter_map(|slot| u32::try_from(slot).ok()).collect();
 
-    let whole = shared_form(&amounts_format(), false);
-    let compact = shared_form(&amounts_format(), true);
+    let figures: Vec<widget_data::Fixed> = (0..state.table.len()).flat_map(|at| [amount_col, threshold_col].map(|c| state.table.cell(at, c).value().and_then(Value::measured))).flatten().collect();
+    let forms = set_forms(&figures, &amounts_format());
+    let whole = forms.first().copied().unwrap_or_else(|| shared_form(&amounts_format(), false));
+    let compact = forms.iter().find(|form| form.compacted()).copied().unwrap_or(whole);
     let mut rows: Vec<Row> = Vec::new();
     for (at, row) in state.table.rows().iter().enumerate() {
         if matches!(state.table.cell(at, to_col), Cell::Empty) {

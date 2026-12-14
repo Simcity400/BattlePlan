@@ -212,8 +212,10 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
     let beside = scope.as_ref().filter(|_| content.path.is_none()).map(|s| s.text.as_str());
     let crumb = content.path.and_then(|d| d.path.last()).map_or(0.0, |name| cx.text.width(name, &cx.ty(f.foot_font)) + f.foot_slot_gap);
     let steps = folds(beside, content.total);
-    let fits = |fold: &Fold| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, cx)) <= last.width();
-    let chosen = steps.iter().find(|fold| fits(fold)).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
+    let worded = total_part || scope.as_ref().is_some_and(|s| widget_data::frame::keyed(&s.text).part);
+    let words = if worded && content.path.is_none() { cx.text.width(widget_data::frame::PART_NOT_RECORDED, &cx.ty(f.foot_font)) + f.foot_word_gap } else { 0.0 };
+    let fits = |fold: &Fold, extra: f32| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, cx)) + extra <= last.width();
+    let chosen = steps.iter().find(|fold| fits(fold, words)).or_else(|| steps.iter().find(|fold| fits(fold, 0.0))).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
     let left = match &chosen.total {
         Some(t) => {
             let area = total(out, t, chosen.short, last, cx);

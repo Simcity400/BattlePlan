@@ -318,7 +318,7 @@
   "subjectNameFont": "type-body-strong",
   "subjectSubFont": "type-label",
   "subjectMarkFont": "type-micro",
-  "subjectLinesCount": 2,
+  "subjectLinesCount": 1,
   "actionGap": 2,
   "headToolSize": 22,
   "headToolBand": "fill-control-hover",

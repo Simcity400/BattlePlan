@@ -259,7 +259,25 @@ fn flag_names_width(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 }
 
 fn column_values(model: &TableModel, column: usize) -> impl Iterator<Item = widget_core::Fixed> + '_ {
-    (0..model.rows.len()).filter_map(move |row| model.rows.cell(row, column).figure()).flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(widget_core::Value::measured)]).flatten()
+    let own = move |row: &usize| model.rows.cell(*row, column).figure().is_some_and(|f| f.format.is_some());
+    (0..model.rows.len()).filter(move |row| !own(row)).flat_map(move |row| model.rows.cell(row, column).shown_values().filter_map(widget_core::Value::measured))
+}
+
+fn row_form(model: &TableModel, row: usize, format: &widget_core::Format) -> Shared {
+    let values: Vec<widget_core::Fixed> = (0..model.columns().len())
+        .filter_map(|c| model.rows.cell(row, c).figure())
+        .filter(|f| f.format.as_ref() == Some(format))
+        .flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(widget_core::Value::measured)])
+        .flatten()
+        .collect();
+    set_forms(&values, format).first().copied().unwrap_or_else(|| shared_form(format, false))
+}
+
+pub(crate) fn drawn(model: &TableModel, (row, column): (usize, usize), text: &widget_core::format::Formatted, value: Option<&widget_core::Value>, form: &Shared) -> String {
+    match model.rows.cell(row, column).figure().and_then(|f| f.format.as_ref()) {
+        Some(own) => printed(text, value, own, &row_form(model, row, own)),
+        None => printed(text, value, &model.columns()[column].format, form),
+    }
 }
 
 pub(crate) fn progress(model: &TableModel, column: usize) -> bool {
@@ -282,7 +300,8 @@ pub(crate) fn printed(text: &widget_core::format::Formatted, value: Option<&widg
 pub(crate) fn compared(model: &TableModel, column: usize) -> std::ops::Range<usize> {
     let (columns, look) = (model.columns(), |c: usize| model.look(c));
     let unit = |c: usize| look(c).unit.clone().filter(|u| !u.trim().is_empty());
-    let alike = |a: usize, b: usize| look(a).kind == Kind::Figure && look(b).kind == Kind::Figure && columns[a].format == columns[b].format && unit(a).is_some() && unit(a) == unit(b);
+    let figures = |c: usize| matches!(look(c).kind, Kind::Figure | Kind::TwoWay);
+    let alike = |a: usize, b: usize| figures(a) && figures(b) && columns[a].format == columns[b].format && unit(a).is_some() && unit(a) == unit(b);
     let mut range = column..column + 1;
     while range.start > 0 && alike(range.start - 1, column) {
         range.start -= 1;
@@ -297,6 +316,12 @@ fn whole_form(model: &TableModel, column: usize) -> Shared {
     ladder(model, column).first().copied().unwrap_or_else(|| column_form(model, column, false))
 }
 
+fn set_form(model: &TableModel, column: usize, compact: bool) -> Shared {
+    let forms = ladder(model, column);
+    let at = if compact { forms.iter().position(Shared::compacted).unwrap_or(0) } else { 0 };
+    forms.get(at).copied().unwrap_or_else(|| column_form(model, column, compact))
+}
+
 fn ladder(model: &TableModel, column: usize) -> Vec<Shared> {
     let values: Vec<widget_core::Fixed> = compared(model, column).flat_map(|c| column_values(model, c)).collect();
     set_forms(&values, &model.columns()[column].format)
@@ -305,12 +330,11 @@ fn ladder(model: &TableModel, column: usize) -> Vec<Shared> {
 fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compact, sorted): (f32, bool, bool), was: Option<Shared>, cx: &Ctx<'_>) -> Shared {
     let st = &cx.styles.table;
     let figure = cx.ty(if sorted { TypeRole::FigureStrong } else { st.figure_font });
-    let format = &model.columns()[column].format;
-    let items: Vec<(widget_core::format::Formatted, Option<widget_core::Value>)> = placed
+    let items: Vec<(usize, widget_core::format::Formatted, Option<widget_core::Value>)> = placed
         .iter()
-        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| (item.text().clone(), item.value().cloned())))
+        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| (row, item.text().clone(), item.value().cloned())))
         .collect();
-    let widest = |form: &Shared| items.iter().map(|(text, value)| cx.text.width(&printed(text, value.as_ref(), format, form), &figure)).fold(0.0, f32::max);
+    let widest = |form: &Shared| items.iter().map(|(row, text, value)| cx.text.width(&drawn(model, (*row, column), text, value.as_ref(), form), &figure)).fold(0.0, f32::max);
     let forms = ladder(model, column);
     let first = match forms.iter().position(Shared::compacted).filter(|_| compact) {
         Some(short) if widest(&forms[0]) > widest(&forms[short]) + 0.5 => short,
@@ -326,7 +350,7 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
 fn one_form_per_comparison(model: &TableModel, placed: &[usize], sorted: Option<usize>, cols: &mut [Col], cx: &Ctx<'_>) {
     for at in 0..cols.len() {
         let group = compared(model, cols[at].column);
-        if group.len() < 2 || model.look(cols[at].column).kind != Kind::Figure {
+        if group.len() < 2 || !matches!(model.look(cols[at].column).kind, Kind::Figure | Kind::TwoWay) {
             continue;
         }
         let forms = ladder(model, cols[at].column);
@@ -345,10 +369,9 @@ fn one_form_per_comparison(model: &TableModel, placed: &[usize], sorted: Option<
 
 fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Shared, sorted: bool, cx: &Ctx<'_>) -> f32 {
     let figure = cx.ty(if sorted { TypeRole::FigureStrong } else { cx.styles.table.figure_font });
-    let format = &model.columns()[column].format;
     placed
         .iter()
-        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&printed(item.text(), item.value(), format, form), &figure)))
+        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&drawn(model, (row, column), item.text(), item.value(), form), &figure)))
         .fold(0.0, f32::max)
         .ceil()
 }
@@ -356,10 +379,10 @@ fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Share
 fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let figure = cx.ty(st.figure_font);
-    let (format, form) = (&model.columns()[column].format, whole_form(model, column));
+    let form = whole_form(model, column);
     let widest = placed
         .iter()
-        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&printed(item.text(), item.value(), format, &form), &figure)))
+        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&drawn(model, (row, column), item.text(), item.value(), &form), &figure)))
         .fold(0.0, f32::max);
     (widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
@@ -419,14 +442,13 @@ fn compact_width(model: &TableModel, column: usize, sorted: Option<usize>, place
     let st = &cx.styles.table;
     let role = if sorted == Some(column) { TypeRole::FigureStrong } else { st.figure_font };
     let figure = cx.ty(role);
-    let format = &model.columns()[column].format;
     let form = column_form(model, column, true);
     let widest = placed
         .iter()
         .filter_map(|&row| {
             let facts = crate::facts::compose(model, row, column, None);
             let item = facts.item(crate::facts::Field::Value)?;
-            Some(cx.text.width(&printed(item.text(), item.value(), format, &form), &figure))
+            Some(cx.text.width(&drawn(model, (row, column), item.text(), item.value(), &form), &figure))
         })
         .fold(0.0, f32::max);
     let head = match measure {
@@ -935,7 +957,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, placed: &[usize
         }
         let country_who = shown_who == Some(c);
         let was = held.get(&model.columns()[c].key).copied();
-        let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), was, cx) } else { column_form(model, c, compacted.contains(&c)) };
+        let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), was, cx) } else if look.kind.numeric() { set_form(model, c, compacted.contains(&c)) } else { column_form(model, c, compacted.contains(&c)) };
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
         let slot = if bars { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || form.compacted(), form, slot });

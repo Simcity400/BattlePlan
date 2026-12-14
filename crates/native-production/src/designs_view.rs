@@ -55,7 +55,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     let company = b.mark(MIO.key, MIO.label).id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();
     let reliability_col = b.figure(RELIABILITY.key, RELIABILITY.label, format(reliability)).priority(2).absent(absent.clone()).id();
-    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("Km Per Hour").priority(3).absent(absent.clone()).id();
+    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("km/h").priority(3).absent(absent.clone()).id();
     b.product_order();
     let all = options.toggle(SHOW_ALL.name);
     let mut unknown = None;

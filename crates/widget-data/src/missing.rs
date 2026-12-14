@@ -12,7 +12,7 @@ pub const SAVE_LOADED: &str = "Save Loaded";
 pub const NAME_NOT_RECORDED: &str = "Name Not Recorded";
 
 pub const AT_HOUR_NOT_RECORDED: &str = "not recorded at this hour";
-pub const AT_HOUR_IN_PART: &str = "read only in part at this hour";
+pub const AT_HOUR_IN_PART: &str = "only partly recorded at this hour";
 pub const AT_HOUR_NOT_AVAILABLE: &str = "not available at this hour";
 pub const HOUR_NOT_RECORDED: &str = "This hour was not recorded";
 pub const NAME_NOT_HELD: &str = "This recording does not hold this name";

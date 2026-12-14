@@ -628,6 +628,30 @@ fn a_figure_column_trims_each_amount_and_compacts_every_row_together() {
     }
 
     let mut t = TableBuilder::new(1);
+    let name = t.who("battle", "Battle").pinned().id();
+    let ic = t.pair("ic", "IC Lost", Format::Decimal1, ("Attacker", "Defender")).id();
+    for (key, a, d) in [("uk", 17.0, 23.3), ("it", 370.3, 1_237.0)] {
+        t.row(key).who(name, Who::named("Battle Of Tobruk")).pair(ic, amount(a), amount(d), Vec::new());
+    }
+    let battles = t.build().unwrap().into_model();
+    let roomy = draw(&kit, &battles, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "uk"), shown(&roomy, "it")], [vec!["17.0".to_owned(), "23.3".to_owned()], vec!["370.3".to_owned(), "1,237.0".to_owned()]], "a pair's two sides read at the column's one count of decimals (17 opposite 23.3)");
+
+    let mut t = TableBuilder::new(1);
+    let stat = t.who("stat", "Stat").pinned().id();
+    let designs = [t.figure("a", "Light Tank I", Format::Amount).id(), t.figure("b", "Light Tank II", Format::Amount).id()];
+    let own = Format::Number(NumberFormat::new(2));
+    for (key, values) in [("speed", [4.0, 4.0]), ("cost", [0.55, 0.5])] {
+        let mut row = t.row(key).who(stat, Who::named("Max Speed"));
+        for (column, x) in designs.iter().zip(values) {
+            row = row.figure(*column, widget_models::table::Figure::of(amount(x)).formatted(own.clone()));
+        }
+    }
+    let sheet = t.build().unwrap().into_model();
+    let roomy = draw(&kit, &sheet, None, &TableState::default(), body(600.0, 300.0)).layout;
+    assert_eq!([shown(&roomy, "speed"), shown(&roomy, "cost")], [vec!["4".to_owned(), "4".to_owned()], vec!["0.55".to_owned(), "0.50".to_owned()]], "figures that carry their row's own format read as one set across the row, never by the column of other stats beside them (4.00 beside 4.0)");
+
+    let mut t = TableBuilder::new(1);
     let name = t.who("giver", "Giver").pinned().id();
     let delivered = t.figure("delivered", "Delivered", Format::Number(NumberFormat::new(5))).id();
     t.sort(delivered, Direction::Descending);
@@ -5121,6 +5145,30 @@ fn a_pictures_column_gives_way_before_a_sorted_heading_is_clipped() {
         assert_eq!(glyphs(&head.text), "Spent", "at {w} px the sorted heading is cut");
         assert!(l.fit.cols.iter().any(|c| c.column == item.index()), "at {w} px the names are kept");
     }
+}
+
+#[test]
+fn a_unit_shows_in_its_head_or_in_the_row_card_at_every_width() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("template", "Template").pinned().id();
+    let days = t.figure("training", "Training Time", Format::Integer).unit("Days").id();
+    for (k, n, d) in [("a", "Infantry Division", 120), ("b", "Brigada de Infanter\u{ed}a Motorizada", 180)] {
+        t.row(k).who(name, Who::named(n)).value(days, known(d));
+    }
+    let m = t.build().unwrap().into_model();
+    let mut dropped = false;
+    for w in (120..=600).step_by(20).map(|w| w as f32) {
+        let l = draw(&kit, &m, None, &TableState::default(), body(w, 300.0)).layout;
+        let Some(head) = l.heads.iter().find(|h| h.column == days.index()) else { continue };
+        if glyphs(&head.text).contains("Days") {
+            continue;
+        }
+        dropped = true;
+        let card = tooltip(&m, &l, &TableTarget::Row(RowKey::from("a"))).expect("a row card");
+        assert!(card.rows.iter().any(|r| matches!(&r.value, TipValue::Figure(f) if f == "120 Days")), "at {w} px the head drops its unit, so the row's card gives it: {:?}", card.rows);
+    }
+    assert!(dropped, "somewhere the head is too narrow for its unit");
 }
 
 #[test]
