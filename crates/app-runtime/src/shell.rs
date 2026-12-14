@@ -7676,7 +7676,7 @@ impl Shell {
                             let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: video_export::WorkerCommand::this_executable().ok(), control: &control, work };
                             crate::export::run(&run, &mut watch).map_err(|stopped| match stopped {
                                 crate::export::Stopped::Cancelled => (crate::export::CANCELLED.to_owned(), None),
-                                crate::export::Stopped::Failed { why, partial } => (why, partial),
+                                crate::export::Stopped::Failed { why, partial, .. } => (why, partial),
                             })
                         });
                         Done::Exported { token, result }

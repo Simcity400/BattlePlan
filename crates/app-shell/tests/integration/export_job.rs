@@ -696,7 +696,7 @@ fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the
         let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: None, control: &control, work: Work { job: 9, generation: 1 } };
         let mut stages = Stages::default();
         let from_job = match app_shell::export::run(&run, &mut stages) {
-            Err(Stopped::Failed { why, partial: None }) => why,
+            Err(Stopped::Failed { why, partial: None, .. }) => why,
             Err(stopped) => panic!("the job ends failed by name with nothing held, not {}", stopped.why()),
             Ok(done) => panic!("{name} published {} without the game's folders", done.path.display()),
         };

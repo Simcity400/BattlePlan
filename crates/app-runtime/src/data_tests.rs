@@ -34,14 +34,24 @@ fn every_refusal_is_named_with_its_code() {
     let root = dir("refusals");
     let garbage = root.0.join("not-a-recording.battleplan");
     std::fs::write(&garbage, b"these bytes are not a recording").unwrap();
-    let why = super::reader::open(&garbage, None, &Default::default(), false).err().expect("garbage doesn't open");
-    let unreadable = super::open_failure(&garbage, &why);
+    let refused = |path: &std::path::Path| {
+        let unread = super::reader::open(path, None, &Default::default(), false).err().expect("the file doesn't open");
+        let super::reader::Cause::Recording(unopened) = unread.cause else { panic!("{unread:?} is the recording's own refusal") };
+        super::open_failure(path, &unread.why, unopened)
+    };
+    let unreadable = refused(&garbage);
     assert_eq!((unreadable.code.as_str(), unreadable.class.exit()), ("recording.unreadable", 1));
     assert!(unreadable.message.contains("not-a-recording"), "the reader's own reason: {}", unreadable.message);
     std::fs::write(&garbage, [b"H4COLUMN".as_slice(), &19u32.to_le_bytes()].concat()).unwrap();
-    let why = super::reader::open(&garbage, None, &Default::default(), false).err().expect("a development build's recording doesn't open");
-    assert!(why.contains(recording_format::refused::DEVELOPMENT_BUILD), "{why}");
-    assert_eq!(super::open_failure(&garbage, &why).code, "recording.olderFormat");
+    let older = refused(&garbage);
+    assert!(older.message.contains(recording_format::refused::DEVELOPMENT_BUILD), "{}", older.message);
+    assert_eq!(older.code, "recording.olderFormat");
+    std::fs::write(&garbage, recording_format::header::MAGIC.iter().copied().chain((recording_format::header::FORMAT + 1).to_le_bytes()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(refused(&garbage).code, "recording.newerFormat");
+    assert_eq!(super::open_failure(&garbage, "it was there a moment ago", super::Unopened::of_file(&garbage)).code, "recording.newerFormat", "a refusal that arrives only as a sentence is named by the file it refused");
+    let newer = root.0.join("newer campaigns").join("gone.battleplan");
+    let gone = super::open_failure(&newer, &format!("The recording {} isn’t there any more.", newer.display()), super::Unopened::of_file(&newer));
+    assert_eq!(gone.code, "recording.unreadable", "a path that says newer is not a newer recording: {}", gone.message);
     assert_eq!(super::recording_path(root.0.join("absent.battleplan")).unwrap_err().code, "recording.notFound");
 }
 
