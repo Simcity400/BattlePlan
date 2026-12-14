@@ -471,12 +471,11 @@ impl TipRow {
     }
 
     fn repeats(&self, earlier: &TipRow) -> bool {
-        let same_fact = match (&self.of, &earlier.of) {
-            (Some(of), Some(was)) => of == was,
-            (None, None) => self.label == earlier.label,
+        match (&self.of, &earlier.of) {
+            (Some(of), Some(was)) => of == was && (&self.value, self.hour) == (&earlier.value, earlier.hour),
+            (None, None) => (&self.label, &self.value, self.hour, self.swatch, &self.art, self.indent) == (&earlier.label, &earlier.value, earlier.hour, earlier.swatch, &earlier.art, earlier.indent),
             _ => false,
-        };
-        same_fact && (&self.value, self.hour, self.swatch, &self.art, self.indent) == (&earlier.value, earlier.hour, earlier.swatch, &earlier.art, earlier.indent)
+        }
     }
 
     fn heads(&self, title: &str, sub: Option<&str>) -> bool {

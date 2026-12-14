@@ -148,7 +148,7 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, bes
 
         let mut tips = Vec::with_capacity(5);
         if let Some(nickname) = nickname {
-            tips.push(TipLine::text("Nickname", known(&nickname)));
+            tips.push(TipLine::text("Nickname", known(&nickname)).of_note("ace"));
         }
         tips.push(TipLine::text("Aircraft", planes));
         let day = |value: Option<&Value>| match value.and_then(Value::measured).and_then(|hour| i32::try_from(hour.trunc()).ok()) {

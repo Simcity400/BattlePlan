@@ -9,7 +9,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tone};
 use widget_data::value::Reason;
 use widget_data::{Art, Fact, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
-use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Tone as CellTone, Who};
+use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Restates, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Tone as CellTone, Who};
 
 pub const RANK: &str = "Rank";
 pub const NONE: &str = "None";
@@ -463,8 +463,11 @@ pub fn tip_line(line: &TipLine) -> TipRow {
     {
         row = row.dated(hour);
     }
-    if let Some(column) = &line.column {
-        row = row.about(column_fact(column));
+    match &line.restates {
+        Some(Restates::Column(column)) => row = row.about(column_fact(column)),
+        Some(Restates::Note(column)) => row = row.about(item_fact(column, Field::Note)),
+        Some(Restates::Sub) => row = row.about(widget_data::tooltip::Of::sub()),
+        None => {}
     }
     row.indent = line.indent;
     row.divider = line.divider;

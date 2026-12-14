@@ -266,6 +266,34 @@ fn lists_notes_counts_and_signs_are_rendered_once() {
 }
 
 #[test]
+fn a_tip_line_that_restates_the_cards_subtitle_or_its_rows_note_is_said_once() {
+    let kit = Kit::new();
+    let nickname = "\u{201c}Jochen\u{201d}";
+    let mut t = TableBuilder::new(1);
+    let ace = t.who("ace", "Ace").id();
+    let kills = t.figure("k", "Kills", Format::Integer).id();
+    t.row("r").who(ace, Who::named("Marseille").note(nickname)).value(kills, known(158)).tips(vec![TipLine::text("Nickname", tv(nickname)).of_note("ace")]);
+    let m = t.build().unwrap().into_model();
+    for width in [3000.0, 160.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(width, 300.0));
+        let tip = row_tip(&m, &d, "r");
+        let said = tip.lines().iter().filter(|r| r.value.printed().0 == nickname).count();
+        let whole = placed(&d, "r").outs.iter().any(|o| o.column == ace.index() && !o.partial);
+        assert_eq!(said, usize::from(!whole), "at {width} px the card says the row's note once, and not at all where the row draws it whole: {}", rows_said(&tip));
+    }
+
+    let mut t = TableBuilder::new(1);
+    let design = t.who("design", "Design").pinned().id();
+    let cost = t.figure("c", "Cost", Format::Integer).id();
+    t.row("r").who(design, Who::named("Messerschmitt Bf 109 G-6 Gustav").sub(tv("Fighter III"))).value(cost, known(25)).tips(vec![TipLine::text("Equipment", tv("Fighter III")).of_sub()]);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(140.0, 300.0));
+    let tip = row_tip(&m, &d, "r");
+    assert_eq!(tip.sub.as_deref(), Some("Fighter III"), "a cut name gives its subtitle on the card");
+    assert!(!tip.lines().iter().any(|r| r.label == "Equipment"), "so a line restating the subtitle is left out: {}", rows_said(&tip));
+}
+
+#[test]
 fn a_pairs_two_sides_are_two_facts_on_its_card_even_at_the_same_number() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);

@@ -381,20 +381,60 @@ pub struct TipLine {
     pub indent: bool,
     pub divider: bool,
     pub strong: bool,
-    pub column: Option<Arc<str>>,
+    pub restates: Option<Restates>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Restates {
+    Column(Arc<str>),
+    Note(Arc<str>),
+    Sub,
+}
+
+impl Restates {
+    fn encode(&self, w: &mut Writer) {
+        match self {
+            Restates::Column(column) => {
+                w.u8(0);
+                w.str(column);
+            }
+            Restates::Note(column) => {
+                w.u8(1);
+                w.str(column);
+            }
+            Restates::Sub => w.u8(2),
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        match r.u8()? {
+            0 => Ok(Restates::Column(r.str()?)),
+            1 => Ok(Restates::Note(r.str()?)),
+            2 => Ok(Restates::Sub),
+            tag => Err(CodecError::BadTag(tag)),
+        }
+    }
 }
 
 impl TipLine {
     pub fn of_column(self, column: impl Into<Arc<str>>) -> Self {
-        Self { column: Some(column.into()), ..self }
+        Self { restates: Some(Restates::Column(column.into())), ..self }
+    }
+
+    pub fn of_note(self, column: impl Into<Arc<str>>) -> Self {
+        Self { restates: Some(Restates::Note(column.into())), ..self }
+    }
+
+    pub fn of_sub(self) -> Self {
+        Self { restates: Some(Restates::Sub), ..self }
     }
 
     pub fn value(label: impl Into<Arc<str>>, value: Value, format: Format) -> Self {
-        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false, column: None }
+        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn text(label: impl Into<Arc<str>>, text: TextValue) -> Self {
-        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false, column: None }
+        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn tone(self, tone: TipTone) -> Self {
@@ -1544,11 +1584,11 @@ impl Codec for TipLine {
         w.bool(self.indent);
         w.bool(self.divider);
         w.bool(self.strong);
-        w.opt(&self.column, |w, column| w.str(column));
+        w.opt(&self.restates, |w, restates| restates.encode(w));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()?, column: r.opt(Reader::str)? })
+        Ok(TipLine { label: r.str()?, figure: TipFigure::decode(r)?, tone: read_tag(r, TIP_TONES)?, indent: r.bool()?, divider: r.bool()?, strong: r.bool()?, restates: r.opt(Restates::decode)? })
     }
 }
 

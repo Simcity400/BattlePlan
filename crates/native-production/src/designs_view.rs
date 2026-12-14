@@ -129,10 +129,16 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
                 Cell::Art(a) => r.mark(company, MarkCell::Art(a.clone())),
                 _ => r.blank(company),
             };
-            let mut tips = vec![TipLine::text(EQUIPMENT.label, kind).divider(), TipLine::text(STATE.label, text(i, state_col))];
+            let named_for_it = kind.text().is_some() && kind.text() == design_name.text();
+            let mut tips = Vec::with_capacity(3);
+            if !named_for_it {
+                tips.push(TipLine::text(EQUIPMENT.label, kind).of_sub());
+            }
+            tips.push(TipLine::text(STATE.label, text(i, state_col)));
             if !matches!(text(i, mio), TextValue::NotApplicable(_)) {
                 tips.push(TipLine::text(MIO.label, text(i, mio)));
             }
+            tips[0].divider = true;
             r = r
                 .value(cost_col, value(i, cost))
                 .value(reliability_col, as_listed(value(i, reliability)))

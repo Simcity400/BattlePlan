@@ -1853,6 +1853,11 @@ fn the_model_round_trips_through_its_codec() {
     assert_eq!(TableModel::from_bytes(&l.to_bytes()).unwrap(), l);
     assert!(m.diff(&m).is_empty());
     assert!(m.diff(&m).to_bytes().len() <= 4);
+    let mut t = TableBuilder::new(1);
+    let who = t.who("w", "Who").id();
+    t.row("r").who(who, Who::named("Arvenia")).tips(vec![TipLine::text("Value", tv("a")).of_column("w"), TipLine::text("Note", tv("b")).of_note("w"), TipLine::text("Sub", tv("c")).of_sub(), TipLine::text("Own", tv("d"))]);
+    let said = t.build().unwrap().into_model();
+    assert_eq!(TableModel::from_bytes(&said.to_bytes()).unwrap(), said, "a tip line keeps what it restates through the codec");
 }
 
 #[test]
