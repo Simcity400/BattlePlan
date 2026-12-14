@@ -152,7 +152,6 @@ pub fn project(program: &LogProgram, specs: &[OptionSpec], options: &Options, sl
 }
 
 pub const CLEAR_FILTER: &str = "Clear Filter";
-const MATCHING: &str = "No Matching ";
 
 fn clearing(program: &LogProgram, options: &Options) -> Option<(&'static str, Vec<Arc<str>>)> {
     let filtered = (program.filter)(options)?;
@@ -191,10 +190,10 @@ pub fn matched(program: &LogProgram, options: &Options, beside: &Beside<'_>, mod
                 None => ask,
             }))
         }
-        None => match empty.message.strip_prefix(MATCHING) {
-            Some(rest) => {
+        None => match empty.unfiltered.clone() {
+            Some(message) => {
                 let mut unfiltered = model.into_model();
-                unfiltered.spec.0.empty = Some(widget_models::table::Empty { message: Arc::from(format!("No {rest}")), ..empty });
+                unfiltered.spec.0.empty = Some(widget_models::table::Empty { message, unfiltered: None, ..empty });
                 Valid::new(unfiltered).map_err(crate::not_built)
             }
             None => Ok(model),
@@ -323,7 +322,7 @@ mod tests {
         let empty = |why: Option<&str>| {
             let mut b = widget_models::table::TableBuilder::new(0);
             b.who("item", "Battle");
-            b.empty("No Matching Battles", why);
+            b.empty_matching("No Matching Battles", "No Battles", why);
             b.build().unwrap()
         };
         let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, None, "Kaqa", 1)]))];

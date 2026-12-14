@@ -19,6 +19,7 @@ use crate::raid_log::{
 const READS: &[Read] = &[Read { dataset: &RAID_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Raids";
+pub const EMPTY_UNFILTERED: &str = "No Raids";
 const NOT_TEXT: &str = "Not recorded";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -136,7 +137,7 @@ pub fn raid_log_table(options: &Options, page: &Page, beside: &Beside<'_>, hour:
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No raid involves {name}"), "No raid has been launched");
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

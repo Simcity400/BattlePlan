@@ -25,6 +25,7 @@ pub const UNTIL: usize = 4;
 
 pub const FIXED5: u8 = 5;
 pub const EMPTY: &str = "No Matching Threat Events";
+pub const EMPTY_UNFILTERED: &str = "No Threat Events";
 pub const STILL_LISTED: &str = "Still listed";
 pub const NO_COUNTRY: &str = "This threat source names no country";
 pub const NO_SLOT: &str = "This country is not known at this hour";
@@ -532,7 +533,7 @@ pub fn events_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("No event involving {name} has changed world tension"), "No event has changed world tension");
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

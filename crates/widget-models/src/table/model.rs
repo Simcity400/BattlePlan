@@ -279,6 +279,7 @@ pub struct Empty {
     pub message: Arc<str>,
     pub why: Option<widget_data::body::Why>,
     pub unavailable: bool,
+    pub unfiltered: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1424,10 +1425,11 @@ impl Codec for Empty {
         w.str(&self.message);
         w.opt(&self.why, |w, why| why.encode(w));
         w.bool(self.unavailable);
+        w.opt(&self.unfiltered, |w, message| w.str(message));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        Ok(Empty { message: r.str()?, why: r.opt(widget_data::body::Why::decode)?, unavailable: r.bool()? })
+        Ok(Empty { message: r.str()?, why: r.opt(widget_data::body::Why::decode)?, unavailable: r.bool()?, unfiltered: r.opt(Reader::str)? })
     }
 }
 

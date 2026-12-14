@@ -11,6 +11,7 @@ use widget_models::table::{TableBuilder, TableModel, Who};
 use crate::peace_log::{self, PEACE_LOG};
 
 pub const EMPTY: &str = "No Matching Peace Deals";
+pub const EMPTY_UNFILTERED: &str = "No Peace Deals";
 const NOT_TEXT: &str = "The log holds no text here";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -80,7 +81,7 @@ pub fn peace_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i3
             1 => chosen.first().and_then(|tag| views::series::Labels::of(beside).tag_name(tag)).map(|name| format!("{name} has made no peace deal")),
             _ => None,
         };
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

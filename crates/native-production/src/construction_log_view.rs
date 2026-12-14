@@ -14,6 +14,7 @@ use crate::construction_log::{self as log, LOG};
 const READS: &[Read] = &[Read { dataset: &LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Construction Projects";
+pub const EMPTY_UNFILTERED: &str = "No Construction Projects";
 const NOT_A_FIGURE: &str = "The log holds no figure here";
 const TOO_LARGE: &str = "The recorded count is too large to show";
 
@@ -112,7 +113,7 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         let why = views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has queued no construction"), "No construction has been queued");
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

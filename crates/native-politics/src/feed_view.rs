@@ -16,6 +16,7 @@ use widget_models::table::{Feed, TableBuilder, TableModel, Who, feed as key};
 use crate::feed::{AIR_ACE_EVENT, BECAME_SUBJECT, CAPITULATED, FACTION_JOINED, FACTION_LEFT, FEED_LOG, NUCLEAR_STRIKE, PEACE, WAR_STARTED, column};
 
 pub const NO_EVENTS: &str = "No Matching Events";
+pub const NO_EVENTS_UNFILTERED: &str = "No Events";
 const NOT_A_READING: &str = "The log holds no reading here";
 const NO_COUNTRY: &str = "The recording names no country here";
 const NO_ACTOR: &str = "World news names no single country";
@@ -669,7 +670,7 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.paged(page.ask.offset, older);
     if moments.is_empty() {
         let why = views::log::none_among(options, COUNTRIES.name, beside, page, |names| format!("No event has fired for {names}"), "No event has fired");
-        t.empty(NO_EVENTS, why.as_deref());
+        t.empty_matching(NO_EVENTS, NO_EVENTS_UNFILTERED, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

@@ -19,6 +19,7 @@ use crate::operations_log::{
 const READS: &[Read] = &[Read { dataset: &OPERATIONS_LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Espionage Operations";
+pub const EMPTY_UNFILTERED: &str = "No Espionage Operations";
 pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
 pub const ROLE: OptionSpec = OptionSpec {
     name: "role",
@@ -193,7 +194,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
             "either" => views::log::none(options, CHOSEN.name, beside, page, |name| format!("No espionage operations involve {name}"), "No espionage operations have been run"),
             _ => views::log::none(options, CHOSEN.name, beside, page, |name| format!("{name} has run no espionage operations"), "No espionage operations have been run"),
         };
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }

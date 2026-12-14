@@ -726,12 +726,17 @@ impl TableBuilder {
     }
 
     pub fn empty(&mut self, message: &str, why: Option<&str>) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), why: why.map(Into::into), unavailable: false });
+        self.spec.empty = Some(Empty { message: message.into(), why: why.map(Into::into), unavailable: false, unfiltered: None });
+        self
+    }
+
+    pub fn empty_matching(&mut self, matching: &str, unfiltered: &str, why: Option<&str>) -> &mut Self {
+        self.spec.empty = Some(Empty { message: matching.into(), why: why.map(Into::into), unavailable: false, unfiltered: Some(unfiltered.into()) });
         self
     }
 
     pub fn unavailable(&mut self, message: &str) -> &mut Self {
-        self.spec.empty = Some(Empty { message: message.into(), why: None, unavailable: true });
+        self.spec.empty = Some(Empty { message: message.into(), why: None, unavailable: true, unfiltered: None });
         self
     }
 

@@ -15,6 +15,7 @@ use crate::market::FIXED5;
 const READS: &[Read] = &[Read { dataset: &LEDGER, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No Matching Market Contracts";
+pub const EMPTY_UNFILTERED: &str = "No Market Contracts";
 const NOT_A_FIGURE: &str = "Not recorded at this hour";
 
 
@@ -152,7 +153,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {
         let why = views::log::none_among(options, CHOSEN.name, beside, page, |names| format!("No market contracts involve {names}"), "No market contracts have been made");
-        t.empty(EMPTY, why.as_deref());
+        t.empty_matching(EMPTY, EMPTY_UNFILTERED, why.as_deref());
     }
     t.build().map_err(views::not_built)
 }
