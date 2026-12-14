@@ -43,13 +43,16 @@ fn identities() -> Identities {
 struct LossDefs {
     type_icons: bool,
     tables: bool,
+    freighter: bool,
 }
+
+const DEFS: LossDefs = LossDefs { type_icons: true, tables: true, freighter: true };
 
 impl DefinitionSource for LossDefs {
     fn equipment_logistics(&self, archetype: &str) -> Result<EquipmentLogistics, String> {
         let category = match archetype {
             "zq_cannon_arch" | "zq_transport_arch" => 1,
-            "zq_freighter_arch" => 2,
+            "zq_freighter_arch" if self.freighter => 2,
             "zq_locomotive_arch" => 4,
             _ => return Err(format!("No recorded archetype {archetype}")),
         };
@@ -370,7 +373,7 @@ fn output_campaign() -> Campaign {
         }
         snapshot(synthetic, TableId::ShipLosses, &ship_rows);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: true }))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 6), (0, 10, 14)], span: Span::new(0, 14).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 
@@ -494,7 +497,7 @@ fn window_campaign() -> Campaign {
         ];
         snapshot(synthetic, TableId::ProducedValues, &rows);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: true }))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 50), (0, 55, 80)], span: Span::new(0, 80).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 
@@ -520,7 +523,7 @@ fn a_country_held_from_the_run_s_start_whose_output_is_first_read_later_has_its_
         let rows: &[ProducedValueRow] = if read >= 12 { &[clock, whole] } else { std::slice::from_ref(&clock) };
         snapshot(synthetic, TableId::ProducedValues, rows);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: true }))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() };
     let campaign = Campaign { recording, stretches: vec![(0, 0, 40)], span: Span::new(0, 40).unwrap(), facts, witnessed: BTreeMap::new() };
     let day = dataset_fixtures::series(&campaign, Registration::Stream(&produced::DATASET), &produced_instance("ic", "without", "day"));
     assert_eq!(
@@ -556,7 +559,7 @@ fn each_country_s_factory_ic_is_the_sum_of_the_types_each_kind_of_factory_builds
         ];
         snapshot(synthetic, TableId::ProducedValues, &rows);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: true }))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() };
     let campaign = Campaign { recording, stretches: vec![(0, 0, 10)], span: Span::new(0, 10).unwrap(), facts, witnessed: BTreeMap::new() };
     let reg = Registration::Stream(&produced::DATASET);
     let total = dataset_fixtures::series(&campaign, reg, &produced_instance("ic", "with", "total"));
@@ -1011,7 +1014,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(cell(h2, "KQA#0/t#45", stockpile::STORED.key), &Cell::Value(Value::Zero), "only a convoy type takes the convoy pool");
     assert_eq!(read.at(BASE_HOUR + 2, part_key(0, 47)), Held::Value(91_400_000), "the stock chart draws the convoys the table holds");
     let mut untabled = output_campaign();
-    untabled.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: false })));
+    untabled.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { tables: false, ..DEFS })));
     let unclassified = dataset_fixtures::states(&untabled, reg, &instance);
     let unknown = |state: &State, key: &str| matches!(cell(state, key, stockpile::STORED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("which equipment types are convoys") && why.as_str().contains("no executable tables"));
     assert!(
@@ -1019,6 +1022,19 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
         "while the recording cannot tell which types are convoys, a country whose pool holds convoys or was not read has no Stored it can prove, naming why, never 0"
     );
     assert_eq!(cell(&unclassified[&BASE_HOUR], "KQA#0/t#41", stockpile::STORED.key), cell(h0, "KQA#0/t#41", stockpile::STORED.key), "an empty pool leaves the stockpile exact");
+    let mut unfreighted = output_campaign();
+    unfreighted.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { freighter: false, ..DEFS })));
+    let freighterless = dataset_fixtures::states(&unfreighted, reg, &instance);
+    for hour in [BASE_HOUR + 1, BASE_HOUR + 2] {
+        assert!(
+            matches!(cell(&freighterless[&hour], "KQA#0/t#47", stockpile::STORED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("which equipment types are convoys") && why.as_str().contains("zq_freighter_arch")),
+            "hour {hour}: the cannons' definition alone cannot place the pooled convoys, so with the freighter's own definition missing its Stored is not recorded, naming why, never 0"
+        );
+    }
+    assert_eq!(cell(&freighterless[&(BASE_HOUR + 2)], "KQA#0/t#45", stockpile::STORED.key), &Cell::Value(Value::Zero), "a type the recording reads as no convoy keeps its exact stock");
+    assert_eq!(cell(&freighterless[&(BASE_HOUR + 2)], "KQA#0/t#42", stockpile::STORED.key), cell(h2, "KQA#0/t#42", stockpile::STORED.key));
+    assert_eq!(cell(&freighterless[&BASE_HOUR], "KQA#0/t#41", stockpile::STORED.key), cell(h0, "KQA#0/t#41", stockpile::STORED.key), "an empty pool leaves the stockpile exact");
+    assert!(matches!(dataset_fixtures::series(&unfreighted, reg, &instance).at(BASE_HOUR + 2, part_key(0, 47)), Held::Missing(_)), "the stock chart withholds the convoys the table withholds");
     let unclassified_series = dataset_fixtures::series(&untabled, reg, &instance);
     assert!(matches!(unclassified_series.at(BASE_HOUR + 1, part_key(0, 41)), Held::Missing(_)), "the stock chart withholds what the table withholds");
     assert_eq!(unclassified_series.at(BASE_HOUR + 1, part_key(1, 42)), Held::Value(0), "as it keeps the recorded zero of a country whose pool is empty at the same hour");
@@ -1117,7 +1133,7 @@ fn a_stockpile_type_with_no_design_this_hour_carries_the_types_own_icon_or_its_n
     assert!(matches!(art_of(&states[&BASE_HOUR], "KQA#0/t#42"), Cell::Art(art) if art.handle.contains("GFX_zq_boomer")), "a row with a design keeps its design's picture");
 
     let mut bare = output_campaign();
-    bare.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: false, tables: true })));
+    bare.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: false, ..DEFS })));
     let states = dataset_fixtures::states(&bare, reg, &instance);
     assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Unresolved(dataset::art::EQUIPMENT_TYPE_ABSENT_REASON), "Zeqq Cannons")), "an installation without the type's icon gives the named placeholder, never an empty cell");
 }
@@ -1180,7 +1196,7 @@ fn equipment_losses_price_each_lost_unit_at_its_designs_average_new_production_c
         t.cell(t.position(&RowKey::new(key)).unwrap(), t.column(column).unwrap()).text().cloned()
     };
     assert_eq!((text(h2, "KQA#0/sunk-convoys", "factory"), text(h2, "KQA#0/sunk-convoys", "category-key")), (Some(TextValue::Known(Text::new("Dockyards").unwrap())), Some(TextValue::Known(Text::new("interface_category_other_ships").unwrap()))), "sunk convoys take their convoy designs' production category");
-    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: true }))), ..Facts::default() };
+    let facts = Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() };
     let convoys_of = |types: &[&str]| {
         let types = types.iter().map(|t| dataset::keyed::NameKey::Spelling(Arc::from(*t))).collect();
         let key = dataset::keyed::NameKey::List(vec![dataset::keyed::NameKey::Code(16), dataset::keyed::NameKey::Code(2), dataset::keyed::NameKey::Code(0), dataset::keyed::NameKey::List(types)]);
@@ -1486,7 +1502,7 @@ impl War {
     }
 
     fn facts() -> Facts {
-        Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: true }))), ..Facts::default() }
+        Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() }
     }
 
     fn campaign(self, hours: u32) -> Campaign {
@@ -1783,7 +1799,7 @@ fn loaded_losses_from(missed: bool, load: i32) -> Campaign {
         let sunk = if ordinal == 1 { vec![ShipLossRow { slot: 0, country: KQA, hour, signature: 70 + u64::from(run), sink_hour: hour, variant: ship, count: 1, check: 50 + u64::from(run) }] } else { Vec::new() };
         snapshot(synthetic, TableId::ShipLosses, &sunk);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true, tables: true }))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(DEFS))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, if missed { 3 } else { 4 }), (1, load, 9)], span: Span::new(0, 9).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 

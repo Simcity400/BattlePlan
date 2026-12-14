@@ -43,7 +43,7 @@ pub static STOCKPILE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read. Equipment type names come from LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read; while it reads no type as a convoy, so does each type whose own equipment definition it cannot read. Equipment type names come from LexicalTokens and the recording's localisation",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -189,10 +189,29 @@ pub struct Stockpile {
     series: SeriesOut,
     refused: bool,
     series_dark: bool,
-    convoy_types: Option<Convoys>,
+    classified: Option<Convoys>,
 }
 
-type Convoys = Result<Vec<u32>, Arc<str>>;
+#[derive(Clone)]
+enum Classified {
+    NoConvoyCategory,
+    Read { convoys: Vec<u32>, read: Vec<u32> },
+}
+
+impl Classified {
+    fn convoys(&self) -> &[u32] {
+        match self {
+            Classified::NoConvoyCategory => &[],
+            Classified::Read { convoys, .. } => convoys,
+        }
+    }
+
+    fn unresolved(&self, token: u32) -> bool {
+        matches!(self, Classified::Read { read, .. } if token != 0 && read.binary_search(&token).is_err())
+    }
+}
+
+type Convoys = Result<Classified, Arc<str>>;
 
 impl Stockpile {
     fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
@@ -205,27 +224,41 @@ impl Stockpile {
             series: SeriesOut::new(ABSENT),
             refused: true,
             series_dark: true,
-            convoy_types: None,
+            classified: None,
         }
     }
 
-    fn convoy_types(&self, lexical: &dataset::fold::In<'_>) -> Convoys {
+    fn convoys(&mut self, lexical: &dataset::fold::In<'_>) -> Convoys {
         let mask = match self.definitions.unit_category_mask("convoy") {
             Ok(Some(mask)) => mask,
-            Ok(None) => return Ok(Vec::new()),
+            Ok(None) => return Ok(Classified::NoConvoyCategory),
             Err(why) => return Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}"))),
         };
+        if !lexical.complete() {
+            self.classified = None;
+            return Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {}", lexical.refusal())));
+        }
+        match &self.classified {
+            Some(classified) if !stirred(lexical) => classified.clone(),
+            _ => {
+                let classified = self.classify(lexical, mask);
+                self.classified = Some(classified.clone());
+                classified
+            }
+        }
+    }
+
+    fn classify(&self, lexical: &dataset::fold::In<'_>, mask: u64) -> Convoys {
         let mut convoys = Vec::new();
+        let mut read = Vec::new();
         let mut unread = None;
-        let mut classified = false;
         for (row, token) in lexical.rows() {
+            let Ok(token) = u32::try_from(token) else { continue };
             let Some(literal) = lexical.text(self.fields.literal, row).and_then(|text| std::str::from_utf8(text).ok()) else { continue };
             match self.definitions.equipment_logistics(literal) {
                 Ok(equipment) => {
-                    classified = true;
-                    if equipment.category & mask != 0
-                        && let Ok(token) = u32::try_from(token)
-                    {
+                    read.push(token);
+                    if equipment.category & mask != 0 {
                         convoys.push(token);
                     }
                 }
@@ -235,20 +268,40 @@ impl Stockpile {
             }
         }
         match unread {
-            Some(why) if !classified => Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}"))),
-            _ => Ok(convoys),
+            Some(why) if read.is_empty() => Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}"))),
+            _ => {
+                read.sort_unstable();
+                Ok(Classified::Read { convoys, read })
+            }
         }
     }
 
+    fn unclassified(&self, lexical: &dataset::fold::In<'_>, token: u32) -> Option<Arc<str>> {
+        let why = match spell_token(lexical, self.fields.literal, token) {
+            Ok(Some(archetype)) => self.definitions.equipment_logistics(&archetype).err()?,
+            Ok(None) => format!("The recording has no spelling for equipment type {token}"),
+            Err(why) => why,
+        };
+        Some(Arc::from(format!("{POOL_UNCLASSIFIED}: {why}")))
+    }
+
     fn add_convoy_pools(&self, at: &Hour<'_>, convoys: &Convoys, by_country: &mut BTreeMap<u32, BTreeMap<u32, TypeAcc>>) {
-        let countries = at.input(COUNTRIES);
+        let (countries, lexical) = (at.input(COUNTRIES), at.input(LEXICAL));
         let missing = |acc: &mut TypeAcc, why: &str| {
             acc.has_stock = true;
             acc.stock_missing.get_or_insert_with(|| Arc::from(why));
         };
-        let unread = |types: &mut BTreeMap<u32, TypeAcc>| match convoys {
-            Ok(tokens) => {
-                for token in tokens {
+        let mut reasons: BTreeMap<u32, Option<Arc<str>>> = BTreeMap::new();
+        let mut unaccounted = |types: &mut BTreeMap<u32, TypeAcc>| match convoys {
+            Ok(classified) if classified.convoys().is_empty() => {
+                for (&token, acc) in types.iter_mut().filter(|&(&token, _)| classified.unresolved(token)) {
+                    if let Some(why) = reasons.entry(token).or_insert_with(|| self.unclassified(&lexical, token)).as_deref() {
+                        missing(acc, why);
+                    }
+                }
+            }
+            Ok(classified) => {
+                for token in classified.convoys() {
                     if let Some(acc) = types.get_mut(token) {
                         missing(acc, POOL_UNREAD);
                     }
@@ -257,10 +310,11 @@ impl Stockpile {
             Err(why) => types.values_mut().for_each(|acc| missing(acc, why)),
         };
         if !countries.complete() {
-            by_country.values_mut().for_each(unread);
+            by_country.values_mut().for_each(unaccounted);
             return;
         }
         let holders = at.holders();
+        let tokens = convoys.as_ref().map_or(&[][..], Classified::convoys);
         for (row, key) in countries.rows() {
             let Ok(slot) = self.designs.slot(at, key as u32) else { continue };
             if holders.country(slot).is_none() {
@@ -268,25 +322,19 @@ impl Stockpile {
             }
             let types = by_country.entry(slot).or_default();
             let pool = countries.number(self.fields.convoys, row);
-            let Ok(tokens) = convoys else {
-                if pool != Some(0) {
-                    unread(types);
-                }
-                continue;
-            };
-            match (tokens.as_slice(), pool) {
+            match (tokens, pool) {
                 ([token], Some(pool)) if pool != 0 || types.contains_key(token) => {
                     let acc = types.entry(*token).or_default();
                     acc.has_stock = true;
                     acc.stock_sum += i128::from(pool);
                 }
-                (_, None) => unread(types),
-                ([_, _, ..], Some(pool)) if pool != 0 => {
+                (_, Some(0)) => {}
+                ([], _) | (_, None) => unaccounted(types),
+                (_, Some(_)) => {
                     for token in tokens {
                         missing(types.entry(*token).or_default(), POOL_SHARED);
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -444,10 +492,7 @@ impl Stockpile {
             }
         }
 
-        if lexical.complete() && (self.convoy_types.is_none() || stirred(&lexical)) {
-            self.convoy_types = Some(self.convoy_types(&lexical));
-        }
-        let convoys = self.convoy_types.clone().unwrap_or_else(|| Err(Arc::from(format!("{POOL_UNCLASSIFIED}: {}", lexical.refusal()))));
+        let convoys = self.convoys(&lexical);
         self.add_convoy_pools(at, &convoys, &mut by_country);
 
         self.shown.clear();
