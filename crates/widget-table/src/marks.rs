@@ -287,11 +287,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
                 subject_head(model, head, h, subject, key, cx, out);
-            } else if let Some((ux, ut)) = &head.unit {
-                let sub_h = cx.ty(TypeRole::Label).line_height;
-                let block_y = block(sub_h);
-                out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
-                out.b.text(key.child("unit"), Point::new(*ux, baseline(block_y + top_h, sub_h, ut)), ut, cx.ink(st.secondary_ink));
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);

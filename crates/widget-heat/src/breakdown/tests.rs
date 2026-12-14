@@ -438,7 +438,19 @@ fn colours_stay_with_their_parts_for_the_session_and_are_dealt_again_after_a_jum
     assert_eq!(colour(&p, "a"), a, "a part keeps its colour when the order changes");
     p.set_model(model(500, "b"), None);
     p.rebuild(&cx, Fades::NONE);
-    assert_eq!(colour(&p, "b"), Some(Colour::Slot(0)), "after a jump over 96 hours colours are dealt again in the level's order");
+    assert_eq!(colour(&p, "b"), Some(Colour::Slot(widget_core::series::slot_named("b"))), "after a jump over 96 hours colours are dealt again, each from its part's name");
+    let beside = |others: &[&str]| {
+        let mut b = BreakdownBuilder::new(10, Form::Parts, "Spent", Format::Integer);
+        b.whole(known(100));
+        b.part("screen_ships", plain("Screen Ships"), known(40));
+        for (n, other) in others.iter().enumerate() {
+            b.part(other, plain(other), known(30 - 5 * i64::try_from(n).unwrap()));
+        }
+        let p = panel(&kit, b.build().unwrap(), (640.0, 320.0));
+        colour(&p, "screen_ships")
+    };
+    assert_eq!(beside(&["capital_ships", "other_ships"]), beside(&["capital_ships"]), "a part keeps its colour whatever parts sit beside it, so one category reads alike for every country (DC35)");
+    assert_eq!(beside(&["other_ships"]), Some(Colour::Slot(widget_core::series::slot_named("screen_ships"))));
 }
 
 #[test]
@@ -657,11 +669,14 @@ fn a_mosaic_lays_the_largest_part_top_left_whatever_the_recordings_order() {
 fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_opens_it_to_every_entry() {
     use widget_core::legend_toggle::{MORE_ID, OTHER_ID};
     let kit = Kit::new();
+    let colours = i64::try_from(widget_core::series::SeriesColours::room(&kit.tokens)).unwrap();
+    let held = |i: i64| if i < colours { 100 - 2 * i } else { 4 };
+    let whole: i64 = (0..20).map(held).sum();
     let model = |hidden: &[&str]| {
         let mut b = BreakdownBuilder::new(1, Form::Mosaic, "Used", Format::Integer);
-        b.unit("IC").whole(known(1_214));
+        b.unit("IC").whole(known(whole));
         for i in 0..20i64 {
-            b.part(&format!("p{i:02}"), plain(&format!("Part Number {i}")), known(if i < 13 { 100 - 2 * i } else { 10 }));
+            b.part(&format!("p{i:02}"), plain(&format!("Part Number {i}")), known(held(i)));
         }
         b.hidden(&hidden.iter().map(|h| std::sync::Arc::from(*h)).collect::<Vec<_>>());
         b.build().unwrap()
@@ -680,14 +695,14 @@ fn a_mosaic_legend_hides_a_part_or_other_from_the_tiles_and_the_foot_and_more_op
         }
         out
     };
-    assert_eq!(foot(&all), ["Total 1,214 IC"]);
+    assert_eq!(foot(&all), [format!("Total {} IC", grouped(whole))]);
     let other: i64 = all.layout().unwrap().level.parts.iter().filter(|s| matches!(s.piece, Piece::Other { .. })).filter_map(|s| s.value.measured()).map(|f| i64::try_from(f.approx_f64() as i128).unwrap()).sum();
     assert!(other > 0, "twenty parts fold their smallest into Other");
     let p = panel(&kit, model(&["p00"]), (640.0, 320.0));
-    assert_eq!(foot(&p), ["Total 1,114 IC"], "a hidden part leaves the total");
+    assert_eq!(foot(&p), [format!("Total {} IC", grouped(whole - 100))], "a hidden part leaves the total");
     assert!(!p.layout().unwrap().anchors.get(&row("p00")).is_some_and(|r| r.width() > 0.0 && r.height() > 0.0), "and its tile");
     let p = panel(&kit, model(&[OTHER_ID]), (640.0, 320.0));
-    assert_eq!(foot(&p), [format!("Total {} IC", grouped(1_214 - other))], "hiding Other takes what it folds out of the total");
+    assert_eq!(foot(&p), [format!("Total {} IC", grouped(whole - other))], "hiding Other takes what it folds out of the total");
     assert!(toggles(&p).iter().any(|(_, hidden)| *hidden), "and Other stays in the legend, dimmed");
 
     let mut p = panel(&kit, model(&[]), (360.0, 320.0));
@@ -984,7 +999,7 @@ fn a_ring_or_mosaic_names_only_the_parts_it_can_show_whole_at_its_size() {
     let model = |form: Form, steep: bool| {
         let mut b = BreakdownBuilder::new(1, form, "Held", Format::Integer);
         b.title("Territory").unit("States");
-        let held = |e: usize| if steep { 1i64 << (19 - e) } else if e < colours { 100 - 2 * i64::try_from(e).unwrap() } else { 10 };
+        let held = |e: usize| if steep { 1i64 << (19 - e) } else if e < colours { 100 - 2 * i64::try_from(e).unwrap() } else { 4 };
         b.whole(known((0..names.len()).map(held).sum()));
         for (e, name) in names.iter().enumerate() {
             b.part(&format!("p{e}"), Who::new(TextValue::Known(widget_core::Text::new(name.as_str()).unwrap()), Paint::Series(u8::try_from(e).unwrap())), known(held(e)));
@@ -1328,8 +1343,13 @@ fn a_label_on_a_dimmed_mark_is_drawn_whole_in_an_ink_that_reads_on_the_fill_actu
                 let whole = crate::breakdown::layout::on_fill(scene_marks::Color::rgba(0, 0, 0, u8::MAX), &cx).a().min(crate::breakdown::layout::on_fill(scene_marks::Color::rgba(255, 255, 255, u8::MAX), &cx).a());
                 assert!(ink.a() >= whole, "{mode:?} {form:?}: the label is not faded with its mark ({} < {whole})", ink.a());
                 let over = |top: scene_marks::Color, under: scene_marks::Color| widget_core::ctx::mix(under, scene_marks::Color::rgba(top.r(), top.g(), top.b(), u8::MAX), f32::from(top.a()) / 255.0);
-                if let Some((_, fill)) = fills.iter().find(|(r, _)| r.contains(*origin) || r.contains(scene_marks::Point::new(origin.x + 1.0, origin.y - 1.0))) {
-                    let drawn = over(*fill, ground);
+                let at = |r: &scene_marks::Rect| r.contains(*origin) || r.contains(scene_marks::Point::new(origin.x + 1.0, origin.y - 1.0));
+                let beneath = l.picture.iter().filter_map(|m| match m {
+                    crate::breakdown::Mark::Fill { rect, colour, .. } if colour.a() == u8::MAX && at(rect) => Some(*colour),
+                    _ => None,
+                }).next_back().unwrap_or(ground);
+                if let Some((_, fill)) = fills.iter().find(|(r, _)| at(r)) {
+                    let drawn = over(*fill, beneath);
                     let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
                     let ratio = scene_style::contrast_ratio(s(over(*ink, drawn)), s(drawn));
                     assert!(ratio >= 4.5, "{mode:?} {form:?}: a label over a dimmed mark reads at {ratio:.2}:1");

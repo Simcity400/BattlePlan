@@ -210,10 +210,9 @@ pub fn month_bars_of(spec: &MonthTable<'_>, options: &Options, slice: &Slice, be
     if months.is_empty() {
         return b.build().map_err(crate::not_built);
     }
-    let keys: Vec<u64> = (0..parts.len() as u64).collect();
-    for (part, key) in parts.iter().zip(keys) {
+    for part in &parts {
         let readings: Vec<(i32, Value)> = months.iter().filter_map(|m| Some((month_last_hour(*m).min(hour), part.months.get(m)?.clone()))).collect();
-        b.line(&part.key, Who::new(part.name.clone(), widget_data::series::slot_of(key))).readings(readings);
+        b.line(&part.key, Who::new(part.name.clone(), widget_data::model::Paint::Series(widget_data::series::slot_named(&part.key)))).readings(readings);
     }
     b.build().map_err(crate::not_built)
 }

@@ -5,7 +5,7 @@ use dataset::{NAME, State};
 use views::series::{KEY, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
-use widget_data::model::{Cell, Column, Paint, Table, Valid};
+use widget_data::model::{Cell, Column, Table, Valid};
 use widget_data::{Direction, Format, Value};
 
 use crate::faction_strength::{COUNT_PARAM, FACTORIES, FACTION_STRENGTH, MEASURE_PARAM, Measure, RULE_PARAM, TERRITORY_MEASURE_PARAM, measure};
@@ -87,11 +87,8 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let mut drawn: Vec<Value> = Vec::with_capacity(table.len());
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
-        let (name, paint, _) = names.who(faction_id);
-        let paint = match paint {
-            Some(Paint::Role(_)) | None => Paint::Series((faction_id % 20) as u8),
-            Some(other) => other,
-        };
+        let (name, _, _) = names.who(faction_id);
+        let paint = widget_data::series::faction_paint(faction_id);
         let value = match &row.cells[val_col] {
             Cell::Value(v) => v.clone(),
             _ => Value::NotRecorded(reason(NO_VALUE)),
@@ -174,6 +171,8 @@ mod tests {
         assert_eq!(m10.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ember Pact"));
         assert_eq!(m10.rows.cell(1, val_col).value(), Some(&Value::known(Fixed::from(built(0) + built(1) + built(2)))));
         assert!(m10.spec.0.ranks);
+        let paint_col = m10.rows.column(col::PAINT).unwrap();
+        assert_eq!([0, 1].map(|row| m10.rows.cell(row, paint_col).paint()), [GREY, EMBER].map(|id| Some(widget_data::series::faction_paint(id))), "a faction draws in its one colour, the one the timeline and air superiority give it");
 
         let m85 = at_hour(85).unwrap();
         let ember_row = m85.rows.position(&widget_data::model::RowKey::from(EMBER.to_string().as_str())).unwrap();

@@ -929,8 +929,9 @@ fn data_missing(subject: &Subject, reason: Option<&str>, cause: Option<&Cause>) 
     if let Some(reason) = reason {
         crate::missing::met_as(&subject.subject, reason, cause, None);
     }
+    let in_part = reason.is_some_and(|r| r.ends_with(crate::missing::AT_HOUR_IN_PART));
     StateText {
-        title: Some(STATE_NOT_RECORDED.to_owned()),
+        title: Some(if in_part { crate::missing::PART_NOT_RECORDED } else { STATE_NOT_RECORDED }.to_owned()),
         why: reason.map(str::to_owned),
         actions: time_actions(subject),
         ..StateText::default()

@@ -309,11 +309,11 @@ fn hours_read_in_part_are_no_gap_and_say_so_with_their_reason() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, 640.0, 200.0);
     let p = d.layout.placed(&RowKey::from("slot")).unwrap();
-    assert!(p.cache[0].speech.contains(widget_core::missing::READ_IN_PART) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
+    assert!(p.cache[0].speech.contains(widget_core::missing::PART_NOT_RECORDED) && p.cache[0].speech.contains(why) && !p.cache[0].speech.contains(widget_core::missing::RECORDING_GAP), "{}", p.cache[0].speech);
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::READ_IN_PART && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == widget_core::missing::PART_NOT_RECORDED && matches!(&r.value, TipValue::Text(said) if said.ends_with(why))), "{:?}", tip.rows);
     let keys: Vec<String> = crate::layout::legend_entries(&m, &crate::layout::series_of(&m, &kit.tokens), &[], &kit.cx()).into_iter().filter(|e| e.hatched).map(|e| e.label).collect();
-    assert_eq!(keys, [widget_core::missing::READ_IN_PART], "the key names what the hatching is");
+    assert_eq!(keys, [widget_core::missing::PART_NOT_RECORDED], "the key names what the hatching is");
 }
 
 #[test]

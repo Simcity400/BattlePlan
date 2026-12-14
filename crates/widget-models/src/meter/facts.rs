@@ -53,6 +53,7 @@ pub struct Cols {
     pub facts: Vec<usize>,
     pub chip: Option<usize>,
     pub line: Option<usize>,
+    pub form: Option<widget_data::format::Shared>,
 }
 
 impl Cols {
@@ -60,6 +61,13 @@ impl Cols {
         let c = |k: &str| t.column(k);
         let ticks = (0..).map_while(|k| Some((c(&col::tick(k))?, c(&col::tick_label(k))?))).collect();
         let facts = (0..).map_while(|k| c(&col::fact(k))).collect();
+        let (value, max) = (c(col::VALUE), c(col::MAX));
+        let form = value.map(|v| {
+            let format = &t.columns()[v].format;
+            let alike = max.filter(|&m| t.columns()[m].format == *format);
+            let figures: Vec<Fixed> = (0..t.len()).flat_map(|i| [Some(v), alike].map(|c| c.and_then(|c| t.cell(i, c).value()).and_then(Value::measured))).flatten().collect();
+            widget_data::format::set_forms(&figures, format).first().copied().unwrap_or_else(|| widget_data::format::shared_form(format, false))
+        });
         Cols {
             name: c(col::NAME),
             art: c(col::ART),
@@ -78,6 +86,7 @@ impl Cols {
             facts,
             chip: c(col::CHIP),
             line: c(col::LINE),
+            form,
         }
     }
 }
@@ -158,6 +167,7 @@ pub struct Facts<'a> {
     pub pair_picture: Option<&'a Art>,
     pub chip: Option<(&'a str, &'a TextValue)>,
     pub unshown: Vec<Arc<str>>,
+    pub form: Option<widget_data::format::Shared>,
 }
 
 pub struct Heading<'a> {
@@ -248,6 +258,7 @@ pub fn compose<'a>(t: &'a Table, cols: &Cols, spec: &MeterSpec, i: usize) -> Fac
         pair_picture: cell(t, i, cols.pair_art).art(),
         chip: cols.chip.and_then(|c| t.cell(i, c).text().map(|n| (&*t.columns()[c].label, n))),
         unshown: Vec::new(),
+        form: cols.form.filter(|_| cols.max.is_none_or(|m| cols.value.is_some_and(|v| t.columns()[m].format == t.columns()[v].format))),
     }
 }
 
@@ -266,13 +277,21 @@ impl Facts<'_> {
         }
         let v = self.value.text();
         let shown = Shown::of(v.look);
+        let set = |fact: &Fact<'_>| {
+            let text = fact.text();
+            let plain = |m: &Fixed| !text.look.is_missing() && widget_data::format::format_shown(*m, fact.format()).is_ok_and(|shown| shown == text.drawn);
+            match (self.form, fact.value().measured().filter(plain)) {
+                (Some(form), Some(m)) => widget_data::format::format_shared(m, fact.format(), &form).unwrap_or_else(|_| text.drawn.clone()),
+                _ => text.drawn.clone(),
+            }
+        };
         if v.look.is_missing() || self.figure == Figure::Value {
-            return Printed { drawn: v.drawn.clone(), spoken: v.spoken.clone(), shown };
+            return Printed { drawn: set(&self.value), spoken: v.spoken.clone(), shown };
         }
         let m = self.max.text();
-        let max_drawn = m.drawn.clone();
+        let max_drawn = set(&self.max);
         let spoken = if m.look.is_missing() { v.spoken.clone() } else { format!("{} of {}", v.spoken, m.spoken) };
-        Printed { drawn: format!("{} / {max_drawn}", v.drawn), spoken, shown }
+        Printed { drawn: format!("{} / {max_drawn}", set(&self.value)), spoken, shown }
     }
 
     pub fn fill_text(&self) -> Option<Formatted> {
