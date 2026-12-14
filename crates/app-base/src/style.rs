@@ -13,7 +13,7 @@ pub fn backdrop_image(ground: &app_state::settings::Ground, pixels: &[crate::the
         name: held.name.clone(),
         size: held.size,
         rgba: Arc::clone(&held.rgba),
-        dim: f32::from(ground.image.dim) / 100.0,
+        dim: app_state::look::dim_share(ground.image.dim),
         blur: f32::from(ground.image.blur) * pixels_per_point,
     })
 }

@@ -854,7 +854,7 @@ fn images(m: &mut Menu<'_>, place: Place, theme: &Theme, (settings, chosen): (&S
                         let id = egui::Id::new(("backdrop image", place, image.name.as_str()));
                         let selected = image.name == chosen;
                         let (response, ()) = m.hit(id, Look::Tile { selected, filled: false }, Sense::click(), tile_style, |m, _| {
-                            m.add(Style { size: build::sq(w - c.control_stroke * 4.0, h - c.control_stroke * 4.0), ..Default::default() }, Mark::Art { art: app_base::art::stored(&image.name, &image.label), radius });
+                            m.add(build::grow(Style::default()), Mark::Art { art: app_base::art::stored(&image.name, &image.label), radius });
                         });
                         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, format!("{BACKDROP_IMAGE}: {}", image.label)));
                         let response = kit_ui::on_hover_tooltip(response, &m.kit, &image.label, true);
