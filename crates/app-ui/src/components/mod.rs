@@ -1327,7 +1327,8 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let (title, sub, hour_line) = tip.heading();
     let title = if tip.title_seen { String::new() } else { title };
     let outside = !tip.inside;
-    let lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
+    let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
+    lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
     let shared_partial = lines.len() > 1 && lines.iter().all(|row| matches!(&row.value, TipValue::Partial { reason, .. } if reason.short().is_none()));
     let parts = lines.iter().map(|row| row.label.as_str()).filter(|label| !label.is_empty()).collect::<Vec<_>>().join(", ");
     let state = shared_partial.then(|| format!("{} \u{b7} {parts}", widget_core::tooltip::State::Partial.words()));
@@ -1336,7 +1337,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let count = pictures.clone().count();
     let bare = lines.is_empty() && count == 0 && tip.keys.is_none() && sub.is_none() && hour_line.is_none() && note.is_none();
     let plain = bare && tip.click.is_none();
-    if plain && tip.title_seen {
+    if plain && title.trim().is_empty() {
         return;
     }
     if let Some(click) = tip.click.filter(|_| bare) {
@@ -1867,6 +1868,28 @@ mod tests {
         assert_eq!(sheet.laid.items.iter().filter(|placed| matches!(placed.kind, crate::menu::Kind::Art { .. })).count(), 2, "with a flag before each name, and no heading flag");
         let list = texts.iter().find(|text| text.starts_with("Electrolux")).expect("the list is drawn");
         assert!(list.contains(" +") && !list.contains("Other designs"), "a list too long for one line names what fits and counts the rest: {list}");
+    }
+
+    #[test]
+    fn a_card_with_nothing_left_to_say_draws_no_bubble() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let kit = Kit::new(&tokens, &styles, false);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let anchor = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(300.0, 30.0));
+        let at = scene_marks::Rect::new(200.0, 300.0, 500.0, 330.0);
+        let blank = widget_core::TipRow::new("", TipValue::Text(String::new()));
+        for (name, tip) in [("untitled", Tooltip::new("", None, vec![blank.clone()], at)), ("seen", Tooltip { title_seen: true, ..Tooltip::new("North Sea", None, Vec::new(), at) })] {
+            for frame in 0..3 {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(frame)), ..Default::default() }, |ui| tooltip(ui.ctx(), &kit, egui::Id::new(name), &tip, anchor, screen, Some(egui::pos2(260.0, 315.0))));
+                out.textures_delta.clear();
+            }
+            assert!(crate::menu::sheets(&ctx).iter().all(|sheet| sheet.id != egui::Id::new(name)), "{name}: a card with nothing to say draws no bubble, only the row's hover band");
+        }
     }
 
     #[test]

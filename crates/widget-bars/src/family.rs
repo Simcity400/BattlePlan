@@ -306,15 +306,16 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         _ if model.spec.0.form == crate::model::Form::Race => (flag(c.art), flag(c.opp_art)),
         _ => (flag(c.art), None),
     };
-    let seen = placed.map_or_else(|| widget_core::tooltip::Seen::of(None::<&str>), |p| seen(p, &title, cell(t, i, c.rank).int())).at(model.hour);
+    let seen = placed.map_or_else(|| widget_core::tooltip::Seen::of(None::<&str>), |p| seen(p, &title, cell(t, i, c.rank).int(), facts.readout.printed())).at(model.hour);
     Some(Tooltip::new(title, Some(model.hour), rows, anchor).pictures(main, pair).note(note).beyond(&seen))
 }
 
-fn seen(p: &layout::Placed, title: &str, rank: Option<i64>) -> widget_core::tooltip::Seen {
+fn seen(p: &layout::Placed, title: &str, rank: Option<i64>, readout: Option<String>) -> widget_core::tooltip::Seen {
     let shows = |field: layout::Field| p.marks.iter().any(|m| matches!(m, Mark::Shown { field: f, shown: widget_core::Shown::Exact } if *f == field));
     let whole = !p.marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.truncated));
     let rank = rank.filter(|_| shows(layout::Field::Rank)).map(|n| [n.to_string(), format!("={n}")]);
     let name = (whole && shows(layout::Field::Name)).then(|| title.to_owned());
     let printed = p.spoken.printed.split(", ").map(str::to_owned).filter(|said| whole && !said.is_empty());
-    widget_core::tooltip::Seen::of(printed.chain(name).chain(rank.into_iter().flatten()))
+    let readout = readout.filter(|_| whole && shows(layout::Field::Readout));
+    widget_core::tooltip::Seen::of(printed.chain(name).chain(rank.into_iter().flatten()).chain(readout))
 }
