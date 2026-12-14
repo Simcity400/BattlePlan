@@ -69,6 +69,36 @@ impl Source for Table {
 use replay_columnar::manifest::Status;
 use replay_data::{Hour, rows::TableId};
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct IntHasher(u64);
+
+impl Hasher for IntHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        let lo = i as u64;
+        let hi = (i >> 64) as u64;
+        self.0 = (self.0.rotate_left(5) ^ lo).wrapping_mul(0x517cc1b727220a95);
+        self.0 = (self.0.rotate_left(5) ^ hi).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<IntHasher>>;
 
 fn bytes<S: Source>(rows: &S, column: Text, slot: u32) -> Option<Vec<u8>> {
     match rows.text(column, slot) {
@@ -175,13 +205,13 @@ impl Meta {
 #[derive(Debug)]
 pub(super) struct Rows<V> {
     pub(super) meta: Meta,
-    by_key: HashMap<u128, (u32, V)>,
-    by_slot: HashMap<u32, u128>,
+    by_key: FastMap<u128, (u32, V)>,
+    by_slot: FastMap<u32, u128>,
 }
 
 impl<V> Default for Rows<V> {
     fn default() -> Self {
-        Self { meta: Meta::default(), by_key: HashMap::new(), by_slot: HashMap::new() }
+        Self { meta: Meta::default(), by_key: FastMap::default(), by_slot: FastMap::default() }
     }
 }
 
@@ -198,9 +228,13 @@ impl<V: Clone + PartialEq> Rows<V> {
         self.by_key.iter().map(|(&key, (_, value))| (key, value))
     }
 
-    fn fill_direct(&mut self, iter: impl Iterator<Item = (u32, u128, V)>) {
+    fn fill_direct(&mut self, hint: usize, iter: impl Iterator<Item = (u32, u128, V)>) {
         self.by_key.clear();
         self.by_slot.clear();
+        if self.by_key.capacity() < hint {
+            self.by_key.reserve(hint - self.by_key.len());
+            self.by_slot.reserve(hint - self.by_slot.len());
+        }
         for (slot, key, value) in iter {
             self.by_key.insert(key, (slot, value));
             self.by_slot.insert(slot, key);
@@ -297,13 +331,13 @@ pub(super) fn class(status: Option<Status>) -> Option<Status> {
 }
 
 impl Store {
-    pub(super) fn from_tables(tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>) -> Self {
+    pub(super) fn from_tables(tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>, tokens: Vec<(u32, u128, Option<Vec<u8>>)>) -> Self {
         let mut store = Self::default();
-        store.refresh_from_tables(tables, standing, columns, whole);
+        store.refresh_from_tables(tables, standing, columns, whole, tokens);
         store
     }
 
-    pub(super) fn refresh_from_tables(&mut self, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>) {
+    pub(super) fn refresh_from_tables(&mut self, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>, tokens: Vec<(u32, u128, Option<Vec<u8>>)>) {
         self.copied.clear();
         for table in ROWS {
             if let Some(meta) = self.meta_mut(table) {
@@ -318,7 +352,7 @@ impl Store {
         macro_rules! load {
             ($field:ident, $table:expr, |$t:ident, $slot:ident, $key:ident| $val:expr) => {
                 if let Some($t) = tables.get($table) {
-                    self.$field.fill_direct($t.rows().filter_map(|$slot| {
+                    self.$field.fill_direct($t.slots(), $t.rows().filter_map(|$slot| {
                         let $key = $t.key($slot)?;
                         Some(($slot, $key, $val))
                     }));
@@ -360,26 +394,11 @@ impl Store {
         load!(variants, TableId::VariantDefinitions, |t, slot, _key| (t.number(columns.equipment_token, slot).value().unwrap_or(0), t.number(columns.creator_link, slot).value().unwrap_or(0)));
         load!(edges, TableId::RailEdges, |_t, _slot, _key| ());
         load!(cooldowns, TableId::RailCooldowns, |t, slot, _key| t.number(columns.cooldown, slot).value().unwrap_or(0));
-        // Only populate LexicalTokens for tokens actually referenced by VariantDefinitions
-        // instead of hashing all 100k+ tokens on every seek.
         self.tokens.by_key.clear();
         self.tokens.by_slot.clear();
-        if let Some(t) = tables.get(TableId::LexicalTokens) {
-            let mut seen_tokens: std::collections::HashSet<u32> = std::collections::HashSet::with_capacity(256);
-            for (_, &(tok, _)) in self.variants.iter() {
-                if tok == 0 || !seen_tokens.insert(tok) {
-                    continue;
-                }
-                let key = u128::from(tok);
-                if let Some(slot) = t.slot(key) {
-                    let slice = match Source::text(t, columns.literal, slot) {
-                        Ok(Cell::Value(b)) => Some(b.to_vec()),
-                        _ => None,
-                    };
-                    self.tokens.by_key.insert(key, (slot, slice));
-                    self.tokens.by_slot.insert(slot, key);
-                }
-            }
+        for (slot, key, slice) in tokens {
+            self.tokens.by_key.insert(key, (slot, slice));
+            self.tokens.by_slot.insert(slot, key);
         }
     }
 

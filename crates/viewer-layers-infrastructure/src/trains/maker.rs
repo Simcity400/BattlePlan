@@ -224,11 +224,11 @@ pub struct Maker {
 }
 
 impl Maker {
-    pub(super) fn new(content: Arc<dyn Yard>, columns: &Columns, ours: Option<u32>, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], whole: Option<u32>) -> Self {
+    pub(super) fn new(content: Arc<dyn Yard>, columns: &Columns, ours: Option<u32>, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], whole: Option<u32>, tokens: Vec<(u32, u128, Option<Vec<u8>>)>) -> Self {
         Self {
             content,
             ours,
-            store: Store::from_tables(tables, standing, columns, whole),
+            store: Store::from_tables(tables, standing, columns, whole, tokens),
             census: Census { recount: true, ..Census::default() },
             country: None,
             weighted: Vec::new(),
@@ -249,12 +249,12 @@ impl Maker {
         }
     }
 
-    pub(super) fn restart(&mut self, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>, ours: Option<u32>) {
+    pub(super) fn restart(&mut self, tables: &Tables, standing: &[Option<Standing>; STANDING.len()], columns: &Columns, whole: Option<u32>, ours: Option<u32>, tokens: Vec<(u32, u128, Option<Vec<u8>>)>) {
         self.ours = ours;
         self.country = None;
         self.weighted.clear();
         self.weights.clear();
-        self.store.refresh_from_tables(tables, standing, columns, whole);
+        self.store.refresh_from_tables(tables, standing, columns, whole, tokens);
         self.census = Census { recount: true, ..Census::default() };
         self.cache.clear();
         *self.queried.borrow_mut() = Queried::default();

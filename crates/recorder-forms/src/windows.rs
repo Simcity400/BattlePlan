@@ -16,7 +16,7 @@ use recording::{At, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt
 
 use crate::back::{companion_of, form_of, names_resolve, refused};
 use crate::decl::Decl;
-use crate::logs::{AMENDED, CHILD_FIRST_CELL, CHILD_HOUR, CHILD_PARENT, FIRST_CELL, ID, INDEX, fields, index_of};
+use crate::logs::{AMENDED, CHILD_FIRST_CELL, CHILD_HOUR, CHILD_PARENT, FIRST_CELL, ID, INDEX, fields, index_matches, index_of};
 use crate::named::{Columns, Naming, naming_of};
 use crate::streams::{ID as SPAN_ID, LANE};
 use crate::{CHILDREN, cells, form_name};
@@ -319,7 +319,7 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     let chunks = piece_chunks(&pieces(births, 0, u64::MAX), true);
     let mut matched: Vec<(u64, usize, RunId, u64)> = Vec::new();
     let mut rank = 0u64;
-    let wave_size = if known.is_none() && ask.limit == u32::MAX { chunks.len().max(1) } else { WAVE_CHUNKS };
+    let wave_size = if ask.limit == u32::MAX { chunks.len().max(1) } else { WAVE_CHUNKS };
     'scan: for wave in chunks.chunks(wave_size) {
         if known.is_some_and(|_| rank >= wanted.end) {
             break;
@@ -333,8 +333,10 @@ fn filtered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                 .ok_or_else(|| damaged(form.name, "a stretch its births name is not on the line"))?;
             for at in (0..held.rows.len()).rev() {
                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                let idx = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?).map_err(|why| damaged(form.name, format!("{why:?}")))?;
-                if !filter.matches_pairs(&idx) {
+                let raw_idx = cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?;
+                let hit = index_matches(raw_idx, |col, val| col == filter.column && filter.contains(val))
+                    .map_err(|why| damaged(form.name, format!("{why:?}")))?;
+                if !hit {
                     continue;
                 }
                 if wanted.contains(&rank) && (!needs_hidden || !form.hidden(cells)?) {
@@ -1266,7 +1268,8 @@ fn page_fresh(reader: &Reader, line: &Line, generation: &Generation, form: &LogF
             }
         }
         let total_wanted: u64 = chunks.iter().map(|(_, r, _)| r.end - r.start).sum();
-        for wave in chunks.chunks(WAVE_CHUNKS) {
+        let wave_size = if ask.limit == u32::MAX { chunks.len().max(1) } else { WAVE_CHUNKS };
+        for wave in chunks.chunks(wave_size) {
             let pairs: Vec<(Stretch, Range<u64>)> = wave.iter().map(|(s, r, _)| (*s, r.clone())).collect();
             let read = read_log_wave(reader, line, generation, form, hour, &pairs)?;
             if total_wanted > 128 && read.len() > 1 {

@@ -1239,6 +1239,7 @@ impl Dashboard {
         self.measure(cx);
         self.hush();
         let mut failed = None;
+        let mut reset_hosted: Vec<(Option<usize>, usize)> = Vec::new();
         let ids: Vec<(Option<usize>, usize, usize, WidgetId)> = self.widgets.iter().enumerate().filter_map(|(shown, widget)| match widget.drawn {
             Drawn::Engine(at) => Some((None, at, shown, widget.id)),
             Drawn::Part(part, at) => Some((Some(part), at, shown, widget.id)),
@@ -1255,6 +1256,7 @@ impl Dashboard {
             if let Some((_, _, shown, id)) = ids.iter().find(|(held, index, ..)| *held == part && *index == at)
                 && let Err(error) = renderer.apply(*id, &patch)
             {
+                reset_hosted.push((part, at));
                 failed.get_or_insert((*shown, error));
             }
         };
@@ -1278,6 +1280,20 @@ impl Dashboard {
             for (at, part) in self.parts.iter_mut().enumerate() {
                 part.page.set_budget(left());
                 compared_bytes += part.page.update_on(cx, pool, &part.track.clock(clock), 0.0, Fades::NONE, |_| true, |index, patch| apply(Some(at), index, patch)).patch_bytes;
+            }
+        }
+        for (part, at) in reset_hosted {
+            match part {
+                None => {
+                    if let Some(page) = self.page.as_mut() {
+                        page.hosted_reset_gpu(at);
+                    }
+                }
+                Some(part_idx) => {
+                    if let Some(part) = self.parts.get_mut(part_idx) {
+                        part.page.hosted_reset_gpu(at);
+                    }
+                }
             }
         }
         for widget in &mut self.widgets {
@@ -1305,6 +1321,7 @@ impl Dashboard {
                     self.patched |= patch.bytes() > 0;
                     changed.push(at);
                     if let Err(error) = renderer.apply(widget.id, &patch) {
+                        panel.reset_gpu();
                         failed.get_or_insert((at, error));
                     }
                 }

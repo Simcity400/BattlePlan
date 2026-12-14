@@ -241,9 +241,9 @@ pub fn read<'p>(w: &'static Widget, options: &Options, produced: &'p Produced, b
     Ok(Read2 { moved, held, nodes, trail, root: root_nodes, counting, level, unit, world, share, produced })
 }
 
-fn models<'s>(beside: &Beside<'s>) -> Result<&'s State, String> {
+fn models_arc<'s>(beside: &Beside<'s>) -> Result<&'s Arc<State>, String> {
     match beside.of(&PRODUCED_MODELS) {
-        Some(Side::Read(state)) => Ok(state.as_ref()),
+        Some(Side::Read(state)) => Ok(state),
         Some(Side::Without(why)) => Err(why.to_string()),
         None => Err(PRODUCED_MODELS.name.to_owned()),
     }
@@ -352,15 +352,14 @@ fn merged(before: &widget_data::drill::Kept, now: Vec<(Arc<str>, u8)>) -> Vec<(A
     out
 }
 
-fn labelled(beside: &Beside<'_>, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_data::Art>) {
-    let labels = Labels::of(beside);
+fn labelled(labels: &Labels, produced: &Produced, country: usize) -> (TextValue, Option<Paint>, Option<widget_data::Art>) {
     let c = &produced.countries[country];
     let (name, paint, art) = labels.who(c.slot);
     let name = if name.text().is_some() { name } else { c.name.clone() };
     (name, paint, art)
 }
 
-fn country_table(r: &Read2<'_>, beside: &Beside<'_>, paints: &[Option<Paint>], keys: &[Arc<str>], value_of: impl Fn(&produced_tree::Figures) -> Value) -> Table {
+fn country_table(r: &Read2<'_>, labels: &Labels, paints: &[Option<Paint>], keys: &[Arc<str>], value_of: impl Fn(&produced_tree::Figures) -> Value) -> Table {
     let mut columns = vec![
         Column::new(dataset::NAME.key, "Country"),
         Column::new(dataset::PAINT.key, "Paint"),
@@ -383,7 +382,7 @@ fn country_table(r: &Read2<'_>, beside: &Beside<'_>, paints: &[Option<Paint>], k
     let mut table = Table::new(columns);
     for (country, figures) in &r.level.rows {
         let c = &r.produced.countries[*country];
-        let (name, paint, art) = labelled(beside, r.produced, *country);
+        let (name, paint, art) = labelled(labels, r.produced, *country);
         let tag = c.key.split('#').next().unwrap_or("");
         let mut cells = vec![
             Cell::Text(name),
@@ -418,15 +417,16 @@ fn with_drill(model: Valid<BarsModel>, r: &Read2<'_>, keys: &[Arc<str>]) -> Resu
 }
 
 fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
-    let produced = Produced::read(models(beside).map_err(views::not_recorded)?, hour).map_err(views::not_recorded)?;
+    let produced = Produced::read_cached(models_arc(beside).map_err(views::not_recorded)?, hour).map_err(views::not_recorded)?;
     let mut r = read(w, options, &produced, beside)?;
     periodic(&mut r, options, state, beside);
-    let paint_of = |country: usize| labelled(beside, &produced, country).1;
+    let labels = Labels::of(beside);
+    let paint_of = |country: usize| labelled(&labels, &produced, country).1;
     let kept = options.kept().cloned().unwrap_or_default();
     let (paints, colours) = part_paints(&r, &paint_of, &kept);
     let opened: Vec<Arc<str>> = r.level.opened_id.iter().cloned().collect();
     let keys = part_keys(&r);
-    let table = with_hover_facts(country_table(&r, beside, &paints, &keys, counted(&r)), &r, w);
+    let table = with_hover_facts(country_table(&r, &labels, &paints, &keys, counted(&r)), &r, w);
     let parts = Parts::Columns(keys.clone());
     let split = !r.level.parts.is_empty() && (designs(&r) || options.toggle_or(SPLIT.name, true) && !(r.counting.units && matches!(r.level.node, Node::Kind(_))));
     let bind = match (mix, split) {
@@ -516,13 +516,14 @@ fn per_unit(f: &produced_tree::Figures) -> Value {
 }
 
 fn table(w: &'static Widget, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let produced = Produced::read(models(beside).map_err(views::not_recorded)?, hour).map_err(views::not_recorded)?;
+    let produced = Produced::read_cached(models_arc(beside).map_err(views::not_recorded)?, hour).map_err(views::not_recorded)?;
     let mut r = read(w, options, &produced, beside)?;
     let w = belongs(w, options, beside);
     periodic(&mut r, options, state, beside);
     let at_type = matches!(r.level.node, Node::Kind(_));
     let keys = part_keys(&r);
-    let mut t = country_table(&r, beside, &[], &keys, counted(&r));
+    let labels = Labels::of(beside);
+    let mut t = country_table(&r, &labels, &[], &keys, counted(&r));
     if at_type || designs(&r) {
         let factory = produced.factory_of(&r.level.node).unwrap_or(w.factory);
         let conv = Purpose::Conversions.name(factory);

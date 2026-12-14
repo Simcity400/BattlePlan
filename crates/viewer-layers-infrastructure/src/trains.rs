@@ -211,15 +211,35 @@ struct RestartInput {
     net: Tables,
     standing: [Option<Standing>; STANDING.len()],
     statuses: HashMap<usize, Option<Status>>,
+    tokens: Vec<(u32, u128, Option<Vec<u8>>)>,
 }
 
 impl RestartInput {
     fn from_mirrors(mirrors: &Mirrors, columns: &Columns) -> Self {
+        let mut tokens = Vec::new();
+        if let (Some(variants), Some(lex)) = (mirrors.get(TableId::VariantDefinitions), mirrors.get(TableId::LexicalTokens)) {
+            let mut seen: HashSet<u32> = HashSet::with_capacity(256);
+            for slot in variants.rows() {
+                let tok = variants.number(columns.equipment_token, slot).value().unwrap_or(0);
+                if tok == 0 || !seen.insert(tok) {
+                    continue;
+                }
+                let key = u128::from(tok);
+                if let Some(lex_slot) = lex.slot(key) {
+                    let slice = match lex.text(columns.literal, lex_slot) {
+                        Cell::Value(id) => lex.string(id).map(<[u8]>::to_vec),
+                        _ => None,
+                    };
+                    tokens.push((lex_slot, key, slice));
+                }
+            }
+        }
         Self {
             tables: Tables::from_mirrors(mirrors, &shapes(columns)),
             net: Tables::from_mirrors(mirrors, &network_shapes(columns)),
             standing: STANDING.map(|table| mirrors.get(table).map(Standing::of)),
             statuses: WHOLE.iter().chain(&READ).map(|&table| (table.index(), class(mirrors.get(table).and_then(Mirror::status)))).collect(),
+            tokens,
         }
     }
 }
@@ -260,7 +280,7 @@ impl Work {
         let input = RestartInput::from_mirrors(mirrors, &columns);
         let network = network_of(&input.net, &columns);
         let whole = native_of(&input.tables, &columns, ours);
-        let maker = Box::new(Maker::new(Arc::clone(content), &columns, ours, &input.tables, &input.standing, whole));
+        let maker = Box::new(Maker::new(Arc::clone(content), &columns, ours, &input.tables, &input.standing, whole, input.tokens));
         let mut work = Self {
             columns,
             ours,
@@ -291,7 +311,7 @@ impl Work {
         self.dirty = Default::default();
         self.natives_moved = false;
         self.batch.drop_rows();
-        self.maker.restart(&self.tables, &self.standing, &self.columns, self.whole, ours);
+        self.maker.restart(&self.tables, &self.standing, &self.columns, self.whole, ours, input.tokens);
     }
 
     fn refresh_network(&mut self) {

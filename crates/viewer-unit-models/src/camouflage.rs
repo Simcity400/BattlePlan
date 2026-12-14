@@ -328,7 +328,7 @@ impl<'a> Context<'a> {
         }
         if condition == SNOW {
             let Some(row) = self.weather.get(province as usize) else {
-                kept::note_table(TableId::WeatherProvinces, u64::MAX);
+                kept::note_table(TableId::WeatherProvinces, fields().snow);
                 if self
                     .weather_count
                     .is_some_and(|count| province as usize >= count)

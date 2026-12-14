@@ -5092,6 +5092,10 @@ impl Shell {
                 }
             }
             let prof_d_wait = prof_d0.map(|_| std::time::Instant::now());
+            {
+                let queue = self.gpu.queue().clone();
+                self.art.register(&mut self.renderer, &queue);
+            }
             let collected = self.collected();
             let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art).withholding(self.withheld_details()).collecting(&collected);
             let pool = dashboard_engine::Pool { text: &*self.text, art: &self.art };

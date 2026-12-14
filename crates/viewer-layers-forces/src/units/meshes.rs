@@ -43,7 +43,7 @@ const SNOW: u64 = replay_data::rows::mask::<replay_data::rows::WeatherProvinceRo
 
 fn needs(tables: &[TableId], learned: &[TableId]) -> Vec<Need> {
     let named = |table: TableId| if table == TableId::WeatherProvinces { Need::columns(table, SNOW) } else { Need::every(table) };
-    tables.iter().copied().map(named).chain(learned.iter().copied().map(Need::every)).collect()
+    tables.iter().copied().map(named).chain(learned.iter().copied().map(named)).collect()
 }
 
 pub const WHOLE: Duration = Duration::from_secs(10);

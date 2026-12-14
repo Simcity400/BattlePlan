@@ -372,6 +372,10 @@ impl Table {
         }
     }
 
+    pub fn slots(&self) -> usize {
+        self.live.len()
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = u32> + '_ {
         self.live.iter().enumerate().filter(|&(_, &live)| live).map(|(slot, _)| slot as u32)
     }

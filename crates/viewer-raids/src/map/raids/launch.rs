@@ -1760,6 +1760,29 @@ impl<'w, 'a> Context<'w, 'a> {
         requirement: &EquipmentRequirement,
         unit: Unit<'a>,
     ) -> Result<bool, String> {
+        let (equipment, groups) = self.assets.equipment()?;
+        let members = groups.expand(&requirement.types)?;
+        if matches!(unit, Unit::Division(_))
+            && !members.is_empty()
+            && let Ok(families) = engine_executable::executable_tables::auxiliary_part(|tables| &tables.category_families)
+        {
+            let non_division = families.air | families.naval;
+            let mut any_admitted = false;
+            let mut any_division = false;
+            for at in 0..equipment.equipment.len() {
+                if equipment.group_admits(&members, at) {
+                    any_admitted = true;
+                    let cat = equipment.category(&equipment.equipment[at]);
+                    if (cat & non_division) == 0 || (cat & families.land) != 0 {
+                        any_division = true;
+                        break;
+                    }
+                }
+            }
+            if any_admitted && !any_division {
+                return Ok(false);
+            }
+        }
         let entries = self.pool(unit)?;
         let definitions = self.definitions()?;
         let archetype_of = |variant: u64| {
@@ -1773,8 +1796,6 @@ impl<'w, 'a> Context<'w, 'a> {
             let total = totals.entry(archetype_of(variant)?).or_default();
             *total = total.wrapping_add(amount);
         }
-        let (equipment, groups) = self.assets.equipment()?;
-        let members = groups.expand(&requirement.types)?;
         let mut admitted = BTreeSet::new();
         for (token, total) in totals {
             if total <= 0 {

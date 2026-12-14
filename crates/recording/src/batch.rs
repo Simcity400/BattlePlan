@@ -682,8 +682,9 @@ impl<'r> Ctx<'r> {
                 Vec<((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>)>,
                 Vec<(Item, Held, u64)>,
             ) = {
-                let view = self.inner.cache().read();
-                let view_ref = &view;
+                // Never hold `cache().read()` across `threads.run(...)`: another
+                // concurrent batch inside the same rayon pool may call
+                // `cache().write()`, which would AB-BA deadlock on the pool.
                 let parts: Vec<(((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>), Vec<(Item, Held, u64)>)> =
                     self.inner.threads.run(|| {
                         unique_queries
@@ -698,9 +699,16 @@ impl<'r> Ctx<'r> {
                                     }
                                     let mut year = run.year_of(hour).min(table.years - 1);
                                     loop {
-                                        let page = match view_ref.get(&Item::Page { run: run_id, column, year }) {
-                                            Some(Held::Page(page)) => page,
-                                            _ => {
+                                        let cached = {
+                                            let view = self.inner.cache().read();
+                                            match view.get(&Item::Page { run: run_id, column, year }) {
+                                                Some(Held::Page(page)) => Some(page),
+                                                _ => None,
+                                            }
+                                        };
+                                        let page = match cached {
+                                            Some(page) => page,
+                                            None => {
                                                 self.admit()?;
                                                 let decoded = self.inner.decode_page(run_id, column, year).map_err(|error| Refusal::from(unreadable(&error)))?;
                                                 local_pages.push((Item::Page { run: run_id, column, year }, Held::Page(Arc::clone(&decoded)), decoded.held() as u64));
@@ -895,6 +903,19 @@ impl<'r> Ctx<'r> {
         if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
             s.lanes.iter_mut().for_each(serve);
         } else {
+            // Schedule largest tables/lanes first so heavy columns do not tail-straggle.
+            s.lanes.sort_unstable_by(|a, b| {
+                let est = |range: &Range<usize>| -> u64 {
+                    order[range.clone()]
+                        .iter()
+                        .map(|&at| match &needs[at].entry {
+                            Some(Ok(e)) => u64::from(e.keys).saturating_add(u64::from(e.changes)),
+                            _ => 0,
+                        })
+                        .sum()
+                };
+                est(&b.2).cmp(&est(&a.2))
+            });
             let lanes = &mut s.lanes;
             self.inner.threads.run(|| {
                 lanes.par_iter_mut().with_max_len(1).for_each(|lane| {

@@ -480,7 +480,7 @@ impl EquipmentDesigns {
             let organisation_col = self.organisation_col;
             let module_keys = &self.module_keys;
             let upgrade_keys = &self.upgrade_keys;
-            let customised_err = &self.customised_err;
+            let customised_err_val = self.customised_err.as_deref().map(|why| Value::NotRecorded(reason(why)));
             let equip_cache_ref = &equip_cache;
             let org_cache_ref = &org_cache;
             let speed_ref = &speed_index;
@@ -490,6 +490,19 @@ impl EquipmentDesigns {
             let stats_complete = stats_ref.complete();
             let stats_refusal = (!stats_complete).then(|| reason(&stats_ref.refusal()));
             let stats_refusal_ref = stats_refusal.as_ref();
+            let current_text = known_text(CURRENT);
+            let obsolete_text = known_text("Obsolete");
+            let no_stats_text = TextValue::NotRecorded(reason(NO_STATS_ROW));
+            let no_mio_text = TextValue::NotApplicable(reason(NO_MIO));
+            let mut cat_cells_cache: HashMap<dataset::categories::Category, [Cell; 4]> = HashMap::new();
+            for design in &resolved_designs {
+                if let Ok(Some(cat)) = design.category {
+                    cat_cells_cache.entry(cat).or_insert_with(|| dataset::categories::cells(names_ref, &Ok(Some(cat))));
+                }
+            }
+            let cat_none_cells = dataset::categories::cells(names_ref, &Ok(None));
+            let cat_cells_ref = &cat_cells_cache;
+            let cat_none_ref = &cat_none_cells;
             let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4).min(ordered.len());
             let chunk = ordered.len().div_ceil(threads);
             let (rows, scripted_chunks): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
@@ -497,6 +510,11 @@ impl EquipmentDesigns {
                     .chunks(chunk)
                     .zip(resolved_designs.chunks(chunk))
                     .map(|(ord_slice, des_slice)| {
+                        let current_text = &current_text;
+                        let obsolete_text = &obsolete_text;
+                        let no_stats_text = &no_stats_text;
+                        let no_mio_text = &no_mio_text;
+                        let customised_err_val = &customised_err_val;
                         scope.spawn(move || {
                             let mut out_rows = Vec::with_capacity(ord_slice.len());
                             let mut out_scripted = Vec::new();
@@ -507,20 +525,24 @@ impl EquipmentDesigns {
                                 let equipment = equip_cache_ref[&token_id].clone();
                                 let extra_slot = extra_ref.find(key);
                                 let obsolete = extra_slot.and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
-                                let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
+                                let state = if obsolete { obsolete_text.clone() } else { current_text.clone() };
                                 let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
                                 let mut cells = Vec::with_capacity(14);
                                 cells.push(design.name_cell());
                                 cells.push(design.art_cell());
                                 cells.push(Cell::Text(equipment));
-                                cells.extend(design.category_cells(names_ref));
+                                match &design.category {
+                                    Ok(Some(cat)) => cells.extend(cat_cells_ref[cat].iter().cloned()),
+                                    Ok(None) => cells.extend(cat_none_ref.iter().cloned()),
+                                    Err(_) => cells.extend(design.category_cells(names_ref)),
+                                }
                                 cells.push(Cell::Text(state));
-                                cells.push(Cell::Value(match customised_err {
+                                cells.push(Cell::Value(match customised_err_val {
                                     None => {
                                         let has = module_keys.contains_variant(variant) || upgrade_keys.contains_variant(variant);
                                         Value::known(Fixed::integer(i128::from(has)))
                                     }
-                                    Some(why) => Value::NotRecorded(reason(why)),
+                                    Some(val) => val.clone(),
                                 }));
                                 let ship = matches!(design.category, Ok(Some(category)) if category.factory() == dataset::categories::Factory::Dockyards);
                                 let stats_slot = stats_complete.then(|| stats_ref.find(key)).flatten();
@@ -534,8 +556,8 @@ impl EquipmentDesigns {
                                 let organisation = stats_slot.map(|slot| stats_ref.number(organisation_col, slot).unwrap_or(0) as u64);
                                 let (mio, mio_art, mio_scripted) = match organisation {
                                     None if !stats_complete => (TextValue::NotRecorded(stats_refusal_ref.cloned().unwrap_or_else(|| reason(&stats_ref.refusal()))), None, false),
-                                    None => (TextValue::NotRecorded(reason(NO_STATS_ROW)), None, false),
-                                    Some(0) => (TextValue::NotApplicable(reason(NO_MIO)), None, false),
+                                    None => (no_stats_text.clone(), None, false),
+                                    Some(0) => (no_mio_text.clone(), None, false),
                                     Some(id) => org_cache_ref[&id].clone(),
                                 };
                                 if mio_scripted {

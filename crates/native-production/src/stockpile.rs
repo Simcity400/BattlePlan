@@ -459,6 +459,13 @@ impl Stockpile {
             let _ = self.designs.design_batch(at, holders, &batch_variants);
         }
 
+        let mut type_name_cache: std::collections::HashMap<u32, TextValue> = std::collections::HashMap::new();
+        let mut shown_rows: Vec<((u32, u32), RowKey, Vec<Cell>)> = Vec::with_capacity(by_country.values().map(BTreeMap::len).sum());
+        let ai_need_val = Value::NotApplicable(reason(AI_NEED));
+        let no_logistics_val = Value::NotApplicable(reason(NO_LOGISTICS));
+        let untyped_holds_val = Value::NotRecorded(reason(UNTYPED_HOLDS));
+        let untyped_holds_arc: Arc<str> = Arc::from(UNTYPED_HOLDS);
+
         for (&country_slot, types) in &by_country {
             let Some(country) = holders.country(country_slot) else { continue };
             let untyped_blocks = types.get(&0).is_some_and(|acc| {
@@ -473,7 +480,7 @@ impl Stockpile {
                 }
                 let blocked = token != 0 && untyped_blocks;
                 let (stored_val, series_reading) = if blocked {
-                    (Value::NotRecorded(reason(UNTYPED_HOLDS)), Reading::Missing(Arc::from(UNTYPED_HOLDS)))
+                    (untyped_holds_val.clone(), Reading::Missing(Arc::clone(&untyped_holds_arc)))
                 } else if let Some(why) = stock_refusal.as_deref() {
                     (Value::NotRecorded(reason(why)), Reading::Missing(Arc::from(why)))
                 } else if let Some(why) = acc.stock_missing {
@@ -493,7 +500,7 @@ impl Stockpile {
                 }
 
                 let produced_val = if blocked {
-                    Value::NotRecorded(reason(UNTYPED_HOLDS))
+                    untyped_holds_val.clone()
                 } else if let Some(why) = lines_refusal.as_deref() {
                     Value::NotRecorded(reason(why))
                 } else if let Some(why) = acc.daily_missing {
@@ -503,11 +510,12 @@ impl Stockpile {
                 };
 
                 let (need_val, balance_val) = if let Some(why) = logistics_refusal.as_deref() {
-                    (Value::NotRecorded(reason(why)), Value::NotRecorded(reason(why)))
+                    let v = Value::NotRecorded(reason(why));
+                    (v.clone(), v)
                 } else if !is_player {
-                    (Value::NotApplicable(reason(AI_NEED)), Value::NotApplicable(reason(AI_NEED)))
+                    (ai_need_val.clone(), ai_need_val.clone())
                 } else if acc.logistics.is_empty() {
-                    (Value::NotApplicable(reason(NO_LOGISTICS)), Value::NotApplicable(reason(NO_LOGISTICS)))
+                    (no_logistics_val.clone(), no_logistics_val.clone())
                 } else {
                     let balance = acc.logistics.iter().map(|&(balance, _, _)| i128::from(balance)).sum();
                     let need = acc.logistics.iter().try_fold(0_i128, |sum, &(balance, stock, available)| {
@@ -525,19 +533,20 @@ impl Stockpile {
                     (need.map_or_else(|why| Value::NotRecorded(reason(&why)), figure), figure(balance))
                 };
 
-                let name = self.type_name(&lexical, token);
+                let name = type_name_cache.entry(token).or_insert_with(|| self.type_name(&lexical, token)).clone();
                 let art = match acc.first_variant {
                     Some(v) => self.designs.design(at, holders, v).art_cell(),
                     None => self.type_art(&lexical, token, &name, holder_tag(holders, country_slot)),
                 };
                 let row_key = RowKey::new(format!("{}/t#{token}", country.key.as_str()));
-                self.shown.set(
+                shown_rows.push((
                     (country_slot, token),
                     row_key,
                     vec![Cell::Text(name), art, Cell::Value(stored_val), Cell::Value(produced_val), Cell::Value(need_val), Cell::Value(balance_val)],
-                );
+                ));
             }
         }
+        self.shown.set_sorted(shown_rows);
 
         if let Some(why) = stock_refusal {
             self.series.dark(Dark::Blind(Arc::from(why)));
