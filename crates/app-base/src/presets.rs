@@ -74,6 +74,7 @@ pub fn static_presets() -> Vec<PresetEntry> {
             title: preset.title.to_owned(),
             category: preset.category.to_owned(),
             options: preset.choices.iter().map(|&(name, value)| (name.to_owned(), OptionValue::Choice(value.to_owned()))).collect(),
+            recorded: false,
         })
         .collect()
 }
@@ -99,6 +100,7 @@ pub fn idea_category_presets(definitions: &dataset::definitions::Definitions, na
             title,
             category: "Politics".to_owned(),
             options: BTreeMap::from([("categories".to_owned(), OptionValue::Rows(vec![token.to_owned()]))]),
+            recorded: true,
         });
     }
     presets

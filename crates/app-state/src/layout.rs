@@ -309,6 +309,8 @@ pub struct PresetEntry {
     pub title: String,
     pub category: String,
     pub options: BTreeMap<String, OptionValue>,
+    #[serde(default)]
+    pub recorded: bool,
 }
 
 impl PresetEntry {
@@ -446,6 +448,9 @@ impl Catalogue {
             placement.options.insert(name.clone(), value.clone());
         }
         placement.preset = Some(preset.id.clone());
+        if preset.recorded {
+            placement.title = Some(preset.title.clone());
+        }
         Some(placement)
     }
 
@@ -763,7 +768,7 @@ impl Catalogue {
     }
 
     fn preset_title(&self, placement: &Placement) -> Option<&str> {
-        placement.preset.as_ref().and_then(|id| self.preset(id)).map(|preset| preset.title.as_str())
+        placement.preset.as_ref().and_then(|id| self.preset(id)).filter(|preset| !preset.recorded).map(|preset| preset.title.as_str())
     }
 
     pub fn built_in_title<'a>(&'a self, placement: &'a Placement) -> &'a str {

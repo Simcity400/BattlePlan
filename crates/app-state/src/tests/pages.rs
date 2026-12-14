@@ -48,6 +48,7 @@ pub fn catalogue() -> Catalogue {
             title: "Division race".into(),
             category: "Army".into(),
             options: BTreeMap::from([("metric".into(), OptionValue::Choice("divisions".into()))]),
+            recorded: false,
         }],
         pages: vec![
             DefaultPage { id: PageId("overview".into()), label: "Overview".into(), views: vec![(view("bars"), twelfths(0, 0, 6, 8)), (view("chart"), twelfths(6, 0, 6, 8))] },
@@ -752,10 +753,14 @@ fn a_preset_round_trips_through_a_saved_layout_and_keeps_its_title_and_options()
         title: "Category A".into(),
         category: "Army".into(),
         options: BTreeMap::from([("metric".into(), OptionValue::Choice("divisions".into()))]),
+        recorded: true,
     };
     dynamic.set_recording_presets(vec![recorded.clone()]);
     assert!(dynamic.catalogue().preset(&recorded.id).is_some());
+    let placed = dynamic.catalogue().place_preset(&recorded, PlacementId(900), None).expect("the recording preset places");
+    assert_eq!(placed.title.as_deref(), Some("Category A"), "a title the recording gave is game text and is saved, so it shows before and without that recording's presets");
     dynamic.set_recording_presets(Vec::new());
+    assert_eq!(dynamic.catalogue().title(&placed), "Category A");
     assert!(dynamic.catalogue().preset(&recorded.id).is_none(), "a recording preset absent from the next recording is not offered");
     assert!(dynamic.catalogue().preset(&preset.id).is_some(), "static presets survive recording preset updates");
 }
