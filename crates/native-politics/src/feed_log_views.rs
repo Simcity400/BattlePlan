@@ -554,10 +554,6 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .flags(country, parties)
             .text(option, lettered(&cells[choice::LETTER], picked))
             .tips(tips);
-        let r = match word_of(&cells[choice::DESCRIPTION]) {
-            Some(said) => r.tip_note(said),
-            None => r,
-        };
         let r = match event_shown(cells, &state, &labels) {
             Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, "Event", &shown.subject()),
             None => r,
