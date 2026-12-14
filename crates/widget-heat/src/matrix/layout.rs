@@ -1014,7 +1014,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let (shown, sums, held, census, legend, geo, legend_marks, squared) = match squared_fit(base, &census, &geo, state, body, cx) {
         Some(fit) => {
             let n = u32::try_from(fit.model.rows.len()).ok();
-            let prior_shown = previous.as_ref().filter(|p| p.layout.geo == fit.geo).and_then(|p| p.layout.shown.as_deref()).filter(|pm| same_keys(&pm.columns, &fit.model.columns));
+            let prior_shown = previous.as_ref().and_then(|p| p.layout.shown.as_deref()).filter(|pm| same_keys(&pm.columns, &fit.model.columns));
             let same = prior_squared.zip(prior_shown).and_then(|(s, pm)| s.moved(pm, &fit.model, cx)).is_some_and(|(_, same)| same);
             (Some(Arc::new(fit.model)), fit.sums, same, fit.census, fit.legend, fit.geo, fit.placed, n)
         }
@@ -1088,7 +1088,7 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
             stamps.0 = pl.chrome;
             stamps.1 = pl.heads;
         }
-        if held && p.state.draws_as(state) && p.body == body && p.next.is_none() == next.is_none() {
+        if held && pl.geo == geo && p.state.draws_as(state) && p.body == body && p.next.is_none() == next.is_none() {
             stamps.2 = pl.overlay;
         }
         old = pl.visible.into_iter().map(|r| (r.key.clone(), r)).collect();
