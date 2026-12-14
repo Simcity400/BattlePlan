@@ -416,7 +416,10 @@ impl RecordedForms {
                         tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare), (ColumnKind::Bytes, Class::Rare)]))
                     };
                     let attrs_form = decl_form(tables, format!("{name}{TABLE}"), FormKind::Points, carry, seed, version);
-                    let attrs = tables.declare(state_spec(TableId::Form(attrs_form), &[(ColumnKind::Bytes, Class::Rare); 4]));
+                    let attrs = tables.declare(state_spec(
+                        TableId::Form(attrs_form),
+                        &[(ColumnKind::Bytes, Class::Rare), (ColumnKind::Bytes, Class::Rare), (ColumnKind::Bytes, Class::Rare), (ColumnKind::Bytes, Class::Rare), (ColumnKind::Number, Class::Rare)],
+                    ));
                     let mut held = vec![(cells, false), (attrs, false)];
                     if registration.streams().is_some() {
                         let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed, version);
