@@ -363,7 +363,7 @@ pub fn log_across_a_reread(campaign: &Campaign, registration: Registration, inst
     let chunks = dataset::chunks(campaign.span);
     let mut hours: Vec<Entries> = vec![Vec::new(); chunks.len()];
     let identities = &campaign.facts.identities;
-    let mut fed = |fold: &mut feed::Folding, run: u32, from: i32, through: i32, hours: &mut Vec<Entries>| {
+    let fed = |fold: &mut feed::Folding, run: u32, from: i32, through: i32, hours: &mut Vec<Entries>| {
         let mut holders = dataset::fold::Holders::default();
         let mut cursor = campaign.recording.cursor(run, registration.inputs());
         for hour in from..=through {
