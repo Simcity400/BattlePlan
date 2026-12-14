@@ -370,8 +370,8 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     for width in [800.0, 340.0] {
         let d = draw(&kit, &m, None, &ChartState::default(), width, 320.0);
         let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line");
-        assert_eq!(label("ITA").value.width, cx.shape("2.96M", scene_style::TypeRole::Data, None).width, "at {width} px the end label prints 2.96M, not 2,961,060");
-        assert_eq!(label("ENG").value.width, cx.shape("905K", scene_style::TypeRole::Data, None).width, "and 905K for 905,120: each label takes its own suffix");
+        assert_eq!(label("ITA").value.width, cx.shape("2.9M", scene_style::TypeRole::Data, None).width, "at {width} px the end label prints 2.9M, not 2,961,060");
+        assert_eq!(label("ENG").value.width, cx.shape("905.1K", scene_style::TypeRole::Data, None).width, "and 905.1K for 905,120: each label takes its own suffix, and the set one count of decimals");
         assert!(label("ITA").printed.contains("2,961,060"), "the spoken figure stays exact: {}", label("ITA").printed);
         for e in &d.layout.labels {
             if let Some(n) = &e.name {
@@ -395,7 +395,7 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     assert!(cuts > 0, "between the widths where a name fits whole and where none fits, it is cut after a whole word");
     let mut flagged = TimeChartBuilder::lines(H1936, play, "Manpower", Format::Integer);
     flagged.line("ITA", who("Vessin", 0).art(Art::new(format!("{}ITA", widget_core::art::FLAG_PREFIX), "ITA"))).readings([(H1936, known(900_000)), (play, known(2_961_060))]);
-    flagged.line("BOH", who("Korrland of the Upper Valleys", 1).art(Art::new(format!("{}BOH", widget_core::art::FLAG_PREFIX), "BOH"))).readings([(H1936, known(400_000)), (play, known(905_120))]);
+    flagged.line("BOH", who("Korrland of the Upper Valleys", 1).art(Art::new(format!("{}BOH", widget_core::art::FLAG_PREFIX), "BOH"))).readings([(H1936, known(400_000)), (play, known(1_905_120))]);
     let flagged = flagged.build().unwrap().into_model();
     let (mut bare, mut named_all) = (0, 0);
     for step in 15..90 {
