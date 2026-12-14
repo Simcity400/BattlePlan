@@ -1685,7 +1685,7 @@ fn action_marks(key: &RowKey, end: f32, height: f32, (view, collect): (bool, Opt
     (view_rect, collect_rect)
 }
 
-fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Placed) {
+fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &[Arc<str>], p: &mut Placed) {
     let cx = g.cx;
     let st = &cx.styles.table;
     let figures: Vec<&Col> = g.fit.cols.iter().filter(|c| g.model.look(c.column).kind != Kind::Who).collect();
@@ -1694,7 +1694,7 @@ fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &str, p: &mut Place
     let band = Rect::new(x0 + first.x + st.cell_pad_x - g.scroll_x, inset, x0 + last.x + last.width - st.cell_pad_x - g.scroll_x, height - inset);
     p.scrolled.push((ROW, Mark::Hatch { rect: band }));
     let room = (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0);
-    let listed: Vec<&str> = names.split(" \u{b7} ").filter(|n| !n.is_empty()).collect();
+    let listed: Vec<&str> = names.iter().map(|name| &**name).filter(|n| !n.is_empty()).collect();
     let said = |k: usize| {
         let more = (k < listed.len()).then(|| format!("{} More", widget_core::frame::count_words(listed.len() - k)));
         std::iter::once(widget_core::missing::NOT_RECORDED).chain(listed[..k].iter().copied()).chain(more.as_deref()).collect::<Vec<_>>().join(" \u{b7} ")

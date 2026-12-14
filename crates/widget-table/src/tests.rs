@@ -1763,7 +1763,7 @@ fn a_band_of_stats_not_recorded_names_whole_stats_and_counts_the_rest() {
     let b = t.figure("b", "Invented Carbine Mk1", Format::Integer).id();
     let names = ["HP", "Supply Use", "Max Speed", "Max Range", "Organization", "Soft Attack", "Hard Attack", "Piercing"];
     t.row("seen").who(stat, Who::named("Reliability")).value(a, known(90)).value(b, known(90));
-    t.row("rest").who(stat, Who::named("8 Stats")).band(&names.join(" \u{b7} ")).value(a, Value::NotRecorded(reason("Not recorded here"))).value(b, Value::NotRecorded(reason("Not recorded here")));
+    t.row("rest").who(stat, Who::named("8 Stats")).band(names.iter().copied()).value(a, Value::NotRecorded(reason("Not recorded here"))).value(b, Value::NotRecorded(reason("Not recorded here")));
     let m = t.build().unwrap().into_model();
     for width in [360.0, 520.0, 2000.0] {
         let d = draw(&kit, &m, None, &TableState::default(), body(width, 200.0));

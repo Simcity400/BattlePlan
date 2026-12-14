@@ -439,7 +439,7 @@ pub struct RowInfo {
     pub tip_title: Option<Arc<str>>,
     pub tip_note: Option<Arc<str>>,
     pub tips: Arc<[TipLine]>,
-    pub band: Option<Arc<str>>,
+    pub band: Option<Arc<[Arc<str>]>>,
     pub collect: Option<Collect>,
 }
 
@@ -1572,7 +1572,7 @@ impl Codec for RowInfo {
         opt_str(w, &self.tip_title);
         opt_str(w, &self.tip_note);
         list(w, &self.tips);
-        opt_str(w, &self.band);
+        w.opt(&self.band, |w, names| w.list(names, |w, name| w.str(name)));
         w.opt(&self.collect, |w, c| {
             w.str(&c.into);
             w.str(&c.option);
@@ -1600,7 +1600,7 @@ impl Codec for RowInfo {
             tip_title: read_opt_str(r)?,
             tip_note: read_opt_str(r)?,
             tips: arc_list(r)?,
-            band: read_opt_str(r)?,
+            band: r.opt(|r| r.list(Reader::str).map(Arc::from))?,
             collect: r.opt(|r| Ok(Collect { into: r.str()?, option: r.str()? }))?,
         })
     }

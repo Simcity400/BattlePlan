@@ -470,8 +470,9 @@ impl RowMut<'_> {
         self.info(|i| i.tips = lines.into())
     }
 
-    pub fn band(self, names: &str) -> Self {
-        self.info(|i| i.band = Some(names.into()))
+    pub fn band<'n>(self, names: impl IntoIterator<Item = &'n str>) -> Self {
+        let names: Arc<[Arc<str>]> = names.into_iter().map(Arc::from).collect();
+        self.info(|i| i.band = Some(names))
     }
 
     pub fn collect(self, into: &str, option: &str) -> Self {
