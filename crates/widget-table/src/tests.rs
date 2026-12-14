@@ -1612,6 +1612,28 @@ fn a_table_whose_rows_leave_its_page_empty_lends_the_room_below_and_its_rows_sta
     assert!(l.body.y1 <= band.y0 + 0.5 && band.height() >= h - 0.5, "the table keeps the top and the band holds the rest: {:?} {band:?}", l.body);
     assert_eq!(l.placed.iter().map(|q| (q.key.clone(), q.top)).collect::<Vec<_>>(), before, "its rows stay where they were");
 
+    let mut t = TableBuilder::new(1);
+    let name = t.text("name", "Spent On").id();
+    let spent = t.figure("spent", "Spent", Format::Integer).id();
+    t.row("decisions").label(name, "Decisions").value(spent, known(840)).branch();
+    t.row("decisions/war").label(name, "The Inevitable Civil War").value(spent, known(360)).parent("decisions");
+    t.row("laws").label(name, "Laws").value(spent, known(447)).branch();
+    t.row("laws/army").label(name, "Army Law").value(spent, known(447)).parent("laws");
+    let mut tree = table_panel();
+    tree.set_model(widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap(), None);
+    tree.rebuild(&cx, Fades::NONE);
+    tree.patch();
+    tree.resize((1600.0, 860.0));
+    tree.rebuild(&cx, Fades::NONE);
+    tree.patch();
+    let Some(plate @ Plate::Column(_)) = tree.plate(Room { lends: false, ..room }) else { panic!("a short tree lies in a column: {:?}", tree.plate(Room { lends: false, ..room })) };
+    tree.set_plate(Some(plate));
+    tree.rebuild(&cx, Fades::NONE);
+    tree.rebuild(&cx, Fades::NONE);
+    let l = tree.layout().unwrap();
+    let shown: Vec<&str> = l.placed.iter().filter(|q| !q.ghost && q.kind == crate::layout::PlacedKind::Row).map(|q| q.key.as_str()).collect();
+    assert_eq!(shown, ["decisions", "decisions/war", "laws"], "in its centred column the body is still a page, so a group whose children add a fact opens and one that only repeats stays shut: {:?}", l.body);
+
     let full = laid(big(40, 1, None));
     assert!(!matches!(full.plate(room), Some(Plate::Pane(Reserve::Below(_), _))), "a table its rows fill lends no room under them, only the width its few columns leave: {:?}", full.plate(room));
 }

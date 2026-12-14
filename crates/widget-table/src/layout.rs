@@ -976,15 +976,16 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     };
     let feed = crate::feed::of(model);
     let shut = BTreeMap::new();
-    let page = widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
-    let opened = |m: &TableModel, open: &BTreeMap<RowKey, bool>| -> Option<BTreeMap<RowKey, bool>> {
+    let page_of = |body: Rect| widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
+    let page = page_of(body);
+    let opened = |m: &TableModel, open: &BTreeMap<RowKey, bool>, page: bool| -> Option<BTreeMap<RowKey, bool>> {
         page.then(|| {
             let adds = adding_children(m);
             (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(adds[r]))).collect()
         })
     };
-    let opened_now = opened(model, &state.open);
-    let opened_before = before.as_ref().and_then(|b| opened(b.model, &b.state.open));
+    let opened_now = opened(model, &state.open, page);
+    let opened_before = before.as_ref().and_then(|b| opened(b.model, &b.state.open, page_of(b.body)));
     let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
         (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { opened_before.as_ref().unwrap_or(&b.state.open) }, std::mem::take(&mut o.order)),
@@ -1298,7 +1299,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         tree: fit.cols.iter().position(|c| model.look(c.column).kind != Kind::Mark),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
-        page,
+        opened: opened_now.as_ref(),
         cx,
     };
     let mut placed = Vec::new();
@@ -1672,7 +1673,7 @@ struct Step<'a, 'b> {
     tree: Option<usize>,
     treed: bool,
     acting: Option<usize>,
-    page: bool,
+    opened: Option<&'a BTreeMap<RowKey, bool>>,
     cx: &'a Ctx<'b>,
 }
 
@@ -1959,7 +1960,10 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         digits: g.digits,
         next_rank,
         level: l.level,
-        open: info.branch.then(|| if g.page { g.state.open.get(key).copied().unwrap_or(true) } else { order::is_open(&model.rows, row, &g.state.open) }),
+        open: info.branch.then(|| match g.opened {
+            Some(opened) => opened.get(key).copied().unwrap_or(false),
+            None => order::is_open(&model.rows, row, &g.state.open),
+        }),
         followed: model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
         pointed: list.hover.clone().filter(|t| t.is_action() && t.row() == Some(key)),
