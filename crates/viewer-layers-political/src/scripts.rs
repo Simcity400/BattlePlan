@@ -535,7 +535,7 @@ impl Scripts {
 
     pub fn new(held: Held) -> Self {
         use replay_data::rows::{
-            BuildingRow, CountryBuildingResourceRow, ProjectRow,
+            BuildingRow, CountryBuildingResourceRow, LexicalTokenRow, ProjectRow,
             ResearchTechnologyRow, StateBaseResourceRow, TechnologyDefinitionRow, mask,
         };
         let mut needs = Vec::new();
@@ -568,7 +568,7 @@ impl Scripts {
             (TableId::CountryCivilWars, u64::MAX),
             (TableId::WarRelations, u64::MAX),
             (TableId::Subjects, u64::MAX),
-            (TableId::LexicalTokens, u64::MAX),
+            (TableId::LexicalTokens, mask::<LexicalTokenRow>(&["literal"])),
             (TableId::UnitLeaders, u64::MAX),
             (TableId::CompletedFocuses, u64::MAX),
             (TableId::ModifierDefinitions, u64::MAX),
@@ -1039,7 +1039,7 @@ impl Layer for Scripts {
     }
 
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
-        self.ask(mirrors, upstream)?;
+        self.ask_settling(mirrors, upstream, settling)?;
         self.join(mirrors, upstream, settling)
     }
 

@@ -219,16 +219,37 @@ impl LogForm {
         }))
     }
 
-    fn counted_as_cached(&self, cells: &[Cell<'static>], by: usize, cache: &mut HashMap<Box<[u8]>, Option<Arc<str>>>) -> Result<Option<Arc<str>>, Refusal> {
-        let Some(at) = self.key_at else { return Ok(None) };
-        let Some(raw) = cells.get(usize::from(FIRST_CELL + at)).and_then(bytes) else { return Ok(None) };
-        if raw.is_empty() {
-            return Ok(None);
-        }
+    fn raw_key<'a>(&self, cells: &'a [Cell<'static>]) -> Option<&'a [u8]> {
+        let at = self.key_at?;
+        let raw = cells.get(usize::from(FIRST_CELL + at)).and_then(bytes)?;
+        (!raw.is_empty()).then_some(raw)
+    }
+
+    fn counted_as_raw(&self, raw: &[u8], by: usize) -> Result<Option<Arc<str>>, Refusal> {
+        let Some(resolver) = self.named.as_ref().and_then(|(naming, ..)| naming.resolver.map(|resolver| (naming.dataset, resolver))) else { return Ok(None) };
+        let key = NameKey::of(raw).map_err(|why| damaged(self.name, format!("{why:?}")))?;
+        let (dataset, resolver) = resolver;
+        let found = self.facts.resolved.cells(dataset, &key, || match (resolver.resolve)(&self.facts, "", Some(&key), 0) {
+            Some(Named::Cells(found)) => Some(found),
+            _ => None,
+        });
+        Ok(found.and_then(|found| match found.get(by) {
+            Some(widget_data::model::Cell::Text(TextValue::Known(text))) => Some(Arc::from(text.as_str())),
+            _ => None,
+        }))
+    }
+
+    fn counted_as_cached<S: std::hash::BuildHasher>(
+        &self,
+        cells: &[Cell<'static>],
+        by: usize,
+        cache: &mut HashMap<Box<[u8]>, Option<Arc<str>>, S>,
+    ) -> Result<Option<Arc<str>>, Refusal> {
+        let Some(raw) = self.raw_key(cells) else { return Ok(None) };
         if let Some(hit) = cache.get(raw) {
             return Ok(hit.clone());
         }
-        let resolved = self.counted_as(cells, by)?;
+        let resolved = self.counted_as_raw(raw, by)?;
         cache.insert(Box::from(raw), resolved.clone());
         Ok(resolved)
     }
@@ -675,32 +696,28 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
                 let chunks = piece_chunks(&diff, false);
                 'diff: for wave in chunks.chunks(WAVE_CHUNKS) {
                     let read_chunks = read_log_wave_fields(reader, line, generation, form, read_hour, wave, key_slice)?;
-                    let counted_parts: Vec<Result<HashMap<Arc<str>, u32>, Refusal>> = if read_chunks.len() > 2 {
-                        reader.spread(read_chunks, |(_, held)| {
-                            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
-                            let mut local_counts: HashMap<Arc<str>, u32> = HashMap::new();
-                            for at in 0..held.rows.len() {
-                                let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                                if let Some(place) = form.counted_as_cached(cells, numbering.by, &mut local_cache)? {
-                                    *local_counts.entry(place).or_insert(0) += 1;
-                                }
+                    let count_diff_chunk = |(_, held): (RunId, LogAt)| -> Result<HashMap<Arc<str>, u32, crate::chain::FastHash>, Refusal> {
+                        let mut raw_counts: HashMap<&[u8], u32, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+                        for at in 0..held.rows.len() {
+                            let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                            if let Some(raw) = form.raw_key(cells) {
+                                *raw_counts.entry(raw).or_insert(0) += 1;
                             }
-                            Ok(local_counts)
-                        })
+                        }
+                        let mut local_counts: HashMap<Arc<str>, u32, crate::chain::FastHash> =
+                            HashMap::with_capacity_and_hasher(raw_counts.len(), crate::chain::FastHash);
+                        for (raw, n) in raw_counts {
+                            if let Some(place) = form.counted_as_raw(raw, numbering.by)? {
+                                let c = local_counts.entry(place).or_insert(0);
+                                *c = c.saturating_add(n);
+                            }
+                        }
+                        Ok(local_counts)
+                    };
+                    let counted_parts: Vec<Result<HashMap<Arc<str>, u32, crate::chain::FastHash>, Refusal>> = if read_chunks.len() > 2 {
+                        reader.spread(read_chunks, count_diff_chunk)
                     } else {
-                        read_chunks
-                            .into_iter()
-                            .map(|(_, held)| {
-                                let mut local_counts: HashMap<Arc<str>, u32> = HashMap::new();
-                                for at in 0..held.rows.len() {
-                                    let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                                    if let Some(place) = form.counted_as_cached(cells, numbering.by, &mut key_cache)? {
-                                        *local_counts.entry(place).or_insert(0) += 1;
-                                    }
-                                }
-                                Ok(local_counts)
-                            })
-                            .collect()
+                        read_chunks.into_iter().map(count_diff_chunk).collect()
                     };
                     for part in counted_parts {
                         for (place, delta) in part? {
@@ -768,12 +785,53 @@ fn numbered(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
     let mut counts: HashMap<Arc<str>, u32> = HashMap::new();
     let walked = pieces(births, 0, total_rows);
     let chunks = piece_chunks(&walked, false);
+    let owner_runs: HashMap<RunId, (u64, u64), crate::chain::FastHash> = {
+        let mut by_run: HashMap<RunId, (u64, u64), crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+        for &(run, row) in owners.keys() {
+            by_run
+                .entry(run)
+                .and_modify(|(lo, hi)| {
+                    if row < *lo {
+                        *lo = row;
+                    }
+                    if row > *hi {
+                        *hi = row;
+                    }
+                })
+                .or_insert((row, row));
+        }
+        by_run
+    };
     for wave in chunks.chunks(WAVE_CHUNKS) {
         let read_chunks = read_log_wave_fields(reader, line, generation, form, hour, wave, key_slice)?;
-        type ChunkCounted = (HashMap<Arc<str>, u32>, Vec<(usize, Option<(Arc<str>, u32)>)>);
+        type ChunkCounted = (HashMap<Arc<str>, u32, crate::chain::FastHash>, Vec<(usize, Option<(Arc<str>, u32)>)>);
         let count_chunk = |(run, held): (RunId, LogAt)| -> Result<ChunkCounted, Refusal> {
-            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<str>>> = HashMap::new();
-            let mut local_counts: HashMap<Arc<str>, u32> = HashMap::new();
+            let may_have_owner = held
+                .rows
+                .first()
+                .zip(held.rows.last())
+                .zip(owner_runs.get(&run))
+                .is_some_and(|((first, last), &(lo, hi))| !(last.row < lo || first.row > hi));
+            if !may_have_owner {
+                let mut raw_counts: HashMap<&[u8], u32, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+                for at in 0..held.rows.len() {
+                    let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
+                    if let Some(raw) = form.raw_key(cells) {
+                        *raw_counts.entry(raw).or_insert(0) += 1;
+                    }
+                }
+                let mut local_counts: HashMap<Arc<str>, u32, crate::chain::FastHash> =
+                    HashMap::with_capacity_and_hasher(raw_counts.len(), crate::chain::FastHash);
+                for (raw, n) in raw_counts {
+                    if let Some(place) = form.counted_as_raw(raw, numbering.by)? {
+                        let c = local_counts.entry(place).or_insert(0);
+                        *c = c.saturating_add(n);
+                    }
+                }
+                return Ok((local_counts, Vec::new()));
+            }
+            let mut local_cache: HashMap<Box<[u8]>, Option<Arc<str>>, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
+            let mut local_counts: HashMap<Arc<str>, u32, crate::chain::FastHash> = HashMap::with_hasher(crate::chain::FastHash);
             let mut local_owners: Vec<(usize, Option<(Arc<str>, u32)>)> = Vec::new();
             for at in 0..held.rows.len() {
                 let (row, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;

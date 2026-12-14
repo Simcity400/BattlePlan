@@ -511,8 +511,10 @@ impl EquipmentDesigns {
                     }
                 }
             }
-            let variants: Vec<u64> = ordered.iter().map(|&(_, variant, _)| variant).collect();
-            let resolved_designs = self.designs.design_batch(at, holders, &variants);
+            let prof_after_orgs = prof_t0.map(|_| std::time::Instant::now());
+            let variant_slots: Vec<(u64, u32)> = ordered.iter().map(|&(_, variant, slot_row)| (variant, slot_row)).collect();
+            let resolved_designs = self.designs.design_batch_with_slots(at, holders, &variant_slots);
+            let prof_after_batch = prof_t0.map(|_| std::time::Instant::now());
             let names_ref = &self.names;
             let equip_col = self.equipment_col;
             let obsolete_col = self.obsolete_col;
@@ -624,6 +626,20 @@ impl EquipmentDesigns {
                 (all_rows, all_scripted)
             });
             self.scripted_variants.extend(scripted_chunks);
+            if let (Some(t1), Some(t_org), Some(t_bat)) = (prof_t1, prof_after_orgs, prof_after_batch) {
+                let build_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                if build_ms >= 15.0 {
+                    eprintln!(
+                        "[PROF designs-build] {:.1}ms (orgs={:.1} batch={:.1} rows={:.1}) n={} h={}",
+                        build_ms,
+                        t_org.duration_since(t1).as_secs_f64() * 1000.0,
+                        t_bat.duration_since(t_org).as_secs_f64() * 1000.0,
+                        t_bat.elapsed().as_secs_f64() * 1000.0,
+                        ordered.len(),
+                        at.hour,
+                    );
+                }
+            }
             rows
         } else {
             let mut rows: Vec<((u32, u64), RowKey, Vec<Cell>)> = Vec::with_capacity(ordered.len());
@@ -708,19 +724,6 @@ impl EquipmentDesigns {
 impl Fold for EquipmentDesigns {
     fn hour(&mut self, at: &Hour<'_>) {
         let holders = at.holders();
-        let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
-        let changed = self.designs.changes(at, held);
-        if let Some(why) = holders.holding().refused() {
-            let why = why.to_owned();
-            return self.refuse(&why);
-        }
-        for input in [DEFINITIONS, FIRST + 3] {
-            let read = at.input(input);
-            if !read.complete() {
-                let why = read.refusal();
-                return self.refuse(&why);
-            }
-        }
         let definitions = at.input(DEFINITIONS);
         let extra = at.input(EXTRA);
         let lexical = at.input(LEXICAL);
@@ -729,11 +732,10 @@ impl Fold for EquipmentDesigns {
         let upgrades = at.input(UPGRADES);
         let orgs = at.input(ORGS);
         let links = at.input(LINKS);
-        let full = self.refused
+        let full_inputs = self.refused
             || at.fresh
             || holders.whole()
             || holders.renamed()
-            || changed.all
             || definitions.whole
             || definitions.moved
             || extra.whole
@@ -747,7 +749,39 @@ impl Fold for EquipmentDesigns {
             || stirred(&lexical)
             || stirred(&orgs)
             || stirred(&links);
-        if full {
+        if full_inputs {
+            self.designs.reset_for_full(at);
+            if let Some(why) = holders.holding().refused() {
+                let why = why.to_owned();
+                return self.refuse(&why);
+            }
+            for input in [DEFINITIONS, FIRST + 3] {
+                let read = at.input(input);
+                if !read.complete() {
+                    let why = read.refusal();
+                    return self.refuse(&why);
+                }
+            }
+            if self.refused {
+                self.shown.refuse(None);
+                self.refused = false;
+            }
+            return self.rebuild(at);
+        }
+        let held = holders.whole() || holders.renamed() || !holders.changed().is_empty();
+        let changed = self.designs.changes(at, held);
+        if let Some(why) = holders.holding().refused() {
+            let why = why.to_owned();
+            return self.refuse(&why);
+        }
+        for input in [DEFINITIONS, FIRST + 3] {
+            let read = at.input(input);
+            if !read.complete() {
+                let why = read.refusal();
+                return self.refuse(&why);
+            }
+        }
+        if changed.all {
             if self.refused {
                 self.shown.refuse(None);
                 self.refused = false;

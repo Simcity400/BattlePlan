@@ -541,7 +541,8 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let grid_y1 = plot.y1.max(grid_y0);
     let lines = model.rows.len() as f32;
     let across = |gutter: f32, margin_w: f32| (fits((plot.x1 - margin_w).max(plot.x0 + gutter) - plot.x0 - gutter) / cols).floor();
-    let roomy_gutter = headed(wanted.min(st.name_grow_width).min(fits(plot.width())).max(gutter));
+    let roomy_raw = wanted.min(st.name_grow_width).min(fits(plot.width())).max(gutter);
+    let roomy_gutter = if (roomy_raw - gutter).abs() <= f32::EPSILON { gutter } else { headed(roomy_raw) };
     let roomy_margin = margin_of(st.cell_grow_max.max(st.margin_max_width));
     let roomy = wide && across(roomy_gutter, roomy_margin.1.0) > st.cell_max;
     let margin = margin_of(st.margin_max_width);
@@ -750,6 +751,7 @@ struct Frame<'a> {
     next: Option<&'a MatrixModel>,
     geo: &'a Geo,
     slots: &'a [(usize, f32)],
+    col_names: &'a [String],
     census: &'a Census,
     next_census: Option<&'a Census>,
     compact: &'a [bool],
@@ -785,7 +787,7 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let (look, shown) = look_of(&cf, &m.spec.0.hidden, f.census, nf.as_ref().zip(f.next_census), f.series, cx);
         let rect = Rect::new(x + half, y + half, x + g.cw - half, y + g.ch - half);
         let (label, said) = cell_label(&cf, &look, rect, f, f.compact.get(k).copied().unwrap_or(true), cx).map_or((None, None), |(label, said)| (Some(label), Some(said)));
-        let col_name = facts::column_head(m, c).name.drawn;
+        let col_name = &f.col_names[k];
         let drills = m.spec.0.drill.is_some() && !cf.parts.is_empty();
         let partial = !cf.own && matches!(&cf.said, Said::Figure(f) if matches!(f.value(), Value::Partial { .. }));
         cells.push(PlacedCell { column, rect, look, label, drills, partial, shown, name: format!("{} \u{2192} {col_name}", rf.head.name.drawn), printed: cf.printed(), spoken: cf.spoken(), said });
@@ -1071,7 +1073,8 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
         prev_next = p.next;
     }
     let prev_model: Option<&MatrixModel> = if squared_reuse { prev_shown.as_deref() } else { prev_model };
-    let frame = Frame { model: m, next, geo: &geo, slots: &slots, census: &census, next_census: next_census.as_ref(), compact: &compact, series: &series };
+    let col_names: Vec<String> = slots.iter().map(|&(c, _)| facts::column_head(m, c).name.drawn).collect();
+    let frame = Frame { model: m, next, geo: &geo, slots: &slots, col_names: &col_names, census: &census, next_census: next_census.as_ref(), compact: &compact, series: &series };
     let mut visible = Vec::with_capacity(row_slots.len());
     for &(i, y, held) in &row_slots {
         let key = &m.rows.rows()[i].key;

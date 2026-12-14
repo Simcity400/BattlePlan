@@ -4696,7 +4696,7 @@ impl Shell {
                             Err(why) => next.items.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.clone()) }).collect(),
                         }));
                         let dur = started.elapsed().as_secs_f64();
-                        if dur >= 0.015 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
+                        if dur >= 0.005 && std::env::var_os("BATTLEPLAN_PROFILE_LIVE").is_some() {
                             let names: Vec<String> = next.items.iter().map(|(i, _)| i.to_string()).collect();
                             eprintln!("[PROF lane] {:.1}ms lane={} h={} pg={} n={} items={:?}", dur * 1000.0, lane_name, next.hour, next.page_gen, names.len(), names);
                         }
@@ -5029,6 +5029,8 @@ impl Shell {
         let discrete_deadline = discrete_settle.then(|| std::time::Instant::now() + std::time::Duration::from_millis(45));
         let max_passes = if !self.first_frame_drawn {
             3
+        } else if discrete_settle {
+            2
         } else {
             1
         };

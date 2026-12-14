@@ -129,6 +129,7 @@ struct SharedDesignInner {
     names: Option<Weak<Names>>,
     resolved: FastMap<DesignQuery, Arc<ResolvedDesign>>,
     fast_resolved: FastMap<(u64, u128), (Arc<ResolvedDesign>, [u8; 16])>,
+    icon_cache: FastMap<VariantIconQuery, Result<Option<Picture>, String>>,
     name_cache: FastMap<NameQuery, TextValue>,
     category_cache: FastMap<(String, bool), Result<Option<Category>, String>>,
     originals_tick: u64,
@@ -184,6 +185,8 @@ impl SharedDesignCache {
         guard.resolved.shrink_to(0);
         guard.fast_resolved.clear();
         guard.fast_resolved.shrink_to(0);
+        guard.icon_cache.clear();
+        guard.icon_cache.shrink_to(0);
         guard.name_cache.clear();
         guard.name_cache.shrink_to(0);
         guard.hour_originals = None;
@@ -344,8 +347,15 @@ impl SharedDesignCache {
 }
 
 fn push_unique(list: &mut Vec<u64>, value: u64) {
-    if let Err(pos) = list.binary_search(&value) {
-        list.insert(pos, value);
+    match list.last() {
+        Some(&last) if last < value => list.push(value),
+        Some(&last) if last == value => {}
+        None => list.push(value),
+        _ => {
+            if let Err(pos) = list.binary_search(&value) {
+                list.insert(pos, value);
+            }
+        }
     }
 }
 
@@ -423,6 +433,30 @@ impl Designs {
         self.by_slot.clear();
         self.unlinked.clear();
         self.stale = true;
+    }
+
+    pub fn reset_for_full(&mut self, at: &Hour<'_>) {
+        let (lexical, appearance, links) = (self.input(at, LEXICAL), self.input(at, APPEARANCE), self.input(at, LINKS));
+        let changed = |input: &In<'_>| input.whole || input.moved || !input.quiet();
+        let was_stale = self.stale;
+        if was_stale || changed(&appearance) || changed(&links) {
+            self.originals = self.definitions.design_cache().originals_for_tick(at.tick, || self.originals(&appearance, &links));
+        }
+        let tables = self.icon_tables(at);
+        if was_stale
+            || match self.facts.as_ref() {
+                Ok(held) => held.relevant_change(&tables, &self.icon_columns),
+                Err(_) => changed(&links) || lexical.whole || lexical.moved || tables.changed(),
+            }
+        {
+            self.facts = self.definitions.design_cache().facts_for_tick(at.tick, || HourFacts::read(&tables, &self.icon_columns));
+        }
+        self.stale = false;
+        self.memo.clear();
+        self.name_memo.clear();
+        self.by_lexical.clear();
+        self.by_slot.clear();
+        self.unlinked.clear();
     }
 
     pub fn changes(&mut self, at: &Hour<'_>, holders_changed: bool) -> Changed {
@@ -727,8 +761,9 @@ impl Designs {
     fn resolve_design_with_locals(
         &self,
         query: &DesignQuery,
-        name_local: &mut HashMap<NameQuery, TextValue>,
-        cat_local: &mut HashMap<String, Result<Option<Category>, String>>,
+        name_local: &mut FastMap<NameQuery, TextValue>,
+        cat_local: &mut FastMap<String, Result<Option<Category>, String>>,
+        icon_local: &mut FastMap<VariantIconQuery, Result<Option<Picture>, String>>,
     ) -> Design {
         let (name_query, picked) = match query {
             DesignQuery::Missing(why) => return Design::missing(why),
@@ -743,7 +778,16 @@ impl Designs {
         };
         let short = shown_text(&name).unwrap_or("Equipment").to_owned();
         let (picture, entry) = match picked {
-            Picked::Asked(query) => (self.definitions.variant_icon(query).map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry),
+            Picked::Asked(query) => {
+                let pic = if let Some(hit) = icon_local.get(query.as_ref()) {
+                    hit.clone()
+                } else {
+                    let made = self.definitions.variant_icon(query);
+                    icon_local.insert(query.as_ref().clone(), made.clone());
+                    made
+                };
+                (pic.map(|picture| picture.ok_or_else(|| no_picture(&query.equipment))), &query.entry)
+            }
             Picked::Unasked { why, entry } | Picked::Unpictured { why, entry, .. } => (Err(why.clone()), entry),
         };
         let category = match picked {
@@ -1023,6 +1067,36 @@ impl Designs {
         }
         let missing: Vec<u64> = variants.iter().copied().filter(|v| !self.memo.contains_key(v)).collect();
         if !missing.is_empty() {
+            let defs = self.input(at, DEFINITIONS);
+            let defs_complete = defs.complete();
+            let missing_slots: Vec<(u64, Option<u32>)> = if defs_complete {
+                use rayon::prelude::*;
+                missing.par_iter().map(|&v| (v, defs.find(u128::from(v)))).collect()
+            } else {
+                missing.iter().map(|&v| (v, None)).collect()
+            };
+            self.resolve_missing_slots(at, holders, missing_slots);
+        }
+        variants.iter().map(|v| self.memo[v].0.design.clone()).collect()
+    }
+
+    pub fn design_batch_with_slots(&mut self, at: &Hour<'_>, holders: &Holders, pairs: &[(u64, u32)]) -> Vec<Design> {
+        if pairs.len() < 128 {
+            return pairs.iter().map(|&(v, _)| self.design(at, holders, v)).collect();
+        }
+        let defs_complete = self.input(at, DEFINITIONS).complete();
+        let missing_slots: Vec<(u64, Option<u32>)> = pairs
+            .iter()
+            .filter(|&&(v, _)| !self.memo.contains_key(&v))
+            .map(|&(v, s)| (v, defs_complete.then_some(s)))
+            .collect();
+        if !missing_slots.is_empty() {
+            self.resolve_missing_slots(at, holders, missing_slots);
+        }
+        pairs.iter().map(|&(v, _)| self.memo[&v].0.design.clone()).collect()
+    }
+
+    fn resolve_missing_slots(&mut self, at: &Hour<'_>, holders: &Holders, missing_slots: Vec<(u64, Option<u32>)>) {
             // Snapshot links, variant slots, designer_cache, and owner_cache ONCE before spawning
             // workers so workers do zero contended locks and zero repeated table finds.
             let defs = self.input(at, DEFINITIONS);
@@ -1039,13 +1113,6 @@ impl Designs {
                 Some(map)
             } else {
                 None
-            };
-            let defs_complete = defs.complete();
-            let missing_slots: Vec<(u64, Option<u32>)> = if defs_complete {
-                use rayon::prelude::*;
-                missing.par_iter().map(|&v| (v, defs.find(u128::from(v)))).collect()
-            } else {
-                missing.iter().map(|&v| (v, None)).collect()
             };
             let cache = self.definitions.design_cache();
             let mut designer_map: FastMap<u32, (Result<Option<IconDesigner>, String>, NameKey, [u8; 16])> = HashMap::with_hasher(FastHash);
@@ -1089,7 +1156,13 @@ impl Designs {
             let designer_map_ref = &designer_map;
             let owner_map_ref = &owner_map;
             type BatchItem = (u64, Option<DesignQuery>, Option<u128>, Arc<ResolvedDesign>, [u8; 16], Option<u32>, Option<(Option<u32>, Option<u32>)>);
-            let chunks_out: Vec<(Vec<BatchItem>, Vec<(NameQuery, TextValue)>, Vec<(String, Result<Option<Category>, String>)>)> = missing_slots
+            type ChunkOut = (
+                Vec<BatchItem>,
+                Vec<(NameQuery, TextValue)>,
+                Vec<(String, Result<Option<Category>, String>)>,
+                Vec<(VariantIconQuery, Result<Option<Picture>, String>)>,
+            );
+            let chunks_out: Vec<ChunkOut> = missing_slots
                 .par_chunks(chunk)
                 .map(|slice| {
                     let cache = this.definitions.design_cache();
@@ -1120,7 +1193,7 @@ impl Designs {
                         }
                     }
                     if slow_variants.is_empty() {
-                        return (out, Vec::new(), Vec::new());
+                        return (out, Vec::new(), Vec::new(), Vec::new());
                     }
                     let mut token_local: FastMap<u32, Result<String, String>> = HashMap::with_hasher(FastHash);
                     let mut naming_tag_local: FastMap<(u32, u32), Result<Option<String>, String>> = HashMap::with_hasher(FastHash);
@@ -1144,8 +1217,9 @@ impl Designs {
                         })
                         .collect();
                     let mut missed = Vec::new();
-                    let mut name_local: HashMap<NameQuery, TextValue> = HashMap::new();
-                    let mut cat_local: HashMap<String, Result<Option<Category>, String>> = HashMap::new();
+                    let mut name_local: FastMap<NameQuery, TextValue> = HashMap::with_hasher(FastHash);
+                    let mut cat_local: FastMap<String, Result<Option<Category>, String>> = HashMap::with_hasher(FastHash);
+                    let mut icon_local: FastMap<VariantIconQuery, Result<Option<Picture>, String>> = HashMap::with_hasher(FastHash);
                     {
                         let guard = cache.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let names_ok = guard.matches_names(&this.names);
@@ -1156,11 +1230,19 @@ impl Designs {
                                 out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
                             } else {
                                 if names_ok
-                                    && let DesignQuery::Read { name, .. } = &query
-                                    && !name_local.contains_key(name)
-                                    && let Some(hit) = guard.name_cache.get(name)
+                                    && let DesignQuery::Read { name, picture } = &query
                                 {
-                                    name_local.insert(name.clone(), hit.clone());
+                                    if !name_local.contains_key(name)
+                                        && let Some(hit) = guard.name_cache.get(name)
+                                    {
+                                        name_local.insert(name.clone(), hit.clone());
+                                    }
+                                    if let Picked::Asked(icon_q) = picture
+                                        && !icon_local.contains_key(icon_q.as_ref())
+                                        && let Some(hit) = guard.icon_cache.get(icon_q.as_ref())
+                                    {
+                                        icon_local.insert(icon_q.as_ref().clone(), hit.clone());
+                                    }
                                 }
                                 missed.push((variant, fp_opt, query, digest, token, slots, designer_id, owner_id));
                             }
@@ -1175,15 +1257,17 @@ impl Designs {
                     }
                     let mut new_names: Vec<(NameQuery, TextValue)> = Vec::new();
                     let mut new_cats: Vec<(String, Result<Option<Category>, String>)> = Vec::new();
+                    let mut new_icons: Vec<(VariantIconQuery, Result<Option<Picture>, String>)> = Vec::new();
                     let initial_names = name_local.len();
                     let initial_cats = cat_local.len();
-                    let mut query_local: HashMap<DesignQuery, Arc<ResolvedDesign>> = HashMap::new();
+                    let initial_icons = icon_local.len();
+                    let mut query_local: FastMap<DesignQuery, Arc<ResolvedDesign>> = HashMap::with_hasher(FastHash);
                     for (variant, fp_opt, query, digest, token, slots, designer_id, owner_id) in missed {
                         if let Some(hit) = query_local.get(&query) {
                             out.push((variant, None, fp_opt, Arc::clone(hit), digest, token, slots));
                             continue;
                         }
-                        let design = this.resolve_design_with_locals(&query, &mut name_local, &mut cat_local);
+                        let design = this.resolve_design_with_locals(&query, &mut name_local, &mut cat_local, &mut icon_local);
                         let designer_k = designer_id.and_then(|id| {
                             designer_map_ref
                                 .get(&id)
@@ -1207,26 +1291,37 @@ impl Designs {
                     if cat_local.len() > initial_cats {
                         new_cats.extend(cat_local);
                     }
-                    (out, new_names, new_cats)
+                    if icon_local.len() > initial_icons {
+                        new_icons.extend(icon_local);
+                    }
+                    (out, new_names, new_cats, new_icons)
                 })
                 .collect();
-            let mut resolved = Vec::with_capacity(missing.len());
+            let mut resolved = Vec::with_capacity(missing_slots.len());
             let mut extra_names = Vec::new();
             let mut extra_cats = Vec::new();
-            for (o, n, c) in chunks_out {
+            let mut extra_icons = Vec::new();
+            for (o, n, c, ic) in chunks_out {
                 resolved.extend(o);
                 extra_names.extend(n);
                 extra_cats.extend(c);
+                extra_icons.extend(ic);
             }
             // Batch-insert all newly resolved entries under ONE single write lock.
             let any_new = !extra_cats.is_empty()
                 || !extra_names.is_empty()
+                || !extra_icons.is_empty()
                 || resolved.iter().any(|(_, q, fp, ..)| q.is_some() || fp.is_some());
             if any_new {
                 let mut guard = cache.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.ensure_names(&self.names);
                 for (k, v) in extra_cats {
                     guard.category_cache.entry((k, false)).or_insert(v);
+                }
+                for (k, v) in extra_icons {
+                    if guard.icon_cache.len() < SHARED_RESOLVED_LIMIT {
+                        guard.icon_cache.entry(k).or_insert(v);
+                    }
                 }
                 for (k, v) in extra_names {
                     if guard.name_cache.len() < SHARED_RESOLVED_LIMIT {
@@ -1254,8 +1349,6 @@ impl Designs {
                 self.index_variant(variant, token, slots);
                 self.memo.insert(variant, (entry, digest));
             }
-        }
-        variants.iter().map(|v| self.memo[v].0.design.clone()).collect()
     }
 
     fn held(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> &ResolvedDesign {

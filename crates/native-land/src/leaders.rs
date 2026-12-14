@@ -297,7 +297,7 @@ pub struct Leaders {
     leaders: HashMap<u64, Leader>,
     by_character: HashMap<u32, BTreeSet<u64>>,
     traits: BTreeMap<(u64, u32), Vec<u8>>,
-    trait_dates: HashMap<(u64, Vec<u8>), (i32, u8)>,
+    trait_dates: HashMap<u64, HashMap<Vec<u8>, (i32, u8)>>,
     listed: HashMap<u64, Vec<u32>>,
     withheld: BTreeMap<u64, Standing>,
     skill_icons: [Option<Art>; 5],
@@ -329,7 +329,14 @@ impl Leaders {
                 _ => Column::new(c.key, label),
             }
         });
+        let prof_t0 = std::env::var_os("BATTLEPLAN_PROFILE_LIVE").map(|_| std::time::Instant::now());
         let skill_icons = skill_icons(force, &definitions);
+        if let Some(t0) = prof_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if ms >= 5.0 {
+                eprintln!("[PROF leaders-open] skill_icons={:.1}ms force={}", ms, force);
+            }
+        }
         Self {
             force,
             names,
@@ -375,12 +382,12 @@ impl Leaders {
         read.sort_unstable_by_key(|row| row.0);
         for (_, key, spelling, first_hour, first_class, gained) in read {
             let leader = (key >> 32) as u64;
-            let date_key = (leader, spelling);
-            let mut next = fold_trait_date(self.trait_dates.get(&date_key).copied(), first_hour as i32, first_class as u8);
+            let entry = self.trait_dates.entry(leader).or_default();
+            let mut next = fold_trait_date(entry.get(&spelling).copied(), first_hour as i32, first_class as u8);
             if let Some(gained) = gained {
                 next = fold_trait_date(Some(next), gained as i32, GAIN_GAINED);
             }
-            if self.trait_dates.insert(date_key, next) != Some(next) {
+            if entry.insert(spelling, next) != Some(next) {
                 dirty.insert(leader);
             }
         }
@@ -488,7 +495,7 @@ impl Leaders {
             }
         }
         for (ordinal, token) in held_traits {
-            let date = self.trait_dates.get(&(handle, token.clone())).copied();
+            let date = self.trait_dates.get(&handle).and_then(|m| m.get(token.as_slice())).copied();
             self.shown.set((1, handle, u64::from(ordinal) + 1), RowKey::new(format!("{key}/{ordinal}")), dated_trait_cells(&self.names, &token, &key, date));
         }
         if !ordinals.is_empty() {
@@ -616,7 +623,7 @@ impl Leaders {
                         t_cells[0] = parent_cell.clone();
                         t_cells[1] = t_name;
                         t_cells[2] = t_art;
-                        if let Some((hour, class)) = trait_dates_map.get(&(handle, token.clone())).copied() {
+                        if let Some((hour, class)) = trait_dates_map.get(&handle).and_then(|m| m.get(token.as_slice())).copied() {
                             t_cells[12] = Cell::Value(integer(i64::from(hour)));
                             t_cells[13] = Cell::Value(integer(i64::from(class)));
                         }

@@ -682,6 +682,19 @@ impl Traits {
         let Some(name) = self.spelling(token)? else {
             return Ok(None);
         };
+        if tag.is_empty() {
+            return Ok(Some(name.to_owned()));
+        }
+        let needed = tag.len() + 1 + name.len();
+        if needed <= 192 {
+            let mut buf = [0u8; 192];
+            buf[..tag.len()].copy_from_slice(tag.as_bytes());
+            buf[tag.len()] = b'_';
+            buf[tag.len() + 1..needed].copy_from_slice(name.as_bytes());
+            if let Ok(own) = std::str::from_utf8(&buf[..needed]) {
+                return Ok(Some(if defines(own) { own.to_owned() } else { name.to_owned() }));
+            }
+        }
         let own = format!("{tag}_{name}");
         Ok(Some(if defines(&own) { own } else { name.to_owned() }))
     }

@@ -1505,6 +1505,29 @@ impl Decoded {
     }
 
     pub fn gui_icon_sprite(&self, from: &dyn Holder, window: &str, icon: &str) -> Result<Option<String>, String> {
+        let mut cache_hit: Option<Result<Option<String>, String>> = None;
+        if let Ok(layers) = from.layers() {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("gui_icon_sprite/v1");
+            hasher.update_fixed(&layers.context_digest());
+            hasher.update_str(window);
+            hasher.update_str(icon);
+            let key = hasher.finish();
+            let entry_name = format!("icon_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
+            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde("gui", &entry_name, 1, key, |_| {
+                let mut warnings = Vec::new();
+                let res = self
+                    .gui_window(from, window)
+                    .and_then(|guis| content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string()));
+                Ok(res)
+            });
+            if let Ok(res) = loaded_res {
+                cache_hit = Some(res);
+            }
+        }
+        if let Some(res) = cache_hit {
+            return res;
+        }
         let mut warnings = Vec::new();
         let guis = self.gui_window(from, window)?;
         content_reader_gui::gui::native::window_icon_sprite(&guis, window, icon, &mut warnings).map(Some).map_err(|error| error.to_string())

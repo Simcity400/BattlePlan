@@ -246,11 +246,19 @@ const WEATHER_PROVINCE_CLOCK: u64 =
         "clock.local_hour",
         "clock.night_factor",
         "clock.source",
+        "display",
+        "snow",
+        "permanent_snow",
     ]);
+
+const LEXICAL_TOKEN_LITERAL: u64 =
+    replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
 
 fn overlay_need(table: TableId, weather_wide: bool) -> RowNeed {
     if table == TableId::WeatherProvinces && !weather_wide {
         RowNeed::columns(table, WEATHER_PROVINCE_CLOCK)
+    } else if table == TableId::LexicalTokens {
+        RowNeed::columns(table, LEXICAL_TOKEN_LITERAL)
     } else {
         RowNeed::every(table)
     }
