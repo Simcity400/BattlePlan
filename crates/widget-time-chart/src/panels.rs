@@ -313,6 +313,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         value_slot: (Vec::new(), 0.0),
         readout: None,
         stamps,
+        max_aspect: cx.styles.time_chart.max_aspect,
     }
 }
 

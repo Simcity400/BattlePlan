@@ -169,7 +169,7 @@ pub trait Hosted: Send {
         None
     }
 
-    fn set_reserve(&mut self, _reserve: Option<(widget_core::natural::Reserve, widget_core::natural::Pane)>) {}
+    fn set_plate(&mut self, _plate: Option<widget_core::natural::Plate>) {}
 
     fn rows_in(&self) -> Option<u32> {
         None

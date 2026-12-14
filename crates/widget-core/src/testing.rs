@@ -904,6 +904,10 @@ mod tests {
             (*rows > 0).then(|| crate::natural::Natural::size(300.0 * scale - drift, (20.0 * *rows as f32 + wrapped) * scale))
         }
 
+        fn rows_in(_: &(), _: &f32, room: Rect) -> Option<u32> {
+            Some(room.width() as u32)
+        }
+
         fn reduce(_: &(), _: &f32, state: &u32, _: &Input<u8>, _: &Ctx<'_>) -> (u32, Vec<Intent>) {
             (*state, Vec::new())
         }
@@ -948,6 +952,82 @@ mod tests {
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         fills.rebuild(&cx, scene_marks::Fades::NONE);
         assert!(fills.body_rect().is_some_and(|b| b.width() > 4800.0), "a body that fills its frame keeps the whole width");
+        use crate::natural::{Plate, Room};
+        let room = Room { area: (1600.0, 860.0), column_least: styles.frame.tile_width, aspect: styles.time_chart.max_aspect, lends: false, details: None, gap: 12.0 };
+        let mut expanded: Panel<Sized> = Panel::new(FrameContent::default(), Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 860.0));
+        expanded.set_body(Body::Picture);
+        expanded.set_state(5);
+        expanded.set_model(crate::model::Valid::new(()).unwrap(), None);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let Some(plate @ Plate::Column(width)) = expanded.plate(room) else { panic!("an expanded body with a width of its own and nothing beside it lies in a column: {:?}", expanded.plate(room)) };
+        expanded.set_plate(Some(plate));
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        let body = expanded.body_rect().expect("a laid body");
+        assert!((body.centre().x - 800.0).abs() < 1.0 && body.width() <= width, "the column sits centred on the plate with its header and foot, never at its top left: {body:?}");
+        assert_eq!(expanded.plate(room), Some(plate), "laid in its column it measures the same plate again, so it never flips");
+        assert_eq!(expanded.rows_in(), Some(1600), "a program that cuts its rows to the room is offered the plate's room, not its column's, so a matrix can still grow");
+        expanded.set_state(0);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        expanded.rebuild(&cx, scene_marks::Fades::NONE);
+        assert_eq!(expanded.plate(room), Some(Plate::Whole), "a body that says nothing fills the plate");
+    }
+
+    struct Charted;
+
+    impl Family for Charted {
+        type Model = ();
+        type State = ();
+        type Layout = Rect;
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+            body
+        }
+
+        fn marks(_: &(), _: &Rect, _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn natural(_: &(), _: &Rect, _: &()) -> Option<crate::natural::Natural> {
+            Some(crate::natural::Natural::chart(0.5))
+        }
+
+        fn reduce(_: &(), _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+            ((), Vec::new())
+        }
+
+        fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+            None
+        }
+
+        fn drawn(_: &(), _: &Rect) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_chart_lent_as_a_pane_keeps_its_aspect_down_a_tall_window_while_a_tile_keeps_its_height() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_005);
+        let laid = |pane: bool| {
+            let mut panel: Panel<Charted> = Panel::new(FrameContent { pane, ..FrameContent::default() }, Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 2400.0));
+            panel.set_body(Body::Picture);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            *panel.layout().expect("a laid body")
+        };
+        let pane = laid(true);
+        assert!((pane.height() - 800.0).abs() < 1.0, "a companion chart under a tall expanded widget stops at half its width, not 2,400 points down: {pane:?}");
+        assert!(laid(false).height() > 2000.0, "a tile the user made tall keeps its whole height");
     }
 
     struct Keyed;
