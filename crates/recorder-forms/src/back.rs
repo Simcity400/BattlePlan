@@ -635,7 +635,7 @@ impl<'r> Rows<'r> {
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
-                    Some(kept) if kept.steppable && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
+                    Some(kept) if kept.steppable && hour > kept.hour && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
                 let kept = match way {
@@ -814,8 +814,16 @@ impl<'r> Rows<'r> {
             (Way::Step { .. }, Some(mut kept)) => match kept.step_to(hour, read, false, work).map_err(assembled)? {
                 true => kept,
                 false => {
-                    let at = |hour: i32| At { revision, line, hour };
-                    Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), work)?
+                    let needs_before = match registration {
+                        Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
+                        Registration::Stream(dataset) => dataset.kind != Kind::Series,
+                    };
+                    if !needs_before || before.is_none() {
+                        Followed::build(registration, instance, facts, (revision, run), hour, read, work).map_err(assembled)?
+                    } else {
+                        let at = |hour: i32| At { revision, line, hour };
+                        Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), read, work)?
+                    }
                 }
             },
             (Way::Fresh, Some(mut kept)) => {
@@ -826,22 +834,23 @@ impl<'r> Rows<'r> {
         })
     }
 
-    fn rebuilt(reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, (registration, instance): (Registration, Instance), facts: &Facts, (run, before, hour): (RunId, Option<At>, At), work: &mut Work) -> Result<Followed, Refusal> {
+    fn rebuilt(reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, (registration, instance): (Registration, Instance), facts: &Facts, (run, before, hour): (RunId, Option<At>, At), read: &[Took<'_>], work: &mut Work) -> Result<Followed, Refusal> {
+        let Some(before) = before else {
+            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", hour.hour));
+            return Followed::build(registration, instance, facts, (hour.revision, run), hour.hour, read, work).map_err(assembled);
+        };
         let tables = Driver::new(&[registration], facts).tables().to_vec();
         let mut batch = reader.batch(generation);
-        let asks: Vec<(i32, Vec<TableAsk<'r>>)> = before.into_iter().chain([hour]).map(|at| (at.hour, ask_tables(&mut batch, &at, &tables))).collect();
+        batch.follow(recording::Follow::Own);
+        let asks = ask_tables(&mut batch, &before, &tables);
         let mut answers = batch.run(deadline);
         work.batches += 1;
-        let mut followed: Option<Followed> = None;
-        for (at, asks) in asks {
-            let read = took(&mut answers, asks)?;
-            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {at} could not be assembled from its rows: {error}"));
-            match followed.as_mut() {
-                None => followed = Some(Followed::build(registration, instance.clone(), facts, (hour.revision, run), at, &read, work).map_err(assembled)?),
-                Some(held) => held.fill_hour(at, &read, false, work).map_err(assembled)?,
-            }
-        }
-        followed.ok_or_else(|| refused(NOT_ASSEMBLED, format!("the hour {} was not read", hour.hour)))
+        let before_read = took(&mut answers, asks)?;
+        let assembled_before = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", before.hour));
+        let assembled_hour = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", hour.hour));
+        let mut followed = Followed::build(registration, instance, facts, (hour.revision, run), before.hour, &before_read, work).map_err(assembled_before)?;
+        followed.fill_hour(hour.hour, read, false, work).map_err(assembled_hour)?;
+        Ok(followed)
     }
 
     pub fn logged(self, answers: &mut Answers<'r>, reader: &'r Reader, generation: &Generation, facts: &Facts) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
@@ -1373,7 +1382,7 @@ impl FormedRead {
     }
 
     pub fn uses_identities(&self) -> bool {
-        self.naming.is_some_and(|naming| naming.country.is_some() || naming.resolver.is_some_and(|resolver| !resolver.pure))
+        self.naming.is_some_and(|naming| naming.country.is_some() || naming.resolver.is_some_and(|resolver| resolver.varies))
     }
 
     pub fn standing(&self) -> Standing {
@@ -1457,7 +1466,7 @@ impl FormedRead {
             }
         }
         let incremental = !has_finish
-            && (is_focus || self.naming.is_none_or(|n| n.resolver.is_none_or(|r| r.pure)));
+            && (is_focus || self.naming.is_none_or(|n| n.resolver.is_none_or(|r| !r.varies)));
         let cache = FormCache { by_key, slots, varying, incremental };
         let standing = self.standing();
         Ok((Arc::new(State { table, missing, population }), cache, standing))
@@ -1762,7 +1771,7 @@ impl FormedRead {
             }
             filled.fill(naming, key.as_str(), name_key.as_ref(), held, self.hour, facts, shared);
         }
-        let varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| !r.pure));
+        let varying = self.naming.is_some_and(|n| n.resolver.is_some_and(|r| r.varies));
         Ok(Some(varying))
     }
 }

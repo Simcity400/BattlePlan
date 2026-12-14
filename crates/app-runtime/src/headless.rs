@@ -455,6 +455,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
                     script::Measure::Play { name, speeds, from, seconds, hover } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds, &hover)?,
                     script::Measure::StartupReport { name } => measured.startup_report(&shell, name)?,
+                    script::Measure::ExportScrub { name, at, drag_steps, seconds } => measured.export_scrub(&mut shell, &mut paced, name, &at, drag_steps, seconds)?,
                     script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                 }
             }

@@ -855,6 +855,34 @@ impl FramePlan {
             inner: FramePlanCursor::new(self.clone(), work, Some(target_index)),
         })
     }
+
+    pub fn preview_frame(&self, target: PreviewTarget, work: Work) -> Result<PlannedFrame, PlanError> {
+        if self.is_still() {
+            let mut plan = self.clone();
+            if let PreviewTarget::AxisHour(hour) = target
+                && plan.still_hour.is_none_or(|(held, _)| held != hour)
+            {
+                plan.still_hour = Some((hour, 0.0));
+            }
+            let mut cursor = FramePlanCursor::new(plan, work, None);
+            return cursor.next_frame()?.ok_or(PlanError::PreviewIndexOutOfRange { index: 0, total_frames: 0 });
+        }
+        let scheduled = match target {
+            PreviewTarget::AxisHour(hour) => self.schedule.preview_frame(hour).frame,
+            PreviewTarget::FrameIndex(_) | PreviewTarget::AxisPosition { .. } => {
+                let target_index = self.resolve_preview_index(target)?;
+                self.schedule
+                    .cursor()
+                    .nth(target_index as usize)
+                    .ok_or(PlanError::PreviewIndexOutOfRange {
+                        index: target_index,
+                        total_frames: self.schedule.total_frames(),
+                    })?
+            }
+        };
+        let mut cursor = FramePlanCursor::new(self.clone(), work, None);
+        cursor.plan_scheduled(scheduled)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -932,9 +960,13 @@ impl FramePlanCursor {
         {
             return Ok(None);
         }
-        let Some(mut scheduled) = self.schedule_cursor.next() else {
+        let Some(scheduled) = self.schedule_cursor.next() else {
             return Ok(None);
         };
+        self.plan_scheduled(scheduled).map(Some)
+    }
+
+    fn plan_scheduled(&mut self, mut scheduled: ScheduledFrame) -> Result<PlannedFrame, PlanError> {
         let is_still = self.plan.is_still();
         if is_still {
             let (hour, fraction) = self.plan.still_hour.unwrap_or((self.plan.summary.schedule.from_hour, 0.0));
@@ -987,14 +1019,14 @@ impl FramePlanCursor {
             }
         };
         self.emitted = self.emitted.saturating_add(1);
-        Ok(Some(PlannedFrame {
+        Ok(PlannedFrame {
             key,
             scheduled,
             virtual_time,
             is_still,
             audio_active,
             participants,
-        }))
+        })
     }
 
     fn mark_following_gap(&mut self) {
@@ -2864,5 +2896,41 @@ mod tests {
         let later = FrameKey::new(Work { job: 3, generation: 2 }, 1, FrameKeyKind::Recorded, Some(11), 0.0);
         assert_ne!(first[1].key, later);
         assert_eq!(later.work(), Work { job: 3, generation: 2 });
+    }
+
+    #[test]
+    fn preview_frame_matches_preview_cursor_for_recorded_hours_gaps_and_skip_cuts() {
+        let (revision, line) = reader_line(14, 12);
+        for skip_gaps in [false, true] {
+            let cut = if skip_gaps { 0.25 } else { 0.0 };
+            let timeline = TrackTimeline::from_line(TrackId(0), revision, &line);
+            let plan = FramePlan::build(FramePlanRequest {
+                schedule: ScheduleRequest {
+                    from_hour: 10,
+                    to_hour: 15,
+                    fps: 30,
+                    hours_per_second: 30.0,
+                    skip_gaps,
+                    gap_cut_seconds: cut,
+                    is_loop: false,
+                    loop_kind: LoopKind::Forward,
+                    tracks: vec![timeline.clone()],
+                },
+                participants: vec![ParticipantSpec {
+                    placement: PlacementKey(1),
+                    track: TrackId(0),
+                    policy: ViewWindowPolicy::Instantaneous,
+                }],
+                still_hour: None,
+                reduced_motion: false,
+            })
+            .unwrap();
+            for hour in [10, 11, 12, 13, 14, 15] {
+                let target = PreviewTarget::AxisHour(hour);
+                let expected = plan.preview_cursor(target, work(7)).unwrap().next_frame().unwrap().unwrap();
+                let actual = plan.preview_frame(target, work(7)).unwrap();
+                assert_eq!(actual, expected, "preview_frame mismatch at hour {hour} (skip_gaps={skip_gaps})");
+            }
+        }
     }
 }

@@ -268,6 +268,20 @@ impl Chrome {
         }
     }
 
+    pub fn set_native_texture(&mut self, device: &wgpu::Device, id: Option<egui::TextureId>, view: &wgpu::TextureView) -> egui::TextureId {
+        match id {
+            Some(id) => {
+                self.renderer.update_egui_texture_from_wgpu_texture(device, view, wgpu::FilterMode::Linear, id);
+                id
+            }
+            None => self.renderer.register_native_texture(device, view, wgpu::FilterMode::Linear),
+        }
+    }
+
+    pub fn free_native_texture(&mut self, id: egui::TextureId) {
+        self.renderer.free_texture(&id);
+    }
+
     pub fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool) {
         self.kept = None;
         self.kit_rev = self.kit_rev.wrapping_add(1);
@@ -909,6 +923,14 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
         Chrome::replace_device(self, device, format);
+    }
+
+    fn set_native_texture(&mut self, device: &wgpu::Device, id: Option<egui::TextureId>, view: &wgpu::TextureView) -> egui::TextureId {
+        Chrome::set_native_texture(self, device, id, view)
+    }
+
+    fn free_native_texture(&mut self, id: egui::TextureId) {
+        Chrome::free_native_texture(self, id);
     }
 
     fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool) {
