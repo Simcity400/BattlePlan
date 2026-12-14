@@ -133,7 +133,7 @@ pub fn held(app: &App, key: Key) -> Vec<Held> {
         .iter()
         .map(|(at, placement)| {
             let page = pages.document().page(&at.page).map_or_else(String::new, |page| pages.label(page).to_owned());
-            let title = pages.title(placement).to_owned();
+            let title = pages.title(placement).into_owned();
             let shared = found.iter().filter(|(other, held)| other.page == at.page && pages.title(held) == title).count() > 1;
             let title = match crate::catalogue::find(&placement.view) {
                 Some(view) if shared => format!("{title} · {}", view.label),

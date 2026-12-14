@@ -127,7 +127,7 @@ impl Family for TimeChart {
     }
 
     fn root_of(_: Option<&Self::Model>, state: &ChartState) -> Vec<String> {
-        state.drill.map(|year| vec![format!("{}{year}", months::YEAR)]).unwrap_or_default()
+        state.drill.map(|year| vec![format!("{}{year}", months::YEAR), format!("{}{year}", widget_core::drill::LABEL)]).unwrap_or_default()
     }
 
     fn rooted(state: &ChartState, root: &[String]) -> ChartState {

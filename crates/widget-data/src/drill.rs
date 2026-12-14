@@ -223,17 +223,6 @@ impl Drilling {
         let parent = below.iter().rev().nth(1).map(|s| s.title.to_string());
         Some(Drill { title: Some(last.title.to_string()), suffix: String::new(), parent, path: below.iter().map(|s| s.name.to_string()).collect() })
     }
-
-    pub fn root_title(&self, shown: Option<&Drillable>) -> Option<String> {
-        if self.root.is_empty() {
-            return None;
-        }
-        let mut ids = 0;
-        shown?.trail.iter().take_while(|s| {
-            ids += s.ids.len();
-            ids <= self.root.len()
-        }).last().map(|s| s.title.to_string())
-    }
 }
 
 #[cfg(test)]
