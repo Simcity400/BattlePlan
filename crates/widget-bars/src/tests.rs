@@ -376,8 +376,16 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
     assert_eq!(arrow(&p), Some((Some(Head::Left), Direction::Descending)), "the head the rows are ranked by carries the arrow");
     let heads = &p.layout().expect("layout").heads;
     let cue = |head: Head| heads.iter().find(|h| h.head == Some(head)).and_then(|h| h.cue).map(|(_, d)| d);
-    assert_eq!((cue(Head::Right), cue(Head::Ratio)), (Some(Direction::Descending), Some(Direction::Descending)), "a sortable head with room shows a quiet cue at rest, pointing the way a first click sorts: {heads:?}");
+    assert_eq!((cue(Head::Right), cue(Head::Ratio)), (Some(Direction::Descending), Some(Direction::Descending)), "a sortable head with room keeps a cue for hover, pointing the way a first click sorts: {heads:?}");
     assert!(heads.iter().all(|h| h.arrow.is_none() || h.cue.is_none()), "a head carries its sort arrow or its cue, never both");
+    let drawn_cues = |state: &BarsState| {
+        let d = draw(&kit, &m, None, state, canvas(&kit, 700.0, 240.0));
+        d.layout.heads.iter().enumerate().filter(|(k, _)| d.scene.painted_bounds(scene_marks::Key::of(("bars", "head cue", *k)).child("arrow-shaft")).is_some()).map(|(_, h)| h.head).collect::<Vec<_>>()
+    };
+    assert!(drawn_cues(&BarsState::default()).is_empty(), "at rest only the sorted head shows an arrow");
+    let mut hovered = BarsState::default();
+    hovered.list.hover = Some(BarTarget::Head(Head::Right));
+    assert_eq!(drawn_cues(&hovered), [Some(Head::Right)], "a sortable head shows its arrow on hover");
     let at_rest: Vec<f32> = heads.iter().map(|h| h.x).collect();
     let click = |p: &mut widget_core::Panel<Bars>, head: Head| {
         let at = p.layout().expect("layout").heads.iter().find(|h| h.head == Some(head)).expect("head placed").rect.centre();
@@ -394,6 +402,7 @@ fn a_butterfly_head_click_sorts_its_column_marks_the_head_and_a_second_click_rev
     click(&mut p, Head::Name);
     assert_eq!(shown(&p), ["A", "B", "C"], "names sort A to Z first");
     assert_eq!(arrow(&p), Some((Some(Head::Name), Direction::Ascending)));
+    assert_eq!(p.layout().expect("layout").heads.iter().map(|h| h.x).collect::<Vec<_>>(), at_rest, "a start-aligned head's arrow trails its words, so they stay put too");
     click(&mut p, Head::Right);
     assert_eq!(shown(&p), ["C", "A", "B"]);
     let l = p.layout().unwrap();

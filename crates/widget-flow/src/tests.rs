@@ -1646,6 +1646,40 @@ fn a_pair_grows_in_and_thins_away_a_hidden_part_thins_and_a_drilled_country_slid
     show(&mut p, countries(&[("A", "C")], None), &Clock::still(0.0));
     let ac = group(&p, &ribbon("l:A", "r:C"));
     assert!(slid(&p, ac).is_some_and(rests), "a flow first shown is drawn where it is, with nothing growing in");
+    let cued = |p: &Panel<Flow>, key: &str| p.layout().unwrap().nodes.iter().find(|n| n.target == node(key)).is_some_and(|n| n.marks.iter().any(|mk| matches!(mk, Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == widget_core::paint::DRILL_CUE)));
+    assert_eq!((cued(&p, "r:C"), cued(&p, "l:A")), (true, false), "a node that breaks down shows the cue at rest and one that does not shows none");
+    let pairs = [("A", "Cordilleran Federation Republic"), ("B", "Nationalist Spain"), ("C", "Dominion of Canada")];
+    let drilled = countries(&pairs, None);
+    let mut plain = (*drilled).clone();
+    plain.spec.0.drill = None;
+    let read = |m: &FlowModel, w: f32| {
+        let d = draw(&kit, m, w, 260.0);
+        pairs.iter().map(|(_, to)| {
+            let n = d.layout.nodes.iter().find(|n| n.target == node(&format!("r:{to}"))).expect("the node is drawn");
+            let texts: Vec<(String, f32)> = n.marks.iter().filter_map(|mk| if let Mark::Text { origin, text, .. } = mk { Some((text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>(), origin.x + text.width)) } else { None }).collect();
+            let cued = texts.iter().any(|(t, _)| t == widget_core::paint::DRILL_CUE);
+            let words: Vec<String> = texts.iter().map(|(t, _)| t.clone()).filter(|t| t != widget_core::paint::DRILL_CUE).collect();
+            let figure_end = texts.iter().filter(|(t, _)| t.chars().any(|c| c.is_ascii_digit())).map(|(_, x)| *x).fold(f32::MIN, f32::max);
+            (cued, words, figure_end)
+        }).collect::<Vec<_>>()
+    };
+    for w in (240..=640).step_by(20).map(|w| w as f32) {
+        let nodes = read(&drilled, w);
+        assert!(nodes.iter().all(|(cued, ..)| *cued), "at {w} px every node that breaks down shows the cue: {nodes:?}");
+        assert!(nodes.windows(2).all(|p| (p[0].2 - p[1].2).abs() < 0.5), "at {w} px the amounts keep one right edge: {nodes:?}");
+    }
+    let many: Vec<(String, String)> = (0..24).map(|i| (format!("S{i}"), format!("Receiver {i}"))).collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let folded = countries(&many, None);
+    for w in (320..=640).step_by(40).map(|w| w as f32) {
+        let d = draw(&kit, &folded, w, 260.0);
+        let right = |n: &&crate::layout::Placed| matches!(&n.target, FlowTarget::Node(crate::End::Node(k)) if k.as_str().starts_with("r:")) || n.target == FlowTarget::Node(crate::End::Others(Side::Right));
+        let ends: Vec<(FlowTarget, f32)> = d.layout.nodes.iter().filter(right).map(|n| (n.target.clone(), n.marks.iter().filter_map(|mk| if let Mark::Text { origin, text, .. } = mk { Some((text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>(), origin.x + text.width)) } else { None }).filter(|(t, _)| t.chars().any(|c| c.is_ascii_digit())).map(|(_, x)| x).fold(f32::MIN, f32::max))).collect();
+        assert!(ends.iter().any(|(t, _)| *t == FlowTarget::Node(crate::End::Others(Side::Right))), "at {w} px the receivers fold into Others");
+        assert!(ends.windows(2).all(|p| (p[0].1 - p[1].1).abs() < 0.5), "at {w} px the Others total ends where the named amounts do: {ends:?}");
+    }
+    let (with, without) = (read(&drilled, 640.0), read(&plain, 640.0));
+    assert_eq!(with.iter().map(|n| &n.1).collect::<Vec<_>>(), without.iter().map(|n| &n.1).collect::<Vec<_>>(), "with room, the cue's room comes from the label column, so names are whole as without it");
 
     show(&mut p, countries(&[("A", "C"), ("B", "D")], None), &tick);
     let bd = group(&p, &ribbon("l:B", "r:D"));
@@ -2050,7 +2084,7 @@ fn at_rest_the_followed_country_s_links_stand_out_and_a_hover_lifts_the_rest() {
 }
 
 #[test]
-fn during_playback_a_new_node_order_waits_for_a_second_reading() {
+fn during_playback_the_node_order_holds_and_a_pause_sorts_it_again() {
     let kit = Kit::new();
     let cx = kit.cx();
     let reading = |hour: i32, x: i64, y: i64| {
@@ -2064,23 +2098,23 @@ fn during_playback_a_new_node_order_waits_for_a_second_reading() {
         b.build().unwrap()
     };
     let order = |p: &Panel<Flow>| p.layout().unwrap().plan.entries.iter().filter(|e| e.side == Side::Left).map(|e| e.end.id()).collect::<Vec<_>>();
-    let play = |steps: &[(Valid<FlowModel>, Option<Valid<FlowModel>>)]| {
+    let tick = |playing: bool| Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing, reduced: false, reset: false };
+    let play = |steps: &[(Valid<FlowModel>, Option<Valid<FlowModel>>, bool)]| {
         let mut p = panel((846.0, 360.0));
         let mut seen = Vec::new();
-        for (m, n) in steps {
+        for (m, n, playing) in steps {
             p.set_model(m.clone(), n.clone());
-            p.rebuild(&cx, Fades::NONE);
+            p.pose(&cx, &tick(*playing));
+            for _ in 0..3 {
+                p.rebuild(&cx, Fades::NONE);
+            }
             seen.push(order(&p));
         }
         seen
     };
     let (xy, yx) = (vec!["X", "Y"], vec!["Y", "X"]);
-    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 100, 90), None)]);
-    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone()], "a swap the next reading undoes is not drawn");
-    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 80, 95)))]);
-    assert_eq!(seen, [xy.clone(), yx.clone()], "a swap the next reading keeps is drawn at once");
-    let seen = play(&[(reading(10, 100, 90), None), (reading(11, 90, 95), None)]);
-    assert_eq!(seen, [xy.clone(), yx.clone()], "with no reading ahead, as when paused, the order is the hour's own");
-    let seen = play(&[(reading(10, 100, 90), Some(reading(11, 90, 95))), (reading(11, 90, 95), Some(reading(12, 100, 90))), (reading(12, 90, 95), Some(reading(13, 100, 90)))]);
-    assert_eq!(seen, [xy.clone(), xy, yx], "an order held for the rank follower's readings gives way, however the next reading falls");
+    let seen = play(&[(reading(10, 100, 90), None, true), (reading(11, 90, 95), None, true), (reading(12, 80, 95), Some(reading(13, 80, 99)), true), (reading(13, 80, 99), None, true), (reading(13, 80, 99), None, false)]);
+    assert_eq!(seen, [xy.clone(), xy.clone(), xy.clone(), xy.clone(), yx.clone()], "while playing the order holds whatever the readings do and whether or not the next one is read yet, so no ribbon reroutes; a pause sorts it");
+    let seen = play(&[(reading(10, 100, 90), None, false), (reading(11, 90, 95), None, false)]);
+    assert_eq!(seen, [xy, yx], "paused, the order is the hour's own");
 }

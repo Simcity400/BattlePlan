@@ -1165,7 +1165,7 @@ fn glided_stack_labels_never_overlap_while_they_trade_places() {
     let build = |at_a: f32, at_b: f32| {
         let mut out: Out<()> = Out::new();
         out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
-        let item = |key, at| StackItem { key, x: 5.0, anchor: Tween::from(at), height: 10.0, leader: None };
+        let item = |key, at| StackItem { key, x: 5.0, anchor: Tween::from(at), height: 10.0, leader: None, tie: None };
         out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item(a, at_a), item(b, at_b)] });
         out.b.rect(Key::of("bar"), Rect::new(0.0, 0.0, 50.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::TRANSPARENT));
         out.finish()
@@ -1768,7 +1768,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             out.project(Projection { key: Key::of("series"), x: None, y: Some((AxisKey(Key::of("y")), (100.0, 0.0))), point: None, fade: None, opacity: 1.0 });
         }),
         ("stack", |out| {
-            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: false, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0, leader: None }] });
+            out.stack(Stack { axis: AxisKey(Key::of("y")), px: (100.0, 0.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: false, items: vec![StackItem { key: Key::of("label"), x: 5.0, anchor: Tween::new(3.0, 4.0), height: 10.0, leader: None, tie: None }] });
         }),
         ("layered", |out| {
             out.layered([(Key::of("m"), 2.0)]);
@@ -2593,7 +2593,7 @@ impl Family for Gliding {
         use widget_core::project::{Domain, Stack, StackItem};
         let axis = AxisKey(scene_marks::Key::of("y"));
         out.domain(Domain { key: axis, target: (0.0, 100.0), data: Tween::from((0.0, 100.0)) });
-        let item = StackItem { key: scene_marks::Key::of("label"), x: 0.0, anchor: Tween::new(20.0, 80.0), height: 10.0, leader: None };
+        let item = StackItem { key: scene_marks::Key::of("label"), x: 0.0, anchor: Tween::new(20.0, 80.0), height: 10.0, leader: None, tie: None };
         out.stack(Stack { axis, px: (0.0, 100.0), lane: (0.0, 100.0), gap: 2.0, opacity: 1.0, glide: true, items: vec![item] });
     }
 

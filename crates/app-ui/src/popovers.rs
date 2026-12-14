@@ -940,7 +940,10 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
     match table {
         Some(menu) => {
             let (highlight, chart): (Vec<&OptionEntry>, Vec<&OptionEntry>) = chart.into_iter().partition(|option| option.name == views::common::HIGHLIGHT.name);
-            crate::table_menu::columns(m, menu, acts, set);
+            let ctx = m.ctx();
+            if crate::table_menu::columns(m, menu, crate::table_choices::revealing(&ctx, id), acts, set) {
+                crate::table_choices::revealed(&ctx, id);
+            }
             crate::table_menu::table(
                 m,
                 menu,
@@ -963,6 +966,7 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
             );
         }
         None => {
+            crate::table_choices::revealed(&m.ctx(), id);
             if !chart.is_empty() {
                 m.separator();
                 m.caption(CHART);
@@ -2330,6 +2334,49 @@ pub(crate) mod tests {
         let (acts, _) = frame(vec![key(egui::Key::Enter)]);
         assert_eq!(acts, [frames(FramesEvent::Set(placement.id, Change::Option(option.name.clone(), OptionValue::Toggle(true))))]);
         assert!(frame(Vec::new()).1.iter().any(|label| label == on), "another option can be changed immediately");
+    }
+
+    #[test]
+    fn choosing_a_tables_columns_opens_its_settings_scrolled_to_columns() {
+        let app = crate::chrome::tests::listed_app(&[], &[]);
+        let board = &native_wars::scoreboard_table::TABLE;
+        let placement = app.pages().catalogue().placement(&ViewRef { kind: board.kind.into(), view: "default".into() }, PlacementId(1), None).unwrap();
+        let mut t = widget_models::table::TableBuilder::new(1);
+        t.text("name", "Country");
+        for i in 0..12 {
+            t.figure(&format!("c{i}"), &format!("Column {i}"), widget_core::Format::Integer);
+        }
+        let model = t.build().unwrap().into_model();
+        let chooser = CountryChooser { list: &[], rows: None, shown: None, name: &|_, _| None };
+        let spot = Spot {
+            placement: placement.id,
+            title: board.title.to_owned(),
+            rect: egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(500.0, 250.0)),
+            controls: SpotControls::default(),
+            drilled: None,
+            held: Vec::new(),
+            drawn_view: None,
+            table: Some(widget_models::table::Menu::from_saved(&model, widget_models::table::Saved::default())),
+            sibling: None,
+        };
+        let (styled, ctx) = kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let scroll = Id::new(("widget popover", placement.id.0, Popover::Settings as u8)).with("menu scroll");
+        let frame = || {
+            let mut acts = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 360.0))), ..Default::default() };
+            let mut output = ctx.run_ui(input, |_| widget_popover(&ctx, &kit, &app, &spot, &placement, Popover::Settings, &chooser, &mut acts));
+            output.textures_delta.clear();
+            crate::menu::build::offset_of(&ctx, scroll)
+        };
+        frame();
+        assert_eq!(frame(), 0.0, "the gear opens Widget Settings at its top");
+        crate::table_choices::reveal_columns(&ctx, placement.id);
+        frame();
+        let at = frame();
+        assert!(at > 0.0, "choosing columns scrolls the settings down to Columns");
+        assert!(!crate::table_choices::revealing(&ctx, placement.id), "and does so once");
+        assert_eq!(frame(), at, "after which the reader scrolls it");
     }
 
     #[test]

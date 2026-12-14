@@ -20,7 +20,20 @@ pub trait Frames {
     fn view(&self) -> &Shell;
     fn turn(&mut self, dt: f64, app: Vec<AppEvent>, events: Vec<egui::Event>) -> Result<(), String>;
     fn shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+        self.shot()?.crop(clip[0], clip[1], clip[2], clip[3])
+    }
     fn popout_shot(&mut self) -> Result<app_capture::Shot, String>;
+    fn set_drawing(&mut self, _on: bool) {}
+    fn draw_once(&mut self) -> Result<(), String> {
+        self.turn(0.0, Vec::new(), Vec::new())
+    }
+    fn wait_wake(&self, within: Duration) {
+        std::thread::sleep(within);
+    }
+    fn as_headless_mut(&mut self) -> Option<&mut super::host::Headless> {
+        None
+    }
     fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String>;
     fn size(&self) -> [u32; 2];
     fn scale(&self) -> f32;
@@ -81,23 +94,27 @@ pub struct Memory {
     shots: u64,
 }
 
-pub struct Operator<F: Frames> {
-    pub frames: F,
+pub struct Operator<'a> {
+    pub frames: &'a mut dyn Frames,
     memory: Memory,
     cancel: Arc<AtomicBool>,
 }
 
-impl<F: Frames> Operator<F> {
-    pub fn new(frames: F) -> Self {
+impl<'a> Operator<'a> {
+    pub fn new(frames: &'a mut dyn Frames) -> Self {
         Self::with(frames, Memory::default())
     }
 
-    pub fn with(frames: F, memory: Memory) -> Self {
+    pub fn with(frames: &'a mut dyn Frames, memory: Memory) -> Self {
         Operator { frames, memory, cancel: Arc::default() }
     }
 
     pub fn into_memory(self) -> Memory {
         self.memory
+    }
+
+    pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 }
 
@@ -247,14 +264,22 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-pub(super) fn crop(shot: &app_capture::Shot, region: [f32; 4], ppp: f32) -> Result<app_capture::Shot, Failure> {
+pub(super) fn crop_bounds(size: [u32; 2], region: [f32; 4], ppp: f32) -> Result<[u32; 4], Failure> {
     if !region.iter().all(|v| v.is_finite()) {
         return Err(Failure::usage("region.invalid", "The region needs finite coordinates."));
     }
     let clamp = |v: f32, max: u32| ((v * ppp).round().max(0.0) as u32).min(max);
-    let (x0, y0, x1, y1) = (clamp(region[0], shot.width), clamp(region[1], shot.height), clamp(region[2], shot.width), clamp(region[3], shot.height));
-    shot.crop(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
-        .map_err(|why| Failure::usage("region.invalid", why))
+    let (x0, y0, x1, y1) = (clamp(region[0], size[0]), clamp(region[1], size[1]), clamp(region[2], size[0]), clamp(region[3], size[1]));
+    let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if w == 0 || h == 0 {
+        return Err(Failure::usage("region.invalid", format!("crop {x0},{y0},{w},{h} is not inside the {}x{} picture", size[0], size[1])));
+    }
+    Ok([x0, y0, w, h])
+}
+
+pub(super) fn crop(shot: &app_capture::Shot, region: [f32; 4], ppp: f32) -> Result<app_capture::Shot, Failure> {
+    let [x0, y0, w, h] = crop_bounds([shot.width, shot.height], region, ppp)?;
+    shot.crop(x0, y0, w, h).map_err(|why| Failure::usage("region.invalid", why))
 }
 
 fn shrink(shot: app_capture::Shot, edge: u32) -> app_capture::Shot {
@@ -344,7 +369,7 @@ struct Settled {
     waiting: Vec<Value>,
 }
 
-impl<F: Frames> Operator<F> {
+impl Operator<'_> {
     fn logical(&self) -> [f32; 2] {
         let [w, h] = self.frames.size();
         let scale = self.frames.view().pixels_per_point;
@@ -407,7 +432,7 @@ impl<F: Frames> Operator<F> {
             }
             let shell = self.frames.view();
             if shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
-                let failed = serde_json::to_value(shell.app.snapshot()).ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
+                let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
                 let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
                 return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
             }
@@ -421,7 +446,7 @@ impl<F: Frames> Operator<F> {
 
     pub(super) fn breathe(&self) {
         if !self.frames.window() {
-            std::thread::sleep(Duration::from_millis(5));
+            self.frames.wait_wake(Duration::from_millis(5));
         }
     }
 
@@ -531,7 +556,7 @@ impl<F: Frames> Operator<F> {
         let lease = self.frames.lease();
         let shell = self.frames.view();
         let app = &shell.app;
-        let snapshot = serde_json::to_value(app.snapshot()).unwrap_or(Value::Null);
+        let snapshot = app.snapshot().json().unwrap_or(Value::Null);
         let location = match app.location() {
             Location::Map => "map",
             Location::Analytics => "analytics",
@@ -748,7 +773,7 @@ impl<F: Frames> Operator<F> {
         out.insert("title".into(), json!(widget.title));
         out.insert("view".into(), json!(widget.name));
         body_reading(body, &mut out);
-        let snapshot = serde_json::to_value(shell.app.snapshot()).unwrap_or(Value::Null);
+        let snapshot = shell.app.snapshot().json().unwrap_or(Value::Null);
         let entry = snapshot["page"]["widgets"].as_array().and_then(|all| all.iter().find(|w| w["placement"] == json!(placement.0)).cloned()).unwrap_or(Value::Null);
         out.insert("expanded".into(), json!(snapshot["page"]["expanded"] == json!(placement.0)));
         out.insert("menu".into(), entry["popover"].as_str().map_or(Value::Null, |menu| json!(lower(menu))));
@@ -907,7 +932,7 @@ impl<F: Frames> Operator<F> {
                     "analytics" => vec![AppEvent::Go(Location::Analytics)],
                     other => match (other.strip_prefix("page:"), other.strip_prefix("settings")) {
                         (Some(page), _) => {
-                            let pages = serde_json::to_value(self.frames.view().app.snapshot()).unwrap_or(Value::Null)["pages"].clone();
+                            let pages = self.frames.view().app.snapshot().json().unwrap_or(Value::Null)["pages"].clone();
                             let id = pages.as_array().into_iter().flatten().find(|entry| entry["id"] == json!(page) || entry["label"].as_str().is_some_and(|label| label.eq_ignore_ascii_case(page))).map(|entry| entry["id"].as_str().unwrap_or_default().to_owned());
                             let id = id.ok_or_else(|| Failure::usage("page.unknown", format!("No page is {page:?}.")).details(json!({ "pages": pages })))?;
                             vec![AppEvent::Go(Location::Analytics), AppEvent::Pages(app_state::pages::PagesEvent::Show(app_state::layout::PageId(id)))]
@@ -960,7 +985,7 @@ impl<F: Frames> Operator<F> {
                     events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Zoom(u16::try_from(zoom.max(0)).unwrap_or(u16::MAX)))));
                 }
                 if request.flag("expand") || request.flag("restore") {
-                    let expanded = serde_json::to_value(self.frames.view().app.snapshot()).unwrap_or(Value::Null)["page"]["expanded"] == json!(placement.0);
+                    let expanded = self.frames.view().app.snapshot().json().unwrap_or(Value::Null)["page"]["expanded"] == json!(placement.0);
                     if request.flag("expand") != expanded {
                         events.push(AppEvent::Expand(if request.flag("restore") { app_state::frame::Expand::Restore } else { app_state::frame::Expand::Toggle(placement) }));
                     }
@@ -1150,7 +1175,7 @@ impl<F: Frames> Operator<F> {
     }
 }
 
-impl<F: Frames> App for Operator<F> {
+impl App for Operator<'_> {
     fn view(&self) -> &Shell {
         self.frames.view()
     }

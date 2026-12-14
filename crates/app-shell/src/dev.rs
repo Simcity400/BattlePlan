@@ -30,7 +30,10 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     }
     let argv = std::iter::once(OsString::from("dev")).chain(args).collect::<Vec<_>>();
     let request = match request::parse(argv.clone(), &cwd) {
-        Ok(Asked::Run(request)) if !request.command.args.iter().any(|arg| arg.kind == app_agent::registry::Kind::Rest) => return ExitCode::from(app_runtime::agent::cli(argv)),
+        Ok(Asked::Run(request)) if !request.command.args.iter().any(|arg| arg.kind == app_agent::registry::Kind::Rest) => {
+            crate::install();
+            return ExitCode::from(app_runtime::agent::cli(argv));
+        }
         Ok(Asked::Run(request)) => request,
         Ok(Asked::Help { command: Some(command), .. }) => {
             print!("{}", request::help(command));

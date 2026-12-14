@@ -82,3 +82,19 @@ mod tests {
         }
     }
 }
+
+fn reveal_key(placement: app_state::layout::PlacementId) -> egui::Id {
+    egui::Id::new(("reveal table columns", placement.0))
+}
+
+pub fn reveal_columns(ctx: &egui::Context, placement: app_state::layout::PlacementId) {
+    ctx.data_mut(|data| data.insert_temp(reveal_key(placement), true));
+}
+
+pub fn revealing(ctx: &egui::Context, placement: app_state::layout::PlacementId) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(reveal_key(placement))).unwrap_or(false)
+}
+
+pub fn revealed(ctx: &egui::Context, placement: app_state::layout::PlacementId) {
+    ctx.data_mut(|data| data.remove::<bool>(reveal_key(placement)));
+}

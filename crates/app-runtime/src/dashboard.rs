@@ -247,6 +247,8 @@ pub struct Dashboard {
     note: Option<widget_core::page_read::PageNote>,
     bar_occupied: bool,
     updating_by_role: BTreeMap<Role, usize>,
+    styled_revision: Option<u64>,
+    style_repaint: bool,
 }
 
 #[derive(Default)]
@@ -677,7 +679,7 @@ impl Dashboard {
     }
 
     fn same_base(&self, content: &Content) -> bool {
-        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last && held.revision == content.revision)
+        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last)
     }
 
     fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, turning: bool, renderer: &mut Renderer) -> Result<(Lists, Vec<Lists>), String> {
@@ -889,9 +891,12 @@ impl Dashboard {
                     && p.content.branch == content.branch
                     && p.content.extent.first == content.extent.first
                     && p.content.extent.last <= content.extent.last
-                    && p.content.revision == content.revision
             }) {
                 let mut parked = self.parked.remove(at);
+                let restyled = parked.content.revision != content.revision;
+                if restyled {
+                    self.style_repaint = true;
+                }
                 self.generation += 1;
                 for part in &mut parked.parts {
                     self.minted += 1;
@@ -907,17 +912,20 @@ impl Dashboard {
                     let id = renderer.add_widget(self.laid(placement, rect)).map_err(|error| error.to_string())?;
                     self.widgets[at].id = id;
                     self.turn.enter(id);
-                    if let Some(scene) = self.scene_mut(at) {
+                    let reset_gpu = |widget: &mut Widget, page: &mut Option<Page>, parts: &mut [Part]| match &mut widget.drawn {
+                        Drawn::Alone(panel) => panel.reset_gpu(),
+                        drawn => {
+                            if let Some((page, index)) = page_in(page, parts, drawn) {
+                                page.hosted_reset_gpu(index);
+                            }
+                        }
+                    };
+                    if restyled {
+                        reset_gpu(&mut self.widgets[at], &mut self.page, &mut self.parts);
+                    } else if let Some(scene) = self.scene_mut(at) {
                         let patch = scene.full_patch();
                         if !patch.is_empty() && renderer.apply(id, &patch).is_err() {
-                            match &mut self.widgets[at].drawn {
-                                Drawn::Alone(panel) => panel.reset_gpu(),
-                                drawn => {
-                                    if let Some((page, index)) = page_in(&mut self.page, &mut self.parts, drawn) {
-                                        page.hosted_reset_gpu(index);
-                                    }
-                                }
-                            }
+                            reset_gpu(&mut self.widgets[at], &mut self.page, &mut self.parts);
                         }
                     }
                 }
@@ -1214,6 +1222,12 @@ impl Dashboard {
         (self.turn.leaving.len(), self.turn.entering.len())
     }
 
+    fn take_style_repaint(&mut self, revision: u64) -> bool {
+        let changed = self.styled_revision.is_some_and(|held| held != revision);
+        self.styled_revision = Some(revision);
+        std::mem::take(&mut self.style_repaint) || changed
+    }
+
     pub fn update(&mut self, cx: &Ctx<'_>, pool: dashboard_engine::Pool<'_>, clock: &Clock, dt: f32, fades: Fades, (turn, hold): (f32, f32), reduced: bool, budget: u64, renderer: &mut Renderer) -> Result<(), String> {
         let began = platform::meter::precise_thread_ns();
         if !self.turn.is_empty() {
@@ -1224,7 +1238,8 @@ impl Dashboard {
                 self.turn.entering.retain(|(_, shown)| *shown < 1.0);
             }
         }
-        let left = || budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began));
+        let restyled = self.take_style_repaint(cx.revision);
+        let left = || if restyled { u64::MAX } else { budget.saturating_sub(platform::meter::precise_thread_ns().saturating_sub(began)) };
         self.measure(cx);
         self.hush();
         let mut failed = None;
@@ -2025,10 +2040,17 @@ mod tests {
             revision: 3,
             compared: Vec::new(),
         };
-        let dashboard = super::Dashboard { page: Some(page(placement, 100)), content: Some(content(1, 100)), ..super::Dashboard::default() };
+        let mut dashboard = super::Dashboard { page: Some(page(placement, 100)), content: Some(content(1, 100)), ..super::Dashboard::default() };
         assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");
+        assert!(dashboard.same_base(&super::Content { revision: 99, ..content(1, 100) }), "changing colour scheme or scale repaints the kept page instead of reloading its datasets");
         assert!(!dashboard.same_base(&content(1, 50)), "fewer hours are another history");
         assert!(!dashboard.same_base(&content(2, 400)), "so is another branch");
+        assert!(!dashboard.take_style_repaint(3), "initial style revision establishes baseline");
+        assert!(dashboard.take_style_repaint(4), "a style revision change grants an unconditional first-frame repaint");
+        assert!(!dashboard.take_style_repaint(4), "subsequent frames at the same revision return to the normal playback budget");
+        dashboard.style_repaint = true;
+        assert!(dashboard.take_style_repaint(4), "restoring a parked page from an older style revision repaints unconditionally on frame 1");
+        assert!(!dashboard.take_style_repaint(4));
 
         use app_state::layout::{OptionValue, PlacementId, Reads, TimeMode, ViewRef};
         use app_state::session::Role;

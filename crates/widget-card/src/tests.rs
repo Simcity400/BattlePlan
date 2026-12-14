@@ -697,11 +697,14 @@ fn only_a_row_with_a_detail_acts_even_on_a_dated_card() {
     assert_eq!(p.state().list.focus, Some(CardTarget::Row(RowKey::from("done:1"))));
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 6);
     assert!(intents.is_empty(), "an undated row without a popup has no action: {intents:?}");
+    let cued = |p: &widget_core::Panel<Card>, key: &str| p.layout().unwrap().visible.iter().find(|q| q.key == RowKey::from(key)).is_some_and(|q| q.marks.iter().any(|m| matches!(m, crate::draw::Mark::Text { text, .. } if text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>() == widget_core::paint::DRILL_CUE)));
+    assert!(!cued(&p, "done:0"), "a row whose click does nothing shows no cue");
     let mut b = CardBuilder::new(HOUR, "Progress", percent());
     b.item("p", text("Project")).detail("project:p");
     let mut p = panel((640.0, 400.0));
     p.set_model(b.build().unwrap(), None);
     p.rebuild(&cx, Fades::NONE);
+    assert!(cued(&p, "p"), "a row whose click opens its popup shows the cue at rest");
     let _ = p.key(&cx, Nav::Home, Mods::default(), 1);
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 2);
     assert!(intents.iter().any(|i| matches!(i, Intent::OpenDetail(open) if &*open.endpoint.0 == "project:p")), "{intents:?}");

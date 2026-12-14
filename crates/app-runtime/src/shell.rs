@@ -146,6 +146,7 @@ impl Window {
     }
 }
 
+#[derive(Clone)]
 pub struct Gpu {
     pub map: embed::Gpu,
     pub format: wgpu::TextureFormat,
@@ -383,7 +384,7 @@ struct StartupPrewarm {
     want_groups: bool,
 }
 
-type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
+pub(crate) type PrewarmedArt = (crate::art::Set, Result<Arc<dyn crate::art::Loader>, String>, u64);
 
 fn load_prewarmed_art(reader: &Arc<Reader>, art_folders: (PathBuf, PathBuf, PathBuf, io::Guard)) -> PrewarmedArt {
     let (game, user, cache, guard) = art_folders;
@@ -1165,6 +1166,7 @@ pub struct Shell {
     gpu_recycle: GpuRecycle,
     last_trim: std::time::Instant,
     cache_writer: Option<std::thread::JoinHandle<()>>,
+    keep_shared_caches: bool,
     exit: bool,
 }
 
@@ -1172,7 +1174,7 @@ pub const WIDGET_SETTINGS: &str = "Widget Settings";
 
 fn restored<T: Document>(path: &Path) -> Restored<T> {
     match std::fs::read(path) {
-        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || serde_json::from_slice::<Stored<T>>(&bytes).map_err(|error| error.to_string())),
+        Ok(bytes) => app_state::notice::restored(serde_json::from_slice::<Version>(&bytes).map_err(|error| error.to_string()), || T::read(&bytes).map_err(|error| error.to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Restored::Missing,
         Err(error) => Restored::Unreadable(app_state::notice::Unreadable::Damaged(error.to_string())),
     }
@@ -1337,6 +1339,17 @@ impl Shell {
         pixels_per_point: f32,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<PreparedShell, String> {
+        Self::prepare_with(folders, overrides, size, pixels_per_point, wake, None)
+    }
+
+    fn prepare_with(
+        folders: Folders,
+        overrides: &Overrides,
+        size: [u32; 2],
+        pixels_per_point: f32,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        shared_text: Option<Arc<TextSystem>>,
+    ) -> Result<PreparedShell, String> {
         dashboard_base::stamps::span("startup: rayon pool", viewer_runtime::parallel::name_shared_pool);
         let settings_began = dashboard_base::stamps::began();
         let documents = &folders.documents;
@@ -1422,7 +1435,7 @@ impl Shell {
             crate::style::built_in(settings, look.mode)
         });
         let styled = crate::style::styled(&theme, ppp)?.typed(look.typography);
-        let text = Arc::new(dashboard_base::stamps::span("fonts: text system", text_system));
+        let text = shared_text.unwrap_or_else(|| Arc::new(dashboard_base::stamps::span("fonts: text system", text_system)));
         if look.families.iter().any(Option::is_some) {
             text.choose(look.families.clone());
         }
@@ -1859,6 +1872,7 @@ impl Shell {
             gpu_recycle: GpuRecycle::default(),
             last_trim: std::time::Instant::now(),
             cache_writer,
+            keep_shared_caches: false,
             exit: false,
             gpu,
         };
@@ -1897,6 +1911,60 @@ impl Shell {
     pub fn new(gpu: Gpu, folders: Folders, overrides: &Overrides, size: [u32; 2], pixels_per_point: f32, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
         let prepared = Self::prepare(folders, overrides, size, pixels_per_point, wake)?;
         Self::assemble(prepared, gpu, None, size, pixels_per_point)
+    }
+
+    pub(crate) fn shared_text() -> Arc<TextSystem> {
+        Arc::new(text_system())
+    }
+
+    pub(crate) fn new_shared(
+        gpu: Gpu,
+        folders: Folders,
+        overrides: &Overrides,
+        size: [u32; 2],
+        pixels_per_point: f32,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        text: Arc<TextSystem>,
+    ) -> Result<Self, String> {
+        let prepared = Self::prepare_with(folders, overrides, size, pixels_per_point, wake, Some(text))?;
+        Self::assemble(prepared, gpu, None, size, pixels_per_point)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "pre-opened recording state shared across headless widget workers")]
+    pub(crate) fn seed_opened(
+        &mut self,
+        recording: app_state::session::Recording,
+        reader: Arc<Reader>,
+        branch: u64,
+        hour: i32,
+        countries: Option<(Arc<[crate::header::Country]>, (i32, i32))>,
+        groups: Option<crate::groups::Held>,
+        art: Option<PrewarmedArt>,
+        presets: Vec<app_state::layout::PresetEntry>,
+        guard: Vec<PathBuf>,
+    ) {
+        self.keep_shared_caches = true;
+        self.guard_agent_open(reader.path(), Arc::new(move |folder: &Path| !guard.iter().any(|kept| crate::publish::overlaps(folder, kept))));
+        let launch = app_state::app::Launch { recording: reader.path(), joins: Default::default(), branch: Some(branch), hour: Some(hour), camera: None };
+        let mut queue = VecDeque::new();
+        let mut opened = None;
+        if let Outcome::Applied(effects) = self.app.step(AppEvent::Launch(Box::new(launch))) {
+            for effect in effects {
+                match effect {
+                    AppEffect::Campaign(role, CampaignEffect::Open { token, .. }) => {
+                        opened = Some((role, token));
+                    }
+                    other => self.execute(other, &mut queue),
+                }
+            }
+        }
+        if let Some((role, token)) = opened {
+            let warmed = Prewarmed { branch, hour, countries, groups, deliveries: Vec::new(), art_loader: None };
+            self.reply(Done::Opened { role, token, result: Ok(Box::new((recording, Arc::clone(&reader), Some(warmed), art))) });
+            self.presets_loaded = Some((role, Arc::as_ptr(&reader) as usize));
+            self.app.set_recording_presets(presets);
+        }
+        self.drain(queue);
     }
 
     fn dress(&mut self) {
@@ -2060,7 +2128,9 @@ impl Shell {
 
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
-        self.updates.shutdown();
+        if !self.keep_shared_caches {
+            self.updates.shutdown();
+        }
         self.gpu_recycle.shutdown();
         if let Some(writer) = self.cache_writer.take() {
             let _ = writer.join();
@@ -2749,7 +2819,7 @@ impl Shell {
         if matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
             out.cursor_icon = self.map_cursor;
         }
-        if self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
+        if !self.keep_shared_caches && self.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
             self.last_trim = std::time::Instant::now();
             engine_heap::return_freed();
             recording::spawn_broadcast_workers(engine_heap::return_freed);
@@ -2871,10 +2941,13 @@ impl Shell {
                         self.caches_releasing.insert(ptr);
                         let branch_id = branch.id;
                         let reader_bg = Arc::clone(&reader);
+                        let keep_caches = self.keep_shared_caches;
                         self.pool.run(
                             move || {
                                 let presets = reader_bg.idea_presets(branch_id);
-                                reader_bg.release_content_caches();
+                                if !keep_caches {
+                                    reader_bg.release_content_caches();
+                                }
                                 Done::IdeaPresets { key, presets }
                             },
                             move |_| Done::IdeaPresets { key, presets: Vec::new() },
@@ -2889,7 +2962,8 @@ impl Shell {
         let playing_analytics = self.app.location() == Location::Analytics
             && (self.app.sample().is_some_and(|sample| sample.playing)
                 || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. }));
-        if *self.app.leaving() == app_state::leaving::Leaving::Staying
+        if !self.keep_shared_caches
+            && *self.app.leaving() == app_state::leaving::Leaving::Staying
             && self.first_frame_drawn
             && !self.first_pictures_pending()
             && self.in_flight() == 0
@@ -4860,7 +4934,8 @@ impl Shell {
         if self.tab_prewarm.key.as_ref() != Some(&key) {
             self.tab_prewarm.reset(Some(key.clone()));
         }
-        let idle_ok = self.first_frame_drawn
+        let idle_ok = !self.keep_shared_caches
+            && self.first_frame_drawn
             && self.app.location() == Location::Analytics
             && !matches!(self.app.frames(), app_state::frame::Frames::Open { .. })
             && !clock.playing
@@ -7310,6 +7385,13 @@ impl Shell {
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
                     }
                 }
+                IntentAction::ChooseColumns => {
+                    if let Some(placement) = placement {
+                        self.icon_menu = None;
+                        app_base::table_choices::reveal_columns(self.chrome.context(), placement);
+                        self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings)));
+                    }
+                }
                 IntentAction::Choose => {
                     if let Some((placement, entry)) = placement.and_then(|placement| Some((placement, self.app.pages().placement(placement)?))) {
                         self.icon_menu = None;
@@ -8694,7 +8776,7 @@ impl Shell {
         for one in done {
             self.reply(one);
         }
-        if received && self.pool.in_flight() == 0 {
+        if received && self.pool.in_flight() == 0 && !self.keep_shared_caches {
             content_reader_layers::release_playback_caches();
         }
         let update_events: VecDeque<AppEvent> = self.updates.take_events().into_iter().map(AppEvent::Update).collect();
@@ -8763,10 +8845,14 @@ impl Shell {
                     if let Some(art_loader) = art_loader {
                         self.prewarmed_art = Some(art_loader);
                     }
-                    match reader.native().recorded().views {
-                        replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
-                        replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
-                        _ => self.cancel_analytics_refresh(role),
+                    if self.keep_shared_caches {
+                        self.cancel_analytics_refresh(role);
+                    } else {
+                        match reader.native().recorded().views {
+                            replay::campaign::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
+                            replay::campaign::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                            _ => self.cancel_analytics_refresh(role),
+                        }
                     }
                 } else {
                     self.counts.readers_stale += 1;
@@ -9323,6 +9409,7 @@ enum IntentAction {
     OpenDetail(widget_core::family::Open),
     Announce(String),
     OpenPopover(app_state::frame::Popover),
+    ChooseColumns,
     Choose,
     OpenIconMenu { at: (i32, i32) },
     Retry,
@@ -9364,6 +9451,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::Drill(_) => IntentAction::ChromeOnly,
         Intent::Rows { option, keys } => IntentAction::Rows(option, keys),
         Intent::Collect { into, option, key } => IntentAction::Collect { into, option, key },
+        Intent::ChooseColumns => IntentAction::ChooseColumns,
         Intent::IconMenu { at } => IntentAction::OpenIconMenu { at },
         Intent::Control(control) => match control {
             FrameControl::Menu => IntentAction::OpenPopover(Popover::Settings),
@@ -9837,6 +9925,7 @@ mod tests {
             (Intent::Announce("spoken".into()), IntentAction::Announce("spoken".into())),
             (Intent::IconMenu { at: (12, 18) }, IntentAction::OpenIconMenu { at: (12, 18) }),
             (Intent::Control(FrameControl::Menu), IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::ChooseColumns, IntentAction::ChooseColumns),
             (Intent::Control(FrameControl::Country), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
             (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),

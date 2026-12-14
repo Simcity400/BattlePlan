@@ -393,7 +393,8 @@
   "rankedRow": [
    "rankWidth",
    "rankCueWidth",
-   "flagGap"
+   "flagGap",
+   "passTextOpacity"
   ],
   "legend": [
    "rowHeight",
