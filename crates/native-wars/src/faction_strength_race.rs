@@ -5,7 +5,7 @@ use dataset::{NAME, State};
 use views::series::{KEY, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
-use widget_data::model::{Cell, Column, Paint, Table, Valid};
+use widget_data::model::{Cell, Column, Table, Valid};
 use widget_data::{Direction, Format, Value};
 
 use crate::faction_strength::{COUNT_PARAM, FACTORIES, FACTION_STRENGTH, MEASURE_PARAM, Measure, RULE_PARAM, TERRITORY_MEASURE_PARAM, measure};

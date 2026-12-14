@@ -1347,7 +1347,7 @@ fn a_label_on_a_dimmed_mark_is_drawn_whole_in_an_ink_that_reads_on_the_fill_actu
                 let beneath = l.picture.iter().filter_map(|m| match m {
                     crate::breakdown::Mark::Fill { rect, colour, .. } if colour.a() == u8::MAX && at(rect) => Some(*colour),
                     _ => None,
-                }).last().unwrap_or(ground);
+                }).next_back().unwrap_or(ground);
                 if let Some((_, fill)) = fills.iter().find(|(r, _)| at(r)) {
                     let drawn = over(*fill, beneath);
                     let s = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
