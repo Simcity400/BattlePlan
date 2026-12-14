@@ -267,6 +267,8 @@ pub const DIFFERENCE: &str = "Difference";
 fn out_of(value: &Item<'_>, of: &Item<'_>) -> Option<TipValue> {
     match (TipValue::of(value.text()), TipValue::of(of.text())) {
         (TipValue::Figure(a), TipValue::Figure(b)) => Some(TipValue::Figure(format!("{a} of {b}"))),
+        (TipValue::Partial { figure, reason }, TipValue::Figure(b)) => Some(TipValue::Partial { figure: format!("{figure} of {b}"), reason }),
+        (none @ TipValue::NotApplicable(_), TipValue::Figure(b)) => none.said().map(|said| TipValue::Text(format!("{said} of {b}"))),
         _ => None,
     }
 }

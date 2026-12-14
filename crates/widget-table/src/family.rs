@@ -556,8 +556,13 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         Some((_, (flag, other))) => (format!("{title}{PAIR}{other}"), Some(flag)),
         None => (title, None),
     };
-    let tip = Tooltip { pair_art, ..Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).note(info.tip_note.as_deref().map(str::to_owned)) };
-    let title_seen = named || seen.says(&tip.title);
+    let cut = matches!(out(crate::model::INFO + 1), Some(o) if o.partial);
+    let sub = match model.rows().cell(row, crate::model::INFO + 1) {
+        crate::model::TableCell::Who(w) if cut => w.sub.as_ref().map(|s| name_of(s).drawn).filter(|s| !s.is_empty() && *s != name.drawn),
+        _ => None,
+    };
+    let tip = Tooltip { pair_art, ..Tooltip::new(title, Some(info.hour.unwrap_or(model.hour)), rows, anchor).art(art).sub(sub).note(info.tip_note.as_deref().map(str::to_owned)) };
+    let title_seen = (named || seen.says(&tip.title)) && tip.sub.is_none();
     Some(Tooltip { title_seen, hour_seen: info.hour.is_none(), ..tip }.told())
 }
 
@@ -579,7 +584,7 @@ pub(crate) fn pair_row(cell: &facts::CellFacts<'_>) -> Option<TipRow> {
     if !paired {
         return None;
     }
-    let mut row = TipRow::new(cell.label, TipValue::Text(format!("{}{PAIR}{}", a.text().drawn, b.text().drawn))).art(Some((*from).clone()));
+    let mut row = TipRow::new("", TipValue::Text(format!("{}{PAIR}{}", a.text().drawn, b.text().drawn))).art(Some((*from).clone()));
     row.pair_art = Some((*to).clone());
     Some(row)
 }

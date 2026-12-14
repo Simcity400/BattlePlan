@@ -1205,7 +1205,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
     let hidden = fit.hidden.len();
-    let chip_row = if hidden > 0 && spec.head { title_row.or(head) } else { None };
+    let chip_row = if hidden > 0 && spec.head && !fit.more_folded { title_row.or(head) } else { None };
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {
             let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();

@@ -20,6 +20,9 @@ pub const EVENT_DETAIL: &str = crate::feed_view::DETAIL;
 pub const VIEW: &str = "View";
 pub const SINCE_FIRED: &str = "Since Fired";
 pub const EXPIRES: &str = "Expires";
+pub const CHOSEN_AFTER: &str = "Chosen";
+pub const EXPIRED_AFTER: &str = "Expired";
+const THE_DAY_IT_FIRED: &str = "The day it fired";
 const UNDER_A_DAY: &str = "Under a day";
 const NOT_A_READING: &str = "The log holds no reading here";
 const HOURS_PER_DAY: i64 = 24;
@@ -422,12 +425,12 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         let picked = choice_words(&state, text(&cells[choice::OPTION]));
         let timing = |at: i32, what: &str| {
             let days = day_of(at) - day_of(when);
-            let after = if days > 0 { days_text(days) } else { "same day".to_owned() };
-            TipLine::text("Timing", known(&format!("{} \u{2192} {what} {} \u{b7} {after}", format_day(when), format_day(at))))
+            let after = if days > 0 { format!("{} after it fired", days_text(days)) } else { THE_DAY_IT_FIRED.to_owned() };
+            TipLine::text(what, known(&after))
         };
         let tips = match &state {
-            ChoiceState::Chosen { at } => vec![timing(*at, "chosen")],
-            ChoiceState::Expired { at } => vec![timing(*at, "expired")],
+            ChoiceState::Chosen { at } => vec![timing(*at, CHOSEN_AFTER)],
+            ChoiceState::Expired { at } => vec![timing(*at, EXPIRED_AFTER)],
             ChoiceState::Awaiting { due } => {
                 let mut tips = vec![TipLine::text(SINCE_FIRED, known(&since(when, hour)))];
                 tips.extend(due.map(|due| TipLine::text(EXPIRES, known(&expiry(due, hour)))));

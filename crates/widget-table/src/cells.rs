@@ -802,7 +802,9 @@ fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
         cc.missing(Field::Value, f, cc.col.end, left, right);
         return f.drawn.clone();
     }
-    let day = day_of(hour).unwrap_or_else(|| f.drawn.clone());
+    let short = cc.col.compact.then(|| hour.measured().and_then(|v| i32::try_from(v.trunc()).ok()).and_then(crate::fit::short_day)).flatten();
+    cc.partial |= short.is_some();
+    let day = short.or_else(|| day_of(hour)).unwrap_or_else(|| f.drawn.clone());
     let ink = if cc.new_day { cc.secondary() } else { cc.ink(st.tertiary_ink) };
     cc.left_text(left, &day, TypeRole::Label, ink, right - left);
     cc.shown(Field::Value, facts::shown(f));

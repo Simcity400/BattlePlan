@@ -2776,6 +2776,29 @@ fn a_kept_status_keeps_its_word_beside_its_mark_at_every_width() {
             assert!(tip.rows.iter().any(|r| r.label == "Result"), "at {w} px a hidden result is in the hover card: {:?}", tip.rows);
         }
     }
+
+    let mut t = TableBuilder::log(60_823_986, None);
+    let date = t.date("d", "Date").keep().id();
+    let unit = t.who("u", "Unit").keep().id();
+    let event = t.status("e", "Result").keep().id();
+    let places: Vec<_> = ["Province", "Front", "Army"].iter().enumerate().map(|(i, label)| t.text(&format!("p{i}"), label).id()).collect();
+    let rows = [("a", "62a División de Infantería", "Defender Won"), ("b", "Comandancia General de Baleares", "Attacker Won"), ("c", "1a División de Caballería", "Lost")];
+    for (k, (key, name, word)) in rows.iter().enumerate() {
+        let mut r = t.row(key).hour(60_823_000 - k as i32 * 400).at(date, 60_823_000 - k as i32 * 400).who(unit, Who::named(name).art(Art::new("unit:inf", "INF"))).status(event, Status { word: TextValue::Known(Text::new(*word).unwrap()), mark: StatusMark::Fill, tone: Tone::Plain });
+        for (i, &p) in places.iter().enumerate() {
+            r = r.label(p, &format!("{name} {i}"));
+        }
+    }
+    let m = t.build().unwrap().into_model();
+    for w in [272.0, 300.0, 340.0] {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 220.0));
+        assert!(d.layout.fit.cols.iter().any(|c| c.column == event.index()), "at {w} px a log keeps what happened, the last thing its rows give up: {:?}", d.layout.fit);
+        assert!(d.layout.fit.content <= d.layout.fit.room + 0.5, "at {w} px the kept columns fit without scrolling");
+        for (key, _, word) in rows {
+            let said = marks_of(placed_row(&d, key), event.index()).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect::<Vec<_>>().join(" ");
+            assert_eq!(said, word, "at {w} px row {key} says what happened in whole words, never a first word cut short");
+        }
+    }
 }
 
 fn placed_row<'a>(d: &'a Drawn, key: &str) -> &'a Placed {
@@ -5360,6 +5383,13 @@ fn a_picture_in_a_name_cell_gives_way_before_a_sorted_heading_is_clipped_and_a_f
         folded |= !col.pictures;
     }
     assert!(folded, "somewhere between 180 and 320 px the pictures give way and the heading stays whole");
+    let card = |w: f32| {
+        let d = draw(&kit, &m, None, &TableState::default(), body(w, 300.0));
+        let cut = d.layout.placed(&RowKey::from("b")).unwrap().outs.iter().any(|o| o.column == item.index() && o.partial);
+        (cut, tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("b"))).and_then(|tip| tip.sub))
+    };
+    assert_eq!(card(180.0), (true, Some("Support Equipment".to_owned())), "a second line the row cuts reads whole on its card");
+    assert_eq!(card(700.0), (false, None), "and one the row shows whole is not repeated");
     let mut t = TableBuilder::new(1);
     let giver = t.who("giver", "Giver").pinned().id();
     let sent = t.figure("sent", "Lend-Lease Sent", Format::Integer).id();
@@ -5451,6 +5481,7 @@ fn a_pair_of_countries_under_an_arrow_head_reads_as_one_line_with_both_flags() {
     let m = t.build().unwrap().into_model();
     let row = crate::family::pair_row(&crate::facts::compose(&m, 0, pair.index(), None)).expect("a two-country cell under an arrow head is a pair");
     assert_eq!(row.value.printed().0, "United Kingdom \u{2192} Greater Italy");
+    assert!(row.label.is_empty(), "the pair is its own line, with no label to push it onto a second one: {:?}", row.label);
     assert_eq!((row.art.map(|a| a.short.to_string()), row.pair_art.map(|a| a.short.to_string())), (Some("ENG".to_owned()), Some("ITA".to_owned())), "with each country's flag");
     assert!(crate::family::pair_row(&crate::facts::compose(&m, 0, crowd.index(), None)).is_none(), "a list under a plain head stays a list");
 
