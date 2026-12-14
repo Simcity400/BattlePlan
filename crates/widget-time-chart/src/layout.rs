@@ -657,7 +657,7 @@ fn set_figures(labels: &mut [EndLabel], before: &[EndLabel], format: &widget_cor
         return;
     }
     let forms = widget_core::format::set_forms(&values, format);
-    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared_nearest(v, format, form).ok())).collect() };
+    let texts = |form: &widget_core::format::Shared| -> Vec<Option<String>> { labels.iter().map(|l| figure(l).and_then(|v| widget_core::format::format_shared(v, format, form).ok())).collect() };
     let widest = |texts: &[Option<String>]| texts.iter().zip(labels.iter()).filter_map(|(t, l)| t.as_ref().map(|t| cx.text.width(t, &cx.ty(font(l))))).fold(0.0f32, f32::max);
     let reach = labels.iter().filter_map(|l| valued(l.reading.clone(), Scale::Linear)).fold((0.0f64, 0.0f64), |(lo, hi), (_, v)| (lo.min(f64::from(v)), hi.max(f64::from(v))));
     let room = widest_value(&value_texts(Form::Lines, format, reach), cx);

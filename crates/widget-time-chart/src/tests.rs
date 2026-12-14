@@ -422,7 +422,7 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     b.line("ENG", who("United Kingdom", 1)).readings([(H1936, known(0)), (play, known(13_000))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let label = |key: &str| d.layout.labels.iter().find(|e| e.key.as_str() == key).expect("a label for every line").value.width;
-    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.3K", scene_style::TypeRole::Data, None).width, cx.shape("13.0K", scene_style::TypeRole::Data, None).width), "compact end labels share one count of decimals, never 16.3K beside 13K, and round 16,250 half away from zero");
+    assert_eq!((label("ITA"), label("ENG")), (cx.shape("16.2K", scene_style::TypeRole::Data, None).width, cx.shape("13.0K", scene_style::TypeRole::Data, None).width), "compact end labels share one count of decimals, never 16.2K beside 13K, and cut 16,250 toward zero as the game cuts its figures");
     let mut b = TimeChartBuilder::lines(H1936, play, "Aircraft", Format::Integer);
     for (k, v) in [("ENG", 15_681), ("USA", 11_677), ("GER", 4_295), ("ITA", 1_479), ("SOV", 1_005)] {
         b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
@@ -430,7 +430,15 @@ fn end_labels_print_compact_figures_and_name_their_flags_whole_or_not_at_all_and
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
     let mut drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
     drawn.sort_unstable();
-    assert_eq!(drawn, ["1.0K", "1.5K", "11.7K", "15.7K", "4.3K"], "a set of labels takes one form, each label rounded from its value at the set's decimals, so 11,677 reads 11.7K and 4,295 reads 4.3K, never cut to 11.6K nor padded to the false 15.60K");
+    assert_eq!(drawn, ["1.0K", "1.4K", "11.6K", "15.6K", "4.2K"], "a set of labels takes one form, each label cut toward zero from its own value at the set's decimals");
+    let mut b = TimeChartBuilder::lines(H1936, play, "Aircraft", Format::Integer);
+    for (k, v) in [("ENG", 15_681), ("USA", 11_677), ("GER", 4_295), ("ITA", 840)] {
+        b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
+    }
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 800.0, 320.0);
+    let mut drawn: Vec<&str> = d.layout.labels.iter().map(|e| e.drawn.as_str()).collect();
+    drawn.sort_unstable();
+    assert_eq!(drawn, ["0.84K", "11.67K", "15.68K", "4.29K"], "a set that needs two decimals cuts each label from its value, so 15,681 reads 15.68K beside the bar's 15,681, never the padded 15.60K");
     let mut b = TimeChartBuilder::lines(H1936, play, "Political Power", Format::Integer);
     for (k, v) in [("A", 2_000), ("B", 1_320), ("C", 594)] {
         b.line(k, who(k, 0)).readings([(H1936, known(0)), (play, known(v))]);
