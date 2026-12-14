@@ -677,7 +677,7 @@ impl Dashboard {
     }
 
     fn same_base(&self, content: &Content) -> bool {
-        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last && held.revision == content.revision)
+        self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent.first == content.extent.first && held.extent.last <= content.extent.last)
     }
 
     fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, turning: bool, renderer: &mut Renderer) -> Result<(Lists, Vec<Lists>), String> {
@@ -889,7 +889,6 @@ impl Dashboard {
                     && p.content.branch == content.branch
                     && p.content.extent.first == content.extent.first
                     && p.content.extent.last <= content.extent.last
-                    && p.content.revision == content.revision
             }) {
                 let mut parked = self.parked.remove(at);
                 self.generation += 1;
@@ -2027,6 +2026,7 @@ mod tests {
         };
         let dashboard = super::Dashboard { page: Some(page(placement, 100)), content: Some(content(1, 100)), ..super::Dashboard::default() };
         assert!(dashboard.same_base(&content(1, 400)), "the app reopened the recording at its newest revision, which holds more hours of the same history: the page and its pictures stay");
+        assert!(dashboard.same_base(&super::Content { revision: 99, ..content(1, 100) }), "changing colour scheme or scale repaints the kept page instead of reloading its datasets");
         assert!(!dashboard.same_base(&content(1, 50)), "fewer hours are another history");
         assert!(!dashboard.same_base(&content(2, 400)), "so is another branch");
 

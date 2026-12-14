@@ -1,22 +1,24 @@
 pub(crate) mod job;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use app_agent::request::Request;
-use app_agent::{Failure, Reply, Warning, registry, sessions};
+use app_agent::{Failure, Reply, Warning, sessions};
 use app_state::layout::{Cell, Placement, Share};
 use app_state::pages::PagesEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Ctx;
+use super::host::Headless;
 use crate::data;
+use crate::headless::{Driver, Woken};
 use crate::measure::Standing;
+use crate::shell::{Gpu, PrewarmedArt, Shell};
 
 pub const HOVER_POINTS: [(&str, [f32; 2]); 2] = [("a", [0.4, 0.3]), ("b", [0.5, 0.55])];
 pub const PLAYING_AT: [(&str, f64); 2] = [("a", 2.5), ("b", 0.7)];
@@ -24,8 +26,8 @@ const INDEX: &str = "index.md";
 const MANIFEST: &str = "manifest.json";
 const SHOWN_UNPICTURED: usize = 100;
 const DEFAULT_PARALLEL: usize = 6;
-const SESSION_IDLE_MINUTES: i64 = 10;
 const PLAYBACK_ROOM: i32 = 7 * 24;
+const PNG_WORKERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -260,10 +262,13 @@ fn owed(job: &Job, pages: &[PageInfo]) -> Vec<(u32, State, Option<&'static str>)
     placements.iter().flat_map(|placement| job.plan.states.iter().flat_map(move |state| state.frames(job.plan.hovers).into_iter().map(move |frame| (*placement, *state, frame)))).collect()
 }
 
-fn relative(pages: &[PageInfo], page: usize, placement: u32, title: Option<&str>, name: &str) -> String {
-    let info = &pages[page];
+pub(super) fn relative_for(info: &PageInfo, placement: u32, title: Option<&str>, name: &str) -> String {
     let title = title.or_else(|| info.widgets.iter().find(|widget| widget.placement == placement).map(|widget| widget.title.as_str())).unwrap_or("widget");
     format!("{}/{name}", folder(&info.id, placement, title))
+}
+
+fn relative(pages: &[PageInfo], page: usize, placement: u32, title: Option<&str>, name: &str) -> String {
+    relative_for(&pages[page], placement, title, name)
 }
 
 pub fn settle(job: &Job, pages: &[PageInfo], views: &[View], reply: Result<JobReply, String>, mut place: impl FnMut(&Path, &str) -> Result<(), String>) -> Done {
@@ -458,7 +463,8 @@ struct Asked {
     scale: f32,
     parallel: usize,
     branch: Option<u64>,
-    host: Vec<OsString>,
+    game: Option<PathBuf>,
+    user: Option<PathBuf>,
 }
 
 fn invalid(message: impl Into<String>) -> Failure {
@@ -495,16 +501,17 @@ fn asked(request: &Request) -> Result<Asked, Failure> {
     }
     let parallel = request.int("parallel").map_or(Ok(DEFAULT_PARALLEL), |n| usize::try_from(n).ok().filter(|n| *n > 0).ok_or_else(|| invalid("--parallel takes a whole number above zero.")))?;
     let branch = request.int("branch").map(|branch| u64::try_from(branch).map_err(|_| invalid("--branch takes a history number."))).transpose()?;
-    let mut host = Vec::new();
-    for (flag, key) in [("--game", "game"), ("--user", "user")] {
+    let mut game = None;
+    let mut user = None;
+    for (slot, key) in [(&mut game, "game"), (&mut user, "user")] {
         if let Some(folder) = request.path(key) {
             if !folder.is_dir() {
                 return Err(invalid(format!("--{key} names no folder: {}.", folder.display())));
             }
-            host.extend([OsString::from(flag), folder.into_os_string()]);
+            *slot = Some(folder);
         }
     }
-    Ok(Asked { recording, out, previous, hour: request.str("hour").map(data::when).transpose()?, also, countries, schemes, states, size, scale: scale as f32, parallel, branch, host })
+    Ok(Asked { recording, out, previous, hour: request.str("hour").map(data::when).transpose()?, also, countries, schemes, states, size, scale: scale as f32, parallel, branch, game, user })
 }
 
 fn out_folder(request: &Request) -> Result<(PathBuf, Option<Value>), Failure> {
@@ -702,132 +709,419 @@ fn plan_jobs(asked: &Asked, recording: &Path, guard: &[PathBuf], pages: &[(PageI
     jobs
 }
 
-fn place(from: &Path, out: &Path, relative: &str) -> Result<(), String> {
-    let to = inside(out, relative).ok_or_else(|| format!("{relative} isn't a name inside --out"))?;
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    if std::fs::rename(from, &to).is_ok() {
-        return Ok(());
-    }
-    let staged = to.with_extension("png.part");
-    std::fs::copy(from, &staged).and_then(|_| std::fs::rename(&staged, &to)).map_err(|error| {
-        let _ = std::fs::remove_file(&staged);
-        format!("{}: {error}", to.display())
-    })?;
-    let _ = std::fs::remove_file(from);
-    Ok(())
+struct Seed {
+    recording: app_state::session::Recording,
+    reader: Arc<crate::io::Reader>,
+    branch: u64,
+    hour: i32,
+    countries: Option<(Arc<[crate::header::Country]>, (i32, i32))>,
+    groups: Option<crate::groups::Held>,
+    art: Option<PrewarmedArt>,
+    presets: Vec<app_state::layout::PresetEntry>,
+    gpu: Gpu,
+    instance: wgpu::Instance,
+    text: Arc<scene_text::TextSystem>,
+    chosen: platform::Folders,
+    data: PathBuf,
+    config: PathBuf,
+    content_cache: PathBuf,
+    roots: Vec<PathBuf>,
+    explicit_data: bool,
+    recorder_settings: PathBuf,
+    overrides: crate::shell::Overrides,
+    work_root: PathBuf,
+    size: [u32; 2],
+    scale: f32,
+    first_scheme: Scheme,
 }
 
-struct Session {
-    id: String,
-    record: sessions::Record,
-}
-
-struct Sessions<'a> {
-    agent: PathBuf,
-    request: Request,
-    host: &'a [OsString],
-    registered: Option<&'a super::StartedSessions>,
-    next: AtomicUsize,
-    started: AtomicUsize,
-}
-
-impl Sessions<'_> {
-    fn start(&self) -> Result<Session, Failure> {
-        let id = format!("widgets-{}-{}", std::process::id(), self.next.fetch_add(1, Ordering::Relaxed));
-        let _transition = super::session_transition(&self.agent, &id)?;
-        let record = super::launch_session(&self.agent, &id, &self.request, self.registered, self.host)?;
-        self.started.fetch_add(1, Ordering::Relaxed);
-        Ok(Session { id, record })
+impl Seed {
+    fn open(asked: &Asked, pictured: &Path, branch: u64, hour: i32, agent: &Path, work_root: PathBuf) -> Result<Self, Failure> {
+        let cache = sessions::shared_cache(agent);
+        std::fs::create_dir_all(&cache).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", cache.display())))?;
+        let data_root = work_root.join("data");
+        std::fs::create_dir_all(&data_root).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", data_root.display())))?;
+        let detected = if asked.game.is_none() || asked.user.is_none() { crate::detect::detect_folders(None) } else { crate::detect::Detected::default() };
+        let game = asked.game.clone().or(detected.game);
+        let user = asked.user.clone().or(detected.user);
+        let chosen = platform::Folders::under(&data_root, &data_root).with_cache(&cache);
+        let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
+        let (folders, set_aside) = crate::entry::folders(&args, chosen.clone()).map_err(|why| Failure::failed("session.failedToStart", why))?;
+        let config = chosen.config().map_err(|error| Failure::failed("session.failedToStart", error.to_string()))?;
+        let overrides = crate::entry::overrides(&args, set_aside);
+        let (recording, reader) = crate::io::open_watched_immediate(pictured, &Default::default(), || Ok(())).map_err(|why| data::open_failure(pictured, &why))?;
+        let reader = Arc::new(reader);
+        viewer_runtime::parallel::name_shared_pool();
+        let instance = viewer::embed::instance();
+        let (gpu, text, (countries, groups, presets), art) = std::thread::scope(|scope| {
+            let t_gpu = scope.spawn(|| Gpu::new(&instance, None, None));
+            let t_text = scope.spawn(Shell::shared_text);
+            let t_reader = {
+                let reader = Arc::clone(&reader);
+                scope.spawn(move || {
+                    let countries = reader.countries(branch).ok().map(|c| (Arc::from(c.at(hour)), c.valid_range(hour)));
+                    let groups = Some(reader.groups(branch));
+                    let presets = reader.idea_presets(branch);
+                    (countries, groups, presets)
+                })
+            };
+            let t_art = match (&game, &user) {
+                (Some(game), Some(user)) => {
+                    let reader = Arc::clone(&reader);
+                    let (game, user, cache) = (game.clone(), user.clone(), cache.clone());
+                    Some(scope.spawn(move || {
+                        let set = crate::art::Set { recording: reader.path(), game: Some(game.clone()), user: Some(user.clone()) };
+                        let started = platform::meter::thread_cpu_ns();
+                        let loader = reader.native().scoped(|| crate::art::read_native(reader.native().recorded(), &game, &user, &cache));
+                        (set, Ok(loader), platform::meter::thread_cpu_ns().saturating_sub(started))
+                    }))
+                }
+                _ => None,
+            };
+            let gpu = t_gpu.join().map_err(|_| "GPU setup stopped unexpectedly".to_owned()).and_then(|res| res);
+            let text = t_text.join().unwrap_or_else(|_| Shell::shared_text());
+            let warmed = t_reader.join().unwrap_or((None, None, Vec::new()));
+            let art = t_art.and_then(|t| t.join().ok());
+            (gpu, text, warmed, art)
+        });
+        let gpu = gpu.map_err(|why| Failure::failed("session.failedToStart", why))?;
+        Ok(Self {
+            recording,
+            reader,
+            branch,
+            hour,
+            countries,
+            groups,
+            art,
+            presets,
+            gpu,
+            instance,
+            text,
+            chosen,
+            data: folders.data,
+            config,
+            content_cache: folders.content_cache,
+            roots: folders.roots,
+            explicit_data: folders.explicit_data,
+            recorder_settings: folders.recorder_settings,
+            overrides,
+            work_root,
+            size: asked.size,
+            scale: asked.scale,
+            first_scheme: asked.schemes[0],
+        })
     }
 
-    fn stop(&self, session: Session) {
-        if let Ok(_transition) = super::session_transition(&self.agent, &session.id) {
-            let _ = super::stop_one(&self.agent, &session.id, &session.record, false);
+    fn worker(&self, index: usize) -> Result<Headless, String> {
+        let out = self.work_root.join(format!("w{index}"));
+        std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
+        let shared = replay_settings::shared_folders::Store::in_folders(&self.chosen).map_err(|error| error.to_string())?;
+        let folders = crate::shell::Folders {
+            data: self.data.clone(),
+            content_cache: self.content_cache.clone(),
+            documents: crate::io::Documents::under(&self.config),
+            roots: self.roots.clone(),
+            explicit_data: self.explicit_data,
+            recorder_settings: self.recorder_settings.clone(),
+            shared,
+        };
+        let woken = Woken::default();
+        let mut shell = Shell::new_shared(self.gpu.clone(), folders, &self.overrides, self.size, self.scale, woken.wake(), Arc::clone(&self.text))?;
+        let mut driver = Driver::new(&shell, self.size, self.scale, woken, self.instance.clone());
+        driver.drawing = false;
+        let scheme = match self.first_scheme {
+            Scheme::Light => app_state::settings::Scheme::Light,
+            Scheme::Dark => app_state::settings::Scheme::Dark,
+        };
+        if shell.app.settings().value().appearance.scheme != scheme {
+            let event = crate::script::scheme(&shell, scheme);
+            let (mut app, mut events) = (vec![event], Vec::new());
+            driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
+        }
+        shell.seed_opened(self.recording.clone(), Arc::clone(&self.reader), self.branch, self.hour, self.countries.clone(), self.groups.clone(), self.art.clone(), self.presets.clone());
+        Ok(Headless { shell, driver, scale: self.scale, out, id: format!("widgets-{index}") })
+    }
+}
+
+struct PageGroup {
+    page: usize,
+    view: usize,
+    jobs: Vec<usize>,
+}
+
+fn group_by_page(jobs: &[Job], pages: &[PageInfo]) -> Vec<PageGroup> {
+    let mut by_key: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (at, job) in jobs.iter().enumerate() {
+        by_key.entry((job.page, job.view)).or_default().push(at);
+    }
+    let mut groups: Vec<PageGroup> = by_key.into_iter().map(|((page, view), jobs)| PageGroup { page, view, jobs }).collect();
+    groups.sort_by_key(|group| {
+        let info = &pages[group.page];
+        let extra = group.view > 0;
+        let heavy = match (info.id.as_str(), extra) {
+            ("army", false) => 0_u8,
+            ("economy", false) => 1,
+            ("economy", true) => 2,
+            ("politics", false) => 3,
+            ("army", true) => 4,
+            ("overview", false) => 5,
+            ("diplomacy", false) => 6,
+            ("politics", true) => 7,
+            (_, false) => 8,
+            (_, true) => 9,
+        };
+        (heavy, std::cmp::Reverse(info.widgets.len()), group.page, group.view)
+    });
+    groups
+}
+
+fn merge_reply(into: &mut Option<JobReply>, next: JobReply) {
+    match into {
+        Some(held) => {
+            held.files.extend(next.files);
+            if held.widgets.is_empty() {
+                held.widgets = next.widgets;
+            }
+            if held.country.is_none() {
+                held.country = next.country;
+            }
+        }
+        None => *into = Some(next),
+    }
+}
+
+fn run_page_group(
+    frames: &mut Headless,
+    group: &PageGroup,
+    jobs: &[Job],
+    pages: &[PageInfo],
+    views: &[View],
+    out: &Path,
+    png: &std::sync::mpsc::Sender<(PathBuf, app_capture::Shot)>,
+    first_scheme: Scheme,
+    cancel: &Arc<AtomicBool>,
+    mut on_done: impl FnMut(Done, &Job),
+) {
+    let page_info = &pages[group.page];
+    let mut base_first = None;
+    let mut base_others = Vec::new();
+    let mut compacts = Vec::new();
+    let mut extras = Vec::new();
+    for &at in &group.jobs {
+        let job = &jobs[at];
+        if job.view > 0 {
+            extras.push(at);
+        } else if job.plan.least {
+            compacts.push(at);
+        } else if job.plan.scheme == first_scheme && base_first.is_none() {
+            base_first = Some(at);
+        } else {
+            base_others.push(at);
         }
     }
-}
+    // Keep current scheme when entering compact: if an alternate scheme ran just before, run it first.
+    if let Some(&last_other) = base_others.last() {
+        let active = jobs[last_other].plan.scheme;
+        compacts.sort_by_key(|&at| usize::from(jobs[at].plan.scheme != active));
+    }
 
-fn ask_job(session: &Session, plan: &Plan, cancel: &AtomicBool) -> Result<Result<JobReply, String>, String> {
-    let command = registry::find("dev widgets-job").expect("registered");
-    let mut args = serde_json::Map::new();
-    args.insert("plan".into(), serde_json::to_value(plan).map_err(|error| error.to_string())?);
-    let mut wire = Request::new(command, args).wire();
-    wire["agent"] = json!(sessions::agent_name());
-    wire["wait"] = json!(super::WAIT.as_secs());
-    let reply = app_agent::channel::ask_cancellable(&session.record.pipe, &wire, super::WAIT, &|_| {}, cancel).map_err(|error| format!("session {} stopped answering: {error}", session.id))?;
-    let reply = Reply::from_envelope(&reply).ok_or_else(|| format!("session {} answered with something that isn't an envelope", session.id))?;
-    Ok(match reply.result {
-        Ok(value) => serde_json::from_value(value).map_err(|error| format!("session {}'s reply isn't readable: {error}", session.id)),
-        Err(failure) => Err(failure.message),
-    })
+    let run_one = |frames: &mut Headless, plan: &Plan, view: usize, skip_reseek: bool| -> Result<JobReply, String> {
+        let direct = job::DirectOut { root: out, page: page_info, label: views[view].label.as_deref(), scheme: plan.scheme };
+        job::run_plan(frames, cancel, plan, out, Some(png), Some(&direct), skip_reseek).map_err(|failure| failure.message)
+    };
+
+    let split_base = base_first.filter(|&at| {
+        let states = &jobs[at].plan.states;
+        let has_others = !base_others.is_empty() || !compacts.is_empty() || !extras.is_empty();
+        has_others && (states.contains(&State::Expanded) || states.contains(&State::Playing))
+    });
+
+    let mut base_acc: Option<JobReply> = None;
+    let mut base_err: Option<String> = None;
+    let mut base_sec = 0.0_f64;
+
+    if let Some(at) = split_base {
+        let job = &jobs[at];
+        let early: Vec<State> = job.plan.states.iter().copied().filter(|s| matches!(s, State::Default | State::Hover)).collect();
+        if !early.is_empty() && !cancel.load(Ordering::Acquire) {
+            let plan = Plan { states: early, ..job.plan.clone() };
+            let t0 = Instant::now();
+            match run_one(frames, &plan, job.view, true) {
+                Ok(reply) => merge_reply(&mut base_acc, reply),
+                Err(why) => base_err = Some(why),
+            }
+            base_sec += t0.elapsed().as_secs_f64();
+        }
+    } else if let Some(at) = base_first
+        && !cancel.load(Ordering::Acquire)
+    {
+        let job = &jobs[at];
+        let t0 = Instant::now();
+        let reply = run_one(frames, &job.plan, job.view, true);
+        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        finished.seconds = t0.elapsed().as_secs_f64();
+        on_done(finished, job);
+    }
+
+    for at in base_others.into_iter().chain(compacts) {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let job = &jobs[at];
+        let t0 = Instant::now();
+        let reply = run_one(frames, &job.plan, job.view, true);
+        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        finished.seconds = t0.elapsed().as_secs_f64();
+        on_done(finished, job);
+    }
+
+    if let Some(at) = split_base
+        && !cancel.load(Ordering::Acquire)
+    {
+        let job = &jobs[at];
+        if job.plan.states.contains(&State::Expanded) {
+            let plan = Plan { states: vec![State::Expanded], ..job.plan.clone() };
+            let t0 = Instant::now();
+            match run_one(frames, &plan, job.view, true) {
+                Ok(reply) => merge_reply(&mut base_acc, reply),
+                Err(why) => {
+                    if base_err.is_none() {
+                        base_err = Some(why);
+                    }
+                }
+            }
+            base_sec += t0.elapsed().as_secs_f64();
+        }
+    }
+
+    for at in extras {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let job = &jobs[at];
+        let t0 = Instant::now();
+        let reply = run_one(frames, &job.plan, job.view, true);
+        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        finished.seconds = t0.elapsed().as_secs_f64();
+        on_done(finished, job);
+    }
+
+    if let Some(at) = split_base {
+        let job = &jobs[at];
+        if job.plan.states.contains(&State::Playing) && !cancel.load(Ordering::Acquire) {
+            let plan = Plan { states: vec![State::Playing], ..job.plan.clone() };
+            let t0 = Instant::now();
+            match run_one(frames, &plan, job.view, true) {
+                Ok(reply) => merge_reply(&mut base_acc, reply),
+                Err(why) => {
+                    if base_err.is_none() {
+                        base_err = Some(why);
+                    }
+                }
+            }
+            base_sec += t0.elapsed().as_secs_f64();
+        }
+        let reply = match base_acc {
+            Some(reply) => Ok(reply),
+            None => Err(base_err.unwrap_or_else(|| "no session ran it".to_owned())),
+        };
+        let mut finished = settle(job, pages, views, reply, |_, _| Ok(()));
+        finished.seconds = base_sec;
+        on_done(finished, job);
+    }
 }
 
 #[derive(Default)]
 struct Shared {
-    queue: VecDeque<usize>,
+    queue: VecDeque<PageGroup>,
     done: Vec<Done>,
 }
 
-fn work(jobs: &[Job], pages: &[PageInfo], views: &[View], out: &Path, workers: usize, sessions: &Sessions<'_>, progress: &(dyn Fn(Value) + Sync), cancel: &AtomicBool) -> Vec<Done> {
-    let shared = Mutex::new(Shared { queue: (0..jobs.len()).collect(), ..Shared::default() });
+fn work(
+    jobs: &[Job],
+    pages: &[PageInfo],
+    views: &[View],
+    out: &Path,
+    workers: usize,
+    seed: &Seed,
+    started: &AtomicUsize,
+    progress: &(dyn Fn(Value) + Sync),
+    cancel: &Arc<AtomicBool>,
+) -> Vec<Done> {
+    let groups = group_by_page(jobs, pages);
+    let workers = workers.min(groups.len()).max(1);
+    let shared = Mutex::new(Shared { queue: groups.into(), ..Shared::default() });
     let total = jobs.len();
+    let writer = app_capture::PngWriter::new(PNG_WORKERS);
+    let png = writer.sender().expect("writer running");
     let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
     std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut session: Option<Session> = None;
+        for index in 0..workers {
+            let png = png.clone();
+            let _ = std::thread::Builder::new().name(format!("battleplan widgets {index}")).stack_size(crate::window::FRAME_STACK).spawn_scoped(scope, move || {
+                let mut frames = match seed.worker(index) {
+                    Ok(frames) => {
+                        started.fetch_add(1, Ordering::Relaxed);
+                        frames
+                    }
+                    Err(why) => {
+                        let message = format!("no headless session could start: {why}");
+                        loop {
+                            let Some(group) = lock().queue.pop_front() else { break };
+                            let mut held = lock();
+                            for at in group.jobs {
+                                held.done.push(settle(&jobs[at], pages, views, Err(message.clone()), |_, _| Err("not pictured".to_owned())));
+                            }
+                        }
+                        return;
+                    }
+                };
+                let mut seen_pages = Vec::new();
                 loop {
                     if cancel.load(Ordering::Acquire) {
                         break;
                     }
-                    let Some(at) = lock().queue.pop_front() else { break };
-                    let job = &jobs[at];
-                    let began = Instant::now();
-                    let mut reply = Err("no session ran it".to_owned());
-                    for _attempt in 0..2 {
-                        if session.is_none() {
-                            match sessions.start() {
-                                Ok(started) => session = Some(started),
-                                Err(failure) => {
-                                    reply = Err(format!("no headless session could start: {}", failure.message));
-                                    break;
-                                }
-                            }
-                        }
-                        let Some(running) = session.as_ref() else { break };
-                        match ask_job(running, &job.plan, cancel) {
-                            Ok(answer) => {
-                                reply = answer;
-                                break;
-                            }
-                            Err(lost) => {
-                                reply = Err(lost);
-                                if let Some(dead) = session.take() {
-                                    sessions.stop(dead);
-                                }
-                            }
-                        }
-                    }
-                    let mut finished = settle(job, pages, views, reply, |from, relative| place(from, out, relative));
-                    finished.seconds = began.elapsed().as_secs_f64();
-                    let mut held = lock();
-                    held.done.push(finished);
-                    let done = held.done.len();
-                    drop(held);
-                    progress(json!({ "what": "pages", "done": done, "of": total, "page": job.plan.page, "scheme": job.plan.scheme.name(), "view": views[job.view].label, "seconds": began.elapsed().as_secs_f64() }));
+                    let group = {
+                        let mut held = lock();
+                        let pick = held.queue.iter().position(|g| !seen_pages.contains(&g.page)).unwrap_or(0);
+                        held.queue.remove(pick)
+                    };
+                    let Some(group) = group else { break };
+                    seen_pages.push(group.page);
+                    run_page_group(&mut frames, &group, jobs, pages, views, out, &png, seed.first_scheme, cancel, |finished, job| {
+                        let secs = finished.seconds;
+                        let mut held = lock();
+                        held.done.push(finished);
+                        let done = held.done.len();
+                        drop(held);
+                        progress(json!({ "what": "pages", "done": done, "of": total, "page": job.plan.page, "scheme": job.plan.scheme.name(), "view": views[job.view].label, "seconds": secs }));
+                    });
                 }
-                if let Some(session) = session {
-                    sessions.stop(session);
-                }
+                frames.shell.shutdown();
             });
         }
     });
+    drop(png);
+    let errors = writer.finish();
     let mut held = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
-    for at in std::mem::take(&mut held.queue) {
+    for group in std::mem::take(&mut held.queue) {
         let why = if cancel.load(Ordering::Acquire) { "the run was cancelled before it".to_owned() } else { "no session ran it".to_owned() };
-        held.done.push(settle(&jobs[at], pages, views, Err(why), |_, _| Err("not pictured".to_owned())));
+        for at in group.jobs {
+            held.done.push(settle(&jobs[at], pages, views, Err(why.clone()), |_, _| Err("not pictured".to_owned())));
+        }
+    }
+    if !errors.is_empty() {
+        for finished in &mut held.done {
+            for placed in &mut finished.files {
+                if let Some(rel) = placed.file.as_ref()
+                    && let Some(why) = errors.get(&out.join(rel))
+                {
+                    placed.file = None;
+                    placed.size = None;
+                    placed.reason = Some(format!("its picture couldn't be written: {why}"));
+                }
+            }
+        }
     }
     held.done.sort_by_key(|done| done.job);
     held.done
@@ -866,20 +1160,19 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     views.extend(asked.countries.iter().map(|tag| View { country: Some(tag.clone()), hour, label: Some(tag.to_lowercase()) }));
     views.extend(asked.also.iter().map(|hour| View { country: None, hour: *hour, label: Some(hour_label(*hour)) }));
     let agent = sessions::agent_dir()?;
-    let mut work_folder = WorkFolder(None);
+    let folder = agent.join("widgets").join(format!("{}-{}", std::process::id(), sessions::now().replace([':', '-'], "")));
+    std::fs::create_dir_all(&folder).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", folder.display())))?;
+    let work_folder = WorkFolder(Some(folder.clone()));
     let mut warnings = Vec::new();
     let original = asked.recording.parent().map(Path::to_owned).unwrap_or_default();
     let mut guard = vec![original];
     let pictured = if history.stale {
-        let folder = agent.join("widgets").join(format!("{}-{}", std::process::id(), sessions::now().replace([':', '-'], "")));
-        std::fs::create_dir_all(&folder).map_err(|error| Failure::failed("agent.folder", format!("{}: {error}", folder.display())))?;
-        work_folder.0 = Some(folder.clone());
         let copy = folder.join(asked.recording.file_name().unwrap_or_else(|| "recording.battleplan".as_ref()));
         (ctx.progress)(json!({ "what": "rebuilding", "reason": "the recording's analytics are stale for this build" }));
         let options = recorder_forms::rebuild::RebuildOptions { cancel: Some(Arc::clone(ctx.cancel)), ..Default::default() };
         replay::campaign::recorded::rebuild_forms_file(&asked.recording, &copy, &options).map_err(|error| if ctx.cancel.load(Ordering::Acquire) { super::cancelled() } else { data::open_failure(&asked.recording, &error.to_string()) })?;
         warnings.push(Warning::new("widgets.rebuiltCopy", "The recording's analytics were stale for this build, so a rebuilt copy in the agent folder was pictured; the recording itself is untouched."));
-        guard.push(folder);
+        guard.push(folder.clone());
         copy
     } else {
         asked.recording.clone()
@@ -890,13 +1183,9 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     std::fs::create_dir_all(&asked.out).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", asked.out.display())))?;
     let jobs = plan_jobs(&asked, &pictured, &guard, &pages, &views);
     let page_infos: Vec<PageInfo> = pages.into_iter().map(|(info, _)| info).collect();
-    let mut start = serde_json::Map::new();
-    start.insert("size".into(), json!(format!("{}x{}", asked.size[0], asked.size[1])));
-    start.insert("scale".into(), json!(asked.scale));
-    start.insert("scheme".into(), json!(asked.schemes[0].name()));
-    start.insert("idle".into(), json!(SESSION_IDLE_MINUTES));
-    let sessions = Sessions { agent, request: Request::new(registry::find("session start").expect("registered"), start), host: &asked.host, registered: ctx.started, next: AtomicUsize::new(1), started: AtomicUsize::new(0) };
-    let done = work(&jobs, &page_infos, &views, &asked.out, asked.parallel.min(jobs.len()).max(1), &sessions, ctx.progress, ctx.cancel);
+    let seed = Seed::open(&asked, &pictured, history.branch, hour, &agent, folder)?;
+    let started = AtomicUsize::new(0);
+    let done = work(&jobs, &page_infos, &views, &asked.out, asked.parallel, &seed, &started, ctx.progress, ctx.cancel);
     if ctx.cancel.load(Ordering::Acquire) {
         return Err(super::cancelled());
     }
@@ -920,7 +1209,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
         "widgets": widgets,
         "files": files,
         "seconds": (began.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        "sessions": sessions.started.load(Ordering::Relaxed),
+        "sessions": started.load(Ordering::Relaxed),
         "hour": data::time(hour),
         "recording": { "path": asked.recording, "rebuiltCopy": history.stale },
         "unpictured": unpictured.into_iter().take(SHOWN_UNPICTURED).collect::<Vec<_>>(),
@@ -930,6 +1219,7 @@ fn run_inner(request: &Request, ctx: &Ctx<'_>) -> Result<Reply, Failure> {
     if files == 0 && let Some(failure) = sessions_failure(&done) {
         return Err(failure);
     }
+    drop(seed);
     drop(work_folder);
     Ok(reply)
 }

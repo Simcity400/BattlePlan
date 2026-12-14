@@ -124,3 +124,41 @@ fn the_manifest_lists_every_widget_and_file_and_every_picture_owed_but_not_made(
     assert_eq!(unpictured.iter().find(|entry| entry["file"] == "expanded-eng-dark.png").unwrap()["country"], json!("ENG"));
     assert_eq!(unpictured.len(), 1 + 3 + 2, "no more and no less than what wasn't pictured");
 }
+
+#[test]
+fn page_groups_split_views_and_schedule_heavy_pages_first() {
+    let mk_page = |id: &str, count: u32| PageInfo {
+        id: id.into(),
+        title: id.into(),
+        widgets: (1..=count).map(|n| WidgetInfo { placement: n, title: format!("W{n}"), kind: "chart".into(), view: "line".into() }).collect(),
+    };
+    let pages = vec![mk_page("research", 5), mk_page("army", 18), mk_page("economy", 22)];
+    let mk_job = |at: usize, page: usize, view: usize, scheme: Scheme| {
+        let mut j = job(at, view, vec![State::Default], 0, scheme);
+        j.page = page;
+        j.plan.page = pages[page].id.clone();
+        j
+    };
+    let jobs = vec![
+        mk_job(0, 0, 0, Scheme::Dark),
+        mk_job(1, 0, 1, Scheme::Dark),
+        mk_job(2, 1, 0, Scheme::Dark),
+        mk_job(3, 1, 0, Scheme::Light),
+        mk_job(4, 1, 1, Scheme::Dark),
+        mk_job(5, 2, 0, Scheme::Dark),
+        mk_job(6, 2, 1, Scheme::Dark),
+    ];
+    let groups = group_by_page(&jobs, &pages);
+    let keys: Vec<(&str, usize, Vec<usize>)> = groups.iter().map(|g| (pages[g.page].id.as_str(), g.view, g.jobs.clone())).collect();
+    assert_eq!(
+        keys,
+        vec![
+            ("army", 0, vec![2, 3]),
+            ("economy", 0, vec![5]),
+            ("economy", 1, vec![6]),
+            ("army", 1, vec![4]),
+            ("research", 0, vec![0]),
+            ("research", 1, vec![1]),
+        ]
+    );
+}

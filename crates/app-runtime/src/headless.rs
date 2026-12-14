@@ -35,40 +35,60 @@ impl Offscreen {
 }
 
 pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_capture::Shot, String> {
-    {
-        let (width, height) = (texture.width(), texture.height());
-        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    read_region(gpu, texture, [0, 0, texture.width(), texture.height()], None)
+}
+
+pub fn read_region(gpu: &Gpu, texture: &wgpu::Texture, clip: [u32; 4], mut staging: Option<&mut Option<(wgpu::Buffer, u64)>>) -> Result<app_capture::Shot, String> {
+    let [x, y, width, height] = clip;
+    if width == 0 || height == 0 || x.saturating_add(width) > texture.width() || y.saturating_add(height) > texture.height() {
+        return Err(format!("readback {x},{y},{width},{height} is not inside {}x{}", texture.width(), texture.height()));
+    }
+    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let needed = u64::from(stride) * u64::from(height);
+    let mut temp = None;
+    let slot = match staging.as_deref_mut() {
+        Some(slot) => slot,
+        None => &mut temp,
+    };
+    if slot.as_ref().is_none_or(|(_, cap)| *cap < needed) {
         let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
             label: Some("battleplan readback"),
-            size: u64::from(stride * height),
+            size: needed,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan readback") });
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
-            texture.size(),
-        );
-        gpu.queue().submit([encoder.finish()]);
-        let (sent, mapped) = std::sync::mpsc::channel();
-        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| drop(sent.send(result)));
-        gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
-        mapped.recv().map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
-        let bgra = matches!(texture.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-        {
-            let data = buffer.slice(..).get_mapped_range().map_err(|error| error.to_string())?;
-            for row in data.chunks(stride as usize).take(height as usize) {
-                for texel in row[..(width * 4) as usize].chunks_exact(4) {
-                    let [a, b, c, _] = [texel[0], texel[1], texel[2], texel[3]];
-                    rgba.extend_from_slice(&if bgra { [c, b, a, u8::MAX] } else { [a, b, c, u8::MAX] });
-                }
-            }
-        }
-        buffer.unmap();
-        Ok(app_capture::Shot { width, height, rgba })
+        *slot = Some((buffer, needed));
     }
+    let (buffer, _) = slot.as_ref().expect("allocated above");
+    let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan readback") });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyBufferInfo { buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None } },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    );
+    let _ = gpu.queue().submit([encoder.finish()]);
+    let (sent, mapped) = std::sync::mpsc::channel();
+    let slice = buffer.slice(..needed);
+    slice.map_async(wgpu::MapMode::Read, move |result| drop(sent.send(result)));
+    loop {
+        match mapped.try_recv() {
+            Ok(result) => {
+                result.map_err(|error| error.to_string())?;
+                break;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err("readback map channel closed".to_owned()),
+        }
+    }
+    let bgra = matches!(texture.format(), wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+    let shot = {
+        let data = slice.get_mapped_range().map_err(|error| error.to_string())?;
+        app_capture::Shot::from_padded_rows(width, height, stride as usize, bgra, &data)
+    };
+    buffer.unmap();
+    Ok(shot)
 }
 
 pub fn read_premultiplied(gpu: &Gpu, texture: &wgpu::Texture, clip: crate::headless::draw::PixelClip) -> Result<Vec<u8>, String> {
@@ -147,12 +167,13 @@ pub struct Driver {
     pub pixels_per_point: f32,
     pub failing: u32,
     pub drawing: bool,
+    staging: Option<(wgpu::Buffer, u64)>,
 }
 
 impl Driver {
     pub fn new(shell: &Shell, size: [u32; 2], pixels_per_point: f32, woken: Woken, instance: wgpu::Instance) -> Self {
         let drawing = !std::env::var_os("BATTLEPLAN_HEADLESS_NO_DRAW").is_some_and(|v| !v.is_empty());
-        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing }
+        Driver { target: Offscreen::new(shell.gpu(), size), window: Window { minimised: false, occluded: false, size }, popout: None, woken, instance, pixels_per_point, failing: 0, drawing, staging: None }
     }
 
     pub fn resize(&mut self, shell: &Shell, size: [u32; 2]) {
@@ -162,6 +183,7 @@ impl Driver {
 
     fn install_gpu(&mut self, shell: &mut Shell, gpu: Gpu, pipeline_cache_bytes: Option<&[u8]>) -> Result<(), String> {
         let (old, prev_shared) = shell.replace_gpu(gpu, pipeline_cache_bytes)?;
+        self.staging = None;
         self.target = Offscreen::new(shell.gpu(), self.window.size);
         if let Some((_, held)) = self.popout.as_mut() {
             *held = Offscreen::new(shell.gpu(), POPOUT_SIZE);
@@ -233,8 +255,13 @@ impl Driver {
         result
     }
 
-    pub fn shot(&self, shell: &Shell) -> Result<app_capture::Shot, String> {
-        self.target.shot(shell.gpu())
+    pub fn shot(&mut self, shell: &Shell) -> Result<app_capture::Shot, String> {
+        let size = [self.target.texture.width(), self.target.texture.height()];
+        read_region(shell.gpu(), &self.target.texture, [0, 0, size[0], size[1]], Some(&mut self.staging))
+    }
+
+    pub fn shot_region(&mut self, shell: &Shell, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+        read_region(shell.gpu(), &self.target.texture, clip, Some(&mut self.staging))
     }
 
     pub fn popout_shot(&self, shell: &Shell) -> Result<app_capture::Shot, String> {
@@ -434,19 +461,33 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
 }
 
 #[derive(Clone, Default)]
-pub struct Woken(Arc<std::sync::atomic::AtomicBool>);
+pub struct Woken(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
 
 impl Woken {
     pub fn wake(&self) -> Arc<dyn Fn() + Send + Sync> {
         let woken = Arc::clone(&self.0);
-        Arc::new(move || woken.store(true, std::sync::atomic::Ordering::Release))
+        Arc::new(move || {
+            *woken.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            woken.1.notify_one();
+        })
     }
 
     pub fn wake_now(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+        *self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.0.1.notify_one();
     }
 
     pub fn take(&self) -> bool {
-        self.0.swap(false, std::sync::atomic::Ordering::AcqRel)
+        let mut held = self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *held, false)
+    }
+
+    pub fn wait(&self, within: std::time::Duration) -> bool {
+        let held = self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *held {
+            return true;
+        }
+        let (held, _) = self.0.1.wait_timeout_while(held, within, |woken| !*woken).unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held
     }
 }

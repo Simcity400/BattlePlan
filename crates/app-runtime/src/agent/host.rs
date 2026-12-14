@@ -121,12 +121,12 @@ fn copy_profile(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-struct Headless {
-    shell: Shell,
-    driver: Driver,
-    scale: f32,
-    out: PathBuf,
-    id: String,
+pub struct Headless {
+    pub(super) shell: Shell,
+    pub(super) driver: Driver,
+    pub(super) scale: f32,
+    pub(super) out: PathBuf,
+    pub(super) id: String,
 }
 
 impl Frames for Headless {
@@ -146,8 +146,29 @@ impl Frames for Headless {
         self.driver.shot(&self.shell)
     }
 
+    fn shot_region(&mut self, clip: [u32; 4]) -> Result<app_capture::Shot, String> {
+        self.driver.shot_region(&self.shell, clip)
+    }
+
     fn popout_shot(&mut self) -> Result<app_capture::Shot, String> {
         self.driver.popout_shot(&self.shell)
+    }
+
+    fn set_drawing(&mut self, on: bool) {
+        self.driver.drawing = on;
+    }
+
+    fn draw_once(&mut self) -> Result<(), String> {
+        let (mut app, mut events) = (Vec::new(), Vec::new());
+        self.driver.draw_once(&mut self.shell, &mut app, &mut events)
+    }
+
+    fn wait_wake(&self, within: Duration) {
+        self.driver.woken.wait(within);
+    }
+
+    fn as_headless_mut(&mut self) -> Option<&mut Headless> {
+        Some(self)
     }
 
     fn resize(&mut self, size: [u32; 2], scale: Option<f32>) -> Result<(), String> {
