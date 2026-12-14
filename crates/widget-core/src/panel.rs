@@ -523,6 +523,14 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    fn expanded(&self) -> bool {
+        self.plate.is_some() || self.frame.pane
+    }
+
+    fn held_body(&self, body: Rect) -> Rect {
+        self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
+    }
+
     fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
         self.plate.and_then(crate::natural::Plate::reserve)
     }
@@ -545,7 +553,7 @@ impl<F: Family> Panel<F> {
     fn under_content(&self, full: Rect, body: Rect, foot: f32) -> Rect {
         let below = matches!(self.reserve(), Some((crate::natural::Reserve::Below(_), _)));
         let height = match self.natural.filter(|natural| !natural.grows && !below) {
-            Some(natural) if natural.aspect.is_some() && self.plate.is_some() => Some(body.height()),
+            Some(natural) if natural.aspect.is_some() && self.expanded() => Some(body.height()),
             natural => natural.and_then(|natural| natural.height),
         };
         match height {
@@ -821,17 +829,14 @@ impl<F: Family> Panel<F> {
         let foot_h = if self.frame.pane || !self.footers { 0.0 } else { measured.min(full.height()) };
         self.foot_height = foot_h;
         let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
-        let (body, band) = match self.reserve().map(|(reserve, _)| reserve) {
+        let (split, band) = match self.reserve().map(|(reserve, _)| reserve) {
             Some(reserve) => {
                 let (body, band) = reserve.split(whole);
                 (body, Some(band))
             }
             None => (whole, None),
         };
-        let body = match self.natural.filter(|_| self.plate.is_some()) {
-            Some(natural) => natural.held(body),
-            None => body,
-        };
+        let body = self.held_body(split);
         self.whole = Some(whole);
         self.band = band;
         let laid = self.fitted(shows, body, cx);
@@ -968,7 +973,7 @@ impl<F: Family> Panel<F> {
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);
-        if self.fault.is_none() && self.frame_inputs.as_ref().is_some_and(|f| f.column != column) {
+        if self.fault.is_none() && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.held_body(split) != body) {
             self.dirty = true;
             return self.rebuild(cx, fades);
         }

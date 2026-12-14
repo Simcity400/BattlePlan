@@ -970,6 +970,62 @@ mod tests {
         assert_eq!(expanded.plate(room), Some(Plate::Whole), "a body that says nothing fills the plate");
     }
 
+    struct Charted;
+
+    impl Family for Charted {
+        type Model = ();
+        type State = ();
+        type Layout = Rect;
+        type Target = u8;
+        type Hover = ();
+
+        fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+            body
+        }
+
+        fn marks(_: &(), _: &Rect, _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
+
+        fn natural(_: &(), _: &Rect, _: &()) -> Option<crate::natural::Natural> {
+            Some(crate::natural::Natural::chart(0.5))
+        }
+
+        fn reduce(_: &(), _: &Rect, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+            ((), Vec::new())
+        }
+
+        fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+            None
+        }
+
+        fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+            None
+        }
+
+        fn drawn(_: &(), _: &Rect) -> Vec<crate::fact::Drawn> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_chart_lent_as_a_pane_keeps_its_aspect_down_a_tall_window_while_a_tile_keeps_its_height() {
+        bare_frame();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+        let styles = FamilyStyles::at(Scale::ONE);
+        let text = MonoMeasure { em: 0.5 };
+        let cx = Ctx::new(&tokens, &styles, &text, 90_005);
+        let laid = |pane: bool| {
+            let mut panel: Panel<Charted> = Panel::new(FrameContent { pane, ..FrameContent::default() }, Subject { subject: "a".into(), things: "b".into(), loading_label: None, pinned: false }, (1600.0, 2400.0));
+            panel.set_body(Body::Picture);
+            panel.set_model(crate::model::Valid::new(()).unwrap(), None);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            panel.rebuild(&cx, scene_marks::Fades::NONE);
+            *panel.layout().expect("a laid body")
+        };
+        let pane = laid(true);
+        assert!((pane.height() - 800.0).abs() < 1.0, "a companion chart under a tall expanded widget stops at half its width, not 2,400 points down: {pane:?}");
+        assert!(laid(false).height() > 2000.0, "a tile the user made tall keeps its whole height");
+    }
+
     struct Keyed;
 
     impl Family for Keyed {
